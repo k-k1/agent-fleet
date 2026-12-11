@@ -307,7 +307,7 @@ function MirrorViewBody({
     }
   }, [readOnly, alive, termState]);
 
-  const actions = useMirrorActions({ session, kind: sessionMeta?.kind, running, managed, toast, st, scroll });
+  const actions = useMirrorActions({ session, kind: sessionMeta?.kind, running, managed, allowResend: !readOnly && !composerBlock, toast, st, scroll });
   const { wsDown, postKeys, draftBusy, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard } = actions;
 
   const input = composerInput({ session, settings, signal, agent, managed, readOnly, toast, st, sendPrompt: actions.sendPrompt });
@@ -499,7 +499,6 @@ function MirrorViewBody({
     settings,
     managed,
     readOnly,
-    resendBlocked: !running || !loaded || !alive || !!composerBlock || composerLocked || st.sending || termState === "resume" || termState === "update",
     agentName,
     st,
     actions,

@@ -561,6 +561,35 @@ describe("unconfirmed chat delivery", () => {
     expect(turnBodies).toHaveLength(1);
   });
 
+  it("keeps the unconfirmed prompt when a queue discard names the same text", async () => {
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("same text");
+    await click($(".mirror-send"));
+    expect(resend()).toBeTruthy();
+    messages = {
+      status: "idle", messages: [],
+      discardedInputs: [{ id: "discard-duplicate", reason: "member", items: [{ id: "other", text: "same text" }] }],
+    };
+    await repoll();
+    expect($(".mirror-discard")).toBeTruthy();
+    expect(resend()).toBeTruthy();
+  });
+
+  it("blocks retry while an agent question awaits a decision", async () => {
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("maybe delivered");
+    await click($(".mirror-send"));
+    expect(resend()?.disabled).toBe(false);
+    messages = { status: "question", messages: [], pendingQuestions: [QUESTION] };
+    await repoll();
+    expect($(".mq-cancel")).toBeTruthy();
+    expect(resend()?.disabled).toBe(true);
+    await click(resend());
+    expect(turnBodies).toHaveLength(1);
+  });
+
   it("keeps an attachment-only queued send available when the answer comes after the chat closes", async () => {
     const path = "/workspace/agent-fleet/pasted/session/paste-1.png";
     useSendQueueStore.getState().add(SESSION, "", [path]);

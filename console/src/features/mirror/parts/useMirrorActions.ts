@@ -42,6 +42,7 @@ export function useMirrorActions({
   kind,
   running,
   managed,
+  allowResend,
   toast,
   st,
   scroll,
@@ -51,6 +52,7 @@ export function useMirrorActions({
   kind?: string;
   running: boolean;
   managed: boolean;
+  allowResend: boolean;
   toast: ReturnType<typeof useToast>;
   st: MirrorState;
   scroll: ReturnType<typeof useMirrorScroll>;
@@ -173,8 +175,10 @@ export function useMirrorActions({
     return "refused";
   };
 
+  const resendBlocked = !allowResend || stateSession !== session || !running || !st.loaded || !st.alive ||
+    st.composerLocked || sending || st.termState === "resume" || st.termState === "update";
   const resendPrompt = async (id: number) => {
-    if (stateSession !== session || !st.loaded || sendingRef.current || wsDown()) return;
+    if (resendBlocked || sendingRef.current) return;
     const echo = getSendEchoes(echoKey).find((e) => e.id === id);
     if (!echo?.resend || echo.resend.sending || echoLanded(echo, turns, isNoise)) return;
     const { prompt } = echo.resend;
@@ -515,7 +519,7 @@ export function useMirrorActions({
   };
 
   return {
-    postInput, wsDown, postKeys, newestIdx, sendPrompt, resendPrompt, driveInput, sendKeys, sendSeq, sendInterrupt,
+    postInput, wsDown, postKeys, newestIdx, sendPrompt, resendPrompt, resendBlocked, driveInput, sendKeys, sendSeq, sendInterrupt,
     cancelQuestion, draftBusy, intoDraft, takeQueued, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
     sendApproval, sendRespond,
   };

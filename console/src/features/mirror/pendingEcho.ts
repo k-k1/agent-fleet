@@ -23,6 +23,8 @@ export interface PendingEcho {
   cleansInvisible?: boolean;
   /** While delivery is uncertain, an unrelated assistant error cannot settle the prompt. */
   requireUserTurn?: boolean;
+  /** The original wire prompt, kept even when a retry is refused. */
+  resend?: { prompt: string; sending?: boolean };
 }
 
 // sameEchoText reports whether text is this echo's prompt as the CLI logs or hands it back.
@@ -151,7 +153,8 @@ export function withoutDiscarded<E extends PendingEcho>(echoes: E[], texts: stri
   const out = [...echoes];
   for (const text of texts) {
     const bare = stripStudioSignal(text);
-    const i = pickEcho(out.map((_, j) => j), out, bare, (e) => !e.launch);
+    // The discard names a queued input. Its text alone cannot identify an unconfirmed send.
+    const i = pickEcho(out.map((_, j) => j), out, bare, (e) => !e.launch && !e.resend);
     if (i >= 0) out.splice(i, 1);
   }
   return out.length === echoes.length ? echoes : out;

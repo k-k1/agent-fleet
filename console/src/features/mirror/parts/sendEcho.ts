@@ -2,33 +2,33 @@ import { create } from "zustand";
 import { CHAT_UNCONFIRMED_KEY, getTenant, getUser } from "../../../core/api/client.ts";
 import type { PendingEcho } from "../pendingEcho.ts";
 
-export type SendEcho = PendingEcho & {
-  id: number;
-  /** The original wire prompt, kept even when a retry is refused. */
-  resend?: { prompt: string; sending?: boolean };
-};
+export type SendEcho = PendingEcho & { id: number };
 
 const empty: SendEcho[] = [];
 export const sendEchoKey = (session: string) => JSON.stringify([getUser(), getTenant(), session]);
 let echoSeqCounter = 0;
 
 function restoreUnconfirmed(): Map<string, SendEcho[]> {
+  const restored = new Map<string, SendEcho[]>();
   try {
-    const saved = sessionStorage.getItem(CHAT_UNCONFIRMED_KEY);
-    if (saved) {
-      const stored = new Map<string, SendEcho[]>(JSON.parse(saved));
-      for (const rows of stored.values()) {
-        for (const echo of rows) {
-          if (!Number.isSafeInteger(echo.id) || typeof echo.resend?.prompt !== "string") return new Map();
-          echoSeqCounter = Math.max(echoSeqCounter, echo.id);
-        }
+    const saved: unknown = JSON.parse(sessionStorage.getItem(CHAT_UNCONFIRMED_KEY) ?? "[]");
+    if (!Array.isArray(saved)) return restored;
+    for (const entry of saved) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || !Array.isArray(entry[1])) continue;
+      const rows: SendEcho[] = [];
+      for (const echo of entry[1] as SendEcho[]) {
+        if (!echo || !Number.isSafeInteger(echo.id) || !Number.isSafeInteger(echo.sinceIdx) ||
+          typeof echo.text !== "string" || typeof echo.resend?.prompt !== "string" ||
+          (echo.attachmentPaths !== undefined && !Array.isArray(echo.attachmentPaths))) continue;
+        rows.push({ ...echo, requireUserTurn: true, resend: { prompt: echo.resend.prompt } });
+        echoSeqCounter = Math.max(echoSeqCounter, echo.id);
       }
-      return stored;
+      if (rows.length) restored.set(entry[0], rows);
     }
   } catch {
     // An unavailable store must not prevent opening the conversation.
   }
-  return new Map();
+  return restored;
 }
 
 function saveUnconfirmed(echoes: ReadonlyMap<string, SendEcho[]>) {

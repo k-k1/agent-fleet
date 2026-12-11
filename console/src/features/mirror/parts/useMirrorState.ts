@@ -145,6 +145,11 @@ export function useMirrorState({
   const [pendingPlan, setPendingPlan] = useState<string | null>(null); // ExitPlanMode plan awaiting approval
   const [pendingPerm, setPendingPerm] = useState<string | null>(null); // tool-permission prompt awaiting allow/deny
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  // Free text followed by Enter can select the terminal's highlighted answer or approval
+  // (docs/build/92). Both the composer and retries must leave those inputs to the decision card.
+  const auqLocksComposer = !!pending?.length;
+  const decisionPending = !!pendingPlan || !!pendingPerm || !!pendingApproval;
+  const composerLocked = auqLocksComposer || decisionPending;
   // Carried interaction (docs/log/75): what was on screen when the session was torn down.
   // Unlike the three pending states above there is no modal left, so the answer is delivered
   // as prose rather than keys. The server withholds `carried` while anything is pending, so
@@ -252,7 +257,8 @@ export function useMirrorState({
     setDiscardNotices, pendingPeers, setPendingPeers, cloudRuns, setCloudRuns, queueOpsRef, queueShown, queuedCount, discardView,
     alive, setAlive, dirGone, pending, setPending, pendingText, setPendingText, liveMode, liveOn, liveOnRef,
     liveText, setLiveText, pendingPlan, setPendingPlan, pendingPerm, setPendingPerm, pendingApproval,
-    setPendingApproval, carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
+    setPendingApproval, auqLocksComposer, decisionPending, composerLocked,
+    carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
     mode, setMode, lastNonPlanMode, agentCtx, setAgentCtx, suggestedTitle, setSuggestedTitle, titleActing,
     setTitleActing, managedSettingsOpen, setManagedSettingsOpen, managedSettings, setManagedSettings,
     forkAtTarget, setForkAtTarget, draftKey, draft, setDraft, sending, setSending, sendingRef, attach,
