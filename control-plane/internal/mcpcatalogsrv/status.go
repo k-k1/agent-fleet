@@ -274,7 +274,7 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 	// the record's own transaction (ResetGone).
 	more := false
 	if rec.Version != nil && versionGone(rec.Version.Status) {
-		nctx, ncancel := context.WithTimeout(context.WithoutCancel(ctx), noticeBudget)
+		nctx, ncancel := noticeContext(ctx, row.MCPCatalogStatusKey)
 		var nerr error
 		more, nerr = c.noticeDeleted(nctx, row.MCPCatalogStatusKey, *rec.Version)
 		ncancel()

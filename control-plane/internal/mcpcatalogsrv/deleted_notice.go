@@ -39,6 +39,12 @@ var noticeTenants = 200
 // not a failure: it spends none of the row's retries.
 const noticeAgain = 15 * time.Minute
 
+// noticeContext gives one row's notices their own deadline, noticeBudget, detached from ctx's
+// cancellation. Tests replace it to end the notices at a point they choose instead of on a timer.
+var noticeContext = func(ctx context.Context, _ store.MCPCatalogStatusKey) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), noticeBudget)
+}
+
 // noticeTenantBudget bounds one tenant's telling within noticeBudget.
 var noticeTenantBudget = 2 * time.Second
 

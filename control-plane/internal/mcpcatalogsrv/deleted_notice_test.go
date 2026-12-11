@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,11 +192,20 @@ type failingTells struct {
 	before func()
 	// recordFail refuses that many records of 1.0.0 offered again.
 	recordFail int
-	// tells counts the tells of 1.0.0 attempted.
-	tells int
+	// tells counts the tells of 1.0.0 attempted, marks the attempts dated.
+	tells, marks int
 	// slowTenant and slowTenants make those tenants' tells wait for their context.
 	slowTenant  string
 	slowTenants map[string]bool
+	// onBlock runs when a blocking tell is entered, onSlow when a slow tenant's is.
+	onBlock, onSlow func()
+}
+
+func (s *failingTells) MarkMCPCatalogGoneAttempt(ctx context.Context, key store.MCPCatalogStatusKey, tenantID string, at int64) error {
+	if key.Version == "1.0.0" {
+		s.marks++
+	}
+	return s.statusStore.MarkMCPCatalogGoneAttempt(ctx, key, tenantID, at)
 }
 
 func (s *failingTells) RecordMCPCatalogCheck(ctx context.Context, key store.MCPCatalogStatusKey, c store.MCPCatalogCheck) error {
@@ -221,11 +231,21 @@ func (s *failingTells) TellMCPCatalogVersionGone(ctx context.Context, key store.
 		return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
 	}
 	s.tells++
-	if tenantID == s.slowTenant || s.slowTenants[tenantID] {
+	if tenantID == s.slowTenant {
 		<-ctx.Done()
 		return 0, ctx.Err()
 	}
+	// A tenant whose telling times out at once; onSlow may end the check's notices.
+	if s.slowTenants[tenantID] {
+		if s.onSlow != nil {
+			s.onSlow()
+		}
+		return 0, context.DeadlineExceeded
+	}
 	if s.block {
+		if s.onBlock != nil {
+			s.onBlock()
+		}
 		<-ctx.Done()
 		return 0, ctx.Err()
 	}
@@ -267,13 +287,13 @@ func TestDeletedVersionNoticeIsRetried(t *testing.T) {
 func TestDeletedVersionNoticeDeadlineKeepsTheBackoff(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	f := newDeletedFixture(t, fresh(sv))
-	blocking := &failingTells{statusStore: f.rg.cp.st, block: true}
+	cut := cutNotices(t)
+	// The notices' deadline ends once the tell is entered, not on a timer that may run out before.
+	blocking := &failingTells{statusStore: f.rg.cp.st, block: true, onBlock: cut}
 	f.rg.chk.st = blocking
-	defer func(b time.Duration) { noticeBudget = b }(noticeBudget)
-	noticeBudget = 50 * time.Millisecond
 	f.rg.check()
-	if blocking.tells != 1 {
-		t.Fatalf("%d tells, want none after the deadline", blocking.tells)
+	if blocking.tells != 1 || blocking.marks != 1 {
+		t.Fatalf("%d tells, %d attempts, want none after the deadline", blocking.tells, blocking.marks)
 	}
 	if r, ok := f.rg.row(notionName, "1.0.0"); !ok || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
 		t.Fatalf("after the notices' deadline: %+v", r)
@@ -490,16 +510,47 @@ func TestDeletedVersionNoticeSlowTenantsDoNotStarveALaterOne(t *testing.T) {
 		f.def(tn.ID, fmt.Sprintf("slow-%d", i), "")
 		slow[tn.ID] = true
 	}
-	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, slowTenants: slow}
-	defer func(b, tb time.Duration) { noticeBudget, noticeTenantBudget = b, tb }(noticeBudget, noticeTenantBudget)
-	// Each check reaches about two of the four slow tenants.
-	noticeBudget, noticeTenantBudget = 250*time.Millisecond, 100*time.Millisecond
+	cut := cutNotices(t)
+	// Each check reaches exactly two of the four slow tenants: the second one's timeout ends the
+	// check's notices.
+	slowInCheck := 0
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, slowTenants: slow, onSlow: func() {
+		if slowInCheck++; slowInCheck == 2 {
+			cut()
+		}
+	}}
 	for i := 0; i < 4 && len(f.notices(t, f.beta)) == 0; i++ {
+		slowInCheck = 0
 		f.rg.check()
 		r, _ := f.rg.row(notionName, "1.0.0")
 		f.rg.clock = time.UnixMilli(r.NextAt)
 	}
 	if n := len(f.notices(t, f.beta)); n != 1 {
 		t.Fatalf("beta told %d times after four checks behind slow tenants", n)
+	}
+}
+
+// cutNotices makes 1.0.0's notices end when the returned function is called, rather than at a
+// deadline, for the rest of the test.
+func cutNotices(t *testing.T) func() {
+	t.Helper()
+	var mu sync.Mutex
+	var cancel context.CancelFunc
+	old := noticeContext
+	t.Cleanup(func() { noticeContext = old })
+	noticeContext = func(ctx context.Context, key store.MCPCatalogStatusKey) (context.Context, context.CancelFunc) {
+		if key.Version != "1.0.0" {
+			return old(ctx, key)
+		}
+		cctx, c := context.WithCancel(context.WithoutCancel(ctx))
+		mu.Lock()
+		cancel = c
+		mu.Unlock()
+		return cctx, c
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		cancel()
 	}
 }
