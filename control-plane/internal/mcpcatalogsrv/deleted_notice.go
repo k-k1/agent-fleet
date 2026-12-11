@@ -7,16 +7,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// The deleted-version notice (ADR 0150, #6081 phase 4 part 5b): when the daily check first finds a
+// The deleted-version notice (ADR 0150, #6081 phase 4 part 5b): while the daily check finds a
 // version tenant definitions are pinned to deleted from the Registry, or gone (404), each active
-// tenant administrator of a tenant holding one is told, once. Only a deletion is told (the
-// owner's decision): an issuer on another host, a newer version or a changed badge stays what the
-// status shows. Members get nothing, and a member's own definition of the version is not looked at.
+// tenant administrator of a tenant pinning it is told once (store.TellMCPCatalogVersionGone keeps
+// who was told for as long as the tenant pins it, past the notices' retention). A tenant that
+// pins it later, or an administrator made one later, is told at the next check. Only a deletion
+// is told (the owner's decision): an issuer on another host, a newer version or a changed badge
+// stays what the status shows. Members are not told, and a member's own definition of the version
+// is not looked at. A check that reads the version back ends the deletion: a later one is told
+// again.
 const (
 	noticeKindDeleted = "mcp-catalog-version-deleted"
 	// noticeDeletedServers bounds the definitions one notice names; the rest are counted.
@@ -24,6 +29,10 @@ const (
 	// noticeDeletedMessage bounds the Registry's status message carried; it is the Registry's text.
 	noticeDeletedMessage = 300
 )
+
+// noticeBudget bounds one row's notices, apart from the write that records the check: a slow
+// store must not leave the check unrecorded and due again at once.
+var noticeBudget = 10 * time.Second
 
 // versionGone reports whether a version read says the version is no longer offered: deleted by
 // the Registry, or answered 404.
@@ -38,11 +47,8 @@ type deletedServer struct {
 	Label string `json:"label,omitempty"`
 }
 
-// noticeDeleted tells each active tenant administrator of every tenant holding a definition of
-// key that ver says the version is gone. Each notice's event id names the version, the tenant and
-// (through the store's key) the recipient, so telling it again inserts nothing: a check that runs
-// again after a failure part way through finishes the job without telling anyone twice. An error
-// means some recipient may not have been told.
+// noticeDeleted tells the administrators of each tenant pinning key that ver says it is gone,
+// those not told yet. An error means some may not have been told; the next check tries again.
 func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusKey, ver store.MCPCatalogVersionRead) error {
 	uses, err := c.st.MCPCatalogVersionUses(ctx, key)
 	if err != nil {
@@ -62,14 +68,10 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 	if len(msg) > noticeDeletedMessage {
 		msg = append(msg[:noticeDeletedMessage], '…')
 	}
+	at := c.now().UnixMilli()
 	var errs []error
 	for _, tid := range tenants {
 		us := byTenant[tid]
-		members, err := c.st.ListMembersByTenant(ctx, tid)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		servers := make([]deletedServer, 0, min(len(us), noticeDeletedServers))
 		for _, u := range us[:min(len(us), noticeDeletedServers)] {
 			servers = append(servers, deletedServer{ID: u.ServerID, Name: u.Name, Label: u.Label})
@@ -80,16 +82,15 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 		if err != nil {
 			return err
 		}
-		for _, m := range members {
-			if m.MemberRole != "tenant_admin" {
-				continue
-			}
-			n := store.Notification{EventID: fmt.Sprintf("%s:%s:%s", noticeKindDeleted, versionID, tid), MembershipID: m.MembershipID,
-				Kind: noticeKindDeleted, TargetType: "mcp-catalog-version", TargetID: key.Name + "@" + key.Version,
-				DisplayName: key.Name + " " + key.Version, Payload: string(payload), CreatedAt: store.NowTS()}
-			if err := c.st.InsertNotification(ctx, n); err != nil {
-				errs = append(errs, err)
-			}
+		// The delivery record decides who is told; the event id only has to be new for each telling,
+		// so a deletion told again after the version came back is not taken for the first one.
+		eventID := fmt.Sprintf("%s:%s:%s:%d", noticeKindDeleted, versionID, tid, at)
+		if _, err := c.st.TellMCPCatalogVersionGone(ctx, key, tid, at, func(string) store.Notification {
+			return store.Notification{EventID: eventID, Kind: noticeKindDeleted, TargetType: "mcp-catalog-version",
+				TargetID: key.Name + "@" + key.Version, DisplayName: key.Name + " " + key.Version, Payload: string(payload),
+				CreatedAt: store.NowTS()}
+		}); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

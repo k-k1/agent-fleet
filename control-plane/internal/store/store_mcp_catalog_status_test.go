@@ -941,6 +941,8 @@ func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
 	def("uses-a", "y", "Y", k)
 	def("uses-a", "x", "", k)
 	def("uses-a", "other", "", catalogKey("other"))
+	def("uses-a", "near-version", "", MCPCatalogStatusKey{Registry: k.Registry, Name: k.Name, Version: "2"})
+	def("uses-a", "near-registry", "", MCPCatalogStatusKey{Registry: "https://other.example", Name: k.Name, Version: k.Version})
 	gone := def("uses-c", "w", "", k)
 	if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='disabled' WHERE id=?`, gone); err != nil {
 		t.Fatal(err)
@@ -955,5 +957,112 @@ func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
 	}
 	if strings.Join(ids, ",") != "uses-a/x/,uses-a/y/Y,uses-b/z/" {
 		t.Fatalf("uses %v", ids)
+	}
+}
+
+func TestMCPCatalogVersionGoneDeliverySQLite(t *testing.T) {
+	checkMCPCatalogVersionGoneDelivery(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogVersionGoneDeliveryPostgres(t *testing.T) {
+	checkMCPCatalogVersionGoneDelivery(t, openCatalogStatusPostgres(t))
+}
+
+// A gone version's delivery: active tenant admins of an active tenant pinning the exact key, each
+// once while the tenant pins it, whatever happens to the status row or the notices; forgotten when
+// the version comes back, or the pin or the membership goes.
+func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "gone", "Gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := func(key, role, status string) string {
+		t.Helper()
+		id, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != "active" {
+			if err := st.SetMembershipStatus(ctx, m.ID, status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return m.ID
+	}
+	admin := member("gone-admin", "tenant_admin", "active")
+	member("gone-member", "member", "active")
+	member("gone-removed", "tenant_admin", "removed")
+	k := catalogKey("gone")
+	pin := func(id string, key MCPCatalogStatusKey) {
+		t.Helper()
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: "https://g.example/mcp",
+			CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: key.Registry,
+				Name: key.Name, Version: key.Version, URL: "https://g.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tell := func(at int64) []string {
+		t.Helper()
+		var to []string
+		n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, at, func(id string) Notification {
+			to = append(to, id)
+			return Notification{EventID: fmt.Sprintf("gone:%d", at), Kind: "k", CreatedAt: NowTS()}
+		})
+		if err != nil || n != len(to) {
+			t.Fatalf("tell: %d %v", n, err)
+		}
+		return to
+	}
+	// Near misses only: another version, another registry.
+	pin("near-version", MCPCatalogStatusKey{Registry: k.Registry, Name: k.Name, Version: "2"})
+	pin("near-registry", MCPCatalogStatusKey{Registry: "https://other.example", Name: k.Name, Version: k.Version})
+	if to := tell(1); len(to) != 0 {
+		t.Fatalf("told without the exact pin: %v", to)
+	}
+	pin("exact", k)
+	if to := tell(2); len(to) != 1 || to[0] != admin {
+		t.Fatalf("first tell: %v", to)
+	}
+	if to := tell(3); len(to) != 0 {
+		t.Fatalf("told twice: %v", to)
+	}
+	// The notices' retention and the status row going (a registry move) change nothing.
+	if err := st.SweepNotifications(ctx, "9999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if to := tell(4); len(to) != 0 {
+		t.Fatalf("told again after the sweep and the prune: %v", to)
+	}
+	// The version came back: a later deletion is told again.
+	if err := st.ForgetMCPCatalogVersionGone(ctx, k); err != nil {
+		t.Fatal(err)
+	}
+	if to := tell(5); len(to) != 1 {
+		t.Fatalf("after the version came back: %v", to)
+	}
+	// The pin goes and comes back: the prune forgot the delivery, so the new pin is told.
+	if err := st.DeleteMCPServer(ctx, tn.ID, "exact"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	pin("exact-again", k)
+	if to := tell(6); len(to) != 1 {
+		t.Fatalf("a new pin after the old went: %v", to)
+	}
+	// A notice is inserted for each one told, in the same transaction.
+	ns, err := st.ListNotifications(ctx, admin, "", 10)
+	if err != nil || len(ns) != 2 {
+		t.Fatalf("notices %d %v", len(ns), err)
 	}
 }

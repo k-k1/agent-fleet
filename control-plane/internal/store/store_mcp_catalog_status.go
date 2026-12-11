@@ -113,8 +113,9 @@ type MCPCatalogStatusStore interface {
 	// that claimer cannot be shown it, so the row stays due at At.
 	RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey, c MCPCatalogCheck) error
 	// PruneMCPCatalogStatus deletes the claims last seen before seenBefore, ends the tenants'
-	// admission of the rows no tenant definition names any more, then deletes the rows neither a
-	// claim names nor the tenants' pool holds, and returns how many rows went.
+	// admission of the rows no tenant definition names any more, drops the gone-version deliveries
+	// of a tenant that no longer pins the version or a membership that is gone, then deletes the
+	// rows neither a claim names nor the tenants' pool holds, and returns how many rows went.
 	PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int64, error)
 	// TrackTenantMCPCatalogVersions admits into the tenants' pool, while it holds fewer than
 	// maxRows rows, the versions of registry tenant definitions are pinned to (mcp_server's
@@ -133,6 +134,16 @@ type MCPCatalogStatusStore interface {
 	// MCPCatalogVersionUses lists the tenant definitions pinned to key, of active tenants, by
 	// tenant slug then definition name.
 	MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey) ([]MCPCatalogVersionUse, error)
+	// TellMCPCatalogVersionGone tells tenantID's administrators that key is gone, each at most once
+	// for as long as the tenant pins it: in one transaction, it records a delivery
+	// (mcp_catalog_gone_notice) for every membership that is, in that same statement, an active
+	// tenant_admin of the tenant, while the tenant is active and pins key, and has none; then it
+	// inserts note(membershipID) for exactly those. told counts them.
+	TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64,
+		note func(membershipID string) Notification) (told int, err error)
+	// ForgetMCPCatalogVersionGone drops key's deliveries: the Registry offers the version again, so a
+	// later deletion is a new one.
+	ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -478,6 +489,14 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 	if _, err := tx.ExecContext(ctx, mcpCatalogUnadmitSQL); err != nil {
 		return 0, err
 	}
+	// A delivery stays only while its tenant pins the version and its membership exists; it
+	// outlives the status row, which a registry move can take away and bring back.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_notice WHERE NOT EXISTS (SELECT 1 FROM mcp_server p
+		WHERE p.tenant_id=mcp_catalog_gone_notice.tenant_id AND p.catalog_registry=mcp_catalog_gone_notice.registry
+		AND p.catalog_name=mcp_catalog_gone_notice.name AND p.catalog_version=mcp_catalog_gone_notice.version)
+		OR NOT EXISTS (SELECT 1 FROM membership m WHERE m.id=mcp_catalog_gone_notice.membership_id)`); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, mcpCatalogPruneRowsSQL)
 	if err != nil {
 		return 0, err
@@ -583,6 +602,68 @@ func (s *SQL) MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQL) TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64,
+	note func(membershipID string) Notification) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// One statement reads the recipients and the pin and records them: a demotion, an offboarding,
+	// a disabled tenant or the pin's removal is either before it, and nobody is told, or after.
+	rows, err := tx.QueryContext(ctx, `INSERT INTO mcp_catalog_gone_notice (registry, name, version, tenant_id, membership_id, told_at)
+		SELECT ?, ?, ?, m.tenant_id, m.id, ? FROM membership m JOIN tenant t ON t.id = m.tenant_id
+		WHERE m.tenant_id=? AND m.role='tenant_admin' AND m.status='active' AND t.status='active'
+		  AND EXISTS (SELECT 1 FROM mcp_server p WHERE p.tenant_id=m.tenant_id AND p.catalog_registry=? AND p.catalog_name=? AND p.catalog_version=?)
+		ON CONFLICT (registry, name, version, tenant_id, membership_id) DO NOTHING
+		RETURNING membership_id`, key.Registry, key.Name, key.Version, at, tenantID, key.Registry, key.Name, key.Version)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var told []Notification
+	for _, id := range ids {
+		n := note(id)
+		n.MembershipID = id
+		inserted, err := insertNotification(ctx, tx, n)
+		if err != nil {
+			return 0, err
+		}
+		if inserted {
+			told = append(told, n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if s.onNotification != nil {
+		for _, n := range told {
+			s.onNotification(n)
+		}
+	}
+	return len(ids), nil
+}
+
+func (s *SQL) ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_notice WHERE registry=? AND name=? AND version=?`,
+		key.Registry, key.Name, key.Version)
+	return err
 }
 
 func (s *SQL) RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error {

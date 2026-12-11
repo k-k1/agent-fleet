@@ -6,17 +6,20 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // deletedFixture is the checker over acme (admin m-admin1, plus a member), beta (an admin, a
-// definition of the same version) and gamma (an admin, no definition of it).
+// removed admin, a definition of the same version) and gamma (an admin, definitions of the same
+// name at another version and of the same version in another registry).
 type deletedFixture struct {
-	rg                    *statusRig
-	member, beta, gamma   string
-	acmeServer, betaToken string
+	rg                           *statusRig
+	member, beta, gamma, removed string
+	betaID, gammaID              string
+	def                          func(tenantID, id, label string)
 }
 
 func newDeletedFixture(t *testing.T, cat *fakeCatalog) *deletedFixture {
@@ -26,7 +29,7 @@ func newDeletedFixture(t *testing.T, cat *fakeCatalog) *deletedFixture {
 	f := &deletedFixture{rg: rg}
 	join := func(tenantID, email, role string) string {
 		t.Helper()
-		id, err := rg.cp.st.UpsertIdentity(ctx, email, "", "")
+		id, err := rg.cp.st.UpsertIdentity(ctx, email, strings.SplitN(email, "@", 2)[0], "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,10 +58,30 @@ func newDeletedFixture(t *testing.T, cat *fakeCatalog) *deletedFixture {
 	}
 	f.member = join(rg.cp.tenant.ID, "member@example.com", "member")
 	beta, gamma := tenant("beta"), tenant("gamma")
+	f.betaID, f.gammaID = beta, gamma
 	f.beta = join(beta, "beta-admin@example.com", "tenant_admin")
 	f.gamma = join(gamma, "gamma-admin@example.com", "tenant_admin")
+	f.removed = join(beta, "beta-removed@example.com", "tenant_admin")
+	if err := rg.cp.st.SetMembershipStatus(ctx, f.removed, "removed"); err != nil {
+		t.Fatal(err)
+	}
 	def(rg.cp.tenant.ID, "acme-notion", "Notion")
 	def(beta, "beta-notion", "")
+	// Near misses in gamma: the same name at another version, and the same version in another
+	// registry.
+	f.def = def
+	if err := rg.cp.st.CreateMCPServer(ctx, store.MCPServerRow{ID: "gamma-v2", TenantID: gamma, Name: "gamma-v2",
+		Transport: "http", URL: notionURL, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: mcpcatalog.DefaultRegistryURL, Name: notionName, Version: "2.0.0",
+			URL: notionURL, NoOAuth: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rg.cp.st.CreateMCPServer(ctx, store.MCPServerRow{ID: "gamma-other", TenantID: gamma, Name: "gamma-other",
+		Transport: "http", URL: notionURL, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: "https://other-registry.example", Name: notionName, Version: "1.0.0",
+			URL: notionURL, NoOAuth: true}}); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -70,7 +93,8 @@ func (f *deletedFixture) notices(t *testing.T, membershipID string) []store.Noti
 	}
 	var out []store.Notification
 	for _, n := range ns {
-		if n.Kind == noticeKindDeleted {
+		// gamma's definition of 2.0.0, which these catalogs do not hold, is told about on its own.
+		if n.Kind == noticeKindDeleted && n.TargetID == notionName+"@1.0.0" {
 			out = append(out, n)
 		}
 	}
@@ -89,8 +113,8 @@ func TestDeletedVersionNoticeGoesToTheTenantsAdminsOnce(t *testing.T) {
 	if len(acme) != 1 || len(f.notices(t, f.beta)) != 1 {
 		t.Fatalf("acme %d, beta %d", len(acme), len(f.notices(t, f.beta)))
 	}
-	if n := len(f.notices(t, f.member)) + len(f.notices(t, f.gamma)); n != 0 {
-		t.Fatalf("a member or another tenant's admin was told: %d", n)
+	if n := len(f.notices(t, f.member)) + len(f.notices(t, f.gamma)) + len(f.notices(t, f.removed)); n != 0 {
+		t.Fatalf("a member, a removed admin or an admin of a near-miss tenant was told: %d", n)
 	}
 	var p struct {
 		TenantSlug, Name, Version, Status, StatusMessage string
@@ -156,40 +180,141 @@ func TestDeletedVersionNoticeAtTheChange(t *testing.T) {
 	}
 }
 
-// failingNotices refuses the first notice inserts, as a database that went away would.
-type failingNotices struct {
+// failingTells refuses the first tells, as a database that went away would; block makes a tell
+// wait for its context instead.
+type failingTells struct {
 	statusStore
-	fail int
+	fail  int
+	block bool
+	// before runs between the recipients' lookup and the tell.
+	before func()
 }
 
-func (s *failingNotices) InsertNotification(ctx context.Context, n store.Notification) error {
+func (s *failingTells) MCPCatalogVersionUses(ctx context.Context, key store.MCPCatalogStatusKey) ([]store.MCPCatalogVersionUse, error) {
+	uses, err := s.statusStore.MCPCatalogVersionUses(ctx, key)
+	if s.before != nil && key.Version == "1.0.0" {
+		s.before()
+	}
+	return uses, err
+}
+
+func (s *failingTells) TellMCPCatalogVersionGone(ctx context.Context, key store.MCPCatalogStatusKey, tenantID string, at int64,
+	note func(string) store.Notification) (int, error) {
+	if key.Version != "1.0.0" {
+		return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
+	}
+	if s.block {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	if s.fail > 0 {
 		s.fail--
-		return errors.New("notification store unavailable")
+		return 0, errors.New("notification store unavailable")
 	}
-	return s.statusStore.InsertNotification(ctx, n)
+	return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
 }
 
-// A notice that could not be inserted leaves the version's status as it was and the row due at the
-// retry, so the retry finds the deletion again and tells whoever was not told, no one twice.
+// A tell that failed fails the check: the row is due at the retry. The recipients already told
+// stay told, past the notices' retention: the retry tells only the others.
 func TestDeletedVersionNoticeIsRetried(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	f := newDeletedFixture(t, fresh(sv))
-	failing := &failingNotices{statusStore: f.rg.cp.st, fail: 1}
+	failing := &failingTells{statusStore: f.rg.cp.st, fail: 1}
 	f.rg.chk.st = failing
 	f.rg.check()
 	told := len(f.notices(t, "m-admin1")) + len(f.notices(t, f.beta))
 	r, ok := f.rg.row(notionName, "1.0.0")
 	if !ok || told != 1 || r.Status != "" || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
-		t.Fatalf("after a failed notice: told %d, row %+v", told, r)
+		t.Fatalf("after a failed tell: told %d, row %+v", told, r)
+	}
+	if err := f.rg.cp.st.SweepNotifications(context.Background(), "9999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
 	}
 	f.rg.clock = f.rg.clock.Add(statusRetry[0])
 	f.rg.check()
-	if len(f.notices(t, "m-admin1")) != 1 || len(f.notices(t, f.beta)) != 1 {
-		t.Fatalf("after the retry: acme %d, beta %d", len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)))
+	if total := len(f.notices(t, "m-admin1")) + len(f.notices(t, f.beta)); total != 1 {
+		t.Fatalf("after the sweep and the retry: %d notices, want only the one not told before", total)
 	}
 	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 0 {
 		t.Fatalf("the retry's row: %+v", r)
+	}
+}
+
+// A tell that runs out of its own time still lets the check be recorded, failed and due at the
+// retry: the record does not share the notices' deadline.
+func TestDeletedVersionNoticeDeadlineKeepsTheBackoff(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, block: true}
+	defer func(b time.Duration) { noticeBudget = b }(noticeBudget)
+	noticeBudget = 50 * time.Millisecond
+	f.rg.check()
+	if r, ok := f.rg.row(notionName, "1.0.0"); !ok || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
+		t.Fatalf("after the notices' deadline: %+v", r)
+	}
+}
+
+// Who is told is decided where it is recorded: an administrator demoted, a tenant disabled or a
+// pin removed after the recipients were looked up is not told.
+func TestDeletedVersionNoticeIsFencedAtTheWrite(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	ctx := context.Background()
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, before: func() {
+		if err := f.rg.cp.st.SetMembershipRole(ctx, "m-admin1", "member"); err != nil {
+			t.Error(err)
+		}
+		if err := f.rg.cp.st.DeleteMCPServer(ctx, f.betaID, "beta-notion"); err != nil {
+			t.Error(err)
+		}
+	}}
+	f.rg.check()
+	if n := len(f.notices(t, "m-admin1")) + len(f.notices(t, f.beta)); n != 0 {
+		t.Fatalf("told after the demotion or the pin's removal: %d", n)
+	}
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, before: func() {
+		if _, err := f.rg.cp.st.DB().Exec(`UPDATE tenant SET status='disabled' WHERE slug='acme'`); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := f.rg.cp.st.SetMembershipRole(ctx, "m-admin1", "tenant_admin"); err != nil {
+		t.Fatal(err)
+	}
+	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
+	f.rg.check()
+	if n := len(f.notices(t, "m-admin1")); n != 0 {
+		t.Fatalf("told while the tenant was disabled: %d", n)
+	}
+}
+
+// A tenant that pins the version after a check found it gone is told at the next check; those
+// told before are not told again.
+func TestDeletedVersionNoticeReachesALaterPin(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	f.rg.check()
+	f.def(f.gammaID, "gamma-notion", "")
+	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
+	f.rg.check()
+	if a, b, g := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)), len(f.notices(t, f.gamma)); a != 1 || b != 1 || g != 1 {
+		t.Fatalf("acme %d, beta %d, gamma %d", a, b, g)
+	}
+}
+
+// A version the Registry offers again ends its deletion: deleted once more, it is told again.
+func TestDeletedVersionNoticeAfterTheVersionCameBack(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	cat := fresh(sv)
+	f := newDeletedFixture(t, cat)
+	f.rg.check()
+	for _, st := range []mcpcatalog.RegistryStatus{mcpcatalog.StatusActive, mcpcatalog.StatusDeleted} {
+		sv.Server.Status = st
+		*cat = *fresh(sv)
+		f.rg.clock = f.rg.clock.Add(statusCheckEvery)
+		f.rg.check()
+	}
+	if n := len(f.notices(t, "m-admin1")); n != 2 {
+		t.Fatalf("told %d times, want once per deletion", n)
 	}
 }
 

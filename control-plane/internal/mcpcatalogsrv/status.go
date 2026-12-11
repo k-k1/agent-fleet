@@ -112,9 +112,6 @@ type checkedRemote struct {
 // statusStore is what the checker needs of the store.
 type statusStore interface {
 	store.MCPCatalogStatusStore
-	// The deleted-version notice's recipients and its insert (deleted_notice.go).
-	ListMembersByTenant(ctx context.Context, tenantID string) ([]store.MemberInfo, error)
-	InsertNotification(ctx context.Context, n store.Notification) error
 	AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
 }
 
@@ -269,21 +266,24 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 	} else {
 		snap, rec.Version, rec.StartedAt, err = c.read(rctx, row.Name, row.Version)
 	}
-	// The outcome is recorded even when ctx ended meanwhile, or the row would be read again at
-	// once on the next tick.
-	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
-	defer wcancel()
-	// The read that first finds the version gone tells the tenants' administrators before it is
-	// recorded: a notice that failed leaves the row's status as it was, so the retry finds the
-	// same change and tells again (the notices' event ids keep that to once a recipient).
-	if rec.Version != nil && versionGone(rec.Version.Status) && !versionGone(row.Status) {
-		if nerr := c.noticeDeleted(wctx, row.MCPCatalogStatusKey, *rec.Version); nerr != nil {
-			log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
-			rec.Version, snap = nil, nil
-			if err == nil {
-				err = nerr
+	// Every read that finds the version gone tells the administrators not told yet (a pin made
+	// since the last check included); one that finds it offered ends the deletion. Each has its
+	// own bound, apart from the record's: the outcome is recorded whatever they did. A notice that
+	// failed fails the check, so the row is read again at the retry rather than the next day.
+	if rec.Version != nil {
+		nctx, ncancel := context.WithTimeout(context.WithoutCancel(ctx), noticeBudget)
+		if versionGone(rec.Version.Status) {
+			if nerr := c.noticeDeleted(nctx, row.MCPCatalogStatusKey, *rec.Version); nerr != nil {
+				log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
+				rec.Version, snap = nil, nil
+				if err == nil {
+					err = nerr
+				}
 			}
+		} else if ferr := c.st.ForgetMCPCatalogVersionGone(nctx, row.MCPCatalogStatusKey); ferr != nil {
+			log.Printf("mcp catalog status: %s@%s: forget the deletion: %v", row.Name, row.Version, ferr)
 		}
+		ncancel()
 	}
 	at := c.now()
 	next := at.Add(statusCheckEvery)
@@ -296,6 +296,10 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 		rec.Snapshot = string(snap)
 	}
 	rec.At, rec.NextAt = at.UnixMilli(), next.UnixMilli()
+	// The outcome is recorded even when ctx ended meanwhile, or the row would be read again at
+	// once on the next tick.
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), auditBudget)
+	defer wcancel()
 	if err := c.st.RecordMCPCatalogCheck(wctx, row.MCPCatalogStatusKey, rec); err != nil {
 		log.Printf("mcp catalog status: record %s@%s: %v", row.Name, row.Version, err)
 	}
