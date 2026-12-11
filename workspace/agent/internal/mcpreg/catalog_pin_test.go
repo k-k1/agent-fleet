@@ -27,7 +27,9 @@ type pinCP struct {
 	// pollDown and pinDown fail the poll or the pin check with a 503; throttle answers that many
 	// pin checks 429 first.
 	pollDown, pinDown bool
-	throttle          int
+	// noRoute answers the pin check 404, as a Control Plane from before the route does.
+	noRoute  bool
+	throttle int
 	// signAs signs the answers with another token; replay answers every check with this one.
 	signAs string
 	replay *livePinAnswer
@@ -85,6 +87,9 @@ func (c *pinCP) serve(w http.ResponseWriter, r *http.Request) {
 // answerPin writes the answer to an ask for id's pin with nonce; c.mu is held.
 func (c *pinCP) answerPin(w http.ResponseWriter, id, nonce string) {
 	switch {
+	case c.noRoute:
+		w.WriteHeader(http.StatusNotFound)
+		return
 	case c.pinDown:
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -755,4 +760,144 @@ func TestCatalogPinMovedHookIsSafeToSetWhileServing(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// A cache with no generation (from a Control Plane that sends none, or not yet polled since one
+// does) is pinned at 0 and checked like any other: no code is spent and nothing renewed unless
+// the Control Plane confirms it.
+func TestCatalogPinWithoutAGenerationIsChecked(t *testing.T) {
+	t.Run("an older Control Plane", func(t *testing.T) {
+		f, cp, d := pinEnv(t, 0)
+		cp.set(func(c *pinCP) { c.noRoute = true })
+		req := startReq(nil)
+		mustStart(t, d.ID, req)
+		sent := tokenRequests(f)
+		_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+		wantCode(t, err, OAuthErrCatalogPinUnconfirmed)
+		expire(t, d.ID)
+		if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinUnconfirmed) {
+			t.Fatalf("a renewal: %v", err)
+		}
+		if tokenRequests(f) != sent {
+			t.Fatalf("%d token requests", tokenRequests(f)-sent)
+		}
+	})
+	t.Run("a newer Control Plane before the poll", func(t *testing.T) {
+		f, cp, d := pinEnv(t, 0)
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 1) })
+		req := startReq(nil)
+		mustStart(t, d.ID, req)
+		sent := tokenRequests(f)
+		_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+		wantCode(t, err, OAuthErrCatalogPinMoved)
+		if tokenRequests(f) != sent || revokeCount(f) != 0 {
+			t.Fatalf("token requests %d, revocations %d", tokenRequests(f)-sent, revokeCount(f))
+		}
+	})
+	t.Run("a late retirement of generation 0", func(t *testing.T) {
+		f, cp, d := pinEnv(t, 0)
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 1) })
+		ended, err := catalogPinCheck(context.Background(), d, false)
+		if !errors.Is(err, ErrCatalogPinMoved) {
+			t.Fatal(err)
+		}
+		cp.set(func(c *pinCP) {
+			delete(c.live, d.ID)
+			c.defs = []ServerDef{pinnedAt(f, d.CatalogRef.Issuer, 1)}
+		})
+		if _, err := fetchTenant(); err != nil {
+			t.Fatal(err)
+		}
+		mustStart(t, d.ID, startReq(nil))
+		ended()
+		if pendingAuthCount() != 1 {
+			t.Fatal("the sign-in open at generation 1 ended")
+		}
+	})
+}
+
+// The poll revokes a pinned definition's grants only when the set it just got still pins it at
+// the same generation and issuer. A pin moved and then left out of the set (the row disabled,
+// deleted, or its headers no longer opening) confirms nothing: the grants go locally.
+func TestCatalogPinPollRevokesOnlyAConfirmedPin(t *testing.T) {
+	for name, c := range map[string]struct {
+		next    func(f *asFake, d ServerDef) []ServerDef
+		revokes int
+	}{
+		"left out after a move": {func(*asFake, ServerDef) []ServerDef { return nil }, 0},
+		"unpinned": {func(_ *asFake, d ServerDef) []ServerDef {
+			n := d
+			n.CatalogRef = nil
+			n.URL += "/other"
+			return []ServerDef{n}
+		}, 0},
+		"the same pin, another client": {func(f *asFake, d ServerDef) []ServerDef {
+			n := d
+			n.OAuthClient = &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp"}
+			return []ServerDef{n}
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			cp.set(func(p *pinCP) {
+				p.live[d.ID] = livePinFor(d, "https://as.b.example", 2)
+				p.defs = c.next(f, d)
+			})
+			res, err := fetchTenant()
+			if err != nil || len(res.EndedOAuth) != 1 {
+				t.Fatalf("%v %+v", err, res.EndedOAuth)
+			}
+			if err := EndTenantSignIn(context.Background(), res.EndedOAuth[0]); err != nil {
+				t.Fatal(err)
+			}
+			if grantsOf(t, d.ID) != 0 || revokeCount(f) != c.revokes {
+				t.Fatalf("grants %d, revocations %d, want %d", grantsOf(t, d.ID), revokeCount(f), c.revokes)
+			}
+		})
+	}
+}
+
+// An exchange whose pin the Control Plane moves while it is out, with a Disconnect from another
+// tab landing meanwhile: neither the Disconnect nor the dropped token revokes anything, though
+// the cache still holds the old pin.
+func TestCatalogPinMovedDuringTheExchangeAndADisconnectRevokesNothing(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	completeAfterExchange = func() {
+		completeAfterExchange = func() {}
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, "https://as.b.example", 2) })
+		if res, err := DisconnectOAuth(context.Background(), d.ID); err != nil || res.Revoked {
+			t.Errorf("%+v %v", res, err)
+		}
+	}
+	t.Cleanup(func() { completeAfterExchange = func() {} })
+	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if n := revokeCount(f); n != 0 {
+		t.Fatalf("%d revocations at the issuer the pin left", n)
+	}
+}
+
+// A Disconnect asks for the live pin under the locks, right before revoking: a move that
+// commits while it waits for a renewal of the grant to finish is seen.
+func TestCatalogPinDisconnectAsksAfterTheLocks(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	g := currentGrant(d.ID)
+	m := lockFor(grantKey(g))
+	m.Lock()
+	done := make(chan DisconnectResult, 1)
+	go func() {
+		res, err := DisconnectOAuth(context.Background(), d.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- res
+	}()
+	time.Sleep(100 * time.Millisecond) // the Disconnect is waiting for the grant's lock
+	cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, "https://as.b.example", 2) })
+	m.Unlock()
+	if res := <-done; res.Revoked || revokeCount(f) != 0 {
+		t.Fatalf("%+v, %d revocations", res, revokeCount(f))
+	}
 }

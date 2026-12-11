@@ -169,9 +169,11 @@ type pendingAuth struct {
 	// catalogGen the generation of its gate it was checked at (catalogGateT).
 	catalog    bool
 	catalogGen uint64
-	// pinGen is a catalog-pinned tenant definition's pin generation the sign-in was started at
-	// (pinGenOf), which the Control Plane must confirm before the code is spent; the grant
-	// records it.
+	// pinned: the definition was catalog-pinned (tenantPinned) when the sign-in started, so the
+	// Control Plane must confirm its pin before the code is spent. Not pinGen != 0: a cache from a
+	// Control Plane that sends no generation is pinned at 0, and is checked all the same.
+	pinned bool
+	// pinGen is the pin generation the sign-in was started at (pinGenOf); the grant records it.
 	pinGen int64
 }
 
@@ -760,7 +762,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		catalogGen: gen, pinGen: pinGenOf(d),
+		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d),
 		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
@@ -914,7 +916,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
 	// sign-in started at (pendingStillCovers held the cache to it above), asked as late as it can
 	// be: right before the exchange, under the gate (catalog_pin.go says what is left).
-	if p.pinGen != 0 {
+	if p.pinned {
 		d, err := Get(p.serverID)
 		if err != nil {
 			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
@@ -950,11 +952,17 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		}
 		return fail(http.StatusBadGateway, OAuthErrTokenExchange, "the authorization server refused the code ("+terr.code+")")
 	}
-	// A token got for a pin that moved meanwhile is dropped without a revocation, which would send
-	// it to the authorization server the pin left.
+	// A token that is not stored is revoked, for a pinned definition only on the Control Plane's
+	// confirmation, asked now, that the pin is still the sign-in's: the cache alone may be older
+	// than a move, and the revocation would send the token to the authorization server the pin
+	// left. Otherwise it is dropped here only.
 	dropUnstored := func(ctx context.Context, g secrets.MCPOAuthGrant) {
-		if p.pinGen != 0 {
-			if d, err := Get(p.serverID); err != nil || pinGenOf(d) != p.pinGen {
+		if p.pinned {
+			d, err := Get(p.serverID)
+			if err != nil || !tenantPinned(d) || d.CatalogRef.PinGen != p.pinGen {
+				return
+			}
+			if _, err := catalogPinCheck(ctx, d, false); err != nil {
 				return
 			}
 		}

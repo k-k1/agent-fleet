@@ -255,10 +255,11 @@ type EndedOAuth struct {
 	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
 	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
-	// PinMoved: the definition had a catalog pin and the new set pins it elsewhere (another
-	// generation). Its Removed grants are retired without a revocation, which would send their
-	// tokens to the authorization server the pin left (catalog_pin.go).
-	PinMoved bool
+	// PinUnconfirmed: the definition was catalog-pinned and the new set does not pin it at the
+	// same generation and issuer (moved, unpinned, or left out: gone, disabled, or headers that
+	// do not open). Its Removed grants are retired without a revocation: nothing confirms that
+	// their authorization server is still the pin's (catalog_pin.go).
+	PinUnconfirmed bool
 	// Removed are, for a definition with a catalog reference before or after the change, the own
 	// grants the poll ended, chosen when it applied the change and retired with the set it wrote
 	// (tenantCache.Retired): they serve nothing from then on, across a later poll and a restart
@@ -285,15 +286,16 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 			continue
 		}
 		n, ok := now[p.ID]
-		pinMoved := ok && p.CatalogRef != nil && n.CatalogRef != nil && catalogIssuerMoved(p.CatalogRef, n.CatalogRef)
+		pinUnconfirmed := tenantPinned(p) && !(ok && tenantPinned(n) && n.CatalogRef.PinGen == p.CatalogRef.PinGen &&
+			issuerEquivalent(n.CatalogRef.Issuer, p.CatalogRef.Issuer))
 		if !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
 			g := grantGroup(p)
 			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g],
-				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil), PinMoved: pinMoved})
+				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil), PinUnconfirmed: pinUnconfirmed})
 			continue
 		}
 		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
-			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, PinMoved: pinMoved})
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, PinUnconfirmed: pinUnconfirmed})
 		}
 	}
 	return out
@@ -316,7 +318,7 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 		// The grants were chosen and taken out when the poll applied the change: a sign-in made
 		// since is the definition's new one and stays, and so does one open now.
 		for _, g := range e.Removed {
-			if !e.PinMoved {
+			if !e.PinUnconfirmed {
 				revokeUnstored(ctx, g)
 			}
 		}

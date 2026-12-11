@@ -22,17 +22,22 @@ package mcpreg
 //     it (ErrCatalogPinMoved), retires this definition's own grants of the generation it found
 //     stale, and asks for a poll so the cache catches up. Only that generation: a slow check must
 //     not take a newer sign-in with it.
-//   - A grant whose pin moved is retired locally, never revoked: a revocation sends its refresh
-//     token and the client's credentials to the authorization server the pin left. The same holds
-//     for the poll (EndedOAuth.PinMoved), for a sign-in whose pin moved during its exchange, and
-//     for a member's Disconnect, which revokes only once the live pin is confirmed.
+//   - Nothing of a pinned definition's grant goes to its authorization server on the cache's word
+//     alone: a revocation sends the refresh token and the client's credentials too. The refused
+//     renewal's retirement is local; the poll revokes only grants the set it just got still pins
+//     at the same generation and issuer (EndedOAuth.PinUnconfirmed); an unstored token after an
+//     exchange and a member's Disconnect revoke only on a live answer asked right before the
+//     revocation. Each such answer has the one-moment limit below.
+//   - "Pinned" is tenantPinned, never a generation other than 0: a cache from a Control Plane
+//     that sends no generation is pinned at 0 and checked like any other.
 //   - A grant serves only the generation it was made under (grantApplies), and a poll that
 //     brings another generation ends the grants of the old one (catalogIssuerMoved,
 //     endingGrants): generations never repeat, so a grant from the first A never serves the second.
 //
 // The check is an answer about one moment, not a lock on the Control Plane. An ask that read the
-// old pin, and the exchange or renewal it lets through, can straddle a confirmation that commits
-// after the answer was signed: that one request still goes to the old authorization server. The
+// old pin, and the exchange, renewal or revocation it lets through, can straddle a confirmation
+// that commits after the Control Plane read the row: that one request still goes to the old
+// authorization server. The
 // check is placed right before the send (under the definition's gate) to keep that span short; a
 // cutoff exact to the commit is not something this design gives.
 //
@@ -236,7 +241,7 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 			return member && g.Group == "" && g.CatalogPinGen == stale
 		}
 		if _, err := disconnectWhere(context.WithoutCancel(ctx), d.ID, "", own,
-			disconnectOpt{local: true, pinGen: stale}); err != nil {
+			disconnectOpt{local: true, byPinGen: true, pinGen: stale}); err != nil {
 			log.Printf("mcp oauth: %s: retiring the grants of the moved pin: %v", d.ID, err)
 		}
 	}
