@@ -101,6 +101,8 @@ type confirmSubject struct {
 	ReadAt    string `json:"readAt,omitempty"`
 	Issuer    string `json:"issuer,omitempty"`
 	NoOAuth   bool   `json:"noOAuth,omitempty"`
+	// IssuerCheck is the comparison shown with the confirmation.
+	IssuerCheck issuerCheckWire `json:"issuerCheck"`
 	// PrevIssuer and PrevNoOAuth are an adopted definition's pin before the adoption.
 	PrevIssuer  string `json:"prevIssuer,omitempty"`
 	PrevNoOAuth bool   `json:"prevNoOAuth,omitempty"`
@@ -153,13 +155,24 @@ type catalogRef struct {
 	VerdictAt   string `json:"verdictAt,omitempty"`
 }
 
+// issuerCheckWire is how the issuer the test selected compared with mcporigin's observation
+// (ADR 0150 decision 5), as the Console shows it: the comparison (mcpcatalog.IssuerComparison),
+// and the observation compared with, redacted as published, and when mcporigin read it. Both are
+// empty when mcporigin observed no issuer.
+type issuerCheckWire struct {
+	Comparison     string `json:"comparison"`
+	ObservedIssuer string `json:"observedIssuer,omitempty"`
+	ObservedAt     string `json:"observedAt,omitempty"`
+}
+
 // distributeWire is the distribution's answer.
 type distributeWire struct {
-	Server  distributedServer `json:"server"`
-	Probe   json.RawMessage   `json:"probe"`
-	Badge   badgeWire         `json:"badge"`
-	Adopted bool              `json:"adopted,omitempty"`
-	Egress  []EgressProposal  `json:"egress"`
+	Server      distributedServer `json:"server"`
+	Probe       json.RawMessage   `json:"probe"`
+	IssuerCheck issuerCheckWire   `json:"issuerCheck"`
+	Badge       badgeWire         `json:"badge"`
+	Adopted     bool              `json:"adopted,omitempty"`
+	Egress      []EgressProposal  `json:"egress"`
 }
 
 // confirmAnswer is the 409 mcp_catalog_confirm body: the error envelope, the confirmation to
@@ -172,9 +185,10 @@ type confirmAnswer struct {
 	// Target is the reference the confirmation writes, as read and tested for it: the Console
 	// shows this, not what its list showed earlier. Pinned is an adopted definition's reference
 	// now, so an issuer the adoption moves is shown from and to.
-	Target catalogRef      `json:"target"`
-	Pinned *catalogRef     `json:"pinned,omitempty"`
-	Probe  json.RawMessage `json:"probe,omitempty"`
+	Target      catalogRef      `json:"target"`
+	Pinned      *catalogRef     `json:"pinned,omitempty"`
+	IssuerCheck issuerCheckWire `json:"issuerCheck"`
+	Probe       json.RawMessage `json:"probe,omitempty"`
 }
 
 // distribute is POST /api/admin/tenants/{slug}/mcp-catalog/distribute (ADR 0150 decisions 5, 6).
@@ -335,6 +349,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		}
 		shown := b
 		hostDiffers := p.IssuerCompared && !p.IssuerHostAgrees
+		check := issuerCheckOf(v, p)
 		if hostDiffers {
 			shown = mcpcatalog.BadgeInfo{Badge: mcpcatalog.BadgeWarning}
 		}
@@ -349,7 +364,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 		if need {
 			subj := confirmSubject{Tenant: t.ID, Admin: ident.ID, Mode: "create", Target: in.DefName, Label: in.Label,
 				Kinds: in.Kinds, Registry: a.cat.Registry(), Name: s.Name, Version: s.Version, Index: rem.Index, URL: rem.URL,
-				Badge: string(shown.Badge), Reason: reason, Issuer: p.Issuer, NoOAuth: p.NoOAuth}
+				Badge: string(shown.Badge), Reason: reason, Issuer: p.Issuer, NoOAuth: p.NoOAuth, IssuerCheck: check}
 			if adopt {
 				subj.Mode, subj.Target, subj.Revision = "adopt", in.AdoptID, revision
 				subj.PrevIssuer, subj.PrevNoOAuth = prev.Issuer, prev.NoOAuth
@@ -369,7 +384,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusConflict, confirmAnswer{
 					Error:   errorDetail{Code: codeConfirm, Message: "confirm distributing this server: send the token back"},
 					Confirm: confirmWire{Badge: string(shown.Badge), Reason: reason, Token: a.confirmToken(subj, a.clock())},
-					Badge:   bw, Issuer: p.Issuer, Probe: p.Probe,
+					Badge:   bw, Issuer: p.Issuer, Probe: p.Probe, IssuerCheck: check,
 					Target: catalogRef{Registry: a.cat.Registry(), Name: s.Name, Version: s.Version, RemoteIndex: rem.Index,
 						URL: rem.URL, Issuer: p.Issuer, NoOAuth: p.NoOAuth}, Pinned: pinnedOf(adopt, prev)})
 				return
@@ -393,7 +408,7 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, aerr)
 			return
 		}
-		a.distributed(ctx, w, ident, mv, s, rem, shown, bw, v, judged, confirmed, adopt, row, p)
+		a.distributed(ctx, w, ident, mv, s, rem, shown, bw, v, judged, confirmed, adopt, row, p, check)
 	})
 }
 
@@ -404,9 +419,9 @@ func (a api) distribute(w http.ResponseWriter, r *http.Request) {
 // Control Plane computed and the administrator confirmed, "" when none was needed.
 func (a api) distributed(ctx context.Context, w http.ResponseWriter, ident store.Identity, mv store.MembershipView,
 	s mcpcatalog.RegistryServer, rem mcpcatalog.RegistryRemote, shown mcpcatalog.BadgeInfo, bw badgeWire, v *mcpcatalog.Verdict,
-	judged bool, confirmed string, adopt bool, row store.MCPServerRow, p agentProbeAnswer) {
+	judged bool, confirmed string, adopt bool, row store.MCPServerRow, p agentProbeAnswer, check issuerCheckWire) {
 	c := row.Catalog
-	out := distributeWire{Probe: p.Probe, Badge: bw, Adopted: adopt, Egress: []EgressProposal{},
+	out := distributeWire{Probe: p.Probe, IssuerCheck: check, Badge: bw, Adopted: adopt, Egress: []EgressProposal{},
 		Server: distributedServer{ID: row.ID, Name: row.Name, Revision: row.Revision, URL: row.URL, Auth: row.Auth,
 			CatalogRef: catalogRef{Registry: c.Registry, Name: c.Name, Version: c.Version, RemoteIndex: c.RemoteIndex,
 				URL: c.URL, Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt}}}
@@ -551,4 +566,24 @@ func pinnedOf(adopt bool, c store.MCPServerCatalog) *catalogRef {
 	}
 	return &catalogRef{Registry: c.Registry, Name: c.Name, Version: c.Version, RemoteIndex: c.RemoteIndex, URL: c.URL,
 		Issuer: c.Issuer, NoOAuth: c.NoOAuth, VerdictAt: c.VerdictAt}
+}
+
+// issuerCheckOf is the Agent's comparison of the selected issuer with mcporigin's observation in v,
+// with that observation. The Agent compared (internal/mcpreg); a host it said agrees is the same
+// host, one it said does not is another, and none is not compared.
+func issuerCheckOf(v *mcpcatalog.Verdict, p agentProbeAnswer) issuerCheckWire {
+	c := issuerCheckWire{Comparison: string(mcpcatalog.IssuerNotCompared)}
+	switch {
+	case p.IssuerCompared && p.IssuerHostAgrees:
+		c.Comparison = string(mcpcatalog.IssuerSameHost)
+	case p.IssuerCompared:
+		c.Comparison = string(mcpcatalog.IssuerDifferentHost)
+	}
+	if v != nil && v.Auth.Issuer != "" {
+		c.ObservedIssuer = v.Auth.Issuer
+		if v.ReadAt != nil {
+			c.ObservedAt = v.ReadAt.UTC().Format(time.RFC3339)
+		}
+	}
+	return c
 }

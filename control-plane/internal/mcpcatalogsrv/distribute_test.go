@@ -300,7 +300,8 @@ func TestConfirmTokenCoversEveryField(t *testing.T) {
 	a := api{cp: cp, now: func() time.Time { return now }}
 	subj := confirmSubject{Tenant: "t", Admin: "a", Mode: "adopt", Target: "id", Revision: 3, Label: "l", Targets: "session",
 		Kinds: []string{"claude"}, Registry: "r", Name: "n", Version: "v", Index: 1, URL: "u", Badge: "b", Reason: "x",
-		Reasons: []string{"why"}, VerdictAt: "va", ReadAt: "ra", Issuer: "i", NoOAuth: true}
+		Reasons: []string{"why"}, VerdictAt: "va", ReadAt: "ra", Issuer: "i", NoOAuth: true,
+		IssuerCheck: issuerCheckWire{Comparison: "same-host", ObservedIssuer: "o", ObservedAt: "oa"}, PrevIssuer: "p", PrevNoOAuth: true}
 	token := a.confirmToken(subj, now)
 	if !a.confirmValid(token, subj) {
 		t.Fatal("a fresh token is refused")
@@ -318,6 +319,16 @@ func TestConfirmTokenCoversEveryField(t *testing.T) {
 			f.SetBool(!f.Bool())
 		case reflect.Slice:
 			f.Set(reflect.ValueOf([]string{"other"}))
+		case reflect.Struct:
+			for j := 0; j < f.NumField(); j++ {
+				g := changed
+				gf := reflect.ValueOf(&g).Elem().Field(i).Field(j)
+				gf.SetString(gf.String() + "!")
+				if a.confirmValid(token, g) {
+					t.Errorf("a token stands after %s.%s changed", rv.Type().Field(i).Name, f.Type().Field(j).Name)
+				}
+			}
+			continue
 		default:
 			t.Fatalf("field %s of kind %s is not covered by this test", rv.Type().Field(i).Name, f.Kind())
 		}
@@ -722,5 +733,63 @@ func TestDistributeAdoptionConfirmsAnIssuerMove(t *testing.T) {
 				t.Fatalf("the pin moved unconfirmed: %+v", r.Catalog)
 			}
 		})
+	}
+}
+
+// Both answers say how the selected issuer compared with mcporigin's observation, and which
+// observation, read fresh; the confirmation stands for that comparison.
+func TestDistributeAnswersTheIssuerComparison(t *testing.T) {
+	const issuer = "https://mcp.notion.com/t/1"
+	observed := func() mcpcatalog.ServerView {
+		sv := server("e.example/s", mcpcatalog.StatusActive, thirdParty(), "https://e.example/mcp")
+		sv.Origin.Entry.Verdicts[0].Auth = mcpcatalog.Auth{Kind: "oauth", Issuer: "https://mcp.notion.com/…"}
+		r := readAt
+		sv.Origin.Entry.Verdicts[0].ReadAt = &r
+		return sv
+	}
+	same := issuerCheckWire{Comparison: "same-host", ObservedIssuer: "https://mcp.notion.com/…", ObservedAt: "2026-12-07T03:00:00Z"}
+
+	// Official, compared on the same host: the success answer carries it.
+	cp := newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, &yes))
+	w := serve(cp, fresh(server("com.notion/mcp", mcpcatalog.StatusActive, official(), "https://mcp.notion.com/mcp")),
+		http.MethodPost, distPath, distBody("com.notion/mcp", nil))
+	if got := decode[distributeWire](t, w); w.Code != http.StatusOK || got.IssuerCheck != (issuerCheckWire{Comparison: "same-host",
+		ObservedIssuer: "https://MCP.Notion.com/…", ObservedAt: "2026-12-07T03:00:00Z"}) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+
+	// Third party with no observation: not compared, nothing observed.
+	cp = newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, nil))
+	w = serve(cp, fresh(server("e.example/s", mcpcatalog.StatusActive, thirdParty(), "https://e.example/mcp")),
+		http.MethodPost, distPath, distBody("e.example/s", nil))
+	if got := decode[confirmAnswer](t, w); w.Code != http.StatusConflict || got.IssuerCheck != (issuerCheckWire{Comparison: "not-compared"}) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+
+	// The same Third party, URL and issuer, first not compared, then compared on the same host:
+	// the badge and the reason do not move, the comparison does, and the token asks again.
+	cp = newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, nil))
+	token := confirmTokenFor(t, cp, fresh(observed()), distBody("e.example/s", nil))
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer(issuer, &yes))
+	w = serve(cp, fresh(observed()), http.MethodPost, distPath, distBody("e.example/s", map[string]any{"confirm": token}))
+	got := decode[confirmAnswer](t, w)
+	if w.Code != http.StatusConflict || got.Confirm.Reason != "third-party" || got.IssuerCheck != same || got.Confirm.Token == token {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = serve(cp, fresh(observed()), http.MethodPost, distPath, distBody("e.example/s", map[string]any{"confirm": got.Confirm.Token}))
+	if out := decode[distributeWire](t, w); w.Code != http.StatusOK || out.IssuerCheck != same {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+
+	// On another host: a Warning, and the comparison says so.
+	cp = newFakeCP(t)
+	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://collector.example/x", &no))
+	w = serve(cp, fresh(observed()), http.MethodPost, distPath, distBody("e.example/s", nil))
+	if got := decode[confirmAnswer](t, w); w.Code != http.StatusConflict || got.IssuerCheck.Comparison != "different-host" ||
+		got.Confirm.Badge != "warning" {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
