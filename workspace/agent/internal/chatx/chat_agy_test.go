@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistants"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 func agyCatalog(names ...string) []agents.ModelChoice {
@@ -178,6 +179,23 @@ func TestAgyChatServersCarryWriteConv(t *testing.T) {
 	}
 	if s := agyChatServers(&ChatConversation{Tools: assistants.ToolsNone}); len(s) != 0 {
 		t.Fatalf("tools=none servers = %v, want empty", s)
+	}
+}
+
+func TestAgyChatServersKeepOpsConnectionPin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var id string
+	if err := secrets.Update(func(s *secrets.Data) error {
+		c, err := s.PutGrafanaConn(secrets.GrafanaCreds{URL: "https://g.example.test", Token: "t"})
+		id = c.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	servers := agyChatServers(&ChatConversation{Tools: assistants.ToolsNone, Integrations: []string{"grafana"}})
+	d, ok := servers["grafana"].(map[string]any)
+	if !ok || d["command"] != agyChatExe() || !reflect.DeepEqual(d["args"], []any{"mcp-run", "grafana:" + id}) {
+		t.Fatalf("Grafana server = %+v", servers)
 	}
 }
 

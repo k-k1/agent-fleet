@@ -1576,16 +1576,15 @@ var agyChatExe = paths.ExePath
 // a builtin's mcp-run wrapper in particular resolves the encrypted store from HOME.
 //
 // agy is the one provider whose command is NOT this binary: the chat runs from an
-// isolated HOME, so the exe is resolved separately (agyChatExe). Registry-registered
-// servers carry their own absolute command and are unaffected — only the builtins,
-// which the registry defines as `<this binary> mcp-run <id>`, need rewriting.
+// isolated HOME, so the exe for builtins is resolved separately (agyChatExe). Keep
+// the registry's args, which may bind a builtin to a specific connection.
 func agyChatServers(c *ChatConversation) map[string]any {
 	exe := agyChatExe()
 	env := map[string]any{"HOME": homeDir()}
 	defs := c.mcpServersFor(session.KindAgy)
 	for i, d := range defs {
-		if runArgs, ok := mcpreg.BuiltinRunArgs(d.ID); ok {
-			defs[i].Command, defs[i].Args = exe, runArgs
+		if d.Origin == mcpreg.OriginBuiltin {
+			defs[i].Command = exe
 		}
 	}
 	servers := mcpreg.AgyServers(defs, map[string]string{"HOME": homeDir()})

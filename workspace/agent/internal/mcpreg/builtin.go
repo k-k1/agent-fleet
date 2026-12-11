@@ -197,9 +197,8 @@ func builtinRunArgsFor(id string, spec builtinSpec) []string {
 	return append(args, BrowserUnavailableArgs()...)
 }
 
-// BuiltinRunArgs returns the subcommand args that launch a builtin's MCP server.
-// Callers supply the executable themselves because it is not always this binary's
-// own path: agy's chat runs from an isolated HOME and needs its own resolved exe.
+// BuiltinRunArgs resolves launch args from an id alone. An aggregate ops id contains
+// no connection information. Use the registry definition's args when launching it.
 func BuiltinRunArgs(id string) ([]string, bool) {
 	if tool, conn, ok := SplitOpsConnID(id); ok && conn != "" {
 		return []string{"mcp-run", tool + ":" + conn}, true

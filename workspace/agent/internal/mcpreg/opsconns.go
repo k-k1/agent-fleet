@@ -8,13 +8,10 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
-// A member can hold several Grafana, CloudWatch, AWS and Zabbix connections (#5778, #6132), and each becomes
-// a server of its own, so the model picks an instance or an account by the server's name.
-//
-// With one connection the tool's server is exactly what it was before: id and name
-// `grafana`, launched as `mcp-run grafana`. With two or more each connection is a server with
-// id `grafana:<conn id>`, name `grafana-<label>` and `mcp-run grafana:<conn id>`, which fails
-// rather than falls back when the connection is gone.
+// Each Grafana, CloudWatch, AWS and Zabbix connection gets its own server. With one
+// connection the registry id and name stay `grafana`. With several, the registry id is
+// `grafana:<conn id>` and the name is `grafana-<label>`. Every launch uses the connection
+// id so a stale definition fails if the connection has been removed.
 //
 // An assistant that holds the bare tool id (the SRE Assistant holds `grafana`) gets every
 // connection of that tool; one that holds `grafana:<conn id>` gets that connection alone, under
@@ -67,43 +64,40 @@ func opsConns(s *secrets.Data, tool string) []opsConn {
 	return out
 }
 
-// opsConnDefs is builtinDefs for a tool with two or more connections: one ready server per
-// connection. ok=false leaves a tool with one connection or none to the single-server path,
-// which keeps the id, name and launch it always had.
+// opsConnDefs supplies one server per ready connection for tools with connection ids.
 //
-// A name is never one of others (the tenant's and the member's servers, lowercased): two
-// servers under one name make codex's config.toml unreadable, and compose would hide the
-// member's own. Such a connection is named after its id as well (opsServerName).
+// Names derived from connection labels avoid the tenant's and member's server names.
+// Two servers under one name make Codex's config.toml unreadable.
 func opsConnDefs(s *secrets.Data, tool string, spec builtinSpec, others map[string]bool) (defs []ServerDef, ok bool) {
 	if !opsTools[tool] {
 		return nil, false
 	}
 	conns := opsConns(s, tool)
-	if len(conns) < 2 {
-		return nil, false
-	}
 	chosen := map[string]bool{}
 	for _, c := range conns {
 		if !c.ready {
 			continue
 		}
-		// A label is required once there are two (the Agent API refuses less); a hand-edited
-		// store without one still gets a unique name from the id.
-		name := opsServerName(tool, c.meta, func(n string) bool { return others[n] || chosen[n] })
-		chosen[name] = true
-		id := tool + ":" + c.meta.ID
-		suffix := c.meta.Label
-		if suffix == "" {
-			suffix = c.meta.ID
+		launchID := tool + ":" + c.meta.ID
+		id, name, label := tool, tool, spec.label
+		if len(conns) > 1 {
+			id = launchID
+			name = opsServerName(tool, c.meta, func(n string) bool { return others[n] || chosen[n] })
+			chosen[name] = true
+			suffix := c.meta.Label
+			if suffix == "" {
+				suffix = c.meta.ID
+			}
+			label += " (" + suffix + ")"
 		}
 		defs = append(defs, ServerDef{
 			ID:        id,
 			Name:      name,
-			Label:     spec.label + " (" + suffix + ")",
+			Label:     label,
 			Origin:    OriginBuiltin,
 			Transport: TransportStdio,
 			Command:   paths.ConfigExePath(),
-			Args:      []string{"mcp-run", id},
+			Args:      []string{"mcp-run", launchID},
 			Enabled:   true,
 			Targets:   builtinTargets(spec),
 		})
@@ -139,9 +133,8 @@ const maxServerName = 48
 // SelectIntegrations resolves an assistant's integration ids against the servers it may attach
 // (avail, keyed by registry id), in the order given and without duplicates. Beside an exact id,
 // a bare multi-connection tool id stands for every connection of that tool, and
-// `<tool>:<conn id>` finds that connection while it is the tool's only one and its server is
-// named after the tool (launched by that id). An id that resolves to nothing is left out, as an unconfigured builtin
-// always was.
+// `<tool>:<conn id>` can also find a connection whose only server is named after the tool.
+// An id that resolves to nothing is left out.
 func SelectIntegrations(avail map[string]ServerDef, ids []string, s *secrets.Data) []ServerDef {
 	var out []ServerDef
 	seen := map[string]bool{}
@@ -171,10 +164,7 @@ func SelectIntegrations(avail map[string]ServerDef, ids []string, s *secrets.Dat
 		}
 		if d, ok := avail[tool]; ok {
 			if cs := opsConns(s, tool); len(cs) == 1 && cs[0].meta.ID == conn {
-				// Same server and name, launched by the picked id: should that connection be
-				// replaced before the spawn, the launch fails rather than opens the new one.
 				d.ID = id
-				d.Args = []string{"mcp-run", id}
 				add(d)
 			}
 		}

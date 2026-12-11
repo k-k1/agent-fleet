@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -31,6 +32,46 @@ func TestPickOpsConn(t *testing.T) {
 	}
 	if _, _, err := pickOpsConn("Grafana", "", []secrets.GrafanaCreds{}, grafanaMeta); err == nil || !strings.Contains(err.Error(), "no Grafana connection configured") {
 		t.Fatalf("no connections: %v", err)
+	}
+}
+
+func TestStaleGrafanaLaunchRejectsReplacedConnection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := secrets.Update(func(s *secrets.Data) error {
+		// A connection created before ids were stored still needs an explicit launch target.
+		s.Grafana = &secrets.GrafanaCreds{URL: "https://prod.example.test", Token: "t"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := mcpreg.AssistantServers("", []string{mcpreg.BuiltinGrafana})
+	if err != nil || len(defs) != 1 || len(defs[0].Args) != 2 || defs[0].Args[0] != "mcp-run" {
+		t.Fatalf("initial Grafana definition = %+v, %v", defs, err)
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		if _, err := s.PutGrafanaConn(secrets.GrafanaCreds{
+			OpsConnMeta: secrets.OpsConnMeta{Label: "stg"}, URL: "https://stg.example.test", Token: "t",
+		}); err != nil {
+			return err
+		}
+		if !s.RemoveGrafanaConn(secrets.PrimaryOpsConnID) {
+			t.Fatal("original connection was missing")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, id, err := parseMCPRunTarget(defs[0].Args[1])
+	if err != nil || provider != mcpreg.BuiltinGrafana {
+		t.Fatalf("stale launch target = %q, %q, %v", provider, id, err)
+	}
+	got, _, err := pickOpsConn("Grafana", id, s.GrafanaConns(), grafanaMeta)
+	if want := `no Grafana connection with id "` + secrets.PrimaryOpsConnID + `"`; err == nil || !strings.Contains(err.Error(), want) || got.URL != "" {
+		t.Fatalf("stale target %q selected %q, error = %v", defs[0].Args[1], got.URL, err)
 	}
 }
 
