@@ -211,6 +211,13 @@ func TestRateLimitModalDismissed(t *testing.T) {
 	}
 }
 
+func TestModalActiveWithLowercaseQuestionFooter(t *testing.T) {
+	const frame = "  Ask · Pick one\n\n  Pick one\n  ❯ 1. A\n       Option A\n    2. B\n       Option B\n\n  ↑/↓ to navigate · enter to select · esc to cancel"
+	if !modalActive(frame) {
+		t.Fatal("the current AskUserQuestion footer must count as a modal")
+	}
+}
+
 func TestRateLimitModalLowercaseFooter(t *testing.T) {
 	const options = "  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Upgrade your plan\n\n"
 	const frame = options + "  enter to confirm · esc to cancel\n"

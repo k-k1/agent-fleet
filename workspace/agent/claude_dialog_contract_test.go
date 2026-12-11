@@ -67,7 +67,7 @@ func TestClaudeDialogContractLive(t *testing.T) {
 		})
 		if !ok {
 			t.Fatalf("no permission dialog the production parser reads appeared within %s (the model never ran Bash, "+
-				"or the dialog changed shape: ParsePermissionMenu anchors on a footer line starting with \"Esc to cancel\" "+
+				"or the dialog changed shape: ParsePermissionMenu expects a permission footer with a cancel hint "+
 				"and a \"Do you want to\" question above row 1)\nModalActive=%v\npane:\n%s",
 				dialogWait, tmuxx.ModalActive(meta.Name), tmuxx.CapturePane(tn))
 		}

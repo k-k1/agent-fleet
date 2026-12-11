@@ -853,7 +853,7 @@ func composerEmpty(s string) bool {
 // caught by "to approve" instead. Mostly redundant now that idle requires the footer strip
 // (a dialog replaces it), but kept as defence in depth.
 var modalMarkers = []string{
-	"Enter to select", "Esc to cancel", "to approve",
+	"Enter to select", "enter to select", "Esc to cancel", "esc to cancel", "to approve",
 	"Do you want to", "Would you like to proceed", "Ready to submit",
 }
 
@@ -891,12 +891,7 @@ func atIdlePrompt(s string) bool {
 	if spinnerActive(s) {
 		return false
 	}
-	for _, m := range modalMarkers {
-		if strings.Contains(s, m) {
-			return false
-		}
-	}
-	return atPromptFooter(s)
+	return !modalActive(s) && atPromptFooter(s)
 }
 
 // rateLimitOptionRe matches the usage-limit menu's numbered option lines. claude draws it
