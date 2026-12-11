@@ -39,6 +39,9 @@ var noticeTenants = 200
 // not a failure: it spends none of the row's retries.
 const noticeAgain = 15 * time.Minute
 
+// noticeTenantBudget bounds one tenant's telling within noticeBudget.
+var noticeTenantBudget = 2 * time.Second
+
 // noticeBudget bounds one row's notices, apart from the write that records the check: a slow
 // store must not leave the check unrecorded and due again at once.
 var noticeBudget = 10 * time.Second
@@ -104,11 +107,16 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 		// The delivery record decides who is told; the event id only has to be new for each telling,
 		// so a deletion told again after the version came back is not taken for the first one.
 		eventID := fmt.Sprintf("%s:%s:%s:%d", noticeKindDeleted, versionID, tid, at)
-		if _, err := c.st.TellMCPCatalogVersionGone(ctx, key, tid, at, func(string) store.Notification {
+		// One tenant's slow telling must not spend the whole deadline: tenants are taken in the same
+		// order on every retry, so those after it would never be reached.
+		tctx, tcancel := context.WithTimeout(ctx, noticeTenantBudget)
+		_, err = c.st.TellMCPCatalogVersionGone(tctx, key, tid, at, func(string) store.Notification {
 			return store.Notification{EventID: eventID, Kind: noticeKindDeleted, TargetType: "mcp-catalog-version",
 				TargetID: key.Name + "@" + key.Version, DisplayName: key.Name + " " + key.Version, Payload: string(payload),
 				CreatedAt: store.NowTS()}
-		}); err != nil {
+		})
+		tcancel()
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

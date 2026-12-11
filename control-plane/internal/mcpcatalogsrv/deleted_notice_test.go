@@ -193,6 +193,8 @@ type failingTells struct {
 	recordFail int
 	// tells counts the tells of 1.0.0 attempted.
 	tells int
+	// slowTenant makes that tenant's tells wait for their context.
+	slowTenant string
 }
 
 func (s *failingTells) RecordMCPCatalogCheck(ctx context.Context, key store.MCPCatalogStatusKey, c store.MCPCatalogCheck) error {
@@ -218,6 +220,10 @@ func (s *failingTells) TellMCPCatalogVersionGone(ctx context.Context, key store.
 		return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
 	}
 	s.tells++
+	if tenantID == s.slowTenant {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	if s.block {
 		<-ctx.Done()
 		return 0, ctx.Err()
@@ -431,5 +437,26 @@ func TestDeletedVersionNoticeCountsEveryDefinition(t *testing.T) {
 	}
 	if len(p.Servers) != noticeDeletedServers || p.ServerCount != noticeDeletedServers+1 {
 		t.Fatalf("%d servers named, %d counted", len(p.Servers), p.ServerCount)
+	}
+}
+
+// A tenant whose telling hangs spends its own bound, not the check's: the tenants after it are
+// told in the same check.
+func TestDeletedVersionNoticeSlowTenantDoesNotStarveTheRest(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	acme, ok, err := f.rg.cp.st.GetTenantBySlug(context.Background(), "acme")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, slowTenant: acme.ID}
+	defer func(b, tb time.Duration) { noticeBudget, noticeTenantBudget = b, tb }(noticeBudget, noticeTenantBudget)
+	noticeBudget, noticeTenantBudget = 2*time.Second, 100*time.Millisecond
+	f.rg.check()
+	if a, b := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)); a != 0 || b != 1 {
+		t.Fatalf("acme %d, beta %d: want beta told past the slow acme", a, b)
+	}
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Failures != 1 {
+		t.Fatalf("the slow tenant should fail the check for its retry: %+v", r)
 	}
 }
