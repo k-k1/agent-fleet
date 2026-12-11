@@ -474,6 +474,7 @@ func (q *TurnQueue) DiscardUnconfirmedStart(t *Taken, discard *Discard) *Discard
 		return q.keepDiscard(DiscardUnconfirmed, []TurnInput{t.In})
 	}
 	item := q.discardItem(t.In, DropDeliveryUnconfirmed)
+	discard.Reason = DiscardUnconfirmed
 	discard.Items = append([]QueueItem{item}, discard.Items...)
 	q.discards[len(q.discards)-1] = *discard
 	return discard

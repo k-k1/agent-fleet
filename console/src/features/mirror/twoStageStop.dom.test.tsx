@@ -393,6 +393,23 @@ describe("queued bubbles", () => {
 });
 
 describe("discard notice", () => {
+  it("warns that an unconfirmed prompt may have reached Muse and restores it without sending", async () => {
+    const d = M.idle_after_a_second_stop.discardedInputs[0];
+    const prompt = d.items.find((item: Json) => item.origin.kind === "member");
+    messages = {
+      status: "idle",
+      messages: [],
+      discardedInputs: [{ ...d, reason: "delivery_unconfirmed", items: [prompt] }],
+    };
+    turn = () => answer(T.dismiss_discard);
+    await mount();
+    expect($(".mirror-discard")!.textContent).toMatch(/Muse に届いている可能性|may already have reached Muse/);
+    expect($(".mirror-discard")!.textContent).toMatch(/再送する前に会話履歴を確認|Check the transcript before sending/);
+    await click($(".md-restore"));
+    expect(composer()!.value).toBe("look at this");
+    expect(turnBodies).toEqual([{ op: "dismiss_discard", id: d.id }]);
+  });
+
   it("counts what was discarded, lists other origins, and restores the member's input one at a time", async () => {
     messages = { status: "idle", messages: [], ...M.idle_after_a_second_stop };
     turn = (b) => answer(b.op === "dismiss_discard" ? T.dismiss_discard : T.interrupt_first);
