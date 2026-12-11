@@ -912,6 +912,40 @@ func checkMCPServerCatalogIssuerReport(t *testing.T, st *SQL) {
 	if a := audits(); len(a) != 2 {
 		t.Fatalf("audits %v", a)
 	}
+	// A pending issuer already held is acknowledged only under the same eligibility as a write: not
+	// for a report of another generation, not once the definition is disabled.
+	if report(mid, cur.Catalog.PinGen, "https://as.example/next") || report(mid, cur.Catalog.PinGen+2, "https://as.example/next") {
+		t.Fatal("a held pending issuer was acknowledged at another generation")
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET enabled=0 WHERE tenant_id=? AND id='rep'`, tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report(mid, cur.Catalog.PinGen+1, "https://as.example/next") {
+		t.Fatal("a held pending issuer was acknowledged on a disabled definition")
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET enabled=1 WHERE tenant_id=? AND id='rep'`, tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	// An administrator's adoption of another version under the same pin keeps the generation and
+	// clears the pending issuer: one more report is taken after it, and only one.
+	before, _, _ := st.GetMCPServer(ctx, tn.ID, "rep")
+	c := before.Catalog
+	c.Version, c.IssuerPending = "2", ""
+	if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "rep", Revision: before.Revision,
+		URL: before.URL, Auth: "oauth", Catalog: c, UpdatedAt: "t2"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _, _ := st.GetMCPServer(ctx, tn.ID, "rep")
+	if after.Catalog.PinGen != before.Catalog.PinGen || after.Catalog.IssuerPending != "" {
+		t.Fatalf("after the adoption: %+v", after.Catalog)
+	}
+	cur = after
+	if !report(mid, after.Catalog.PinGen, "https://as.example/next") || report(mid, after.Catalog.PinGen, "https://as.example/third") {
+		t.Fatal("after the adoption: not exactly one report taken")
+	}
+	if a := audits(); len(a) != 3 {
+		t.Fatalf("audits %v, want one more after the adoption", a)
+	}
 }
 
 // On Postgres a removal of the reporter's membership under way when the report starts is waited
@@ -966,8 +1000,18 @@ func TestMCPServerCatalogIssuerReportIsSerializedPostgres(t *testing.T) {
 		p, err := report(ids["rs-a"], "https://as.example/a", "rs-audit-a")
 		done <- result{p, err}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for blocked := false; !blocked && time.Now().Before(deadline); {
+	// The report has to be seen waiting on the removal's lock before the removal commits: that is
+	// the ordering under test.
+	deadline := time.Now().Add(10 * time.Second)
+	for blocked := false; !blocked; {
+		select {
+		case r := <-done:
+			t.Fatalf("the report finished before the removal committed: %+v", r)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the report was never seen waiting on the membership lock")
+		}
 		if err := raw.QueryRowContext(ctx, `SELECT count(*) > 0 FROM pg_stat_activity
 			WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM membership%FOR SHARE%'`).Scan(&blocked); err != nil {
 			t.Fatal(err)

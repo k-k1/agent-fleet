@@ -92,16 +92,22 @@ func reportTenantIssuerChanged(d ServerDef, e *OAuthError) {
 		ctx, cancel := context.WithTimeout(context.Background(), catalogIssuerReportTimeout)
 		defer cancel()
 		err := postIssuerReport(ctx, d.ID, gen, issuer)
+		old := errors.Is(err, errOldControlPlane)
 		reportsMu.Lock()
-		defer reportsMu.Unlock()
 		switch {
 		case err == nil:
 			reports[key] = reportState{}
-		case errors.Is(err, errOldControlPlane):
+		case old:
 			reports[key] = reportState{until: catalogIssuerNow().Add(reportOldCooldown)}
-			log.Printf("mcp oauth: %s: %v; asking again in %s", d.ID, err, reportOldCooldown)
 		default:
 			delete(reports, key)
+		}
+		// Logged after the unlock: a slow log sink must not hold up a sign-in waiting on reportsMu.
+		reportsMu.Unlock()
+		switch {
+		case old:
+			log.Printf("mcp oauth: %s: %v; asking again in %s", d.ID, err, reportOldCooldown)
+		case err != nil:
 			log.Printf("mcp oauth: %s: the changed issuer could not be reported: %v", d.ID, err)
 		}
 	})

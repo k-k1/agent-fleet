@@ -17,9 +17,11 @@ package mcpsrv
 //     write checks again. The store also checks that it is enabled, pinned to an OAuth issuer at
 //     its own URL, at the generation the refused sign-in saw, and the caller an active member.
 //     Anything else answers pending=false, never an error, as the live pin check does.
-//   - The first report of a pin generation stands. A different one later changes nothing until
-//     an administrator's confirmation or an adoption ends that generation. So each definition takes
-//     at most one write and one audit row per generation, whoever reports and whatever they report.
+//   - The first report stands. A different one later changes nothing until an administrator ends
+//     it: a confirmation (a new pin generation) or an adoption (which clears it, even when the pin
+//     and its generation stay). So each definition takes at most one write and one audit row per
+//     generation and per adoption in it, whoever reports and whatever they report; no member's
+//     action lets another report in.
 //     Each workspace also has the live pin check's bound on requests in flight.
 //   - The answer is not signed and the request carries no nonce: no operation is allowed from the
 //     answer (the Agent acts on nothing in it), and a replay can only be another report, bounded

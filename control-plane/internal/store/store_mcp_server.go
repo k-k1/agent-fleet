@@ -581,10 +581,12 @@ const mcpIssuerReportable = `revision=? AND enabled<>0 AND catalog_registry<>'' 
 
 // ReportMCPServerCatalogIssuer records r.Issuer as the pending issuer of the definition, in one
 // transaction, when the reporter is an active member of the tenant, the definition is reportable
-// (mcpIssuerReportable) and nothing is pending yet: the first report of a pin generation stands
-// until an administrator's confirmation or an adoption ends it. So each definition takes at most
-// one write and one audit row per generation, however many members report and whatever they
-// report. pending answers whether the definition now holds r.Issuer as pending.
+// (mcpIssuerReportable) and nothing is pending yet: the first report stands until an administrator
+// ends it, by confirming an issuer (a new pin generation) or adopting a version (which clears it,
+// with or without a new generation). So each definition takes at most one write and one audit row
+// per generation and per adoption in it, however many members report and whatever they report: only
+// an administrator's action lets a member's report be taken again. pending answers whether the
+// definition, still reportable, holds r.Issuer as pending.
 //
 // The pending issuer is a hint for the administrator, never a gate: the confirmation trusts the
 // administrator's own connection test (mcpcatalogsrv issuer_confirm.go), so a report cannot keep
@@ -614,10 +616,15 @@ func (s *SQL) ReportMCPServerCatalogIssuer(ctx context.Context, r MCPServerIssue
 	if err != nil {
 		return false, err
 	}
+	// Eligibility is read with the pending issuer, so that an acknowledgement of one already held
+	// answers as a write would: a disabled definition or a report of another generation answers
+	// false whatever is pending.
 	var revision int64
 	var pending string
-	err = tx.QueryRowContext(ctx, `SELECT revision, catalog_issuer_pending FROM mcp_server WHERE tenant_id=? AND id=?`, r.TenantID, r.ID).
-		Scan(&revision, &pending)
+	var reportable bool
+	err = tx.QueryRowContext(ctx, `SELECT revision, catalog_issuer_pending, CASE WHEN `+mcpIssuerReportable+` THEN 1 ELSE 0 END
+		FROM mcp_server WHERE tenant_id=? AND id=?`, r.Revision, r.Gen, r.Issuer, r.TenantID, r.ID).
+		Scan(&revision, &pending, &reportable)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil
@@ -625,6 +632,8 @@ func (s *SQL) ReportMCPServerCatalogIssuer(ctx context.Context, r MCPServerIssue
 		return false, err
 	case revision != r.Revision:
 		return false, ErrMCPServerChanged
+	case !reportable:
+		return false, nil
 	case pending != "":
 		return pending == r.Issuer, nil
 	}
