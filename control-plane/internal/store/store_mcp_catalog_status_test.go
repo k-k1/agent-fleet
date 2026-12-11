@@ -1010,7 +1010,8 @@ func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
 	tell := func(at int64) []string {
 		t.Helper()
 		var to []string
-		n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, at, func(id string) Notification {
+		// A production-sized Unix millisecond time: told_at is 64-bit on both dialects.
+		n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli()+at, func(id string) Notification {
 			to = append(to, id)
 			return Notification{EventID: fmt.Sprintf("gone:%d", at), Kind: "k", CreatedAt: NowTS()}
 		})
@@ -1025,12 +1026,29 @@ func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
 	if to := tell(1); len(to) != 0 {
 		t.Fatalf("told without the exact pin: %v", to)
 	}
+	untold := func() []string {
+		t.Helper()
+		ids, err := st.MCPCatalogVersionUntoldTenants(ctx, k, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Fatalf("untold without the exact pin: %v", ids)
+	}
 	pin("exact", k)
+	if ids := untold(); len(ids) != 1 || ids[0] != tn.ID {
+		t.Fatalf("untold before the tell: %v", ids)
+	}
 	if to := tell(2); len(to) != 1 || to[0] != admin {
 		t.Fatalf("first tell: %v", to)
 	}
 	if to := tell(3); len(to) != 0 {
 		t.Fatalf("told twice: %v", to)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Fatalf("untold after the tell: %v", ids)
 	}
 	// The notices' retention and the status row going (a registry move) change nothing.
 	if err := st.SweepNotifications(ctx, "9999-01-01T00:00:00Z"); err != nil {
@@ -1064,5 +1082,93 @@ func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
 	ns, err := st.ListNotifications(ctx, admin, "", 10)
 	if err != nil || len(ns) != 2 {
 		t.Fatalf("notices %d %v", len(ns), err)
+	}
+}
+
+// On Postgres a change to who is eligible that is under way when the telling starts is waited
+// for and read back: an admin demoted, or a pin removed, in a transaction that commits while the
+// telling waits is not told.
+func TestMCPCatalogVersionGoneIsSerializedPostgres(t *testing.T) {
+	for _, change := range []struct{ name, sql string }{
+		{"demotion", `UPDATE membership SET role='member' WHERE id=$1`},
+		{"offboarding", `DELETE FROM membership WHERE id=$1`},
+		{"pin removal", `DELETE FROM mcp_server WHERE tenant_id=(SELECT tenant_id FROM membership WHERE id=$1)`},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			st := openCatalogStatusPostgres(t)
+			ctx := context.Background()
+			tn, err := st.CreateTenant(ctx, "serial", "Serial")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := st.UpsertIdentity(ctx, "serial-admin@example.com", "serial-admin", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := st.EnsureMembership(ctx, id.ID, tn.ID, "tenant_admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := catalogKey("serial")
+			if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "s", TenantID: tn.ID, Name: "s", Transport: "http", URL: "https://s.example/mcp",
+				CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: k.Registry,
+					Name: k.Name, Version: k.Version, URL: "https://s.example/mcp", NoOAuth: true}}); err != nil {
+				t.Fatal(err)
+			}
+			// The change runs first and holds its row locks; the telling starts while it is open.
+			raw := st.DB()
+			other, err := raw.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback()
+			if _, err := other.ExecContext(ctx, change.sql, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				n   int
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(string) Notification {
+					return Notification{EventID: "serial", Kind: "k", CreatedAt: NowTS()}
+				})
+				done <- result{n, err}
+			}()
+			// Wait until the telling is blocked on the change's locks; without them it finishes at
+			// once, told from its snapshot, which the assertion below catches.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				var waiting int
+				if err := raw.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE%'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					break
+				}
+				select {
+				case r := <-done:
+					done <- r
+					deadline = time.Now()
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			if err := other.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			r := <-done
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			var notices int
+			if err := raw.QueryRowContext(ctx, `SELECT count(*) FROM notification WHERE event_id='serial'`).Scan(&notices); err != nil {
+				t.Fatal(err)
+			}
+			if r.n != 0 || notices != 0 {
+				t.Fatalf("told %d, %d notices, after the %s committed", r.n, notices, change.name)
+			}
+		})
 	}
 }

@@ -188,6 +188,18 @@ type failingTells struct {
 	block bool
 	// before runs between the recipients' lookup and the tell.
 	before func()
+	// forgetFail refuses that many resets of a deletion.
+	forgetFail int
+	// tells counts the tells of 1.0.0 attempted.
+	tells int
+}
+
+func (s *failingTells) ForgetMCPCatalogVersionGone(ctx context.Context, key store.MCPCatalogStatusKey) error {
+	if s.forgetFail > 0 && key.Version == "1.0.0" {
+		s.forgetFail--
+		return errors.New("store unavailable")
+	}
+	return s.statusStore.ForgetMCPCatalogVersionGone(ctx, key)
 }
 
 func (s *failingTells) MCPCatalogVersionUses(ctx context.Context, key store.MCPCatalogStatusKey) ([]store.MCPCatalogVersionUse, error) {
@@ -203,6 +215,7 @@ func (s *failingTells) TellMCPCatalogVersionGone(ctx context.Context, key store.
 	if key.Version != "1.0.0" {
 		return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
 	}
+	s.tells++
 	if s.block {
 		<-ctx.Done()
 		return 0, ctx.Err()
@@ -245,10 +258,14 @@ func TestDeletedVersionNoticeIsRetried(t *testing.T) {
 func TestDeletedVersionNoticeDeadlineKeepsTheBackoff(t *testing.T) {
 	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
 	f := newDeletedFixture(t, fresh(sv))
-	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, block: true}
+	blocking := &failingTells{statusStore: f.rg.cp.st, block: true}
+	f.rg.chk.st = blocking
 	defer func(b time.Duration) { noticeBudget = b }(noticeBudget)
 	noticeBudget = 50 * time.Millisecond
 	f.rg.check()
+	if blocking.tells != 1 {
+		t.Fatalf("%d tells, want none after the deadline", blocking.tells)
+	}
 	if r, ok := f.rg.row(notionName, "1.0.0"); !ok || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
 		t.Fatalf("after the notices' deadline: %+v", r)
 	}
@@ -331,5 +348,60 @@ func TestDeletedVersionNoticeIgnoresMembersDefinitions(t *testing.T) {
 	}
 	if r, ok := rg.row(notionName, "1.0.0"); !ok || r.Status != "deleted" {
 		t.Fatalf("row %+v", r)
+	}
+}
+
+// A check that reads the version back but cannot reset its deliveries is a failed check: the row
+// keeps its gone status and is read again at the retry, so the deletion that follows the reset is
+// told.
+func TestDeletedVersionNoticeAfterAFailedReset(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	cat := fresh(sv)
+	f := newDeletedFixture(t, cat)
+	f.rg.check()
+	failing := &failingTells{statusStore: f.rg.cp.st, forgetFail: 1}
+	f.rg.chk.st = failing
+	sv.Server.Status = mcpcatalog.StatusActive
+	*cat = *fresh(sv)
+	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
+	f.rg.check()
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
+		t.Fatalf("after the failed reset: %+v", r)
+	}
+	f.rg.clock = f.rg.clock.Add(statusRetry[0])
+	f.rg.check()
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "active" || r.Failures != 0 {
+		t.Fatalf("after the reset: %+v", r)
+	}
+	sv.Server.Status = mcpcatalog.StatusDeleted
+	*cat = *fresh(sv)
+	f.rg.clock = f.rg.clock.Add(statusCheckEvery)
+	f.rg.check()
+	if n := len(f.notices(t, "m-admin1")); n != 2 {
+		t.Fatalf("told %d times, want the second deletion told too", n)
+	}
+}
+
+// A check tells a bounded number of tenants and fails if some are left; the retry starts past
+// the tenants told.
+func TestDeletedVersionNoticeIsBoundedAndAdvances(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	defer func(n int) { noticeTenants = n }(noticeTenants)
+	noticeTenants = 1
+	f.rg.check()
+	if a, b := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)); a != 1 || b != 0 {
+		t.Fatalf("first check: acme %d, beta %d", a, b)
+	}
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Failures != 1 || r.NextAt != f.rg.clock.Add(statusRetry[0]).UnixMilli() {
+		t.Fatalf("a check that left tenants untold: %+v", r)
+	}
+	f.rg.clock = f.rg.clock.Add(statusRetry[0])
+	f.rg.check()
+	if a, b := len(f.notices(t, "m-admin1")), len(f.notices(t, f.beta)); a != 1 || b != 1 {
+		t.Fatalf("the retry: acme %d, beta %d", a, b)
+	}
+	if r, _ := f.rg.row(notionName, "1.0.0"); r.Status != "deleted" || r.Failures != 0 {
+		t.Fatalf("the retry's row: %+v", r)
 	}
 }

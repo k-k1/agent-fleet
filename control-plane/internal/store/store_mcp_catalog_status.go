@@ -141,6 +141,9 @@ type MCPCatalogStatusStore interface {
 	// inserts note(membershipID) for exactly those. told counts them.
 	TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64,
 		note func(membershipID string) Notification) (told int, err error)
+	// MCPCatalogVersionUntoldTenants lists, by slug and at most limit, the active tenants pinning key
+	// that have an active tenant_admin not told it is gone: the ones a telling still has work for.
+	MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error)
 	// ForgetMCPCatalogVersionGone drops key's deliveries: the Registry offers the version again, so a
 	// later deletion is a new one.
 	ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error
@@ -611,8 +614,18 @@ func (s *SQL) TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatu
 		return 0, err
 	}
 	defer tx.Rollback()
-	// One statement reads the recipients and the pin and records them: a demotion, an offboarding,
-	// a disabled tenant or the pin's removal is either before it, and nobody is told, or after.
+	// Who is eligible must hold until the notices commit: a demotion, an offboarding, a disabled
+	// tenant or the pin's removal is then either before the telling, and nobody is told, or after.
+	// On SQLite the INSERT below is the transaction's first statement, so it reads under the write
+	// lock, which every such change also needs. On Postgres it would read a snapshot and lock
+	// nothing, so the tenant, the pins and the admins' memberships are locked FOR SHARE first, in
+	// that order: an UPDATE or DELETE of any of them waits for this commit, and one that committed
+	// while this waited is read back (READ COMMITTED re-checks a locked row's conditions).
+	if s.dialect == "postgres" {
+		if err := lockGoneRecipients(ctx, tx, key, tenantID); err != nil {
+			return 0, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `INSERT INTO mcp_catalog_gone_notice (registry, name, version, tenant_id, membership_id, told_at)
 		SELECT ?, ?, ?, m.tenant_id, m.id, ? FROM membership m JOIN tenant t ON t.id = m.tenant_id
 		WHERE m.tenant_id=? AND m.role='tenant_admin' AND m.status='active' AND t.status='active'
@@ -658,6 +671,55 @@ func (s *SQL) TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatu
 		}
 	}
 	return len(ids), nil
+}
+
+// lockGoneRecipients takes TellMCPCatalogVersionGone's row locks on Postgres.
+func lockGoneRecipients(ctx context.Context, tx *sqlTx, key MCPCatalogStatusKey, tenantID string) error {
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`SELECT id FROM tenant WHERE id=? AND status='active' FOR SHARE`, []any{tenantID}},
+		{`SELECT id FROM mcp_server WHERE tenant_id=? AND catalog_registry=? AND catalog_name=? AND catalog_version=? ORDER BY id FOR SHARE`,
+			[]any{tenantID, key.Registry, key.Name, key.Version}},
+		{`SELECT id FROM membership WHERE tenant_id=? AND role='tenant_admin' AND status='active' ORDER BY id FOR SHARE`, []any{tenantID}},
+	} {
+		rows, err := tx.QueryContext(ctx, q.sql, q.args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQL) MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id FROM tenant t WHERE t.status='active'
+		AND EXISTS (SELECT 1 FROM mcp_server p WHERE p.tenant_id=t.id AND p.catalog_registry=? AND p.catalog_name=? AND p.catalog_version=?)
+		AND EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id=t.id AND m.role='tenant_admin' AND m.status='active'
+			AND NOT EXISTS (SELECT 1 FROM mcp_catalog_gone_notice g WHERE g.registry=? AND g.name=? AND g.version=?
+				AND g.tenant_id=t.id AND g.membership_id=m.id))
+		ORDER BY t.slug, t.id LIMIT ?`, key.Registry, key.Name, key.Version, key.Registry, key.Name, key.Version, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *SQL) ForgetMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey) error {

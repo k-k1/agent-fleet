@@ -30,6 +30,13 @@ const (
 	noticeDeletedMessage = 300
 )
 
+// noticeTenants bounds the tenants one check tells: those left over are told at the retry, which
+// starts past the ones told (MCPCatalogVersionUntoldTenants lists only tenants with work left).
+var noticeTenants = 200
+
+// errMoreToTell fails a check that left tenants untold, so the retry comes in minutes, not a day.
+var errMoreToTell = errors.New("tenants left to tell")
+
 // noticeBudget bounds one row's notices, apart from the write that records the check: a slow
 // store must not leave the check unrecorded and due again at once.
 var noticeBudget = 10 * time.Second
@@ -50,6 +57,15 @@ type deletedServer struct {
 // noticeDeleted tells the administrators of each tenant pinning key that ver says it is gone,
 // those not told yet. An error means some may not have been told; the next check tries again.
 func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusKey, ver store.MCPCatalogVersionRead) error {
+	untold, err := c.st.MCPCatalogVersionUntoldTenants(ctx, key, noticeTenants+1)
+	if err != nil || len(untold) == 0 {
+		return err
+	}
+	more := len(untold) > noticeTenants
+	pending := map[string]bool{}
+	for _, tid := range untold[:min(len(untold), noticeTenants)] {
+		pending[tid] = true
+	}
 	uses, err := c.st.MCPCatalogVersionUses(ctx, key)
 	if err != nil {
 		return err
@@ -57,6 +73,9 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 	byTenant := map[string][]store.MCPCatalogVersionUse{}
 	var tenants []string
 	for _, u := range uses {
+		if !pending[u.TenantID] {
+			continue
+		}
 		if _, ok := byTenant[u.TenantID]; !ok {
 			tenants = append(tenants, u.TenantID)
 		}
@@ -71,6 +90,9 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 	at := c.now().UnixMilli()
 	var errs []error
 	for _, tid := range tenants {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
 		us := byTenant[tid]
 		servers := make([]deletedServer, 0, min(len(us), noticeDeletedServers))
 		for _, u := range us[:min(len(us), noticeDeletedServers)] {
@@ -92,6 +114,9 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 		}); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if more {
+		errs = append(errs, errMoreToTell)
 	}
 	return errors.Join(errs...)
 }

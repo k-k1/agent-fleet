@@ -281,7 +281,13 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 				}
 			}
 		} else if ferr := c.st.ForgetMCPCatalogVersionGone(nctx, row.MCPCatalogStatusKey); ferr != nil {
+			// The version is offered again only once its deliveries are gone: recorded without them,
+			// a deletion that follows would find everyone told already and tell no one.
 			log.Printf("mcp catalog status: %s@%s: forget the deletion: %v", row.Name, row.Version, ferr)
+			rec.Version, snap = nil, nil
+			if err == nil {
+				err = ferr
+			}
 		}
 		ncancel()
 	}

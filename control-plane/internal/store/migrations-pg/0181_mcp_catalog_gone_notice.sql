@@ -16,6 +16,6 @@ CREATE TABLE mcp_catalog_gone_notice (
 	version       TEXT    NOT NULL,
 	tenant_id     TEXT    NOT NULL,
 	membership_id TEXT    NOT NULL,
-	told_at       INTEGER NOT NULL,
+	told_at       BIGINT  NOT NULL,
 	PRIMARY KEY (registry, name, version, tenant_id, membership_id)
 );
