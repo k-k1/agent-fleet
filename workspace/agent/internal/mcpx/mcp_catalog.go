@@ -18,11 +18,12 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 )
 
-// The bodies memberorigin.Require buffers for the two routes: a definition with its headers and
-// the catalog reference, and an issuer URL.
+// The bodies memberorigin.Require buffers for the routes: a definition with its headers and the
+// catalog reference, an issuer URL, and a remote's URL with its headers.
 const (
 	CatalogAddMaxRequest    = 256 << 10
 	CatalogIssuerMaxRequest = 4 << 10
+	CatalogProbeMaxRequest  = 256 << 10
 )
 
 // CatalogAddMaxAnswer bounds the catalog add's answer, a success or a refusal: the Control Plane
@@ -178,6 +179,46 @@ func HandleServerCatalogCreate(w http.ResponseWriter, r *http.Request) {
 	MaterializeAll()
 	out := catalogAddWire{Server: wireMCPServer(res.Server), Probe: res.Probe, EgressHosts: res.EgressHosts}
 	withholdUpstreamText(&out.Probe, nil, in.Def.Headers)
+	writeCatalogAnswer(w, http.StatusOK, &out, &out.Probe)
+}
+
+// catalogProbeWire is the answer to a catalog probe (mcpreg.CatalogProbeResult).
+type catalogProbeWire = mcpreg.CatalogProbeResult
+
+// HandleCatalogProbe (POST /mcp-servers/catalog/probe, {url, headers?, observedIssuer?}) runs the
+// catalog add's connection test on a remote in this workspace and stores nothing. The Control
+// Plane asks it of the workspace of the administrator who distributes a catalog entry to the
+// tenant (ADR 0150 decision 6): what the test selected is what the tenant's definition records.
+// A refusal has the add's envelope and codes; an issuer on another host than mcporigin observed
+// is answered, not refused (issuerHostAgrees).
+func HandleCatalogProbe(w http.ResponseWriter, r *http.Request) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
+	var in mcpreg.CatalogProbeRequest
+	if !httpx.DecodeJSON(w, r, &in) {
+		return
+	}
+	res, err := mcpreg.ProbeFromCatalog(r.Context(), in)
+	if err != nil {
+		var ce *mcpreg.CatalogError
+		if errors.As(err, &ce) {
+			var body catalogErrWire
+			body.Error.Code, body.Error.Message, body.Error.Issuer, body.Error.Probe = ce.Code, ce.Message, ce.Issuer, ce.Probe
+			withholdUpstreamText(body.Error.Probe, &body.Error.Issuer, in.Headers)
+			writeCatalogAnswer(w, ce.Status, &body, body.Error.Probe)
+			return
+		}
+		writeMCPErr(w, err)
+		return
+	}
+	out := catalogProbeWire(res)
+	if len(in.Headers) > 0 {
+		// The selected issuer came from the server's metadata: withheld with the rest of its
+		// words when the test carried header values. A test with headers settles no OAuth that
+		// a catalog definition could record (CatalogErrHeadersWithOAuth), so Issuer is "" here.
+		withholdUpstreamText(&out.Probe, &out.Issuer, in.Headers)
+	}
 	writeCatalogAnswer(w, http.StatusOK, &out, &out.Probe)
 }
 

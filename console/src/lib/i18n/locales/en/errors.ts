@@ -584,6 +584,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.catalog_headers_with_oauth": "This server takes a header and an OAuth sign-in both, which the catalog cannot add. Add it by its URL instead.",
   "err.catalog_invalid": "This is not a valid catalog add. Search the catalog again and add the server from there.",
   "err.catalog_issuer_changed": "This server now signs in with a different authorization server. Review it and confirm before signing in.",
+  "err.catalog_issuer_changed_tenant": "This server now signs in with a different authorization server. Your administrator must review and confirm it before anyone signs in.",
   "err.catalog_issuer_stale": "The server's authorization server has changed again since you looked. Review the new one and confirm.",
   "err.not_catalog_server": "This server was not added from the MCP catalog.",
   "err.catalog_ref_lost": "This server's catalog record was lost. Remove the server and add it from the catalog again.",

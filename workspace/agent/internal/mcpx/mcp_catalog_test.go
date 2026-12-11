@@ -142,7 +142,7 @@ func TestCatalogCreateRoute(t *testing.T) {
 // Registered without the wrapper, the handlers still refuse an unmarked request.
 func TestCatalogHandlersRefuseWithoutAMark(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer} {
+	for name, h := range map[string]http.HandlerFunc{"add": HandleServerCatalogCreate, "confirm": HandleCatalogIssuer, "probe": HandleCatalogProbe} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`))
 		r.Header.Set("Content-Type", "application/json")
@@ -485,5 +485,52 @@ func TestCatalogTextWithheldOnTheAddAndOnTheStoredTest(t *testing.T) {
 	_ = test(`{"id":"` + added.Server.ID + `","name":"x","transport":"http","url":"` + other.URL + `/mcp"}`)
 	if catalogTests.Load() != 1 {
 		t.Errorf("a typed URL went through the catalog test (%d)", catalogTests.Load())
+	}
+}
+
+// The probe answers the test, what a reference would record and the hosts to allow, and stores
+// nothing; a refusal has the add's envelope. Header values sent are not repeated in the answer.
+func TestCatalogProbeRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := mcpreg.SetCatalogAllowLocal(true)
+	t.Cleanup(func() { mcpreg.SetCatalogAllowLocal(old) })
+	signer := memberorigintest.Install(t)
+	probe := func(body string) *httptest.ResponseRecorder {
+		return signed(signer, HandleCatalogProbe, CatalogProbeMaxRequest, "/mcp-servers/catalog/probe", "", body)
+	}
+	srv := publicMCPTool(t, "secret-value-tool")
+	w := probe(`{"url":"` + srv.URL + `/mcp","headers":{"X-Key":"secret-value"},"observedIssuer":"https://as.example/"}`)
+	var ok mcpreg.CatalogProbeResult
+	if err := json.Unmarshal(w.Body.Bytes(), &ok); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("probe = %d %s", w.Code, w.Body.String())
+	}
+	if !ok.NoOAuth || ok.Issuer != "" || ok.IssuerCompared || !ok.Probe.OK || ok.Probe.OAuthCheck != mcpreg.OAuthCheckNone ||
+		len(ok.EgressHosts) != 1 || ok.EgressHosts[0] != "127.0.0.1" {
+		t.Errorf("probe answer %+v", ok)
+	}
+	if strings.Contains(w.Body.String(), "secret-value") {
+		t.Errorf("the answer repeats what the request sent: %s", w.Body.String())
+	}
+	if s, err := secrets.Load(); err != nil || len(s.MCP) != 0 {
+		t.Errorf("a probe stored %+v (%v)", s.MCP, err)
+	}
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	}))
+	t.Cleanup(down.Close)
+	w = probe(`{"url":"` + down.URL + `/mcp"}`)
+	var refused struct {
+		Error struct {
+			Code  string              `json:"code"`
+			Probe *mcpreg.ProbeResult `json:"probe"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &refused)
+	if w.Code != http.StatusConflict || refused.Error.Code != mcpreg.CatalogErrProbe || refused.Error.Probe == nil {
+		t.Errorf("inconclusive probe = %d %s", w.Code, w.Body.String())
+	}
+	if w := probe(`{}`); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), mcpreg.CatalogErrInvalid) {
+		t.Errorf("no URL = %d %s", w.Code, w.Body.String())
 	}
 }

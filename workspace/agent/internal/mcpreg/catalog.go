@@ -44,6 +44,9 @@ const (
 	// as well. A catalog definition signs in by OAuth alone or by its headers alone, so neither
 	// would be the server as published; nothing is stored.
 	CatalogErrHeadersWithOAuth = "catalog_headers_with_oauth"
+	// OAuthErrCatalogIssuerChangedTenant is OAuthErrCatalogIssuerChanged for a definition the
+	// tenant distributes: the tenant's administrator confirms the new issuer, not the member.
+	OAuthErrCatalogIssuerChangedTenant = "catalog_issuer_changed_tenant"
 	// OAuthErrCatalogIssuerChanged: a sign-in to a definition added from the catalog found
 	// another issuer than the add recorded, or an issuer where the add found no OAuth. Nothing
 	// was registered or redirected; the member confirms the new issuer first.
@@ -114,40 +117,9 @@ func CreateFromCatalog(ctx context.Context, req CatalogRequest) (CatalogResult, 
 			Message: "the catalog reference must name the registry, the server, its version and the remote whose URL the definition has"}
 	}
 	d.ID, d.Origin = "", OriginUser
-	// Validated before the test, so a request the store would refuse sends nothing to the server.
-	if err := Validate(d); err != nil {
+	res, selected, err := catalogTest(ctx, d)
+	if err != nil {
 		return CatalogResult{}, err
-	}
-	if err := refuseOwnCP(d); err != nil {
-		return CatalogResult{}, err
-	}
-	res := catalogProbe(ctx, d)
-	switch res.OAuthCheck {
-	case OAuthCheckIssuer:
-		if res.OAuth == nil || res.OAuth.Selected == "" {
-			return CatalogResult{}, probeRefusal(res)
-		}
-		// Stored as OAuth-only, so it must be signable: the endpoints StartOAuth needs are there.
-		if !selectedEndpointsUsable(*res.OAuth) {
-			p := res
-			return CatalogResult{}, &CatalogError{Status: http.StatusConflict, Code: OAuthErrEndpoints, Probe: &p, Issuer: res.OAuth.Selected,
-				Message: "the authorization server's authorization or token endpoint is missing or not https"}
-		}
-	case OAuthCheckNone:
-		if !res.OK {
-			return CatalogResult{}, probeRefusal(res)
-		}
-	default:
-		return CatalogResult{}, probeRefusal(res)
-	}
-	if res.OAuthCheck == OAuthCheckIssuer && len(d.Headers) > 0 {
-		p := res
-		return CatalogResult{}, &CatalogError{Status: http.StatusConflict, Code: CatalogErrHeadersWithOAuth, Probe: &p, Issuer: res.OAuth.Selected,
-			Message: "the server takes a header and OAuth sign-in both; add it by its URL instead"}
-	}
-	selected := ""
-	if res.OAuth != nil {
-		selected = res.OAuth.Selected
 	}
 	if res.OAuthCheck == OAuthCheckIssuer && !issuerHostsAgree(req.ObservedIssuer, selected) {
 		p := res
@@ -171,6 +143,93 @@ func CreateFromCatalog(ctx context.Context, req CatalogRequest) (CatalogResult, 
 		return CatalogResult{}, err
 	}
 	return CatalogResult{Server: out, Probe: res, EgressHosts: egressHosts(d.URL, res.OAuth)}, nil
+}
+
+// catalogTest validates d as a catalog definition and runs the connection test under the
+// catalog's network rules. It answers the test and the issuer it selected when the test settled
+// the server's OAuth in a form a catalog definition can be stored in: an issuer with usable
+// endpoints and no static headers, or no OAuth on a server that listed its tools. Anything else
+// is a CatalogError (or Validate's error), and nothing was sent when d itself is refused.
+func catalogTest(ctx context.Context, d ServerDef) (ProbeResult, string, error) {
+	// Validated before the test, so a request the store would refuse sends nothing to the server.
+	if err := Validate(d); err != nil {
+		return ProbeResult{}, "", err
+	}
+	if err := refuseOwnCP(d); err != nil {
+		return ProbeResult{}, "", err
+	}
+	res := catalogProbe(ctx, d)
+	switch res.OAuthCheck {
+	case OAuthCheckIssuer:
+		if res.OAuth == nil || res.OAuth.Selected == "" {
+			return res, "", probeRefusal(res)
+		}
+		// Stored as OAuth-only, so it must be signable: the endpoints StartOAuth needs are there.
+		if !selectedEndpointsUsable(*res.OAuth) {
+			p := res
+			return res, "", &CatalogError{Status: http.StatusConflict, Code: OAuthErrEndpoints, Probe: &p, Issuer: res.OAuth.Selected,
+				Message: "the authorization server's authorization or token endpoint is missing or not https"}
+		}
+		if len(d.Headers) > 0 {
+			p := res
+			return res, "", &CatalogError{Status: http.StatusConflict, Code: CatalogErrHeadersWithOAuth, Probe: &p, Issuer: res.OAuth.Selected,
+				Message: "the server takes a header and OAuth sign-in both; add it by its URL instead"}
+		}
+		return res, res.OAuth.Selected, nil
+	case OAuthCheckNone:
+		if !res.OK {
+			return res, "", probeRefusal(res)
+		}
+		return res, "", nil
+	}
+	return res, "", probeRefusal(res)
+}
+
+// CatalogProbeRequest is the Control Plane's test of a catalog remote for a definition it may
+// store itself (a tenant's): the remote's URL, the header values to test it with, and the issuer
+// mcporigin observed for it ("" when none).
+type CatalogProbeRequest struct {
+	URL            string            `json:"url"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	ObservedIssuer string            `json:"observedIssuer,omitempty"`
+}
+
+// CatalogProbeResult is a settled test of a catalog remote: what a catalog reference made from
+// it records (Issuer, or NoOAuth), the hosts the workspace dialled, and the comparison with
+// mcporigin's observation. IssuerCompared is false when there was nothing to compare (no
+// observation, no issuer, or a host that cannot be read): IssuerHostAgrees then says nothing.
+type CatalogProbeResult struct {
+	Probe            ProbeResult `json:"probe"`
+	Issuer           string      `json:"issuer,omitempty"`
+	NoOAuth          bool        `json:"noOAuth,omitempty"`
+	IssuerCompared   bool        `json:"issuerCompared"`
+	IssuerHostAgrees bool        `json:"issuerHostAgrees"`
+	EgressHosts      []string    `json:"egressHosts"`
+}
+
+// catalogProbeName is the name the tested definition carries; it is never stored.
+const catalogProbeName = "catalog-probe"
+
+// ProbeFromCatalog runs the catalog add's test on a remote and stores nothing. It refuses what
+// the add refuses, except an issuer on another host than mcporigin observed: the caller decides
+// what that means for its own definition, so the comparison is answered instead.
+func ProbeFromCatalog(ctx context.Context, req CatalogProbeRequest) (CatalogProbeResult, error) {
+	if strings.TrimSpace(req.URL) == "" {
+		return CatalogProbeResult{}, &CatalogError{Status: http.StatusBadRequest, Code: CatalogErrInvalid,
+			Message: "a catalog probe names the remote's URL"}
+	}
+	d := ServerDef{Name: catalogProbeName, Transport: TransportHTTP, URL: req.URL, Headers: req.Headers, Origin: OriginTenant}
+	res, selected, err := catalogTest(ctx, d)
+	if err != nil {
+		return CatalogProbeResult{}, err
+	}
+	out := CatalogProbeResult{Probe: res, Issuer: selected, NoOAuth: selected == "", EgressHosts: egressHosts(d.URL, res.OAuth)}
+	if o, ok := issuerHostOf(req.ObservedIssuer); ok && selected != "" {
+		if s, ok := issuerHostOf(selected); ok {
+			out.IssuerCompared, out.IssuerHostAgrees = true, o == s
+		}
+	}
+	return out, nil
 }
 
 func probeRefusal(res ProbeResult) *CatalogError {
@@ -267,8 +326,77 @@ func catalogIssuerCheck(d ServerDef, srvIssuer string) *OAuthError {
 	}
 	e := oerr(http.StatusConflict, OAuthErrCatalogIssuerChanged,
 		"the server now signs in at another authorization server than when it was added from the catalog; confirm the new one first")
+	if d.Origin == OriginTenant {
+		e = oerr(http.StatusConflict, OAuthErrCatalogIssuerChangedTenant,
+			"the server now signs in at another authorization server than when your administrator added it from the catalog; your administrator must confirm the new one")
+	}
 	e.Issuer = srvIssuer
 	return e
+}
+
+// tenantCatalogRefValid reports whether the catalog reference a tenant distributes with d
+// describes it: a complete entry for d's URL, and either the issuer the administrator's test
+// selected on an OAuth definition or no OAuth on one without. Lost is the registry's own mark
+// and never comes from the Control Plane.
+func tenantCatalogRefValid(d ServerDef) bool {
+	r := d.CatalogRef
+	if r == nil || r.Lost || strings.TrimSpace(r.Registry) == "" || strings.TrimSpace(r.Name) == "" ||
+		strings.TrimSpace(r.Version) == "" || r.RemoteIndex < 0 || r.URL != d.URL {
+		return false
+	}
+	if r.NoOAuth {
+		return r.Issuer == "" && d.Auth != AuthOAuth
+	}
+	_, ok := issuerUsable(r.Issuer)
+	return ok && d.Auth == AuthOAuth
+}
+
+// catalogIssuerMoved reports whether next records another authorization server than prev: another
+// issuer, or no OAuth on one side only. A definition that gains a reference has moved unless it
+// keeps nothing to compare (it then had no grant made under a check).
+func catalogIssuerMoved(prev, next *secrets.MCPCatalogRef) bool {
+	if next == nil {
+		return false
+	}
+	if prev == nil {
+		return true
+	}
+	if prev.NoOAuth || next.NoOAuth {
+		return prev.NoOAuth != next.NoOAuth
+	}
+	return !issuerEquivalent(prev.Issuer, next.Issuer)
+}
+
+// catalogDefsChanged lists, sorted, the ids of the definitions of prev or next that have a
+// catalog reference on either side and whose URL, sign-in or reference next changes, or that
+// next removes.
+func catalogDefsChanged(prev, next []ServerDef) []string {
+	was := make(map[string]ServerDef, len(prev))
+	for _, d := range prev {
+		was[d.ID] = d
+	}
+	ids := map[string]bool{}
+	for _, n := range next {
+		p, ok := was[n.ID]
+		delete(was, n.ID)
+		if n.CatalogRef == nil && (!ok || p.CatalogRef == nil) {
+			continue
+		}
+		if !ok || p.URL != n.URL || p.Auth != n.Auth || !reflect.DeepEqual(p.CatalogRef, n.CatalogRef) {
+			ids[n.ID] = true
+		}
+	}
+	for id, p := range was {
+		if p.CatalogRef != nil {
+			ids[id] = true
+		}
+	}
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // selectedEndpointsUsable reports whether the authorization server rep selected has the

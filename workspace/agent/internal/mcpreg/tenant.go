@@ -137,7 +137,14 @@ func fetchTenant() (TenantFetchResult, error) {
 		// reports what is in force, with nothing for the caller to do again.
 		return tenantAppliedRes, nil
 	}
-	res.EndedOAuth = endedOAuth(loadTenantCache().Servers, kept)
+	prev := loadTenantCache().Servers
+	res.EndedOAuth = endedOAuth(prev, kept)
+	// A catalog definition the answer changes or removes is written under its gate, as a member's
+	// edit is (Update): no sign-in or renewal is between its check of the definition and the
+	// request it allowed, and the generation bump ends the sign-ins prepared before.
+	for _, id := range catalogDefsChanged(prev, kept) {
+		defer catalogGate(id).write()()
+	}
 	// The set and the switch go out in one write: a write that fails leaves the whole previous
 	// cache in place, so this answer is either in force or not at all.
 	changed, err := saveTenantCache(kept, res.FetchedAt, wire.WatchSources)
@@ -170,6 +177,16 @@ func acceptTenant(in []ServerDef) (kept []ServerDef, dropped int) {
 			dropped++
 			continue
 		}
+		if d.CatalogRef != nil {
+			// A reference that does not describe the definition is dropped with it, not
+			// ignored: without it the server would be signed in to unchecked.
+			if !tenantCatalogRefValid(d) {
+				dropped++
+				continue
+			}
+			ref := *d.CatalogRef
+			d.CatalogRef = &ref
+		}
 		kept = append(kept, d)
 	}
 	return kept, dropped
@@ -184,6 +201,15 @@ type EndedOAuth struct {
 	// GroupGone: no definition of the new set is in Group. Its grant then ends with it; while one
 	// is, the grant follows the change (the definition reads as needing more permission).
 	GroupGone bool
+	// Catalog: the definition had a catalog reference, so a revocation goes out under the
+	// catalog's network rules.
+	Catalog bool
+	// IssuerMoved: the definition stays, and its catalog reference now names another issuer
+	// (Issuer, "" for no OAuth). Only its own grants made at any other issuer end, as a member's
+	// confirmation ends them (ConfirmCatalogIssuer); a group's grant is not used for it any more
+	// (grantApplies) and keeps serving the group.
+	IssuerMoved bool
+	Issuer      string
 }
 
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
@@ -204,9 +230,14 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 		if p.Auth != AuthOAuth {
 			continue
 		}
-		if n, ok := now[p.ID]; !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
+		n, ok := now[p.ID]
+		if !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
 			g := grantGroup(p)
-			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g]})
+			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g], Catalog: p.CatalogRef != nil})
+			continue
+		}
+		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, Issuer: r.Issuer})
 		}
 	}
 	return out
@@ -218,9 +249,19 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 // until then it keeps serving the group's other servers, and this one, no longer what the grant
 // was made for, reads as needing more permission.
 func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
+	if e.Catalog {
+		ctx = withCatalogNet(ctx) // the revocation goes to an endpoint a catalog entry led to
+	}
 	own := func(g *secrets.MCPOAuthGrant) bool {
 		_, member := grantMember(g, e.ID)
+		if e.IssuerMoved && e.Issuer != "" && issuerEquivalent(g.Issuer, e.Issuer) {
+			return false
+		}
 		return member && g.Group == ""
+	}
+	if e.IssuerMoved {
+		_, err := disconnectWhere(ctx, e.ID, "", own)
+		return err
 	}
 	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
 		return err
