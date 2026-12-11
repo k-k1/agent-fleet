@@ -138,7 +138,7 @@ if [ "${1:-}" = "--inner" ]; then
     for pair in "claude=$EXPECT_CLAUDE" "opencode=$EXPECT_OPENCODE" "codex=$EXPECT_CODEX" "copilot=$EXPECT_COPILOT" \
                 "cursor=$EXPECT_CURSOR" "kiro=$EXPECT_KIRO" "muse=$EXPECT_MUSE" \
                 "agy=$EXPECT_AGY" "agy_build=$EXPECT_AGY_BUILD" "rtk=$EXPECT_RTK_VER" \
-                "go=$EXPECT_GO" "gh=$EXPECT_GH" "chromium=$EXPECT_CHROMIUM" \
+                "go=$EXPECT_GO" "rust=$EXPECT_RUST" "gh=$EXPECT_GH" "chromium=$EXPECT_CHROMIUM" \
                 "chromium_cft=$EXPECT_CHROMIUM_CFT" \
                 "chromium_dl=$EXPECT_CHROMIUM_DL" "noto_cjk=$EXPECT_NOTO_CJK" \
                 "mcp_grafana=$EXPECT_MCP_GRAFANA" \
