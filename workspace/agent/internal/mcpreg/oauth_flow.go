@@ -1049,15 +1049,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	releaseStoreGate := gate.RUnlock
-	if p.pinned {
-		// Under the server's lock, which a retirement takes too: it sees this record or runs first.
-		recordPinStore(g.SignInID, staleAt)
-	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.
 		g.RefreshToken = next
 	}
+	var stored []string // the sign-ins the store holds after this write
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
 		for _, o := range s.MCPOAuth {
@@ -1066,9 +1063,18 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 			}
 		}
 		s.MCPOAuth = append(kept, g)
+		stored = stored[:0]
+		for i := range s.MCPOAuth {
+			stored = append(stored, s.MCPOAuth[i].SignInID)
+		}
 		return nil
 	})
 	releaseStoreGate()
+	if err == nil && p.pinned {
+		// Still under the server's lock, which a retirement takes too: it sees this record or
+		// runs first.
+		recordPinStore(g.SignInID, staleAt, stored)
+	}
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,
 		// then a DCR retry) would otherwise outlive the grant and show as a stale pending marker

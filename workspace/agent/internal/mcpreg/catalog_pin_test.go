@@ -1065,38 +1065,56 @@ func TestCatalogPinHiddenWhileTheCheckIsOutSendsNoCode(t *testing.T) {
 // hidden answer still goes.
 func TestCatalogPinLateHiddenRetirementLeavesALaterSignIn(t *testing.T) {
 	f, cp, d := pinEnv(t, 1)
-	older := currentGrant(d.ID)
-	recordPinStore(older.SignInID, pinStaleCount(d.ID, 1)) // confirmed before the hidden answer
+	older := *currentGrant(d.ID) // confirmed before the hidden answer
 	cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
 	ended, err := catalogPinCheck(context.Background(), d, false)
 	if !errors.Is(err, ErrCatalogPinMoved) || ended == nil {
 		t.Fatalf("%v", err)
 	}
 	cp.set(func(c *pinCP) { delete(c.live, d.ID) }) // back at the same generation
-	if err := secrets.Update(func(s *secrets.Data) error {
-		for i := range s.MCPOAuth {
-			if s.MCPOAuth[i].SignInID == older.SignInID {
-				s.MCPOAuth[i].Resource = d.URL + "/older" // kept apart from the new one below
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	signInVia(t, f, d.ID)
+	signInVia(t, f, d.ID)                           // replaces the older grant in the store
 	later := currentGrant(d.ID)
 	if later == nil || later.SignInID == older.SignInID {
 		t.Fatalf("no new sign-in: %+v", later)
 	}
-	ended()
-	s, _ := secrets.Load()
-	var left []string
-	for _, g := range s.MCPOAuth {
-		if g.ServerID == d.ID {
-			left = append(left, g.SignInID)
-		}
+	// Put the older grant back next to the new one, as a store that kept both would hold them.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, older)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if len(left) != 1 || left[0] != later.SignInID {
+	ids := func() []string {
+		s, _ := secrets.Load()
+		var out []string
+		for _, g := range s.MCPOAuth {
+			if g.ServerID == d.ID {
+				out = append(out, g.SignInID)
+			}
+		}
+		return out
+	}
+	if n := len(ids()); n != 2 {
+		t.Fatalf("%d grants before the retirement, want both", n)
+	}
+	ended()
+	if left := ids(); len(left) != 1 || left[0] != later.SignInID {
 		t.Fatalf("grants left %v, want only the later sign-in %s", left, later.SignInID)
+	}
+}
+
+// The record of each sign-in's confirmation is only as large as the store: a sign-in's entry goes
+// once its grant is no longer stored.
+func TestCatalogPinStoreRecordIsPruned(t *testing.T) {
+	f, _, d := pinEnv(t, 1)
+	for i := 0; i < 5; i++ {
+		signInVia(t, f, d.ID)
+	}
+	staleMu.Lock()
+	n := len(pinStoredAt)
+	_, ok := pinStoredAt[currentGrant(d.ID).SignInID]
+	staleMu.Unlock()
+	if n != 1 || !ok {
+		t.Fatalf("%d records after six sign-ins of one grant (current recorded: %v)", n, ok)
 	}
 }

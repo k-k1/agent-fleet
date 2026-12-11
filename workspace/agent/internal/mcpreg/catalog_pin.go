@@ -287,9 +287,21 @@ func markPinStale(id string, gen int64) uint64 {
 // no record (stored before, or read back after a restart) is older than any answer here.
 var pinStoredAt = map[string]uint64{}
 
-func recordPinStore(signInID string, count uint64) {
+// recordPinStore records signInID's count once its grant is stored, and forgets the sign-ins the
+// store no longer holds (stored: every SignInID in it after that write), so the map stays the size
+// of the grant list rather than growing with every sign-in.
+func recordPinStore(signInID string, count uint64, stored []string) {
 	staleMu.Lock()
 	defer staleMu.Unlock()
+	live := make(map[string]bool, len(stored))
+	for _, id := range stored {
+		live[id] = true
+	}
+	for id := range pinStoredAt {
+		if !live[id] {
+			delete(pinStoredAt, id)
+		}
+	}
 	pinStoredAt[signInID] = count
 }
 
