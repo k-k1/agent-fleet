@@ -335,6 +335,9 @@ func (q *TurnQueue) Len() int { return len(q.queue) }
 // Head is the entry the pump has taken, or nil.
 func (q *TurnQueue) Head() *Taken { return q.head }
 
+// StopPending reports whether a stop awaits delivery to the committed head.
+func (q *TurnQueue) StopPending() bool { return q.stopPending }
+
 // Episode reports whether a stop episode is open (the next stop is a second stop).
 func (q *TurnQueue) Episode() bool { return q.episode }
 

@@ -2,6 +2,7 @@ package muse
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,12 +219,104 @@ func TestRefusedQueuedTurnFailsVisiblyAndTheQueueMovesOn(t *testing.T) {
 	}
 }
 
-// A queued turn whose host dies under its turn/start goes back to the head of the queue.
-func TestQueuedTurnOnADyingHostGoesBackToTheHead(t *testing.T) {
+func TestPumpRecoversLostStartAck(t *testing.T) {
+	for _, outcome := range []string{"recorded", "terminal", "read terminal", "absent", "partial", "read failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			h, first := losePumpAck(t, false)
+
+			host2, cl2 := msptest.New(t, msp.Handler{OnNotification: h.onNotify, OnRequest: h.onRequest})
+			starts := recordStarts(host2)
+			item := textItem("user-item", msp.ItemKindUserMessage, "second", 1)
+			otherID := msp.NewCommandID()
+			item.CommandID = &otherID // The same prompt under another command is not proof.
+			var last *msp.LastTurn
+			history := msp.SessionHistory{Mode: msp.HistoryModeInline, Items: []msp.Item{item}}
+			switch outcome {
+			case "recorded":
+				item.CommandID = &first.CommandID
+				history.Items = []msp.Item{item}
+			case "terminal":
+				last = &msp.LastTurn{TurnID: first.CommandID, Terminal: msp.TurnTerminalFailed}
+			case "read terminal":
+				history = msp.SessionHistory{Mode: msp.HistoryModeNone}
+				host2.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
+					return msp.SessionReadResult{
+						History:  msp.SessionHistory{Mode: msp.HistoryModeInline},
+						LastTurn: &msp.LastTurn{TurnID: first.CommandID, Terminal: msp.TurnTerminalFailed},
+					}, nil
+				})
+			case "partial":
+				history = msp.SessionHistory{Mode: msp.HistoryModeAnchoredSnapshot, Snapshot: &msp.ViewSnapshot{}}
+			case "read failed":
+				history = msp.SessionHistory{Mode: msp.HistoryModeNone}
+				host2.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
+					return nil, &msp.Error{Code: -32603, Message: "history unavailable"}
+				})
+			}
+			host2.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+				return msp.SessionResumeResult{
+					Session: msp.Session{SessionID: first.SessionID}, History: history, LastTurn: last,
+				}, nil
+			})
+			h.mu.Lock()
+			h.cl = cl2
+			h.mu.Unlock()
+			if err := h.openSession(cl2, agents.ThreadSettings{}); err != nil {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			h.alive = true
+			h.mu.Unlock()
+			h.pump()
+
+			if outcome == "partial" || outcome == "read failed" {
+				noStart(t, starts, "inconclusive history released the queue")
+				h.mu.Lock()
+				head := h.tq().Head()
+				h.mu.Unlock()
+				if head == nil || head.In.Prompt != "second" {
+					t.Fatalf("head = %+v, want the original input held", head)
+				}
+				if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if outcome == "absent" {
+				retry := nextStart(t, starts)
+				if *retry.Input[0].Text != "second" || retry.CommandID != first.CommandID {
+					t.Fatalf("retry = %+v, want second with its original command ID %s", retry, first.CommandID)
+				}
+				completed(t, h, host2, retry.CommandID, msp.TurnTerminalCompleted, agents.TurnCompleted)
+			}
+			if next := nextStart(t, starts); *next.Input[0].Text != "third" || next.CommandID == first.CommandID {
+				t.Fatalf("next start = %+v, want third under its own command ID", next)
+			}
+		})
+	}
+}
+
+// A turn/started received before the ACK was lost already proves receipt.
+func TestPumpDoesNotReplayAnObservedStartAfterDisconnect(t *testing.T) {
+	h, _ := losePumpAck(t, true)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unconfirmed != nil || h.tq().Head() != nil || h.tq().Len() != 1 || h.tq().Texts()[0] != "third" {
+		t.Fatalf("queue = %q, want only the unsent input", h.tq().Texts())
+	}
+}
+
+func losePumpAck(t *testing.T, observed bool) (*threadHandle, msp.TurnStartParams) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	h := &threadHandle{}
 	host := newTestHandle(t, h)
+	writeSession(h.slotSid, museSession{ID: h.sid, Path: "/tmp/muse.jsonl"})
+	disconnected := make(chan struct{})
+	disconnect := sync.OnceFunc(func() { close(disconnected) })
+	defer disconnect()
 	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
-		host.Close() // before the answer is written, so the call fails with ErrClosed
+		<-disconnected
+		host.Close()
 		return nil, nil
 	})
 	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "t-1", SessionID: h.sid})
@@ -234,25 +327,30 @@ func TestQueuedTurnOnADyingHostGoesBackToTheHead(t *testing.T) {
 		}
 	}
 	host.Notify(msp.NotificationTurnCompleted, msp.TurnCompletedParams{TurnID: "t-1", SessionID: h.sid, Terminal: msp.TurnTerminalCompleted})
-	host.WaitForMethod(msp.MethodTurnStart)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		h.mu.Lock()
-		left := h.tq().Texts()
-		starting := h.starting
-		head := h.tq().Head()
-		h.mu.Unlock()
-		if starting == "" && head == nil && len(left) == 2 {
-			if left[0] != "second" || left[1] != "third" {
-				t.Fatalf("queue = %q, want [second third]", left)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queue = %q (starting %q), want the input back at the head", left, starting)
-		}
-		time.Sleep(20 * time.Millisecond)
+	msg := host.WaitForMethod(msp.MethodTurnStart)
+	var first msp.TurnStartParams
+	if err := json.Unmarshal(msg.Params, &first); err != nil {
+		t.Fatal(err)
 	}
+	if observed {
+		started(t, h, host, first)
+	}
+	h.mu.Lock()
+	done, cl := h.startDone, h.cl
+	h.mu.Unlock()
+	disconnect()
+	select {
+	case <-cl.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("host did not disconnect")
+	}
+	h.hostLost(cl)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pump did not settle the lost ACK")
+	}
+	return h, first
 }
 
 // A stop that arrives while the input's turn/start is in flight has no turn to interrupt yet;
