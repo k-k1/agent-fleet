@@ -193,8 +193,9 @@ type failingTells struct {
 	recordFail int
 	// tells counts the tells of 1.0.0 attempted.
 	tells int
-	// slowTenant makes that tenant's tells wait for their context.
-	slowTenant string
+	// slowTenant and slowTenants make those tenants' tells wait for their context.
+	slowTenant  string
+	slowTenants map[string]bool
 }
 
 func (s *failingTells) RecordMCPCatalogCheck(ctx context.Context, key store.MCPCatalogStatusKey, c store.MCPCatalogCheck) error {
@@ -220,7 +221,7 @@ func (s *failingTells) TellMCPCatalogVersionGone(ctx context.Context, key store.
 		return s.statusStore.TellMCPCatalogVersionGone(ctx, key, tenantID, at, note)
 	}
 	s.tells++
-	if tenantID == s.slowTenant {
+	if tenantID == s.slowTenant || s.slowTenants[tenantID] {
 		<-ctx.Done()
 		return 0, ctx.Err()
 	}
@@ -458,5 +459,47 @@ func TestDeletedVersionNoticeSlowTenantDoesNotStarveTheRest(t *testing.T) {
 	}
 	if r, _ := f.rg.row(notionName, "1.0.0"); r.Failures != 1 {
 		t.Fatalf("the slow tenant should fail the check for its retry: %+v", r)
+	}
+}
+
+// Tenants whose tellings keep timing out go behind the others: a tenant after several of them is
+// told within a few checks.
+func TestDeletedVersionNoticeSlowTenantsDoNotStarveALaterOne(t *testing.T) {
+	sv := latestOnly("1.0.0", mcpcatalog.StatusDeleted, official(), notionURL)
+	f := newDeletedFixture(t, fresh(sv))
+	ctx := context.Background()
+	slow := map[string]bool{}
+	acme, _, err := f.rg.cp.st.GetTenantBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow[acme.ID] = true
+	// Slugs that sort before beta's, each with an admin and a pin.
+	for i, slug := range []string{"alpha", "amber", "apex"} {
+		tn, err := f.rg.cp.st.CreateTenant(ctx, slug, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := f.rg.cp.st.UpsertIdentity(ctx, slug+"@example.com", slug, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.rg.cp.st.EnsureMembership(ctx, id.ID, tn.ID, "tenant_admin"); err != nil {
+			t.Fatal(err)
+		}
+		f.def(tn.ID, fmt.Sprintf("slow-%d", i), "")
+		slow[tn.ID] = true
+	}
+	f.rg.chk.st = &failingTells{statusStore: f.rg.cp.st, slowTenants: slow}
+	defer func(b, tb time.Duration) { noticeBudget, noticeTenantBudget = b, tb }(noticeBudget, noticeTenantBudget)
+	// Each check reaches about two of the four slow tenants.
+	noticeBudget, noticeTenantBudget = 250*time.Millisecond, 100*time.Millisecond
+	for i := 0; i < 4 && len(f.notices(t, f.beta)) == 0; i++ {
+		f.rg.check()
+		r, _ := f.rg.row(notionName, "1.0.0")
+		f.rg.clock = time.UnixMilli(r.NextAt)
+	}
+	if n := len(f.notices(t, f.beta)); n != 1 {
+		t.Fatalf("beta told %d times after four checks behind slow tenants", n)
 	}
 }

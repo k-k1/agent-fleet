@@ -148,9 +148,13 @@ type MCPCatalogStatusStore interface {
 	// inserts note(membershipID) for exactly those. told counts them.
 	TellMCPCatalogVersionGone(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64,
 		note func(membershipID string) Notification) (told int, err error)
-	// MCPCatalogVersionUntoldTenants lists, by slug and at most limit, the active tenants pinning key
-	// that have an active tenant_admin not told it is gone: the ones a telling still has work for.
+	// MCPCatalogVersionUntoldTenants lists, at most limit, the active tenants pinning key that have
+	// an active tenant_admin not told it is gone: the ones a telling still has work for. The
+	// tenant attempted longest ago comes first (never attempted before any), then by slug.
 	MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error)
+	// MarkMCPCatalogGoneAttempt dates tenantID's telling of key at at, before it is made: a telling
+	// that then times out still moves the tenant behind the others.
+	MarkMCPCatalogGoneAttempt(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64) error
 	// RecordMCPCatalogAdd records that actor (in tenant) added key through the Control Plane, at
 	// at: the evidence a claim is made on.
 	RecordMCPCatalogAdd(ctx context.Context, tenantID, actorID string, key MCPCatalogStatusKey, at int64) error
@@ -476,9 +480,11 @@ func (s *SQL) RecordMCPCatalogCheck(ctx context.Context, key MCPCatalogStatusKey
 		return err
 	}
 	if c.ResetGone {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_notice WHERE registry=? AND name=? AND version=?`,
-			key.Registry, key.Name, key.Version); err != nil {
-			return err
+		for _, table := range []string{"mcp_catalog_gone_notice", "mcp_catalog_gone_attempt"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE registry=? AND name=? AND version=?`,
+				key.Registry, key.Name, key.Version); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -508,6 +514,11 @@ func (s *SQL) PruneMCPCatalogStatus(ctx context.Context, seenBefore int64) (int6
 		WHERE p.tenant_id=mcp_catalog_gone_notice.tenant_id AND p.catalog_registry=mcp_catalog_gone_notice.registry
 		AND p.catalog_name=mcp_catalog_gone_notice.name AND p.catalog_version=mcp_catalog_gone_notice.version)
 		OR NOT EXISTS (SELECT 1 FROM membership m WHERE m.id=mcp_catalog_gone_notice.membership_id)`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_catalog_gone_attempt WHERE NOT EXISTS (SELECT 1 FROM mcp_server p
+		WHERE p.tenant_id=mcp_catalog_gone_attempt.tenant_id AND p.catalog_registry=mcp_catalog_gone_attempt.registry
+		AND p.catalog_name=mcp_catalog_gone_attempt.name AND p.catalog_version=mcp_catalog_gone_attempt.version)`); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, mcpCatalogPruneRowsSQL)
@@ -710,13 +721,23 @@ func lockGoneRecipients(ctx context.Context, tx *sqlTx, key MCPCatalogStatusKey,
 	return told, nil
 }
 
+func (s *SQL) MarkMCPCatalogGoneAttempt(ctx context.Context, key MCPCatalogStatusKey, tenantID string, at int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_catalog_gone_attempt (registry, name, version, tenant_id, attempt_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (registry, name, version, tenant_id) DO UPDATE SET attempt_at=excluded.attempt_at`,
+		key.Registry, key.Name, key.Version, tenantID, at)
+	return err
+}
+
 func (s *SQL) MCPCatalogVersionUntoldTenants(ctx context.Context, key MCPCatalogStatusKey, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id FROM tenant t WHERE t.status='active'
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id FROM tenant t
+		LEFT JOIN mcp_catalog_gone_attempt a ON a.registry=? AND a.name=? AND a.version=? AND a.tenant_id=t.id
+		WHERE t.status='active'
 		AND EXISTS (SELECT 1 FROM mcp_server p WHERE p.tenant_id=t.id AND p.catalog_registry=? AND p.catalog_name=? AND p.catalog_version=?)
 		AND EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id=t.id AND m.role='tenant_admin' AND m.status='active'
 			AND NOT EXISTS (SELECT 1 FROM mcp_catalog_gone_notice g WHERE g.registry=? AND g.name=? AND g.version=?
 				AND g.tenant_id=t.id AND g.membership_id=m.id))
-		ORDER BY t.slug, t.id LIMIT ?`, key.Registry, key.Name, key.Version, key.Registry, key.Name, key.Version, limit)
+		ORDER BY COALESCE(a.attempt_at, 0), t.slug, t.id LIMIT ?`, key.Registry, key.Name, key.Version,
+		key.Registry, key.Name, key.Version, key.Registry, key.Name, key.Version, limit)
 	if err != nil {
 		return nil, err
 	}

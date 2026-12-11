@@ -31,8 +31,8 @@ const (
 )
 
 // noticeTenants bounds the tenants one check tells. Those left over are told by the next check,
-// scheduled after noticeAgain rather than a day later; it starts past the tenants told, since
-// MCPCatalogVersionUntoldTenants lists only tenants with someone left to tell.
+// scheduled after noticeAgain rather than a day later; MCPCatalogVersionUntoldTenants lists only
+// tenants with someone left to tell, the one attempted longest ago first.
 var noticeTenants = 200
 
 // noticeAgain is when a check that left tenants untold is made again. Leaving some is progress,
@@ -74,11 +74,7 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 		return more, err
 	}
 	byTenant := map[string][]store.MCPCatalogVersionUse{}
-	var tenants []string
 	for _, u := range uses {
-		if _, ok := byTenant[u.TenantID]; !ok {
-			tenants = append(tenants, u.TenantID)
-		}
 		byTenant[u.TenantID] = append(byTenant[u.TenantID], u)
 	}
 	sum := sha256.Sum256([]byte(key.Registry + "\n" + key.Name + "\n" + key.Version))
@@ -89,11 +85,15 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 	}
 	at := c.now().UnixMilli()
 	var errs []error
-	for _, tid := range tenants {
+	// In the untold list's order, the tenant attempted longest ago first.
+	for _, tid := range untold {
 		if err := ctx.Err(); err != nil {
 			return more, errors.Join(append(errs, err)...)
 		}
 		us := byTenant[tid]
+		if len(us) == 0 {
+			continue // its pins went since the list was read
+		}
 		servers := make([]deletedServer, 0, len(us))
 		for _, u := range us {
 			servers = append(servers, deletedServer{ID: u.ServerID, Name: u.Name, Label: u.Label})
@@ -107,8 +107,14 @@ func (c *Checker) noticeDeleted(ctx context.Context, key store.MCPCatalogStatusK
 		// The delivery record decides who is told; the event id only has to be new for each telling,
 		// so a deletion told again after the version came back is not taken for the first one.
 		eventID := fmt.Sprintf("%s:%s:%s:%d", noticeKindDeleted, versionID, tid, at)
-		// One tenant's slow telling must not spend the whole deadline: tenants are taken in the same
-		// order on every retry, so those after it would never be reached.
+		// The attempt is dated before the telling, so one that times out still moves the tenant
+		// behind the others at the next check (tenants are taken oldest attempt first): tenants
+		// that keep timing out cannot hold the rest back. Its own bound keeps one slow tenant from
+		// spending the whole deadline of this check.
+		if err := c.st.MarkMCPCatalogGoneAttempt(ctx, key, tid, at); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		tctx, tcancel := context.WithTimeout(ctx, noticeTenantBudget)
 		_, err = c.st.TellMCPCatalogVersionGone(tctx, key, tid, at, func(string) store.Notification {
 			return store.Notification{EventID: eventID, Kind: noticeKindDeleted, TargetType: "mcp-catalog-version",

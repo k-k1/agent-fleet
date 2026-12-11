@@ -1273,3 +1273,89 @@ func TestMCPCatalogVersionGoneSnapshotGapPostgres(t *testing.T) {
 		t.Fatalf("the next telling: %d %v", n, err)
 	}
 }
+
+func TestMCPCatalogGoneAttemptOrderSQLite(t *testing.T) {
+	checkMCPCatalogGoneAttemptOrder(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogGoneAttemptOrderPostgres(t *testing.T) {
+	checkMCPCatalogGoneAttemptOrder(t, openCatalogStatusPostgres(t))
+}
+
+// The untold tenants come attempted longest ago first, never attempted before any, then by slug;
+// a recorded recovery and a pin's removal forget the attempts.
+func checkMCPCatalogGoneAttemptOrder(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	k := catalogKey("order")
+	tenant := func(slug string) string {
+		t.Helper()
+		tn, err := st.CreateTenant(ctx, slug, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := st.UpsertIdentity(ctx, slug+"@example.com", slug, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.EnsureMembership(ctx, id.ID, tn.ID, "tenant_admin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: slug + "-pin", TenantID: tn.ID, Name: slug + "-pin", Transport: "http",
+			URL: "https://o.example/mcp", CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z",
+			Catalog: MCPServerCatalog{Registry: k.Registry, Name: k.Name, Version: k.Version, URL: "https://o.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return tn.ID
+	}
+	a, b, c := tenant("order-a"), tenant("order-b"), tenant("order-c")
+	names := map[string]string{a: "a", b: "b", c: "c"}
+	order := func() string {
+		t.Helper()
+		ids, err := st.MCPCatalogVersionUntoldTenants(ctx, k, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, id := range ids {
+			out = append(out, names[id])
+		}
+		return strings.Join(out, "")
+	}
+	mark := func(id string, at int64) {
+		t.Helper()
+		if err := st.MarkMCPCatalogGoneAttempt(ctx, k, id, time.Now().UnixMilli()+at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := order(); got != "abc" {
+		t.Fatalf("never attempted: %s", got)
+	}
+	mark(a, 1)
+	mark(b, 2)
+	if got := order(); got != "cab" {
+		t.Fatalf("after attempts on a then b: %s", got)
+	}
+	mark(a, 3)
+	if got := order(); got != "cba" {
+		t.Fatalf("after a again: %s", got)
+	}
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "active"},
+		At: 1, NextAt: 2, ResetGone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); got != "abc" {
+		t.Fatalf("after the recovery: %s", got)
+	}
+	mark(a, 4)
+	if err := st.DeleteMCPServer(ctx, a, "order-a-pin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_gone_attempt WHERE tenant_id=?`, a).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("attempts of a tenant that no longer pins the version: %d %v", left, err)
+	}
+}
