@@ -952,21 +952,14 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		}
 		return fail(http.StatusBadGateway, OAuthErrTokenExchange, "the authorization server refused the code ("+terr.code+")")
 	}
-	// A token that is not stored is revoked, for a pinned definition only on the Control Plane's
-	// confirmation, asked now, that the pin is still the sign-in's: the cache alone may be older
-	// than a move, and the revocation would send the token to the authorization server the pin
-	// left. Otherwise it is dropped here only.
+	// A pinned sign-in's token that is not stored is dropped here only: the cleanup asks the
+	// Control Plane nothing (the live check is for the exchange and the renewal), and the cache
+	// alone may be older than a move, so a revocation could send the token to the authorization
+	// server the pin left.
 	dropUnstored := func(ctx context.Context, g secrets.MCPOAuthGrant) {
-		if p.pinned {
-			d, err := Get(p.serverID)
-			if err != nil || !tenantPinned(d) || d.CatalogRef.PinGen != p.pinGen {
-				return
-			}
-			if _, err := catalogPinCheck(ctx, d, false); err != nil {
-				return
-			}
+		if !p.pinned {
+			revokeUnstored(ctx, g)
 		}
-		revokeUnstored(ctx, g)
 	}
 	now := oauthNow().Unix()
 	scope := p.scope
@@ -1039,7 +1032,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The grant is stored under the gate, at the generation the sign-in was checked at: no
 	// confirmation, edit or tenant poll since, and none until it is written.
 	gate.RLock()
-	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
+	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinSeenStale(p.serverID, p.pinGen)) {
 		gate.RUnlock()
 		mu.Unlock()
 		dropUnstored(ctx, g)

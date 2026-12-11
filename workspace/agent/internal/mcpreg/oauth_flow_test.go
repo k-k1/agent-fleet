@@ -252,6 +252,9 @@ func restartInMemory() {
 	refusedMu.Lock()
 	refused = map[string]map[string]bool{}
 	refusedMu.Unlock()
+	staleMu.Lock()
+	stalePin = map[string]int64{}
+	staleMu.Unlock()
 }
 
 func TestStartBuildsTheAuthorizationRequest(t *testing.T) {

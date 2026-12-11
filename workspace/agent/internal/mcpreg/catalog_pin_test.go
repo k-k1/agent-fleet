@@ -669,9 +669,9 @@ func TestCatalogPinMovedRevokesNothingAtTheOldIssuer(t *testing.T) {
 	}
 }
 
-// A token the exchange got for a pin that did not move, but which is not stored (here a
-// Disconnect landed meanwhile), is still revoked.
-func TestCatalogPinUnmovedUnstoredTokenIsRevoked(t *testing.T) {
+// A pinned sign-in's token that is not stored (here a Disconnect landed meanwhile) is dropped
+// without a revocation; the Disconnect's own revocation, confirmed, still goes.
+func TestCatalogPinUnstoredTokenIsDroppedLocally(t *testing.T) {
 	f, _, d := pinEnv(t, 1)
 	req := startReq(nil)
 	mustStart(t, d.ID, req)
@@ -684,7 +684,7 @@ func TestCatalogPinUnmovedUnstoredTokenIsRevoked(t *testing.T) {
 	t.Cleanup(func() { completeAfterExchange = func() {} })
 	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
 	wantCode(t, err, OAuthErrStateMismatch)
-	if n := revokeCount(f); n != 2 { // the disconnected grant and the unstored token
+	if n := revokeCount(f); n != 1 { // the disconnected grant only
 		t.Fatalf("%d revocations", n)
 	}
 }
@@ -816,10 +816,10 @@ func TestCatalogPinWithoutAGenerationIsChecked(t *testing.T) {
 	})
 }
 
-// The poll revokes a pinned definition's grants only when the set it just got still pins it at
-// the same generation and issuer. A pin moved and then left out of the set (the row disabled,
-// deleted, or its headers no longer opening) confirms nothing: the grants go locally.
-func TestCatalogPinPollRevokesOnlyAConfirmedPin(t *testing.T) {
+// The poll retires a pinned definition's grants locally, whatever the new set says: an unsigned
+// poll is no confirmation of the pin (a moved pin left out of the set, or a reference the poll
+// lacks and the cache fills in), and the cleanup asks the Control Plane nothing.
+func TestCatalogPinPollRevokesNothingForAPin(t *testing.T) {
 	for name, c := range map[string]struct {
 		next    func(f *asFake, d ServerDef) []ServerDef
 		revokes int
@@ -835,7 +835,15 @@ func TestCatalogPinPollRevokesOnlyAConfirmedPin(t *testing.T) {
 			n := d
 			n.OAuthClient = &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp"}
 			return []ServerDef{n}
-		}, 1},
+		}, 0},
+		// keepCatalogPins puts the cached pin back into a poll that lacks the reference: that is
+		// not the Control Plane confirming it.
+		"the reference missing, another client": {func(f *asFake, d ServerDef) []ServerDef {
+			n := d
+			n.CatalogRef = nil
+			n.OAuthClient = &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp"}
+			return []ServerDef{n}
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, cp, d := pinEnv(t, 1)
@@ -899,5 +907,39 @@ func TestCatalogPinDisconnectAsksAfterTheLocks(t *testing.T) {
 	m.Unlock()
 	if res := <-done; res.Revoked || revokeCount(f) != 0 {
 		t.Fatalf("%+v, %d revocations", res, revokeCount(f))
+	}
+}
+
+// A callback whose exchange passed its check before another request saw the pin move, and whose
+// answer comes back after the retirement, stores nothing: the generation was seen stale. A sign-in
+// at the newer pin stores as usual.
+func TestCatalogPinLateCallbackDoesNotStoreARetiredPin(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	completeAfterExchange = func() {
+		completeAfterExchange = func() {}
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 2) })
+		expire(t, d.ID)
+		if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+			t.Errorf("the renewal that sees the move: %v", err)
+		}
+	}
+	t.Cleanup(func() { completeAfterExchange = func() {} })
+	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if grantsOf(t, d.ID) != 0 || revokeCount(f) != 0 {
+		t.Fatalf("grants %d, revocations %d", grantsOf(t, d.ID), revokeCount(f))
+	}
+	cp.set(func(c *pinCP) {
+		delete(c.live, d.ID)
+		c.defs = []ServerDef{pinnedAt(f, d.CatalogRef.Issuer, 2)}
+	})
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	signInVia(t, f, d.ID)
+	if g := currentGrant(d.ID); g == nil || g.CatalogPinGen != 2 {
+		t.Fatalf("the sign-in at the newer pin: %+v", g)
 	}
 }

@@ -22,12 +22,13 @@ package mcpreg
 //     it (ErrCatalogPinMoved), retires this definition's own grants of the generation it found
 //     stale, and asks for a poll so the cache catches up. Only that generation: a slow check must
 //     not take a newer sign-in with it.
-//   - Nothing of a pinned definition's grant goes to its authorization server on the cache's word
-//     alone: a revocation sends the refresh token and the client's credentials too. The refused
-//     renewal's retirement is local; the poll revokes only grants the set it just got still pins
-//     at the same generation and issuer (EndedOAuth.PinUnconfirmed); an unstored token after an
-//     exchange and a member's Disconnect revoke only on a live answer asked right before the
-//     revocation. Each such answer has the one-moment limit below.
+//   - A live check precedes every operation that sends a pinned grant's secret to the issuer: the
+//     exchange, the renewal, and the revocation of a member's Disconnect (asked under the locks,
+//     right before it). Each answer has the one-moment limit below.
+//   - Every automatic cleanup of a pinned grant is local and asks nothing: the refused renewal's
+//     retirement, the poll (EndedOAuth.Pinned: an unsigned poll is no confirmation, and
+//     keepCatalogPins can fill the cached pin back into it), and a token an exchange did not
+//     store. A sign-in at a generation a live answer found stale is not stored (pinSeenStale).
 //   - "Pinned" is tenantPinned, never a generation other than 0: a cache from a Control Plane
 //     that sends no generation is pinned at 0 and checked like any other.
 //   - A grant serves only the generation it was made under (grantApplies), and a poll that
@@ -63,6 +64,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -233,8 +235,9 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 		return nil, nil
 	}
 	log.Printf("mcp oauth: %s: the catalog pin moved (generation %d here, %d live)", d.ID, r.PinGen, a.Gen)
-	tellPinMoved()
 	stale := r.PinGen
+	markPinStale(d.ID, stale)
+	tellPinMoved()
 	ended = func() {
 		own := func(g *secrets.MCPOAuthGrant) bool {
 			_, member := grantMember(g, d.ID)
@@ -250,6 +253,30 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 		return nil, ErrCatalogPinMoved
 	}
 	return ended, ErrCatalogPinMoved
+}
+
+var (
+	staleMu sync.Mutex
+	// stalePin is, per definition, the highest pin generation a live answer found moved. A sign-in
+	// at or below it is not stored: its exchange passed its check before the move was seen, and
+	// storing it would bring back what the retirement took. Generations only grow, so a sign-in at
+	// a newer pin is unaffected. Memory only: after a restart the poll's generation holds instead.
+	stalePin = map[string]int64{}
+)
+
+func markPinStale(id string, gen int64) {
+	staleMu.Lock()
+	defer staleMu.Unlock()
+	if cur, ok := stalePin[id]; !ok || gen > cur {
+		stalePin[id] = gen
+	}
+}
+
+func pinSeenStale(id string, gen int64) bool {
+	staleMu.Lock()
+	defer staleMu.Unlock()
+	cur, ok := stalePin[id]
+	return ok && gen <= cur
 }
 
 // catalogPinOAuthErr is a sign-in's error for err from catalogPinCheck, nil for any other.
