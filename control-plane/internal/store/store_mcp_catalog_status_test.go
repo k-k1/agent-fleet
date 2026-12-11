@@ -667,10 +667,9 @@ func TestMCPCatalogTenantPoolsAreApartPostgres(t *testing.T) {
 	checkMCPCatalogTenantPoolsAreApart(t, openCatalogStatusPostgres(t))
 }
 
-// A row a member's claim made for a version a tenant definition is pinned to is the members': it
-// takes no tenant slot, so an older definition's version still gets one. When that claim goes the
-// row counts for the tenants again, holding the pool over its bound until definitions go; the
-// rows already there stay and a version pinned later waits.
+// The tenants' pool holds only what it admitted, oldest definition first: a member's claim on a
+// pinned version takes none of its slots, and leaves nothing it keeps once the claim goes. However
+// often claims on other pinned versions come and go, the pool never passes its bound.
 func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 	t.Helper()
 	ctx := context.Background()
@@ -687,36 +686,84 @@ func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 			t.Fatal(err)
 		}
 	}
-	def("old", "old", "2026-12-01T00:00:00Z")
-	def("new", "new", "2026-12-02T00:00:00Z")
-	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("new")}, 10, 0, roomy); err != nil || made != 1 {
+	admitted := func() (n int) {
+		t.Helper()
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status WHERE tenant_admitted=1`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	rows := func() (n int) {
+		t.Helper()
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_status`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	def("a", "a", "2026-12-01T00:00:00Z")
+	def("b", "b", "2026-12-02T00:00:00Z")
+	def("c", "c", "2026-12-03T00:00:00Z")
+	def("d", "d", "2026-12-04T00:00:00Z")
+	// A member's claim made b's row before any admission: the oldest definition still goes first.
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("b")}, 10, 0, roomy); err != nil || made != 1 {
 		t.Fatalf("the member's claim: %d %v", made, err)
 	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || full {
-		t.Fatalf("the older definition behind a member's row: made %d, full %v: %v", made, full, err)
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || !full {
+		t.Fatalf("bound 1: made %d, full %v: %v", made, full, err)
 	}
-	if _, ok := catalogRow(t, st, catalogKey("old")); !ok {
-		t.Fatal("the older definition's version has no row")
+	if admitted() != 1 {
+		t.Fatalf("admitted %d", admitted())
 	}
-	// The claim lapses: the row stays, a definition names it, and the pool is now over its bound.
+	var mark int
+	if err := st.db.QueryRowContext(ctx, `SELECT tenant_admitted FROM mcp_catalog_status WHERE name=?`, "a").Scan(&mark); err != nil || mark != 1 {
+		t.Fatalf("a is not the admitted row: %d %v", mark, err)
+	}
+	// One member slot, claimed and released in turn on every other pinned version.
+	for i, name := range []string{"b", "c", "d", "b", "c", "d"} {
+		at := int64(100 + i*10)
+		if _, _, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey(name)}, at, 0, roomy); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PruneMCPCatalogStatus(ctx, at+1); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.TrackTenantMCPCatalogVersions(ctx, at+2, 1); err != nil {
+			t.Fatal(err)
+		}
+		if admitted() != 1 || rows() != 1 {
+			t.Fatalf("after releasing %s: admitted %d, rows %d", name, admitted(), rows())
+		}
+	}
+	// The admitted row survives every prune while its definition stays; with the definition gone
+	// the slot is free and the next oldest is admitted.
+	if err := st.DeleteMCPServer(ctx, tn.ID, "a"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := catalogRow(t, st, catalogKey("new")); !ok {
-		t.Fatal("a row a definition names went with its last claim")
+	if rows() != 0 {
+		t.Fatalf("a's row outlived its definition: %d", rows())
 	}
-	def("later", "later", "2026-12-03T00:00:00Z")
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 30, 2); err != nil || made != 0 || !full {
-		t.Fatalf("over the bound: made %d, full %v: %v", made, full, err)
-	}
-	if err := st.DeleteMCPServer(ctx, tn.ID, "old"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
-		t.Fatal(err)
-	}
-	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 40, 2); err != nil || made != 1 || full {
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 1); err != nil || made != 1 || !full {
 		t.Fatalf("a slot freed: made %d, full %v: %v", made, full, err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("b")); !ok {
+		t.Fatal("the next oldest version was not admitted")
+	}
+	// A claim on a row the pool holds keeps it a member's row too; the definition going ends only
+	// the admission, and the claim keeps the row.
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-2", tn.ID, []MCPCatalogStatusKey{catalogKey("b")}, 1<<61, 0, roomy); err != nil || made != 1 {
+		t.Fatalf("a claim on an admitted row: %d %v", made, err)
+	}
+	if err := st.DeleteMCPServer(ctx, tn.ID, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("b")); !ok || admitted() != 0 {
+		t.Fatalf("after b's definition went: row %v, admitted %d", ok, admitted())
 	}
 }
 
@@ -725,8 +772,7 @@ func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
 func TestMCPCatalogTenantQueriesUseTheIndexSQLite(t *testing.T) {
 	st := openCatalogStatusSQLite(t)
 	for name, q := range map[string]string{
-		"prune": mcpCatalogPruneRowsSQL,
-		"held":  mcpCatalogTenantHeldSQL,
+		"unadmit": mcpCatalogUnadmitSQL,
 	} {
 		rows, err := st.db.QueryContext(context.Background(), `EXPLAIN QUERY PLAN `+q)
 		if err != nil {
@@ -752,5 +798,50 @@ func TestMCPCatalogTenantQueriesUseTheIndexSQLite(t *testing.T) {
 		if !searched {
 			t.Errorf("%s does not look definitions up by the index: %q", name, plan)
 		}
+	}
+}
+
+func TestMCPCatalogTenantAdmitsAMembersRowSQLite(t *testing.T) {
+	checkMCPCatalogTenantAdmitsAMembersRow(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogTenantAdmitsAMembersRowPostgres(t *testing.T) {
+	checkMCPCatalogTenantAdmitsAMembersRow(t, openCatalogStatusPostgres(t))
+}
+
+// A version a member's claim already has a row for is admitted like any other, keeping that row's
+// schedule, and the row then outlives the claim.
+func checkMCPCatalogTenantAdmitsAMembersRow(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "admits", "Admits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []struct{ name, at string }{{"x", "2026-12-01T00:00:00Z"}, {"y", "2026-12-02T00:00:00Z"}} {
+		k := catalogKey(d.name)
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: d.name, TenantID: tn.ID, Name: d.name, Transport: "http",
+			URL: "https://" + d.name + ".example/mcp", CreatedAt: d.at, UpdatedAt: d.at, Catalog: MCPServerCatalog{Registry: k.Registry,
+				Name: k.Name, Version: k.Version, URL: "https://" + d.name + ".example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("x")}, 10, 0, roomy); err != nil || made != 1 {
+		t.Fatalf("the member's claim: %d %v", made, err)
+	}
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || !full {
+		t.Fatalf("made %d, full %v: %v", made, full, err)
+	}
+	if r, ok := catalogRow(t, st, catalogKey("x")); !ok || r.NextAt != 10 {
+		t.Fatalf("x's row: %v %+v", ok, r)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("y")); ok {
+		t.Fatal("y was admitted past the bound")
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("x")); !ok {
+		t.Fatal("the admitted row went with the member's claim")
 	}
 }
