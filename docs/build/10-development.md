@@ -169,10 +169,10 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
 - **`pr-gated` tools.** A watch-only manifest row (no contract) flagged `pr-gated` moves to
   its latest with no `tested`: the gate is this PR's own CI (`e2e.yml` builds the image and
   L1 checks the installed versions against the pins, and the regular suites run), and a
-  person still merges. Only the version `ARG` is rewritten, so the flag is for a tool whose
-  version is its one pin (`TestPRGatedRowsPinOnlyTheirVersion` refuses one with a checksum
-  `ARG`), and it is paired with `major-manual` so a new major stays a hand bump (while the
-  major is 0, a new minor counts as one). Only a plain `x.y.z` is taken; anything else stays
+  person still merges. A tool with extra pins needs an explicit recipe for them, enforced
+  by `TestPRGatedRowsHaveRecipesForExtraPins`. Pair the flag with `major-manual` when a new
+  major needs a hand bump (while the major is 0, a new minor counts as one).
+  Only a plain `x.y.z` is taken; anything else stays
   a hand bump. Because that CI builds amd64 only, `cli-pin-bump.sh` first checks that every
   per-architecture download the Dockerfile makes for the new version exists (a recipe per
   tool in `assets_ready`, with short limits and no retry; for `bkt` also exactly one line
@@ -180,7 +180,10 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
   tool without a recipe is left at its pin). A probe that cannot tell (timeout, 5xx) leaves
   the row like an unreadable source; a 404 means the asset is not there yet. L1 asks the
   `aws` and `mcp-grafana` binaries themselves for their version. Today: `awscli`, `gh`,
-  `bkt`, `confluence`, `mcp_grafana`. For `awscli` the workflow also regenerates
+  `bkt`, `confluence`, `gcloud`, `mcp_grafana`. For `gcloud`, the script downloads and hashes
+  both versioned archives and generates `gcloud_commands.txt.gz` from the x86_64 archive
+  (`TestGCloudCommandsMatchPin`). The script also regenerates both editions of the workspace
+  image reference from the updated Dockerfile. For `awscli` the workflow regenerates
   `workspace/agent/internal/cloudruns/aws_commands.txt.gz` from the new release
   (`TestAWSCommandsMatchPin`) and commits it with the Dockerfile; its manifest locator
   watches `2.*` tags only, so an aws-cli 3 would not be seen at all. A `pr-gated` row whose
@@ -247,7 +250,7 @@ above is the whole interaction. An issue opens only for:
 | `<kind> CLI: contract failed on <v>` | the contract is red on latest (its row and run are in the issue's `Red contracts` section; `deploy/local/cli-contract-report.sh`) | the bump PR once the fixed contract passes |
 | `<kind> CLI: contract fails on main` | the contract failed its last 2 runs on `main` whatever the version: the harness or its secret is broken | itself, once the contract passes and the pin is current |
 | `<kind> CLI: upstream message fragments gone in <v>` | the new release no longer contains text Agent Fleet matches on (named in the `Red contracts` section); check the code that matches it, fix it and the registry | the bump PR, or a newer release |
-| `<tool> CLI: bump the pin to <v>` (`rtk`, `jira`, `gitleaks`, `go`, `gcloud`, `cloudwatch_mcp`, `aws_mcp_proxy`; a `pr-gated` tool only for a new major) | a watch-only manifest row: it has a release source but no contract, so no `tested` to gate on; bump it by hand (§10.2.1). Nothing dispatches a contract or opens a bump PR for it. A `pr-gated` row opens none: the bump PR carries it, and an issue already open is retitled `merge the pin bump` | the hand-bump PR |
+| `<tool> CLI: bump the pin to <v>` (`rtk`, `jira`, `gitleaks`, `go`, `cloudwatch_mcp`, `aws_mcp_proxy`; also a `pr-gated` tool outside its bump rules) | a watch-only manifest row: it has a release source but no contract, so no `tested` to gate on; bump it by hand (§10.2.1). A `pr-gated` release within its bump rules goes into the bump PR, and an issue already open is retitled `merge the pin bump` | the hand-bump PR |
 
 An open issue follows its CLI: once latest passes, the same issue is retitled
 `<kind> CLI: merge the pin bump to <v>` and names the bump PR. It closes itself, with a

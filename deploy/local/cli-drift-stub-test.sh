@@ -912,9 +912,10 @@ no_issue aws_mcp_proxy
 [ "$(cat "$STUB_ISSUES/$mg_num/state")" = closed ] || fail "aws_mcp_proxy issue not closed when the pin caught up"
 
 echo "== case 30d: a pr-gated row opens no hand-bump issue; the bump PR carries it =="
-releases gh=2.105.0:2.106.0 mcp_grafana=2.2.0:2.3.0
-sync_ok gh mcp_grafana
+releases gh=2.105.0:2.106.0 gcloud=594.0.0:595.0.0 mcp_grafana=2.2.0:2.3.0
+sync_ok gh gcloud mcp_grafana
 no_issue gh
+no_issue gcloud
 no_issue mcp_grafana
 
 echo "== case 30e: a hand-bump issue open from before the flag becomes 'merge the pin bump' =="

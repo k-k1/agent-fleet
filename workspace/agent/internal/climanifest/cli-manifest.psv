@@ -46,8 +46,8 @@
 # 10 secret_hint  extra words after the secret names in the update issue
 # 11 flags        `,` separated: major-manual (a new major is never bumped automatically)
 #                | pr-gated (contract `-` only: bumped by the pin-bump PR with its CI as the
-#                gate; only for a tool whose version ARG is its one pin, no checksum ARGs;
-#                pair it with major-manual so a new major stays a hand bump)
+#                gate; the bump must resolve all checksum pins and regenerate companion files.
+#                Pair it with major-manual if a new major needs a hand bump)
 #
 # name|arg|source|locator|contract|install|dispatch|input|secrets|secret_hint|flags
 claude|CLAUDE_CODE_VERSION|npm|@anthropic-ai/claude-code|claude-tui-contract.yml|npm|auto|cli_version|E2E_CLAUDE_OAUTH_TOKEN,E2E_ANTHROPIC_API_KEY|-|-
@@ -66,7 +66,7 @@ jira|JIRA_CLI_VERSION|github|ankitpokhrel/jira-cli|-|-|-|-|-|-|-
 gitleaks|GITLEAKS_VERSION|github|gitleaks/gitleaks|-|-|-|-|-|-|-
 go|GO_VERSION|godev|https://go.dev/dl/?mode=json|-|-|-|-|-|-|-
 awscli|AWSCLI_VERSION|gittags|https://github.com/aws/aws-cli.git 2.*|-|-|-|-|-|-|pr-gated,major-manual
-gcloud|GCLOUD_VERSION|gcloud|https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json|-|-|-|-|-|-|-
+gcloud|GCLOUD_VERSION|gcloud|https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json|-|-|-|-|-|-|pr-gated
 mcp_grafana|MCP_GRAFANA_VERSION|github|grafana/mcp-grafana|-|-|-|-|-|-|pr-gated,major-manual
 cloudwatch_mcp|CLOUDWATCH_MCP_VERSION|pypi|awslabs.cloudwatch-mcp-server|-|-|-|-|-|-|-
 aws_mcp_proxy|AWS_MCP_PROXY_VERSION|pypi|mcp-proxy-for-aws|-|-|-|-|-|-|-
