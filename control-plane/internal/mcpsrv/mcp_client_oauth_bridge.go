@@ -280,7 +280,8 @@ func (a ServerAPI) bridgeClient(ctx context.Context, mv store.MembershipView, id
 // row's own URL among them, and each one the URL of an enabled OAuth row of the same tenant with
 // the same confidential client (issuer and client id). A shared grant (ADR 0146 decision 4) asks
 // for all of them at once; an unknown URL refuses the whole request rather than being dropped,
-// since the Agent would otherwise store a grant that silently covers less than it believes.
+// since the Agent would otherwise store a grant that silently covers less than it believes. A set
+// is refused outright when the row or a peer is pinned by the MCP catalog.
 func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipView, row store.MCPServerRow, resources []string) bool {
 	if len(resources) == 0 || len(resources) > bridgeMaxResources {
 		return false
@@ -306,11 +307,18 @@ func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipVie
 	for _, res := range resources {
 		ok := false
 		for _, o := range rows {
-			if o.Enabled && o.Auth == mcpAuthOAuth && o.OAuthSecretEnc != "" && o.OAuthClientID == row.OAuthClientID &&
-				sameGroupIssuer(o.OAuthIssuer, row.OAuthIssuer) && sameResource(res, o.URL) {
-				ok = true
-				break
+			if o.Auth != mcpAuthOAuth || o.OAuthClientID != row.OAuthClientID || !sameGroupIssuer(o.OAuthIssuer, row.OAuthIssuer) ||
+				!sameResource(res, o.URL) {
+				continue
 			}
+			// A definition the MCP catalog pinned never shares a grant (the Agent leaves it out of
+			// every group): the URL of a pinned row with this client, the row asked through included,
+			// refuses the set, even when a plain row shares the URL, since the token would still
+			// reach the pinned server past its exact issuer.
+			if o.Catalog.Registry != "" {
+				return false
+			}
+			ok = ok || (o.Enabled && o.OAuthSecretEnc != "")
 		}
 		if !ok {
 			return false

@@ -411,7 +411,7 @@ func checkMCPServerTenantDeleteOrder(t *testing.T, st *SQL) {
 
 // checkMCPServerCatalogRef checks the catalog reference columns against each dialect's own
 // migrations: a create stores them, an update never takes them from the caller, and an update
-// that moves the URL, the auth or the OAuth issuer clears every one of them.
+// that would move the URL, the auth or the OAuth issuer is refused with nothing written.
 func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 	t.Helper()
 	ctx := context.Background()
@@ -447,24 +447,21 @@ func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 		t.Fatalf("an update wrote or lost the reference: %+v", got)
 	}
 	for name, edit := range map[string]func(*MCPServerRow){
-		"url":    func(r *MCPServerRow) { r.URL = "https://y.example/mcp" },
-		"auth":   func(r *MCPServerRow) { r.Auth = "" },
-		"issuer": func(r *MCPServerRow) { r.OAuthIssuer = "https://as.example/realm/" },
+		"url":       func(r *MCPServerRow) { r.URL = "https://y.example/mcp" },
+		"url bytes": func(r *MCPServerRow) { r.URL = "https://X.example/mcp" },
+		"auth":      func(r *MCPServerRow) { r.Auth = "" },
+		"issuer":    func(r *MCPServerRow) { r.OAuthIssuer = "https://as.example/realm/" },
 	} {
-		if _, err := st.db.ExecContext(ctx, `DELETE FROM mcp_server WHERE tenant_id=?`, tn.ID); err != nil {
-			t.Fatal(err)
+		moved := row
+		edit(&moved)
+		if err := st.UpdateMCPServer(ctx, moved); !errors.Is(err, ErrMCPServerCatalogPinned) {
+			t.Errorf("%s change: %v", name, err)
 		}
-		fresh := row
-		fresh.Catalog = ref
-		if err := st.CreateMCPServer(ctx, fresh); err != nil {
-			t.Fatal(err)
+		if got := get(); got != ref {
+			t.Errorf("%s change touched the reference: %+v", name, got)
 		}
-		edit(&fresh)
-		if err := st.UpdateMCPServer(ctx, fresh); err != nil {
-			t.Fatal(err)
-		}
-		if got := get(); got != (MCPServerCatalog{}) {
-			t.Errorf("%s change kept %+v", name, got)
-		}
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.URL != row.URL || got.Auth != "oauth" || got.OAuthIssuer != row.OAuthIssuer {
+		t.Fatalf("a refused save was stored: %+v", got)
 	}
 }

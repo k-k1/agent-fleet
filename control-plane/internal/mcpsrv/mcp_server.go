@@ -47,6 +47,7 @@ const (
 	codeMCPNameInvalid    = "mcp_name_invalid"
 	codeMCPNameReserved   = "mcp_name_reserved"
 	codeMCPNameTaken      = "mcp_name_taken"
+	codeMCPCatalogPinned  = "mcp_catalog_pinned"
 	codeMCPTransport      = "mcp_transport_unsupported"
 	codeMCPTenantStdio    = "mcp_tenant_stdio"
 	codeMCPURLRequired    = "mcp_url_required"
@@ -854,6 +855,11 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrMCPServerNameTaken) {
 			writeAPIErr(w, mcpNameConflict(row.Name))
+			return
+		}
+		if errors.Is(err, store.ErrMCPServerCatalogPinned) {
+			writeAPIErr(w, &APIError{http.StatusConflict, codeMCPCatalogPinned,
+				"this server was added from the MCP catalog: its URL, sign-in and issuer stay as added. Remove it and add it again to change them"})
 			return
 		}
 		writeAPIErr(w, mcpServerWriteError(err))

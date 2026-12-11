@@ -60,7 +60,8 @@ type MCPServerRow struct {
 	LimitRevision int64
 	// Catalog is the definition's MCP catalog reference (ADR 0150 decision 6), Registry "" for
 	// none. Only CreateMCPServers writes it; UpdateMCPServerSaved never takes it from the caller
-	// and clears it when the save changes the URL, the auth or the OAuth issuer.
+	// and refuses a save that changes the URL, the auth or the OAuth issuer of a row that has one
+	// (ErrMCPServerCatalogPinned).
 	Catalog              MCPServerCatalog
 	CreatedBy            string
 	CreatedAt, UpdatedAt string
@@ -98,6 +99,10 @@ type MCPServerStore interface {
 
 // ErrMCPServerNameTaken means another definition in the tenant uses the name, ignoring case.
 var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
+
+// ErrMCPServerCatalogPinned means the save would change the URL, the auth or the OAuth issuer of a
+// definition the MCP catalog pinned: what its reference describes. It is removed and added again.
+var ErrMCPServerCatalogPinned = errors.New("MCP server definition is pinned by the catalog")
 
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
@@ -363,15 +368,20 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 		return saved, err
 	}
 	defer tx.Rollback()
-	// The catalog reference describes the server at its URL and the sign-in the administrator's
-	// connection test selected: a save that moves either ends it, as the Agent ends a member's.
-	// Before the row's own update, which overwrites the columns compared here.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE mcp_server SET catalog_registry='', catalog_name='', catalog_version='', catalog_remote_index=0,
-		   catalog_url='', catalog_issuer='', catalog_no_oauth=0, catalog_verdict_at='', catalog_issuer_pending=''
-		 WHERE tenant_id=? AND id=? AND catalog_registry<>'' AND (url<>? OR auth<>? OR oauth_issuer<>?)`,
-		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer); err != nil {
+	// A catalog reference is never cleared here: the Agent keeps a pin when a definition arrives at
+	// the same URL without one (an older or incomplete answer), so a reference the CP dropped while
+	// the URL stayed would leave the Agent on the old pin and the bridge on the loose rules. A save
+	// that would move what the pin describes (the URL as stored, the auth, the OAuth issuer) is
+	// refused instead: the administrator removes the definition and adds it again.
+	var pinned int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND catalog_registry<>''
+		   AND (url<>? OR auth<>? OR oauth_issuer<>?)`,
+		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer).Scan(&pinned); err != nil {
 		return saved, err
+	}
+	if pinned != 0 {
+		return saved, ErrMCPServerCatalogPinned
 	}
 	err = tx.QueryRowContext(ctx,
 		`UPDATE mcp_server SET name=?, label=?, transport=?, url=?, headers_enc=?, key_ref=?,

@@ -1,8 +1,8 @@
 package mcpsrv
 
 // A tenant definition's MCP catalog reference (ADR 0150 decision 6, #6081): written only by the
-// catalog distribution, never by a generic save, cleared by a save that moves the URL or the
-// sign-in, and distributed as the Agent's catalogRef.
+// catalog distribution, never by a generic save, which may not move the URL, the auth or the
+// issuer it describes either, and distributed as the Agent's catalogRef.
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func catalogAdmin(t *testing.T) (ServerAPI, context.Context) {
 	return a, ctx
 }
 
-func adminPut(t *testing.T, a ServerAPI, body map[string]any) {
+func adminPut(t *testing.T, a ServerAPI, body map[string]any, want int) {
 	t.Helper()
 	body["tenant_slug"] = "a"
 	raw, _ := json.Marshal(body)
@@ -46,8 +46,8 @@ func adminPut(t *testing.T, a ServerAPI, body map[string]any) {
 	r.SetPathValue("id", "s1")
 	w := httptest.NewRecorder()
 	a.AdminUpsert(w, r)
-	if w.Code != 200 {
-		t.Fatalf("PUT: %d %s", w.Code, w.Body)
+	if w.Code != want || (want == http.StatusConflict && !strings.Contains(w.Body.String(), codeMCPCatalogPinned)) {
+		t.Fatalf("PUT: %d %s, want %d", w.Code, w.Body, want)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestDefinitionWithoutARefDistributesNone(t *testing.T) {
 	}
 }
 
-func TestGenericSaveKeepsOrClearsTheRefButNeverWritesIt(t *testing.T) {
+func TestGenericSaveKeepsTheRefAndNeverMovesOrWritesIt(t *testing.T) {
 	base := func() map[string]any {
 		return map[string]any{"name": "hosted", "url": bridgeResource, "auth": mcpAuthOAuth,
 			"oauth_client": map[string]any{"issuer": "https://as.example.com/realm", "client_id": "corp"},
@@ -96,7 +96,7 @@ func TestGenericSaveKeepsOrClearsTheRefButNeverWritesIt(t *testing.T) {
 		a, ctx := catalogAdmin(t)
 		b := base()
 		b["label"] = "Renamed"
-		adminPut(t, a, b)
+		adminPut(t, a, b, 200)
 		if got := catalogOf(t, a, ctx); got != testCatalogRef {
 			t.Fatalf("a save that kept the URL and sign-in dropped the reference: %+v", got)
 		}
@@ -107,37 +107,37 @@ func TestGenericSaveKeepsOrClearsTheRefButNeverWritesIt(t *testing.T) {
 		b["catalogRef"] = map[string]any{"registry": "https://evil.example", "issuer": "https://evil.example"}
 		b["catalog"] = b["catalogRef"]
 		b["catalog_ref"] = b["catalogRef"]
-		adminPut(t, a, b)
+		adminPut(t, a, b, 200)
 		if got := catalogOf(t, a, ctx); got != testCatalogRef {
 			t.Fatalf("a generic save wrote the reference: %+v", got)
 		}
 	})
-	t.Run("URL change clears it", func(t *testing.T) {
+	t.Run("URL change is refused", func(t *testing.T) {
 		a, ctx := catalogAdmin(t)
 		b := base()
 		b["url"] = "https://other.example.com/mcp"
-		adminPut(t, a, b)
-		if got := catalogOf(t, a, ctx); got != (store.MCPServerCatalog{}) {
-			t.Fatalf("the reference outlived a URL change: %+v", got)
+		adminPut(t, a, b, http.StatusConflict)
+		if got := catalogOf(t, a, ctx); got != testCatalogRef {
+			t.Fatalf("a refused URL change touched the reference: %+v", got)
 		}
 	})
-	t.Run("issuer change clears it", func(t *testing.T) {
+	t.Run("issuer change is refused", func(t *testing.T) {
 		a, ctx := catalogAdmin(t)
 		b := base()
 		b["oauth_client"] = map[string]any{"issuer": "https://as.example.com/realm/", "client_id": "corp"}
-		adminPut(t, a, b)
-		if got := catalogOf(t, a, ctx); got != (store.MCPServerCatalog{}) {
-			t.Fatalf("the reference outlived an issuer change: %+v", got)
+		adminPut(t, a, b, http.StatusConflict)
+		if got := catalogOf(t, a, ctx); got != testCatalogRef {
+			t.Fatalf("a refused issuer change touched the reference: %+v", got)
 		}
 	})
-	t.Run("sign-in change clears it", func(t *testing.T) {
+	t.Run("auth change is refused", func(t *testing.T) {
 		a, ctx := catalogAdmin(t)
 		b := base()
 		delete(b, "auth")
 		delete(b, "oauth_client")
-		adminPut(t, a, b)
-		if got := catalogOf(t, a, ctx); got != (store.MCPServerCatalog{}) {
-			t.Fatalf("the reference outlived an auth change: %+v", got)
+		adminPut(t, a, b, http.StatusConflict)
+		if got := catalogOf(t, a, ctx); got != testCatalogRef {
+			t.Fatalf("a refused auth change touched the reference: %+v", got)
 		}
 	})
 }
