@@ -255,6 +255,10 @@ type EndedOAuth struct {
 	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
 	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
+	// PinMoved: the definition had a catalog pin and the new set pins it elsewhere (another
+	// generation). Its Removed grants are retired without a revocation, which would send their
+	// tokens to the authorization server the pin left (catalog_pin.go).
+	PinMoved bool
 	// Removed are, for a definition with a catalog reference before or after the change, the own
 	// grants the poll ended, chosen when it applied the change and retired with the set it wrote
 	// (tenantCache.Retired): they serve nothing from then on, across a later poll and a restart
@@ -281,14 +285,15 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 			continue
 		}
 		n, ok := now[p.ID]
+		pinMoved := ok && p.CatalogRef != nil && n.CatalogRef != nil && catalogIssuerMoved(p.CatalogRef, n.CatalogRef)
 		if !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
 			g := grantGroup(p)
 			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g],
-				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil)})
+				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil), PinMoved: pinMoved})
 			continue
 		}
 		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
-			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true})
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, PinMoved: pinMoved})
 		}
 	}
 	return out
@@ -311,7 +316,9 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 		// The grants were chosen and taken out when the poll applied the change: a sign-in made
 		// since is the definition's new one and stays, and so does one open now.
 		for _, g := range e.Removed {
-			revokeUnstored(ctx, g)
+			if !e.PinMoved {
+				revokeUnstored(ctx, g)
+			}
 		}
 	} else if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
 		return err

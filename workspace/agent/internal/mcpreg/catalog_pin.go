@@ -19,11 +19,22 @@ package mcpreg
 //   - No answer (the Control Plane unreachable, a refusal, a bad signature) refuses the operation
 //     (ErrCatalogPinUnconfirmed). It never falls back to the cache.
 //   - A live pin other than the cached one (another generation, URL or issuer, or none) refuses
-//     it (ErrCatalogPinMoved), ends this definition's grants made under any other generation
-//     than the live one, and asks for a poll so the cache catches up.
+//     it (ErrCatalogPinMoved), retires this definition's own grants of the generation it found
+//     stale, and asks for a poll so the cache catches up. Only that generation: a slow check must
+//     not take a newer sign-in with it.
+//   - A grant whose pin moved is retired locally, never revoked: a revocation sends its refresh
+//     token and the client's credentials to the authorization server the pin left. The same holds
+//     for the poll (EndedOAuth.PinMoved), for a sign-in whose pin moved during its exchange, and
+//     for a member's Disconnect, which revokes only once the live pin is confirmed.
 //   - A grant serves only the generation it was made under (grantApplies), and a poll that
 //     brings another generation ends the grants of the old one (catalogIssuerMoved,
 //     endingGrants): generations never repeat, so a grant from the first A never serves the second.
+//
+// The check is an answer about one moment, not a lock on the Control Plane. An ask that read the
+// old pin, and the exchange or renewal it lets through, can straddle a confirmation that commits
+// after the answer was signed: that one request still goes to the old authorization server. The
+// check is placed right before the send (under the definition's gate) to keep that span short; a
+// cutoff exact to the commit is not something this design gives.
 //
 // Presenting an access token is not checked: it goes to the MCP server's URL, which a move of the
 // issuer alone does not change, and the poll ends the grant. Until that poll (TenantPollInterval)
@@ -47,6 +58,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
@@ -78,12 +90,24 @@ var (
 	// catalogPinRetryAfter is the wait before the one retry a 429 gets.
 	catalogPinRetryAfter = time.Second
 	// catalogPinMovedHook, when set, is told that a live pin differs from the cache (mcpx starts a
-	// poll). It must not block.
-	catalogPinMovedHook func()
+	// poll). It must not block. Atomic: it is set at boot while the relay already serves.
+	catalogPinMovedHook atomic.Pointer[func()]
 )
 
 // SetCatalogPinMovedHook sets what is told when a live pin differs from the cache.
-func SetCatalogPinMovedHook(f func()) { catalogPinMovedHook = f }
+func SetCatalogPinMovedHook(f func()) {
+	if f == nil {
+		catalogPinMovedHook.Store(nil)
+		return
+	}
+	catalogPinMovedHook.Store(&f)
+}
+
+func tellPinMoved() {
+	if h := catalogPinMovedHook.Load(); h != nil {
+		(*h)()
+	}
+}
 
 // tenantPinned reports whether d is checked: a tenant definition pinned to an OAuth issuer.
 func tenantPinned(d ServerDef) bool {
@@ -137,14 +161,15 @@ func askCatalogPin(ctx context.Context, id string) (livePinAnswer, error) {
 	if base == "" || token == "" {
 		return livePinAnswer{}, ErrTenantBridgeOff
 	}
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return livePinAnswer{}, err
-	}
-	nonce := base64.RawURLEncoding.EncodeToString(raw[:])
-	body, _ := json.Marshal(map[string]string{"nonce": nonce})
 	target := base + "/internal/mcp-servers/" + url.PathEscape(id) + "/catalog-pin"
 	for attempt := 0; ; attempt++ {
+		// A nonce per request: the retry is another ask, and an answer to the first is no answer.
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return livePinAnswer{}, err
+		}
+		nonce := base64.RawURLEncoding.EncodeToString(raw[:])
+		body, _ := json.Marshal(map[string]string{"nonce": nonce})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 		if err != nil {
 			return livePinAnswer{}, err
@@ -184,9 +209,9 @@ func askCatalogPin(ctx context.Context, id string) (livePinAnswer, error) {
 }
 
 // catalogPinCheck asks for d's live pin when d is checked and refuses when it is not the cached
-// one. end: on a moved pin, also end d's grants made under another generation than the live one
-// (the caller holds none of the locks disconnectWhere takes); without it, ended is that work, for
-// the caller to run once it has released them.
+// one. On a moved pin it asks for a poll at once; end also retires, locally, d's own grants of the
+// cached generation (the caller holds none of the locks disconnectWhere takes); without it, ended
+// is that work, for the caller to run once it has released them.
 func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), err error) {
 	if !tenantPinned(d) {
 		return nil, nil
@@ -203,17 +228,16 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 		return nil, nil
 	}
 	log.Printf("mcp oauth: %s: the catalog pin moved (generation %d here, %d live)", d.ID, r.PinGen, a.Gen)
+	tellPinMoved()
+	stale := r.PinGen
 	ended = func() {
-		live := func(g *secrets.MCPOAuthGrant) bool { return a.Pinned && !a.NoOAuth && g.CatalogPinGen == a.Gen }
 		own := func(g *secrets.MCPOAuthGrant) bool {
 			_, member := grantMember(g, d.ID)
-			return member && g.Group == "" && !live(g)
+			return member && g.Group == "" && g.CatalogPinGen == stale
 		}
-		if _, err := disconnectWhere(withCatalogNet(context.WithoutCancel(ctx)), d.ID, "", own); err != nil {
-			log.Printf("mcp oauth: %s: ending the grants of the moved pin: %v", d.ID, err)
-		}
-		if h := catalogPinMovedHook; h != nil {
-			h()
+		if _, err := disconnectWhere(context.WithoutCancel(ctx), d.ID, "", own,
+			disconnectOpt{local: true, pinGen: stale}); err != nil {
+			log.Printf("mcp oauth: %s: retiring the grants of the moved pin: %v", d.ID, err)
 		}
 	}
 	if end {

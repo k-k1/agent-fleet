@@ -34,6 +34,10 @@ type pinCP struct {
 	// otherID signs the answer for another definition's id.
 	otherID bool
 	asks    int
+	nonces  []string
+	// afterAnswer, when set, runs once an answer is written (c.mu held): a Control Plane change
+	// that commits right after.
+	afterAnswer func(c *pinCP)
 }
 
 func newPinCP(t *testing.T) *pinCP {
@@ -71,7 +75,11 @@ func (c *pinCP) serve(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.asks++
+	c.nonces = append(c.nonces, in.Nonce)
 	c.answerPin(w, id, in.Nonce)
+	if f := c.afterAnswer; f != nil {
+		f(c)
+	}
 }
 
 // answerPin writes the answer to an ask for id's pin with nonce; c.mu is held.
@@ -130,9 +138,9 @@ func livePinFor(d ServerDef, issuer string, gen int64) livePinAnswer {
 func pinMovedCount(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	var n atomic.Int32
-	old := catalogPinMovedHook
+	old := catalogPinMovedHook.Load()
 	SetCatalogPinMovedHook(func() { n.Add(1) })
-	t.Cleanup(func() { catalogPinMovedHook = old })
+	t.Cleanup(func() { catalogPinMovedHook.Store(old) })
 	return &n
 }
 
@@ -367,6 +375,12 @@ func TestCatalogPinTakesOnlyItsOwnSignedAnswer(t *testing.T) {
 	if _, err := AccessToken(context.Background(), d.ID); err != nil || cp.askCount()-before != 2 {
 		t.Fatalf("one 429, then the answer: %v after %d asks", err, cp.askCount()-before)
 	}
+	cp.mu.Lock()
+	n := cp.nonces[len(cp.nonces)-2:]
+	cp.mu.Unlock()
+	if n[0] == n[1] || n[0] == "" {
+		t.Fatalf("the retry reused the nonce %q", n[0])
+	}
 }
 
 // Two workspaces, one pin: an administrator's confirmation in the other workspace moves the pin on
@@ -577,4 +591,168 @@ func TestCatalogPinMovedDuringTheExchangeStoresNothing(t *testing.T) {
 	if g := currentGrant(d.ID); g != nil {
 		t.Fatalf("a grant serves: %+v", g)
 	}
+	if n := revokeCount(f); n != 0 {
+		t.Fatalf("%d revocations at the issuer the pin left", n)
+	}
+}
+
+func revokeCount(f *asFake) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.revokes)
+}
+
+// A grant whose pin moved is retired here and nothing is sent for it to the authorization server
+// the pin left: not by the refused renewal, the poll, or a member's Disconnect on a stale cache.
+// A Disconnect the Control Plane confirms still revokes.
+func TestCatalogPinMovedRevokesNothingAtTheOldIssuer(t *testing.T) {
+	moved := func(cp *pinCP, d ServerDef) {
+		cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 2) })
+	}
+	for name, c := range map[string]struct {
+		run     func(t *testing.T, f *asFake, cp *pinCP, d ServerDef)
+		revokes int
+	}{
+		"the renewal": {func(t *testing.T, _ *asFake, cp *pinCP, d ServerDef) {
+			moved(cp, d)
+			expire(t, d.ID)
+			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+				t.Fatal(err)
+			}
+		}, 0},
+		"the poll": {func(t *testing.T, f *asFake, cp *pinCP, d ServerDef) {
+			cp.set(func(c *pinCP) { c.defs = []ServerDef{pinnedAt(f, d.CatalogRef.Issuer, 2)} })
+			res, err := fetchTenant()
+			if err != nil || len(res.EndedOAuth) != 1 {
+				t.Fatalf("%v %+v", err, res.EndedOAuth)
+			}
+			if err := EndTenantSignIn(context.Background(), res.EndedOAuth[0]); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		"a disconnect on a stale cache": {func(t *testing.T, _ *asFake, cp *pinCP, d ServerDef) {
+			moved(cp, d)
+			if res, err := DisconnectOAuth(context.Background(), d.ID); err != nil || !res.HadGrant || res.Revoked {
+				t.Fatalf("%+v %v", res, err)
+			}
+		}, 0},
+		"a disconnect with no answer": {func(t *testing.T, _ *asFake, cp *pinCP, d ServerDef) {
+			cp.set(func(c *pinCP) { c.pinDown = true })
+			if res, err := DisconnectOAuth(context.Background(), d.ID); err != nil || !res.HadGrant || res.Revoked {
+				t.Fatalf("%+v %v", res, err)
+			}
+		}, 0},
+		"a confirmed disconnect": {func(t *testing.T, _ *asFake, _ *pinCP, d ServerDef) {
+			if res, err := DisconnectOAuth(context.Background(), d.ID); err != nil || !res.Revoked {
+				t.Fatalf("%+v %v", res, err)
+			}
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			if g := currentGrant(d.ID); g == nil || g.RevocationEndpoint == "" || g.RefreshToken == "" {
+				t.Fatalf("the grant offers nothing to revoke: %+v", g)
+			}
+			c.run(t, f, cp, d)
+			if grantsOf(t, d.ID) != 0 {
+				t.Fatal("the grant is left")
+			}
+			if n := revokeCount(f); n != c.revokes {
+				t.Fatalf("%d revocations, want %d", n, c.revokes)
+			}
+		})
+	}
+}
+
+// A token the exchange got for a pin that did not move, but which is not stored (here a
+// Disconnect landed meanwhile), is still revoked.
+func TestCatalogPinUnmovedUnstoredTokenIsRevoked(t *testing.T) {
+	f, _, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	completeAfterExchange = func() {
+		completeAfterExchange = func() {}
+		if _, err := DisconnectOAuth(context.Background(), d.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { completeAfterExchange = func() {} })
+	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if n := revokeCount(f); n != 2 { // the disconnected grant and the unstored token
+		t.Fatalf("%d revocations", n)
+	}
+}
+
+// A retirement that runs late, after a poll brought a newer pin and the member signed in at it,
+// takes only the generation it found stale: the new grant and a sign-in open at the new pin stay.
+func TestCatalogPinLateRetirementLeavesANewerPin(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	cp.set(func(c *pinCP) { c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 2) })
+	ended, err := catalogPinCheck(context.Background(), d, false)
+	if !errors.Is(err, ErrCatalogPinMoved) || ended == nil {
+		t.Fatalf("%v", err)
+	}
+	cp.set(func(c *pinCP) {
+		delete(c.live, d.ID)
+		c.defs = []ServerDef{pinnedAt(f, d.CatalogRef.Issuer, 3)}
+	})
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	signInVia(t, f, d.ID)
+	mustStart(t, d.ID, startReq(nil))
+	ended()
+	if g := currentGrant(d.ID); g == nil || g.CatalogPinGen != 3 {
+		t.Fatalf("the grant at the newer pin: %+v", g)
+	}
+	if pendingAuthCount() != 1 {
+		t.Fatal("the sign-in open at the newer pin ended")
+	}
+}
+
+// The live pin is an answer about one moment. A confirmation that commits on the Control Plane
+// right after the answer is signed does not stop the renewal that answer let through (the one
+// request the design leaves); the next renewal is refused.
+func TestCatalogPinAnswerIsOneMoment(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	cp.set(func(c *pinCP) {
+		c.afterAnswer = func(c *pinCP) {
+			c.afterAnswer = nil
+			c.live[d.ID] = livePinFor(d, d.CatalogRef.Issuer, 2)
+		}
+	})
+	expire(t, d.ID)
+	sent := tokenRequests(f)
+	if _, err := AccessToken(context.Background(), d.ID); err != nil {
+		t.Fatalf("the renewal the answer let through: %v", err)
+	}
+	if tokenRequests(f) != sent+1 {
+		t.Fatalf("%d token requests", tokenRequests(f)-sent)
+	}
+	expire(t, d.ID)
+	if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+		t.Fatalf("the next renewal: %v", err)
+	}
+}
+
+// The hook is set at boot while the relay may already be renewing: setting and telling race-free.
+func TestCatalogPinMovedHookIsSafeToSetWhileServing(t *testing.T) {
+	old := catalogPinMovedHook.Load()
+	t.Cleanup(func() { catalogPinMovedHook.Store(old) })
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			SetCatalogPinMovedHook(func() {})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			tellPinMoved()
+		}
+	}()
+	wg.Wait()
 }

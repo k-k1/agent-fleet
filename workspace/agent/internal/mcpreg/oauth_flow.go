@@ -857,17 +857,6 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// definition re-pointed, deleted or confirmed at another issuer while the browser was away
 	// gets no token at all. The check and the exchange run under the definition's gate, released
 	// before the sign-in lock is taken below.
-	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
-	// sign-in started at; pendingStillCovers holds the cache to it from here on.
-	if d, err := Get(p.serverID); err == nil && tenantPinned(d) {
-		if pinGenOf(d) != p.pinGen {
-			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
-		}
-		if e := catalogPinOAuthErr(catalogPinCheck(ctx, d, true)); e != nil {
-			e.Issuer, e.Registration = p.issuer, p.registration
-			return CompleteResult{}, e
-		}
-	}
 	if p.catalog {
 		ctx = withCatalogNet(ctx)
 	}
@@ -922,6 +911,24 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		}
 		return postToken(ctx, p.serverID, p.issuer, p.tokenEndpoint, form, p.clientID, p.secret, p.tokenAuth)
 	}
+	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
+	// sign-in started at (pendingStillCovers held the cache to it above), asked as late as it can
+	// be: right before the exchange, under the gate (catalog_pin.go says what is left).
+	if p.pinGen != 0 {
+		d, err := Get(p.serverID)
+		if err != nil {
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
+		}
+		ended, cerr := catalogPinCheck(ctx, d, false)
+		if e := catalogPinOAuthErr(ended, cerr); e != nil {
+			releaseGate() // ended takes the server's lock, which comes before the gate
+			if ended != nil {
+				ended()
+			}
+			e.Issuer, e.Registration = p.issuer, p.registration
+			return CompleteResult{}, e
+		}
+	}
 	group := p.group
 	tok, terr := exchange(resources)
 	if cpRefusedSet(terr, p.tokenAuth, resources) && p.guardedShared {
@@ -942,6 +949,16 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 			markNoShare(p.group)
 		}
 		return fail(http.StatusBadGateway, OAuthErrTokenExchange, "the authorization server refused the code ("+terr.code+")")
+	}
+	// A token got for a pin that moved meanwhile is dropped without a revocation, which would send
+	// it to the authorization server the pin left.
+	dropUnstored := func(ctx context.Context, g secrets.MCPOAuthGrant) {
+		if p.pinGen != 0 {
+			if d, err := Get(p.serverID); err != nil || pinGenOf(d) != p.pinGen {
+				return
+			}
+		}
+		revokeUnstored(ctx, g)
 	}
 	now := oauthNow().Unix()
 	scope := p.scope
@@ -969,14 +986,14 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		// Nothing shared is touched from here on, so a disconnect of this server need not wait
 		// for the revocation's round trip.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	if endCounts(p.serverID, p.group) != p.ends {
 		// Disconnected (here, or on another server of the group) after this sign-in began: the
 		// member ended what it would store.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the sign-in was disconnected while it was open; sign in again")
 	}
 	// The other members are kept only while they are still what the sign-in asked for; one that
@@ -990,7 +1007,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if !scopesStillDistributed(reg, p) {
 		// Changed after the check above, while the token was being fetched.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
 	}
 	var ids []string
@@ -1017,7 +1034,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
 		gate.RUnlock()
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	releaseStoreGate := gate.RUnlock
