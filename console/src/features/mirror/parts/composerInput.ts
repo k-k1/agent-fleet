@@ -229,8 +229,9 @@ export function composerInput({
     // Restore the attachments too when the send is refused. Restoring only the text is the
     // worst outcome: the message is back, so the user re-sends believing it is the same turn,
     // and sends one with no images.
-    if (!(await sendPrompt(out.echo, out.attachments, text, out.wire))) attach.revive(staged);
-    else if (line) signal?.sent();
+    const result = await sendPrompt(out.echo, out.attachments, { draft: text, wire: out.wire });
+    if (result === "refused") attach.revive(staged);
+    else if (result === "sent" && line) signal?.sent();
     if (!coarsePointer()) inputRef.current?.focus();
   };
 
@@ -255,9 +256,10 @@ export function composerInput({
     if (ts.active && ts.sessionName === session) ts.stop();
     const line = signal?.line() || "";
     const out = composerSend(item.text, item.paths, agent.id, managed, line);
-    const ok = await sendPrompt(out.echo, out.attachments, item.text, out.wire, false);
-    if (ok && line) signal?.sent();
-    return ok;
+    const result = await sendPrompt(out.echo, out.attachments, { wire: out.wire });
+    if (result === "sent" && line) signal?.sent();
+    if (result === "unconfirmed") useSendQueueStore.getState().pauseIfHolding(session);
+    return result !== "refused";
   };
 
   return {

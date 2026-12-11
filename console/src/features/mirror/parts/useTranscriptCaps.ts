@@ -28,6 +28,7 @@ export function useTranscriptCaps({
   settings,
   managed,
   readOnly,
+  resendBlocked,
   agentName,
   st,
   actions,
@@ -47,6 +48,7 @@ export function useTranscriptCaps({
   settings: Settings;
   managed: boolean;
   readOnly: boolean;
+  resendBlocked?: boolean;
   agentName: string;
   st: MirrorState;
   actions: MirrorActions;
@@ -88,6 +90,9 @@ export function useTranscriptCaps({
     onReauth: () => useSettingsUI.getState().openSettings("credentials", { target: sessionMeta?.kind || undefined }),
     isRejectedPlan: (p: string) => rejectedPlansRef.current.has(p.trim()),
     queue: { restore: (id) => void takeQueued(id, true), remove: (id) => void takeQueued(id, false) },
+    resendPrompt: (id) => {
+      if (!readOnly && !resendBlocked) void actions.resendPrompt(id);
+    },
   };
 
   // What this reader may DO with the transcript. The mirror is the session's owner inside
@@ -146,6 +151,8 @@ export function useTranscriptCaps({
         managed && !readOnly
           ? { restore: (id) => actsRef.current.queue!.restore(id), remove: (id) => actsRef.current.queue!.remove(id) }
           : undefined,
+      resendPrompt: readOnly ? undefined : (id) => actsRef.current.resendPrompt!(id),
+      resendBlocked,
     }),
     [
       rejectedGen,
@@ -165,6 +172,7 @@ export function useTranscriptCaps({
       workNote,
       managed,
       readOnly,
+      resendBlocked,
     ],
   );
   return caps;

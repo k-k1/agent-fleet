@@ -15,6 +15,7 @@ import {
   sessionRespond,
   sessionApprove,
 } from "../../../core/api/client.ts";
+import { deliveryUnconfirmed } from "../../../core/api/sendOutcome.ts";
 import { agentOf } from "../../../agents/registry.ts";
 import type { BackgroundShell, SessionWatch, Discard, InteractionAnswer, QueueItem, TurnResult } from "../../../core/api/client.ts";
 import type { Attachment } from "../../../lib/attachDraft.ts";
@@ -22,9 +23,10 @@ import { toastSendFailure } from "../../../lib/authExpiredToast.tsx";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
 import { subscribeLaunchSeed, takeLaunchSeed } from "../../../lib/launchSeed.ts";
 import type { useToast } from "../../../ui/ToastProvider.tsx";
-import { withoutDiscarded, withoutStoppedEcho } from "../pendingEcho.ts";
+import { echoLanded, withoutDiscarded, withoutStoppedEcho } from "../pendingEcho.ts";
 import { closeStep, restoreStep } from "../stopQueue.ts";
-import { nextEchoId, sweptDiscards } from "./sendEcho.ts";
+import { getSendEchoes, nextEchoId, sweptDiscards, type SendEcho } from "./sendEcho.ts";
+import { isNoise } from "../transcript/model.ts";
 import type { MirrorState } from "./useMirrorState.ts";
 import type { useMirrorScroll } from "./useMirrorScroll.ts";
 
@@ -54,15 +56,15 @@ export function useMirrorActions({
   scroll: ReturnType<typeof useMirrorScroll>;
 }) {
   const {
-    turns, stateSession, applyEchoes, setStatus, setFinalizing, finalizingRef, wasWorkingRef, discards,
+    turns, stateSession, echoKey, applyEchoes, setStatus, setFinalizing, finalizingRef, wasWorkingRef, discards,
     discardNotices, setDiscardNotices, setPendingPeers, setBgShells, setBgStopping, setWatches, setWatchEnding, queueOpsRef, queuedCount, draft, setDraft, sending,
-    setSending, sendingRef, attach, attachments, setHistIdx, statusRef, tickRef, inputRef, pendingSendsRef,
+    setSending, sendingRef, attach, attachments, setHistIdx, statusRef, lastPayloadRef, tickRef, inputRef,
   } = st;
 
   // What the view shows NOW, for code that resumes after an await: the closure it resumes in
   // holds the session, draft and attachments of the render that started it.
-  const liveRef = useRef({ session, draft, attachCount: attachments.length });
-  liveRef.current = { session, draft, attachCount: attachments.length };
+  const liveRef = useRef({ session, echoKey, draft, attachCount: attachments.length });
+  liveRef.current = { session, echoKey, draft, attachCount: attachments.length };
 
   // Low-level: submit one prompt as a semantic turn op — start when idle, steer when a
   // turn is already running (docs/log/27 §4). The Agent adapts it per driver: tui = the same
@@ -108,68 +110,86 @@ export function useMirrorActions({
     return -1;
   };
 
-  // sendPrompt submits one prompt (the composer). Never used to answer an AUQ —
-  // the modal ignores typed text, so a text send would confirm option 1 (docs/build/92).
-  // attachments are the API attachments of a managed session (send() chooses between them and
-  // weaving paths into the text). The return value says whether the session accepted the send.
-  // Most callers can ignore it, but the plan-comment "sent" marker must not: returning void and
-  // only toasting the failure folded away comments that never arrived, leaving them impossible
-  // to retype (a comment rejected with permission_pending was immediately marked as sent).
-  // restoreText is what to write back into the composer on failure. It defaults to the text
-  // that was sent, but under tui that text has the attachment-path instructions woven in
-  // (buildImagePrompt), so composer sends pass the text the user actually typed — the
-  // attachment chips come back too, and restoring the path-bearing text would duplicate the
-  // paths on the next attempt.
-  const sendPrompt = async (
-    text: string,
-    attachments?: string[],
-    restoreText?: string,
-    wire?: string,
-    restoreDraft = true,
-  ): Promise<boolean> => {
-    const t = (text || "").trim();
-    // sendingRef (not the `sending` state alone) guards re-entrancy: two invocations
-    // arriving in the same task both read `sending` before either commit lands, but the
-    // ref is set synchronously right here, so the second call sees it immediately.
-    if ((!t && !attachments?.length) || sendingRef.current) return false;
-    // WS down: nothing can receive the prompt (a send would 502). The composer is already
-    // hidden while stopped, but other callers (seed prompt, file drop) reach here too — bail
-    // before the optimistic echo so a send never looks accepted when it can't be.
-    if (wsDown()) return false;
+  // The same turn operation is used for fresh prompts and explicit retries. Set the lock
+  // before the first await so two clicks in one render cannot both send.
+  const submitPrompt = async (prompt: string, paths: string[] | undefined): Promise<TurnResult> => {
     sendingRef.current = true;
     setSending(true);
-    // start = a new turn, steer = a follow-up into the running one. Decided from the real
-    // status, before the optimistic flip to "working". Under tui both collapse to the same
-    // typing, but managed's turn/start vs turn/steer (P2) depends on the distinction.
-    const op = statusRef.current === "working" ? "steer" : "start";
+    const previousStatus = statusRef.current;
+    const previousPoll = lastPayloadRef.current;
+    const op = previousStatus === "working" ? "steer" : "start";
     statusRef.current = "working";
     setStatus("working");
-    // Sending is an explicit "take me to the conversation": re-arm auto-follow so the
-    // optimistic echo below and the incoming reply are surfaced, even if the user had
-    // scrolled up to read history.
     scroll.armFollow();
-    // Show the message immediately (optimistic echo) so it never looks lost while claude
-    // is busy — reconciled away once its real user turn appears in the transcript.
-    const echoId = nextEchoId();
-    const echo = { id: echoId, text: t, sinceIdx: newestIdx(), attachmentPaths: attachments, at: Date.now(), cleansInvisible: agentOf(kind).caps.cleansInvisibleInput };
-    applyEchoes((p) => [...p, echo]);
-    // The echo keeps the member's words; only the wire carries the studio signal, which the
-    // transcript strips again before the echo is reconciled against it (composerSend).
-    const res = await postInput(wire || t, op, attachments);
-    if (!res.ok) {
-      // The send was not accepted: keeping the echo would make it look sent, so drop it,
-      // toast the reason and restore the draft that send() already cleared — without
-      // clobbering anything the user has started retyping.
-      applyEchoes((p) => p.filter((e) => e.id !== echoId));
-      toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
-      // A held queue item goes back to the queue, not into the draft (restoreDraft=false).
-      if (restoreDraft) setDraft((d) => d || restoreText || t);
+    try {
+      const result = await postInput(prompt, op, paths);
+      // An immediate retry must not steer based on our optimistic status after a failed start.
+      if (!result.ok && liveRef.current.echoKey === echoKey && lastPayloadRef.current === previousPoll) {
+        statusRef.current = previousStatus;
+        setStatus(previousStatus);
+      }
+      return result;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+      setTimeout(() => tickRef.current?.(), 250);
     }
-    sendingRef.current = false;
-    setSending(false);
-    // Pick up the just-logged user turn quickly rather than waiting a full interval.
-    setTimeout(() => tickRef.current?.(), 250);
-    return res.ok;
+  };
+
+  // A composer send clears the draft before submitting. Keep an uncertain send on the
+  // conversation instead of reviving the draft or sending it again from the pre-send queue.
+  // Plan feedback has a separate delivery contract and supplies no composer payload.
+  const sendPrompt = async (
+    text: string,
+    paths?: string[],
+    composer?: { wire: string; draft?: string },
+  ): Promise<"sent" | "unconfirmed" | "refused"> => {
+    const trimmed = text.trim();
+    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown()) return "refused";
+
+    const id = nextEchoId();
+    const echo: SendEcho = {
+      id, text: trimmed, sinceIdx: newestIdx(), attachmentPaths: paths, at: Date.now(),
+      cleansInvisible: agentOf(kind).caps.cleansInvisibleInput,
+      requireUserTurn: !!composer,
+    };
+    applyEchoes((p) => [...p, echo]);
+    const prompt = composer?.wire || trimmed;
+    const res = await submitPrompt(prompt, paths);
+    if (res.ok) {
+      if (composer) applyEchoes((p) => p.map((e) => e.id === id ? { ...e, requireUserTurn: false } : e));
+      return "sent";
+    }
+    if (composer && (res.transportLost || deliveryUnconfirmed(res.code))) {
+      applyEchoes((p) => p.map((e) => e.id === id ? { ...e, resend: { prompt } } : e));
+      return "unconfirmed";
+    }
+    applyEchoes((p) => p.filter((e) => e.id !== id));
+    toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
+    // Held queue items have no draft to restore, and a response can arrive after a pane switch.
+    if ((!composer || composer.draft !== undefined) && liveRef.current.echoKey === echoKey) {
+      setDraft((d) => d || composer?.draft || trimmed);
+    }
+    return "refused";
+  };
+
+  const resendPrompt = async (id: number) => {
+    if (stateSession !== session || !st.loaded || sendingRef.current || wsDown()) return;
+    const echo = getSendEchoes(echoKey).find((e) => e.id === id);
+    if (!echo?.resend || echo.resend.sending || echoLanded(echo, turns, isNoise)) return;
+    const { prompt } = echo.resend;
+    applyEchoes((p) => p.map((e) => e.id === id ? { ...e, resend: { prompt, sending: true } } : e));
+    const res = await submitPrompt(prompt, echo.attachmentPaths);
+    applyEchoes((p) => p.map((e) => e.id !== id ? e : {
+      ...e,
+      at: Date.now(),
+      resyncedAt: undefined,
+      resend: res.ok ? undefined : { prompt },
+    }));
+    // A refusal only settles this retry. The first attempt can still turn up in the transcript.
+    if (!res.ok && !res.transportLost && !deliveryUnconfirmed(res.code)) {
+      toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
+    }
   };
 
   // Launch seed: a session started from "start work" carries a first prompt. The mirror no
@@ -293,7 +313,7 @@ export function useMirrorActions({
     finalizingRef.current = false;
     setFinalizing(false);
     const stopSession = session;
-    const echoIdsAtStop = new Set(pendingSendsRef.current.map((e) => e.id));
+    const echoIdsAtStop = new Set(getSendEchoes(echoKey).map((e) => e.id));
     const res = await sessionInterrupt(session, discardQueue && managed);
     // The pane may show another session by now; the stopped prompt is A's, not B's draft. It
     // stays one ↑ away in A's history.
@@ -369,7 +389,7 @@ export function useMirrorActions({
         // never come.
         const text = gone.text.trim();
         applyEchoes((p) => {
-          const i = p.findIndex((e) => e.text.trim() === text);
+          const i = p.findIndex((e) => !e.resend && e.text.trim() === text);
           return i < 0 ? p : [...p.slice(0, i), ...p.slice(i + 1)];
         });
         // The bubble offers "back to input" on member input only; this keeps a stale bubble
@@ -495,7 +515,7 @@ export function useMirrorActions({
   };
 
   return {
-    postInput, wsDown, postKeys, newestIdx, sendPrompt, driveInput, sendKeys, sendSeq, sendInterrupt,
+    postInput, wsDown, postKeys, newestIdx, sendPrompt, resendPrompt, driveInput, sendKeys, sendSeq, sendInterrupt,
     cancelQuestion, draftBusy, intoDraft, takeQueued, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
     sendApproval, sendRespond,
   };

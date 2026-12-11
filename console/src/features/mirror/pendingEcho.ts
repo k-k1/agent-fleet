@@ -21,6 +21,8 @@ export interface PendingEcho {
   /** The CLI removes invisible characters from the prompt before logging it (claude), so the
    * echo also matches a copy without them (samePromptIgnoringInvisible). */
   cleansInvisible?: boolean;
+  /** While delivery is uncertain, an unrelated assistant error cannot settle the prompt. */
+  requireUserTurn?: boolean;
 }
 
 // sameEchoText reports whether text is this echo's prompt as the CLI logs or hands it back.
@@ -48,6 +50,7 @@ export function echoNeedsResync(e: PendingEcho, nowMs: number): boolean {
 
 interface TranscriptTurn {
   role: string;
+  source?: string;
   text?: string;
   idx?: number;
   parts?: { kind: string; cause?: string }[];
@@ -109,8 +112,9 @@ export function echoLanded(e: PendingEcho, turns: TranscriptTurn[], isNoise: (t:
       // to it, so treat it as the resolution too (driver.go's managedEnrich / opencode's
       // errors.go both emit kind="error" for exactly this; claude's errors.go does the same for
       // the warning it logs instead of a turn when a slash command is mistyped).
-      return t.idx !== undefined && t.idx > e.sinceIdx && errorResolves(t, !!echoCmd);
+      return !e.requireUserTurn && t.idx !== undefined && t.idx > e.sinceIdx && errorResolves(t, !!echoCmd);
     }
+    if (e.requireUserTurn && t.source && t.source !== "member") return false;
     // Slash-command / skill echo: reconcile against the parsed <command-name> turn
     // logged after the send. isNoise hides that turn and its text never equals the typed
     // "/foo", so the text match below can never catch it.
@@ -119,8 +123,11 @@ export function echoLanded(e: PendingEcho, turns: TranscriptTurn[], isNoise: (t:
     // The image studio's signal line rides on the wire only (composerSend): the echo holds the
     // member's words, so the turn is compared without it, or the echo never lands.
     if (isNoise(t) || !sameEchoText(e, stripStudioSignal(t.text || ""))) return false;
+    const pathsMatch = !!e.attachmentPaths?.length && e.attachmentPaths.every((path) => (t.text || "").includes(path));
+    // An attachment-only turn has no caption to distinguish it from another upload.
+    if (e.requireUserTurn && !e.text && e.attachmentPaths?.length) return pathsMatch;
     if (t.idx !== undefined && t.idx > e.sinceIdx) return true;
-    return !!e.attachmentPaths?.length && e.attachmentPaths.every((path) => (t.text || "").includes(path));
+    return pathsMatch;
   });
 }
 

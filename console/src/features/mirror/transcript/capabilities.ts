@@ -103,6 +103,9 @@ export interface TranscriptCaps {
    * the CLI, an Agent that sends no queue ids, and every reader who is not the owner.
    */
   queue?: { restore: (id: string) => void; remove: (id: string) => void };
+  /** Resend one local prompt whose delivery could not be confirmed. */
+  resendPrompt?: (id: number) => void;
+  resendBlocked?: boolean;
   /**
    * Jump to Settings > Agents (「設定 > エージェント」) after an auth failure. Absent →
    * ErrorBlock shows the agent's own text without a fix-it link: a recipient cannot

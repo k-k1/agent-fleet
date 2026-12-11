@@ -19,7 +19,7 @@ import type { ForkAtTarget } from "../ForkAtModal.tsx";
 import { emptyDiscardNotices, queueEntries, visibleDiscards, type DiscardNoticeState } from "../stopQueue.ts";
 import type { SessionFile } from "../sessionFiles.ts";
 import type { PendingApproval, Question, TaskItem, Turn } from "../transcript/types.ts";
-import { echoStore, type SendEcho } from "./sendEcho.ts";
+import { sendEchoKey, updateSendEchoes, useSendEchoes, type SendEcho } from "./sendEcho.ts";
 import type { RetryNote } from "./retryNote.ts";
 import type { CloudRun } from "../../cloudruns/cloudRunsModel.ts";
 
@@ -49,19 +49,9 @@ export function useMirrorState({
   // (transcript-only) would show nothing — the message looks lost. We render these until
   // the matching real user turn appears, then reconcile them away. sinceIdx = the newest
   // real turn idx at send time, so we only match a turn that arrives AFTER the send.
-  const [pendingSends, setPendingSends] = useState<SendEcho[]>(() => echoStore.get(session) ?? []);
-  // Every echo update goes through here so the module stash stays in sync (write-through)
-  // and a remounted view can restore the un-landed ones.
-  // …and the poll loop (a [session]-only effect) reads them through a ref, so its
-  // stuck-echo self-heal never works off a stale closure.
-  const pendingSendsRef = useRef<SendEcho[]>(echoStore.get(session) ?? []);
-  const applyEchoes = (fn: (prev: SendEcho[]) => SendEcho[]) =>
-    setPendingSends((prev) => {
-      const next = fn(prev);
-      echoStore.set(session, next);
-      pendingSendsRef.current = next;
-      return next;
-    });
+  const echoKey = sendEchoKey(session);
+  const pendingSends = useSendEchoes(echoKey);
+  const applyEchoes = (fn: (prev: SendEcho[]) => SendEcho[]) => updateSendEchoes(echoKey, fn);
   const [loaded, setLoaded] = useState(false); // false until the first transcript fetch returns
   // This session's outstanding handoff proposals (possibly more than one — a single turn
   // can fan a task out into several parallel follow-ups). Owned here (not inside the
@@ -253,7 +243,7 @@ export function useMirrorState({
   const tickRef = useRef<(() => void) | null>(null); // lets send() trigger an immediate refresh
   const inputRef = useRef<HTMLTextAreaElement>(null);
   return {
-    turns, setTurns, stateSession, setStateSession, pendingSends, setPendingSends, pendingSendsRef,
+    turns, setTurns, stateSession, setStateSession, echoKey, pendingSends,
     applyEchoes, loaded, setLoaded, handoffs, setHandoffs, updateHandoff, termState, setTermState,
     compactProg, setCompactProg, retry, setRetry, status, setStatus, bgBusy, setBgBusy, bgBusyReason, setBgBusyReason,
     bgShells, setBgShells, bgStopping, setBgStopping, watches, setWatches, watchEnding, setWatchEnding,

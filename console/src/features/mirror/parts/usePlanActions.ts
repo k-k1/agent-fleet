@@ -380,7 +380,7 @@ export function usePlanActions({
     const res = await deliverPlanComments(planKey(session, plan), {
       pending: isPending,
       respond: (feedback) => sessionPlanRespond(session, "reject", feedback),
-      say: (feedback) => sendPrompt(feedback),
+      say: async (feedback) => (await sendPrompt(feedback)) === "sent",
     });
     if (isPending) setSending(false);
     if (!res) return; // nothing to send

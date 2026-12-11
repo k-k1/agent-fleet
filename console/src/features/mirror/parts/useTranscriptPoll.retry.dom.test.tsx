@@ -11,6 +11,7 @@ vi.mock("../../../core/api/client.ts", async (orig) => ({
 }));
 
 import { useTranscriptPoll } from "./useTranscriptPoll.ts";
+import { sendEchoKey, updateSendEchoes } from "./sendEcho.ts";
 import { api } from "../../../core/api/client.ts";
 import type { Turn } from "../transcript/types.ts";
 
@@ -19,7 +20,7 @@ function fakeState() {
   const refs: Record<string, { current: unknown }> = {};
   const st = new Proxy({} as Record<string, unknown>, {
     get(_t, k: string) {
-      if (/Ref$/.test(k)) return (refs[k] ??= { current: k === "pendingSendsRef" ? [] : k === "queueOpsRef" ? new Set() : "" });
+      if (/Ref$/.test(k)) return (refs[k] ??= { current: k === "queueOpsRef" ? new Set() : "" });
       return (fns[k] ??= vi.fn());
     },
   });
@@ -31,7 +32,7 @@ function Probe({ session, st }: { session: string; st: unknown }) {
   const tts = new Proxy({}, { get: () => vi.fn() });
   useTranscriptPoll({
     session,
-    st: st as never,
+    st: Object.assign(Object.create(st as object), { echoKey: sendEchoKey(session) }) as never,
     scroll: scroll as never,
     tts: tts as never,
     marksReloadRef: { current: () => {} },
@@ -116,11 +117,11 @@ it("preserves the loaded Antigravity history range when an echo refreshes the ta
     await act(async () => root.render(<Probe session="agy-resync" st={st} />));
     refs.firstLineRef.current = 0; // the reader paged to the beginning
     fns.setHasMore.mockClear();
-    refs.pendingSendsRef.current = [{ id: "echo", at: Date.now() - 21000 }];
+    updateSendEchoes(sendEchoKey("agy-resync"), () => [{ id: 1, text: "test", sinceIdx: 11, at: Date.now() - 21000 }]);
     const tick = refs.tickRef.current as () => void;
     await act(async () => tick());
     expect(refs.cursorRef.current).toBe(0);
-    refs.pendingSendsRef.current = []; // the one-shot retry has been scheduled
+    updateSendEchoes(sendEchoKey("agy-resync"), () => []); // the one-shot retry has been scheduled
     await act(async () => tick());
     expect(api).toHaveBeenLastCalledWith("api/sessions/agy-resync/messages?since=0&tail=1&limit=400");
     expect(refs.firstLineRef.current).toBe(0);
@@ -128,6 +129,7 @@ it("preserves the loaded Antigravity history range when an echo refreshes the ta
     await act(async () => tick());
     expect(api).toHaveBeenLastCalledWith("api/sessions/agy-resync/messages?since=12&from=0");
   } finally {
+    updateSendEchoes(sendEchoKey("agy-resync"), () => []);
     act(() => root.unmount());
   }
 });

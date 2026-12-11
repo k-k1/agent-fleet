@@ -1,4 +1,4 @@
-import { quoteImagePaths, withoutClaudeInvisible } from "../../../lib/pastedImages.ts";
+import { buildImagePrompt, quoteImagePaths, withoutClaudeInvisible } from "../../../lib/pastedImages.ts";
 import { echoLanded } from "../pendingEcho.ts";
 import { actionable, injectionSource, inQueueOrder, restorable, type queueEntries } from "../stopQueue.ts";
 import { coalesceUserActions, groupTurns, isNoise, stripStudioSignal } from "../transcript/model.ts";
@@ -54,16 +54,17 @@ export function groupWithQueue(
   const shown = pendingSends.filter((e) => !echoLanded(e, turns, isNoise)); // hide at render the instant the real turn lands
   // Every echo takes its exact copy before any takes one that differs only in invisible
   // characters, so a lenient match never steals an entry another echo matches exactly.
-  const exact = shown.map((e) => takeQueued(e.text));
+  const exact = shown.map((e) => e.resend ? null : takeQueued(e.text));
   const echoRows = shown
     .map((e, n) => {
-      const q = exact[n] ?? (e.cleansInvisible ? takeQueued(e.text, true) : null);
+      const q = exact[n] ?? (!e.resend && e.cleansInvisible ? takeQueued(e.text, true) : null);
       const turn: Turn = {
         role: "user",
-        text: e.text,
+        text: e.resend && e.attachmentPaths?.length ? buildImagePrompt(e.text, e.attachmentPaths) : e.text,
         idx: 1e9 + e.id,
         pending: true,
         queued: !!q,
+        resend: e.resend && { id: e.id, sending: e.resend.sending },
         ...(q?.item
           ? { queueId: q.item.id, queueActionable: actionable(q.item), queueRestorable: restorable(q.item) }
           : {}),
