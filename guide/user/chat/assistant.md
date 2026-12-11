@@ -31,7 +31,7 @@ Three built-in assistants are available out of the box (marked **Built-in** in t
 |---|---|
 | Agent Fleet Assistant | Explains how to use Agent Fleet and checks live workspace state, such as running sessions, when answering. |
 | Fleet Operator | Manages sessions from chat—launching, instructing, and stopping sessions, as well as reading and sending the memo queue ([the Fleet Operator](../fleet/operator.md)). |
-| SRE Assistant | Assists with incident response and monitoring. When PagerDuty, Grafana, CloudWatch, or similar integrations are connected, it reads live operational state (read-only). |
+| SRE Assistant | Assists with incident response and monitoring. When PagerDuty, Grafana, CloudWatch, Zabbix, or similar integrations are connected, it reads live operational state (read-only). |
 
 To create custom assistants for translation or other recurring tasks, select "**Create assistant**" at the bottom of the same list ([Use translation and purpose-built assistants](purpose-assistants.md)).
 

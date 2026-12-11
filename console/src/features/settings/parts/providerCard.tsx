@@ -25,6 +25,7 @@ export const BADGE_SHORT: Record<string, string> = {
   jira: "ji",
   cloudwatch: "cw",
   aws: "aw",
+  zabbix: "zb",
   svn: "sv",
   internal: "ig",
   gitlab: "gl",

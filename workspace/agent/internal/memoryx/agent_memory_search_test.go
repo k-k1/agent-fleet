@@ -322,7 +322,7 @@ func TestAgentMemoryColdScanRunsOutsideReadLock(t *testing.T) {
 			return len(hits), err
 		},
 		"member-search": func(agentMemCaller) (int, error) {
-			out, err := agentMemMemberSearch("", "", "builds", 0)
+			out, err := agentMemMemberSearch("", "", "builds", 0, nil)
 			return len(out.Hits), err
 		},
 	}

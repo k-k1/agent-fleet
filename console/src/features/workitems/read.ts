@@ -1,3 +1,4 @@
+import { matchesSearchText, type SearchTerm } from "../../lib/searchQuery.ts";
 // Work item inbox — pure read helpers (docs/log/80 / ADR 0061).
 //
 // Kept free of React and of the API client so the parts that decide what the rail says
@@ -705,15 +706,11 @@ export function uniformMeta(items: WorkItem[]): Record<string, { repo: boolean; 
 
 /** Rail filter: a substring search over what the row is ABOUT (docs/log/80 §80.18.4).
  *
- * Not a query. It never reaches the provider (the separate "search the tracker" press does, #1095), is never saved, has no operators and does
- * not reorder — it only helps the eye find one row among 41. Assignee and repo are matched
+ * The tracker search is a separate provider operation (#1095). This filter keeps rail order. Assignee and repo are matched
  * even when `uniformMeta` hid them from the row: what was dropped is the rendering, not
  * the data. */
-export function matchWorkItem(item: WorkItem, needle: string): boolean {
-  const q = needle.trim().toLowerCase();
-  if (!q) return true;
-  const hay = [item.key, item.title, item.assignee, item.repo, ...item.labels].join(" ").toLowerCase();
-  return q.split(/\s+/).every((w) => hay.includes(w));
+export function matchWorkItem(item: WorkItem, terms: readonly SearchTerm[]): boolean {
+  return matchesSearchText(terms, [item.key, item.title, item.assignee, item.repo, ...item.labels].join("\n"));
 }
 
 /** Relative "last updated" for the head line (docs/log/80 §80.18.2). Gives the sort order a

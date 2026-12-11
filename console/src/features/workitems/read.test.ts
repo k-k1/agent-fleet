@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // Pure logic behind the work item inbox (docs/log/80). What a row says and what a launch is
 // handed is decided here, not in the UI, so this is the layer the tests pin down.
 import { describe, expect, it } from "vitest";
@@ -154,23 +155,26 @@ describe("matchWorkItem", () => {
   const row = item({ key: "G3M-897", title: "OpenAI Chat の応答が切れる", assignee: "rin", labels: ["labo"] });
 
   it("lets everything through on an empty filter", () => {
-    expect(matchWorkItem(row, "  ")).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("  "))).toBe(true);
   });
 
   it("matches key, title and label as substrings, case-insensitively", () => {
-    expect(matchWorkItem(row, "g3m")).toBe(true);
-    expect(matchWorkItem(row, "応答")).toBe(true);
-    expect(matchWorkItem(row, "LABO")).toBe(true);
-    expect(matchWorkItem(row, "webshop")).toBe(false);
+    expect(matchWorkItem(row, parseSearchQuery("g3m"))).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("応答"))).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("LABO"))).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("webshop"))).toBe(false);
   });
 
   it("still matches an assignee hidden from the row (what was dropped is the rendering)", () => {
-    expect(matchWorkItem(row, "rin")).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("rin"))).toBe(true);
   });
 
   it("treats whitespace-separated words as AND", () => {
-    expect(matchWorkItem(row, "g3m 応答")).toBe(true);
-    expect(matchWorkItem(row, "g3m 郵便番号")).toBe(false);
+    expect(matchWorkItem(row, parseSearchQuery("g3m 応答"))).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("g3m 郵便番号"))).toBe(false);
+    expect(matchWorkItem(row, parseSearchQuery("応答　 g3m -draft -archived"))).toBe(true);
+    expect(matchWorkItem(row, parseSearchQuery("応答　 g3m -LABO"))).toBe(false);
+    expect(matchWorkItem(row, parseSearchQuery("-rin"))).toBe(false);
   });
 });
 

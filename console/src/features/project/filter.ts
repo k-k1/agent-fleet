@@ -7,9 +7,10 @@
 // branch or a directory name finds both the repo node and the session rows in
 // it, even when every session carries a hand-written title. A query shaped like a ticket
 // reference (`#1662`, `PROJ-123`) also finds the session tied to it (sessions/refSearch).
+import { matchesSearch, matchesSearchText, type SearchTerm } from "../../lib/searchQuery.ts";
 import { create } from "zustand";
 import { displayName } from "../../lib/sessionview.ts";
-import { matchSessionRef, refQuery, type RefIndex } from "../sessions/refSearch.ts";
+import { matchesSessionTermText, matchSessionRef, refQuery, type RefIndex } from "../sessions/refSearch.ts";
 import type { Session } from "../../types/session.ts";
 import type { Repo } from "../repos/store.ts";
 
@@ -23,16 +24,11 @@ export const useProjectFilter = create<ProjectFilterStore>((set) => ({
   setQ: (q) => set({ q }),
 }));
 
-/** The comparable form of the query — "" means "no filter". */
-export const normQuery = (q: string) => q.trim().toLowerCase();
-
 /** Last path segment — full paths would make every row match "repos" or "home". */
 const pathTail = (p: string | null | undefined) => (p || "").split("/").filter(Boolean).pop() || "";
 
-export function sessionMatches(s: Session, nq: string, refs: RefIndex = new Map()): boolean {
-  if (!nq) return true;
-  if (matchSessionRef(s, refs, refQuery(nq))) return true;
-  const hay = [
+export function sessionSearchText(s: Session): string {
+  return [
     displayName(s),
     s.name,
     s.label || "",
@@ -43,11 +39,17 @@ export function sessionMatches(s: Session, nq: string, refs: RefIndex = new Map(
   ]
     .join("\n")
     .toLowerCase();
-  return hay.includes(nq);
 }
 
-export function repoMatches(r: Repo, nq: string): boolean {
-  if (!nq) return true;
-  const hay = [r.name, r.branch || "", r.url || ""].join("\n").toLowerCase();
-  return hay.includes(nq);
+export function sessionMatches(s: Session, terms: readonly SearchTerm[], refs: RefIndex, context = ""): boolean {
+  if (!terms.length) return true;
+  const text = sessionSearchText(s) + "\n" + context.toLowerCase();
+  return matchesSearch(terms, (term) => {
+    const ref = refQuery(term.text);
+    return !!matchSessionRef(s, refs, ref) || matchesSessionTermText(text, term, ref);
+  });
+}
+
+export function repoMatches(r: Repo, terms: readonly SearchTerm[]): boolean {
+  return matchesSearchText(terms, [r.name, r.branch || "", r.url || ""].join("\n"));
 }

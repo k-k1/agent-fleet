@@ -22,6 +22,7 @@ export const workitems = {
   "wi.empty": "該当する項目はありません",
   "wi.filter_ph": "この一覧の中を探す",
   "wi.filter_empty": "絞り込みに一致する行はありません",
+  "wi.search_local_terms": "除外やエスケープはこの一覧に適用されます。トラッカー検索では各サービスの検索構文を使います。",
   "wi.search_tracker": "トラッカーで「{q}」を探す",
   "wi.searching": "探しています…",
   "wi.search_head": "トラッカーで「{q}」に一致（一覧には保存されません）",

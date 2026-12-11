@@ -190,6 +190,40 @@ describe("CommandPalette memory mode", () => {
     expect(rows()[0].textContent).toContain("app");
   });
 
+  it("waits for the body before showing a metadata match under an exclusion", async () => {
+    await mount();
+    await openMemoryMode();
+    await typeQuery("commits");
+    expect(names()).toEqual(["house-rules"]);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input(), "commits　-draft");
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(names()).toEqual([]);
+    searchBody = {
+      syntax: "terms",
+      hits: [{ ...entries[2], snippets: ["commits rule"] }],
+      metadataMatches: [{ scope: "user", name: "house-rules" }],
+      metadataTruncated: true,
+    };
+    await settle(320);
+    expect(names()).toEqual(["house-rules", "zebra-note"]);
+    const last = new URL(asked.at(-1)!, "https://example.com");
+    expect(last.searchParams.get("syntax")).toBe("terms");
+    expect(last.searchParams.get("q")).toBe("commits　-draft");
+    expect(document.querySelector(".cp-talk-indexing")?.textContent).toMatch(/Memory search reached its result limit|メモリ検索の結果が上限/);
+  });
+
+  it("does not display an older Agent's literal minus search as an exclusion result", async () => {
+    searchBody = { hits: [{ ...entries[2], snippets: ["a literal -draft flag"] }] };
+    await mount();
+    await openMemoryMode();
+    await typeQuery("-draft");
+    expect(names()).toEqual([]);
+    expect(listText()).toMatch(/Update the Workspace Agent|エージェントを更新/);
+  });
+
   it("opens the memory in its own pane and shows the Memory view, with Enter and with Ctrl+Enter (ADR 0141)", async () => {
     useLayoutStore.setState({ layout: freshLayout() });
     useLeftRail.setState({ view: "sessions" });

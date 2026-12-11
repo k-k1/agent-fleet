@@ -1,3 +1,4 @@
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // Command palette — a VS Code-style multi-mode quick-open. Opened by Ctrl/⌘+P (dispatcher).
 // Joins the Esc + browser-back overlay stacks like every other dialog, so while it is open
 // hasOpenOverlay() is true and the dispatcher stays inert (the input owns the keyboard).
@@ -67,7 +68,7 @@ import { useNotificationStore } from "../notifications/store.ts";
 import { useReposStore } from "../repos/store.ts";
 import type { Repo } from "../repos/store.ts";
 import { revealRepoInRail } from "../repos/reveal.ts";
-import { matchSessionRef, refQuery } from "../sessions/refSearch.ts";
+import { matchesSessionTermText, matchSessionRef, refQuery } from "../sessions/refSearch.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
 import { ensureWorkItems } from "../workitems/store.ts";
 import { openFileDiff } from "../scm/open.ts";
@@ -76,8 +77,8 @@ import { activePane } from "../../layout/ops.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { openMemoryEntry } from "../memory/openEntry.ts";
 import { useLeftRail } from "../../core/store/leftRail.ts";
-import { keyOf, matchMemories } from "../settings/memory/memorySearch.ts";
-import type { MemoryListed, MemorySearchHit } from "../settings/memory/memoryTypes.ts";
+import { emptyMemorySearch, keyOf, matchMemories } from "../settings/memory/memorySearch.ts";
+import type { MemoryListed, MemorySearchResult } from "../settings/memory/memoryTypes.ts";
 import { loadMemoryList, searchMemoryBodies, type MemoryList } from "./memoryPalette.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
@@ -467,17 +468,19 @@ export function CommandPalette() {
   // unless the workspace is running, and a row's run has to know that.
   const running = wsRunning(useWorkspaceStore((s) => s.state));
   const [q, setQ] = useState("");
+  const terms = useMemo(() => parseSearchQuery(q), [q]);
+  const queryActive = terms.length > 0;
   const [sel, setSel] = useState(0);
   const [mode, setMode] = useState<Mode>("sessions");
   const [changed, setChanged] = useState<Item[] | null>(null); // null = loading
   const [sessionFiles, setSessionFiles] = useState<Item[] | null>(null); // null = loading
-  const [fileHits, setFileHits] = useState<Item[] | null>(null); // null = searching (file mode)
-  const [talk, setTalk] = useState<SessionSearchResult | null>(null); // null = searching (talk mode)
+  const [fileAnswer, setFileAnswer] = useState<{ query: string; items: Item[]; needsUpdate?: boolean } | null>(null);
+  const [talkAnswer, setTalkAnswer] = useState<{ query: string; result: SessionSearchResult } | null>(null);
   const [talkErr, setTalkErr] = useState<string | null>(null); // the search could not run, and why
   const [talkRetry, setTalkRetry] = useState(0); // bumped by the retry button to run it again
   const memoryOn = useSettings().agentMemory; // the opt-in switch (ADR 0108): off = no memory mode
   const [memList, setMemList] = useState<MemoryList | null>(null); // null = loading (memory mode)
-  const [memHits, setMemHits] = useState<MemorySearchHit[]>([]); // body-search answer for `q`
+  const [memAnswer, setMemAnswer] = useState<{ query: string; result: MemorySearchResult } | null>(null);
   const [memBusy, setMemBusy] = useState(false); // a body search is in flight
   const [memListErr, setMemListErr] = useState<string | null>(null); // the list could not be read, and why
   const [memSearchErr, setMemSearchErr] = useState<string | null>(null); // the body search could not run, and why
@@ -578,22 +581,19 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open || mode !== "file") return;
     const query = q.trim();
-    if (!query) {
-      setFileHits([]);
-      return;
-    }
+    if (!queryActive) return;
     let alive = true;
-    setFileHits(null); // searching
+    setFileAnswer(null);
     const timer = setTimeout(() => {
       fsSearch(FILE_ROOT, query)
-        .then((r) => alive && setFileHits(r.results.map(fileItem)))
-        .catch(() => alive && setFileHits([]));
+        .then((r) => alive && setFileAnswer({ query, items: r.results.map(fileItem), needsUpdate: r.needsUpdate }))
+        .catch(() => alive && setFileAnswer({ query, items: [] }));
     }, 160);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [open, mode, q]);
+  }, [open, mode, q, queryActive]);
 
   // Talk mode asks the Agent's index per keystroke, debounced a little longer than file search:
   // each query is a full-text search, and IME composition produces bursts of intermediate text.
@@ -605,32 +605,32 @@ export function CommandPalette() {
     if (!open || mode !== "talk") return;
     setTalkErr(null);
     const query = q.trim();
-    if (!query) {
-      setTalk({ hits: [], indexing: false, indexed: 0, total: 0 });
-      return;
-    }
+    if (!queryActive) return;
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const ask = () => {
       searchSessions(query, ctl.signal)
         .then((r) => {
           if (ctl.signal.aborted) return;
-          setTalk(r);
+          setTalkAnswer({ query, result: r });
           if (r.indexing) timer = setTimeout(ask, TALK_REPOLL_MS);
         })
         .catch((e: unknown) => {
           if (ctl.signal.aborted) return;
-          setTalk({ hits: [], indexing: false, indexed: 0, total: 0 });
+          setTalkAnswer({ query, result: { hits: [], indexing: false, indexed: 0, total: 0 } });
           setTalkErr(e instanceof Error ? e.message : String(e));
         });
     };
-    setTalk(null); // searching
+    setTalkAnswer(null);
     timer = setTimeout(ask, 250);
     return () => {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [open, mode, q, talkRetry]);
+  }, [open, mode, q, queryActive, talkRetry]);
+  const fileResult = fileAnswer?.query === q.trim() ? fileAnswer : null;
+  const fileHits = fileResult?.items ?? null;
+  const talk = talkAnswer?.query === q.trim() ? talkAnswer.result : null;
   const talkItems = useMemo<Item[]>(
     () => (talk ? talk.hits.map((h) => talkItem(h, running)) : []),
     [talk, running],
@@ -661,10 +661,10 @@ export function CommandPalette() {
     return () => ctl.abort();
   }, [memoryLive, memRetry]);
   useEffect(() => {
-    setMemHits([]); // an older query's lines must not sit under a newer one
+    setMemAnswer(null); // an older query's lines must not sit under a newer one
     setMemSearchErr(null);
     const query = q.trim();
-    if (!memoryLive || !query) {
+    if (!memoryLive || !queryActive) {
       setMemBusy(false);
       return;
     }
@@ -672,7 +672,7 @@ export function CommandPalette() {
     setMemBusy(true);
     const timer = setTimeout(() => {
       searchMemoryBodies(query, ctl.signal)
-        .then((h) => !ctl.signal.aborted && setMemHits(h))
+        .then((result) => !ctl.signal.aborted && setMemAnswer({ query, result }))
         .catch((e: unknown) => {
           if (!ctl.signal.aborted) setMemSearchErr(e instanceof Error ? e.message : String(e));
         })
@@ -682,15 +682,15 @@ export function CommandPalette() {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [memoryLive, q, memRetry]);
+  }, [memoryLive, q, queryActive, memRetry]);
+  const memoryResult = memAnswer?.query === q.trim() ? memAnswer.result : emptyMemorySearch;
   const memoryItems = useMemo<Item[]>(() => {
-    const query = q.trim().toLowerCase();
     // A list read while the workspace ran outlives it: rows hidden behind the stopped message must
     // not stay runnable, or Enter would open one.
-    if (!running || !memList || !query) return [];
-    const snippets = new Map(memHits.map((h) => [keyOf(h), h.snippets?.[0]]));
-    return matchMemories(memList.entries, memHits, query).map((m) => memoryItem(m, snippets.get(keyOf(m))));
-  }, [memList, memHits, q, running, locale]);
+    if (!running || !memList || !terms.length) return [];
+    const snippets = new Map(memoryResult.hits.map((h) => [keyOf(h), h.snippets?.[0]]));
+    return matchMemories(memList.entries, memoryResult, terms).map((m) => memoryItem(m, snippets.get(keyOf(m))));
+  }, [memList, memoryResult, terms, running, locale]);
 
   // The session list, ordered by the `order` frozen when the palette opened.
   //  - A session missing from `order` (born while open) goes to the foot. Slotting it into
@@ -777,12 +777,12 @@ export function CommandPalette() {
   const loading =
     (mode === "changed" && changed === null) ||
     (mode === "sfiles" && sessionFiles === null) ||
-    (mode === "file" && fileHits === null && !!q.trim()) ||
-    (mode === "talk" && talk === null && !!q.trim()) ||
-    (mode === "memory" && running && !!q.trim() && !memErr && (memList === null || (memBusy && memoryItems.length === 0)));
+    (mode === "file" && fileHits === null && queryActive) ||
+    (mode === "talk" && talk === null && queryActive) ||
+    (mode === "memory" && running && queryActive && !memErr && (memList === null || (memBusy && memoryItems.length === 0)));
   const items =
     mode === "sessions"
-      ? q.trim()
+      ? queryActive
         ? sessionLists.flat
         : sessionLists.grouped
       : mode === "command"
@@ -800,16 +800,25 @@ export function CommandPalette() {
   // only; the fuzzy pass still runs for the rest, so `1662` keeps finding `feature/1662-…`.
   const filtered = useMemo(() => {
     if (SERVER_FILTERED.has(mode)) return items;
-    const rq = refQuery(q);
+    const refTerms = terms.map((term) => ({ ...term, ref: refQuery(term.text) }));
     const hits: Item[] = [];
     const rest: Item[] = [];
     for (const it of items) {
-      const refHit = it.refOf ? matchSessionRef(it.refOf, refs, rq) : null;
-      if (refHit) hits.push({ ...it, refHit });
-      else if (fuzzy(q, it.search + " " + it.sub)) rest.push(it);
+      const text = (it.search + " " + it.sub).toLowerCase();
+      let refHit: string | undefined;
+      const matched = refTerms.every((term) => {
+        const hit = it.refOf ? matchSessionRef(it.refOf, refs, term.ref) : null;
+        if (!term.excluded && hit) refHit ??= hit;
+        const textMatch = term.excluded || term.literal
+          ? matchesSessionTermText(text, term, it.refOf ? term.ref : null)
+          : fuzzy(term.text, text);
+        return !!(hit || textMatch) !== term.excluded;
+      });
+      if (matched && refHit) hits.push({ ...it, refHit });
+      else if (matched) rest.push(it);
     }
     return [...hits, ...rest];
-  }, [items, q, mode, refs]);
+  }, [items, terms, mode, refs]);
 
   // `sel` is an index, and the list can re-sort under it without the user typing: a ledger
   // or PR update turns a row into a reference hit and moves it to the top. Follow the
@@ -908,6 +917,7 @@ export function CommandPalette() {
                         : "keys.palette.placeholder",
           )}
           aria-label={t("keys.palette.aria")}
+          title={t("common.search_terms")}
           {...NO_AUTOFILL}
           spellCheck={false}
           onChange={(e) => {
@@ -915,7 +925,7 @@ export function CommandPalette() {
             setSel(0);
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             // Mode cycling: Tab / Shift+Tab, or re-pressing the palette chord (Ctrl/⌘+P by
             // default — boundChord so a rebind keeps working; preventDefault also stops the
             // browser's print dialog on Ctrl+P). The chord plus Shift goes backwards; a bound
@@ -983,13 +993,15 @@ export function CommandPalette() {
         </div>
         <div className="cp-mode-hint">{modeHint()}</div>
         <div className="cp-list" ref={listRef}>
-          {mode === "file" && !q.trim() ? (
+          {mode === "file" && !queryActive ? (
             <div className="cp-empty">{t("keys.palette.file_hint")}</div>
-          ) : mode === "talk" && !q.trim() ? (
+          ) : mode === "file" && fileResult?.needsUpdate ? (
+            <div className="cp-empty" role="status">{t("common.search_update_agent")}</div>
+          ) : mode === "talk" && !queryActive ? (
             <div className="cp-empty">{t("keys.palette.talk_hint")}</div>
           ) : mode === "memory" && !running ? (
             <div className="cp-empty">{t("keys.palette.memory_ws_stopped")}</div>
-          ) : mode === "memory" && !q.trim() ? (
+          ) : mode === "memory" && !queryActive ? (
             <div className="cp-empty">{t("keys.palette.memory_hint")}</div>
           ) : (mode === "talk" && talkErr) || (mode === "memory" && memErr) ? (
             <div className="cp-empty cp-talk-err" role="alert">
@@ -1021,14 +1033,14 @@ export function CommandPalette() {
                     ? t("keys.palette.talk_empty")
                     : mode === "memory"
                       ? t("keys.palette.memory_empty")
-                      : mode === "sessions" && !q.trim()
+                      : mode === "sessions" && !queryActive
                         ? t("keys.palette.sessions_empty")
                         : t("keys.palette.empty")}
             </div>
           ) : (
             filtered.map((it, i) => {
               // Indent only the unfiltered list; any query flattens it (and shows the marker).
-              const nested = !q.trim() && (it.depth ?? 0) > 0;
+              const nested = !queryActive && (it.depth ?? 0) > 0;
               return (
               <div
                 key={it.id}
@@ -1078,6 +1090,9 @@ export function CommandPalette() {
           <div className="cp-talk-indexing" role="status">
             {t("keys.palette.talk_indexing", { indexed: talk.indexed, total: talk.total })}
           </div>
+        )}
+        {mode === "memory" && running && queryActive && memoryResult.metadataTruncated && (
+          <div className="cp-talk-indexing" role="status">{t("mem.br_search_truncated")}</div>
         )}
         {mode === "memory" && memList && memList.withheld > 0 && (
           // Said once, as a count: a memory that failed the secret scan is never named here.

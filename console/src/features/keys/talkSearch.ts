@@ -1,3 +1,5 @@
+import { t } from "../../lib/i18n/index.ts";
+import { usesSearchOperators } from "../../lib/searchQuery.ts";
 // Past-session search (ADR 0110): the command palette's "conversations" mode. The Agent keeps a
 // full-text index of what was said in every session of this workspace, any agent kind, running,
 // stopped or archived; this module asks it and turns a hit into "open that session at that turn".
@@ -40,7 +42,7 @@ export interface SessionSearchResult {
 const LIMIT = 30;
 
 export function sessionSearchPath(q: string): string {
-  return `api/session-search?q=${encodeURIComponent(q)}&limit=${LIMIT}`;
+  return `api/session-search?q=${encodeURIComponent(q)}&limit=${LIMIT}&syntax=terms`;
 }
 
 /** Runs one search. Rejects when the search did not run — a refused or failed answer from the CP
@@ -50,6 +52,7 @@ export async function searchSessions(q: string, signal?: AbortSignal): Promise<S
   const d = await api(sessionSearchPath(q), { signal });
   if (!d || typeof d !== "object") throw new Error(errDetail(null));
   if (d.error) throw new Error(errDetail(d.error as ApiError | string));
+  if (d.syntax !== "terms" && usesSearchOperators(q)) throw new Error(t("common.search_update_agent"));
   return {
     hits: Array.isArray(d.hits) ? d.hits : [],
     indexing: !!d.indexing,

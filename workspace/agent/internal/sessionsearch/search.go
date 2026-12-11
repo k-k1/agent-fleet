@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/searchquery"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -60,7 +61,8 @@ type Hit struct {
 
 // Result is GET /session-search's answer.
 type Result struct {
-	Hits []Hit `json:"hits"`
+	Syntax string `json:"syntax,omitempty"`
+	Hits   []Hit  `json:"hits"`
 	// Indexing says a pass is running, so sessions changed since the last one may be missing.
 	Indexing bool `json:"indexing"`
 	// Indexed and Total are how many sessions the index holds and how many could be indexed;
@@ -72,6 +74,7 @@ type Result struct {
 // Query is a search request after parsing.
 type Query struct {
 	Q          string
+	TermSyntax bool
 	Limit      int
 	PerSession int
 	Session    string
@@ -82,9 +85,14 @@ type Query struct {
 
 var nowFunc = time.Now
 
+// A compound search cannot drop terms silently, especially a trailing exclusion.
+const maxCompoundQueryTerms = 64
+
+var errTooManyTerms = errors.New("compound conversation searches support at most 64 terms")
+
 // Search answers q from the index as it stands.
 func Search(q Query) (Result, error) {
-	expr, err := MatchQuery(q.Q)
+	expr, excluded, literals, terms, err := searchExpression(q)
 	if err != nil {
 		return Result{}, err
 	}
@@ -144,6 +152,7 @@ func Search(q Query) (Result, error) {
 	}
 	raw, err := s.match(expr, matchOpts{
 		Sessions: names, Scheduled: scheduled, Now: nowFunc(), PerSession: q.PerSession, Limit: candidatePool,
+		Excluded: excluded, Literals: literals,
 	})
 	if err != nil {
 		return Result{}, err
@@ -156,7 +165,6 @@ func Search(q Query) (Result, error) {
 			gone[h.Session] = !metaExists(h.Session)
 		}
 	}
-	terms := Terms(q.Q)
 	var hits []Hit
 	for _, h := range raw {
 		if gone[h.Session] {
@@ -175,6 +183,50 @@ func Search(q Query) (Result, error) {
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 	res.Hits = capHits(hits, q.Limit, q.PerSession)
 	return res, nil
+}
+
+func searchExpression(q Query) (expr, excluded string, literals, terms []string, err error) {
+	if !q.TermSyntax {
+		expr, err = MatchQuery(q.Q)
+		return expr, "", nil, Terms(q.Q), err
+	}
+
+	var negative []string
+	seen := make(map[searchquery.Term]bool)
+	for _, term := range searchquery.Parse(q.Q) {
+		if seen[term] {
+			continue
+		}
+		seen[term] = true
+		switch {
+		case term.Excluded:
+			negative = append(negative, term.Text)
+		case term.Literal:
+			literals = append(literals, strings.ToLower(fold(term.Text)))
+		default:
+			terms = append(terms, term.Text)
+		}
+	}
+	if len(negative) == 0 && len(literals) == 0 {
+		// Keep plain pasted queries usable with the same limit as the legacy search.
+		terms = terms[:min(len(terms), maxQueryTerms)]
+	} else if len(seen) > maxCompoundQueryTerms {
+		return "", "", nil, nil, errTooManyTerms
+	}
+	positiveParts := matchParts(terms)
+	negativeParts := matchParts(negative)
+	if len(positiveParts) == 0 && len(negativeParts) == 0 && len(literals) == 0 {
+		return "", "", nil, nil, errEmptyQuery
+	}
+	// A positive MATCH provides relevance. A negative-only search uses the scoped turn
+	// table as its candidate set because FTS5 has no unary NOT.
+	expr = strings.Join(positiveParts, " ")
+	excluded = strings.Join(negativeParts, " OR ")
+	if expr != "" && excluded != "" {
+		expr = "(" + expr + ") NOT (" + excluded + ")"
+		excluded = ""
+	}
+	return expr, excluded, literals, append(terms, literals...), nil
 }
 
 // place is where a session runs as the filters and the hits name it: a folder under ~/repos for
@@ -369,7 +421,7 @@ func allowFrom(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return from, true
 }
 
-// HandleSearch is GET /session-search?q=…[&limit][&per_session][&session][&kind][&repo][&space][&refresh=1].
+// HandleSearch is GET /session-search?q=…[&syntax=terms][&limit][&per_session][&session][&kind][&repo][&space][&refresh=1].
 func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	from, ok := allowFrom(w, r)
 	if !ok {
@@ -378,6 +430,7 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	qv := r.URL.Query()
 	q := Query{
 		Q:          qv.Get("q"),
+		TermSyntax: qv.Get("syntax") == searchquery.Syntax,
 		Limit:      clampInt(intParam(r, "limit", defaultLimit), 1, maxLimit),
 		PerSession: clampInt(intParam(r, "per_session", defaultPerSession), 1, maxLimit),
 		Session:    qv.Get("session"),
@@ -395,11 +448,18 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_query", "q has no searchable terms")
 		return
 	}
+	if errors.Is(err, errTooManyTerms) {
+		httpx.WriteErr(w, http.StatusBadRequest, "too_many_terms", err.Error())
+		return
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
 	}
 	res.Indexing = indexing || passRunning.Load()
+	if q.TermSyntax {
+		res.Syntax = searchquery.Syntax
+	}
 	if from != "" {
 		// Audited without the query text: what a session searched for can itself be sensitive.
 		log.Printf("session-search: %s searched (%d hits)", from, len(res.Hits))

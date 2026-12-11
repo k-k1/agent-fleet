@@ -2,8 +2,10 @@ package memoryx
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -462,4 +464,91 @@ func TestAgentMemoryForgottenRestoreNeedsTheMark(t *testing.T) {
 	if err != nil || len(ch.Changes) != 1 || ch.Changes[0].AuthorKind != "member" {
 		t.Fatalf("restore change: %+v %v", ch, err)
 	}
+}
+
+func TestAgentMemoryMemberSearchTermsBeforeLimit(t *testing.T) {
+	_, _, _ = agentMemTestEnv(t)
+	c := agentMemCallerT(t, "claude-main")
+	now := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC)
+	memSearchSave(t, c, "release-good", "production", "read the 日本語 guide", now)
+	memSearchSave(t, c, "release-new", "production", "read the 日本語 draft", now.Add(time.Minute))
+	memSearchSave(t, c, "release-partial", "production", "English only", now.Add(2*time.Minute))
+
+	check := func(query, syntax, want, fallback string) {
+		t.Helper()
+		params := url.Values{"q": {query}, "limit": {"1"}, "syntax": {syntax}}
+		code, out, body := memberSearch(t, params.Encode())
+		if code != http.StatusOK || out.Fallback != fallback || out.Syntax != syntax {
+			t.Fatalf("%q fallback %q: %d %s", query, out.Fallback, code, body)
+		}
+		if want == "" && len(out.Hits) != 0 || want != "" && (len(out.Hits) != 1 || out.Hits[0].Name != want) {
+			t.Fatalf("%q: got %s, want %q", query, body, want)
+		}
+	}
+	check("release　日本語", "terms", "release-new", "")
+	check("release　日本語 -draft", "terms", "release-good", "")
+	check("release 日本語 missing", "terms", "", "")
+	check("release 日本語 missing", "", "release-new", "any")
+	check("-draft -English", "terms", "release-good", "")
+}
+
+func TestAgentMemoryMemberSearchConfirmsMetadataBeyondHitLimit(t *testing.T) {
+	_, _, _ = agentMemTestEnv(t)
+	c := agentMemCallerT(t, "claude-main")
+	now := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC)
+	memSearchSave(t, c, "release-first", "guide", "ready", now)
+	memSearchSave(t, c, "release-second", "guide", "ready", now.Add(time.Minute))
+	memSearchSave(t, c, "release-excluded", "guide", "draft", now.Add(2*time.Minute))
+
+	code, out, body := memberSearch(t, "syntax=terms&limit=1&q=release+-draft")
+	if code != http.StatusOK || len(out.Hits) != 1 || out.Hits[0].Name != "release-second" {
+		t.Fatalf("ranked hits: %d %s", code, body)
+	}
+	confirmed := make(map[string]bool)
+	for _, m := range out.MetadataMatches {
+		if m.Scope != "project" || m.Project == nil || m.Project.ID != c.Project.ID {
+			t.Fatalf("wrong scope for metadata match: %+v", m)
+		}
+		confirmed[m.Name] = true
+	}
+	if len(confirmed) != 2 || !confirmed["release-first"] || !confirmed["release-second"] {
+		t.Fatalf("metadata confirmation was capped or included the draft: %s", body)
+	}
+}
+
+func TestAgentMemoryMetadataConfirmationBound(t *testing.T) {
+	memoryTestEnv(t)
+	dir, err := agentMemCheckDir(agentMemScopeUser, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putEntry := func(i int) {
+		t.Helper()
+		entry := agentMemEntry{
+			Name: fmt.Sprintf("eligible-%04d", i), Scope: agentMemScopeUser,
+			Description: "A published note", Body: "Checked.", Revision: 1,
+			AuthorKind: "claude", AuthorSession: "claude-main",
+			Created: "2026-10-04T09:00:00Z", Updated: "2026-10-04T09:00:00Z",
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name+".md"), agentMemRender(entry), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(truncated bool) {
+		t.Helper()
+		code, out, body := memberSearch(t, "syntax=terms&scope=user&limit=1&q=-draft")
+		hasFlag := strings.Contains(string(body), `"metadataTruncated"`)
+		if code != http.StatusOK || len(out.Hits) != 1 || len(out.MetadataMatches) != agentMemMetadataMatchMax ||
+			out.MetadataTruncated != truncated || hasFlag != truncated {
+			t.Fatalf("status=%d hits=%d confirmations=%d flag=%t present=%t, want truncated=%t", code,
+				len(out.Hits), len(out.MetadataMatches), out.MetadataTruncated, hasFlag, truncated)
+		}
+	}
+
+	for i := range agentMemMetadataMatchMax {
+		putEntry(i)
+	}
+	check(false)
+	putEntry(agentMemMetadataMatchMax)
+	check(true)
 }

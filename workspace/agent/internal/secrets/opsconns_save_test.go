@@ -114,3 +114,28 @@ func TestSaveOfAnUnloadedDataKeepsOpsConns(t *testing.T) {
 		t.Fatalf("lost: %+v", got.GrafanaConns())
 	}
 }
+
+// Zabbix connections ride the same per-tool baseline: a stale snapshot that changed something
+// else keeps a Zabbix connection another writer added, and its password with it.
+func TestSaveKeepsStoredZabbixConnsForAStaleSnapshot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stale, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(func(d *Data) error {
+		_, err := d.PutZabbixConn(ZabbixConn{URL: "https://zabbix.example.test", User: "ro", Password: "pw"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stale.Claude = "x"
+	if err := stale.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := Load()
+	z := got.ZabbixConns()
+	if len(z) != 1 || z[0].Password != "pw" || z[0].ID == "" {
+		t.Fatalf("zabbix after a stale Save = %+v", z)
+	}
+}

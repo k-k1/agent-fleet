@@ -283,6 +283,18 @@ lean variant では焼き込みが無く versions.json のピンだけが手掛�
 write opt-in）と `awsMCPEndpoint`（未知値の丸め）、`compose` の builtin 出現と targets。
 build / vet / test / tsc / i18n-lint 通過。
 
+#### Zabbix 連携（#6132）— 2026-12-11 実装
+
+対象は Zabbix 5.0 / 5.2（利用者の実機は 5.0.9、HTTPS。3.0 系は廃止予定で対象外、移行先は Grafana）。
+
+- **既製品は使えなかった。** unioslo/zabbix-cli v3・mhajder/zabbix-mcp・mpeirone/zabbix-mcp-server は 6.0 以上が前提（後二者は zabbix_utils 2.x が 6.0+）。initMAX は 5.0 を legacy_auth で扱えるが常駐 HTTP 型・256 ツールで重い。zabbix-cli には読み取り専用モードが無い。
+- **自前の薄い MCP を `mcp-run zabbix` のプロセス内で動かす**（`workspace/agent/internal/zabbixmcp`）。exec しないので、パスワードは環境変数にも他のバイナリにも渡らない。
+- 5.0 には API トークンが無いので、接続は URL・ユーザー・パスワードを保存する。`user.login` の引数は `user`（5.4 で `username` に改名）、セッション ID は本文の `auth`（6.4 でヘッダへ移動）。`apiinfo.version` で 5.0 / 5.2 以外を拒否する。
+- **読み取り専用はコードで保証**：`rpc` が `<object>.get` とセッション用の 3 メソッド以外を送らない。終了時（stdin EOF・シグナル）に `user.logout` して、Zabbix 側にセッションを溜めない。
+- 複数接続は Grafana と同じ形（`Zabbix` + `ZabbixMore`）。アシスタントとセッションの両方に付ける（targets は AWS と同じ）。URL は https のみ受け付ける。
+
+**検証（2026-12-11）**: ビルドしたバイナリで、隔離 HOME と偽の Zabbix（JSON-RPC）に向けて `workspace-agent mcp-run zabbix` を通した。呼ばれた順は `apiinfo.version`（auth なし）→ `user.login` → `problem.get` → `trigger.get` → EOF で `user.logout`。`event.acknowledge` は偽サーバーに届かずツールエラーになった。実機の Zabbix 5.0 での確認は PR の Live check に書いた。
+
 ### Amazon Managed Grafana（AMG）接続の検討 — 2026-07-12 Web 裏取り済み
 
 Phase 0 で検証した mcp-grafana は汎用 Grafana API（URL + トークン）前提のため、「AMG は認証方式が違うのでは（IAM Identity Center / SigV4 / 独自キー発行）」を AWS 公式ドキュメントで裏取りした。

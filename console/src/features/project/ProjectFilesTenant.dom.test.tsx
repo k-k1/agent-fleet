@@ -91,6 +91,20 @@ afterEach(() => {
 });
 
 describe("FILES tree on a tenant switch", () => {
+  it("drops results for the previous query while the exclusion query is pending", async () => {
+    const { fsSearch } = await import("../../core/api/client.ts");
+    searchHits = ["repos/docs/draft-guide.md", "repos/docs/guide.md"];
+    await act(async () => useFilesFilter.getState().setQ("docs guide"));
+    await sleep(300);
+    expect(names()).toEqual(["draft-guide.md docs", "guide.md docs"]);
+    searchHits = ["repos/docs/guide.md"];
+    await act(async () => useFilesFilter.getState().setQ("docs　guide -draft"));
+    expect(names()).toEqual([]);
+    await sleep(300);
+    expect(fsSearch).toHaveBeenLastCalledWith("repos", "docs　guide -draft");
+    expect(names()).toEqual(["guide.md docs"]);
+  });
+
   it("replaces the listing and collapses what the other workspace had open", async () => {
     await act(async () => {
       host.querySelector<HTMLElement>(".fsrow")!.click();

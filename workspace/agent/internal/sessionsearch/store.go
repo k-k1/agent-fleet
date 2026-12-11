@@ -3,15 +3,17 @@ package sessionsearch
 import (
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // schemaVersion is bumped whenever the tables or IndexText's output change. The index is a cache
@@ -250,7 +252,15 @@ type rawHit struct {
 }
 
 // matchOpts says which sessions to search and how to rank and cap the rows.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("af_search_contains", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return strings.Contains(strings.ToLower(fold(args[0].(string))), args[1].(string)), nil
+	})
+}
+
 type matchOpts struct {
+	Excluded   string
+	Literals   []string
 	Sessions   []string // the only sessions searched
 	Scheduled  []string // the subset that weighs scheduleWeight
 	Now        time.Time
@@ -275,21 +285,41 @@ func (s *Store) match(expr string, o matchOpts) ([]rawHit, error) {
 	if err != nil {
 		return nil, err
 	}
+	literals, err := json.Marshal(append([]string{}, o.Literals...))
+	if err != nil {
+		return nil, err
+	}
+
+	from := `FROM turns t`
+	relevance := "1.0"
+	where := `WHERE t.session IN (SELECT value FROM json_each(?))`
+	args := []any{string(sched), scheduleWeight, o.Now.UTC().Format(time.RFC3339), recencyHalfLifeDays}
+	if expr != "" {
+		from = `FROM (SELECT rowid AS id, bm25(fts) AS r FROM fts WHERE fts MATCH ?) m JOIN turns t ON t.id = m.id`
+		relevance = "-m.r"
+		args = append(args, expr)
+	}
+	args = append(args, string(names))
+	if o.Excluded != "" {
+		where += ` AND t.id NOT IN (SELECT rowid FROM fts WHERE fts MATCH ?)`
+		args = append(args, o.Excluded)
+	}
+	if len(o.Literals) > 0 {
+		where += ` AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE NOT af_search_contains(t.text, value))`
+		args = append(args, string(literals))
+	}
+	args = append(args, o.PerSession, o.Limit)
 	rows, err := s.db.Query(`SELECT session, idx, role, ts, text, sc FROM (
 			SELECT session, idx, role, ts, text, sc,
 				ROW_NUMBER() OVER (PARTITION BY session ORDER BY sc DESC) AS rn
 			FROM (
 				SELECT t.session, t.idx, t.role, t.ts, t.text,
-					-m.r
+					`+relevance+`
 					* CASE WHEN t.session IN (SELECT value FROM json_each(?)) THEN ? ELSE 1.0 END
 					* COALESCE(pow(0.5, max(julianday(?) - julianday(t.ts), 0) / ?), 1.0) AS sc
-				FROM (SELECT rowid AS id, bm25(fts) AS r FROM fts WHERE fts MATCH ?) m
-				JOIN turns t ON t.id = m.id
-				WHERE t.session IN (SELECT value FROM json_each(?))
+				`+from+` `+where+`
 			)
-		) WHERE rn <= ? ORDER BY sc DESC LIMIT ?`,
-		string(sched), scheduleWeight, o.Now.UTC().Format(time.RFC3339), recencyHalfLifeDays,
-		expr, string(names), o.PerSession, o.Limit)
+		) WHERE rn <= ? ORDER BY sc DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

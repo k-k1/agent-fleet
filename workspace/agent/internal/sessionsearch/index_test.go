@@ -472,3 +472,42 @@ func TestSearchFiltersByTheStoredPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationTermsExcludeBeforeCaps(t *testing.T) {
+	f := installFake(t)
+	f.metas = []session.Meta{{Name: "mix", Kind: "claude"}, {Name: "other", Kind: "codex"}}
+	f.turns["mix"] = []transcript.Turn{
+		say(0, "user", "draft release release 日本語"),
+		say(1, "user", "legacy release release 日本語"),
+		say(2, "user", "release 日本語 -Published"),
+	}
+	f.turns["other"] = []transcript.Turn{say(0, "user", "release draft")}
+	_ = runPass()
+	for _, q := range []string{"release　日本語 -draft -legacy", "-draft -legacy", `release \-published -draft`} {
+		res, err := Search(Query{Q: q, TermSyntax: true, Limit: 1, PerSession: 1})
+		if err != nil || len(res.Hits) != 1 || res.Hits[0].Session != "mix" || res.Hits[0].Idx != 2 {
+			t.Fatalf("%q: got %+v, err %v, want the eligible turn at index 2", q, res.Hits, err)
+		}
+	}
+	res := search(t, "release -draft")
+	if len(res.Hits) == 0 || res.Hits[0].Idx == 2 {
+		t.Fatalf("legacy -draft stopped matching draft: %+v", res.Hits)
+	}
+}
+
+func TestLongPlainConversationQueryKeepsLegacyTermLimit(t *testing.T) {
+	query := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+	f := installFake(t)
+	f.metas = []session.Meta{{Name: "release", Kind: "claude"}}
+	f.turns["release"] = []transcript.Turn{say(0, "user", query+" draft"), say(1, "user", query)}
+	_ = runPass()
+
+	res, err := Search(Query{Q: query + " missing", TermSyntax: true, Limit: 2, PerSession: 2})
+	if err != nil || len(res.Hits) != 2 {
+		t.Fatalf("long plain query: %+v %v", res.Hits, err)
+	}
+	res, err = Search(Query{Q: query + " -draft", TermSyntax: true, Limit: 2, PerSession: 2})
+	if err != nil || len(res.Hits) != 1 || res.Hits[0].Idx != 1 {
+		t.Fatalf("trailing exclusion: %+v %v", res.Hits, err)
+	}
+}

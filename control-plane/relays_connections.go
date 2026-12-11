@@ -109,7 +109,11 @@ var connectionRelays = []agentRelay{
 	{route: "DELETE /api/connections/cloudwatch", audit: auditConnection("cloudwatch", "delete", nil)},
 	{route: "PUT /api/connections/aws", audit: auditConnection("aws", "save", nil)},
 	{route: "DELETE /api/connections/aws", audit: auditConnection("aws", "delete", nil)},
-	// One of several Grafana / CloudWatch / AWS connections, addressed by its id (#5778).
+	// Zabbix (#6132): a read-only Zabbix user's password, kept in the Agent's encrypted store
+	// like the others.
+	{route: "PUT /api/connections/zabbix", audit: auditConnection("zabbix", "save", nil)},
+	{route: "DELETE /api/connections/zabbix", audit: auditConnection("zabbix", "delete", nil)},
+	// One of several Grafana / CloudWatch / AWS / Zabbix connections, addressed by its id (#5778).
 	{route: "POST /api/connections/grafana/entries", audit: auditConnection("grafana", "add", nil)},
 	{route: "PUT /api/connections/grafana/entries/{id}", audit: auditConnection("grafana", "save", pathShaped("id", auditOpsConnIDRe))},
 	{route: "DELETE /api/connections/grafana/entries/{id}", audit: auditConnection("grafana", "delete", pathShaped("id", auditOpsConnIDRe))},
@@ -119,6 +123,9 @@ var connectionRelays = []agentRelay{
 	{route: "POST /api/connections/aws/entries", audit: auditConnection("aws", "add", nil)},
 	{route: "PUT /api/connections/aws/entries/{id}", audit: auditConnection("aws", "save", pathShaped("id", auditOpsConnIDRe))},
 	{route: "DELETE /api/connections/aws/entries/{id}", audit: auditConnection("aws", "delete", pathShaped("id", auditOpsConnIDRe))},
+	{route: "POST /api/connections/zabbix/entries", audit: auditConnection("zabbix", "add", nil)},
+	{route: "PUT /api/connections/zabbix/entries/{id}", audit: auditConnection("zabbix", "save", pathShaped("id", auditOpsConnIDRe))},
+	{route: "DELETE /api/connections/zabbix/entries/{id}", audit: auditConnection("zabbix", "delete", pathShaped("id", auditOpsConnIDRe))},
 	// Chat bridge (docs/log/37 P1): the Discord bot token lives in the Workspace's
 	// encrypted secrets like the ops credentials above — proxied, never held here.
 	{route: "PUT /api/connections/discord", audit: auditConnection("discord", "save", nil)},

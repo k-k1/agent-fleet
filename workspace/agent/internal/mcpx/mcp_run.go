@@ -22,7 +22,7 @@ import (
 // reports the server as unavailable (the assistant just has no PagerDuty tools).
 
 // RunSubcommand handles `workspace-agent mcp-run <provider>[:<connection id>] [extra args...]`.
-// Grafana, CloudWatch and AWS can hold several connections (#5778): the id picks one, and none
+// Grafana, CloudWatch, AWS and Zabbix can hold several connections (#5778): the id picks one, and none
 // picks the first, which is the only one a reference written before #5778 can mean.
 func RunSubcommand(args []string) {
 	dropUnexpandedEnv()
@@ -45,6 +45,8 @@ func RunSubcommand(args []string) {
 		runCloudWatchMCP(connID, extra)
 	case "aws":
 		runAWSMCP(connID, extra)
+	case "zabbix":
+		runZabbixMCP(connID)
 	}
 }
 
@@ -57,7 +59,7 @@ func parseMCPRunTarget(arg string) (provider, connID string, err error) {
 		if hasID {
 			return "", "", fmt.Errorf("pagerduty has one connection and takes no id")
 		}
-	case "grafana", "cloudwatch", "aws":
+	case "grafana", "cloudwatch", "aws", "zabbix":
 		if hasID && connID == "" {
 			return "", "", fmt.Errorf("empty connection id in %q", arg)
 		}
