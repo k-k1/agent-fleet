@@ -298,7 +298,8 @@ const (
 	errCodeMCPCatalogAdoptClient   = "mcp_catalog_adopt_client"
 	errCodeMCPCatalogAdoptHeaders  = "mcp_catalog_adopt_headers"
 	// The tenant issuer confirmation (internal/mcpcatalogsrv issuer_confirm.go).
-	errCodeMCPCatalogNotPinnedOAuth   = "mcp_catalog_not_pinned_oauth"
-	errCodeMCPCatalogIssuerNotPending = "mcp_catalog_issuer_not_pending"
-	errCodeMCPCatalogIssuerStale      = "mcp_catalog_issuer_stale"
+	errCodeMCPCatalogNotPinnedOAuth      = "mcp_catalog_not_pinned_oauth"
+	errCodeMCPCatalogIssuerNotPending    = "mcp_catalog_issuer_not_pending"
+	errCodeMCPCatalogIssuerStale         = "mcp_catalog_issuer_stale"
+	errCodeMCPCatalogIssuerConfirmClosed = "mcp_catalog_issuer_confirm_closed"
 )
