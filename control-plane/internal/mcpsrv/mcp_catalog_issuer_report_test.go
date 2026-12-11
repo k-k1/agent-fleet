@@ -79,8 +79,8 @@ func reportAudits(t *testing.T, st *store.SQL) []string {
 }
 
 // A member's workspace reports the issuer its refused sign-in found: the pinned definition holds it
-// as pending, once. The same report again changes nothing and writes no audit row; another issuer
-// replaces it. The revision and the pin do not move.
+// as pending, once. The same report again, or another issuer, changes nothing and writes no audit
+// row until the generation ends. The revision and the pin do not move.
 func TestCatalogIssuerReportSetsPendingOnce(t *testing.T) {
 	a, st, mid := newReportTest(t)
 	row := pinRow(t, a, "pinned", true, true)
@@ -100,10 +100,10 @@ func TestCatalogIssuerReportSetsPendingOnce(t *testing.T) {
 		t.Fatalf("audits %v", audits)
 	}
 	const again = "https://as.again.example"
-	if _, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody(again, row.Catalog.PinGen)); !pending || pendingOf(t, a, "pinned") != again {
-		t.Fatal("another issuer did not replace the pending one")
+	if _, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody(again, row.Catalog.PinGen)); pending || pendingOf(t, a, "pinned") != moved {
+		t.Fatal("another issuer replaced the first report of the generation")
 	}
-	if n := len(reportAudits(t, st)); n != 2 {
+	if n := len(reportAudits(t, st)); n != 1 {
 		t.Fatalf("%d audit rows", n)
 	}
 	now, _, _ := a.store.GetMCPServer(context.Background(), "tenant-a", "pinned")
@@ -128,6 +128,13 @@ func TestCatalogIssuerReportOnlyForTheCallersPinnedRow(t *testing.T) {
 	if err := a.store.CreateMCPServer(ctx, noOAuth); err != nil {
 		t.Fatal(err)
 	}
+	root := store.MCPServerRow{ID: "root", TenantID: "tenant-a", Name: "root", Transport: "http", URL: "https://root.example/mcp",
+		Enabled: true, Auth: mcpAuthOAuth, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/root", Version: "1.0.0",
+			URL: "https://root.example/mcp", Issuer: "https://as.example"}}
+	if err := a.store.CreateMCPServer(ctx, root); err != nil {
+		t.Fatal(err)
+	}
 	other := reportMember(t, st, "tenant-b", "other", "member")
 	gone := reportMember(t, st, "tenant-a", "gone", "member")
 	if err := st.SetMembershipStatus(ctx, gone, "removed"); err != nil {
@@ -137,22 +144,22 @@ func TestCatalogIssuerReportOnlyForTheCallersPinnedRow(t *testing.T) {
 	for name, c := range map[string]struct {
 		mid, tenant, id, body string
 	}{
-		"another tenant's caller":  {other, "tenant-b", "pinned", reportBody(moved, row.Catalog.PinGen)},
-		"a removed member":         {gone, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen)},
-		"an unpinned row":          {mid, "tenant-a", "unpinned", reportBody(moved, 0)},
-		"a disabled row":           {mid, "tenant-a", "disabled", reportBody(moved, 1)},
-		"a row without OAuth":      {mid, "tenant-a", "open", reportBody(moved, 1)},
-		"no such row":              {mid, "tenant-a", "nope", reportBody(moved, 1)},
-		"another generation":       {mid, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen+1)},
-		"the pinned issuer":        {mid, "tenant-a", "pinned", reportBody(row.Catalog.Issuer, row.Catalog.PinGen)},
-		"the pinned issuer with /": {mid, "tenant-a", "pinned", reportBody(row.Catalog.Issuer+"/", row.Catalog.PinGen)},
+		"another tenant's caller": {other, "tenant-b", "pinned", reportBody(moved, row.Catalog.PinGen)},
+		"a removed member":        {gone, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen)},
+		"an unpinned row":         {mid, "tenant-a", "unpinned", reportBody(moved, 0)},
+		"a disabled row":          {mid, "tenant-a", "disabled", reportBody(moved, 1)},
+		"a row without OAuth":     {mid, "tenant-a", "open", reportBody(moved, 1)},
+		"no such row":             {mid, "tenant-a", "nope", reportBody(moved, 1)},
+		"another generation":      {mid, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen+1)},
+		"the pinned issuer":       {mid, "tenant-a", "pinned", reportBody(row.Catalog.Issuer, row.Catalog.PinGen)},
+		"the pinned root with /":  {mid, "tenant-a", "root", reportBody("https://as.example/", 1)},
 	} {
 		w, pending := reportCall(a, c.mid, c.tenant, c.id, c.body)
 		if w.Code != http.StatusOK || pending {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
 	}
-	for _, id := range []string{"pinned", "unpinned", "disabled", "open"} {
+	for _, id := range []string{"pinned", "unpinned", "disabled", "open", "root"} {
 		if p := pendingOf(t, a, id); p != "" {
 			t.Errorf("%s: pending %q", id, p)
 		}
@@ -170,6 +177,9 @@ func TestCatalogIssuerReportTakesOnlyAnIssuerAndAGeneration(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty":           ``,
 		"no issuer":       `{"gen":1}`,
+		"no gen":          `{"issuer":"https://as.example"}`,
+		"a null gen":      `{"issuer":"https://as.example","gen":null}`,
+		"an empty host":   reportBody("https://:443/realm", 1),
 		"http":            reportBody("http://as.example", 1),
 		"no host":         reportBody("https://", 1),
 		"user info":       reportBody("https://u@as.example", 1),
@@ -236,4 +246,76 @@ func TestCatalogIssuerReportIsBoundedPerWorkspace(t *testing.T) {
 	if w, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody("https://as.moved.example", row.Catalog.PinGen)); w.Code != http.StatusOK || !pending {
 		t.Fatalf("after the slots came back: %d %s", w.Code, w.Body)
 	}
+}
+
+// Only the root "/" is no change: an issuer that differs from the pinned one by a "/" after a path
+// is another issuer (the Agent's issuerEquivalent), and its report is taken.
+func TestCatalogIssuerReportTakesASlashAfterAPath(t *testing.T) {
+	a, _, mid := newReportTest(t)
+	row := pinRow(t, a, "pinned", true, true)
+	if _, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody(row.Catalog.Issuer+"/", row.Catalog.PinGen)); !pending ||
+		pendingOf(t, a, "pinned") != row.Catalog.Issuer+"/" {
+		t.Fatalf("pending %q", pendingOf(t, a, "pinned"))
+	}
+}
+
+// savingStore saves the definition (a new revision) right before the first saves reports reach
+// the store, as an administrator's save racing the report would; broken also makes its headers
+// unreadable.
+type savingStore struct {
+	mcpServerStore
+	st     *store.SQL
+	saves  int
+	broken bool
+}
+
+func (s *savingStore) ReportMCPServerCatalogIssuer(ctx context.Context, r store.MCPServerIssuerReport) (bool, error) {
+	if s.saves > 0 {
+		s.saves--
+		set := `revision=revision+1`
+		if s.broken {
+			set += `, headers_enc='bm90LWEtdmFsaWQtY2lwaGVydGV4dA==', key_ref='tenant-a'`
+		}
+		if _, err := s.st.DB().ExecContext(ctx, `UPDATE mcp_server SET `+set+` WHERE tenant_id=? AND id=?`, r.TenantID, r.ID); err != nil {
+			return false, err
+		}
+	}
+	return s.mcpServerStore.ReportMCPServerCatalogIssuer(ctx, r)
+}
+
+// A save between the read and the write makes the report read the definition again: one save is
+// absorbed, a definition whose headers stopped opening is no longer reported, and one that keeps
+// changing answers 409 for the Agent to report again.
+func TestCatalogIssuerReportReadsAgainAfterASave(t *testing.T) {
+	const moved = "https://as.moved.example"
+	t.Run("one save", func(t *testing.T) {
+		a, st, mid := newReportTest(t)
+		row := pinRow(t, a, "pinned", true, true)
+		a.store = &savingStore{mcpServerStore: a.store, st: st, saves: 1}
+		if w, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen)); w.Code != http.StatusOK || !pending {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("headers broken by the save", func(t *testing.T) {
+		a, st, mid := newReportTest(t)
+		row := pinRow(t, a, "pinned", true, true)
+		a.store = &savingStore{mcpServerStore: a.store, st: st, saves: 1, broken: true}
+		if w, pending := reportCall(a, mid, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen)); w.Code != http.StatusOK || pending {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if p := pendingOf(t, a, "pinned"); p != "" {
+			t.Fatalf("pending %q on a row Distribute leaves out", p)
+		}
+	})
+	t.Run("always changing", func(t *testing.T) {
+		a, st, mid := newReportTest(t)
+		row := pinRow(t, a, "pinned", true, true)
+		a.store = &savingStore{mcpServerStore: a.store, st: st, saves: catalogIssuerReportTries}
+		if w, _ := reportCall(a, mid, "tenant-a", "pinned", reportBody(moved, row.Catalog.PinGen)); w.Code != http.StatusConflict {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if p := pendingOf(t, a, "pinned"); p != "" {
+			t.Fatalf("pending %q", p)
+		}
+	})
 }

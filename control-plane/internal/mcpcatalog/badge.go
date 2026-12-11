@@ -156,3 +156,21 @@ func issuerHost(issuer string) (string, bool) {
 	}
 	return a, true
 }
+
+// IssuerEquivalent compares issuers the way the Agent compares a catalog pin (mcpreg
+// issuerEquivalent): equal, or differing only by the "/" of an origin with no path.
+// https://as.example/realm and https://as.example/realm/ are two issuers here.
+func IssuerEquivalent(a, b string) bool {
+	if a == b {
+		return true
+	}
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if long != short+"/" || strings.ContainsAny(short, "?#") {
+		return false
+	}
+	u, err := url.Parse(short)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" && u.Path == "" && u.RawPath == ""
+}

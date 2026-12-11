@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -540,20 +541,5 @@ func bridgeIssuer(row store.MCPServerRow) (string, bool) {
 	return row.OAuthIssuer, false
 }
 
-// catalogIssuerEquivalent compares issuers the way the Agent compares a catalog pin
-// (mcpreg issuerEquivalent): equal, or differing only by the "/" of an origin with no path.
-// https://as.example/realm and https://as.example/realm/ are two issuers here.
-func catalogIssuerEquivalent(a, b string) bool {
-	if a == b {
-		return true
-	}
-	short, long := a, b
-	if len(short) > len(long) {
-		short, long = long, short
-	}
-	if long != short+"/" || strings.ContainsAny(short, "?#") {
-		return false
-	}
-	u, err := url.Parse(short)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" && u.Path == "" && u.RawPath == ""
-}
+// catalogIssuerEquivalent is mcpcatalog.IssuerEquivalent: the Agent's comparison of a catalog pin.
+func catalogIssuerEquivalent(a, b string) bool { return mcpcatalog.IssuerEquivalent(a, b) }
