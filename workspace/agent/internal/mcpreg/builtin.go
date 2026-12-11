@@ -22,6 +22,7 @@ const (
 	BuiltinGrafana    = "grafana"
 	BuiltinCloudWatch = "cloudwatch"
 	BuiltinAWS        = "aws"
+	BuiltinZabbix     = "zabbix"
 )
 
 // builtinSpec is the code half of a builtin: the mcp-run subcommand and the check
@@ -75,6 +76,18 @@ var builtinSpecs = map[string]builtinSpec{
 		label:   "AWS",
 		runArgs: []string{"mcp-run", "aws"},
 		ready:   func(s *secrets.Data) bool { return s.AWS != nil && s.AWS.Profile != "" },
+		targets: Targets{Assistant: true, Session: true},
+	},
+	// zabbix is the read-only Zabbix 5.0 server Agent Fleet serves itself (#6132,
+	// internal/zabbixmcp). It attaches to sessions too: the request was for agents in a session
+	// to look up problems and metrics while they work, and the server has no write tool to
+	// misuse there.
+	BuiltinZabbix: {
+		label:   "Zabbix",
+		runArgs: []string{"mcp-run", "zabbix"},
+		ready: func(s *secrets.Data) bool {
+			return s.Zabbix != nil && s.Zabbix.URL != "" && s.Zabbix.User != "" && s.Zabbix.Password != ""
+		},
 		targets: Targets{Assistant: true, Session: true},
 	},
 }
@@ -233,7 +246,7 @@ func BuiltinReady(id string, s *secrets.Data) bool {
 // names keep the precedence they always had.
 func builtinDefs(s *secrets.Data, others map[string]bool) []ServerDef {
 	var out []ServerDef
-	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS} {
+	for _, id := range []string{BuiltinAF, BuiltinPagerDuty, BuiltinGrafana, BuiltinCloudWatch, BuiltinAWS, BuiltinZabbix} {
 		spec := builtinSpecs[id]
 		if d, ok := opsConnDefs(s, id, spec, others); ok {
 			out = append(out, d...)

@@ -249,6 +249,49 @@ describe("OpsTab several connections", () => {
     expect(calls).toEqual([{ method: "PUT", path: "api/connections/grafana", body: { url: "https://prod.example.test", token: "tok" } }]);
   });
 
+  it("connects Zabbix with a URL, a user and a password, and lists the user", async () => {
+    conns = { zabbix: { connected: false, connections: [] } };
+    await render();
+    const z = card("zabbix");
+    const inputs = Array.from(z.querySelectorAll<HTMLInputElement>("input"));
+    expect(inputs.map((i) => i.type)).toEqual(["text", "text", "password"]);
+    const connect = () => button(z, /^(connect|接続)$/i)!;
+    await type(inputs[0], "https://zabbix.example.test/zabbix");
+    await type(inputs[1], "ro");
+    expect(connect().disabled).toBe(true); // no password yet
+    await type(inputs[2], " pw ");
+    await act(async () => connect().click());
+    expect(calls).toEqual([
+      { method: "PUT", path: "api/connections/zabbix", body: { url: "https://zabbix.example.test/zabbix", user: "ro", password: " pw " } },
+    ]);
+  });
+
+  it("adds a second Zabbix server through the entries API", async () => {
+    conns = {
+      zabbix: {
+        connected: true,
+        url: "https://a.example.test",
+        user: "ro",
+        connections: [{ id: "default", label: "prod", url: "https://a.example.test", user: "ro" }],
+      },
+    };
+    await render();
+    const z = card("zabbix");
+    expect(z.querySelector(".ops-conn")?.textContent).toContain("ro");
+    await act(async () => button(z, /add another|別の接続を追加/i)!.click());
+    const inputs = Array.from(z.querySelectorAll<HTMLInputElement>("input"));
+    // new label, URL, user, password (the existing one is labelled already)
+    expect(inputs).toHaveLength(4);
+    await type(inputs[0], "stg");
+    await type(inputs[1], "https://b.example.test");
+    await type(inputs[2], "ro2");
+    await type(inputs[3], "pw2");
+    await act(async () => button(z, /^(add|追加)$/i)!.click());
+    expect(calls).toEqual([
+      { method: "POST", path: "api/connections/zabbix/entries", body: { url: "https://b.example.test", user: "ro2", password: "pw2", label: "stg" } },
+    ]);
+  });
+
   it("keeps the one-connection card for an Agent without the connections list", async () => {
     conns = { cloudwatch: { connected: true, profile: "ops", region: "us-east-1", sso: true } };
     await render();

@@ -905,6 +905,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("DELETE /connections/cloudwatch", handleDeleteCloudWatchConn)
 	mux.HandleFunc("PUT /connections/aws", handlePutAWSMCPConn)
 	mux.HandleFunc("DELETE /connections/aws", handleDeleteAWSMCPConn)
+	mux.HandleFunc("PUT /connections/zabbix", handlePutZabbixConn)
+	mux.HandleFunc("DELETE /connections/zabbix", handleDeleteZabbixConn)
 	// One of several connections per tool, by id (#5778, connections_ops_entries.go).
 	mux.HandleFunc("POST /connections/grafana/entries", grafanaEntries.handleAdd)
 	mux.HandleFunc("PUT /connections/grafana/entries/{id}", grafanaEntries.handlePut)
@@ -915,6 +917,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /connections/aws/entries", awsEntries.handleAdd)
 	mux.HandleFunc("PUT /connections/aws/entries/{id}", awsEntries.handlePut)
 	mux.HandleFunc("DELETE /connections/aws/entries/{id}", awsEntries.handleDelete)
+	mux.HandleFunc("POST /connections/zabbix/entries", zabbixEntries.handleAdd)
+	mux.HandleFunc("PUT /connections/zabbix/entries/{id}", zabbixEntries.handlePut)
+	mux.HandleFunc("DELETE /connections/zabbix/entries/{id}", zabbixEntries.handleDelete)
 	// Chat bridge (docs/log/37 P1): the Discord bot token plus its destination.
 	// inspect/guilds serve the card's setup wizard (build an invite link -> channel picker).
 	mux.HandleFunc("PUT /connections/discord", handlePutDiscordConn)

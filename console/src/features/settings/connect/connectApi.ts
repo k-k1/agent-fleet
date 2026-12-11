@@ -39,6 +39,8 @@ export type GrafanaFields = { url?: string };
 export type AwsProfileFields = { profile?: string; region?: string; sso?: boolean };
 /** Agent Toolkit for AWS: the CloudWatch fields plus the endpoint region and the write opt-in. */
 export type AwsMcpFields = AwsProfileFields & { endpoint?: string; write?: boolean };
+/** Zabbix (#6132): the frontend URL and the Zabbix user, never the password. */
+export type ZabbixFields = { url?: string; user?: string };
 
 /** A tool's GET /connections entry: the first connection's fields at the top, and every
  *  connection in `connections`. An Agent from before #5778 sends no `connections`. */
@@ -47,6 +49,7 @@ type OpsToolConn<F> = ProviderConn & F & { connections?: (OpsConnMeta & F)[] };
 export type GrafanaConn = OpsToolConn<GrafanaFields>;
 export type CloudWatchConn = OpsToolConn<AwsProfileFields>;
 export type AwsMcpConn = OpsToolConn<AwsMcpFields>;
+export type ZabbixConn = OpsToolConn<ZabbixFields>;
 
 export const getConnections = (): Promise<Reply<ConnectionsStatus>> => api("api/connections");
 
@@ -227,14 +230,17 @@ export type AwsProfileBody = {
 export type PagerDutyPut = { apiKey: string; host: string };
 export type GrafanaPut = { url: string; token: string };
 export type AwsMcpPut = AwsProfileBody & { endpoint: string; write: boolean };
+export type ZabbixPut = { url: string; user: string; password: string };
 
 /** What every ops PUT answers: the new status (never the key or token). */
 export type OpsConnReply = {
   connected: boolean;
   /** PagerDuty EU override. */
   host?: string;
-  /** Grafana. */
+  /** Grafana and Zabbix. */
   url?: string;
+  /** Zabbix: the Zabbix user. */
+  user?: string;
   /** CloudWatch / AWS MCP. */
   profile?: string;
   region?: string;
@@ -254,15 +260,17 @@ export const putCloudWatch = (body: AwsProfileBody): Promise<Reply<OpsConnReply>
   apiJSON("api/connections/cloudwatch", "PUT", body);
 export const putAwsMcp = (body: AwsMcpPut): Promise<Reply<OpsConnReply>> =>
   apiJSON("api/connections/aws", "PUT", body);
+export const putZabbix = (body: ZabbixPut): Promise<Reply<OpsConnReply>> =>
+  apiJSON("api/connections/zabbix", "PUT", body);
 
 // One connection of a tool that can hold several (#5778). The card PUTs above edit the first
 // one and the DELETEs remove them all; these address one by id. A body without a label is
 // refused once the tool would hold two, and a relabel sends the label alone (the Agent keeps
 // the rest, SSO meta included).
-export type OpsTool = "grafana" | "cloudwatch" | "aws";
+export type OpsTool = "grafana" | "cloudwatch" | "aws" | "zabbix";
 /** A write's answer: the tool's status, with the id of the connection written. */
 export type OpsEntryReply = OpsConnReply & { id?: string; connections?: (OpsConnMeta & Record<string, unknown>)[] };
-export type OpsEntryBody = GrafanaPut | AwsProfileBody | AwsMcpPut;
+export type OpsEntryBody = GrafanaPut | AwsProfileBody | AwsMcpPut | ZabbixPut;
 
 // `tenant` pins the workspace (X-AF-Tenant) when a caller sends several requests that belong
 // together; the fetch wrapper fills in the current one only when it is absent.
@@ -282,6 +290,7 @@ export const deletePagerDuty = (): Promise<Response> => raw("api/connections/pag
 export const deleteGrafana = (): Promise<Response> => raw("api/connections/grafana", { method: "DELETE" });
 export const deleteCloudWatch = (): Promise<Response> => raw("api/connections/cloudwatch", { method: "DELETE" });
 export const deleteAwsMcp = (): Promise<Response> => raw("api/connections/aws", { method: "DELETE" });
+export const deleteZabbix = (): Promise<Response> => raw("api/connections/zabbix", { method: "DELETE" });
 
 // --- Jira (workspace/agent/connections.go; CP-native OAuth start) ---------------------------
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// A member can hold several Grafana, CloudWatch and AWS connections (#5778): one per Grafana
+// A member can hold several Grafana, CloudWatch, AWS and Zabbix connections (#5778, #6132): one per Grafana
 // instance or org, one per AWS account, a read-only and a write-enabled one side by side. The
 // first stays in the field older releases read (Data.Grafana, Data.CloudWatch, Data.AWS) and the
 // rest follow in the *More lists, so a store written here still opens, with its first
@@ -105,6 +105,21 @@ func (s *Data) PutAWSConn(c AWSConn) (AWSConn, error) {
 // RemoveAWSConn is RemoveGrafanaConn for the Agent Toolkit for AWS.
 func (s *Data) RemoveAWSConn(id string) bool {
 	return opsRemove[AWSConn](&s.AWS, &s.AWSMore, id)
+}
+
+// ZabbixConns returns every Zabbix connection, the first one first.
+func (s *Data) ZabbixConns() []ZabbixConn {
+	return opsList[ZabbixConn](s.Zabbix, s.ZabbixMore)
+}
+
+// PutZabbixConn is PutGrafanaConn for Zabbix.
+func (s *Data) PutZabbixConn(c ZabbixConn) (ZabbixConn, error) {
+	return opsPut(&s.Zabbix, &s.ZabbixMore, c)
+}
+
+// RemoveZabbixConn is RemoveGrafanaConn for Zabbix.
+func (s *Data) RemoveZabbixConn(id string) bool {
+	return opsRemove[ZabbixConn](&s.Zabbix, &s.ZabbixMore, id)
 }
 
 type opsEntry[T any] interface {
@@ -214,6 +229,7 @@ const (
 	opsToolGrafana = iota
 	opsToolCloudWatch
 	opsToolAWS
+	opsToolZabbix
 	opsToolCount
 )
 
@@ -228,6 +244,8 @@ func opsJSON(s *Data, tool int) []byte {
 		v = [2]any{s.CloudWatch, s.CloudWatchMore}
 	case opsToolAWS:
 		v = [2]any{s.AWS, s.AWSMore}
+	case opsToolZabbix:
+		v = [2]any{s.Zabbix, s.ZabbixMore}
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -265,6 +283,8 @@ func (s *Data) keepStoredOpsConns(cur *Data) {
 			s.CloudWatch, s.CloudWatchMore = cur.CloudWatch, cur.CloudWatchMore
 		case opsToolAWS:
 			s.AWS, s.AWSMore = cur.AWS, cur.AWSMore
+		case opsToolZabbix:
+			s.Zabbix, s.ZabbixMore = cur.Zabbix, cur.ZabbixMore
 		}
 		s.opsBase[t] = cur.opsBase[t]
 	}

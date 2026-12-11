@@ -92,7 +92,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
       .then((d) => {
         if (!alive || !d || d.error) return;
         const byTool: Record<string, { id: string; label?: string }[]> = {};
-        for (const tool of ["grafana", "cloudwatch", "aws"]) {
+        for (const tool of ["grafana", "cloudwatch", "aws", "zabbix"]) {
           const list = d[tool]?.connections;
           if (Array.isArray(list)) byTool[tool] = list.map((c: { id: string; label?: string }) => ({ id: c.id, label: c.label }));
         }

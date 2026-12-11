@@ -18,23 +18,26 @@ import {
   deleteCloudWatch,
   deleteGrafana,
   deletePagerDuty,
+  deleteZabbix,
   listSsmProfilePicks,
   putAwsMcp,
   putCloudWatch,
   putGrafana,
   putPagerDuty,
+  putZabbix,
   type AwsMcpConn,
   type AwsProfileBody,
   type CloudWatchConn,
   type GrafanaConn,
   type PagerDutyConn,
+  type ZabbixConn,
   type SsmProfilePick,
 } from "./connectApi.ts";
 
 // OpsTab is the home for service-operations connections (docs/log/25 Phase 1): external
 // monitoring / incident tools the SRE assistant talks to over MCP, plus the AWS MCP
 // Server (Agent Toolkit for AWS), which also attaches to interactive sessions. Today:
-// PagerDuty, Grafana, CloudWatch and AWS. Credentials are stored container-side
+// PagerDuty, Grafana, CloudWatch, Zabbix and AWS. Credentials are stored container-side
 // (encrypted secrets) and injected into the MCP server at spawn by `workspace-agent
 // mcp-run` — they never reach the CP. (The two AWS cards store no secret at all: they
 // ride the AWS cred chain.)
@@ -76,6 +79,7 @@ export function OpsTab() {
           <div className="ds-title">{tr("ops.cat_monitoring")}</div>
           <GrafanaCard st={conns.grafana} reload={reload} />
           <CloudWatchCard st={conns.cloudwatch} reload={reload} />
+          <ZabbixCard st={conns.zabbix} reload={reload} />
           <div className="ds-title">{tr("ops.cat_cloud")}</div>
           <AWSCard st={conns.aws} reload={reload} />
         </>
@@ -206,6 +210,76 @@ function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () =
             <OpsSaveButtons ops={ops} ok={ok} onSave={() => void save()} />
           </div>
           <Hint>{tr("ops.grafana_hint")}</Hint>
+        </div>
+      )}
+    </ProviderCard>
+  );
+}
+
+// ZabbixCard: a Zabbix 5.0 frontend URL and a read-only Zabbix user with its password (#6132).
+// Zabbix 5.0 has no API tokens, so the password is what the server logs in with; it is stored
+// encrypted in the workspace and never shown again. Several servers are several connections.
+function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => void }) {
+  const tr = useT();
+  const [url, setUrl] = useState("");
+  const [user, setUser] = useState("");
+  const [password, setPassword] = useState("");
+  const ops = useOpsEntries("zabbix", st, reload, deleteZabbix, () => {
+    setUrl("");
+    setUser("");
+    setPassword("");
+  });
+  const ok = url.trim() !== "" && user.trim() !== "" && password !== "";
+
+  const save = async () => {
+    if (ok) await ops.save({ url: url.trim(), user: user.trim(), password }, putZabbix);
+  };
+
+  return (
+    <ProviderCard
+      id="zabbix"
+      name="Zabbix"
+      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+    >
+      <OpsConnRows
+        ops={ops}
+        render={(e) => (
+          <>
+            <span className="p-em">{e.url || tr("ops.grafana_connected_fallback")}</span>
+            {e.user && <span className="p-pl">{e.user}</span>}
+          </>
+        )}
+      />
+      {ops.formOpen && (
+        <div className="p-body">
+          <OpsLabelFields ops={ops} existing={ops.entries[0]?.url ?? ""} />
+          <div className="flow">
+            <input {...NO_AUTOFILL}
+              className="cinput"
+              type="text"
+              placeholder={tr("ops.zabbix_url_placeholder")}
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </div>
+          <div className="flow">
+            <input {...NO_AUTOFILL}
+              className="cinput"
+              type="text"
+              placeholder={tr("ops.zabbix_user_placeholder")}
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+            />
+            <input {...NO_AUTOFILL}
+              className="cinput"
+              type="password"
+              placeholder={tr("ops.zabbix_password_placeholder")}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <OpsSaveButtons ops={ops} ok={ok} onSave={() => void save()} />
+          </div>
+          <Hint>{tr("ops.zabbix_hint")}</Hint>
         </div>
       )}
     </ProviderCard>

@@ -438,6 +438,10 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/connections/aws/entries":               true,
 	"PUT /api/connections/aws/entries/{id}":           true,
 	"DELETE /api/connections/aws/entries/{id}":        true,
+	// #6132: Zabbix connections, one of several by id.
+	"POST /api/connections/zabbix/entries":        true,
+	"PUT /api/connections/zabbix/entries/{id}":    true,
+	"DELETE /api/connections/zabbix/entries/{id}": true,
 }
 
 // auditAddedSinceTheFreeze are routes that existed at the freeze and that the frozen switch
@@ -502,6 +506,8 @@ var auditAddedSinceTheFreeze = map[string]bool{
 	"DELETE /api/connections/cloudwatch":        true,
 	"PUT /api/connections/aws":                  true,
 	"DELETE /api/connections/aws":               true,
+	"PUT /api/connections/zabbix":               true,
+	"DELETE /api/connections/zabbix":            true,
 	"PUT /api/connections/discord":              true,
 	"DELETE /api/connections/discord":           true,
 	"PUT /api/connections/slack":                true,

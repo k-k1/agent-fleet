@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 502
+# count: 507
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -236,6 +236,11 @@ DELETE /connections/svn
 PUT /connections/svn
 GET /connections/unusable
 POST /connections/unusable/remove
+DELETE /connections/zabbix
+PUT /connections/zabbix
+POST /connections/zabbix/entries
+DELETE /connections/zabbix/entries/{id}
+PUT /connections/zabbix/entries/{id}
 GET /copilot/usage
 POST /engine/catalog-changed
 POST /engine/usage
