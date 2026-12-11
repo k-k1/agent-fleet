@@ -905,3 +905,457 @@ func checkMCPCatalogTenantPoolFollowsTheRegistry(t *testing.T, st *SQL) {
 		t.Fatalf("again under B: made %d, full %v: %v", made, full, err)
 	}
 }
+
+func TestMCPCatalogVersionUsesSQLite(t *testing.T) {
+	checkMCPCatalogVersionUses(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogVersionUsesPostgres(t *testing.T) {
+	checkMCPCatalogVersionUses(t, openCatalogStatusPostgres(t))
+}
+
+// The definitions pinned to a version, of active tenants only, by tenant slug then name.
+func checkMCPCatalogVersionUses(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	k := catalogKey("used")
+	def := func(slug, id, label string, key MCPCatalogStatusKey) string {
+		t.Helper()
+		tn, ok, err := st.GetTenantBySlug(ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			if tn, err = st.CreateTenant(ctx, slug, slug); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Label: label, Transport: "http",
+			URL: "https://u.example/mcp", CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z",
+			Catalog: MCPServerCatalog{Registry: key.Registry, Name: key.Name, Version: key.Version, URL: "https://u.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return tn.ID
+	}
+	b := def("uses-b", "z", "", k)
+	def("uses-b", "z2", "", k)
+	def("uses-b", "z3", "", k)
+	a := def("uses-a", "y", "Y", k)
+	def("uses-a", "x", "", k)
+	def("uses-a", "other", "", catalogKey("other"))
+	def("uses-a", "near-version", "", MCPCatalogStatusKey{Registry: k.Registry, Name: k.Name, Version: "2"})
+	def("uses-a", "near-registry", "", MCPCatalogStatusKey{Registry: "https://other.example", Name: k.Name, Version: k.Version})
+	gone := def("uses-c", "w", "", k)
+	if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='disabled' WHERE id=?`, gone); err != nil {
+		t.Fatal(err)
+	}
+	uses := func(tenants []string, per int) string {
+		t.Helper()
+		got, err := st.MCPCatalogVersionUses(ctx, k, tenants, per)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, u := range got {
+			ids = append(ids, fmt.Sprintf("%s/%s/%s/%d", u.TenantSlug, u.ServerID, u.Label, u.Count))
+		}
+		return strings.Join(ids, ",")
+	}
+	if got := uses([]string{a, b, gone}, 2); got != "uses-a/x//2,uses-a/y/Y/2,uses-b/z//3,uses-b/z2//3" {
+		t.Fatalf("uses %v", got)
+	}
+	// Only the tenants asked for.
+	if got := uses([]string{b}, 1); got != "uses-b/z//3" {
+		t.Fatalf("uses of one tenant %v", got)
+	}
+	if got := uses(nil, 5); got != "" {
+		t.Fatalf("uses of no tenant %v", got)
+	}
+}
+
+func TestMCPCatalogVersionGoneDeliverySQLite(t *testing.T) {
+	checkMCPCatalogVersionGoneDelivery(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogVersionGoneDeliveryPostgres(t *testing.T) {
+	checkMCPCatalogVersionGoneDelivery(t, openCatalogStatusPostgres(t))
+}
+
+// A gone version's delivery: active tenant admins of an active tenant pinning the exact key, each
+// once while the tenant pins it, whatever happens to the status row or the notices; forgotten when
+// the version comes back, or the pin or the membership goes.
+func checkMCPCatalogVersionGoneDelivery(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "gone", "Gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := func(key, role, status string) string {
+		t.Helper()
+		id, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != "active" {
+			if err := st.SetMembershipStatus(ctx, m.ID, status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return m.ID
+	}
+	admin := member("gone-admin", "tenant_admin", "active")
+	member("gone-member", "member", "active")
+	member("gone-removed", "tenant_admin", "removed")
+	k := catalogKey("gone")
+	pin := func(id string, key MCPCatalogStatusKey) {
+		t.Helper()
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: "https://g.example/mcp",
+			CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: key.Registry,
+				Name: key.Name, Version: key.Version, URL: "https://g.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tell := func(at int64) []string {
+		t.Helper()
+		var to []string
+		// A production-sized Unix millisecond time: told_at is 64-bit on both dialects.
+		n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli()+at, func(id string) Notification {
+			to = append(to, id)
+			return Notification{EventID: fmt.Sprintf("gone:%d", at), Kind: "k", CreatedAt: NowTS()}
+		})
+		if err != nil || n != len(to) {
+			t.Fatalf("tell: %d %v", n, err)
+		}
+		return to
+	}
+	// Near misses only: another version, another registry.
+	pin("near-version", MCPCatalogStatusKey{Registry: k.Registry, Name: k.Name, Version: "2"})
+	pin("near-registry", MCPCatalogStatusKey{Registry: "https://other.example", Name: k.Name, Version: k.Version})
+	if to := tell(1); len(to) != 0 {
+		t.Fatalf("told without the exact pin: %v", to)
+	}
+	untold := func() []string {
+		t.Helper()
+		ids, err := st.MCPCatalogVersionUntoldTenants(ctx, k, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Fatalf("untold without the exact pin: %v", ids)
+	}
+	pin("exact", k)
+	if ids := untold(); len(ids) != 1 || ids[0] != tn.ID {
+		t.Fatalf("untold before the tell: %v", ids)
+	}
+	if to := tell(2); len(to) != 1 || to[0] != admin {
+		t.Fatalf("first tell: %v", to)
+	}
+	if to := tell(3); len(to) != 0 {
+		t.Fatalf("told twice: %v", to)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Fatalf("untold after the tell: %v", ids)
+	}
+	// The notices' retention and the status row going (a registry move) change nothing.
+	if err := st.SweepNotifications(ctx, "9999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "deleted"},
+		At: 1, NextAt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if to := tell(4); len(to) != 0 {
+		t.Fatalf("told again after the sweep, the prune or a record without the reset: %v", to)
+	}
+	// The version came back: a later deletion is told again.
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "active"},
+		At: 1, NextAt: 2, ResetGone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if to := tell(5); len(to) != 1 {
+		t.Fatalf("after the version came back: %v", to)
+	}
+	// The pin goes and comes back: the prune forgot the delivery, so the new pin is told.
+	if err := st.DeleteMCPServer(ctx, tn.ID, "exact"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	pin("exact-again", k)
+	if to := tell(6); len(to) != 1 {
+		t.Fatalf("a new pin after the old went: %v", to)
+	}
+	// A notice is inserted for each one told, in the same transaction.
+	ns, err := st.ListNotifications(ctx, admin, "", 10)
+	if err != nil || len(ns) != 2 {
+		t.Fatalf("notices %d %v", len(ns), err)
+	}
+}
+
+// On Postgres a change to who is eligible that is under way when the telling starts is waited
+// for and read back: an admin demoted, or a pin removed, in a transaction that commits while the
+// telling waits is not told.
+func TestMCPCatalogVersionGoneIsSerializedPostgres(t *testing.T) {
+	for _, change := range []struct{ name, sql string }{
+		{"demotion", `UPDATE membership SET role='member' WHERE id=$1`},
+		{"offboarding", `DELETE FROM membership WHERE id=$1`},
+		{"pin removal", `DELETE FROM mcp_server WHERE tenant_id=(SELECT tenant_id FROM membership WHERE id=$1)`},
+		{"tenant disabled", `UPDATE tenant SET status='disabled' WHERE id=(SELECT tenant_id FROM membership WHERE id=$1)`},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			st := openCatalogStatusPostgres(t)
+			ctx := context.Background()
+			tn, err := st.CreateTenant(ctx, "serial", "Serial")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := st.UpsertIdentity(ctx, "serial-admin@example.com", "serial-admin", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := st.EnsureMembership(ctx, id.ID, tn.ID, "tenant_admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := catalogKey("serial")
+			if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "s", TenantID: tn.ID, Name: "s", Transport: "http", URL: "https://s.example/mcp",
+				CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: k.Registry,
+					Name: k.Name, Version: k.Version, URL: "https://s.example/mcp", NoOAuth: true}}); err != nil {
+				t.Fatal(err)
+			}
+			// The change runs first and holds its row locks; the telling starts while it is open.
+			raw := st.DB()
+			other, err := raw.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback()
+			if _, err := other.ExecContext(ctx, change.sql, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				n   int
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(string) Notification {
+					return Notification{EventID: "serial", Kind: "k", CreatedAt: NowTS()}
+				})
+				done <- result{n, err}
+			}()
+			// Wait until the telling is blocked on the change's locks; without them it finishes at
+			// once, told from its snapshot, which the assertion below catches.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				var waiting int
+				if err := raw.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE%'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					break
+				}
+				select {
+				case r := <-done:
+					done <- r
+					deadline = time.Now()
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			if err := other.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			r := <-done
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			var notices int
+			if err := raw.QueryRowContext(ctx, `SELECT count(*) FROM notification WHERE event_id='serial'`).Scan(&notices); err != nil {
+				t.Fatal(err)
+			}
+			if r.n != 0 || notices != 0 {
+				t.Fatalf("told %d, %d notices, after the %s committed", r.n, notices, change.name)
+			}
+		})
+	}
+}
+
+// On Postgres an admin made while the telling waits on its locks is not told: the telling records
+// only the memberships it locked, not those a later statement's snapshot sees.
+func TestMCPCatalogVersionGoneSnapshotGapPostgres(t *testing.T) {
+	st := openCatalogStatusPostgres(t)
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "gap", "Gap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := func(key, role string) string {
+		t.Helper()
+		id, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := st.EnsureMembership(ctx, id.ID, tn.ID, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	admin, later := join("gap-admin", "tenant_admin"), join("gap-later", "member")
+	k := catalogKey("gap")
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "g", TenantID: tn.ID, Name: "g", Transport: "http", URL: "https://g.example/mcp",
+		CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z", Catalog: MCPServerCatalog{Registry: k.Registry,
+			Name: k.Name, Version: k.Version, URL: "https://g.example/mcp", NoOAuth: true}}); err != nil {
+		t.Fatal(err)
+	}
+	raw := st.DB()
+	// Hold the existing admin's row, so the telling's membership lock waits on it.
+	hold, err := raw.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback()
+	if _, err := hold.ExecContext(ctx, `UPDATE membership SET role=role WHERE id=$1`, admin); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		to  []string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var to []string
+		_, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(id string) Notification {
+			to = append(to, id)
+			return Notification{EventID: "gap", Kind: "k", CreatedAt: NowTS()}
+		})
+		done <- result{to, err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for blocked := false; !blocked && time.Now().Before(deadline); {
+		if err := raw.QueryRowContext(ctx, `SELECT count(*) > 0 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM membership%FOR SHARE%'`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Made an admin while the lock waits, committed before it is released.
+	if _, err := raw.ExecContext(ctx, `UPDATE membership SET role='tenant_admin' WHERE id=$1`, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if len(r.to) != 1 || r.to[0] != admin {
+		t.Fatalf("told %v, want only the admin whose row was locked (%s)", r.to, admin)
+	}
+	// The one made meanwhile is told by the next telling.
+	n, err := st.TellMCPCatalogVersionGone(ctx, k, tn.ID, time.Now().UnixMilli(), func(string) Notification {
+		return Notification{EventID: "gap-2", Kind: "k", CreatedAt: NowTS()}
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("the next telling: %d %v", n, err)
+	}
+}
+
+func TestMCPCatalogGoneAttemptOrderSQLite(t *testing.T) {
+	checkMCPCatalogGoneAttemptOrder(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogGoneAttemptOrderPostgres(t *testing.T) {
+	checkMCPCatalogGoneAttemptOrder(t, openCatalogStatusPostgres(t))
+}
+
+// The untold tenants come attempted longest ago first, never attempted before any, then by slug;
+// a recorded recovery and a pin's removal forget the attempts.
+func checkMCPCatalogGoneAttemptOrder(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	k := catalogKey("order")
+	tenant := func(slug string) string {
+		t.Helper()
+		tn, err := st.CreateTenant(ctx, slug, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := st.UpsertIdentity(ctx, slug+"@example.com", slug, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.EnsureMembership(ctx, id.ID, tn.ID, "tenant_admin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: slug + "-pin", TenantID: tn.ID, Name: slug + "-pin", Transport: "http",
+			URL: "https://o.example/mcp", CreatedAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z",
+			Catalog: MCPServerCatalog{Registry: k.Registry, Name: k.Name, Version: k.Version, URL: "https://o.example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return tn.ID
+	}
+	a, b, c := tenant("order-a"), tenant("order-b"), tenant("order-c")
+	names := map[string]string{a: "a", b: "b", c: "c"}
+	order := func() string {
+		t.Helper()
+		ids, err := st.MCPCatalogVersionUntoldTenants(ctx, k, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, id := range ids {
+			out = append(out, names[id])
+		}
+		return strings.Join(out, "")
+	}
+	mark := func(id string, at int64) {
+		t.Helper()
+		if err := st.MarkMCPCatalogGoneAttempt(ctx, k, id, time.Now().UnixMilli()+at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := order(); got != "abc" {
+		t.Fatalf("never attempted: %s", got)
+	}
+	mark(a, 1)
+	mark(b, 2)
+	if got := order(); got != "cab" {
+		t.Fatalf("after attempts on a then b: %s", got)
+	}
+	mark(a, 3)
+	if got := order(); got != "cba" {
+		t.Fatalf("after a again: %s", got)
+	}
+	if err := st.RecordMCPCatalogCheck(ctx, k, MCPCatalogCheck{Version: &MCPCatalogVersionRead{Status: "active"},
+		At: 1, NextAt: 2, ResetGone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); got != "abc" {
+		t.Fatalf("after the recovery: %s", got)
+	}
+	mark(a, 4)
+	if err := st.DeleteMCPServer(ctx, a, "order-a-pin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_catalog_gone_attempt WHERE tenant_id=?`, a).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("attempts of a tenant that no longer pins the version: %d %v", left, err)
+	}
+}

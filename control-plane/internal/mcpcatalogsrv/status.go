@@ -266,8 +266,32 @@ func (c *Checker) checkRow(ctx context.Context, row store.MCPCatalogStatus) {
 	} else {
 		snap, rec.Version, rec.StartedAt, err = c.read(rctx, row.Name, row.Version)
 	}
+	// Every read that finds the version gone tells the administrators not told yet (a pin made
+	// since the last check included), under its own bound, apart from the record's: the outcome
+	// is recorded whatever it did. A notice that failed fails the check, so the row is read again
+	// at the retry rather than the next day; tenants left over by the bound bring the next check
+	// forward without failing it. A read that finds the version offered ends the deletion, in
+	// the record's own transaction (ResetGone).
+	more := false
+	if rec.Version != nil && versionGone(rec.Version.Status) {
+		nctx, ncancel := noticeContext(ctx, row.MCPCatalogStatusKey)
+		var nerr error
+		more, nerr = c.noticeDeleted(nctx, row.MCPCatalogStatusKey, *rec.Version)
+		ncancel()
+		if nerr != nil {
+			log.Printf("mcp catalog status: %s@%s: the deleted-version notice: %v", row.Name, row.Version, nerr)
+			rec.Version, snap = nil, nil
+			if err == nil {
+				err = nerr
+			}
+		}
+	}
+	rec.ResetGone = rec.Version != nil && !versionGone(rec.Version.Status)
 	at := c.now()
 	next := at.Add(statusCheckEvery)
+	if more {
+		next = at.Add(noticeAgain)
+	}
 	if err != nil {
 		log.Printf("mcp catalog status: %s@%s: %v", row.Name, row.Version, err)
 		if n := row.Failures; n < len(statusRetry) {
@@ -573,7 +597,7 @@ func refAnswer(rs *refStatusWire, ref CatalogRef, row store.MCPCatalogStatus, cl
 		at := time.UnixMilli(row.StatusAt).UTC()
 		rs.StatusAt, rs.Status, rs.StatusMessage = &at, row.Status, row.StatusMessage
 	}
-	gone := rs.Status == string(mcpcatalog.StatusDeleted) || rs.Status == statusMissing
+	gone := versionGone(rs.Status)
 	if gone {
 		b := warningBadge()
 		rs.Badge = &b
