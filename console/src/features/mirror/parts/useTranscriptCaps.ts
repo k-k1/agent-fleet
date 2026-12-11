@@ -62,7 +62,7 @@ export function useTranscriptCaps({
   maxSpend: number;
 }) {
   const { setLightbox, rejectedPlansRef, rejectedGen } = st;
-  const { takeQueued } = actions;
+  const { takeQueued, resendPrompt, resendBlocked } = actions;
   const { openFile, openDiff, openPlan, sendPlanComments, planSendBlocked } = plan;
   const thinkingOpen = expandThinking(settings, sessionMeta?.kind);
   // Everything the transcript CALLS. These close over this render's state, so they cannot be
@@ -88,6 +88,7 @@ export function useTranscriptCaps({
     onReauth: () => useSettingsUI.getState().openSettings("credentials", { target: sessionMeta?.kind || undefined }),
     isRejectedPlan: (p: string) => rejectedPlansRef.current.has(p.trim()),
     queue: { restore: (id) => void takeQueued(id, true), remove: (id) => void takeQueued(id, false) },
+    resendPrompt: (id) => void resendPrompt(id),
   };
 
   // What this reader may DO with the transcript. The mirror is the session's owner inside
@@ -146,6 +147,8 @@ export function useTranscriptCaps({
         managed && !readOnly
           ? { restore: (id) => actsRef.current.queue!.restore(id), remove: (id) => actsRef.current.queue!.remove(id) }
           : undefined,
+      resendPrompt: readOnly ? undefined : (id) => actsRef.current.resendPrompt!(id),
+      resendBlocked,
     }),
     [
       rejectedGen,
@@ -165,6 +168,7 @@ export function useTranscriptCaps({
       workNote,
       managed,
       readOnly,
+      resendBlocked,
     ],
   );
   return caps;

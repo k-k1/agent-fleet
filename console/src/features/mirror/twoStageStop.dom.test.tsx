@@ -14,7 +14,8 @@ import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import type { Session } from "../../types/session.ts";
-import { echoStore, sweptDiscards } from "./parts/sendEcho.ts";
+import { sendEchoKey, sweptDiscards, updateSendEchoes } from "./parts/sendEcho.ts";
+import { useSendQueueStore } from "./sendQueue/store.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -125,14 +126,17 @@ const click = async (el: Element | null) => {
   await settle(2);
 };
 const composer = () => $<HTMLTextAreaElement>("textarea");
+async function typeDraft(text: string) {
+  await act(async () => {
+    const el = composer()!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 // Empties the composer the way typing does: React owns the value property, so the write has to
 // go through the native setter for onChange to fire. The staged attachment chips go too.
 async function clearComposer() {
-  await act(async () => {
-    const el = composer()!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, "");
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeDraft("");
   for (const x of $$(".ma-del")) await click(x);
   await settle(2);
 }
@@ -143,8 +147,9 @@ beforeEach(() => {
   turnBodies = [];
   respondBodies = [];
   // Both are module-level per session name, and every test uses the same name.
-  echoStore.clear();
+  updateSendEchoes(sendEchoKey(SESSION), () => []);
   sweptDiscards.clear();
+  useSendQueueStore.setState({ bySession: {}, paused: {}, gate: {} });
   messages = { status: "working", messages: [] };
   turn = () => answer(T.interrupt_first);
   useWorkspaceStore.setState({ state: "running" });
@@ -499,5 +504,130 @@ describe("a Pending echo of a prompt with invisible characters", () => {
     messages = { status: "idle", messages: [{ role: "user", text: "xy", idx: 5 }] };
     await repoll();
     expect($$(".mirror-turn.user .mt-pending")).toHaveLength(left);
+  });
+});
+
+describe("unconfirmed chat delivery", () => {
+  const unconfirmed = { status: 502, body: { error: { code: "delivery_unconfirmed" } } };
+  const refused = { status: 409, body: { error: { code: "terminal_busy" } } };
+  const accepted = { status: 200, body: { sent: SESSION, op: "start" } };
+  const resend = () => $<HTMLButtonElement>(".mt-resend button");
+
+  it("holds a prompt in the conversation and sends it again only by an explicit action", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("maybe delivered");
+    await click($(".mirror-send"));
+    expect(composer()!.value).toBe("");
+    expect($(".mt-unconfirmed")?.textContent).toMatch(/送信を確認|unconfirmed/i);
+    expect($(".mirror-turn.user")?.textContent).toContain("maybe delivered");
+    await typeDraft("another draft");
+    await repoll();
+    expect(turnBodies).toEqual([{ op: "start", prompt: "maybe delivered" }]);
+
+    turn = async () => refused;
+    await click(resend());
+    expect(resend()).toBeTruthy();
+    expect(composer()!.value).toBe("another draft");
+
+    let acknowledge!: () => void;
+    turn = () => new Promise((resolve) => { acknowledge = () => resolve(accepted); });
+    await act(async () => {
+      resend()!.click();
+      resend()!.click();
+    });
+    expect(resend()?.disabled).toBe(true);
+    expect(turnBodies).toEqual(Array(3).fill({ op: "start", prompt: "maybe delivered" }));
+    await act(async () => acknowledge());
+    expect(resend()).toBeNull();
+    expect($(".mt-unconfirmed")).toBeNull();
+    expect($(".mirror-turn.user .mt-pending")).toBeTruthy();
+    expect(composer()!.value).toBe("another draft");
+  });
+
+  it("settles against the matching user turn while an unrelated error leaves the warning visible", async () => {
+    messages = { status: "idle", messages: [{ role: "user", text: "same text", idx: 1 }] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("same text");
+    await click($(".mirror-send"));
+    messages = { status: "idle", messages: [{ role: "assistant", idx: 2, parts: [{ kind: "error", text: "unrelated" }] }] };
+    await repoll();
+    expect(resend()).toBeTruthy();
+    messages = { status: "idle", messages: [{ role: "user", text: "same text", idx: 3 }] };
+    await repoll();
+    expect(resend()).toBeNull();
+    expect(turnBodies).toHaveLength(1);
+  });
+
+  it("keeps the unconfirmed prompt when a queue discard names the same text", async () => {
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("same text");
+    await click($(".mirror-send"));
+    expect(resend()).toBeTruthy();
+    messages = {
+      status: "idle", messages: [],
+      discardedInputs: [{ id: "discard-duplicate", reason: "member", items: [{ id: "other", text: "same text" }] }],
+    };
+    await repoll();
+    expect($(".mirror-discard")).toBeTruthy();
+    expect(resend()).toBeTruthy();
+  });
+
+  it("blocks retry while an agent question awaits a decision", async () => {
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("maybe delivered");
+    await click($(".mirror-send"));
+    expect(resend()?.disabled).toBe(false);
+    messages = { status: "question", messages: [], pendingQuestions: [QUESTION] };
+    await repoll();
+    expect($(".mq-cancel")).toBeTruthy();
+    expect(resend()?.disabled).toBe(true);
+    await click(resend());
+    expect(turnBodies).toHaveLength(1);
+  });
+
+  it("keeps an attachment-only queued send available when the answer comes after the chat closes", async () => {
+    const path = "/workspace/agent-fleet/pasted/session/paste-1.png";
+    useSendQueueStore.getState().add(SESSION, "", [path]);
+    messages = { status: "idle", messages: [] };
+    let finish!: () => void;
+    turn = () => new Promise((resolve) => { finish = () => resolve(unconfirmed); });
+    await mount();
+    const request = { op: "start", prompt: "", attachments: [path] };
+    expect(turnBodies).toEqual([request]);
+    await act(async () => root!.unmount());
+    host?.remove();
+    finish();
+    await settle();
+    await mount();
+    expect(useSendQueueStore.getState().bySession[SESSION] ?? []).toEqual([]);
+    expect(resend()).toBeTruthy();
+    expect(turnBodies).toEqual([request]);
+    turn = async () => accepted;
+    await click(resend());
+    expect(turnBodies).toEqual([request, request]);
+  });
+
+  it("restores the draft on a definite refusal", async () => {
+    turn = async () => ({ status: 502, body: { error: { code: "runtime_failed" } } });
+    await mount();
+    await typeDraft("refused prompt");
+    await click($(".mirror-send"));
+    expect(resend()).toBeNull();
+    expect(composer()!.value).toBe("refused prompt");
+  });
+
+  it("retains the retry action when the request loses its response", async () => {
+    turn = async () => { throw new TypeError("fetch failed"); };
+    await mount();
+    await typeDraft("lost response");
+    await click($(".mirror-send"));
+    expect(resend()).toBeTruthy();
+    expect(composer()!.value).toBe("");
+    expect(turnBodies).toHaveLength(1);
   });
 });

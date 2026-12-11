@@ -543,7 +543,11 @@ function TranscriptTurnImpl({
             <Icon name="comment-discussion" /> {tr("mirror.from_chat", { provider: chatProvider })}
           </span>
         )}
-        {turn.queued ? (
+        {turn.resend ? (
+          <span className="mt-pending mt-unconfirmed" role="status">
+            <Icon name="warning" /> {tr("mirror.delivery_unconfirmed")}
+          </span>
+        ) : turn.queued ? (
           <>
             <span className="mt-pending mt-queued" title={tr("mirror.queued_title")}>
               <Icon name="history" /> {tr("mirror.queued")}
@@ -586,6 +590,21 @@ function TranscriptTurnImpl({
         )}
       </div>
       <div className="mirror-turn-body" ref={bodyEl}>
+        {turn.resend && (
+          <div className="mt-resend">
+            <span>{tr("mirror.delivery_unconfirmed_hint")}</span>
+            {caps.resendPrompt && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={caps.resendBlocked || turn.resend.sending}
+                onClick={() => caps.resendPrompt!(turn.resend!.id)}
+              >
+                {tr("mirror.resend_prompt")}
+              </button>
+            )}
+          </div>
+        )}
         {isUser && turn.bash ? (
           // A `!`-run shell command (coalesceUserActions): render each as a terminal block
           // with the command line and its collapsed output, rather than hiding it as noise.

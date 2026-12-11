@@ -148,6 +148,19 @@
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
+.mt-unconfirmed {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.mt-resend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
 /* A still-cancellable queue entry's actions (ADR 0105 decision 5): take it back into the
    input box, or remove it. Small, beside the pill, so they read as the pill's own. */
 .mt-queue-acts {

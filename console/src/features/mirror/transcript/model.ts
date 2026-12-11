@@ -391,6 +391,8 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       // would put one entry's buttons on another's text.
       !last.queueId &&
       !t.queueId &&
+      !last.resend &&
+      !t.resend &&
       // An automated notice or a message from another session needs its own bubble.
       // Folding it into the member's prompt would share the badge, copy text and fork target.
       // A notice envelope can be typed by the member, so use the source tag for notices.
@@ -451,6 +453,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         bodyRoot: turnKey(t) ? markRootKey(turnKey(t), BODY_PART) : "",
         folded: 1,
         pending: !!t.pending,
+        resend: t.resend,
         queued: !!t.queued,
         queueId: t.queueId,
         queueActionable: !!t.queueActionable,

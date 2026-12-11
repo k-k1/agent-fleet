@@ -85,6 +85,7 @@ export interface Turn {
   // this point (docs/log/55). Absent for kinds that don't emit one, and for local echoes.
   anchorId?: string;
   pending?: boolean; // optimistic local echo of a just-sent prompt, not yet in the jsonl
+  resend?: { id: number; sending?: boolean }; // identifies the local echo whose delivery is unconfirmed
   queued?: boolean; // sitting in claude's mid-run queue (enqueued, awaiting injection)
   // queueId: the queue entry's id when the Agent sent `queuedItems` (ADR 0105 decision 5), and
   // queueActionable whether that entry can still be taken back or removed (state "queued").
@@ -174,6 +175,7 @@ export interface Group {
   // folded counts the turns merged into this block (1 = nothing was merged).
   folded: number;
   pending?: boolean; // holds an optimistic local echo awaiting its real transcript turn
+  resend?: Turn["resend"];
   queued?: boolean; // holds a prompt claude reports queued for the running turn
   queueId?: string; // the one queue entry this block shows (Turn.queueId); never folded
   queueActionable?: boolean;

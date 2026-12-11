@@ -55,7 +55,7 @@ export function composerInput({
   sendPrompt: MirrorActions["sendPrompt"];
 }) {
   const {
-    busy, alive, pending, pendingPlan, pendingPerm, pendingApproval, draft, setDraft, attach, attachments,
+    busy, alive, auqLocksComposer, decisionPending, composerLocked, draft, setDraft, attach, attachments,
     setPasting, setDragging, dragDepth, setHistIdx, inputRef,
   } = st;
   const canPasteImage = agent.caps.imagePaste;
@@ -107,23 +107,6 @@ export function composerInput({
   const removeAttachment = (i: number) => attach.remove(i);
   // Discard the draft only once the send succeeded, i.e. the paths made it into the prompt.
   const clearAttachments = () => attach.clear();
-
-  // An AskUserQuestion can't be answered by the composer's free text — verified against
-  // the terminal (v2.1.204, docs/build/92): the modal IGNORES typed text on option rows
-  // entirely (the older "option filter" behavior is gone), so the trailing Enter just
-  // confirms the highlighted (first) option — a silent wrong answer. Digit keys 1-9 even
-  // select-and-submit instantly, so stray text is doubly dangerous. Lock the composer for
-  // ANY pending question and steer the user to the card — its options key-drive the modal
-  // (Down×i, Enter) and its free-text row uses the still-working "Type something" path.
-  // An empty array (no questions) must not lock: the card only renders for pending.length > 0,
-  // so `!!pending` alone would kill the composer with no card to answer in.
-  const auqLocksComposer = !!pending?.length;
-  // A pending plan approval or permission prompt is a menu decision, NOT a free-text turn:
-  // sending would type text + Enter, and that Enter selects the menu's default (approve /
-  // allow), silently confirming it. A mode toggle would likewise mis-key the menu. So lock
-  // the composer AND the mode chip while one is pending; act via the card's buttons.
-  const decisionPending = !!pendingPlan || !!pendingPerm || !!pendingApproval;
-  const composerLocked = auqLocksComposer || decisionPending;
 
   // OS drag&drop anywhere on the pane attaches the dropped files (the composer is a
   // small target — the whole chat area accepts). dragenter/leave nest per child, so a
@@ -229,8 +212,9 @@ export function composerInput({
     // Restore the attachments too when the send is refused. Restoring only the text is the
     // worst outcome: the message is back, so the user re-sends believing it is the same turn,
     // and sends one with no images.
-    if (!(await sendPrompt(out.echo, out.attachments, text, out.wire))) attach.revive(staged);
-    else if (line) signal?.sent();
+    const result = await sendPrompt(out.echo, out.attachments, { draft: text, wire: out.wire });
+    if (result === "refused") attach.revive(staged);
+    else if (result === "sent" && line) signal?.sent();
     if (!coarsePointer()) inputRef.current?.focus();
   };
 
@@ -255,9 +239,10 @@ export function composerInput({
     if (ts.active && ts.sessionName === session) ts.stop();
     const line = signal?.line() || "";
     const out = composerSend(item.text, item.paths, agent.id, managed, line);
-    const ok = await sendPrompt(out.echo, out.attachments, item.text, out.wire, false);
-    if (ok && line) signal?.sent();
-    return ok;
+    const result = await sendPrompt(out.echo, out.attachments, { wire: out.wire });
+    if (result === "sent" && line) signal?.sent();
+    if (result === "unconfirmed") useSendQueueStore.getState().pauseIfHolding(session);
+    return result !== "refused";
   };
 
   return {

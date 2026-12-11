@@ -15,6 +15,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { errText, type ApiError } from "../../core/api/client.ts";
+import { deliveryUnconfirmed } from "../../core/api/sendOutcome.ts";
 import { memoFlush } from "./api.ts";
 import { composeMemoMessage, splitForSend } from "./compose.ts";
 import { FILE_PROMPT } from "../../lib/pastedImages.ts";
@@ -81,15 +82,10 @@ type BatchOutcome = { sent: string[] } | { error?: ApiError; unknown: boolean };
  *  is mostly a runtime that could not be resumed before the send, and calling it unknown would
  *  pin the dialog to a session that never got the text. The CP answers 200 once the send went,
  *  even when recording it failed. */
-function flushOutcomeUnknown(err: ApiError | undefined): boolean {
-  const code = err?.code ?? "";
-  return code === "flush_failed" || code === "tmux_failed" || code === "delivery_unconfirmed" || /^http_5\d\d$/.test(code);
-}
-
 async function flushBatch(session: string, b: Batch, keep: boolean): Promise<BatchOutcome> {
   try {
     const r = await memoFlush(session, b.ids, b.text, keep);
-    if (r.error) return { error: r.error, unknown: flushOutcomeUnknown(r.error) };
+    if (r.error) return { error: r.error, unknown: deliveryUnconfirmed(r.error.code) };
     // The CP's answer to a send that went carries the count and the ids it sent: the requested
     // ones it still found (a memo deleted meanwhile is left out). Anything else (an empty 2xx,
     // a proxy's JSON, a login page, ids it was not asked for) says nothing about the send.

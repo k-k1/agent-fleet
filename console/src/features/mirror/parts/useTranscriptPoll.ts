@@ -20,7 +20,7 @@ import { parseBackgroundShells } from "./BackgroundShellsPanel.tsx";
 import { parseWatches, sameWatches } from "./WatchesPanel.tsx";
 import { parseCloudRuns, sameRuns } from "../../cloudruns/cloudRunsModel.ts";
 
-import { echoStore } from "./sendEcho.ts";
+import { getSendEchoes } from "./sendEcho.ts";
 import { parseRetry } from "./retryNote.ts";
 import type { MirrorState } from "./useMirrorState.ts";
 import type { useMirrorScroll } from "./useMirrorScroll.ts";
@@ -53,7 +53,7 @@ export function useTranscriptPoll({
   marksReloadRef: RefObject<() => void>;
 }) {
   const {
-    setTurns, setStateSession, setPendingSends, pendingSendsRef, applyEchoes, setLoaded, setTermState,
+    setTurns, setStateSession, echoKey, applyEchoes, setLoaded, setTermState,
     setCompactProg, setRetry, setStatus, setBgBusy, setBgBusyReason, setBgShells, setWatches, setFinalizing, finalizingRef, wasWorkingRef,
     setTasks, setFiles, setQueuedPrompts, setQueuedItems, setDiscards, setDiscardNotices, setPendingPeers, setCloudRuns,
     queueOpsRef, setAlive, setPending, setPendingText, liveOnRef, setLiveText, setPendingPlan, setPendingPerm,
@@ -84,8 +84,6 @@ export function useTranscriptPoll({
     aggSigRef.current = ""; // the aggregates belong to the session being left
     setTurns([]);
     setLogId("");
-    setPendingSends(echoStore.get(session) ?? []); // restore this session's un-landed echoes
-    pendingSendsRef.current = echoStore.get(session) ?? [];
     rejectedPlansRef.current = new Set(); // optimistic reject marks belong to the old session
     setLoaded(false);
     setTermState("");
@@ -348,7 +346,7 @@ export function useTranscriptPoll({
           // the echo land. If the prompt genuinely never arrived, nothing changes and the
           // badge keeps telling the truth. Runs on an unchanged poll too: the condition is
           // elapsed time, and an echo stuck behind a hole is exactly a payload that repeats.
-          const stuck = pendingSendsRef.current[0];
+          const stuck = getSendEchoes(echoKey)[0];
           if (
             stuck &&
             statusRef.current !== "working" &&

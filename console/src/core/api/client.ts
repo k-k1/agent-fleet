@@ -29,6 +29,7 @@ export const rel = (p: string): string => new URL(p, document.baseURI).toString(
 // hijack the other tabs' tenant either. Unpinned tabs keep the shared
 // localStorage behavior unchanged.
 const TAB_TENANT_KEY = "af-tenant-tab";
+export const CHAT_UNCONFIRMED_KEY = "af.mirror-unconfirmed";
 const initialTabTenant = ((): string => {
   try {
     return sessionStorage.getItem(TAB_TENANT_KEY) || "";
@@ -92,6 +93,7 @@ export function clearLocalState(): void {
   }
   try {
     sessionStorage.removeItem(TAB_TENANT_KEY);
+    sessionStorage.removeItem(CHAT_UNCONFIRMED_KEY);
   } catch {}
   tenantPinned = false;
   selectedTenant = "";
@@ -737,6 +739,8 @@ export interface TurnResult {
   ok: boolean;
   message?: string;
   code?: string;
+  /** The request or its response was lost in transit. */
+  transportLost?: boolean;
   /** interrupt: which stop it was. Absent on Terminal (CLI) and from an older Agent. */
   stop?: StopKind;
   /** interrupt: what a second stop or a discard threw away. The Console does not rely on it:
@@ -780,11 +784,14 @@ export async function sessionTurn(
   } else if (opts?.id) {
     body.id = opts.id;
   }
+  const lost = Symbol("turn response lost");
+  const transportLost: TurnResult = { ok: false, message: t("err.network"), transportLost: true };
   const r = await apiJSON(
     `api/sessions/${encodeURIComponent(session)}/turn`,
     "POST",
     body,
-  ).catch(() => ({ error: { message: t("err.network") } }));
+  ).catch(() => lost);
+  if (r === lost) return transportLost;
   const err = r?.error as ApiError | undefined;
   if (!err) {
     const out: TurnResult = { ok: true };
@@ -800,9 +807,8 @@ export async function sessionTurn(
   // has no queue to edit and no discards to dismiss.
   if ((code === "http_404" || code === "http_405") && (op === "start" || op === "steer" || op === "interrupt")) {
     const legacy = op === "interrupt" ? { keys: ["Escape"] } : { prompt };
-    const r2 = await apiJSON(`api/sessions/${encodeURIComponent(session)}/input`, "POST", legacy).catch(
-      () => ({ error: { message: t("err.network") } }),
-    );
+    const r2 = await apiJSON(`api/sessions/${encodeURIComponent(session)}/input`, "POST", legacy).catch(() => lost);
+    if (r2 === lost) return transportLost;
     return r2?.error ? fail(r2.error) : { ok: true };
   }
   return fail(err);

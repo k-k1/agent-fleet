@@ -251,13 +251,14 @@ function MirrorViewBody({
   // saved-path fallback),
   // drop the echo so the message isn't shown twice.
   useEffect(() => {
+    if (st.stateSession !== session) return;
     applyEchoes((prev) => {
       if (!prev.length) return prev;
       const next = prev.filter((e) => !echoLanded(e, turns, isNoise));
       return next.length === prev.length ? prev : next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [turns, status]);
+  }, [turns, pendingSends, st.stateSession, session]);
 
   // Re-decide bottom follow / scroll-to-top of a finished turn / position restore whenever the
   // transcript moves. The decision lives in parts/useMirrorScroll.applyFollow; only the deps
@@ -306,7 +307,7 @@ function MirrorViewBody({
     }
   }, [readOnly, alive, termState]);
 
-  const actions = useMirrorActions({ session, kind: sessionMeta?.kind, running, managed, toast, st, scroll });
+  const actions = useMirrorActions({ session, kind: sessionMeta?.kind, running, managed, allowResend: !readOnly && !composerBlock, toast, st, scroll });
   const { wsDown, postKeys, draftBusy, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard } = actions;
 
   const input = composerInput({ session, settings, signal, agent, managed, readOnly, toast, st, sendPrompt: actions.sendPrompt });

@@ -19,7 +19,7 @@ import type { ForkAtTarget } from "../ForkAtModal.tsx";
 import { emptyDiscardNotices, queueEntries, visibleDiscards, type DiscardNoticeState } from "../stopQueue.ts";
 import type { SessionFile } from "../sessionFiles.ts";
 import type { PendingApproval, Question, TaskItem, Turn } from "../transcript/types.ts";
-import { echoStore, type SendEcho } from "./sendEcho.ts";
+import { sendEchoKey, updateSendEchoes, useSendEchoes, type SendEcho } from "./sendEcho.ts";
 import type { RetryNote } from "./retryNote.ts";
 import type { CloudRun } from "../../cloudruns/cloudRunsModel.ts";
 
@@ -49,19 +49,9 @@ export function useMirrorState({
   // (transcript-only) would show nothing — the message looks lost. We render these until
   // the matching real user turn appears, then reconcile them away. sinceIdx = the newest
   // real turn idx at send time, so we only match a turn that arrives AFTER the send.
-  const [pendingSends, setPendingSends] = useState<SendEcho[]>(() => echoStore.get(session) ?? []);
-  // Every echo update goes through here so the module stash stays in sync (write-through)
-  // and a remounted view can restore the un-landed ones.
-  // …and the poll loop (a [session]-only effect) reads them through a ref, so its
-  // stuck-echo self-heal never works off a stale closure.
-  const pendingSendsRef = useRef<SendEcho[]>(echoStore.get(session) ?? []);
-  const applyEchoes = (fn: (prev: SendEcho[]) => SendEcho[]) =>
-    setPendingSends((prev) => {
-      const next = fn(prev);
-      echoStore.set(session, next);
-      pendingSendsRef.current = next;
-      return next;
-    });
+  const echoKey = sendEchoKey(session);
+  const pendingSends = useSendEchoes(echoKey);
+  const applyEchoes = (fn: (prev: SendEcho[]) => SendEcho[]) => updateSendEchoes(echoKey, fn);
   const [loaded, setLoaded] = useState(false); // false until the first transcript fetch returns
   // This session's outstanding handoff proposals (possibly more than one — a single turn
   // can fan a task out into several parallel follow-ups). Owned here (not inside the
@@ -155,6 +145,11 @@ export function useMirrorState({
   const [pendingPlan, setPendingPlan] = useState<string | null>(null); // ExitPlanMode plan awaiting approval
   const [pendingPerm, setPendingPerm] = useState<string | null>(null); // tool-permission prompt awaiting allow/deny
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  // Free text followed by Enter can select the terminal's highlighted answer or approval
+  // (docs/build/92). Both the composer and retries must leave those inputs to the decision card.
+  const auqLocksComposer = !!pending?.length;
+  const decisionPending = !!pendingPlan || !!pendingPerm || !!pendingApproval;
+  const composerLocked = auqLocksComposer || decisionPending;
   // Carried interaction (docs/log/75): what was on screen when the session was torn down.
   // Unlike the three pending states above there is no modal left, so the answer is delivered
   // as prose rather than keys. The server withholds `carried` while anything is pending, so
@@ -253,7 +248,7 @@ export function useMirrorState({
   const tickRef = useRef<(() => void) | null>(null); // lets send() trigger an immediate refresh
   const inputRef = useRef<HTMLTextAreaElement>(null);
   return {
-    turns, setTurns, stateSession, setStateSession, pendingSends, setPendingSends, pendingSendsRef,
+    turns, setTurns, stateSession, setStateSession, echoKey, pendingSends,
     applyEchoes, loaded, setLoaded, handoffs, setHandoffs, updateHandoff, termState, setTermState,
     compactProg, setCompactProg, retry, setRetry, status, setStatus, bgBusy, setBgBusy, bgBusyReason, setBgBusyReason,
     bgShells, setBgShells, bgStopping, setBgStopping, watches, setWatches, watchEnding, setWatchEnding,
@@ -262,7 +257,8 @@ export function useMirrorState({
     setDiscardNotices, pendingPeers, setPendingPeers, cloudRuns, setCloudRuns, queueOpsRef, queueShown, queuedCount, discardView,
     alive, setAlive, dirGone, pending, setPending, pendingText, setPendingText, liveMode, liveOn, liveOnRef,
     liveText, setLiveText, pendingPlan, setPendingPlan, pendingPerm, setPendingPerm, pendingApproval,
-    setPendingApproval, carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
+    setPendingApproval, auqLocksComposer, decisionPending, composerLocked,
+    carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
     mode, setMode, lastNonPlanMode, agentCtx, setAgentCtx, suggestedTitle, setSuggestedTitle, titleActing,
     setTitleActing, managedSettingsOpen, setManagedSettingsOpen, managedSettings, setManagedSettings,
     forkAtTarget, setForkAtTarget, draftKey, draft, setDraft, sending, setSending, sendingRef, attach,
