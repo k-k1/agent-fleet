@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
@@ -434,4 +435,93 @@ func TestMCPCatalogRefsComeFromTheMembersAgent(t *testing.T) {
 		w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Errorf("unreachable: %d %s", w.Code, w.Body.String())
 	}
+}
+
+// shortlistCatalog is emptyCatalog that also reads a shortlist (always unavailable), so the
+// featured list is on.
+type shortlistCatalog struct{ emptyCatalog }
+
+func (shortlistCatalog) Shortlist(context.Context) (mcpcatalog.Shortlist, error) {
+	return mcpcatalog.Shortlist{}, mcpcatalog.ErrShortlistUnavailable
+}
+
+// The featured list's admin routes go through tenantAdminFor and its member route through the
+// selected membership: another tenant's admin and a plain member are refused the admin routes,
+// and a member sees only the list of the tenant the request selects.
+func TestMCPCatalogFeaturedRouteAuthorisation(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, _, _, member := networkFixture(t) // tenant "sales"; boss@acme.co.jp is its tenant_admin
+	ops, _ := st.CreateTenant(ctx, "ops", "Ops")
+	opsAdmin, _ := st.UpsertIdentity(ctx, "opsadmin@example.com", "opsadmin-example-com", "")
+	if _, err := st.EnsureMembership(ctx, opsAdmin.ID, ops.ID, "tenant_admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureMembership(ctx, member.ID, ops.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	// A copy of a publication, as a fetch stores it.
+	gen := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	l := mcpcatalog.FeaturedList{GeneratedAt: gen, SpecVersion: "0.24-draft", ProminenceList: "L1",
+		Remotes: []mcpcatalog.FeaturedRemote{{Name: "com.notion/mcp", Version: "1.0.0", URL: "https://mcp.notion.com/mcp",
+			Tier: mcpcatalog.TierFirstParty, RelativeTo: &mcpcatalog.RelativeTo{Organisation: "notion", Name: "Notion"}}}}
+	body, _ := json.Marshal(l)
+	digest, err := l.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordMCPShortlistFetch(ctx, string(body), digest, gen.UnixMilli(), gen.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mcpcatalogsrv.RegisterFeatured(mux, cpMCPCatalog{memberAuth{mgr}}, mcpcatalogsrv.NewFeatured(st, shortlistCatalog{}))
+	const path = "/api/admin/tenants/ops/mcp-catalog-featured"
+	apply := `{"publication":"` + digest + `","base":""}`
+	held := func(id string) bool {
+		h, _, err := st.GetTenantMCPFeatured(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.Held()
+	}
+	for _, who := range []string{"boss@acme.co.jp", "yamada@acme.co.jp"} {
+		for _, c := range []struct{ method, path, body string }{
+			{"GET", path, ""}, {"POST", path + "/apply", apply}, {"PUT", path + "/auto", `{"auto":false}`}, {"POST", path + "/fetch", ""},
+		} {
+			if w := callMCPCatalog(mux, c.method, c.path, who, "", c.body); w.Code != http.StatusForbidden {
+				t.Errorf("%s %s %s = %d %s, want 403", who, c.method, c.path, w.Code, w.Body.String())
+			}
+		}
+	}
+	if held(ops.ID) {
+		t.Fatal("a refused apply applied")
+	}
+	// Positive control: ops' own admin applies.
+	if w := callMCPCatalog(mux, "POST", path+"/apply", "opsadmin@example.com", "", apply); w.Code != http.StatusOK || !held(ops.ID) {
+		t.Fatalf("own admin apply = %d %s", w.Code, w.Body.String())
+	}
+	// The member of both tenants sees ops' list only when the request selects ops.
+	for _, c := range []struct {
+		tenant string
+		held   bool
+	}{{"ops", true}, {"sales", false}} {
+		w := callMCPCatalog(mux, "GET", "/api/mcp-catalog/featured", "yamada@acme.co.jp", c.tenant, "")
+		var got struct {
+			Held bool `json:"held"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Held != c.held {
+			t.Errorf("member in %s = %d %s, want held %v", c.tenant, w.Code, w.Body.String(), c.held)
+		}
+	}
+	if held(mustTenant(t, st, "sales")) {
+		t.Fatal("another tenant holds the list")
+	}
+}
+
+func mustTenant(t *testing.T, st store.Store, slug string) string {
+	t.Helper()
+	tn, ok, err := st.GetTenantBySlug(context.Background(), slug)
+	if err != nil || !ok {
+		t.Fatalf("tenant %s: %v %v", slug, ok, err)
+	}
+	return tn.ID
 }

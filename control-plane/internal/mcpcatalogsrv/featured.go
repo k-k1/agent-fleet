@@ -1,0 +1,330 @@
+package mcpcatalogsrv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+// The featured list (ADR 0150 decision 4). One deployment-wide copy of mcporigin's shortlist
+// is fetched once a day (store.MCPFeaturedStore keeps it); each tenant holds the list an admin
+// applied, and sees the change set from it to the copy. An admin applies the whole list in one
+// step, or turns on the automatic apply, which never takes the first list. A failed or
+// unavailable fetch keeps the copy and every tenant's list as they are and records a failure
+// code: nothing is ever emptied by a fetch.
+const (
+	// featuredFetchEvery is how long a successful fetch stands; featuredRetryAfter, a failed one.
+	featuredFetchEvery = 24 * time.Hour
+	featuredRetryAfter = time.Hour
+	// featuredTick is how often Run looks whether a fetch is due and applies the copy for the
+	// tenants that apply automatically.
+	featuredTick = 10 * time.Minute
+	// featuredFetchGap bounds the upstream fetches deployment-wide: each takes the lease
+	// featuredLease under a fresh holder for this long, so no other fetch starts until it
+	// expires, on this Control Plane or another.
+	featuredFetchGap = 10 * time.Minute
+	featuredLease    = "mcp-catalog-shortlist"
+	// featuredTakeInFresh: an admin's take-in fetches only when the copy was last fetched
+	// successfully longer ago than this, and otherwise answers from the copy.
+	featuredTakeInFresh = time.Hour
+	// Each step of a fetch has its own deadline, detached from the request that started it, so
+	// a slow step never leaves the next without time: taking the lease, the upstream read, and
+	// recording its outcome.
+	featuredLeaseBudget  = 10 * time.Second
+	featuredFetchBudget  = time.Minute
+	featuredRecordBudget = 10 * time.Second
+	// featuredAutoActor is the audit row's actor of an automatic apply.
+	featuredAutoActor = "mcp-catalog-featured"
+	// featuredApplyFailed is the failure code of an automatic apply that the store refused for
+	// another reason than a race it lost.
+	featuredApplyFailed = "apply-failed"
+)
+
+// featuredStore is what the featured list needs of the store.
+type featuredStore interface {
+	store.MCPFeaturedStore
+	AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+}
+
+// shortlistSource reads mcporigin's shortlist (*mcpcatalog.OriginClient in production).
+type shortlistSource interface {
+	Shortlist(ctx context.Context) (mcpcatalog.Shortlist, error)
+}
+
+// Featured fetches the shortlist, applies it for the tenants that apply automatically, and
+// reads the Registry versions a featured list names for the member's view. Safe for
+// concurrent use. A nil *Featured is the catalog off.
+type Featured struct {
+	st       featuredStore
+	src      shortlistSource
+	now      func() time.Time
+	versions *versionCache
+	// fetchBudget is featuredFetchBudget; tests shorten it.
+	fetchBudget time.Duration
+
+	mu sync.Mutex
+	// flight is closed when the fetch running on this Control Plane ends; nil when none runs.
+	// A second caller waits on it instead of fetching again.
+	flight chan struct{}
+}
+
+// NewFeatured returns the featured list of cat, nil when the catalog is off or cat cannot read
+// the shortlist.
+func NewFeatured(st store.Store, cat Catalog) *Featured {
+	src, ok := cat.(shortlistSource)
+	if cat == nil || !ok {
+		return nil
+	}
+	return newFeatured(st, src, cat.Version, time.Now)
+}
+
+func newFeatured(st featuredStore, src shortlistSource,
+	version func(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error), now func() time.Time) *Featured {
+	return &Featured{st: st, src: src, now: now, versions: newVersionCache(version, now), fetchBudget: featuredFetchBudget}
+}
+
+// Run fetches when a fetch is due and applies the copy for the tenants that apply
+// automatically, every featuredTick until ctx ends. A nil *Featured returns at once.
+func (f *Featured) Run(ctx context.Context) {
+	if f == nil {
+		return
+	}
+	t := time.NewTicker(featuredTick)
+	defer t.Stop()
+	for {
+		f.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (f *Featured) tick(ctx context.Context) {
+	c, found, err := f.st.GetMCPShortlistFetch(ctx)
+	if err != nil {
+		log.Printf("mcp catalog featured: %v", err)
+		return
+	}
+	if fetchDue(c, found, f.now()) {
+		if _, err := f.fetch(ctx); err != nil {
+			log.Printf("mcp catalog featured: fetch: %v", err)
+		}
+	}
+	f.autoApply(ctx)
+}
+
+// fetchDue: no attempt yet, a success older than featuredFetchEvery, or a failure older than
+// featuredRetryAfter.
+func fetchDue(c store.MCPShortlistFetch, found bool, now time.Time) bool {
+	if !found || c.AttemptAt == 0 {
+		return true
+	}
+	wait := featuredFetchEvery
+	if c.LastError != "" {
+		wait = featuredRetryAfter
+	}
+	return now.Sub(time.UnixMilli(c.AttemptAt)) >= wait
+}
+
+// lastGood is when the copy was last confirmed by a successful fetch: the latest attempt when
+// it succeeded (the copy stored, or read again unchanged), otherwise when the copy was stored.
+// An older publication is recorded as a failure (store.MCPShortlistNotNewerCode), so it never
+// counts as confirming the copy.
+func lastGood(c store.MCPShortlistFetch) int64 {
+	if c.LastError == "" {
+		return c.AttemptAt
+	}
+	return c.FetchedAt
+}
+
+// TakeIn is an admin's take-in: it fetches only when the copy was last confirmed longer ago
+// than featuredTakeInFresh, and then only within the deployment-wide gap (fetch). It never
+// applies anything. fetched says whether an upstream fetch ran.
+func (f *Featured) TakeIn(ctx context.Context) (fetched bool, err error) {
+	c, found, err := f.st.GetMCPShortlistFetch(ctx)
+	if err != nil {
+		return false, err
+	}
+	if found && c.Digest != "" && f.now().Sub(time.UnixMilli(lastGood(c))) < featuredTakeInFresh {
+		return false, nil
+	}
+	return f.fetch(ctx)
+}
+
+// fetch makes one upstream attempt unless another runs on this Control Plane (then it waits for
+// that one) or one started deployment-wide within featuredFetchGap. The attempt validates the
+// publication, refuses one dated ahead of the clock, and refuses a list storage could not keep
+// before anything is stored; any failure is recorded as a code (mcpcatalog.FailureKind), never
+// as the error's text, and keeps the copy. A newer copy is read ahead into the version cache.
+// fetched says whether this call ran an upstream attempt; err is about recording it, not about
+// the publication.
+func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
+	f.mu.Lock()
+	if ch := f.flight; ch != nil {
+		f.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+		return false, nil
+	}
+	ch := make(chan struct{})
+	f.flight = ch
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.flight = nil
+		f.mu.Unlock()
+		close(ch)
+	}()
+
+	// Detached: an admin who leaves does not cancel the fetch that the others wait on, nor
+	// leave its outcome unrecorded.
+	base := context.WithoutCancel(ctx)
+	lctx, lcancel := context.WithTimeout(base, featuredLeaseBudget)
+	ok, err := f.st.AcquireCPLease(lctx, featuredLease, store.NewID(), featuredFetchGap)
+	lcancel()
+	if err != nil || !ok {
+		return false, err
+	}
+	attempt := f.now()
+	rctx, rcancel := context.WithTimeout(base, f.fetchBudget)
+	l, body, digest, ferr := f.read(rctx, attempt)
+	rcancel()
+	wctx, wcancel := context.WithTimeout(base, featuredRecordBudget)
+	defer wcancel()
+	if ferr != nil {
+		code := mcpcatalog.FailureKind(ferr)
+		log.Printf("mcp catalog featured: shortlist: %s", code)
+		return true, f.st.RecordMCPShortlistFetchFailure(wctx, attempt.UnixMilli(), code)
+	}
+	out, err := f.st.RecordMCPShortlistFetch(wctx, body, digest, l.GeneratedAt.UnixMilli(), attempt.UnixMilli())
+	if err != nil {
+		return true, err
+	}
+	if out == store.MCPShortlistStored {
+		go f.versions.warm(l)
+	}
+	return true, nil
+}
+
+// read fetches and checks one publication, returning it as the copy keeps it.
+func (f *Featured) read(ctx context.Context, attempt time.Time) (mcpcatalog.FeaturedList, string, string, error) {
+	s, err := f.src.Shortlist(ctx)
+	if err != nil {
+		return mcpcatalog.FeaturedList{}, "", "", err
+	}
+	// Only the clock is checked here: the copy orders publications itself (RecordMCPShortlistFetch).
+	if err := s.CheckNewer(time.Time{}, attempt); err != nil {
+		return mcpcatalog.FeaturedList{}, "", "", err
+	}
+	l, err := mcpcatalog.FeaturedFrom(s)
+	if err != nil {
+		return mcpcatalog.FeaturedList{}, "", "", err
+	}
+	body, err := featuredBody(l)
+	if err != nil {
+		return mcpcatalog.FeaturedList{}, "", "", fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
+	}
+	digest, err := l.Digest()
+	if err != nil {
+		return mcpcatalog.FeaturedList{}, "", "", fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
+	}
+	return l, body, digest, nil
+}
+
+// copyList is the deployment's copy as a list, found false before the first stored fetch.
+func (f *Featured) copyList(ctx context.Context) (store.MCPShortlistFetch, mcpcatalog.FeaturedList, bool, error) {
+	c, found, err := f.st.GetMCPShortlistFetch(ctx)
+	if err != nil || !found || c.Digest == "" {
+		return c, mcpcatalog.FeaturedList{}, false, err
+	}
+	l, err := featuredFromBody(c.Body, c.Digest)
+	if err != nil {
+		return c, mcpcatalog.FeaturedList{}, false, err
+	}
+	return c, l, true, nil
+}
+
+// autoApply applies the copy for every tenant that holds an older list and applies
+// automatically. The store re-checks both under the tenant's lock, so an admin who turned it off
+// or applied meanwhile wins.
+func (f *Featured) autoApply(ctx context.Context) {
+	_, l, found, err := f.copyList(ctx)
+	if err != nil {
+		log.Printf("mcp catalog featured: copy: %v", err)
+		return
+	}
+	if !found {
+		return
+	}
+	tenants, err := f.st.ListTenantsMCPFeaturedAuto(ctx)
+	if err != nil {
+		log.Printf("mcp catalog featured: tenants: %v", err)
+		return
+	}
+	for _, tid := range tenants {
+		if ctx.Err() != nil {
+			return
+		}
+		f.autoApplyTenant(ctx, tid, l)
+	}
+}
+
+func (f *Featured) autoApplyTenant(ctx context.Context, tenantID string, l mcpcatalog.FeaturedList) {
+	h, _, err := f.st.GetTenantMCPFeatured(ctx, tenantID)
+	if err != nil {
+		log.Printf("mcp catalog featured: tenant %s: %v", tenantID, err)
+		return
+	}
+	// The store checks all three again under the tenant's lock; this only skips the work for
+	// the common case of nothing to apply.
+	if !h.Held() || !h.AutoApply || l.GeneratedAt.UnixMilli() <= h.GeneratedAt {
+		return
+	}
+	at := f.now()
+	head, rows, err := featuredForStore(l, store.MCPFeaturedAuto, at)
+	if err == nil {
+		err = f.st.ApplyTenantMCPFeatured(ctx, tenantID, h.Digest, true, head, rows,
+			featuredApplyAudit(tenantID, tenantID, "system", featuredAutoActor, h, head, len(rows)))
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrMCPFeaturedBaseChanged), errors.Is(err, store.ErrMCPFeaturedNotNewer),
+		errors.Is(err, store.ErrMCPFeaturedAutoOff), errors.Is(err, store.ErrMCPFeaturedPublicationMoved):
+		// An admin applied or turned the switch off meanwhile, or a newer copy arrived, which
+		// the next tick applies: nothing failed.
+	default:
+		log.Printf("mcp catalog featured: auto apply for tenant %s: %v", tenantID, err)
+		if _, rerr := f.st.RecordTenantMCPFeaturedAutoError(ctx, tenantID, h.Digest, at.UnixMilli(), featuredApplyFailed); rerr != nil {
+			log.Printf("mcp catalog featured: record auto error for tenant %s: %v", tenantID, rerr)
+		}
+	}
+}
+
+// featuredApplyAudit is the audit row of an apply: digests, publication times and the count,
+// never a URL (store.MCPFeaturedStore).
+func featuredApplyAudit(tenantID, target, actorKind, actorID string, from, to store.MCPFeaturedHead, remotes int) store.AuditLog {
+	return store.AuditLog{
+		ID: store.NewID(), TenantID: tenantID, ActorKind: actorKind, ActorID: actorID,
+		Action: "tenant.mcp_catalog_featured.apply", Target: target,
+		Detail: fmt.Sprintf("auto=%t from=%s to=%s generatedAt=%s remotes=%d", actorID == featuredAutoActor,
+			digestOrNone(from.Digest), to.Digest, time.UnixMilli(to.GeneratedAt).UTC().Format(time.RFC3339), remotes),
+		At: store.NowTS(),
+	}
+}
+
+func digestOrNone(d string) string {
+	if d == "" {
+		return "none"
+	}
+	return d
+}

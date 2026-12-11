@@ -88,13 +88,7 @@ func boundServer(s RegistryServer) (boundedServer, bool) {
 	if len(s.Name) > maxIDBytes || len(s.Version) > maxIDBytes {
 		return boundedServer{}, false
 	}
-	s.RawStatus = clip(s.RawStatus, maxShortRunes)
-	s.Title = clip(s.Title, maxTitleRunes)
-	s.Description = clip(s.Description, maxDescRunes)
-	s.StatusMessage = clip(s.StatusMessage, maxStatusMsgRunes)
-	if len(s.WebsiteURL) > maxURLBytes {
-		s.WebsiteURL = ""
-	}
+	s = boundServerText(s)
 	b := boundedServer{}
 	rems := s.Remotes
 	if len(rems) > maxServerRemotes {
@@ -107,11 +101,8 @@ func boundServer(s RegistryServer) (boundedServer, bool) {
 			b.remotesOmitted++
 			continue
 		}
-		if len(r.Variables) > maxVariablesBytes {
-			r.Variables = oversizedVariables
-		}
-		var ok bool
-		if r.Headers, ok = boundHeaders(r); !ok {
+		r, headersOK := boundRemote(r)
+		if !headersOK {
 			if b.headersOmitted == nil {
 				b.headersOmitted = map[int]bool{}
 			}
@@ -121,6 +112,29 @@ func boundServer(s RegistryServer) (boundedServer, bool) {
 	}
 	b.server = s
 	return b, len(s.Remotes) > 0
+}
+
+// boundServerText clips s's display text.
+func boundServerText(s RegistryServer) RegistryServer {
+	s.RawStatus = clip(s.RawStatus, maxShortRunes)
+	s.Title = clip(s.Title, maxTitleRunes)
+	s.Description = clip(s.Description, maxDescRunes)
+	s.StatusMessage = clip(s.StatusMessage, maxStatusMsgRunes)
+	if len(s.WebsiteURL) > maxURLBytes {
+		s.WebsiteURL = ""
+	}
+	return s
+}
+
+// boundRemote bounds one remote's declared variables and headers; headersOK is false when its
+// headers were left out. The URL is the caller's to check (maxURLBytes).
+func boundRemote(r RegistryRemote) (RegistryRemote, bool) {
+	if len(r.Variables) > maxVariablesBytes {
+		r.Variables = oversizedVariables
+	}
+	var ok bool
+	r.Headers, ok = boundHeaders(r)
+	return r, ok
 }
 
 // boundHeaders re-encodes the remote's declared headers as HeaderInputs reads them, with their
@@ -209,4 +223,38 @@ func sizeOf(v any) int {
 		return 0
 	}
 	return len(b)
+}
+
+// BoundServerRemotes returns s bounded as a search bounds what it shows, keeping every remote
+// however many there are: the featured list names its remotes by index, and the search's cap on
+// how many remotes an entry shows must not decide which of them exist. Display text is clipped
+// and each remote's declared variables and headers are bounded as the search bounds them
+// (headersOmitted). A remote whose URL is over the display bound is not kept and is in
+// overBound, so a caller can tell it from a remote that is gone. ok is false when the name or
+// the version is over its bound: such an entry is no lookup key.
+func BoundServerRemotes(s RegistryServer) (bounded RegistryServer, headersOmitted, overBound map[int]bool, ok bool) {
+	if len(s.Name) > maxIDBytes || len(s.Version) > maxIDBytes {
+		return RegistryServer{}, nil, nil, false
+	}
+	s = boundServerText(s)
+	kept := make([]RegistryRemote, 0, len(s.Remotes))
+	for _, r := range s.Remotes {
+		if len(r.URL) > maxURLBytes {
+			if overBound == nil {
+				overBound = map[int]bool{}
+			}
+			overBound[r.Index] = true
+			continue
+		}
+		r, headersOK := boundRemote(r)
+		if !headersOK {
+			if headersOmitted == nil {
+				headersOmitted = map[int]bool{}
+			}
+			headersOmitted[r.Index] = true
+		}
+		kept = append(kept, r)
+	}
+	s.Remotes = kept
+	return s, headersOmitted, overBound, true
 }

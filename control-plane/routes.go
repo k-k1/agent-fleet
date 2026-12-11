@@ -826,6 +826,7 @@ func registerMCPServerRoutes(mux *http.ServeMux, cfg config) {
 	// The MCP catalog (ADR 0150): the member's search and the tenant's catalog policy. The
 	// member routes answer mcp_catalog_off when AF_MCP_CATALOG turns it off.
 	mcpcatalogsrv.Register(mux, cpMCPCatalog{memberAuth{cfg.mgr}}, cfg.mcpCatalog, cfg.mcpCatalogChecker)
+	mcpcatalogsrv.RegisterFeatured(mux, cpMCPCatalog{memberAuth{cfg.mgr}}, cfg.mcpCatalogFeatured)
 	// Role-scoped docs pull (docs/build/04 §4.9). Same shape as the MCP poll — a
 	// per-membership token, session-exempt via /internal/ — and the only way an ECS
 	// workspace gets its docs at all, since there is no host path to bind-mount there.

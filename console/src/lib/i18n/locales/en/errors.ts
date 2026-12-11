@@ -577,6 +577,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_catalog_headers_invalid": "Check the header values: a required one is missing, one is not declared by this server, or one is too long or contains a line break or control character.",
   "err.mcp_catalog_origin_unavailable": "mcporigin could not be read. Try again in a while.",
   "err.mcp_catalog_verdict_url": "mcporigin judged this remote at a different address from the one the MCP Registry gives now, so it cannot be added. Try again later.",
+  "err.mcp_catalog_featured_moved": "The featured list or mcporigin's publication changed after you reviewed it. Nothing was changed. Review the changes again, then apply.",
+  "err.mcp_catalog_featured_none": "There is no featured list to apply. An admin reviews and applies the first list; automatic apply can be turned on after that.",
   "err.catalog_probe_inconclusive": "The connection test could not tell whether, or where, this server asks you to sign in, so nothing was added. Check the test result, then try again.",
   "err.catalog_issuer_mismatch": "This server signs in at a different host from the one mcporigin observed, so it was not added.",
   "err.catalog_headers_with_oauth": "This server takes a header and an OAuth sign-in both, which the catalog cannot add. Add it by its URL instead.",

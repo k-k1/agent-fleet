@@ -293,6 +293,15 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"PUT /api/admin/route-policy":                    {marker: `route_policy.`},
 	"PUT /api/admin/tenants/{slug}/route-policy":     {marker: `route_policy.`},
 	"PUT /api/admin/tenants/{slug}/route-policy/cap": {marker: `route_policy.`},
+
+	// The MCP catalog's featured list. The apply's row is written in the store's apply
+	// transaction (ApplyTenantMCPFeatured).
+	"POST /api/admin/tenants/{slug}/mcp-catalog-featured/apply": {marker: `tenant.mcp_catalog_featured.apply`},
+	"PUT /api/admin/tenants/{slug}/mcp-catalog-featured/auto":   {marker: `tenant.mcp_catalog_featured.auto`},
+	// The fetch only refreshes the deployment-wide copy of the published list, which the
+	// schedule refreshes anyway; no tenant's held list, settings or members change until an
+	// apply, and the apply is audited.
+	"POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch": {exempt: "refreshes only the deployment-wide copy of the published featured list; nothing tenant-visible changes until an apply, which is audited"},
 }
 
 // roleRaceStore lets another change land between the handler's read of the membership and its

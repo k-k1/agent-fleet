@@ -46,6 +46,14 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The copy is the publication applied, as after a fetch.
+	body, err := featuredBody(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.st.RecordMCPShortlistFetch(ctx, body, head.Digest, head.GeneratedAt, head.GeneratedAt); err != nil {
+		t.Fatal(err)
+	}
 	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
 		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
 	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, head, rows, audit); err != nil {
@@ -79,7 +87,7 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 		t.Fatalf("not held: %+v %v", e, err)
 	}
 
-	body, err := featuredBody(l)
+	body, err = featuredBody(l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +111,8 @@ func mustDigest(t *testing.T, l mcpcatalog.FeaturedList) string {
 // TestFeaturedForStoreRefusesWhatWouldNotReadBack: a list whose times would not read back as
 // written (out of range, not UTC, not whole milliseconds) or whose remote list is nil is
 // refused before an apply and before it becomes the copy, so a tenant never holds a list it
-// cannot read. Each of these lists passes a JSON round trip with its digest: only storage's form
-// shows the difference.
+// cannot read. Most of these lists pass a JSON round trip with their digest, so only storage's
+// form shows the difference; a time past year 9999 in UTC is refused by JSON encoding itself.
 func TestFeaturedForStoreRefusesWhatWouldNotReadBack(t *testing.T) {
 	epoch := time.Unix(0, 0).UTC()
 	far := time.Date(9999, 12, 31, 23, 59, 59, 0, time.FixedZone("W", -3600)).UTC()
