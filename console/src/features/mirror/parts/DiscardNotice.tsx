@@ -72,7 +72,9 @@ export function DiscardNotice({
               <span className="md-msg">
                 {/* first_stop: the stop caught input before it reached the runtime (nothing else
                     ran), so nothing was "queued" and "discarded" would misstate it. */}
-                {tCount(discard.reason === "first_stop" ? "mirror.discarded_first_stop" : "mirror.discarded", discard.items.length)}
+                {discard.reason === "delivery_unconfirmed"
+                  ? tr("mirror.discarded_delivery_unconfirmed")
+                  : tCount(discard.reason === "first_stop" ? "mirror.discarded_first_stop" : "mirror.discarded", discard.items.length)}
               </span>
               {left > 0 && (
                 <button
