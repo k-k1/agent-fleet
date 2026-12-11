@@ -55,9 +55,9 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 	req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
 	req.Header.Set("Mcp-Method", msg.Method)
 	req.Header.Set("Authorization", "Bearer "+token)
-	// No redirect is followed: the token must not travel to another host.
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	// Sent only while the sign-in still serves the definition as it is now, under the catalog's
+	// network rules when it has a reference then (sendFenced).
+	resp, err := sendFenced(req, d.ID, gen, resource, probeGrantHTTP, probeGrantCatalogHTTP)
 	if err != nil {
 		return grantProbe{}
 	}
@@ -179,3 +179,11 @@ func listingOf(result json.RawMessage) (*ProbeResult, bool) {
 	res.ToolCount = len(res.Tools)
 	return res, true
 }
+
+// The clients of the stored test's authenticated call. No redirect is followed: the token must not
+// travel to another host.
+var (
+	probeGrantHTTP        = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	probeGrantCatalogHTTP = &http.Client{Transport: catalogTransport(nil),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+)

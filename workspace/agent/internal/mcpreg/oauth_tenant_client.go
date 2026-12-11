@@ -41,10 +41,15 @@ func cpRefusedSet(terr *tokenError, tokenAuth string, resources []string) bool {
 }
 
 // tenantClient is the tenant's client for srv, when the definition carries one for that issuer.
-// A client registered at another AS says nothing about this one, so the order goes on.
+// A client registered at another AS says nothing about this one, so the order goes on. For a
+// catalog definition the client's issuer is compared as its reference's issuer is
+// (issuerEquivalent): sameIssuer takes /realm/ for /realm, which are two issuers there.
 func tenantClient(d ServerDef, srv OAuthServer) (clientIdentity, bool) {
 	c := d.OAuthClient
-	if d.Origin != OriginTenant || c == nil || !sameIssuer(c.Issuer, srv.Issuer) || !validTenantClient(*c) {
+	if d.Origin != OriginTenant || c == nil || !validTenantClient(*c) {
+		return clientIdentity{}, false
+	}
+	if same := sameIssuer(c.Issuer, srv.Issuer); !same || (d.CatalogRef != nil && !issuerEquivalent(c.Issuer, srv.Issuer)) {
 		return clientIdentity{}, false
 	}
 	auth := "none"

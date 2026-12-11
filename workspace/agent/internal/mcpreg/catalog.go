@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -161,7 +162,7 @@ func catalogTest(ctx context.Context, d ServerDef) (ProbeResult, string, error) 
 	res := catalogProbe(ctx, d)
 	switch res.OAuthCheck {
 	case OAuthCheckIssuer:
-		if res.OAuth == nil || res.OAuth.Selected == "" {
+		if res.OAuth == nil || res.OAuth.Selected == "" || len(res.OAuth.Selected) > catalogIssuerMax {
 			return res, "", probeRefusal(res)
 		}
 		// Stored as OAuth-only, so it must be signable: the endpoints StartOAuth needs are there.
@@ -232,6 +233,13 @@ func ProbeFromCatalog(ctx context.Context, req CatalogProbeRequest) (CatalogProb
 	return out, nil
 }
 
+// catalogIssuerMax bounds the issuer a catalog test selects. It is recorded in the reference and
+// echoed in the answers, which have a size bound of their own; no real issuer comes near it.
+const catalogIssuerMax = 2048
+
+// dnsNameMax is the longest host name DNS can carry; a longer one is not an egress host.
+const dnsNameMax = 253
+
 func probeRefusal(res ProbeResult) *CatalogError {
 	return &CatalogError{Status: http.StatusConflict, Code: CatalogErrProbe, Probe: &res,
 		Message: "the connection test did not settle whether and where the server signs in; nothing was added"}
@@ -281,7 +289,7 @@ func egressHosts(remote string, rep *OAuthReport) []string {
 	var out []string
 	add := func(raw string) {
 		h, ok := issuerHostOf(raw)
-		if !ok {
+		if !ok || len(h) > dnsNameMax {
 			return
 		}
 		for _, x := range out {
@@ -367,36 +375,49 @@ func catalogIssuerMoved(prev, next *secrets.MCPCatalogRef) bool {
 	return !issuerEquivalent(prev.Issuer, next.Issuer)
 }
 
-// catalogDefsChanged lists, sorted, the ids of the definitions of prev or next that have a
-// catalog reference on either side and whose URL, sign-in or reference next changes, or that
-// next removes.
-func catalogDefsChanged(prev, next []ServerDef) []string {
+// defsChanged lists, sorted, the ids of the definitions of prev that next removes, or whose URL,
+// sign-in, catalog reference or tenant client it changes: what a sign-in or a bearer in flight was
+// checked against.
+func defsChanged(prev, next []ServerDef) []string {
+	now := make(map[string]ServerDef, len(next))
+	for _, d := range next {
+		now[d.ID] = d
+	}
+	var out []string
+	for _, p := range prev {
+		n, ok := now[p.ID]
+		if !ok || p.URL != n.URL || p.Auth != n.Auth || !reflect.DeepEqual(p.CatalogRef, n.CatalogRef) ||
+			!reflect.DeepEqual(p.OAuthClient, n.OAuthClient) {
+			out = append(out, p.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// keepCatalogPins keeps the reference of a definition the cache holds with one when the new
+// answer carries the definition at the same URL without it: the Control Plane clears a reference
+// only with a URL change, so its absence is an incomplete or older answer, and taking it as plain
+// would let grants at any issuer serve the server again. The definition is then checked with the
+// kept reference and dropped when it no longer fits (its sign-in changed); dropped counts those.
+// A definition that never had one stays plain.
+func keepCatalogPins(prev, next []ServerDef) (kept []ServerDef, dropped int) {
 	was := make(map[string]ServerDef, len(prev))
 	for _, d := range prev {
 		was[d.ID] = d
 	}
-	ids := map[string]bool{}
 	for _, n := range next {
-		p, ok := was[n.ID]
-		delete(was, n.ID)
-		if n.CatalogRef == nil && (!ok || p.CatalogRef == nil) {
-			continue
+		if p, ok := was[n.ID]; ok && n.CatalogRef == nil && p.CatalogRef != nil && sameURL(p.URL, n.URL) {
+			ref := *p.CatalogRef
+			n.CatalogRef = &ref
+			if !tenantCatalogRefValid(n) {
+				dropped++
+				continue
+			}
 		}
-		if !ok || p.URL != n.URL || p.Auth != n.Auth || !reflect.DeepEqual(p.CatalogRef, n.CatalogRef) {
-			ids[n.ID] = true
-		}
+		kept = append(kept, n)
 	}
-	for id, p := range was {
-		if p.CatalogRef != nil {
-			ids[id] = true
-		}
-	}
-	out := make([]string, 0, len(ids))
-	for id := range ids {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
+	return kept, dropped
 }
 
 // selectedEndpointsUsable reports whether the authorization server rep selected has the
@@ -410,21 +431,31 @@ func selectedEndpointsUsable(rep OAuthReport) bool {
 	return false
 }
 
-// catalogStillAt reports, as an OAuthError, whether the catalog definition d is still what a
-// sign-in prepared from it assumed: same URL, OAuth, the same reference, and the recorded issuer
-// is issuer. Called under the definition's gate, right before the request it allows.
-func catalogStillAt(d ServerDef, issuer string) *OAuthError {
+// defStillAt reports, as an OAuthError, whether the definition d is still what a sign-in
+// prepared from it assumed: the same URL, sign-in, catalog reference and tenant client (a
+// catalog definition signs in by OAuth only), and a catalog reference records issuer. Called under
+// the definition's gate, right before the request it allows.
+func defStillAt(d ServerDef, issuer string) *OAuthError {
 	cur, err := Get(d.ID)
-	if err != nil || cur.URL != d.URL || cur.Auth != AuthOAuth || !reflect.DeepEqual(cur.CatalogRef, d.CatalogRef) {
+	if err != nil || cur.URL != d.URL || cur.Auth != d.Auth || !reflect.DeepEqual(cur.CatalogRef, d.CatalogRef) ||
+		!reflect.DeepEqual(cur.OAuthClient, d.OAuthClient) || (cur.CatalogRef != nil && cur.Auth != AuthOAuth) {
 		return oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
 	}
 	return catalogIssuerCheck(cur, issuer)
 }
 
-// pendingIsCatalog reports whether the sign-in p's server is still a catalog definition.
-func pendingIsCatalog(p *pendingAuth) bool {
+// pendingSameKind reports whether the sign-in p's server is still there and still is, or is not,
+// a catalog definition, as when p was prepared.
+func pendingSameKind(p *pendingAuth) bool {
 	d, err := Get(p.serverID)
-	return err == nil && d.CatalogRef != nil
+	return err == nil && (d.CatalogRef != nil) == p.catalog
+}
+
+// pinAllows reports whether d's catalog reference, if it has one, lets a grant made at issuer
+// serve it (grantApplies' rule): a definition without one takes any issuer.
+func pinAllows(d ServerDef, issuer string) bool {
+	r := d.CatalogRef
+	return r == nil || (!r.Lost && !r.NoOAuth && issuerEquivalent(r.Issuer, issuer))
 }
 
 // ConfirmCatalogIssuer records issuer as the authorization server of the catalog definition
@@ -473,7 +504,8 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 	mu := lockFor(serverLockKey(serverID))
 	mu.Lock()
 	defer mu.Unlock()
-	defer catalogGate(serverID).write()()
+	gw := catalogGate(serverID).write()
+	defer gw.done()
 	var out ServerDef
 	err = editDefs("", func(s *secrets.Data) error {
 		for i := range s.MCP {
@@ -510,19 +542,24 @@ func ConfirmCatalogIssuer(ctx context.Context, serverID, issuer string) (ServerD
 	if err != nil {
 		return ServerDef{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be written")
 	}
+	gw.changed = true
 	dropPendingFor(serverID, "")
 	return out, nil
 }
 
-// catalogGates hold, per catalog definition, the requests whose target an issuer confirmation or
-// a definition change would make wrong: a sign-in's registration and code exchange, a renewal.
-// Each takes the read side from its last check of the definition until its request has returned;
-// a confirmation, an edit and a removal take the write side, so none of them can land between a
-// check and the request it allowed.
+// catalogGates hold, per definition, the requests whose target an issuer confirmation or a
+// definition change would make wrong: a sign-in's registration and code exchange, a renewal, and a
+// bearer sent to the server (sendFenced). Each takes the read side from its last check of the
+// definition until its request has returned (for a bearer, until the request's headers are
+// written); a confirmation, an edit, a removal and a tenant poll that changes the definition take
+// the write side, so none of them can land between a check and the request it allowed. Every
+// definition has one, whatever the snapshot a reader started from: a tenant poll can turn a plain
+// definition into a catalog one, so a reader cannot know from an earlier read that it needs none.
 //
-// Every write side bumps the gate's generation. A sign-in records the generation it was checked
-// at and is stored only while it is unchanged: a confirmation that went away and came back to the
-// same issuer, or an edit that kept the URL's normalised form, still ends it.
+// A write side that changed the definition bumps the gate's generation when it is released. A
+// sign-in records the generation it was checked at and is stored only while it is unchanged: a
+// confirmation that went away and came back to the same issuer, or an edit that kept the URL's
+// normalised form, still ends it; a write that failed changes nothing and ends nothing.
 //
 // Lock order: the server's sign-in lock, then the grant locks, then a gate; a gate is held with
 // nothing taken under it but the store. A reader that goes on to take the sign-in lock or a grant
@@ -538,11 +575,24 @@ type catalogGateT struct {
 	gen uint64 // read under the read side, bumped under the write side
 }
 
-// write takes the write side and bumps the generation; the result releases it.
-func (g *catalogGateT) write() func() {
+// gateWrite is a held write side. Set changed once the write it guards is made; done releases it,
+// bumping the generation only then.
+type gateWrite struct {
+	g       *catalogGateT
+	changed bool
+}
+
+func (w *gateWrite) done() {
+	if w.changed {
+		w.g.gen++
+	}
+	w.g.Unlock()
+}
+
+// write takes the write side.
+func (g *catalogGateT) write() *gateWrite {
 	g.Lock()
-	g.gen++
-	return g.Unlock
+	return &gateWrite{g: g}
 }
 
 func catalogGate(serverID string) *catalogGateT {
@@ -556,10 +606,10 @@ func catalogGate(serverID string) *catalogGateT {
 	return g
 }
 
-// pendingGateCurrent reports whether the catalog sign-in p was prepared at gate's current
-// generation and its server is still a catalog definition. Called under gate's read side.
+// pendingGateCurrent reports whether the sign-in p was prepared at gate's current generation and
+// its server is still the kind of definition it was. Called under gate's read side.
 func pendingGateCurrent(gate *catalogGateT, p *pendingAuth) bool {
-	return gate.gen == p.catalogGen && pendingIsCatalog(p)
+	return gate.gen == p.catalogGen && pendingSameKind(p)
 }
 
 // discoveryAnswered reports whether a sign-in discovery got the server's answer: a
@@ -576,6 +626,46 @@ func discoveryAnswered(rep OAuthReport, ok bool) bool {
 		}
 	}
 	return true
+}
+
+// beforeFencedSend runs as sendFenced starts, before its check: a seam for the tests, which
+// change the definition there. Production value only.
+var beforeFencedSend = func(string) {}
+
+// errGrantMoved: the sign-in a bearer belongs to no longer serves its definition as it is now.
+var errGrantMoved = errors.New("mcp oauth: the sign-in or the definition changed before the call was sent")
+
+// sendFenced sends req, which carries the bearer of serverID's sign-in gen issued for resource,
+// only while that sign-in is still the one serving the definition as it is now (a confirmation or
+// a tenant poll may have pinned it to another issuer since the token was chosen). The check and
+// the send are one step under the definition's gate, held until the request's headers, the bearer
+// with them, are written: no such change lands between. The client is the catalog one when the
+// definition read under the gate has a catalog reference. errGrantMoved when the check fails;
+// nothing is sent then.
+func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalog *http.Client) (*http.Response, error) {
+	beforeFencedSend(serverID)
+	gate := catalogGate(serverID)
+	gate.RLock()
+	var once sync.Once
+	release := func() { once.Do(gate.RUnlock) }
+	defer release()
+	data, _, d, err := grantLoad(serverID)
+	if err != nil {
+		return nil, errGrantMoved
+	}
+	g := findGrantFor(data, d)
+	if g == nil || grantGeneration(g) != gen {
+		return nil, errGrantMoved
+	}
+	if r, ok := grantResource(g, d); !ok || r != resource || !relayBound(r, req.URL) {
+		return nil, errGrantMoved
+	}
+	client := plain
+	if d.CatalogRef != nil {
+		client = catalog
+	}
+	trace := &httptrace.ClientTrace{WroteHeaders: release}
+	return client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 }
 
 // catalogOpen reports whether d is a catalog definition the add found no OAuth for, reached

@@ -138,18 +138,26 @@ func fetchTenant() (TenantFetchResult, error) {
 		return tenantAppliedRes, nil
 	}
 	prev := loadTenantCache().Servers
+	kept, lostPins := keepCatalogPins(prev, kept)
+	res.Servers, res.Dropped = len(kept), res.Dropped+lostPins
 	res.EndedOAuth = endedOAuth(prev, kept)
 	// A catalog definition the answer changes or removes is written under its gate, as a member's
 	// edit is (Update): no sign-in or renewal is between its check of the definition and the
 	// request it allowed, and the generation bump ends the sign-ins prepared before.
-	for _, id := range catalogDefsChanged(prev, kept) {
-		defer catalogGate(id).write()()
+	var gates []*gateWrite
+	for _, id := range defsChanged(prev, kept) {
+		gw := catalogGate(id).write()
+		gates = append(gates, gw)
+		defer gw.done()
 	}
 	// The set and the switch go out in one write: a write that fails leaves the whole previous
 	// cache in place, so this answer is either in force or not at all.
 	changed, err := saveTenantCache(kept, res.FetchedAt, wire.WatchSources)
 	if err != nil {
 		return res, err
+	}
+	for _, gw := range gates {
+		gw.changed = true
 	}
 	res.Changed = changed
 	tenantApplied = seq
@@ -204,12 +212,12 @@ type EndedOAuth struct {
 	// Catalog: the definition had a catalog reference, so a revocation goes out under the
 	// catalog's network rules.
 	Catalog bool
-	// IssuerMoved: the definition stays, and its catalog reference now names another issuer
-	// (Issuer, "" for no OAuth). Only its own grants made at any other issuer end, as a member's
-	// confirmation ends them (ConfirmCatalogIssuer); a group's grant is not used for it any more
-	// (grantApplies) and keeps serving the group.
+	// IssuerMoved: the definition stays, and its catalog reference now names another issuer.
+	// Only its own grants its reference does not allow end, judged by the reference it has when
+	// they are removed, so a later poll's issuer is never taken for an old one; a group's grant is
+	// not used for it any more (grantApplies) and keeps serving the group. No sign-in ends: those
+	// prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
-	Issuer      string
 }
 
 // endedOAuth lists the OAuth definitions of prev whose sign-in next no longer covers: gone,
@@ -237,7 +245,7 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 			continue
 		}
 		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
-			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, Issuer: r.Issuer})
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true})
 		}
 	}
 	return out
@@ -254,13 +262,25 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 	}
 	own := func(g *secrets.MCPOAuthGrant) bool {
 		_, member := grantMember(g, e.ID)
-		if e.IssuerMoved && e.Issuer != "" && issuerEquivalent(g.Issuer, e.Issuer) {
-			return false
-		}
 		return member && g.Group == ""
 	}
 	if e.IssuerMoved {
-		_, err := disconnectWhere(ctx, e.ID, "", own)
+		// The reference is read under the server's sign-in lock, which a grant is stored under:
+		// a grant its reference allows cannot be stored between this read and the removal.
+		var pin ServerDef
+		guard := func() error {
+			d, err := Get(e.ID)
+			if err != nil || d.CatalogRef == nil {
+				pin = ServerDef{}
+				return nil
+			}
+			pin = d
+			return nil
+		}
+		off := func(g *secrets.MCPOAuthGrant) bool {
+			return pin.CatalogRef != nil && own(g) && !pinAllows(pin, g.Issuer)
+		}
+		_, err := disconnectWhere(ctx, e.ID, "", off, disconnectOpt{guard: guard, keepSignIns: true})
 		return err
 	}
 	if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {

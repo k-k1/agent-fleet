@@ -425,7 +425,9 @@ func Update(id string, in ServerDef) (ServerDef, error) {
 // update is Update's store transaction. ended are the grants it took out of the store: those of a
 // catalog definition whose URL changed or that left OAuth.
 func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error) {
-	defer catalogGate(id).write()()
+	gw := catalogGate(id).write()
+	defer gw.done()
+	var before ServerDef
 	var out ServerDef
 	var ended []secrets.MCPOAuthGrant
 	unmark := false
@@ -442,6 +444,7 @@ func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error)
 			return errNotStored
 		}
 		stored := s.MCP[idx]
+		before = stored
 		in.ID = stored.ID
 		in.Origin = OriginUser
 		in.CreatedAt = stored.CreatedAt
@@ -508,6 +511,8 @@ func update(id string, in ServerDef) (ServerDef, []secrets.MCPOAuthGrant, error)
 	if err != nil {
 		return ServerDef{}, nil, err
 	}
+	// Any edit of a catalog definition ends its open sign-ins; for another, a new URL or sign-in.
+	gw.changed = before.CatalogRef != nil || before.URL != out.URL || before.Auth != out.Auth
 	if unmark {
 		unmarkCatalogID(id)
 	}
@@ -542,7 +547,8 @@ func endEditedGrants(id string, ended []secrets.MCPOAuthGrant) {
 
 // Delete removes a user-scope definition. Tenant rows can only be opted out of.
 func Delete(id string) error {
-	defer catalogGate(id).write()()
+	gw := catalogGate(id).write()
+	defer gw.done()
 	err := editDefs(id, func(s *secrets.Data) error {
 		for i := range s.MCP {
 			if s.MCP[i].ID == id {
@@ -553,6 +559,7 @@ func Delete(id string) error {
 		return errNotStored
 	})
 	if err == nil {
+		gw.changed = true
 		unmarkCatalogID(id)
 		return nil
 	}

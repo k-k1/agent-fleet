@@ -2,10 +2,18 @@ package mcpreg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -115,7 +123,7 @@ func TestTenantPollMovingTheIssuerEndsItsOtherGrants(t *testing.T) {
 	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
 
 	res := pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
-	if len(res.EndedOAuth) != 1 || !res.EndedOAuth[0].IssuerMoved || res.EndedOAuth[0].Issuer != f.url("") || !res.EndedOAuth[0].Catalog {
+	if len(res.EndedOAuth) != 1 || !res.EndedOAuth[0].IssuerMoved || !res.EndedOAuth[0].Catalog {
 		t.Fatalf("ended %+v", res.EndedOAuth)
 	}
 	if g := currentGrant("t-cat"); g == nil || g.Issuer != f.url("") {
@@ -156,20 +164,42 @@ func TestCatalogIssuerMoved(t *testing.T) {
 	}
 }
 
-// A poll whose answer carries no reference leaves the definition a plain tenant one: its
-// sign-in is not checked against the issuer it recorded before, and no grant ends for it.
-func TestTenantPollWithoutTheRefFallsBackToPlain(t *testing.T) {
+// A poll whose answer carries a pinned definition at the same URL without its reference keeps the
+// reference: only a URL change makes it plain. A definition that never had one stays plain.
+func TestTenantPollKeepsAPinItsAnswerLacks(t *testing.T) {
 	withTempHome(t)
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	pollTenant(t, tenantCatalogDef(f.url(""), "https://as.other.example", false))
 	plain := tenantCatalogDef(f.url(""), "", false)
 	plain.CatalogRef = nil
-	if res := pollTenant(t, plain); len(res.EndedOAuth) != 0 {
-		t.Errorf("ended %+v", res.EndedOAuth)
+	if res := pollTenant(t, plain); len(res.EndedOAuth) != 0 || res.Dropped != 0 {
+		t.Errorf("ended %+v dropped %d", res.EndedOAuth, res.Dropped)
 	}
-	if _, err := StartOAuth(context.Background(), "t-cat", startReq(nil)); err != nil {
-		t.Errorf("plain start = %v", err)
+	_, err := StartOAuth(context.Background(), "t-cat", startReq(nil))
+	wantCode(t, err, OAuthErrCatalogIssuerChangedTenant)
+
+	// Kept, the reference must still fit: a definition that left OAuth is dropped.
+	noAuth := plain
+	noAuth.Auth = ""
+	if res := pollTenant(t, noAuth); res.Dropped != 1 || res.Servers != 0 {
+		t.Errorf("a kept pin that no longer fits: %+v", res)
+	}
+
+	// Another URL is another server: plain from now on.
+	pollTenant(t, tenantCatalogDef(f.url(""), "https://as.other.example", false))
+	moved := plain
+	moved.URL = f.url("/mcp?v=2")
+	pollTenant(t, moved)
+	if d, err := Get("t-cat"); err != nil || d.CatalogRef != nil {
+		t.Fatalf("re-pointed: %+v %v", d.CatalogRef, err)
+	}
+
+	// A legacy definition with no reference before stays plain.
+	legacy := tenantDef("wiki")
+	pollTenant(t, legacy)
+	if d, _ := Get(legacy.ID); d.CatalogRef != nil {
+		t.Errorf("a legacy definition gained %+v", d.CatalogRef)
 	}
 }
 
@@ -197,8 +227,8 @@ func TestTenantPollEndsSignInsPreparedBeforeIt(t *testing.T) {
 	}
 }
 
-// catalogDefsChanged lists what a poll changes of the catalog definitions, and nothing else.
-func TestCatalogDefsChanged(t *testing.T) {
+// defsChanged lists what a poll changes that a sign-in or bearer in flight was checked against.
+func TestDefsChanged(t *testing.T) {
 	const base = "https://mcp.example"
 	a := tenantCatalogDef(base, "https://as.example", false)
 	b := tenantDef("wiki")
@@ -208,17 +238,24 @@ func TestCatalogDefsChanged(t *testing.T) {
 	r := *a.CatalogRef
 	r.Version = "2"
 	moved.CatalogRef = &r
-	if got := catalogDefsChanged([]ServerDef{a, b}, []ServerDef{a, b}); len(got) != 0 {
+	if got := defsChanged([]ServerDef{a, b}, []ServerDef{a, b}); len(got) != 0 {
 		t.Errorf("unchanged: %v", got)
 	}
-	got := catalogDefsChanged([]ServerDef{a, b, gone}, []ServerDef{moved, b})
-	if strings.Join(got, ",") != "t-cat,t-gone" {
+	if got := defsChanged([]ServerDef{a, b, gone}, []ServerDef{moved, b}); strings.Join(got, ",") != "t-cat,t-gone" {
 		t.Errorf("changed: %v", got)
 	}
-	plainNow := a
-	plainNow.CatalogRef = nil
-	if got := catalogDefsChanged([]ServerDef{a}, []ServerDef{plainNow}); strings.Join(got, ",") != "t-cat" {
-		t.Errorf("reference dropped: %v", got)
+	pinned := b
+	pr := *a.CatalogRef
+	pinned.CatalogRef = &pr
+	client := a
+	client.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c2"}
+	renamed := b
+	renamed.Name = "wiki2"
+	if got := defsChanged([]ServerDef{a, b}, []ServerDef{client, pinned}); strings.Join(got, ",") != "t-cat,t-wiki" {
+		t.Errorf("client and plain-to-pinned: %v", got)
+	}
+	if got := defsChanged([]ServerDef{b}, []ServerDef{renamed}); len(got) != 0 {
+		t.Errorf("a rename: %v", got)
 	}
 }
 
@@ -270,5 +307,258 @@ func TestProbeFromCatalog(t *testing.T) {
 	}
 	if got := storedMCP(t); len(got) != 0 {
 		t.Errorf("a probe stored %+v", got)
+	}
+}
+
+// tenantAnswer stands in for the CP's GET /internal/mcp-servers with an answer the test changes
+// (set), from any goroutine.
+func tenantAnswer(t *testing.T) (set func(defs ...ServerDef)) {
+	t.Helper()
+	var mu sync.Mutex
+	var cur []ServerDef
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defs := append([]ServerDef(nil), cur...)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"servers": defs})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_MCP_TOKEN", "tok")
+	return func(defs ...ServerDef) {
+		mu.Lock()
+		cur = defs
+		mu.Unlock()
+	}
+}
+
+// A sign-in started at a plain tenant definition ends when a poll pins it to a catalog issuer
+// while the browser is away: no token is asked for.
+func TestTenantPollPinningAPlainDefinitionEndsItsSignIn(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	plain := tenantCatalogDef(f.url(""), "", false)
+	plain.CatalogRef = nil
+	pollTenant(t, plain)
+	req := startReq(nil)
+	mustStart(t, "t-cat", req)
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	_, err := CompleteOAuth(context.Background(), "t-cat", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	var oe *OAuthError
+	if !errors.As(err, &oe) || (oe.Code != OAuthErrStateMismatch && oe.Code != OAuthErrStateUnknown) {
+		t.Errorf("callback after the pin = %v", err)
+	}
+	if n := f.tokenCount(); n != 0 {
+		t.Errorf("%d token requests", n)
+	}
+}
+
+// A poll whose cache write fails changes nothing, so it ends no sign-in either.
+func TestTenantPollThatFailsToWriteEndsNoSignIn(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	before := catalogGate("t-cat").gen
+	old := tenantCacheWrite
+	tenantCacheWrite = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	t.Cleanup(func() { tenantCacheWrite = old })
+	serveTenant(t, map[string]any{"servers": []ServerDef{tenantCatalogDef(f.url(""), "https://as.other.example", false)}})
+	if _, err := fetchTenant(); err == nil {
+		t.Fatal("the failed write was not reported")
+	}
+	if g := catalogGate("t-cat"); g.gen != before {
+		t.Errorf("generation %d -> %d after a write that failed", before, g.gen)
+	}
+}
+
+// The cleanup a poll queued for a moved issuer judges grants by the reference the definition has
+// when it runs: a later poll's issuer and a grant made there are kept, and a sign-in open there is
+// not ended.
+func TestDelayedIssuerCleanupKeepsALaterPin(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), "https://as.a.example", false))
+	plantGrant(t, "t-cat", "https://as.a.example", f.url("/mcp"))
+	res := pollTenant(t, tenantCatalogDef(f.url(""), "https://as.b.example", false))
+	if len(res.EndedOAuth) != 1 {
+		t.Fatalf("ended %+v", res.EndedOAuth)
+	}
+	queued := res.EndedOAuth[0]
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	req := startReq(nil)
+	mustStart(t, "t-cat", req)
+
+	if err := EndTenantSignIn(context.Background(), queued); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := secrets.Load()
+	if len(s.MCPOAuth) != 1 || s.MCPOAuth[0].Issuer != f.url("") {
+		t.Errorf("grants after the delayed cleanup: %+v", s.MCPOAuth)
+	}
+	if pendingAuthCount() != 1 {
+		t.Errorf("the cleanup ended the sign-in open at the current issuer")
+	}
+}
+
+// A renewal reads the definition under its gate: a grant a poll's pin no longer allows is not
+// renewed, and no refresh token is sent.
+func TestRenewalAfterAPinIsNotSent(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	plain := tenantCatalogDef(f.url(""), "", false)
+	plain.CatalogRef = nil
+	pollTenant(t, plain)
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp")) // expired: ExpiresAt 0
+	pollTenant(t, tenantCatalogDef(f.url(""), "https://as.other.example", false))
+	if _, _, _, err := refreshGrantGen(context.Background(), "t-cat", ""); err == nil {
+		t.Error("a grant at the old issuer was renewed")
+	}
+	if n := f.tokenCount(); n != 0 {
+		t.Errorf("%d token requests", n)
+	}
+}
+
+// A bearer chosen before a poll pins its definition elsewhere is not sent, on the first attempt or
+// on the retry after a 401; the relay answers that the sign-in changed.
+func TestRelayFencesTheBearerAgainstAPoll(t *testing.T) {
+	for _, tc := range []struct {
+		retry, move bool
+	}{{false, false}, {true, false}, {false, true}} {
+		retry := tc.retry
+		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+			if retry && n == 0 {
+				http.Error(w, "expired", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+		})
+		e := newRelayEnv(t, up)
+		set := tenantAnswer(t)
+		def := tenantCatalogDef(up.srv.URL, e.as.url(""), false)
+		set(def)
+		if _, err := fetchTenant(); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().Unix()
+		if err := secrets.Update(func(s *secrets.Data) error {
+			s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: e.as.url(""), Registration: OAuthRegDCR,
+				ClientID: "c", TokenAuth: "none", TokenEndpoint: e.as.url("/token"), Resource: def.URL,
+				AccessToken: "tok-tenant", RefreshToken: "rt-tenant", ExpiresAt: now + 3600, ConnectedAt: now})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var sends atomic.Int32
+		old := beforeFencedSend
+		beforeFencedSend = func(id string) {
+			if id != "t-cat" {
+				return
+			}
+			// The pin moves before the first send, or before the retry's.
+			if n := sends.Add(1); (!retry && n == 1) || (retry && n == 2) {
+				next := tenantCatalogDef(up.srv.URL, "https://as.other.example", false)
+				if tc.move {
+					// Same issuer, another address: the grant no longer serves it.
+					next = tenantCatalogDef(up.srv.URL, e.as.url(""), false)
+					next.URL = up.srv.URL + "/other"
+					next.CatalogRef.URL = next.URL
+				}
+				set(next)
+				_, _ = fetchTenant()
+			}
+		}
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+		resp := e.do(http.MethodPost, relayPathPrefix+"t-cat", strings.NewReader(body), nil)
+		text := readAll(t, resp)
+		beforeFencedSend = old
+		want := 0
+		if retry {
+			want = 1
+		}
+		if up.count() != want || resp.StatusCode != http.StatusBadGateway || !strings.Contains(text, "changed") {
+			t.Errorf("retry %v: upstream saw %d calls, relay answered %d %s", retry, up.count(), resp.StatusCode, text)
+		}
+	}
+}
+
+// For a catalog definition the client must be the one its reference's issuer names exactly, and a
+// peer pinned to another issuer is neither asked for nor still a member.
+func TestCatalogPinRulesForTenantClientsAndPeers(t *testing.T) {
+	c := &secrets.MCPTenantClient{Issuer: "https://as.example/realm/", ClientID: "c"}
+	d := tenantCatalogDef("https://mcp.example", "https://as.example/realm", false)
+	d.OAuthClient = c
+	srv := OAuthServer{Issuer: "https://as.example/realm"}
+	if _, ok := tenantClient(d, srv); ok {
+		t.Error("a client at /realm/ was taken for a catalog definition pinned to /realm")
+	}
+	plain := d
+	plain.CatalogRef = nil
+	if _, ok := tenantClient(plain, srv); !ok {
+		t.Error("a plain definition lost its client")
+	}
+
+	reg := Registry{Servers: []ServerDef{
+		{ID: "a", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://a.example/mcp", Auth: AuthOAuth, Enabled: true,
+			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"}},
+		{ID: "b", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://b.example/mcp", Auth: AuthOAuth, Enabled: true,
+			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"},
+			CatalogRef:  &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: "https://b.example/mcp", Issuer: "https://as.other.example"}},
+		{ID: "c", Origin: OriginTenant, Transport: TransportHTTP, URL: "https://c.example/mcp", Auth: AuthOAuth, Enabled: true,
+			OAuthClient: &secrets.MCPTenantClient{Issuer: "https://as.example", ClientID: "c"},
+			CatalogRef:  &secrets.MCPCatalogRef{Registry: "r", Name: "n", Version: "1", URL: "https://c.example/mcp", Issuer: "https://as.example/"}},
+	}}
+	peers, ok := groupPeers(reg, reg.Servers[0], "https://as.example")
+	if !ok || len(peers) != 1 || peers[0].ID != "c" {
+		t.Errorf("peers %+v", peers)
+	}
+	group := grantGroup(reg.Servers[0])
+	if memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "b", Resource: "https://b.example/mcp"}, group, "https://as.example") {
+		t.Error("a member pinned elsewhere is still valid")
+	}
+	if !memberStillValid(reg, secrets.MCPOAuthGrantMember{ServerID: "c", Resource: "https://c.example/mcp"}, group, "https://as.example") {
+		t.Error("a member pinned to the issuer is not valid")
+	}
+}
+
+// A poll that pins the definition while its code is being exchanged ends the sign-in before the
+// grant is stored: the token is revoked rather than kept.
+func TestTenantPollDuringTheExchangeStoresNoGrant(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	set := tenantAnswer(t)
+	plain := tenantCatalogDef(f.url(""), "", false)
+	plain.CatalogRef = nil
+	set(plain)
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	req := startReq(nil)
+	mustStart(t, "t-cat", req)
+	polled := make(chan struct{})
+	f.tokenReply = func(int, url.Values) (int, string) {
+		set(tenantCatalogDef(f.url(""), f.url(""), false))
+		go func() {
+			defer close(polled)
+			_, _ = fetchTenant()
+		}()
+		// The poll waits for the exchange's read side; once it waits, the store's read side
+		// queues behind it.
+		time.Sleep(100 * time.Millisecond)
+		return http.StatusOK, `{"access_token":"at","token_type":"Bearer","refresh_token":"rt","expires_in":3600}`
+	}
+	_, err := CompleteOAuth(context.Background(), "t-cat", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	<-polled
+	if err == nil {
+		t.Error("the sign-in was completed across the poll")
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Errorf("stored %+v", s.MCPOAuth)
 	}
 }

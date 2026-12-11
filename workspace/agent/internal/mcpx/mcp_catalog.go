@@ -129,6 +129,12 @@ func writeCatalogAnswer(w http.ResponseWriter, status int, v any, probe *mcpreg.
 		httpx.WriteErr(w, http.StatusInternalServerError, "internal", "the answer could not be written")
 		return
 	}
+	// What trimming leaves outside the probe is bounded where it is made; should it still not fit,
+	// a short refusal goes in its place rather than an answer the Control Plane would cut short.
+	if len(b) > CatalogAddMaxAnswer {
+		httpx.WriteErr(w, http.StatusBadGateway, "internal", "the answer was too large to send")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
@@ -206,10 +212,14 @@ func HandleCatalogProbe(w http.ResponseWriter, r *http.Request) {
 			var body catalogErrWire
 			body.Error.Code, body.Error.Message, body.Error.Issuer, body.Error.Probe = ce.Code, ce.Message, ce.Issuer, ce.Probe
 			withholdUpstreamText(body.Error.Probe, &body.Error.Issuer, in.Headers)
+			if body.Error.Probe != nil {
+				body.Error.Probe.Error = clip(body.Error.Probe.Error, 1024)
+			}
 			writeCatalogAnswer(w, ce.Status, &body, body.Error.Probe)
 			return
 		}
-		writeMCPErr(w, err)
+		// The request's own values (a URL of up to the request's bound) are not echoed back.
+		writeMCPErr(w, clippedErr{err})
 		return
 	}
 	out := catalogProbeWire(res)
@@ -244,3 +254,10 @@ func HandleCatalogIssuer(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, wireMCPServer(out))
 }
+
+// clippedErr is err with its text cut to a length an error answer needs; errors.Is and errors.As
+// still see err.
+type clippedErr struct{ err error }
+
+func (c clippedErr) Error() string { return clip(c.err.Error(), 512) }
+func (c clippedErr) Unwrap() error { return c.err }

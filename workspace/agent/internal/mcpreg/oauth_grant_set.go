@@ -266,16 +266,17 @@ func sharedURL(raw string) bool {
 	return err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())))
 }
 
-// groupPeers are the other definitions a sign-in of d with its tenant client also asks for:
-// enabled https OAuth definitions of d's group, in registry order. ok is false when the group is
-// too large for one sign-in, which then covers d alone.
-func groupPeers(reg Registry, d ServerDef) (peers []ServerDef, ok bool) {
+// groupPeers are the other definitions a sign-in of d at issuer with its tenant client also asks
+// for: enabled https OAuth definitions of d's group, in registry order, whose catalog reference, if
+// any, records that issuer (a peer pinned elsewhere is neither asked for nor given the token). ok
+// is false when the group is too large for one sign-in, which then covers d alone.
+func groupPeers(reg Registry, d ServerDef, issuer string) (peers []ServerDef, ok bool) {
 	group := grantGroup(d)
 	if group == "" {
 		return nil, true
 	}
 	for _, o := range reg.Servers {
-		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == group {
+		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == group && pinAllows(o, issuer) {
 			if _, canon := canonicalResource(o.URL); canon {
 				peers = append(peers, o)
 			}
@@ -287,12 +288,12 @@ func groupPeers(reg Registry, d ServerDef) (peers []ServerDef, ok bool) {
 	return peers, true
 }
 
-// memberStillValid reports whether m is still what a sign-in for group asked for: its definition
-// is in the group, at m's URL.
-func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group string) bool {
+// memberStillValid reports whether m is still what a sign-in for group at issuer asked for: its
+// definition is in the group, at m's URL, and its catalog reference, if any, records that issuer.
+func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group, issuer string) bool {
 	d := defIn(reg, m.ServerID)
 	u, err := url.Parse(d.URL)
-	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u)
+	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u) && pinAllows(d, issuer)
 }
 
 // lookupDef is the definition with that id in reg, and whether there is one (defIn returns a bare
@@ -426,7 +427,7 @@ func shareStartable(reg Registry, d ServerDef) bool {
 	if group == "" || sharingRefused(group) {
 		return false
 	}
-	peers, ok := groupPeers(reg, d)
+	peers, ok := groupPeers(reg, d, d.OAuthClient.Issuer)
 	if !ok || len(peers) == 0 {
 		return false
 	}

@@ -133,6 +133,8 @@ type disconnectOpt struct {
 	// groupOnly ends only the group's sign-ins (its counter and its pending ones), leaving the
 	// server's other sign-ins, such as an alone one open in another tab, untouched.
 	groupOnly bool
+	// keepSignIns removes the matched grants only: no sign-in is ended, open or to come.
+	keepSignIns bool
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -288,18 +290,19 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	mu := lockFor(key)
 	mu.Lock()
 	defer mu.Unlock()
-	if d.CatalogRef != nil {
-		// The grant is read again and renewed under the definition's gate: a confirmation that
-		// moves its issuer cannot land between that read and the renewal's request.
-		ctx = withCatalogNet(ctx)
-		gate := catalogGate(serverID)
-		gate.RLock()
-		defer gate.RUnlock()
-	}
+	// The grant is read again and renewed under the definition's gate: no confirmation, edit or
+	// tenant poll that moves its issuer lands between that read and the renewal's request. The
+	// network rules follow the definition as read under it.
+	gate := catalogGate(serverID)
+	gate.RLock()
+	defer gate.RUnlock()
 
 	epoch = refusalEpochNow()
 	if data, reg, d, lerr = grantLoad(serverID); lerr != nil {
 		return "", "", "", ErrNotSignedIn, false
+	}
+	if d.CatalogRef != nil {
+		ctx = withCatalogNet(ctx)
 	}
 	g := findGrantFor(data, d)
 	if g == nil {
@@ -1057,6 +1060,9 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 	}
 	endSignIns := func() {
+		if o.keepSignIns {
+			return
+		}
 		if o.groupOnly {
 			countEndGroup(group)
 			dropPendingGroup(group)
@@ -1117,9 +1123,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	if o.groupOnly {
+	switch {
+	case o.keepSignIns:
+	case o.groupOnly:
 		dropPendingGroup(group)
-	} else {
+	default:
 		dropPendingFor(serverID, group)
 	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {
