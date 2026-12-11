@@ -197,7 +197,7 @@ RUN set -eux; \
 #   agy/rtk): the lean variant, because the proprietary CLIs are treated as not
 #   redistributable. The entrypoint's boot-install puts the versions.json pins into
 #   ~/.local on first start.
-# BAKE_OPTIONAL_TOOLS=0 … do not bake chromium + CJK fonts, Go, awscli + SSM plugin or
+# BAKE_OPTIONAL_TOOLS=0 … do not bake chromium + CJK fonts, Go, Rust, awscli + SSM plugin or
 #   the ops MCP servers (size; for the native rootfs). The chromium runtime libraries
 #   and fontconfig/DejaVu stay; chromium itself is downloaded on demand.
 # BAKE_AGENT_CLIS defaults to 0 so that a plain `docker build` never puts a
@@ -879,7 +879,7 @@ RUN usermod -l dev -d /home/dev -m node && groupmod -n dev node
 # claude installs into ~/.local/bin; add it to the default PATH for docker exec and the like
 # (non-login shells, the Agent). Go prepends /usr/local/go/bin (go itself) and ~/go/bin
 # (`go install` target).
-ENV PATH="/home/dev/.local/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
+ENV PATH="/home/dev/.local/bin:/home/dev/.cargo/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
 # Go builds in a session share cache entries across worktrees only when the checkout path stays
 # out of the action IDs; -trimpath does that (measured: a second checkout adds ~0 instead of
 # +27..38%, docs/log/137). A GOFLAGS the member exports still wins over this ENV, but one set
@@ -887,7 +887,7 @@ ENV PATH="/home/dev/.local/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
 ENV GOFLAGS=-trimpath
 # A login shell (bash -l) overwrites PATH in /etc/profile, so prepend in profile.d too, or a
 # terminal may not find claude / go.
-RUN echo 'export PATH="$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' > /etc/profile.d/claude-path.sh
+RUN echo 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' > /etc/profile.d/claude-path.sh
 
 # ── From here on: frequently changing, cheap inputs (mostly COPY), grouped at the end so
 # they do not invalidate the go/npm layers above. All run as root, so before USER dev.

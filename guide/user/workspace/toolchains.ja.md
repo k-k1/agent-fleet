@@ -12,7 +12,7 @@ source_of_truth: "Console の設定 >「ツールチェーン」"
 
 ## Rust のプロジェクト別ツールチェーン
 
-イメージには Rust と Cargo 1.100.1 が入っています。リポジトリの `rust-toolchain.toml` を使うには、一般ユーザーとして [rustup](https://rustup.rs/) をインストールし、シェルの `PATH` で `$HOME/.cargo/bin` を `/usr/local/bin` より前に置きます。新しいシェルを開いてリポジトリで `rustup show` を実行すると、指定されたツールチェーンが永続ホームにダウンロードされます。イメージのコンパイラ自体はプロジェクトの指定を読みません。
+標準ワークスペースイメージには [Rust と Cargo](../../ref/workspace-image.ja.md) が入っています。リポジトリの `rust-toolchain.toml` を使うには、sudo を使わずに [rustup](https://rustup.rs/) をインストールし、その際にデフォルトのツールチェーンを入れないようにします（`--default-toolchain none`）。続けて `rustup toolchain link system /usr/local` と `rustup default system` を実行すると、指定のないプロジェクトではイメージのコンパイラを使えます。新しいシェルまたはエージェントセッションを開くと、イメージが `$HOME/.cargo/bin` を `PATH` に含め、rustup がプロジェクト指定のツールチェーンを永続ホームにダウンロードします。イメージのコンパイラだけではプロジェクトの指定を読みません。
 
 ## 設定の適用範囲
 

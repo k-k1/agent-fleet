@@ -12,7 +12,7 @@ can be installed on the spot.
 
 ## Rust project toolchains
 
-The image includes Rust and Cargo 1.100.1. To use a repository's `rust-toolchain.toml`, install [rustup](https://rustup.rs/) as your unprivileged user, then put `$HOME/.cargo/bin` before `/usr/local/bin` in your shell's `PATH`. Start a new shell and run `rustup show` in the repository; rustup downloads the requested toolchain into your persistent home. The image's compiler does not interpret project pins itself.
+The standard workspace image includes [Rust and Cargo](../../ref/workspace-image.md). For a repository's `rust-toolchain.toml`, install [rustup](https://rustup.rs/) without sudo, selecting no default toolchain during installation (`--default-toolchain none`). Then run `rustup toolchain link system /usr/local` and `rustup default system` to use the bundled compiler outside pinned projects. Open a new shell or agent session: the image puts `$HOME/.cargo/bin` on `PATH`, and rustup downloads project-pinned toolchains into your persistent home. The image's compiler alone does not interpret project pins.
 
 ## Settings behavior
 

@@ -13,9 +13,14 @@ printf '#[test]\nfn works() { assert_eq!(2 + 2, 4); }\n' > "$work/src/lib.rs"
 cd "$work"
 cargo generate-lockfile --offline
 cargo test --locked --offline
-curl -fsSL https://sh.rustup.rs -o "$work/rustup-init.sh"
+curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://sh.rustup.rs -o "$work/rustup-init.sh"
 sh "$work/rustup-init.sh" -y --no-modify-path --default-toolchain none
-export PATH="$HOME/.cargo/bin:$PATH"
+test "$(command -v rustup)" = "$HOME/.cargo/bin/rustup"
+rustup toolchain link system /usr/local
+rustup default system
+test "$(rustc --version | cut -d' ' -f2)" = 1.100.1
+cargo test --locked --offline
 printf '[toolchain]\nchannel = "1.99.0"\nprofile = "minimal"\n' > rust-toolchain.toml
 test "$(rustc --version | cut -d' ' -f2)" = 1.99.0
+test "$(bash -l -c 'rustc --version' | cut -d' ' -f2)" = 1.99.0
 cargo test --locked --offline

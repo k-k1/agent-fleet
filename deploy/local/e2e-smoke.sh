@@ -83,6 +83,16 @@ if [ "${1:-}" = "--inner" ]; then
       fi
     done
   fi
+  check_ver rustc    "$EXPECT_RUST"     rustc --version
+  if cargo --version; then echo "ok  cargo available"; else echo "NG  cargo missing"; fail=1; fi
+  rust_smoke="$(mktemp -d)"
+  if (cd "$rust_smoke" && mkdir src &&
+      printf '[package]\nname = "smoke"\nversion = "0.1.0"\nedition = "2021"\n' > Cargo.toml &&
+      printf '#[test] fn smoke() { assert_eq!(2 + 2, 4); }\n' > src/lib.rs &&
+      cargo generate-lockfile --offline && cargo test --locked --offline); then
+    echo "ok  cargo test --locked"
+  else echo "NG  cargo test --locked"; fail=1; fi
+  rm -rf "$rust_smoke"
   check_ver go       "$EXPECT_GO"       /usr/local/go/bin/go version
   check_ver gh       "$EXPECT_GH"       /usr/local/libexec/gh --version
   check_ver bkt      "$EXPECT_BKT"      /usr/local/libexec/bkt --version
@@ -352,6 +362,7 @@ EXPECT_AGY_SHA_ARM64="$(arg_pin AGY_SHA256_ARM64)"
 # the smoke checks the rtk it asked for rather than the Dockerfile default.
 EXPECT_RTK_VER="${EXPECT_RTK_VER:-$(arg_pin RTK_VERSION)}"
 EXPECT_GO="$(arg_pin GO_VERSION)"
+EXPECT_RUST="$(arg_pin RUST_VERSION)"
 EXPECT_GH="$(arg_pin GH_VERSION)"
 EXPECT_BKT="$(arg_pin BKT_VERSION)"
 EXPECT_GITLEAKS="$(arg_pin GITLEAKS_VERSION)"
@@ -395,6 +406,7 @@ exec docker run --rm -i --init --network none --memory "$SMOKE_MEMORY" --cap-add
   -e EXPECT_AGY_SHA_ARM64="$EXPECT_AGY_SHA_ARM64" \
   -e EXPECT_RTK_VER="$EXPECT_RTK_VER" \
   -e EXPECT_GO="$EXPECT_GO" \
+  -e EXPECT_RUST="$EXPECT_RUST" \
   -e EXPECT_GH="$EXPECT_GH" \
   -e EXPECT_BKT="$EXPECT_BKT" \
   -e EXPECT_GITLEAKS="$EXPECT_GITLEAKS" \
