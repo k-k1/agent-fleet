@@ -190,7 +190,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	permTok := permissionToken(sid) // taken before the payload is read (surfacePermissionPrompt)
 	surfacePendingPayloads(pending, sid, state, lines)
 	if alive {
-		surfacePermissionPrompt(pending, sid, name, permTok)
+		surfacePermissionPrompt(pending, sid, permTok)
 	}
 	// What was on screen when the session was folded away (docs/log/75). Included only when
 	// nothing is pending.
@@ -753,11 +753,8 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 	// AskUserQuestion / ExitPlanMode fire their OWN permission_prompt Notification
 	// (state→"permission") between the tool's PreToolUse and PostToolUse, but the
 	// terminal is showing that tool's selection / approval UI — NOT a generic tool
-	// permission dialog. Surfacing pendingPermission here would make the Console show an
-	// allow/deny prompt whose keystrokes (Enter / Down Down Enter) mis-answer the question
-	// menu underneath, skipping it. So whenever a question/plan is captured, surface it
-	// and suppress the permission — the Console drives it with the correct keys. The
-	// payload is cleared by its own lifecycle (PostToolUse→working, idle) once resolved.
+	// permission dialog. The Console should show the question or plan card in that case.
+	// Its own lifecycle (PostToolUse→working, idle) clears the payload once resolved.
 	//
 	// Same precedence as status.EffectiveModal, which applies it on the WRITE paths
 	// (/plan-respond, the {prompt} guard) and on the state chips (WireLive / DriveState).
@@ -769,7 +766,7 @@ func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]by
 	pp, hasP := status.ReadPendingPlan(sid)
 	if state == "permission" && !hasQ && !hasP {
 		// A genuine tool-permission prompt (Edit/Bash) with no question/plan behind it:
-		// surface only it, because answer keystrokes must reach the permission dialog.
+		// surface the terminal guidance with its details.
 		if pm, ok := status.ReadPendingPermission(sid); ok {
 			resp["pendingPermission"] = pm
 		}

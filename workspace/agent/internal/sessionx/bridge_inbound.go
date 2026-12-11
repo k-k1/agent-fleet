@@ -307,8 +307,8 @@ func injectFailureReason(err error) string {
 		return Fb(en, "⚠️ 質問への回答待ちです。テキストではなくボタン（または Console）で回答してください",
 			"⚠️ A question is awaiting an answer — reply with the buttons (or the Console), not free text")
 	case errors.Is(err, errInjectDecisionPending):
-		return Fb(en, "⚠️ 承認/許可の判断待ちです。テキストは判断メニューに飲まれてしまうため、Console のカードから決めてください",
-			"⚠️ A plan/permission decision is pending — decide it from the Console card; free text would be swallowed by the menu")
+		return Fb(en, "⚠️ 承認または許可の判断待ちです。Console を開き、プランはカードで、ツールの許可はターミナルで回答してください",
+			"⚠️ A decision is pending. Open the Console to answer a plan from its card or a tool permission request in the terminal.")
 	case errors.Is(err, errInjectTargetForbidden):
 		return Fb(en, "⚠️ このセッションの種類にはチャットから返信できません（シェル / SSM セッションは対象外です）。Console から操作してください",
 			"⚠️ This kind of session can't take chat replies (shell / SSM sessions are excluded) — use the Console")

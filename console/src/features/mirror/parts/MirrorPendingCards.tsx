@@ -29,6 +29,7 @@ export function MirrorPendingCards({
   actions,
   plan,
   questionInline,
+  onOpenTerminal,
 }: {
   session: string;
   sessionMeta?: Session | null;
@@ -42,13 +43,14 @@ export function MirrorPendingCards({
   // The question's own transcript part was hidden in favour of this card, so the prose before
   // it is already drawn inline: drop pendingText rather than print it twice.
   questionInline?: boolean;
+  onOpenTerminal: () => void;
 }) {
   const {
-    turnBusy, queuedCount, pending, liveMode, liveText, pendingPlan, pendingPerm, pendingPermChoices, pendingPermId, pendingApproval,
+    turnBusy, queuedCount, pending, liveMode, liveText, pendingPlan, pendingPerm, pendingApproval,
     carried, setCarried, markRejected, sending, alive,
   } = st;
   const pendingText = questionInline ? "" : st.pendingText;
-  const { sendKeys, sendSeq, sendInterrupt, cancelQuestion, sendApproval, sendPermission, sendRespond } = actions;
+  const { sendKeys, sendSeq, sendInterrupt, cancelQuestion, sendApproval, sendRespond } = actions;
   const { openPlan, openFile, planSendBlocked, sendPlanComments, reviewPlanElsewhere, reviewCarriedPlan, reviewPlanAgain, reviewCarriedPlanAgain, rereview, reviewAuto, rereviewing } = plan;
   const byId = answersByRespond(managed, pending);
   // A kind answered only by id (opencode) gets no Cancel on a card without one: the Terminal Cancel
@@ -123,22 +125,8 @@ export function MirrorPendingCards({
           onDeny={() => void sendApproval(pendingApproval.id, false)}
         />
       )}
-      {pendingPerm && !pendingApproval && !pending && !pendingPlan && (
-        // Defense-in-depth: a question/plan always wins over a generic permission
-        // dialog (the server already suppresses the permission in that case). This
-        // guards against a poll race ever showing allow/deny over an AskUserQuestion,
-        // whose buttons would send keystrokes that mis-answer the question underneath.
-        <PermissionCard
-          agentName={agentName}
-          message={pendingPerm}
-          sending={sending}
-          // Each choice is resolved by the Agent from the rows on screen (#3354). "Always allow"
-          // is offered only when the dialog has such a row: an ask rule or a safety check
-          // leaves just Yes / No, where the old Down Enter pressed No.
-          onAllow={() => void sendPermission("allow", pendingPermId)}
-          onAlwaysAllow={pendingPermChoices?.includes("always") ? () => void sendPermission("always", pendingPermId) : undefined}
-          onDeny={() => void sendPermission("deny", pendingPermId)}
-        />
+      {!managed && pendingPerm && !pendingApproval && !pending && !pendingPlan && (
+        <PermissionCard agentName={agentName} message={pendingPerm} onOpenTerminal={onOpenTerminal} />
       )}
       {pending && pending.length > 0 && (
         <QuestionCard

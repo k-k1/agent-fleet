@@ -210,27 +210,23 @@ func TestSlackSessionReportSuppressedInThread(t *testing.T) {
 	}
 }
 
-// TestSlackButtonsRendered: an interactive connection appends Block Kit buttons carrying the
-// same custom_id scheme for permission and question events.
-func TestSlackButtonsRendered(t *testing.T) {
+func TestSlackPermissionNotificationUsesTerminal(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	posts := fakeSlack(t, "xoxb-tok")
-	sp := &slackProvider{creds: secrets.SlackCreds{BotToken: "xoxb-tok", ChannelID: "C1", UserID: "U9", Receive: true}}
-	if err := sp.Send(Message{Kind: "permission-request", SessionName: "s7", PermissionToken: "tok7"}); err != nil {
+	sp := &slackProvider{creds: secrets.SlackCreds{BotToken: "xoxb-tok", ChannelID: "C1", UserID: "U9", Receive: true, Lang: "en"}}
+	var legacy Message
+	if err := json.Unmarshal([]byte(`{"kind":"permission-request","sessionName":"s7","permissionToken":"tok7"}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	var cids []string
-	for _, p := range posts.all() {
-		cids = append(cids, slackButtonCustomIDs(p.blocks)...)
+	if err := sp.Send(legacy); err != nil {
+		t.Fatal(err)
 	}
-	foundAllow := false
-	for _, c := range cids {
-		if pi, ok := ParseCustomID(c); ok && pi.Kind == "p" && pi.Session == "s7" && pi.Choice == "allow" && pi.Token == "tok7" {
-			foundAllow = true
-		}
+	got := posts.all()
+	if len(got) != 1 || !strings.Contains(got[0].text, "Console terminal") {
+		t.Fatalf("expected a single notification with terminal guidance: %+v", got)
 	}
-	if !foundAllow {
-		t.Fatalf("permission allow button not rendered; cids=%v", cids)
+	if cids := slackButtonCustomIDs(got[0].blocks); len(cids) != 0 {
+		t.Fatalf("queued permission notification got buttons: %v", cids)
 	}
 }
 

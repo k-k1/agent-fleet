@@ -1508,7 +1508,7 @@ func blockedErrMessage(state string) string {
 	case "plan":
 		return "a plan is awaiting approval; decide it from the plan card, or in the terminal when there is none (typed text would be swallowed by the dialog and the Enter would approve it)"
 	case "permission":
-		return "a permission prompt is awaiting a decision; answer it from the permission card, or in the terminal when there is none (typed text would be swallowed by the menu and the Enter would allow it)"
+		return "a permission prompt is awaiting a decision; review and answer it in the terminal before sending"
 	case "update":
 		return "codex is showing its update menu; choose Skip from the Console's notice or in the terminal (typed text would be taken by the menu, whose first row, Update now, exits the session)"
 	case "locked":

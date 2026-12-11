@@ -9,7 +9,6 @@ import type {
   SessionWatch,
 } from "../../../core/api/client.ts";
 import type { Session } from "../../../types/session.ts";
-import type { PermissionChoice } from "../../../core/api/client.ts";
 import { streamReplies, type Settings } from "../../../lib/settings.ts";
 import { useLiveHold } from "../liveHold.ts";
 import { useDraft } from "../../../lib/draft.ts";
@@ -155,15 +154,6 @@ export function useMirrorState({
   const liveText = useLiveHold(liveRaw, turns, session, liveOn && stateSession === session);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null); // ExitPlanMode plan awaiting approval
   const [pendingPerm, setPendingPerm] = useState<string | null>(null); // tool-permission prompt awaiting allow/deny
-  // The choices the permission dialog on screen really offers, read off the pane by the Agent
-  // (#3354). null = not reported (an older Agent, or the menu not drawn yet).
-  const [pendingPermChoices, setPendingPermChoices] = useState<PermissionChoice[] | null>(null);
-  // Which prompt the card is for (the poll's pendingPermissionId). The answer echoes it, so a
-  // card left on screen cannot answer the prompt that replaced it.
-  const [pendingPermId, setPendingPermId] = useState("");
-  // A MANAGED session's tool approval. Kept apart from pendingPerm because the two are
-  // answered by different mechanisms — keystrokes into a pane versus /respond by id — and a
-  // managed session has no pane for the first one.
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   // Carried interaction (docs/log/75): what was on screen when the session was torn down.
   // Unlike the three pending states above there is no modal left, so the answer is delivered
@@ -271,7 +261,7 @@ export function useMirrorState({
     queuedPrompts, setQueuedPrompts, queuedItems, setQueuedItems, discards, setDiscards, discardNotices,
     setDiscardNotices, pendingPeers, setPendingPeers, cloudRuns, setCloudRuns, queueOpsRef, queueShown, queuedCount, discardView,
     alive, setAlive, dirGone, pending, setPending, pendingText, setPendingText, liveMode, liveOn, liveOnRef,
-    liveText, setLiveText, pendingPlan, setPendingPlan, pendingPerm, setPendingPerm, pendingPermChoices, setPendingPermChoices, pendingPermId, setPendingPermId, pendingApproval,
+    liveText, setLiveText, pendingPlan, setPendingPlan, pendingPerm, setPendingPerm, pendingApproval,
     setPendingApproval, carried, setCarried, restoredAt, setRestoredAt, logId, setLogId, rejectedPlansRef, rejectedGen, setRejectedGen, markRejected,
     mode, setMode, lastNonPlanMode, agentCtx, setAgentCtx, suggestedTitle, setSuggestedTitle, titleActing,
     setTitleActing, managedSettingsOpen, setManagedSettingsOpen, managedSettings, setManagedSettings,

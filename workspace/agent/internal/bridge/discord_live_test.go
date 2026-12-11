@@ -56,8 +56,7 @@ func TestDiscordLiveSend(t *testing.T) {
 			}
 		}
 		// P2b (docs/log/37): with AF_DISCORD_BUTTONS=1, post a question with option
-		// buttons plus a permission prompt so the rendering can be eyeballed and
-		// clicked (the click round-trips through TestDiscordLiveReceive).
+		// buttons for TestDiscordLiveReceive, plus a permission notification.
 		if os.Getenv("AF_DISCORD_BUTTONS") == "1" {
 			bp := &discordProvider{creds: secrets.DiscordCreds{Token: token,
 				ChannelID: p.creds.ChannelID, Threads: true, Receive: true,
@@ -69,7 +68,7 @@ func TestDiscordLiveSend(t *testing.T) {
 			}
 			if err := bp.Send(Message{Kind: "permission-request", SessionName: "af-live-buttons",
 				DisplayName: "AF live buttons test", SessionKind: "claude"}); err != nil {
-				t.Fatalf("permission buttons send: %v", err)
+				t.Fatalf("permission notification send: %v", err)
 			}
 		}
 		// Full-text bridge (docs/log/37, the future direction): with AF_DISCORD_FULLTEXT=1, post an

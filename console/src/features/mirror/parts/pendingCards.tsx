@@ -82,22 +82,15 @@ export function PlanPendingCard({
   );
 }
 
-/** Tool permission prompt. Each button names a choice, which the Agent maps onto the dialog's
- *  rows; "Always allow" is drawn only when onAlwaysAllow is given, i.e. the dialog has the row. */
+/** Claude Terminal permissions are answered in the live dialog. */
 export function PermissionCard({
   agentName,
   message,
-  sending,
-  onAllow,
-  onAlwaysAllow,
-  onDeny,
+  onOpenTerminal,
 }: {
   agentName: string;
   message: string;
-  sending: boolean;
-  onAllow: () => void;
-  onAlwaysAllow?: () => void;
-  onDeny: () => void;
+  onOpenTerminal: () => void;
 }) {
   return (
     <PendingTurn agentName={agentName} note={tr("mirror.perm_pending")}>
@@ -107,22 +100,8 @@ export function PermissionCard({
         </div>
         <div className="mt-perm-msg">{message}</div>
         <div className="mt-perm-actions">
-          <button type="button" className="btn primary mt-perm-btn" disabled={sending} onClick={onAllow}>
-            <Icon name="check" /> {tr("mirror.allow")}
-          </button>
-          {onAlwaysAllow && (
-            <button
-              type="button"
-              className="ghost mt-perm-btn mt-perm-btn--ghost"
-              disabled={sending}
-              title={tr("mirror.auto_allow")}
-              onClick={onAlwaysAllow}
-            >
-              {tr("mirror.always_allow")}
-            </button>
-          )}
-          <button type="button" className="ghost mt-perm-btn mt-perm-btn--ghost" disabled={sending} onClick={onDeny}>
-            <Icon name="close" /> {tr("mirror.deny")}
+          <button type="button" className="btn primary mt-perm-btn" onClick={onOpenTerminal}>
+            <Icon name="terminal" /> {tr("mirror.open_terminal")}
           </button>
         </div>
         <div className="mt-perm-hint muted">{tr("mirror.perm_hint")}</div>
@@ -131,16 +110,7 @@ export function PermissionCard({
   );
 }
 
-/** A managed session's tool approval.
- *
- *  It looks like PermissionCard on purpose and answers nothing like it. PermissionCard's three
- *  buttons drive a TUI modal by keystroke, which a managed session has no pane for; this one
- *  answers the pending Interaction by id through /respond, so allow and deny are the only two
- *  choices the runtime actually offers (ADR 0095 decision 13: `onRequest` mode presents exactly
- *  allow_once and abort, so there is no scope selector to render).
- *
- *  The subject is shown in full rather than summarised: a member approving `a | b` is approving
- *  both, and the parsed argv of each stage is the only place the second one is visible. */
+/** A managed session's tool approval. The runtime consumes the decision by interaction id. */
 export function ApprovalCard({
   agentName,
   approval,

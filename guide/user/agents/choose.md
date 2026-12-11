@@ -108,7 +108,7 @@ Agents run commands, edit files and push on your behalf.
 Scheduled runs do it unattended, and with "Tool permissions" off they do it without asking each time. Some operations are irreversible.
 
 - Keep backups and use credentials with narrow permissions.
-- For work you want to check step by step, turn "**Tool permissions**" on. The agent then waits for approval before every edit or command, from the permission card in the session view or the terminal. Unattended scheduled runs can be left waiting for approval.
+- For work you want to check step by step, turn "**Tool permissions**" on. The agent then waits for approval before edits or commands. In Claude Terminal (CLI), review and answer in the terminal. Unattended scheduled runs can be left waiting for approval.
 - A muse session never asks to approve a tool. Treat it like a shell session with the ability to execute any workspace operation.
 - shell and ssm sessions run what you send exactly as sent.
 

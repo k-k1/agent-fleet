@@ -7,8 +7,8 @@ package sessionx
 // into bridge via ReceiverDeps.Answer, the same import-cycle dodge as Inject.
 //
 // Scope (v1): the claude/TUI interactive states — the ones the claude hooks record
-// with a pending payload (session_status.go) and answer with the SAME key sequences
-// the Console mirror uses (questionKeys.ts / MirrorView), so behaviour can't drift.
+// with a pending payload (session_status.go). Questions and plans use the same key sequences
+// as the Console mirror. Permission notifications direct members to the terminal.
 // A managed session's answer needs the live driver interaction id and is deferred
 // to the Console (feedback below). Multi-question single-select forms accumulate one
 // pick per question (bridge-answers store) and submit once every question is picked.
@@ -20,7 +20,6 @@ import (
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
@@ -74,7 +73,9 @@ func answerInteraction(pi bridge.ParsedInteraction) (string, error) {
 	if !ok {
 		return Fb(en, "セッションが見つかりません", "Session not found"), nil
 	}
-	notePersonAct(pi.Session) // a member's button click in the chat
+	if pi.Kind != "p" {
+		notePersonAct(pi.Session) // a member's button click in the chat
+	}
 	// Managed (codex/opencode/copilot): the answer is a structured Interaction reply
 	// to the live driver, not a tmux modal — resolve the driver and Respond by the
 	// CURRENT interaction id (managed only ever buttons single-select questions;
@@ -90,7 +91,7 @@ func answerInteraction(pi bridge.ParsedInteraction) (string, error) {
 	case "q":
 		return answerClaudeQuestion(meta, pi, en)
 	case "p":
-		return answerClaudePermission(meta, pi.Choice, pi.Token, en)
+		return answerClaudePermission(meta, pi.Token, en), nil
 	case "pl":
 		return answerClaudeDecision(meta, "plan", planKeys(pi.Choice),
 			decisionFeedback(pi.Choice, en), en)
@@ -280,53 +281,16 @@ func buildClaudeSingleSelectKeys(n int, picks map[int]int) []string {
 	return append(keys, "Enter")
 }
 
-// answerClaudePermission answers a permission prompt from a bridge button through the same
-// label-based resolution as the Console's card (permissionKeys, #3354): a fixed Down Down Enter
-// for deny wrapped onto "Yes" on a two-row menu.
-func answerClaudePermission(meta session.Meta, choice, expect string, en bool) (string, error) {
-	if choice != claude.PermDeny {
-		choice = claude.PermAllow
+// answerClaudePermission handles previously posted permission buttons.
+func answerClaudePermission(meta session.Meta, expect string, en bool) string {
+	switch terminalPermissionResponse(meta, expect) {
+	case "no_permission":
+		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active")
+	case "permission_changed":
+		return Fb(en, "別の確認に変わりました。Console のターミナルで内容を確認してください", "The prompt changed. Review it in the Console terminal.")
+	default:
+		return Fb(en, "Console のターミナルで許可リクエストの内容を確認して回答してください", "Review and answer the permission request in the Console terminal.")
 	}
-	sid := session.UUID(meta.Dir, meta.Name)
-	unlock := permRespondLock(meta.Name)
-	defer unlock()
-	st, _ := status.Read(sid)
-	if st.State != "permission" {
-		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
-	}
-	token := permissionToken(sid)
-	// The button names the prompt it was posted for (#3358). One without a token was posted
-	// before tokens existed and cannot say which prompt it meant, so it is refused too.
-	if expect == "" || expect != token {
-		return Fb(en, "別の確認に変わりました。Console で確かめてください", "The prompt changed — check it in the Console"), nil
-	}
-	if done, ok := permDecided.Load(meta.Name); ok && done == token {
-		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
-	}
-	pane, err := claudePane(meta.Name)
-	if err != nil {
-		return "", err
-	}
-	code, err := sendClaudePermission(sid, pane, choice, meta.Dir, token)
-	if code == "permission_changed" {
-		return Fb(en, "別の確認に変わりました。Console で確かめてください", "The prompt changed — check it in the Console"), nil
-	}
-	if code == "target_mismatch" {
-		return Fb(en, "このボタンとターミナルが同じ確認を指しているか確かめられませんでした。Console のターミナルで内容を確認して回答してください", "Could not confirm that this button matches the terminal dialog. Check the request and answer in the Console terminal."), nil
-	}
-	if code != "" {
-		return Fb(en, "選択肢を読み取れませんでした。Console で回答してください", "Could not read the prompt's options — answer it from the Console"), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	permDecided.Store(meta.Name, token)
-	if choice == claude.PermDeny {
-		settleDeniedPermission(sid, st.Rev, token)
-	} else {
-		markSessionWorking(meta.Name)
-	}
-	return decisionFeedback(choice, en), nil
 }
 
 // planKeys mirrors the sequence the plan card drives: Approve = Enter, Reject = Down Down Down

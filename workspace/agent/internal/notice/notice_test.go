@@ -68,27 +68,28 @@ func TestPutCarriesBodyIntoBridgeQueue(t *testing.T) {
 	}
 }
 
-// The permission token rides the permission-request event into the bridge queue, where the
-// Allow/Deny buttons take it (#3358).
-func TestPutCarriesPermissionTokenIntoBridgeQueue(t *testing.T) {
+func TestPutQueuesPermissionNotification(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	e := New("permission-request", "s1", "claude", "Project")
-	e.Payload["permissionToken"] = "1abc"
 	if err := Put(e); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(home, ".local", "state", "agent-fleet", "bridge-queue")
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("bridge queue entries=%d, want 1", len(entries))
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("bridge queue entries=%d, err=%v", len(entries), err)
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	b, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var q struct {
-		PermissionToken string `json:"permissionToken"`
+		Kind        string `json:"kind"`
+		SessionName string `json:"sessionName"`
 	}
-	if err := json.Unmarshal(b, &q); err != nil || q.PermissionToken != "1abc" {
-		t.Fatalf("queued entry=%s err=%v, want the token carried", b, err)
+	if err := json.Unmarshal(b, &q); err != nil || q.Kind != e.Kind || q.SessionName != e.SessionName {
+		t.Fatalf("queued permission notification=%s err=%v", b, err)
 	}
 }
 

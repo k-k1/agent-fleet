@@ -29,7 +29,7 @@ When the agent pauses waiting for input, an action card appears in the chat. Ava
 |---|---|
 | Question pending | Select an option or type a custom response, then press **"Submit answer"**. |
 | Plan awaiting approval | Choose **"Approve and run"** or **"Reject (keep going)"**. |
-| Awaiting permission | **"Allow"** or **"Deny"** the edit or command. Some agents also offer a session-wide option such as **"Always allow"**. |
+| Awaiting permission | For Claude Terminal (CLI), choose **"Open the terminal"**, review the live request, and answer there. In a Managed session, use the approval card. |
 
 ![A pending question card. Under the header "Surface" and the question "Where should the zero-total error appear?" are three choices with descriptions, a free-text box, "Cancel — back to chat" and "Submit answer"](../../assets/conv-question-en-light.webp)
 

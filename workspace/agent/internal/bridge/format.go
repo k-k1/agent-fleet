@@ -69,7 +69,7 @@ func (m Message) headline(en bool) string {
 		case "plan-approval":
 			return "A plan is awaiting your approval"
 		case "permission-request":
-			return "A tool permission is awaiting your approval"
+			return "A tool permission is waiting. Review and answer it in the Console terminal."
 		case "session-report":
 			return "Session report received"
 		case "exit":
@@ -94,7 +94,7 @@ func (m Message) headline(en bool) string {
 	case "plan-approval":
 		return "計画の承認待ちです"
 	case "permission-request":
-		return "ツール実行の許可待ちです"
+		return "ツール実行の許可待ちです。Console のターミナルで内容を確認して回答してください"
 	case "session-report":
 		return "セッションの完了報告が届きました"
 	case "exit":
