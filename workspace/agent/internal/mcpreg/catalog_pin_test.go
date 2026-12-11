@@ -1305,7 +1305,8 @@ func TestCatalogPinStoreRecordOfAnotherDefinitionSurvives(t *testing.T) {
 
 // A poll that ends a just-stored grant cannot sweep it between the store write and its record:
 // the record is made under the gate the poll's write side waits for, so the sweep forgets it and
-// no record of a removed grant is left behind.
+// no record of a removed grant is left behind. The gate's hold is asserted directly, not inferred
+// from a poll failing to finish in some interval.
 func TestCatalogPinPollSweepAfterTheRecord(t *testing.T) {
 	f, cp, d := pinEnv(t, 1)
 	req := startReq(nil)
@@ -1321,6 +1322,12 @@ func TestCatalogPinPollSweepAfterTheRecord(t *testing.T) {
 	afterGrantStored = func() {
 		afterGrantStored = nil
 		stored = currentGrantIgnoringPin(t, d.ID)
+		// Nothing else in this fixture reads or writes the gate: a free write side means the
+		// sign-in let go of it before its record.
+		if g := catalogGate(d.ID); g.TryLock() {
+			g.Unlock()
+			t.Error("the gate is free between the grant's write and its record")
+		}
 		cp.set(func(c *pinCP) { c.defs = []ServerDef{next} })
 		go func() {
 			res, err := fetchTenant()
@@ -1333,12 +1340,6 @@ func TestCatalogPinPollSweepAfterTheRecord(t *testing.T) {
 			}
 			polled <- err
 		}()
-		// Give a poll that is not held off time to finish its sweep first.
-		select {
-		case err := <-polled:
-			polled <- err
-		case <-time.After(300 * time.Millisecond):
-		}
 	}
 	t.Cleanup(func() { afterGrantStored = nil })
 	if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
