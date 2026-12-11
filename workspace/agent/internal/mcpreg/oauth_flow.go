@@ -1068,15 +1068,20 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		s.MCPOAuth = append(kept, g)
 		return nil
 	})
-	releaseStoreGate()
 	if err == nil {
+		if afterGrantStored != nil {
+			afterGrantStored()
+		}
 		forgetPinStores(replaced)
 		if p.pinned {
 			// Still under the server's lock, which a retirement takes too: it sees this record or
-			// runs first.
+			// runs first. Still under the gate too: a poll that sweeps this grant takes the gate's
+			// write side, so it forgets the record after it is made, never before (a record made
+			// after the sweep would name a grant no later write removes, and stay).
 			recordPinStore(g.SignInID, staleAt)
 		}
 	}
+	releaseStoreGate()
 	if err == nil {
 		// An abandoned attempt on another registration path (a CIMD sign-in that never came back,
 		// then a DCR retry) would otherwise outlive the grant and show as a stale pending marker

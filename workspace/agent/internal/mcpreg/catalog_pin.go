@@ -287,6 +287,10 @@ func markPinStale(id string, gen int64) uint64 {
 // no record (stored before, or read back after a restart) is older than any answer here.
 var pinStoredAt = map[string]uint64{}
 
+// afterGrantStored, when set by a test, runs after a sign-in's grant is written and before its
+// record is made, with the definition's gate still held.
+var afterGrantStored func()
+
 // recordPinStore records signInID's count once its grant is stored.
 func recordPinStore(signInID string, count uint64) {
 	staleMu.Lock()

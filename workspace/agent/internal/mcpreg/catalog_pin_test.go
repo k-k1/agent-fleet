@@ -1302,3 +1302,74 @@ func TestCatalogPinStoreRecordOfAnotherDefinitionSurvives(t *testing.T) {
 		t.Fatal("the replaced sign-in's record is left")
 	}
 }
+
+// A poll that ends a just-stored grant cannot sweep it between the store write and its record:
+// the record is made under the gate the poll's write side waits for, so the sweep forgets it and
+// no record of a removed grant is left behind.
+func TestCatalogPinPollSweepAfterTheRecord(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	next, _ := func() (ServerDef, livePinAnswer) {
+		n, r := d, *d.CatalogRef
+		r.Issuer, r.PinGen = "https://as.b.example", 2
+		n.CatalogRef = &r
+		return n, livePinAnswer{}
+	}()
+	var stored string
+	polled := make(chan error, 1)
+	afterGrantStored = func() {
+		afterGrantStored = nil
+		stored = currentGrantIgnoringPin(t, d.ID)
+		cp.set(func(c *pinCP) { c.defs = []ServerDef{next} })
+		go func() {
+			res, err := fetchTenant()
+			if err == nil {
+				for _, e := range res.EndedOAuth {
+					if err = EndTenantSignIn(context.Background(), e); err != nil {
+						break
+					}
+				}
+			}
+			polled <- err
+		}()
+		// Give a poll that is not held off time to finish its sweep first.
+		select {
+		case err := <-polled:
+			polled <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() { afterGrantStored = nil })
+	if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatal(err)
+	}
+	if grantsOf(t, d.ID) != 0 {
+		t.Fatal("the poll left the grant")
+	}
+	staleMu.Lock()
+	_, left := pinStoredAt[stored]
+	staleMu.Unlock()
+	if stored == "" || left {
+		t.Fatalf("a record of the swept sign-in %q is left", stored)
+	}
+}
+
+// currentGrantIgnoringPin is the SignInID of id's last stored grant, read from the store itself.
+func currentGrantIgnoringPin(t *testing.T, id string) string {
+	t.Helper()
+	s, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for _, g := range s.MCPOAuth {
+		if g.ServerID == id {
+			last = g.SignInID
+		}
+	}
+	return last
+}
