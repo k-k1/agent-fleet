@@ -961,3 +961,134 @@ func TestTenantChangeBetweenTheCheckAndTheSend(t *testing.T) {
 		t.Errorf("upstream saw %d calls, relay answered %d %s", up.count(), a.code, a.body)
 	}
 }
+
+// A change of a catalog definition's issuer and tenant client together ends the grants it found:
+// a sign-in completed after the poll, and one still open, survive the delayed cleanup.
+func TestCatalogClientAndIssuerChangeKeepsALaterSignIn(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	before := tenantCatalogDef(f.url(""), "https://as.a.example", false)
+	before.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://as.a.example", ClientID: "corp-a"}
+	pollTenant(t, before)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth = append(s.MCPOAuth, secrets.MCPOAuthGrant{ServerID: "t-cat", Issuer: "https://as.a.example", Registration: OAuthRegTenant,
+			ClientID: "corp-a", TokenAuth: "none", TokenEndpoint: f.url("/token"), RevocationEndpoint: f.url("/revoke"),
+			Resource: f.url("/mcp"), AccessToken: "at-old", RefreshToken: "rt-old", ConnectedAt: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := tenantCatalogDef(f.url(""), f.url(""), false)
+	after.OAuthClient = &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-b"}
+	res := pollTenant(t, after)
+	if len(res.EndedOAuth) != 1 || !res.EndedOAuth[0].Catalog || len(res.EndedOAuth[0].Removed) != 1 {
+		t.Fatalf("ended %+v", res.EndedOAuth)
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Fatalf("the old grant is still stored: %+v", s.MCPOAuth)
+	}
+	mustStart(t, "t-cat", startReq(nil))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	if err := EndTenantSignIn(context.Background(), res.EndedOAuth[0]); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 1 || s.MCPOAuth[0].Issuer != f.url("") {
+		t.Errorf("grants after the cleanup: %+v", s.MCPOAuth)
+	}
+	if pendingAuthCount() != 1 {
+		t.Error("the cleanup ended the sign-in open at the new issuer")
+	}
+	f.mu.Lock()
+	revoked := len(f.revokes)
+	f.mu.Unlock()
+	if revoked != 1 {
+		t.Errorf("%d revocations", revoked)
+	}
+}
+
+// Grants a set retired and that are still in the store serve nothing, and the next poll takes
+// them out before it applies its answer.
+func TestRetiredGrantsLeaveTheStoreAtTheNextPoll(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), "https://as.b.example", false))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	s, _ := secrets.Load()
+	key := grantKey(&s.MCPOAuth[0])
+	c := loadTenantCache()
+	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, c.WatchSources, []string{key}); err != nil {
+		t.Fatal(err)
+	}
+	if g := currentGrant("t-cat"); g != nil {
+		t.Errorf("a retired grant serves: %+v", g)
+	}
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Errorf("the retired grant survived the poll: %+v", s.MCPOAuth)
+	}
+	if c := loadTenantCache(); len(c.Retired) != 0 {
+		t.Errorf("still listed: %v", c.Retired)
+	}
+}
+
+// A member's edit or removal of a row it cannot write is refused without cutting the calls
+// waiting for their answer.
+func TestRefusedEditCutsNoCall(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	pollTenant(t, tenantDef("wiki"))
+	g := catalogGate("t-wiki")
+	cut := false
+	key := new(int)
+	g.sendMu.Lock()
+	if g.sends == nil {
+		g.sends = map[*int]func(){}
+	}
+	g.sends[key] = func() { cut = true }
+	g.sendMu.Unlock()
+	t.Cleanup(func() {
+		g.sendMu.Lock()
+		delete(g.sends, key)
+		g.sendMu.Unlock()
+	})
+	if _, err := Update("t-wiki", tenantDef("wiki")); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("update = %v", err)
+	}
+	if err := Delete("t-wiki"); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("delete = %v", err)
+	}
+	if err := Delete("t-none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete of nothing = %v", err)
+	}
+	if cut {
+		t.Error("a refused edit cut a call")
+	}
+}
+
+// A re-pointed definition that has, or gains, a catalog reference ends every own grant when the
+// poll applies, whatever issuer it was made at.
+func TestCatalogRepointEndsItsGrantsAtOnce(t *testing.T) {
+	for _, from := range []string{"plain", "pinned"} {
+		withTempHome(t)
+		resetOAuthState(t)
+		f := newASFake(t, nil)
+		before := tenantCatalogDef(f.url(""), f.url(""), false)
+		if from == "plain" {
+			before.CatalogRef = nil
+		}
+		pollTenant(t, before)
+		plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+		after := tenantCatalogDef(f.url(""), f.url(""), false)
+		after.URL = f.url("/v2/mcp")
+		after.CatalogRef.URL = after.URL
+		res := pollTenant(t, after)
+		if len(res.EndedOAuth) != 1 || !res.EndedOAuth[0].Catalog || len(res.EndedOAuth[0].Removed) != 1 {
+			t.Errorf("%s: ended %+v", from, res.EndedOAuth)
+		}
+		if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+			t.Errorf("%s: still stored %+v", from, s.MCPOAuth)
+		}
+	}
+}

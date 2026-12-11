@@ -841,7 +841,7 @@ func TestUpdateKeepsWatchMarkWhileBlocked(t *testing.T) {
 		t.Fatal("the watch mark was dropped while the tenant blocks watch sources")
 	}
 	c := loadTenantCache()
-	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, true); err != nil {
+	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, true, c.Retired); err != nil {
 		t.Fatal(err)
 	}
 	if out := edit("b"); out.Targets.Watch {
