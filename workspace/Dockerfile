@@ -348,7 +348,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.43.6
+ARG AWSCLI_VERSION=2.43.7
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -373,7 +373,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # wrapper (gh-auth-wrapper.sh): on every call it takes the token from the same credential
 # helper git uses and injects it as GH_TOKEN, so gh works without `gh auth login`
 # (docs/build/08 §8.3). The wrapper itself is COPY'd with the frequently changing COPYs at the end.
-ARG GH_VERSION=2.106.1
+ARG GH_VERSION=2.107.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64|arm64) gharch="$arch" ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -427,7 +427,7 @@ RUN /usr/local/libexec/jira version
 # ships an npm-shrinkwrap.json that pins its dependency tree. /usr/local/libexec/confluence links
 # to its bin and /usr/local/bin/confluence is the transparent-auth wrapper
 # (confluence-auth-wrapper.sh). Bump CONFLUENCE_CLI_VERSION to upgrade (docs/build/08 §8.4.3).
-ARG CONFLUENCE_CLI_VERSION=2.31.4
+ARG CONFLUENCE_CLI_VERSION=2.31.5
 RUN set -eux; \
     npm install -g --prefix /usr/local/lib/confluence-cli "confluence-cli@${CONFLUENCE_CLI_VERSION}"; \
     install -d /usr/local/libexec; \
@@ -502,9 +502,9 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CLAUDE_CODE_VERSION=2.1.341
 ARG OPENCODE_VERSION=2.5.1
-ARG CODEX_VERSION=0.175.0
+ARG CODEX_VERSION=0.177.1
 ARG COPILOT_VERSION=1.0.124
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
@@ -583,9 +583,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.04-3564be9
-ARG CURSOR_SHA256_X64=49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68
-ARG CURSOR_SHA256_ARM64=53792978c23e6fdd50f7153908a3e0a4afa41d861026c16fd745959eaaf5ee44
+ARG CURSOR_VERSION=2026.12.10-bbb5732
+ARG CURSOR_SHA256_X64=05cc4609d415b89d2ef087739d98c08c1cef8e01f96ffaf8ead766bab7794df5
+ARG CURSOR_SHA256_ARM64=867102a8c063f1dff9333c443eb7f04a4c3a446bae9a4f03227d63afa70395cc
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -624,9 +624,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.10.0
-ARG KIRO_SHA256_X64=7b61b4467ae578a2211cdedc3a780bb710867dcec6c456ce7fd46fe703c9d0fe
-ARG KIRO_SHA256_ARM64=f2f677c57253b20528d3d55b836fa7cc21a7434b352afb9eb2e5368f399b2fdb
+ARG KIRO_VERSION=3.10.2
+ARG KIRO_SHA256_X64=5247f4bbef326c63afdb97f333f46477f49cb3e746df85cf331c1aae741a5d59
+ARG KIRO_SHA256_ARM64=1d6f51c73d53923ba79244f9deade5331fddcd481de794c04b9d4505c0365b33
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
