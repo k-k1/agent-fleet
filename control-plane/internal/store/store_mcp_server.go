@@ -95,6 +95,7 @@ type MCPServerStore interface {
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
 	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
 	AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (revision int64, err error)
+	ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (revision int64, err error)
 	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
@@ -125,6 +126,19 @@ var ErrMCPServerAdoptClient = errors.New("MCP server definition's client is regi
 // or supplied by each member: the catalog's connection test ran without them, and their values
 // were given for the old address, so they never follow the definition to a new one.
 var ErrMCPServerAdoptHeaders = errors.New("MCP server definition carries headers")
+
+// ErrMCPServerNotPinnedOAuth means an issuer confirmation names a definition that is not pinned to
+// an OAuth issuer at its own URL: one never distributed, one pinned to no OAuth, or one whose
+// reference is stale (another URL than the definition's).
+var ErrMCPServerNotPinnedOAuth = errors.New("MCP server definition is not pinned to an OAuth issuer")
+
+// ErrMCPServerIssuerNotPending means an issuer confirmation names another issuer than the one the
+// definition holds as reported changed, or the definition holds none.
+var ErrMCPServerIssuerNotPending = errors.New("MCP server definition's issuer change is not pending")
+
+// ErrMCPServerNotTenantAdmin means the write's actor no longer administers the tenant when the
+// write runs: demoted, removed, or no longer a platform operator.
+var ErrMCPServerNotTenantAdmin = errors.New("actor is not an administrator of the tenant")
 
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
@@ -516,4 +530,105 @@ func (s *SQL) AdoptMCPServerCatalog(ctx context.Context, a MCPServerAdopt) (int6
 		return 0, err
 	}
 	return next, tx.Commit()
+}
+
+// MCPServerIssuerConfirm is one administrator's confirmation of a pinned definition's reported
+// issuer change: Issuer replaces the pin, at Revision, while it is still the pending one and
+// ActorID still administers the tenant. Audit is written in the same transaction.
+type MCPServerIssuerConfirm struct {
+	TenantID, ID string
+	Revision     int64
+	Issuer       string
+	ActorID      string
+	UpdatedAt    string
+	Audit        AuditLog
+}
+
+// ConfirmMCPServerCatalogIssuer moves a pinned definition's issuer to c.Issuer and ends the pending
+// change, in one transaction, and answers the new revision. Refused, with nothing written: a
+// definition that is gone (ErrMCPServerNotFound), was saved since c.Revision (ErrMCPServerChanged),
+// is not pinned to an OAuth issuer at its own URL (ErrMCPServerNotPinnedOAuth), holds another
+// pending issuer or none (ErrMCPServerIssuerNotPending), or has a registered client at another
+// issuer than c.Issuer (ErrMCPServerAdoptClient), which the pin would then never match. An actor
+// who no longer administers the tenant is refused too (ErrMCPServerNotTenantAdmin): the role is
+// read here, under a lock a demotion has to wait for, so a demotion either commits first and is
+// seen, or commits after this write. The audit row commits or rolls back with the pin.
+func (s *SQL) ConfirmMCPServerCatalogIssuer(ctx context.Context, c MCPServerIssuerConfirm) (int64, error) {
+	tx, err := s.beginMCPServerWrite(ctx, c.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := s.tenantAdminFence(ctx, tx, c.ActorID, c.TenantID); err != nil {
+		return 0, err
+	}
+	var (
+		revision                        int64
+		registry, catURL, url, auth     string
+		noOAuth                         bool
+		pending, clientID, clientIssuer string
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT revision, catalog_registry, catalog_url, url, auth, catalog_no_oauth<>0, catalog_issuer_pending,
+		   oauth_client_id, oauth_issuer FROM mcp_server WHERE tenant_id=? AND id=?`,
+		c.TenantID, c.ID).Scan(&revision, &registry, &catURL, &url, &auth, &noOAuth, &pending, &clientID, &clientIssuer)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrMCPServerNotFound
+	case err != nil:
+		return 0, err
+	case revision != c.Revision:
+		return 0, ErrMCPServerChanged
+	case registry == "" || noOAuth || auth != "oauth" || catURL != url:
+		return 0, ErrMCPServerNotPinnedOAuth
+	case pending == "" || pending != c.Issuer:
+		return 0, ErrMCPServerIssuerNotPending
+	case clientID != "" && clientIssuer != c.Issuer:
+		return 0, ErrMCPServerAdoptClient
+	}
+	var next int64
+	err = tx.QueryRowContext(ctx,
+		`UPDATE mcp_server SET catalog_issuer=?, catalog_issuer_pending='', revision=revision+1, updated_at=?
+		 WHERE tenant_id=? AND id=? AND revision=?
+		 RETURNING revision`,
+		c.Issuer, c.UpdatedAt, c.TenantID, c.ID, c.Revision).Scan(&next)
+	if err != nil {
+		return 0, err
+	}
+	if err := insertAuditRow(ctx, tx, c.Audit); err != nil {
+		return 0, err
+	}
+	return next, tx.Commit()
+}
+
+// tenantAdminFence refuses, inside tx, an actor who is neither a platform operator nor an active
+// administrator of the tenant. On Postgres the rows read are locked FOR SHARE, so a concurrent
+// role or status change waits for tx; SQLite's tx already holds the database writer lock.
+func (s *SQL) tenantAdminFence(ctx context.Context, tx *sqlTx, actorID, tenantID string) error {
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+	}
+	var role string
+	err := tx.QueryRowContext(ctx, `SELECT role FROM identity WHERE id=?`+lock, actorID).Scan(&role)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrMCPServerNotTenantAdmin
+	case err != nil:
+		return err
+	case role == "super_admin":
+		return nil
+	}
+	var mrole, status string
+	err = tx.QueryRowContext(ctx, `SELECT role, status FROM membership WHERE identity_id=? AND tenant_id=?`+lock,
+		actorID, tenantID).Scan(&mrole, &status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrMCPServerNotTenantAdmin
+	case err != nil:
+		return err
+	case mrole != "tenant_admin" || status != "active":
+		return ErrMCPServerNotTenantAdmin
+	}
+	return nil
 }
