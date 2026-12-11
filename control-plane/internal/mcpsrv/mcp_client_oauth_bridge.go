@@ -300,6 +300,11 @@ func (a ServerAPI) resourcesOfClient(ctx context.Context, mv store.MembershipVie
 	if !others {
 		return true
 	}
+	// row was read before the list below, and may be gone from it (removed in between, with a
+	// plain row left at its URL): the pinned row asked through is refused on its own account.
+	if row.Catalog.Registry != "" {
+		return false
+	}
 	rows, err := a.store.ListMCPServers(ctx, mv.TenantID)
 	if err != nil {
 		return false

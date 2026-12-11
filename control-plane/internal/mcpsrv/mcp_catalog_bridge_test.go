@@ -423,3 +423,27 @@ func TestPinnedDefinitionEditIsRefusedAndOldGrantsStayExact(t *testing.T) {
 		t.Fatalf("after removal: %d %s, sent %v", w.Code, w.Body, as.sent)
 	}
 }
+
+// The row a request came through is read before the tenant's list: a pinned row removed in
+// between, with a plain twin left at its URL and a plain peer, still refuses the set it was asked
+// for on its own account.
+func TestSharedSetThroughAPinnedRowReadBeforeItsRemoval(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	realm := "https://as.example.com/realm"
+	const pinnedURL, peerURL = "https://pinned.example.com/mcp", "https://plain.example.com/mcp"
+	pinnedPeerRow(t, a, ctx, "pinned", "pinned", pinnedURL, realm, realm)
+	pinnedPeerRow(t, a, ctx, "twin", "twin", pinnedURL, realm, "")
+	pinnedPeerRow(t, a, ctx, "plain", "plain", peerURL, realm, "")
+	read, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "pinned")
+	if err := a.store.DeleteMCPServer(ctx, "tenant-a", "pinned"); err != nil {
+		t.Fatal(err)
+	}
+	mv := store.MembershipView{MembershipID: "m1", TenantID: "tenant-a"}
+	if a.resourcesOfClient(ctx, mv, read, []string{pinnedURL, peerURL}) {
+		t.Fatal("a set was admitted for a pinned row read before its removal")
+	}
+	twin, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "twin")
+	if !a.resourcesOfClient(ctx, mv, twin, []string{pinnedURL, peerURL}) {
+		t.Fatal("the plain twin's own set is refused once the pinned row is gone")
+	}
+}
