@@ -34,6 +34,30 @@ func dropSummary(ds []HeldDrop) []string {
 	return out
 }
 
+func TestUnconfirmedStartRestoresOnlyInANewQueue(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	q.Accept(TurnInput{Prompt: "retry", ClientMessageID: "cm-retry"})
+	head := q.Take()
+	if !q.Commit(head) {
+		t.Fatal("could not commit the input")
+	}
+	start := UnconfirmedStart{SessionID: "session", CommandID: "command"}
+	q.SaveUnconfirmedStart(head, &start)
+	if !q.RetryUnconfirmedStart(head) {
+		t.Fatal("could not requeue the input")
+	}
+	if restored := q.RestoreUnconfirmedStart(); restored != nil || q.Head() != nil {
+		t.Fatalf("a second resume restored an input already queued: %+v", restored)
+	}
+	sameIDs(t, "queue after a second resume", q.Items(), head.ID())
+
+	restarted := NewTurnQueue(q.name, q.ledger, LedgerAtAccept)
+	restored := restarted.RestoreUnconfirmedStart()
+	if restored == nil || *restored != start || restarted.Head().In.Origin != head.In.Origin {
+		t.Fatalf("restart restored record = %+v, head = %+v, want the original command and origin", restored, restarted.Head())
+	}
+}
+
 // #1257: operator and scheduled prompts queued behind a turn survive teardown like peer
 // messages, and come back in one FIFO with them, in accept order, with their origin, their
 // schedule and a queue-time mark. The member's own input is still not held.

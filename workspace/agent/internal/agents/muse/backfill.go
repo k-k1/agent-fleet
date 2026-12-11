@@ -7,6 +7,36 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 )
 
+// reconcileQueuedStartLocked uses the original session's fold before the new pump can start.
+// Only a whole history can show absence. A partial history can still prove receipt.
+func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, whole bool, terminals ...*msp.LastTurn) {
+	start := h.unconfirmed
+	if start == nil || start.SessionID != sid {
+		return
+	}
+	match := func(it msp.Item) bool {
+		return str(it.TurnID) == start.CommandID ||
+			(it.Kind == msp.ItemKindUserMessage && str(it.CommandID) == start.CommandID)
+	}
+	received := slices.ContainsFunc(terminals, func(last *msp.LastTurn) bool {
+		return last != nil && last.TurnID == start.CommandID
+	}) ||
+		slices.ContainsFunc(items, match) ||
+		slices.ContainsFunc(h.held, func(it heldItem) bool { return match(it.Item) })
+	if !received && !whole {
+		return
+	}
+	h.unconfirmed = nil
+	t := h.tq().Head()
+	if received {
+		h.tq().ResolveUnconfirmedStart(t)
+		h.tq().Settle(t)
+	} else if h.tq().RetryUnconfirmedStart(t) {
+		// MSP derives the turn ID from this idempotency key. A retry is the same command.
+		h.retryInput, h.retryCommand = t.ID(), start.CommandID
+	}
+}
+
 // The mirror (transcript.go) is written from the live item stream, so a turn that ran while
 // the Agent was not listening — it died mid-turn, and the host finished the turn without it —
 // is missing from it although the host still has it. A resume is the first moment AF can ask,
@@ -36,18 +66,18 @@ func historyItems(hist msp.SessionHistory) ([]msp.Item, bool) {
 //
 // whole says the history that answered carries everything: an anchored snapshot leaves out what
 // came before its compaction anchor, so only inline and snapshot can say nothing is missing.
-func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.SessionHistory) (items []msp.Item, whole, ok bool) {
+func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.SessionHistory) (items []msp.Item, whole, ok bool, readLast *msp.LastTurn) {
 	if items, ok := historyItems(hist); ok {
-		return items, wholeHistory(hist), true
+		return items, wholeHistory(hist), true, nil
 	}
 	exclude := false
 	var res msp.SessionReadResult
 	if err := cl.CallInto(msp.MethodSessionRead, msp.SessionReadParams{SessionID: sid, ExcludeItems: &exclude}, callTimeout, &res); err != nil {
 		log.Printf("muse: %s: session/read for the resume backfill: %v", h.name, err)
-		return nil, false, false
+		return nil, false, false, nil
 	}
 	items, ok = historyItems(res.History)
-	return items, ok && wholeHistory(res.History), ok
+	return items, ok && wholeHistory(res.History), ok, res.LastTurn
 }
 
 func wholeHistory(hist msp.SessionHistory) bool {

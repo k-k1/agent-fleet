@@ -64,7 +64,9 @@ func queuedTurnAllowed(name string) bool {
 // Control Plane call goes on its own goroutine.
 func noteHeldDropped(d agents.HeldDrop) {
 	chatx.MarkInstrNotRun(d.Session, d.Instr, d.Reason)
-	if d.Schedule.ID == "" {
+	// A retry can be abandoned after the original started. The schedule's fired
+	// record stays until there is evidence the run did not execute.
+	if d.Schedule.ID == "" || d.Reason == agents.DropDeliveryUnconfirmed {
 		return
 	}
 	scheduleNotRuns.Add(1)

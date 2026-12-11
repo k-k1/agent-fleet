@@ -63,7 +63,7 @@ func TestAbortManagedStopsATurnStillStarting(t *testing.T) {
 	p := nextStart(t, starts)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		h.mu.Lock()
-		startingOnly := h.starting != "" && !h.running && !h.calling
+		startingOnly := h.starting != "" && !h.running && h.startDone == nil
 		h.mu.Unlock()
 		if startingOnly {
 			break

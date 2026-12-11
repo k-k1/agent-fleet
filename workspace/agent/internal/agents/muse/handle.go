@@ -90,9 +90,14 @@ type threadHandle struct {
 	// turn/started (measured on 1.4.0: ~30 ms apart), and a turn/start sent in that gap lands in
 	// the host's own queue (disposition "queued"), which this driver neither shows nor stops.
 	starting string
-	// calling is set while the head's turn/start call is out: a host lost meanwhile leaves the
-	// head to the caller, whose call fails with ErrClosed.
-	calling bool
+	// startDone lets a replacement host wait for the old turn/start verdict before reading
+	// history. A turn can finish before its ACK, so Head alone cannot guard a second start.
+	startDone chan struct{}
+	// unconfirmed is still the committed head until the original session's history settles it.
+	unconfirmed         *agents.UnconfirmedStart
+	unconfirmedReported bool
+	// Requeue creates a new Taken. Match its client message ID before reusing the MSP ID.
+	retryInput, retryCommand string
 	// parked is set while a pump refused by a move waits for lifegate.Reopen, so the pumps
 	// refused meanwhile do not each register a callback.
 	parked   bool
@@ -180,8 +185,11 @@ func (h *threadHandle) tq() *agents.TurnQueue {
 // spawn starts the host, runs the handshake and starts or reloads the muse session.
 func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 	h.mu.Lock()
-	contributor := h.contributor
+	contributor, startDone := h.contributor, h.startDone
 	h.mu.Unlock()
+	if startDone != nil {
+		<-startDone
+	}
 	cmd := exec.Command(Bin(), serveArgs(contributor)...)
 	cmd.Dir = h.dir
 	// One host per session: this puts the name in the model's own shell as well, the way a
@@ -253,8 +261,20 @@ func (h *threadHandle) spawn(st agents.ThreadSettings) error {
 		return errors.New("muse serve exited while opening the session")
 	}
 	h.alive = true
-	h.state = agents.TurnCompleted
+	reportUnconfirmed := false
+	if !h.running {
+		h.state = agents.TurnCompleted
+		if h.unconfirmed != nil {
+			h.state = agents.TurnFailed
+			reportUnconfirmed = !h.unconfirmedReported
+			h.unconfirmedReported = true
+		}
+	}
 	h.mu.Unlock()
+	if reportUnconfirmed {
+		h.reportStartFailure(agents.ErrDeliveryUnconfirmed.Error() +
+			". The queued input is held. Stop it to continue with the rest of the queue.")
+	}
 	go h.pump() // what a lost host left queued, in order, ahead of whatever Resume is for
 	return nil
 }
@@ -290,6 +310,11 @@ func (h *threadHandle) sessionConfig() *msp.SessionConfig {
 // start rather than leaving the slot dead — losing the history is bad, refusing to launch is
 // worse, and the old session.jsonl is still on disk either way.
 func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) error {
+	h.mu.Lock()
+	if h.unconfirmed == nil {
+		h.unconfirmed = h.tq().RestoreUnconfirmedStart()
+	}
+	h.mu.Unlock()
 	if prev, ok := readSession(h.slotSid); ok && prev.ID != "" {
 		h.holdItems()
 		defer h.releaseItems()
@@ -316,8 +341,9 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			}, callTimeout, &res)
 		}
 		if err == nil {
-			items, full, ok := h.resumeHistory(cl, prev.ID, res.History)
+			items, full, ok, readLast := h.resumeHistory(cl, prev.ID, res.History)
 			h.mu.Lock()
+			h.reconcileQueuedStartLocked(prev.ID, items, full, res.LastTurn, readLast)
 			h.sid, h.path = prev.ID, prev.Path
 			h.setModelLocked(res.Session.ModelID)
 			h.rebuildBgLocked(items)
@@ -451,16 +477,11 @@ func (h *threadHandle) hostLost(cl *msp.Client) {
 	// The queue stays: the next Resume respawns the host and spawn drains it, in order. The
 	// head's turn, if it had one, died with the host. A head the host admitted but never
 	// started goes back to the front for the respawn, unless a stop was waiting for it. A head
-	// whose turn/start is still out is left to the caller, whose call fails with ErrClosed.
-	if t := h.tq().Head(); t != nil && !h.calling {
-		if h.starting != "" {
-			h.tq().Requeue(t)
-		} else {
-			h.tq().Settle(t)
-		}
+	// whose turn/start is still out is left to the caller, including its command identity.
+	if h.startDone == nil && h.unconfirmed == nil {
+		h.settleDisconnectedStartLocked()
 	}
 	h.alive, h.running, h.cl = false, false, nil
-	h.starting = ""
 	h.sentImages = nil // nothing this host was sent can be echoed any more
 	h.bg = nil         // its tasks went with it; a resume rebuilds from the next host's fold
 	h.streaming = nil  // fragments of items the dead host will never complete
@@ -471,6 +492,18 @@ func (h *threadHandle) hostLost(cl *msp.Client) {
 		agents.MarkTurnEnd(h.slotSid, agents.TurnAborted)
 		h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnAborted})
 	}
+}
+
+// settleDisconnectedStartLocked handles a known ACK when the host is gone. Caller holds h.mu.
+func (h *threadHandle) settleDisconnectedStartLocked() {
+	if t := h.tq().Head(); t != nil {
+		if h.starting != "" {
+			h.tq().Requeue(t)
+		} else {
+			h.tq().Settle(t)
+		}
+	}
+	h.starting = ""
 }
 
 // --- notifications -----------------------------------------------------------
@@ -502,6 +535,12 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		// stop that found it committed left the delivery to this point.
 		stop := false
 		var run *agents.TurnInput
+		if h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID &&
+			(p.CommandID == h.unconfirmed.CommandID || p.TurnID == h.unconfirmed.CommandID) {
+			h.starting = h.unconfirmed.CommandID
+			h.tq().ResolveUnconfirmedStart(h.tq().Head())
+			h.unconfirmed = nil
+		}
 		if h.starting != "" && (p.CommandID == "" || p.CommandID == h.starting || p.TurnID == h.starting) {
 			h.starting = ""
 			if t := h.tq().Head(); t != nil {
@@ -886,6 +925,10 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	if p.TurnID != "" && p.TurnID == h.starting {
 		h.starting = "" // ended before it was ever reported started
 	}
+	if h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID && p.TurnID == h.unconfirmed.CommandID {
+		h.tq().ResolveUnconfirmedStart(h.tq().Head())
+		h.unconfirmed = nil
+	}
 	h.settleHeadLocked()
 	h.dropResumedLocked(true)
 	h.running, h.state, h.turnID = false, st, ""
@@ -909,7 +952,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 // for its turn/started (a completion of a turn this handle did not start, ahead of it in the
 // host's queue) stays. Caller holds h.mu.
 func (h *threadHandle) settleHeadLocked() {
-	if t := h.tq().Head(); t != nil && h.starting == "" {
+	if t := h.tq().Head(); t != nil && h.starting == "" && h.unconfirmed == nil {
 		h.tq().Settle(t)
 	}
 }
@@ -1122,7 +1165,7 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 	// Behind a running turn, a turn/start still out, or older queued input: it waits. The last
 	// case is a queue a lost host left behind; checking only running would let this input start
 	// at once, ahead of it.
-	if running || h.tq().Head() != nil || h.tq().Len() > 1 {
+	if running || h.startDone != nil || h.tq().Head() != nil || h.tq().Len() > 1 {
 		h.mu.Unlock()
 		// Not on this goroutine: the caller holds the session's lease, and the pump takes one of
 		// its own, which queues behind a waiting move that waits for the caller's.
@@ -1153,8 +1196,13 @@ func (h *threadHandle) commitLocked(t *agents.Taken) (string, bool) {
 	if !h.tq().Commit(t) {
 		return "", false
 	}
-	h.starting = msp.NewCommandID()
-	h.calling = true
+	if h.retryInput != "" && h.retryInput == t.ID() {
+		h.starting = h.retryCommand
+	} else {
+		h.starting = msp.NewCommandID()
+	}
+	h.retryInput, h.retryCommand = "", ""
+	h.startDone = make(chan struct{})
 	return h.starting, true
 }
 
@@ -1164,7 +1212,6 @@ func (h *threadHandle) commitLocked(t *agents.Taken) (string, bool) {
 func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
 	disp, err := h.startTurn(t.In, id)
 	h.mu.Lock()
-	h.calling = false
 	var stop bool
 	redirectTo, redirect := "", false
 	if err == nil && h.starting == id {
@@ -1185,6 +1232,15 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 			}
 		}
 	}
+	if err == nil {
+		if !h.alive {
+			h.settleDisconnectedStartLocked()
+		}
+		h.finishStartLocked()
+		if h.canTakeLocked() {
+			go h.pump()
+		}
+	}
 	h.mu.Unlock()
 	if stop {
 		_ = h.interruptTurn("")
@@ -1195,34 +1251,56 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 	return disp == msp.TurnStartDispositionQueued, err
 }
 
-// startFailed settles the head after its turn/start failed. requeue puts it back at the front
-// when the host went away with it, for the respawn to start. started reports that the turn
-// exists after all (turn/started arrived before the error): its completion settles it.
-func (h *threadHandle) startFailed(t *agents.Taken, id string, err error, requeue bool) (started bool) {
+// finishStartLocked releases the start slot. Caller holds h.mu.
+func (h *threadHandle) finishStartLocked() {
+	close(h.startDone)
+	h.startDone = nil
+}
+
+// startFailed resolves a failed start. A pumped input whose ACK was lost on disconnect stays
+// committed until resume can check the original session. It reports whether to surface a
+// failure to the member who already got the queued acknowledgement.
+func (h *threadHandle) startFailed(t *agents.Taken, id string, err error, fromPump bool) (report bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// A turn that did not start never echoes a userMessage, and a requeued one goes out again
-	// under a new commandId, so this id's images would never be collected.
 	defer func() {
-		if !started {
-			delete(h.sentImages, id)
+		h.finishStartLocked()
+		// A completion may have arrived while the call was still out and left work behind it.
+		// A live refusal is reported by the caller before it moves on.
+		if !report && h.canTakeLocked() {
+			go h.pump()
 		}
 	}()
 	if h.tq().Head() != t {
+		delete(h.sentImages, id)
 		return false
 	}
 	hostGone := !h.alive || h.cl == nil || errors.Is(err, msp.ErrClosed)
-	if h.starting != id && !hostGone {
-		return true
+	if h.starting != id {
+		if hostGone {
+			h.tq().Settle(t)
+		}
+		return false // turn/started already proved delivery
 	}
-	if h.starting == id {
-		h.starting = ""
-	}
-	if hostGone && requeue {
-		h.tq().Requeue(t) // false: a stop was waiting for it, and it is not sent again
+	delete(h.sentImages, id)
+	h.starting = ""
+	if hostGone && fromPump {
+		if !errors.Is(err, msp.ErrAckLost) {
+			h.tq().Requeue(t)
+		} else if h.tq().StopPending() {
+			h.tq().DiscardUnconfirmedStart(t, nil)
+		} else {
+			h.unconfirmed = &agents.UnconfirmedStart{SessionID: h.sid, CommandID: id}
+			h.unconfirmedReported = false
+			h.tq().SaveUnconfirmedStart(t, h.unconfirmed)
+		}
 		return false
 	}
 	h.tq().Settle(t)
+	if fromPump && !hostGone {
+		h.state = agents.TurnFailed
+		return true
+	}
 	return false
 }
 
@@ -1314,11 +1392,9 @@ func (h *threadHandle) noteImages(id string, images []string) {
 // any time: while a turn runs or a start is out it does nothing.
 //
 // Each entry gets a lease of its own on the session's lifecycle gate (ADR 0115 decision 11.1),
-// taken before it leaves the queue and held until turn/start is answered (or the entry is back
-// in the queue). From the answer the host holds the input: as a turn, joined to the running one,
-// or in the host's own queue behind a running turn, and a source with a running turn cannot be
-// moved. So a move finds every accepted entry either with the host or still queued, where its
-// snapshot reads it.
+// taken before it leaves the queue and held until its start is settled or awaiting reconciliation.
+// An unconfirmed start keeps the head committed, so a move cannot capture an input whose host
+// may already hold it.
 func (h *threadHandle) pump() {
 	for {
 		// Most calls find a turn running or nothing queued; they return without the gate, which
@@ -1333,7 +1409,7 @@ func (h *threadHandle) pump() {
 			return
 		}
 		h.mu.Lock()
-		if !h.alive || h.cl == nil || h.running || h.tq().Head() != nil {
+		if !h.canTakeLocked() {
 			h.mu.Unlock()
 			lease.Release()
 			return
@@ -1355,33 +1431,41 @@ func (h *threadHandle) pump() {
 			lease.Release()
 			return
 		}
-		h.mu.Lock()
-		hostGone := !h.alive || h.cl == nil || errors.Is(err, msp.ErrClosed)
-		h.mu.Unlock()
-		// The host went away with the input: it goes back to the head of the queue for the
-		// respawn to start, rather than being lost to a crash nobody saw.
-		started := h.startFailed(t, id, err, true)
+		report := h.startFailed(t, id, err, true)
 		lease.Release()
-		if started || hostGone {
-			return // or the turn started after all (a late ack); its completion pumps the rest
+		if !report {
+			return
 		}
 		// Refused by a live host: resending the same input would be refused again, so it is
 		// dropped — but as a failed turn the member can see, not a log line — and the queue
 		// moves on.
 		log.Printf("muse: %s: queued turn failed to start: %v", h.name, err)
-		h.mu.Lock()
-		h.state = agents.TurnFailed
-		h.mu.Unlock()
-		agents.MarkTurnEndErr(h.slotSid, agents.TurnFailed, err.Error())
-		h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnFailed})
+		h.reportStartFailure(err.Error())
 	}
+}
+
+func (h *threadHandle) reportStartFailure(failure string) {
+	agents.MarkTurnEndErr(h.slotSid, agents.TurnFailed, failure)
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnFailed})
 }
 
 // canTake reports whether pump would take an entry now.
 func (h *threadHandle) canTake() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.alive && h.cl != nil && !h.running && h.tq().Head() == nil && h.tq().Len() > 0
+	return h.canTakeLocked()
+}
+
+func (h *threadHandle) canTakeLocked() bool {
+	if !h.alive || h.cl == nil || h.running || h.startDone != nil || h.tq().Head() != nil || h.tq().Len() == 0 {
+		return false
+	}
+	select {
+	case <-h.cl.Closed():
+		return false
+	default:
+		return true
+	}
 }
 
 // parkForMove stops a pump that a move refused, leaving its input queued for the move's
@@ -1549,16 +1633,19 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	turnID, running := h.turnID, h.running
 	out := h.tq().Interrupt(opts, running)
 	pending := out.Head == agents.HeadStopPending
+	stoppedUnconfirmed := !teardown && pending && h.unconfirmed != nil && (!running || out.Result.Stop != agents.StopFirst)
+	if stoppedUnconfirmed {
+		out.Result.Discard = h.tq().DiscardUnconfirmedStart(h.tq().Head(), out.Result.Discard)
+		h.unconfirmed = nil
+	}
 	if pending && running && out.Result.Stop == agents.StopFirst {
-		// The head's turn/start is out while a turn already runs on the host, so the host will
-		// queue it behind that turn: this first stop is the running turn's, delivered below, and
-		// the head continues. Holding it now takes the pending stop off it, so neither its
-		// "queued" answer (launch's redirect) nor its turn/started delivers the same stop again.
+		// The head is waiting behind the running turn. Holding it lifts the pending stop
+		// from the head so the first stop goes to the running turn below.
 		if t := h.tq().Head(); t != nil && h.tq().Hold(t, true) {
 			pending = false
 		}
 	}
-	cancelled := out.Head == agents.HeadCancelled && !running
+	cancelled := (out.Head == agents.HeadCancelled || stoppedUnconfirmed) && !running
 	switch {
 	case cancelled:
 		h.state = agents.TurnCancelled
@@ -1567,9 +1654,11 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	}
 	h.mu.Unlock()
 	if cancelled {
-		// Accepted into an idle host but not yet taken by the pump: the input was the turn being
-		// started, it never becomes one, and there is nothing on the host to interrupt.
+		// Stopping the waiting input lets the pump proceed when the host is idle.
 		h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
+		if stoppedUnconfirmed {
+			go h.pump()
+		}
 		return out.Result, nil
 	}
 	if pending && !running {

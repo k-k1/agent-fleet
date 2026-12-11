@@ -203,6 +203,23 @@ func TestNotRunReportCard(t *testing.T) {
 	}
 }
 
+func TestAbandonedQueuedRetryReportsUnconfirmedDelivery(t *testing.T) {
+	m, _, conv := ledgerFixture(t, "slot81")
+	var cs countingSink
+	rc, clock := newFakeReconciler(t, reportTickDefault, cs.sink)
+
+	id := AddInstruction(m.Name, conv, "operator")
+	if !MarkInstrNotRun(m.Name, id, agents.DropDeliveryUnconfirmed) {
+		t.Fatal("the abandoned retry was not recorded")
+	}
+	clock.waitSweep(t, rc)
+	rows := ReadInstrRows(m.Name)
+	if got := cs.callsSnapshot(); len(got) != 1 || got[0] != reportKindUnconfirmed+":" ||
+		len(rows) != 1 || rows[0].State != instrUnconfirmed {
+		t.Fatalf("reports = %v, rows = %+v, want one unconfirmed delivery", got, rows)
+	}
+}
+
 // A send that fails withdraws the row it was given, and only that row.
 func TestWithdrawInstruction(t *testing.T) {
 	m, _, conv := ledgerFixture(t, "slot73")

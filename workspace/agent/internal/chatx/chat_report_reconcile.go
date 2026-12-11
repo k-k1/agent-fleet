@@ -985,6 +985,8 @@ func (rc *reportReconciler) reportNotRun(name string, open []instrRow, held map[
 	for _, r := range open {
 		kind, reason, state := reportKindNotRun, r.Dropped, instrNotRun
 		switch {
+		case r.Dropped == agents.DropDeliveryUnconfirmed:
+			kind, reason, state = reportKindUnconfirmed, "", instrUnconfirmed
 		case r.Dropped != "":
 		case sentByGoneAgent(r) && held[r.ID]:
 			MarkInstrSent(name, r.ID)
