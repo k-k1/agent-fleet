@@ -17,7 +17,7 @@ import (
 
 var testCatalogRef = store.MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/hosted",
 	Version: "1.2.0", RemoteIndex: 1, URL: bridgeResource, Issuer: "https://as.example.com/realm",
-	VerdictAt: "2026-12-01T00:00:00Z"}
+	VerdictAt: "2026-12-01T00:00:00Z", PinGen: 1}
 
 // catalogAdmin is a ServerAPI whose admin is tenant-a's, with row s1 pinned by the catalog.
 func catalogAdmin(t *testing.T) (ServerAPI, context.Context) {
@@ -68,7 +68,7 @@ func TestCatalogRefRoundTripsAndIsDistributed(t *testing.T) {
 	rec := httptest.NewRecorder()
 	a.Distribute(rec, httptest.NewRequest(http.MethodGet, "/internal/mcp-servers", nil), store.MembershipView{TenantID: "tenant-a"})
 	want := `"catalogRef":{"registry":"https://registry.example","name":"io.example/hosted","version":"1.2.0","remoteIndex":1,` +
-		`"url":"https://m.example.com/mcp","issuer":"https://as.example.com/realm","verdictAt":"2026-12-01T00:00:00Z"}`
+		`"url":"https://m.example.com/mcp","issuer":"https://as.example.com/realm","verdictAt":"2026-12-01T00:00:00Z","pinGen":1}`
 	if !strings.Contains(rec.Body.String(), want) {
 		t.Fatalf("distribution: %s", rec.Body)
 	}

@@ -255,6 +255,11 @@ type EndedOAuth struct {
 	// group's grant is not used for it any more (grantApplies) and keeps serving the group. No
 	// sign-in ends: those prepared before the poll ended with its generation (fetchTenant).
 	IssuerMoved bool
+	// Pinned: the definition was catalog-pinned (tenantPinned). Its Removed grants are retired
+	// without a revocation: an unsigned poll is no confirmation of the pin (keepCatalogPins can
+	// put the cached one back into it), and the revocation would send the refresh token and the
+	// client's credentials to an authorization server the pin may have left (catalog_pin.go).
+	Pinned bool
 	// Removed are, for a definition with a catalog reference before or after the change, the own
 	// grants the poll ended, chosen when it applied the change and retired with the set it wrote
 	// (tenantCache.Retired): they serve nothing from then on, across a later poll and a restart
@@ -281,14 +286,15 @@ func endedOAuth(prev, next []ServerDef) []EndedOAuth {
 			continue
 		}
 		n, ok := now[p.ID]
+		pinned := tenantPinned(p)
 		if !ok || n.Auth != AuthOAuth || !sameURL(n.URL, p.URL) || !reflect.DeepEqual(n.OAuthClient, p.OAuthClient) {
 			g := grantGroup(p)
 			out = append(out, EndedOAuth{ID: p.ID, Group: g, GroupGone: g != "" && !groups[g],
-				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil)})
+				Catalog: p.CatalogRef != nil || (ok && n.CatalogRef != nil), Pinned: pinned})
 			continue
 		}
 		if r := n.CatalogRef; r != nil && catalogIssuerMoved(p.CatalogRef, r) {
-			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true})
+			out = append(out, EndedOAuth{ID: p.ID, Catalog: true, IssuerMoved: true, Pinned: pinned})
 		}
 	}
 	return out
@@ -311,7 +317,9 @@ func EndTenantSignIn(ctx context.Context, e EndedOAuth) error {
 		// The grants were chosen and taken out when the poll applied the change: a sign-in made
 		// since is the definition's new one and stays, and so does one open now.
 		for _, g := range e.Removed {
-			revokeUnstored(ctx, g)
+			if !e.Pinned {
+				revokeUnstored(ctx, g)
+			}
 		}
 	} else if _, err := disconnectWhere(ctx, e.ID, "", own); err != nil {
 		return err
@@ -465,7 +473,9 @@ func endingGrants(ended []EndedOAuth, next []ServerDef) (map[string][]secrets.MC
 			if _, member := grantMember(&g, e.ID); !member || g.Group != "" {
 				continue
 			}
-			if !e.IssuerMoved || !pinAllows(d, g.Issuer) {
+			// A grant of another pin generation goes even at an issuer the new pin allows: the
+			// pin moved away and back, and the grant is of the first visit (catalog_pin.go).
+			if !e.IssuerMoved || !pinAllows(d, g.Issuer) || (tenantPinned(d) && g.CatalogPinGen != d.CatalogRef.PinGen) {
 				out[e.ID] = append(out[e.ID], g)
 			}
 		}

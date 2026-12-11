@@ -102,7 +102,7 @@ func TestDistributeStoresTheRegistrysRemoteWithTheProbedIssuer(t *testing.T) {
 	}
 	r := rows[0]
 	want := store.MCPServerCatalog{Registry: mcpcatalog.DefaultRegistryURL, Name: "notion.com/mcp", Version: "1.0.0",
-		URL: "https://mcp.notion.com/mcp", Issuer: issuer, VerdictAt: "2026-12-08T10:37:36Z"}
+		URL: "https://mcp.notion.com/mcp", Issuer: issuer, VerdictAt: "2026-12-08T10:37:36Z", PinGen: 1}
 	if r.Catalog != want || r.Name != "dist" || r.Label != "Notion" || r.URL != "https://mcp.notion.com/mcp" || r.Auth != "oauth" ||
 		r.Targets != "assistant,session" || r.Kinds != "claude,codex" || !r.Enabled || r.OAuthClientID != "" {
 		t.Fatalf("stored %+v", r)
@@ -535,6 +535,7 @@ func adoptBody(id string, extra map[string]any) string {
 // An adoption moves the same definition to the new version in one write: URL, auth and the whole
 // reference, a pending issuer change ended, the revision raised; its name and placement stay.
 func TestDistributeAdoptsInPlace(t *testing.T) {
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	before := adoptFixture(t, cp)
 	const issuer = "https://auth.example.com/new"
@@ -673,6 +674,7 @@ func setHeaders(t *testing.T, cp *fakeCP, enc string, userSecret bool) {
 
 // An adoption's confirmation stands for the definition as it was read: one saved since asks again.
 func TestDistributeAdoptionConfirmationIsBoundToTheRevision(t *testing.T) {
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	adoptFixture(t, cp)
 	cp.probe = agentAnswers(http.StatusOK, probeAnswer("https://auth.example.com/new", nil))
@@ -699,6 +701,7 @@ func TestDistributeAdoptionConfirmationIsBoundToTheRevision(t *testing.T) {
 // that would move to another authorization server, on the same host or to none, does; the same
 // issuer goes through as it is.
 func TestDistributeAdoptionConfirmsAnIssuerMove(t *testing.T) {
+	openIssuerMove(t)
 	sameVersion := func() mcpcatalog.ServerView {
 		return server("e.example/s", mcpcatalog.StatusActive, official(), "https://e.example/v1")
 	}
@@ -792,4 +795,48 @@ func TestDistributeAnswersTheIssuerComparison(t *testing.T) {
 		got.Confirm.Badge != "warning" {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
+}
+
+// With the gate closed, an adoption whose test selects another issuer than the pin, or none, is
+// refused before the confirmation and writes nothing; one that keeps the issuer still adopts.
+func TestDistributeAdoptionMovingTheIssuerIsClosed(t *testing.T) {
+	if issuerMoveOpen {
+		t.Fatal("moving a pin's issuer is open in code")
+	}
+	for name, ans := range map[string]string{
+		"another issuer": probeAnswer("https://auth.example.com/new", &yes),
+		"no OAuth":       probeAnswer("", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := newFakeCP(t)
+			before := adoptFixture(t, cp)
+			cp.probe = agentAnswers(http.StatusOK, ans)
+			w := serve(cp, fresh(version2("https://e.example/v2")), http.MethodPost, distPath, adoptBody("def-1", nil))
+			if w.Code != http.StatusServiceUnavailable || errCode(t, w) != codeIssuerConfirmClosed {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if rows := distRows(t, cp); len(rows) != 1 || rows[0].Revision != before.Revision || rows[0].Catalog != before.Catalog {
+				t.Fatalf("written: %+v", rows)
+			}
+			if a := distAudit(t, cp); len(a) != 0 {
+				t.Fatalf("audit %v", a)
+			}
+		})
+	}
+	t.Run("the same issuer", func(t *testing.T) {
+		cp := newFakeCP(t)
+		adoptFixture(t, cp)
+		cp.probe = agentAnswers(http.StatusOK, probeAnswer(oldIssuer, &yes))
+		cat := fresh(version2("https://e.example/v2"))
+		w := serve(cp, cat, http.MethodPost, distPath, adoptBody("def-1", nil))
+		if w.Code == http.StatusConflict {
+			w = serve(cp, cat, http.MethodPost, distPath, adoptBody("def-1", map[string]any{"confirm": decode[confirmAnswer](t, w).Confirm.Token}))
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if rows := distRows(t, cp); rows[0].Catalog.Version != "2.0.0" || rows[0].Catalog.Issuer != oldIssuer {
+			t.Fatalf("adopted %+v", rows[0])
+		}
+	})
 }

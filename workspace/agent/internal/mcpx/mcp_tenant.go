@@ -37,7 +37,26 @@ func StartTenantSync() {
 			syncMCPTenant("poll")
 		}
 	}()
+	// A live catalog pin that differs from the cache (mcpreg.catalogPinCheck) asks for a poll now,
+	// so the member is not refused until the next tick. At most one is waiting, and one runs per
+	// pinMovedPollGap, so a burst of refused calls is one poll.
+	kick := make(chan struct{}, 1)
+	mcpreg.SetCatalogPinMovedHook(func() {
+		select {
+		case kick <- struct{}{}:
+		default:
+		}
+	})
+	go func() {
+		for range kick {
+			syncMCPTenant("catalog pin moved")
+			time.Sleep(pinMovedPollGap)
+		}
+	}()
 }
+
+// pinMovedPollGap is the least time between two polls a moved catalog pin asks for.
+const pinMovedPollGap = 30 * time.Second
 
 // syncMCPTenant pulls once and materializes when the set changed.
 func syncMCPTenant(why string) mcpreg.TenantFetchResult {

@@ -305,6 +305,12 @@ func relayGrantProblem(id string, err error) *relayProblem {
 	switch {
 	case errors.Is(err, ErrNotSignedIn), errors.Is(err, ErrSignInAgain):
 		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server is not signed in (or its sign-in expired); " + consoleHint}
+	case errors.Is(err, ErrCatalogPinUnconfirmed):
+		return &relayProblem{status: http.StatusServiceUnavailable, msg: "the Control Plane could not confirm where this MCP server signs in now (" +
+			OAuthErrCatalogPinUnconfirmed + "), so its sign-in is not used; try again shortly"}
+	case errors.Is(err, ErrCatalogPinMoved):
+		return &relayProblem{status: http.StatusBadGateway, msg: "the tenant's administrator changed where this MCP server signs in (" +
+			OAuthErrCatalogPinMoved + "); " + consoleHint}
 	case errors.Is(err, ErrMorePermission):
 		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server's sign-in does not cover it as it is now (more permission needed); " + consoleHint}
 	default:

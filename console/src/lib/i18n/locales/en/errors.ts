@@ -243,7 +243,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_catalog_not_pinned_oauth": "This server was not added from the MCP catalog with sign-in at its address, so there is no authorization server to confirm.",
   "err.mcp_catalog_issuer_not_pending": "This server has no change to that authorization server waiting for confirmation. Reload and check again.",
   "err.mcp_catalog_issuer_stale": "Your connection test selected another authorization server than the one reported. Nothing was changed.",
-  "err.mcp_catalog_issuer_confirm_closed": "Confirming a new authorization server is not available yet. It waits until the change can reach every workspace at once.",
+  "err.mcp_catalog_issuer_confirm_closed": "Moving this server to another authorization server is not available yet. It waits until the change can reach every workspace at once.",
   "err.mcp_server_limit": "A tenant can distribute at most 500 MCP servers. Delete enough to make room for the ones you are adding.",
   "err.mcp_workspace_selection_invalid": "Choose at least one supported Google Workspace service and a scope bundle.",
   "err.mcp_invalid": "The MCP server definition is invalid.",
@@ -599,6 +599,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.catalog_issuer_changed": "This server now signs in with a different authorization server. Review it and confirm before signing in.",
   "err.catalog_issuer_changed_tenant": "This server now signs in with a different authorization server. Your administrator must review and confirm it before anyone signs in.",
   "err.catalog_issuer_stale": "The server's authorization server has changed again since you looked. Review the new one and confirm.",
+  "err.catalog_pin_unconfirmed": "Agent Fleet's server could not confirm where this server signs in now, so its sign-in is not used. Try again shortly.",
+  "err.catalog_pin_moved": "Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.",
   "err.not_catalog_server": "This server was not added from the MCP catalog.",
   "err.catalog_ref_lost": "This server's catalog record was lost. Remove the server and add it from the catalog again.",
 };

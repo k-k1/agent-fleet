@@ -26,6 +26,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
+	t.Run("catalog pin generation", func(t *testing.T) { checkMCPServerCatalogPinGen(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -47,6 +48,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("catalog reference", func(t *testing.T) { checkMCPServerCatalogRef(t, st) })
 	t.Run("catalog adoption", func(t *testing.T) { checkMCPServerCatalogAdopt(t, st) })
 	t.Run("catalog issuer confirmation", func(t *testing.T) { checkMCPServerCatalogIssuerConfirm(t, st) })
+	t.Run("catalog pin generation", func(t *testing.T) { checkMCPServerCatalogPinGen(t, st) })
 }
 
 // checkMCPServerOAuthClient checks the tenant client and OAuth definition options against each
@@ -426,7 +428,7 @@ func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 	}
 	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0", RemoteIndex: 2,
 		URL: "https://x.example/mcp", Issuer: "https://as.example/realm", NoOAuth: true, VerdictAt: "2026-12-01T00:00:00Z",
-		IssuerPending: "https://as.example/other"}
+		IssuerPending: "https://as.example/other", PinGen: 1}
 	row := MCPServerRow{ID: "ref-1", TenantID: tn.ID, Name: "x", Transport: "http", URL: "https://x.example/mcp",
 		Auth: "oauth", OAuthIssuer: "https://as.example/realm", OAuthClientID: "c", Catalog: ref}
 	if err := st.CreateMCPServer(ctx, row); err != nil {
@@ -482,7 +484,7 @@ func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
-		URL: "https://x.example/v1", Issuer: "https://as.example/realm", IssuerPending: "https://as.example/p"}
+		URL: "https://x.example/v1", Issuer: "https://as.example/realm", IssuerPending: "https://as.example/p", PinGen: 1}
 	mk := func(id, clientID string) MCPServerRow {
 		row := MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http", URL: ref.URL, Enabled: true,
 			Auth: "oauth", DailyCallLimit: 5, Catalog: ref}
@@ -496,7 +498,7 @@ func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
 		return got
 	}
 	next := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "2.0.0", RemoteIndex: 1,
-		URL: "https://x.example/v2", NoOAuth: true, VerdictAt: "2026-12-01T00:00:00Z"}
+		URL: "https://x.example/v2", NoOAuth: true, VerdictAt: "2026-12-01T00:00:00Z", PinGen: 2}
 	before := mk("a1", "")
 	rev, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "a1", Revision: before.Revision,
 		URL: next.URL, Auth: "", Catalog: next, UpdatedAt: "t"})
@@ -542,7 +544,8 @@ func checkMCPServerCatalogAdopt(t *testing.T, st *SQL) {
 		}
 	}
 	// A client kept at its issuer: the reference moves, the client stays.
-	keep := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "3.0.0", URL: "https://x.example/v3", Issuer: ref.Issuer}
+	keep := MCPServerCatalog{Registry: ref.Registry, Name: ref.Name, Version: "3.0.0", URL: "https://x.example/v3", Issuer: ref.Issuer,
+		PinGen: 2}
 	if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "a2", Revision: b2.Revision,
 		URL: keep.URL, Auth: "oauth", OAuthIssuer: ref.Issuer, Catalog: keep}); err != nil {
 		t.Fatal(err)
@@ -563,7 +566,7 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 		t.Fatal(err)
 	}
 	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
-		URL: "https://x.example/mcp", Issuer: "https://as.example/old", IssuerPending: "https://as.example/new"}
+		URL: "https://x.example/mcp", Issuer: "https://as.example/old", IssuerPending: "https://as.example/new", PinGen: 1}
 	admin, err := st.UpsertIdentity(ctx, "issuer-admin@example.com", "issuer-admin", "")
 	if err != nil {
 		t.Fatal(err)
@@ -604,7 +607,7 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 	}
 	got, _, _ := st.GetMCPServer(ctx, tn.ID, "ok")
 	want := ref
-	want.Issuer, want.IssuerPending = ref.IssuerPending, ""
+	want.Issuer, want.IssuerPending, want.PinGen = ref.IssuerPending, "", 2
 	if rev != ok.Revision+1 || got.Revision != rev || got.Catalog != want || got.URL != ref.URL || got.Auth != "oauth" ||
 		got.LimitRevision != ok.LimitRevision || got.UpdatedAt != "t" {
 		t.Fatalf("confirmed %+v (revision %d)", got, rev)
@@ -706,4 +709,81 @@ func checkMCPServerCatalogIssuerConfirm(t *testing.T, st *SQL) {
 		Issuer: ref.IssuerPending, ActorID: op.ID, UpdatedAt: "t", Audit: audit()}); err != nil {
 		t.Fatalf("platform operator: %v", err)
 	}
+}
+
+// checkMCPServerCatalogPinGen checks the pin generation against each dialect's own migrations: 1 for
+// a new pin and 0 without one; an adoption that keeps the URL and authorization server keeps it;
+// every move of either, a move back to an earlier issuer included, and an issuer confirmation
+// count up; and a caller's own value is never stored.
+func checkMCPServerCatalogPinGen(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "catalog-pin-gen", "Catalog pin generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issuerA, issuerB = "https://as.example/a", "https://as.example/b"
+	ref := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/x", Version: "1.0.0",
+		URL: "https://x.example/v1", Issuer: issuerA, PinGen: 42}
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "pin-gen", TenantID: tn.ID, Name: "g", Transport: "http", URL: ref.URL,
+		Enabled: true, Auth: "oauth", Catalog: ref}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "pin-gen-plain", TenantID: tn.ID, Name: "plain", Transport: "http",
+		URL: "https://p.example/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, _ := st.GetMCPServer(ctx, tn.ID, "pin-gen-plain"); p.Catalog.PinGen != 0 {
+		t.Fatalf("no reference: %d", p.Catalog.PinGen)
+	}
+	gen := func(want int64) {
+		t.Helper()
+		if got, _, _ := st.GetMCPServer(ctx, tn.ID, "pin-gen"); got.Catalog.PinGen != want {
+			t.Fatalf("generation %d, want %d (%+v)", got.Catalog.PinGen, want, got.Catalog)
+		}
+	}
+	gen(1)
+	adopt := func(url, issuer string, noOAuth bool) {
+		t.Helper()
+		cur, _, _ := st.GetMCPServer(ctx, tn.ID, "pin-gen")
+		c := ref
+		c.Version, c.URL, c.Issuer, c.NoOAuth, c.PinGen = cur.Catalog.Version+".1", url, issuer, noOAuth, 99
+		auth := "oauth"
+		if noOAuth {
+			auth = ""
+		}
+		if _, err := st.AdoptMCPServerCatalog(ctx, MCPServerAdopt{TenantID: tn.ID, ID: "pin-gen", Revision: cur.Revision,
+			URL: url, Auth: auth, Catalog: c, UpdatedAt: "t"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adopt(ref.URL, issuerA, false) // another version, the same pin
+	gen(1)
+	adopt(ref.URL, issuerB, false) // A -> B
+	gen(2)
+	adopt(ref.URL, issuerA, false) // B -> A: not the first A again
+	gen(3)
+	adopt("https://x.example/v2", issuerA, false) // another URL
+	gen(4)
+	adopt("https://x.example/v2", "", true) // no OAuth
+	gen(5)
+	adopt("https://x.example/v2", issuerA, false)
+	gen(6)
+	if _, err := st.DB().ExecContext(ctx, `UPDATE mcp_server SET catalog_issuer_pending=? WHERE id='pin-gen'`, issuerB); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := st.UpsertIdentity(ctx, "pin-gen-admin@example.com", "pin-gen-admin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureMembership(ctx, admin.ID, tn.ID, "tenant_admin"); err != nil {
+		t.Fatal(err)
+	}
+	cur, _, _ := st.GetMCPServer(ctx, tn.ID, "pin-gen")
+	if _, err := st.ConfirmMCPServerCatalogIssuer(ctx, MCPServerIssuerConfirm{TenantID: tn.ID, ID: "pin-gen", Revision: cur.Revision,
+		Issuer: issuerB, ActorID: admin.ID, UpdatedAt: "t", Audit: AuditLog{ID: NewID(), TenantID: tn.ID, ActorKind: "user",
+			ActorID: admin.ID, Action: "mcp.catalog.issuer_confirm", At: NowTS()}}); err != nil {
+		t.Fatal(err)
+	}
+	gen(7)
 }

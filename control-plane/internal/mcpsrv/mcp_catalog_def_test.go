@@ -27,7 +27,7 @@ func TestCreateCatalogDefinitionStoresTheReference(t *testing.T) {
 		t.Fatal(aerr)
 	}
 	got, _, _ := a.store.GetMCPServer(ctx, "tenant-a", row.ID)
-	if got.Catalog != catDef("", "https://m.example.com/mcp").Ref || got.URL != "https://m.example.com/mcp" || got.Auth != mcpAuthOAuth ||
+	if got.Catalog != withPinGen(catDef("", "https://m.example.com/mcp").Ref, 1) || got.URL != "https://m.example.com/mcp" || got.Auth != mcpAuthOAuth ||
 		got.Kinds != "claude,codex" || got.Targets != "session" || !got.Enabled || got.CreatedBy != "admin@example.com" || got.Revision != 1 {
 		t.Fatalf("stored %+v", got)
 	}
@@ -105,7 +105,7 @@ func TestAdoptCatalogDefinition(t *testing.T) {
 			t.Fatal(aerr)
 		}
 		got, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "s1")
-		if got.URL != "https://m.example.com/v2" || got.Catalog != v2Ref("https://other.example.com", false) || got.Revision != before.Revision+1 ||
+		if got.URL != "https://m.example.com/v2" || got.Catalog != withPinGen(v2Ref("https://other.example.com", false), 2) || got.Revision != before.Revision+1 ||
 			row.Revision != got.Revision || got.Name != "hosted" || got.DailyCallLimit != 7 || got.LimitRevision != before.LimitRevision {
 			t.Fatalf("adopted %+v", got)
 		}
@@ -220,4 +220,10 @@ func TestPinnedRowTakesAClientAtThePinOnly(t *testing.T) {
 	if row, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "s1"); row.OAuthIssuer != "" || row.OAuthClientID != "" || row.Catalog != testCatalogRef {
 		t.Fatalf("%+v", row)
 	}
+}
+
+// withPinGen is c at pin generation gen, as the store reads it back.
+func withPinGen(c store.MCPServerCatalog, gen int64) store.MCPServerCatalog {
+	c.PinGen = gen
+	return c
 }

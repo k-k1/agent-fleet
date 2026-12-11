@@ -24,17 +24,17 @@ const (
 	pendingIssuer = "https://auth.example.com/p"
 )
 
-// openIssuerConfirm opens the confirmation's gate for one test.
-func openIssuerConfirm(t *testing.T) {
+// openIssuerMove opens the gate on moving a pin's issuer for one test.
+func openIssuerMove(t *testing.T) {
 	t.Helper()
-	issuerConfirmOpen = true
-	t.Cleanup(func() { issuerConfirmOpen = false })
+	issuerMoveOpen = true
+	t.Cleanup(func() { issuerMoveOpen = false })
 }
 
 // Closed by default: an administrator's request for a definition with a pending issuer is refused
 // before anything is read, probed or written.
 func TestIssuerConfirmIsClosedByDefault(t *testing.T) {
-	if issuerConfirmOpen {
+	if issuerMoveOpen {
 		t.Fatal("the issuer confirmation is open in code")
 	}
 	cp := newFakeCP(t)
@@ -93,7 +93,7 @@ func issuerToken(t *testing.T, cp *fakeCP, cat Catalog) string {
 }
 
 func TestIssuerConfirmMovesThePinAndEndsThePending(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	before := adoptFixture(t, cp)
 	cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))
@@ -108,7 +108,7 @@ func TestIssuerConfirmMovesThePinAndEndsThePending(t *testing.T) {
 	}
 	r, _, _ := cp.st.GetMCPServer(context.Background(), cp.tenant.ID, "def-1")
 	want := before.Catalog
-	want.Issuer, want.IssuerPending = pendingIssuer, ""
+	want.Issuer, want.IssuerPending, want.PinGen = pendingIssuer, "", before.Catalog.PinGen+1
 	if r.Catalog != want || r.Revision != before.Revision+1 || r.URL != before.URL || r.Auth != "oauth" || r.Name != before.Name {
 		t.Fatalf("stored %+v", r)
 	}
@@ -137,7 +137,7 @@ func TestIssuerConfirmMovesThePinAndEndsThePending(t *testing.T) {
 // A test that selects another issuer, or no OAuth, says the report is stale and changes nothing,
 // with or without a token.
 func TestIssuerConfirmRefusesAStaleReport(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	for name, answer := range map[string]string{
 		"another issuer":         probeAnswer("https://auth.example.com/q", nil),
 		"the same, with a slash": probeAnswer(pendingIssuer+"/", nil),
@@ -166,7 +166,7 @@ func TestIssuerConfirmRefusesAStaleReport(t *testing.T) {
 
 // Each refusal before the test: nothing probed, nothing written.
 func TestIssuerConfirmRefusalsBeforeTheProbe(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	sql := func(stmt string) func(*testing.T, *fakeCP) {
 		return func(t *testing.T, cp *fakeCP) {
 			if _, err := cp.st.DB().Exec(stmt); err != nil {
@@ -220,7 +220,7 @@ func TestIssuerConfirmRefusalsBeforeTheProbe(t *testing.T) {
 
 // A client registered at exactly the pending issuer does not stand in the way.
 func TestIssuerConfirmKeepsAClientAtTheNewIssuer(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	adoptFixture(t, cp)
 	if _, err := cp.st.DB().Exec(`UPDATE mcp_server SET oauth_client_id='corp', oauth_issuer=?`, pendingIssuer); err != nil {
@@ -240,7 +240,7 @@ func TestIssuerConfirmKeepsAClientAtTheNewIssuer(t *testing.T) {
 // between, an altered token, or a token from the distribution asks again; a save during the test
 // with a good token is refused by the write.
 func TestIssuerConfirmTokenBinding(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	t.Run("saved since the 409", func(t *testing.T) {
 		cp := newFakeCP(t)
 		adoptFixture(t, cp)
@@ -304,7 +304,7 @@ func TestIssuerConfirmTokenBinding(t *testing.T) {
 
 // Another tenant's definition is not found by id.
 func TestIssuerConfirmStaysInTheTenant(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	other, err := cp.st.CreateTenant(context.Background(), "other", "Other")
 	if err != nil {
@@ -339,7 +339,7 @@ func observedOn(v *mcpcatalog.Verdict, host string) *mcpcatalog.Verdict {
 // the token; another host is an advisory Warning that can still be confirmed; and nothing is
 // confirmed without the evidence.
 func TestIssuerConfirmShowsTheCurrentVerdict(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	moved := "issuer-moved:" + reasonIssuer(oldIssuer, false) + ">" + reasonIssuer(pendingIssuer, false)
 	cases := []struct {
 		name       string
@@ -429,7 +429,7 @@ func TestIssuerConfirmShowsTheCurrentVerdict(t *testing.T) {
 // The fake's administrator demoted in the store after the role was read in the handler: the
 // write's own check refuses, and nothing is written or audited.
 func TestIssuerConfirmTheWriteChecksTheRoleAgain(t *testing.T) {
-	openIssuerConfirm(t)
+	openIssuerMove(t)
 	cp := newFakeCP(t)
 	adoptFixture(t, cp)
 	cp.probe = agentAnswers(http.StatusOK, probeAnswer(pendingIssuer, nil))

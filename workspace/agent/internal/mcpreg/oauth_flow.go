@@ -169,6 +169,12 @@ type pendingAuth struct {
 	// catalogGen the generation of its gate it was checked at (catalogGateT).
 	catalog    bool
 	catalogGen uint64
+	// pinned: the definition was catalog-pinned (tenantPinned) when the sign-in started, so the
+	// Control Plane must confirm its pin before the code is spent. Not pinGen != 0: a cache from a
+	// Control Plane that sends no generation is pinned at 0, and is checked all the same.
+	pinned bool
+	// pinGen is the pin generation the sign-in was started at (pinGenOf); the grant records it.
+	pinGen int64
 }
 
 var (
@@ -756,8 +762,8 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		catalogGen: gen,
-		ends:       endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
+		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d),
+		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -907,6 +913,34 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		}
 		return postToken(ctx, p.serverID, p.issuer, p.tokenEndpoint, form, p.clientID, p.secret, p.tokenAuth)
 	}
+	// The code is spent only on the Control Plane's confirmation that the pin is still the one the
+	// sign-in started at (pendingStillCovers held the cache to it above), asked as late as it can
+	// be: right before the exchange, under the gate (catalog_pin.go says what is left).
+	// The retirements this exchange must not undo are those after its check: the count is read
+	// before it (catalog_pin.go, stalePin).
+	var staleAt uint64
+	if p.pinned {
+		staleAt = pinStaleCount(p.serverID, p.pinGen)
+		d, err := Get(p.serverID)
+		if err != nil {
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
+		}
+		ended, cerr := catalogPinCheck(ctx, d, false)
+		if e := catalogPinOAuthErr(ended, cerr); e != nil {
+			releaseGate() // ended takes the server's lock, which comes before the gate
+			if ended != nil {
+				ended()
+			}
+			e.Issuer, e.Registration = p.issuer, p.registration
+			return CompleteResult{}, e
+		}
+		// Another request may have seen the pin not live while this check was out, and the pin
+		// come back before the Control Plane read it for this one: the retirement that answer
+		// ran must not be undone, so the code is not sent at all.
+		if pinStaleCount(p.serverID, p.pinGen) != staleAt {
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's sign-in changed while this sign-in was open; sign in again")
+		}
+	}
 	group := p.group
 	tok, terr := exchange(resources)
 	if cpRefusedSet(terr, p.tokenAuth, resources) && p.guardedShared {
@@ -928,6 +962,15 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		}
 		return fail(http.StatusBadGateway, OAuthErrTokenExchange, "the authorization server refused the code ("+terr.code+")")
 	}
+	// A pinned sign-in's token that is not stored is dropped here only: the cleanup asks the
+	// Control Plane nothing (the live check is for the exchange and the renewal), and the cache
+	// alone may be older than a move, so a revocation could send the token to the authorization
+	// server the pin left.
+	dropUnstored := func(ctx context.Context, g secrets.MCPOAuthGrant) {
+		if !p.pinned {
+			revokeUnstored(ctx, g)
+		}
+	}
 	now := oauthNow().Unix()
 	scope := p.scope
 	if tok.Scope != "" {
@@ -939,6 +982,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		TokenEndpoint: p.tokenEndpoint, RevocationEndpoint: p.revocationEndpoint,
 		Resource: p.resource, Scope: scope, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
 		ConnectedAt: now, SignInID: newSignInID(), Group: group, TokenResources: resources,
+		CatalogPinGen: p.pinGen,
 	}
 	if tok.ExpiresIn > 0 {
 		g.ExpiresAt = now + int64(tok.ExpiresIn)
@@ -953,14 +997,14 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		// Nothing shared is touched from here on, so a disconnect of this server need not wait
 		// for the revocation's round trip.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	if endCounts(p.serverID, p.group) != p.ends {
 		// Disconnected (here, or on another server of the group) after this sign-in began: the
 		// member ended what it would store.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the sign-in was disconnected while it was open; sign in again")
 	}
 	// The other members are kept only while they are still what the sign-in asked for; one that
@@ -974,7 +1018,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if !scopesStillDistributed(reg, p) {
 		// Changed after the check above, while the token was being fetched.
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
 	}
 	var ids []string
@@ -998,13 +1042,17 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The grant is stored under the gate, at the generation the sign-in was checked at: no
 	// confirmation, edit or tenant poll since, and none until it is written.
 	gate.RLock()
-	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) {
+	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinStaleCount(p.serverID, p.pinGen) != staleAt) {
 		gate.RUnlock()
 		mu.Unlock()
-		revokeUnstored(ctx, g)
+		dropUnstored(ctx, g)
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	releaseStoreGate := gate.RUnlock
+	if p.pinned {
+		// Under the server's lock, which a retirement takes too: it sees this record or runs first.
+		recordPinStore(g.SignInID, staleAt)
+	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.

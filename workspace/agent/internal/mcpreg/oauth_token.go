@@ -133,6 +133,17 @@ type disconnectOpt struct {
 	// groupOnly ends only the group's sign-ins (its counter and its pending ones), leaving the
 	// server's other sign-ins, such as an alone one open in another tab, untouched.
 	groupOnly bool
+	// local deletes without revoking: the grants' pin moved, and a revocation would send their
+	// tokens and the client's credentials to the authorization server it left.
+	local bool
+	// keepSignIns ends no sign-in and leaves the counter unmoved: a catalog pin's retirement,
+	// where each open sign-in is decided by its own live check before its code is spent, and one
+	// whose exchange is already out by the pin's stale count (catalog_pin.go).
+	keepSignIns bool
+	// confirmPin, when set, is asked once the grants' locks are held, right before any
+	// revocation; false deletes without revoking (a catalog pin the Control Plane does not
+	// confirm now).
+	confirmPin func() bool
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -284,6 +295,14 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	if res, ok := usableToken(g0, d, rejected); ok && !hasPendingRefusal(g0, epoch) {
 		return g0.AccessToken, res, grantGeneration(g0), nil, false
 	}
+	// The grants a moved catalog pin ends are ended after the locks below are released (this
+	// defer runs after theirs): disconnectWhere takes the server's lock, which comes first.
+	var endPin func()
+	defer func() {
+		if endPin != nil {
+			endPin()
+		}
+	}()
 	key := grantKey(g0)
 	mu := lockFor(key)
 	mu.Lock()
@@ -352,6 +371,13 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 		}
 		markSignInAgain(g, "")
 		return "", "", "", ErrSignInAgain, false
+	}
+	// The refresh token goes to the authorization server only once the Control Plane confirms the
+	// catalog pin is still the one this grant was made under (catalog_pin.go). Under the gate, so
+	// no poll moves the cached pin between the check and the renewal.
+	if ended, err := catalogPinCheck(ctx, d, false); err != nil {
+		endPin = ended
+		return "", "", "", err, false
 	}
 	// A shared grant renews for every member it still serves, so the token keeps working for all
 	// of them; a grant of its own asks for its one resource, as before.
@@ -906,7 +932,9 @@ type DisconnectResult struct {
 
 // DisconnectOAuth revokes the grants serverID uses at the authorization server when it offers
 // revocation, then deletes them locally whatever the answer. A shared grant ends for every server
-// of its group: they hold the same tokens.
+// of its group: they hold the same tokens. A catalog-pinned tenant definition's grants are revoked
+// only once the Control Plane confirms the pin is still the cached one; otherwise (moved, or no
+// answer) they are deleted locally only, so nothing goes to an authorization server the pin left.
 var disconnectSelected func() // test seam after selection, before taking the locks
 
 func DisconnectOAuth(ctx context.Context, serverID string) (DisconnectResult, error) {
@@ -927,6 +955,20 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 	confirmed := shownGroupKey(data, reg, d, findGrantFor(data, d))
 	if e := groupMoved(wantGroup, groupDigest(confirmed)); e != nil {
 		return DisconnectResult{ServerID: serverID}, e
+	}
+	// A catalog-pinned definition's grants are revoked only on the Control Plane's confirmation,
+	// asked under the locks right before the revocation (disconnectWhere), that the pin is still
+	// the cached one.
+	var confirm func() bool
+	if tenantPinned(d) {
+		confirm = func() bool {
+			cur, err := Get(serverID)
+			if err != nil || !tenantPinned(cur) || cur.CatalogRef.PinGen != d.CatalogRef.PinGen {
+				return false
+			}
+			_, err = catalogPinCheck(ctx, cur, false)
+			return err == nil
+		}
 	}
 	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
 	// stored): ending the sign-in forgets it for every server of a shared grant.
@@ -966,7 +1008,7 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 		return disconnectWhere(ctx, serverID, "", func(o *secrets.MCPOAuthGrant) bool {
 			_, member := grantMember(o, serverID)
 			return member && o.Group == "" && sameSignIn(o, g)
-		}, disconnectOpt{holdGroup: grantGroup(d), requireMatch: func() (bool, error) {
+		}, disconnectOpt{confirmPin: confirm, holdGroup: grantGroup(d), requireMatch: func() (bool, error) {
 			data, _, current, err := grantLoad(serverID)
 			if err != nil {
 				return false, err
@@ -982,7 +1024,8 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 	}
 	group := grantGroup(d)
 	if wantGroup == "" {
-		return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) })
+		return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) },
+			disconnectOpt{confirmPin: confirm})
 	}
 	// A caller that named the group disconnects that group's grants and no others. The check above
 	// ran before the locks; a sign-in of the server's own, or a tenant fetch that moved it, can
@@ -992,7 +1035,7 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 	}
 	return disconnectWhere(ctx, serverID, confirmed, func(g *secrets.MCPOAuthGrant) bool {
 		return g.Group == confirmed && grantApplies(g, d)
-	}, disconnectOpt{groupOnly: true, guard: func() error {
+	}, disconnectOpt{confirmPin: confirm, groupOnly: true, guard: func() error {
 		data, reg, now, err := grantLoad(serverID)
 		if err != nil {
 			return err
@@ -1058,6 +1101,9 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 	}
 	endSignIns := func() {
+		if o.keepSignIns {
+			return
+		}
 		if o.groupOnly {
 			countEndGroup(group)
 			dropPendingGroup(group)
@@ -1092,6 +1138,7 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 	}
 	sort.SliceStable(found, func(i, j int) bool { return found[i].ConnectedAt > found[j].ConnectedAt })
 	res.HadGrant, res.Issuer, res.Revoked = true, found[0].Issuer, true
+	local := o.local || (o.confirmPin != nil && !o.confirmPin())
 	for i := range found {
 		g := &found[i]
 		revoked := false
@@ -1104,7 +1151,7 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		}
 		delete(rotated, rk)
 		rotatedMu.Unlock()
-		if g.RevocationEndpoint != "" {
+		if g.RevocationEndpoint != "" && !local {
 			token, hint := g.RefreshToken, "refresh_token"
 			if token == "" {
 				token, hint = g.AccessToken, "access_token"
@@ -1118,9 +1165,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	if o.groupOnly {
+	switch {
+	case o.keepSignIns:
+	case o.groupOnly:
 		dropPendingGroup(group)
-	} else {
+	default:
 		dropPendingFor(serverID, group)
 	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {

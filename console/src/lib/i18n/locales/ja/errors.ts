@@ -241,7 +241,7 @@ export const errors = {
   "err.mcp_catalog_not_pinned_oauth": "このサーバーは、この接続先でサインインする MCP カタログのサーバーとして追加されていないため、確認する認可サーバーがありません",
   "err.mcp_catalog_issuer_not_pending": "このサーバーには、その認可サーバーへの変更で確認待ちのものがありません。読み込み直して確認してください",
   "err.mcp_catalog_issuer_stale": "あなたの接続テストでは、報告とは別の認可サーバーが選ばれました。何も変更していません",
-  "err.mcp_catalog_issuer_confirm_closed": "新しい認可サーバーの確認はまだ使えません。すべてのワークスペースに同時に反映できるようになるまでお待ちください",
+  "err.mcp_catalog_issuer_confirm_closed": "このサーバーの認可サーバーを切り替える操作はまだ使えません。すべてのワークスペースに同時に反映できるようになるまでお待ちください",
   "err.mcp_server_limit": "テナントで配布できる MCP サーバーは 500 件までです。追加する分の空きができるまで削除してください",
   "err.mcp_workspace_selection_invalid": "対応する Google Workspace サービスを 1 つ以上と、スコープのセットを選んでください。",
   "err.mcp_invalid": "MCP サーバーの定義が不正です",
@@ -595,6 +595,8 @@ export const errors = {
   "err.catalog_issuer_changed": "このサーバーのサインイン先の認可サーバーが変わりました。内容を確認してから、サインインしてください。",
   "err.catalog_issuer_changed_tenant": "このサーバーのサインイン先の認可サーバーが変わりました。管理者が内容を確認して承認するまで、サインインできません。",
   "err.catalog_issuer_stale": "確認したあとで、サーバーの認可サーバーがまた変わりました。新しい認可サーバーを確認してください。",
+  "err.catalog_pin_unconfirmed": "このサーバーの今のサインイン先を Agent Fleet のサーバーで確認できなかったため、サインインを使いませんでした。少し待ってからもう一度お試しください。",
+  "err.catalog_pin_moved": "管理者がこのサーバーのサインイン先を変更しました。テナントのサーバー一覧を更新してから、もう一度サインインしてください。",
   "err.not_catalog_server": "このサーバーは MCP カタログから追加したものではありません。",
   "err.catalog_ref_lost": "このサーバーのカタログの記録が失われました。サーバーを削除して、カタログからもう一度追加してください。",
 };
