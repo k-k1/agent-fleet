@@ -253,7 +253,7 @@ func restartInMemory() {
 	refused = map[string]map[string]bool{}
 	refusedMu.Unlock()
 	staleMu.Lock()
-	stalePin = map[string]int64{}
+	stalePin = map[string]uint64{}
 	staleMu.Unlock()
 }
 

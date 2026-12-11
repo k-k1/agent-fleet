@@ -28,7 +28,8 @@ package mcpreg
 //   - Every automatic cleanup of a pinned grant is local and asks nothing: the refused renewal's
 //     retirement, the poll (EndedOAuth.Pinned: an unsigned poll is no confirmation, and
 //     keepCatalogPins can fill the cached pin back into it), and a token an exchange did not
-//     store. A sign-in at a generation a live answer found stale is not stored (pinSeenStale).
+//     store. A sign-in during which a live answer found its pin moved to another generation is not
+//     stored (pinStaleCount); a pin only hidden for a while does not stop a sign-in.
 //   - "Pinned" is tenantPinned, never a generation other than 0: a cache from a Control Plane
 //     that sends no generation is pinned at 0 and checked like any other.
 //   - A grant serves only the generation it was made under (grantApplies), and a poll that
@@ -236,7 +237,12 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 	}
 	log.Printf("mcp oauth: %s: the catalog pin moved (generation %d here, %d live)", d.ID, r.PinGen, a.Gen)
 	stale := r.PinGen
-	markPinStale(d.ID, stale)
+	if a.Pinned && a.Gen != stale {
+		// Moved away for good: generations never repeat. A pin only hidden for now (pinned=false:
+		// the row disabled, its headers not opening) can come back at this same generation, so it
+		// refuses this operation and leaves later sign-ins alone.
+		markPinStale(d.ID, stale)
+	}
 	tellPinMoved()
 	ended = func() {
 		own := func(g *secrets.MCPOAuthGrant) bool {
@@ -257,26 +263,28 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 
 var (
 	staleMu sync.Mutex
-	// stalePin is, per definition, the highest pin generation a live answer found moved. A sign-in
-	// at or below it is not stored: its exchange passed its check before the move was seen, and
-	// storing it would bring back what the retirement took. Generations only grow, so a sign-in at
-	// a newer pin is unaffected. Memory only: after a restart the poll's generation holds instead.
-	stalePin = map[string]int64{}
+	// stalePin counts, per definition and pin generation, the live answers that found the pin
+	// moved to another generation. A sign-in records the count when it starts (pinStaleCount) and
+	// stores nothing if it moved: its exchange passed its check before the move was seen (the
+	// one-request straddle), and storing it would bring back what the retirement took. A sign-in
+	// started later at that generation is refused by its own check before any code is sent. A
+	// pin only hidden (pinned=false) does not count, so it never refuses a later sign-in once it
+	// is back. Memory only: across a restart the poll's generation and the next live check hold.
+	stalePin = map[string]uint64{}
 )
+
+func stalePinKey(id string, gen int64) string { return id + "\n" + strconv.FormatInt(gen, 10) }
 
 func markPinStale(id string, gen int64) {
 	staleMu.Lock()
 	defer staleMu.Unlock()
-	if cur, ok := stalePin[id]; !ok || gen > cur {
-		stalePin[id] = gen
-	}
+	stalePin[stalePinKey(id, gen)]++
 }
 
-func pinSeenStale(id string, gen int64) bool {
+func pinStaleCount(id string, gen int64) uint64 {
 	staleMu.Lock()
 	defer staleMu.Unlock()
-	cur, ok := stalePin[id]
-	return ok && gen <= cur
+	return stalePin[stalePinKey(id, gen)]
 }
 
 // catalogPinOAuthErr is a sign-in's error for err from catalogPinCheck, nil for any other.

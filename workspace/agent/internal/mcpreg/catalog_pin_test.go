@@ -943,3 +943,74 @@ func TestCatalogPinLateCallbackDoesNotStoreARetiredPin(t *testing.T) {
 		t.Fatalf("the sign-in at the newer pin: %+v", g)
 	}
 }
+
+// A pin hidden for a while (the row disabled, or its headers not opening: a signed pinned=false
+// and a poll that leaves the row out) and then shown again at the same generation signs in and
+// renews again without a restart. A callback open across the hidden span stores too: same pin.
+func TestCatalogPinHiddenThenShownAgainSignsInAgain(t *testing.T) {
+	for _, polled := range []bool{false, true} {
+		name := "disabled, not polled"
+		if polled {
+			name = "headers not opening, polled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			req := startReq(nil)
+			mustStart(t, d.ID, req)
+			completeAfterExchange = func() {
+				completeAfterExchange = func() {}
+				cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
+				expire(t, d.ID)
+				if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) {
+					t.Errorf("the renewal while hidden: %v", err)
+				}
+				cp.set(func(c *pinCP) { delete(c.live, d.ID) })
+			}
+			t.Cleanup(func() { completeAfterExchange = func() {} })
+			if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+				t.Fatalf("the callback across the hidden span: %v", err)
+			}
+			if polled {
+				cp.set(func(c *pinCP) { c.live[d.ID], c.defs = livePinAnswer{}, nil })
+				if _, err := fetchTenant(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Get(d.ID); err == nil {
+					t.Fatal("the poll kept a row the Control Plane left out")
+				}
+				cp.set(func(c *pinCP) { delete(c.live, d.ID); c.defs = []ServerDef{d} })
+				if _, err := fetchTenant(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signInVia(t, f, d.ID)
+			if g := currentGrant(d.ID); g == nil || g.CatalogPinGen != 1 {
+				t.Fatalf("the sign-in after the pin came back: %+v", g)
+			}
+			expire(t, d.ID)
+			if _, err := AccessToken(context.Background(), d.ID); err != nil {
+				t.Fatalf("renewed after the pin came back: %v", err)
+			}
+		})
+	}
+}
+
+// A late answer about an older generation does not stop a sign-in at the newer one.
+func TestCatalogPinStaleAnswerOfAnOlderPinLeavesANewerSignIn(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	cp.set(func(c *pinCP) { c.defs = []ServerDef{pinnedAt(f, d.CatalogRef.Issuer, 2)} })
+	if _, err := fetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	if _, err := catalogPinCheck(context.Background(), d, false); !errors.Is(err, ErrCatalogPinMoved) {
+		t.Fatalf("the late check of generation 1: %v", err)
+	}
+	if _, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatalf("the sign-in at generation 2: %v", err)
+	}
+	if g := currentGrant(d.ID); g == nil || g.CatalogPinGen != 2 {
+		t.Fatalf("%+v", g)
+	}
+}

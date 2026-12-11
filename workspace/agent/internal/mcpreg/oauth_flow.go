@@ -175,6 +175,8 @@ type pendingAuth struct {
 	pinned bool
 	// pinGen is the pin generation the sign-in was started at (pinGenOf); the grant records it.
 	pinGen int64
+	// pinStale is pinStaleCount of that generation when the sign-in started.
+	pinStale uint64
 }
 
 var (
@@ -762,7 +764,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient), catalog: d.CatalogRef != nil,
-		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d),
+		catalogGen: gen, pinned: tenantPinned(d), pinGen: pinGenOf(d), pinStale: pinStaleCount(d.ID, pinGenOf(d)),
 		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
@@ -1032,7 +1034,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The grant is stored under the gate, at the generation the sign-in was checked at: no
 	// confirmation, edit or tenant poll since, and none until it is written.
 	gate.RLock()
-	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinSeenStale(p.serverID, p.pinGen)) {
+	if !pendingGateCurrent(gate, p) || !pendingStillCovers(p) || (p.pinned && pinStaleCount(p.serverID, p.pinGen) != p.pinStale) {
 		gate.RUnlock()
 		mu.Unlock()
 		dropUnstored(ctx, g)
