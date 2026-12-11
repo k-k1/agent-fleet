@@ -243,7 +243,6 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_catalog_not_pinned_oauth": "This server was not added from the MCP catalog with sign-in at its address, so there is no authorization server to confirm.",
   "err.mcp_catalog_issuer_not_pending": "This server has no change to that authorization server waiting for confirmation. Reload and check again.",
   "err.mcp_catalog_issuer_stale": "Your connection test selected another authorization server than the one reported. Nothing was changed.",
-  "err.mcp_catalog_issuer_confirm_closed": "Moving this server to another authorization server is not available yet. It waits until the change can reach every workspace at once.",
   "err.mcp_server_limit": "A tenant can distribute at most 500 MCP servers. Delete enough to make room for the ones you are adding.",
   "err.mcp_workspace_selection_invalid": "Choose at least one supported Google Workspace service and a scope bundle.",
   "err.mcp_invalid": "The MCP server definition is invalid.",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -189,5 +190,43 @@ func TestCatalogPinHidesARowDistributeLeavesOut(t *testing.T) {
 	a.Distribute(dw, httptest.NewRequest(http.MethodGet, "/internal/mcp-servers", nil), store.MembershipView{TenantID: "tenant-a"})
 	if strings.Contains(dw.Body.String(), `"broken"`) {
 		t.Fatalf("Distribute serves the row: %s", dw.Body)
+	}
+}
+
+// agentPinAnswersPath is the answers the Agent's tests verify (catalog_pin.go there): what this
+// route writes must be those bytes' values exactly, signature included.
+const agentPinAnswersPath = "../../../workspace/agent/internal/mcpreg/testdata/catalog-pin-answers.json"
+
+func TestCatalogPinAnswersMatchTheAgentsFixture(t *testing.T) {
+	raw, err := os.ReadFile(agentPinAnswersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Token string `json:"token"`
+		Nonce string `json:"nonce"`
+		Cases []struct {
+			ID     string           `json:"id"`
+			Answer catalogPinAnswer `json:"answer"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil || len(fx.Cases) == 0 {
+		t.Fatalf("%v %d", err, len(fx.Cases))
+	}
+	if fx.Token != pinToken {
+		t.Fatalf("the fixture's token %q is not this test's %q", fx.Token, pinToken)
+	}
+	a, _ := newMCPServerAPITest(t, true)
+	pinRow(t, a, "pinned", true, true)
+	pinRow(t, a, "unpinned", false, true)
+	for _, c := range fx.Cases {
+		w := pinCall(a, "m-fx", "tenant-a", c.ID, pinBody(fx.Nonce))
+		var got catalogPinAnswer
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: %d %s", c.ID, w.Code, w.Body)
+		}
+		if got != c.Answer {
+			t.Errorf("%s: the route answers %+v, the Agent's fixture %+v", c.ID, got, c.Answer)
+		}
 	}
 }
