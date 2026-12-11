@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -853,5 +855,65 @@ func TestZabbixRedactQuoteAtTheEnd(t *testing.T) {
 	}
 	if got := redactText(`x ab\ y`, []string{pw}); got != `x ab\ y` {
 		t.Errorf("unrelated text changed: %q", got)
+	}
+}
+
+// A large answer full of a short secret is redacted in memory bounded by the answer, not by
+// the number of matches.
+func TestZabbixRedactLargeTextBoundedMemory(t *testing.T) {
+	in := strings.Repeat("c", 8<<20)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := redactText(in, []string{"c"})
+	runtime.ReadMemStats(&after)
+	if got != zabbixRedacted {
+		t.Fatalf("got %d bytes, want one %s", len(got), zabbixRedacted)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<20 {
+		t.Fatalf("allocated %d MiB", alloc>>20)
+	}
+}
+
+// The sweep agrees with a plain per-byte mask over random texts and overlapping secrets.
+func TestZabbixRedactMatchesAMask(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	letters := "ab\"<"
+	word := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = letters[rnd.Intn(len(letters))]
+		}
+		return string(b)
+	}
+	for range 2000 {
+		s := word(rnd.Intn(40))
+		secrets := []string{word(1 + rnd.Intn(3)), word(1 + rnd.Intn(4))}
+		mask := make([]bool, len(s))
+		for _, v := range secrets {
+			for _, f := range []string{v, unquote(strconv.Quote(v)), func() string { b, _ := json.Marshal(v); return unquote(string(b)) }()} {
+				for i := 0; i+len(f) <= len(s); i++ {
+					if s[i:i+len(f)] == f {
+						for j := i; j < i+len(f); j++ {
+							mask[j] = true
+						}
+					}
+				}
+			}
+		}
+		var want strings.Builder
+		for i := 0; i < len(s); i++ {
+			if !mask[i] {
+				want.WriteByte(s[i])
+				continue
+			}
+			want.WriteString(zabbixRedacted)
+			for i+1 < len(s) && mask[i+1] {
+				i++
+			}
+		}
+		if got := redactText(s, secrets); got != want.String() {
+			t.Fatalf("redactText(%q, %q) = %q, want %q", s, secrets, got, want.String())
+		}
 	}
 }

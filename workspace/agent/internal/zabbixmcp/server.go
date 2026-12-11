@@ -408,49 +408,72 @@ func redactTree(v any, secrets []string) any {
 // Every match is found on the original text and overlapping matches are merged before
 // anything is replaced: replacing one secret first could break up another that overlaps it
 // (a short password inside a session id) and leave the rest of it readable.
+//
+// The text is swept once, keeping only the next match of each distinct form and the span
+// being merged, so memory stays bounded by the number of forms rather than the number of
+// matches: an answer of up to 16 MiB full of a one-character password would otherwise hold
+// one span per character.
 func redactText(s string, secrets []string) string {
 	var forms []string
+	seen := map[string]bool{}
+	add := func(f string) {
+		if f != "" && !seen[f] {
+			seen[f] = true
+			forms = append(forms, f)
+		}
+	}
 	for _, v := range secrets {
 		if v == "" {
 			continue
 		}
-		forms = append(forms, v, unquote(strconv.Quote(v)))
+		add(v)
+		add(unquote(strconv.Quote(v)))
 		if b, err := json.Marshal(v); err == nil {
-			forms = append(forms, unquote(string(b)))
+			add(unquote(string(b)))
 		}
 	}
-	type span struct{ from, to int }
-	var spans []span
-	for _, f := range forms {
-		for i := 0; i+len(f) <= len(s); {
-			j := strings.Index(s[i:], f)
-			if j < 0 {
-				break
+	// next[k] is where forms[k] next occurs at or after the sweep, -1 when it does not.
+	next := make([]int, len(forms))
+	for k, f := range forms {
+		next[k] = strings.Index(s, f)
+	}
+	var out strings.Builder
+	at, from, to := 0, -1, -1 // at: copied up to; [from, to): the span being merged
+	for {
+		k := -1
+		for i, n := range next {
+			if n >= 0 && (k < 0 || n < next[k]) {
+				k = i
 			}
-			spans = append(spans, span{i + j, i + j + len(f)})
-			i += j + 1
+		}
+		if k < 0 {
+			break
+		}
+		start, end := next[k], next[k]+len(forms[k])
+		if from >= 0 && start > to {
+			out.WriteString(s[at:from])
+			out.WriteString(zabbixRedacted)
+			at, from = to, -1
+		}
+		if from < 0 {
+			from, to = start, end
+		} else if end > to {
+			to = end
+		}
+		if j := strings.Index(s[start+1:], forms[k]); j >= 0 {
+			next[k] = start + 1 + j
+		} else {
+			next[k] = -1
 		}
 	}
-	if len(spans) == 0 {
+	if from < 0 && at == 0 {
 		return s
 	}
-	sort.Slice(spans, func(a, b int) bool { return spans[a].from < spans[b].from })
-	var out strings.Builder
-	at, cur := 0, spans[0]
-	flush := func() {
-		out.WriteString(s[at:cur.from])
+	if from >= 0 {
+		out.WriteString(s[at:from])
 		out.WriteString(zabbixRedacted)
-		at = cur.to
+		at = to
 	}
-	for _, sp := range spans[1:] {
-		if sp.from <= cur.to {
-			cur.to = max(cur.to, sp.to)
-			continue
-		}
-		flush()
-		cur = sp
-	}
-	flush()
 	out.WriteString(s[at:])
 	return out.String()
 }
