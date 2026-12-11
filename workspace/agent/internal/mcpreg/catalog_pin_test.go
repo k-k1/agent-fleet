@@ -2,11 +2,14 @@ package mcpreg
 
 import (
 	"context"
+	"crypto/hmac"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1116,5 +1119,137 @@ func TestCatalogPinStoreRecordIsPruned(t *testing.T) {
 	staleMu.Unlock()
 	if n != 1 || !ok {
 		t.Fatalf("%d records after six sign-ins of one grant (current recorded: %v)", n, ok)
+	}
+}
+
+// The answers the Control Plane's route writes (its test checks it writes exactly these) verify
+// here, each only for its own id, nonce and token.
+func TestCatalogPinVerifiesTheControlPlanesAnswers(t *testing.T) {
+	raw, err := os.ReadFile("testdata/catalog-pin-answers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Token string `json:"token"`
+		Nonce string `json:"nonce"`
+		Cases []struct {
+			ID     string        `json:"id"`
+			Answer livePinAnswer `json:"answer"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil || len(fx.Cases) == 0 {
+		t.Fatalf("%v %d", err, len(fx.Cases))
+	}
+	verifies := func(token, nonce, id string, a livePinAnswer) bool {
+		sig, err := base64.RawURLEncoding.DecodeString(a.Sig)
+		return err == nil && hmac.Equal(sig, catalogPinSig(token, catalogPinSigned(nonce, id, a)))
+	}
+	for _, c := range fx.Cases {
+		if !verifies(fx.Token, fx.Nonce, c.ID, c.Answer) {
+			t.Errorf("%s: the Control Plane's answer does not verify", c.ID)
+		}
+		if verifies(fx.Token+"x", fx.Nonce, c.ID, c.Answer) || verifies(fx.Token, "B"+fx.Nonce[1:], c.ID, c.Answer) ||
+			verifies(fx.Token, fx.Nonce, c.ID+"x", c.Answer) {
+			t.Errorf("%s: it verifies for another token, nonce or id", c.ID)
+		}
+	}
+}
+
+// The issuer move end to end on this side: the Control Plane confirms another issuer, or adopts a
+// version at another issuer and URL, or without OAuth, and this workspace has not polled. A sign-in
+// open in the browser is refused at its exchange and a held grant at its renewal, nothing is sent
+// to either authorization server, and the grant is retired here. A workspace that does neither
+// presents its held token until its next poll (the window), and that poll retires the grant without
+// a revocation; a grant of the old pin never serves again.
+func TestCatalogPinIssuerMoveEndToEnd(t *testing.T) {
+	moves := map[string]func(d ServerDef) (ServerDef, livePinAnswer){
+		"an issuer confirmation": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			r.Issuer, r.PinGen = "https://as.b.example", 2
+			n.CatalogRef = &r
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, Issuer: r.Issuer}
+		},
+		"an adoption at another issuer and URL": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			n.URL = d.URL + "/v2"
+			r.URL, r.Issuer, r.Version, r.PinGen = n.URL, "https://as.b.example", "2", 2
+			n.CatalogRef = &r
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, Issuer: r.Issuer}
+		},
+		"an adoption without OAuth": func(d ServerDef) (ServerDef, livePinAnswer) {
+			n, r := d, *d.CatalogRef
+			r.Issuer, r.NoOAuth, r.Version, r.PinGen = "", true, "2", 2
+			n.CatalogRef, n.Auth = &r, ""
+			return n, livePinAnswer{Pinned: true, Gen: 2, URL: n.URL, NoOAuth: true}
+		},
+	}
+	for name, move := range moves {
+		t.Run(name+": a stale workspace", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			req := startReq(nil)
+			mustStart(t, d.ID, req)
+			_, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
+			sent := tokenRequests(f)
+			_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			wantCode(t, err, OAuthErrCatalogPinMoved)
+			expire(t, d.ID)
+			if _, err := AccessToken(context.Background(), d.ID); !errors.Is(err, ErrCatalogPinMoved) && !errors.Is(err, ErrNotSignedIn) {
+				t.Fatalf("the renewal: %v", err)
+			}
+			if tokenRequests(f) != sent || revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("token requests %d, revocations %d, grants %d", tokenRequests(f)-sent, revokeCount(f), grantsOf(t, d.ID))
+			}
+		})
+		t.Run(name+": the poll", func(t *testing.T) {
+			f, cp, d := pinEnv(t, 1)
+			next, live := move(d)
+			cp.set(func(c *pinCP) { c.live[d.ID] = live })
+			if _, err := AccessToken(context.Background(), d.ID); err != nil {
+				t.Fatalf("the held token before the poll (the window): %v", err)
+			}
+			cp.set(func(c *pinCP) { c.defs = []ServerDef{next}; delete(c.live, d.ID) })
+			res, err := fetchTenant()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range res.EndedOAuth {
+				if err := EndTenantSignIn(context.Background(), e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if revokeCount(f) != 0 || grantsOf(t, d.ID) != 0 {
+				t.Fatalf("revocations %d, grants %d", revokeCount(f), grantsOf(t, d.ID))
+			}
+			if _, err := AccessToken(context.Background(), d.ID); err == nil {
+				t.Fatal("a token after the poll")
+			}
+			addGrant(t, secrets.MCPOAuthGrant{ServerID: d.ID, Registration: OAuthRegDCR, ClientID: "c", TokenAuth: "none",
+				AccessToken: "at-old-pin", RefreshToken: "rt-old-pin", ExpiresAt: time.Now().Unix() + 3600, ConnectedAt: 1, CatalogPinGen: 1})
+			if g := currentGrant(d.ID); g != nil {
+				t.Fatalf("a grant of the old pin serves: %+v", g)
+			}
+		})
+	}
+}
+
+// Each field of the live pin is compared on its own: an answer that differs from the cache in only
+// one of them is a moved pin, even at the same generation.
+func TestCatalogPinComparesEveryField(t *testing.T) {
+	for name, edit := range map[string]func(a *livePinAnswer){
+		"no OAuth":   func(a *livePinAnswer) { a.NoOAuth = true },
+		"the issuer": func(a *livePinAnswer) { a.Issuer = "https://as.b.example" },
+		"the URL":    func(a *livePinAnswer) { a.URL += "/v2" },
+		"unpinned":   func(a *livePinAnswer) { a.Pinned = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, cp, d := pinEnv(t, 1)
+			a := livePinFor(d, d.CatalogRef.Issuer, 1)
+			edit(&a)
+			cp.set(func(c *pinCP) { c.live[d.ID] = a })
+			if _, err := catalogPinCheck(context.Background(), d, false); !errors.Is(err, ErrCatalogPinMoved) {
+				t.Fatalf("%v", err)
+			}
+		})
 	}
 }
