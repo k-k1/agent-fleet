@@ -61,7 +61,8 @@ type Hit struct {
 
 // Result is GET /session-search's answer.
 type Result struct {
-	Hits []Hit `json:"hits"`
+	Syntax string `json:"syntax,omitempty"`
+	Hits   []Hit  `json:"hits"`
 	// Indexing says a pass is running, so sessions changed since the last one may be missing.
 	Indexing bool `json:"indexing"`
 	// Indexed and Total are how many sessions the index holds and how many could be indexed;
@@ -84,7 +85,10 @@ type Query struct {
 
 var nowFunc = time.Now
 
-var errTooManyTerms = errors.New("q has too many search terms")
+// A compound search cannot drop terms silently, especially a trailing exclusion.
+const maxCompoundQueryTerms = 64
+
+var errTooManyTerms = errors.New("compound conversation searches support at most 64 terms")
 
 // Search answers q from the index as it stands.
 func Search(q Query) (Result, error) {
@@ -194,9 +198,6 @@ func searchExpression(q Query) (expr, excluded string, literals, terms []string,
 			continue
 		}
 		seen[term] = true
-		if len(seen) > maxQueryTerms {
-			return "", "", nil, nil, errTooManyTerms
-		}
 		switch {
 		case term.Excluded:
 			negative = append(negative, term.Text)
@@ -205,6 +206,12 @@ func searchExpression(q Query) (expr, excluded string, literals, terms []string,
 		default:
 			terms = append(terms, term.Text)
 		}
+	}
+	if len(negative) == 0 && len(literals) == 0 {
+		// Keep plain pasted queries usable with the same limit as the legacy search.
+		terms = terms[:min(len(terms), maxQueryTerms)]
+	} else if len(seen) > maxCompoundQueryTerms {
+		return "", "", nil, nil, errTooManyTerms
 	}
 	positiveParts := matchParts(terms)
 	negativeParts := matchParts(negative)
@@ -450,6 +457,9 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res.Indexing = indexing || passRunning.Load()
+	if q.TermSyntax {
+		res.Syntax = searchquery.Syntax
+	}
 	if from != "" {
 		// Audited without the query text: what a session searched for can itself be sensitive.
 		log.Printf("session-search: %s searched (%d hits)", from, len(res.Hits))

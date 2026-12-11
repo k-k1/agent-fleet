@@ -301,6 +301,17 @@ export interface MemorySearchHit extends MemoryListed {
   snippets?: string[];
 }
 
+export interface MemorySearchKey {
+  name: string;
+  scope: "user" | "project";
+  project?: { id: string };
+}
+
+export interface MemorySearchResult {
+  hits: MemorySearchHit[];
+  metadataMatches: MemorySearchKey[];
+}
+
 /** One project of the store (member `entries/projects`): orphaned means its working copy is known to be gone. */
 export interface ProjectRow {
   project: MemoryChangeProject;

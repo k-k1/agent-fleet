@@ -190,6 +190,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   // hits; null = not searching / no fetch yet.
   const [searchRows, setSearchRows] = useState<Row[] | null>(null);
   const [searchTrunc, setSearchTrunc] = useState(false);
+  const [searchNeedsUpdate, setSearchNeedsUpdate] = useState(false);
   const [searching, setSearching] = useState(false);
   const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(() => new Set());
   const menuRef = useRef<HTMLUListElement>(null);
@@ -640,6 +641,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   // matches from the backend (debounced), turned into flat file rows. The tree
   // filter above still runs but is bypassed for display in this mode.
   useEffect(() => {
+    setSearchNeedsUpdate(false);
     if (!searchMode) {
       setSearchRows(null);
       setSearchTrunc(false);
@@ -651,7 +653,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
     setSearchRows(null);
     setSearchTrunc(false);
     const t = setTimeout(async () => {
-      const { results, truncated } = await fsSearch(root, q);
+      const { results, truncated, needsUpdate } = await fsSearch(root, q);
       if (!alive) return;
       const prefix = root ? root + "/" : "";
       const rows: Row[] = results.map((p) => {
@@ -662,6 +664,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
       });
       setSearchRows(rows);
       setSearchTrunc(truncated);
+      setSearchNeedsUpdate(!!needsUpdate);
       setSearching(false);
     }, 160);
     return () => {
@@ -1154,6 +1157,8 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
         ) : searchMode && !otherTenant ? (
           searching && !searchRows ? (
             <EmptyState icon="loading" title={tr("start.searching")} />
+          ) : searchNeedsUpdate ? (
+            <li className="proj-sub-empty" role="status">{tr("common.search_update_agent")}</li>
           ) : displayRows.length === 0 ? (
             <li className="proj-sub-empty">{tr("proj.no_match", { q: q.trim() })}</li>
           ) : null

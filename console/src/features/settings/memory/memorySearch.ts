@@ -1,28 +1,40 @@
 // What Settings > Agent memory > Memories and the command palette's memory mode share: how a
 // memory is keyed, which listed memories a query matches, and how the palette names one memory
 // to the Settings dialog.
-import { matchesSearchText, type SearchTerm } from "../../../lib/searchQuery.ts";
-import type { MemoryListed, MemorySearchHit } from "./memoryTypes.ts";
+import { t } from "../../../lib/i18n/index.ts";
+import { matchesSearchText, usesSearchOperators, type SearchTerm } from "../../../lib/searchQuery.ts";
+import type { MemoryListed, MemorySearchHit, MemorySearchKey, MemorySearchResult } from "./memoryTypes.ts";
 
 /** "user" or "project:<id>": one browsable scope. */
 export const scopeKey = (m: { scope: string; project?: { id: string } }) =>
   m.scope === "user" ? "user" : "project:" + (m.project?.id ?? "");
 export const keyOf = (m: { scope: string; project?: { id: string }; name: string }) => scopeKey(m) + "/" + m.name;
 
+export const emptyMemorySearch: MemorySearchResult = { hits: [], metadataMatches: [] };
+
+export function readMemorySearchResult(data: Record<string, unknown>, query: string): MemorySearchResult {
+  if (data.syntax !== "terms" && usesSearchOperators(query)) throw new Error(t("common.search_update_agent"));
+  if (data.fallback === "any") return emptyMemorySearch;
+  return {
+    hits: Array.isArray(data.hits) ? data.hits as MemorySearchHit[] : [],
+    metadataMatches: Array.isArray(data.metadataMatches) ? data.metadataMatches as MemorySearchKey[] : [],
+  };
+}
+
 /** Rank matching listed fields before body-only matches, preserving each source's order.
  * An exclusion may occur in the body, so a listed row requires Agent confirmation in that case.
  */
-export function matchMemories(rows: MemoryListed[], hits: MemorySearchHit[], terms: readonly SearchTerm[]): MemoryListed[] {
+export function matchMemories(rows: MemoryListed[], result: MemorySearchResult, terms: readonly SearchTerm[]): MemoryListed[] {
   if (!terms.length) return rows;
-  const hitKeys = new Set(hits.map(keyOf));
+  const confirmed = new Set([...result.hits, ...result.metadataMatches].map(keyOf));
   const hasExclusion = terms.some((term) => term.excluded);
   const fieldRows = rows.filter((m) =>
-    (!hasExclusion || hitKeys.has(keyOf(m))) &&
+    (!hasExclusion || confirmed.has(keyOf(m))) &&
     matchesSearchText(terms, [m.name, m.description, m.type ?? "", m.authorKind, m.authorSession].join("\n")),
   );
   const seen = new Set(fieldRows.map(keyOf));
   const byKey = new Map(rows.map((m) => [keyOf(m), m]));
-  const bodyRows = hits.flatMap((h) => {
+  const bodyRows = result.hits.flatMap((h) => {
     const key = keyOf(h);
     const m = byKey.get(key);
     if (!m || seen.has(key)) return [];

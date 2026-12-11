@@ -9,6 +9,7 @@ import { isKeptOnLogout } from "../../lib/keptStorageKeys.ts";
 import { signalAuthExpired } from "../auth/authExpired.ts";
 import { signalProviderRequired } from "../auth/providerRequired.ts";
 import { t, tMaybe } from "../../lib/i18n/index.ts";
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import type { FleetGraphPage } from "../../types/fleetgraph.ts";
 
 // Resolve URLs relative to where the Console is mounted, so it works both at the
@@ -1109,11 +1110,17 @@ export const fsDelete = (path: string) => fsWrite(`api/fs/delete?path=${q(path)}
 // home-relative file paths whose path (relative to root) matches the query,
 // plus `truncated` when the result cap was hit. Never rejects — a proxy/agent
 // error folds into an empty result so the tree filter degrades gracefully.
-export const fsSearch = (root: string, query: string): Promise<{ results: string[]; truncated: boolean }> =>
-  api(`api/fs/search?path=${q(root)}&q=${q(query)}&syntax=terms`).then((r) => ({
+export async function fsSearch(root: string, query: string): Promise<{ results: string[]; truncated: boolean; needsUpdate?: boolean }> {
+  const r = await api(`api/fs/search?path=${q(root)}&q=${q(query)}&syntax=terms`);
+  const terms = parseSearchQuery(query);
+  if (r && !r.error && r.syntax !== "terms" && (terms.length > 1 || terms.some((term) => term.excluded || term.literal))) {
+    return { results: [], truncated: false, needsUpdate: true };
+  }
+  return {
     results: Array.isArray(r?.results) ? (r.results as string[]) : [],
     truncated: !!r?.truncated,
-  }));
+  };
+}
 
 // --- assistant chat (docs/log/19) ---
 // Headless-CLI LLM chat/translation. Thin wrappers over the /api/chat/* endpoints;

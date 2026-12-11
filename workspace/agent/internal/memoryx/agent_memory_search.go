@@ -34,10 +34,11 @@ func agentMemSearchTerms(query string) []string {
 
 // agentMemScored is a candidate memory with what the ranking needs.
 type agentMemScored struct {
-	e       agentMemEntry
-	matched []string
-	score   int
-	src     agentMemSearchSrc
+	e             agentMemEntry
+	matched       []string
+	metadataMatch bool
+	score         int
+	src           agentMemSearchSrc
 }
 
 // agentMemScore matches the words against one entry: which words occur anywhere, and the sum of
@@ -53,6 +54,7 @@ func agentMemScoreFields(e agentMemEntry, terms []string, console bool) agentMem
 		metadata = strings.ToLower(strings.Join([]string{e.Type, e.AuthorKind, e.AuthorSession}, "\n"))
 	}
 	s := agentMemScored{e: e}
+	metadataCount := 0
 	for _, t := range terms {
 		w := 0
 		switch {
@@ -60,7 +62,12 @@ func agentMemScoreFields(e agentMemEntry, terms []string, console bool) agentMem
 			w = agentMemWeightName
 		case strings.Contains(desc, t):
 			w = agentMemWeightDesc
-		case strings.Contains(metadata, t), strings.Contains(body, t):
+		case strings.Contains(metadata, t):
+			w = agentMemWeightBody
+		}
+		if w > 0 {
+			metadataCount++
+		} else if strings.Contains(body, t) {
 			w = agentMemWeightBody
 		}
 		if w > 0 {
@@ -68,6 +75,7 @@ func agentMemScoreFields(e agentMemEntry, terms []string, console bool) agentMem
 			s.score += w
 		}
 	}
+	s.metadataMatch = metadataCount == len(terms)
 	return s
 }
 
@@ -125,13 +133,11 @@ func agentMemWarmSrcs(srcs []agentMemSearchSrc) {
 	}
 }
 
-// agentMemRankLocked scores and orders the memories of srcs (the caller holds agentMemMu). It
-// only reads: counting a use is the caller's choice, so a Console search can share the ranking
-// without feeding it. Each result keeps the src it came from.
 type agentMemConsoleSearch struct {
-	excluded   []string
-	memoryType string
-	pinned     bool
+	excluded        []string
+	memoryType      string
+	pinned          bool
+	metadataMatches []agentMemMemberSearchKey
 }
 
 func (q *agentMemConsoleSearch) matches(e agentMemEntry) bool {
@@ -150,6 +156,8 @@ func (q *agentMemConsoleSearch) matches(e agentMemEntry) bool {
 	return true
 }
 
+// agentMemRankLocked scores and orders the memories of srcs (the caller holds agentMemMu).
+// It collects metadata matches separately so the Console can keep them beyond the body-hit cap.
 func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, limit int, forAgent bool, console *agentMemConsoleSearch) (found []agentMemScored, fallback string, err error) {
 	if limit <= 0 {
 		limit = agentMemSearchDefault
@@ -176,7 +184,10 @@ func agentMemRankLocked(srcs []agentMemSearchSrc, kind string, terms []string, l
 			switch {
 			case len(s.matched) == len(terms):
 				all = append(all, s)
-			case len(s.matched) > 0:
+				if console != nil && len(console.excluded) > 0 && s.metadataMatch {
+					console.metadataMatches = append(console.metadataMatches, memberSearchKey(e, src))
+				}
+			case console == nil && len(s.matched) > 0:
 				partial = append(partial, s)
 			}
 		}

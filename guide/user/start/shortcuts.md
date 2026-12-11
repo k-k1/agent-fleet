@@ -48,7 +48,7 @@ Available search scopes:
 
 - Session ordering is frozen when the palette opens so items do not shift while reading.
 - Entering an issue or pull request number (such as `#1662` or `PROJ-123`) moves matching sessions to the top. Matches require the full number, so `#12` does not match `#1662`.
-- Pressing Enter on a Conversations result opens that session scrolled to the matching turn. Tool outputs and agent thinking blocks are excluded from indexing.
+- Pressing Enter on a Conversations result opens that session scrolled to the matching turn. Tool outputs and agent thinking blocks are excluded from indexing. Plain conversation searches use the first 16 distinct terms. Queries with an exclusion or an escaped leading hyphen accept up to 64 distinct terms.
 - Archived sessions cannot open directly; pressing Enter opens the archive filtered to that session for restoration. Click **Show all** to view the full archive.
 - Each Conversations result shows the session ID and branch (or folder name if none) under the title to distinguish sessions with identical titles.
 

@@ -77,8 +77,8 @@ import { activePane } from "../../layout/ops.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { openMemoryEntry } from "../memory/openEntry.ts";
 import { useLeftRail } from "../../core/store/leftRail.ts";
-import { keyOf, matchMemories } from "../settings/memory/memorySearch.ts";
-import type { MemoryListed, MemorySearchHit } from "../settings/memory/memoryTypes.ts";
+import { emptyMemorySearch, keyOf, matchMemories } from "../settings/memory/memorySearch.ts";
+import type { MemoryListed, MemorySearchResult } from "../settings/memory/memoryTypes.ts";
 import { loadMemoryList, searchMemoryBodies, type MemoryList } from "./memoryPalette.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
@@ -474,13 +474,13 @@ export function CommandPalette() {
   const [mode, setMode] = useState<Mode>("sessions");
   const [changed, setChanged] = useState<Item[] | null>(null); // null = loading
   const [sessionFiles, setSessionFiles] = useState<Item[] | null>(null); // null = loading
-  const [fileAnswer, setFileAnswer] = useState<{ query: string; items: Item[] } | null>(null);
+  const [fileAnswer, setFileAnswer] = useState<{ query: string; items: Item[]; needsUpdate?: boolean } | null>(null);
   const [talkAnswer, setTalkAnswer] = useState<{ query: string; result: SessionSearchResult } | null>(null);
   const [talkErr, setTalkErr] = useState<string | null>(null); // the search could not run, and why
   const [talkRetry, setTalkRetry] = useState(0); // bumped by the retry button to run it again
   const memoryOn = useSettings().agentMemory; // the opt-in switch (ADR 0108): off = no memory mode
   const [memList, setMemList] = useState<MemoryList | null>(null); // null = loading (memory mode)
-  const [memAnswer, setMemAnswer] = useState<{ query: string; hits: MemorySearchHit[] } | null>(null);
+  const [memAnswer, setMemAnswer] = useState<{ query: string; result: MemorySearchResult } | null>(null);
   const [memBusy, setMemBusy] = useState(false); // a body search is in flight
   const [memListErr, setMemListErr] = useState<string | null>(null); // the list could not be read, and why
   const [memSearchErr, setMemSearchErr] = useState<string | null>(null); // the body search could not run, and why
@@ -586,7 +586,7 @@ export function CommandPalette() {
     setFileAnswer(null);
     const timer = setTimeout(() => {
       fsSearch(FILE_ROOT, query)
-        .then((r) => alive && setFileAnswer({ query, items: r.results.map(fileItem) }))
+        .then((r) => alive && setFileAnswer({ query, items: r.results.map(fileItem), needsUpdate: r.needsUpdate }))
         .catch(() => alive && setFileAnswer({ query, items: [] }));
     }, 160);
     return () => {
@@ -628,7 +628,8 @@ export function CommandPalette() {
       clearTimeout(timer);
     };
   }, [open, mode, q, queryActive, talkRetry]);
-  const fileHits = fileAnswer?.query === q.trim() ? fileAnswer.items : null;
+  const fileResult = fileAnswer?.query === q.trim() ? fileAnswer : null;
+  const fileHits = fileResult?.items ?? null;
   const talk = talkAnswer?.query === q.trim() ? talkAnswer.result : null;
   const talkItems = useMemo<Item[]>(
     () => (talk ? talk.hits.map((h) => talkItem(h, running)) : []),
@@ -671,7 +672,7 @@ export function CommandPalette() {
     setMemBusy(true);
     const timer = setTimeout(() => {
       searchMemoryBodies(query, ctl.signal)
-        .then((hits) => !ctl.signal.aborted && setMemAnswer({ query, hits }))
+        .then((result) => !ctl.signal.aborted && setMemAnswer({ query, result }))
         .catch((e: unknown) => {
           if (!ctl.signal.aborted) setMemSearchErr(e instanceof Error ? e.message : String(e));
         })
@@ -686,9 +687,9 @@ export function CommandPalette() {
     // A list read while the workspace ran outlives it: rows hidden behind the stopped message must
     // not stay runnable, or Enter would open one.
     if (!running || !memList || !terms.length) return [];
-    const hits = memAnswer?.query === q.trim() ? memAnswer.hits : [];
-    const snippets = new Map(hits.map((h) => [keyOf(h), h.snippets?.[0]]));
-    return matchMemories(memList.entries, hits, terms).map((m) => memoryItem(m, snippets.get(keyOf(m))));
+    const result = memAnswer?.query === q.trim() ? memAnswer.result : emptyMemorySearch;
+    const snippets = new Map(result.hits.map((h) => [keyOf(h), h.snippets?.[0]]));
+    return matchMemories(memList.entries, result, terms).map((m) => memoryItem(m, snippets.get(keyOf(m))));
   }, [memList, memAnswer, terms, q, running, locale]);
 
   // The session list, ordered by the `order` frozen when the palette opened.
@@ -994,6 +995,8 @@ export function CommandPalette() {
         <div className="cp-list" ref={listRef}>
           {mode === "file" && !queryActive ? (
             <div className="cp-empty">{t("keys.palette.file_hint")}</div>
+          ) : mode === "file" && fileResult?.needsUpdate ? (
+            <div className="cp-empty" role="status">{t("common.search_update_agent")}</div>
           ) : mode === "talk" && !queryActive ? (
             <div className="cp-empty">{t("keys.palette.talk_hint")}</div>
           ) : mode === "memory" && !running ? (

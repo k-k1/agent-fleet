@@ -2,8 +2,9 @@
 // viewer: the listed fields match at once, bodies only after a pause, through member-search (which
 // counts no use of the memories it finds).
 import { useEffect, useState } from "react";
-import { api } from "../../core/api/client.ts";
-import type { MemorySearchHit } from "../settings/memory/memoryTypes.ts";
+import { api, errDetail } from "../../core/api/client.ts";
+import { emptyMemorySearch, readMemorySearchResult } from "../settings/memory/memorySearch.ts";
+import type { MemorySearchResult } from "../settings/memory/memoryTypes.ts";
 
 /** Pause after the last keystroke before the body search is asked. */
 export const SEARCH_DELAY_MS = 300;
@@ -12,9 +13,9 @@ export const SEARCH_DELAY_MS = 300;
 export const ALL_SCOPES = "all";
 
 interface BodySearch {
-  hits: MemorySearchHit[];
+  result: MemorySearchResult;
   searching: boolean;
-  failed: boolean;
+  error: string;
 }
 
 export function useMemoryBodySearch(q: string, scope: string, type: string, pinned: boolean): BodySearch {
@@ -23,7 +24,7 @@ export function useMemoryBodySearch(q: string, scope: string, type: string, pinn
   const path = q
     ? `api/agents/memory/entries/member-search?${scopeQ}limit=50&q=${encodeURIComponent(q)}&syntax=terms&type=${encodeURIComponent(type)}&pinned=${pinned ? 1 : 0}`
     : "";
-  const [done, setDone] = useState({ path: "", hits: [] as MemorySearchHit[], failed: false });
+  const [done, setDone] = useState({ path: "", result: emptyMemorySearch, error: "" });
 
   useEffect(() => {
     if (!path) return;
@@ -31,18 +32,19 @@ export function useMemoryBodySearch(q: string, scope: string, type: string, pinn
     const timer = setTimeout(async () => {
       try {
         const res = await api(path, { signal: ctl.signal });
-        if (!ctl.signal.aborted) setDone({ path, hits: res?.hits ?? [], failed: !res || !!res.error });
-      } catch {
-        if (!ctl.signal.aborted) setDone({ path, hits: [], failed: true });
+        if (!res || res.error) throw new Error(errDetail(res?.error));
+        if (!ctl.signal.aborted) setDone({ path, result: readMemorySearchResult(res, q), error: "" });
+      } catch (error) {
+        if (!ctl.signal.aborted) setDone({ path, result: emptyMemorySearch, error: error instanceof Error ? error.message : String(error) });
       }
     }, SEARCH_DELAY_MS);
     return () => {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [path]);
+  }, [path, q]);
 
   return path && done.path === path
-    ? { hits: done.hits, failed: done.failed, searching: false }
-    : { hits: [], failed: false, searching: !!path };
+    ? { result: done.result, error: done.error, searching: false }
+    : { result: emptyMemorySearch, error: "", searching: !!path };
 }

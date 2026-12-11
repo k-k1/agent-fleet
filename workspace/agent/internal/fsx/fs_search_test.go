@@ -146,8 +146,11 @@ func TestHandleFSSearchTermsBeforeLimit(t *testing.T) {
 		params := url.Values{"path": {"repos"}, "q": {query}, "limit": {"1"}, "syntax": {syntax}}
 		w := httptest.NewRecorder()
 		HandleSearch(w, httptest.NewRequest(http.MethodGet, "/fs/search?"+params.Encode(), nil))
-		var got struct{ Results []string }
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || !reflect.DeepEqual(got.Results, want) {
+		var got struct {
+			Results []string
+			Syntax  string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Syntax != syntax || !reflect.DeepEqual(got.Results, want) {
 			t.Fatalf("%q: %d %s, want %v", query, w.Code, w.Body.String(), want)
 		}
 	}

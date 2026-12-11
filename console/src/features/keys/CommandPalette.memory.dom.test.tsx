@@ -201,12 +201,21 @@ describe("CommandPalette memory mode", () => {
       input().dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(names()).toEqual([]);
-    searchBody = { hits: [{ ...entries[2], snippets: ["commits rule"] }] };
+    searchBody = { syntax: "terms", hits: [{ ...entries[2], snippets: ["commits rule"] }], metadataMatches: [{ scope: "user", name: "house-rules" }] };
     await settle(320);
-    expect(names()).toEqual(["zebra-note"]);
+    expect(names()).toEqual(["house-rules", "zebra-note"]);
     const last = new URL(asked.at(-1)!, "https://example.com");
     expect(last.searchParams.get("syntax")).toBe("terms");
     expect(last.searchParams.get("q")).toBe("commits　-draft");
+  });
+
+  it("does not display an older Agent's literal minus search as an exclusion result", async () => {
+    searchBody = { hits: [{ ...entries[2], snippets: ["a literal -draft flag"] }] };
+    await mount();
+    await openMemoryMode();
+    await typeQuery("-draft");
+    expect(names()).toEqual([]);
+    expect(listText()).toMatch(/Update the Workspace Agent|エージェントを更新/);
   });
 
   it("opens the memory in its own pane and shows the Memory view, with Enter and with Ctrl+Enter (ADR 0141)", async () => {

@@ -152,7 +152,7 @@ export function MemoryRailSection() {
   const search = useMemoryBodySearch(filter === "forgotten" ? "" : q, scopeShown, type, filter === "pinned");
 
   const inScope = (rows ?? []).filter((m) => scopeShown === ALL_SCOPES || scopeKey(m) === scopeShown);
-  const matched = matchMemories(inScope, search.hits, terms);
+  const matched = matchMemories(inScope, search.result, terms);
   const shown = matched.filter((m) => (filter !== "pinned" || m.pinned) && (!type || m.type === type));
   const groups = useMemo(() => groupByScope(shown, tr("mem.af_scope_user")), [shown, tr]);
 
@@ -306,7 +306,7 @@ export function MemoryRailSection() {
         </div>
         {loadErr && <p className="memrail-note memrail-note--warn">{loadErr}</p>}
         {withheld > 0 && filter !== "forgotten" && <p className="memrail-note memrail-note--warn">{tr("mem.br_withheld", { n: withheld })}</p>}
-        {search.failed && <p className="memrail-note memrail-note--warn">{tr("mem.br_search_failed")}</p>}
+        {search.error && <p className="memrail-note memrail-note--warn">{tr("mem.br_search_failed")} {search.error}</p>}
         {filter === "forgotten" ? (
           <>
             {forgotten.err && <p className="memrail-note memrail-note--warn">{tr("mem.br_forgotten_failed")}</p>}
@@ -348,7 +348,7 @@ export function MemoryRailSection() {
         ) : rows === null ? (
           <p className="memrail-note">{tr("common.loading")}</p>
         ) : shown.length === 0 ? (
-          !loadErr && !search.failed && <p className="memrail-note">{tr(emptyKey)}</p>
+          !loadErr && !search.error && <p className="memrail-note">{tr(emptyKey)}</p>
         ) : (
           groups.map(([k, label, list]) => {
             // A group that holds the open memory or a search hit is never hidden: a fold that

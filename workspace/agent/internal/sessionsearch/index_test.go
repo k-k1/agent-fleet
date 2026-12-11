@@ -494,3 +494,20 @@ func TestConversationTermsExcludeBeforeCaps(t *testing.T) {
 		t.Fatalf("legacy -draft stopped matching draft: %+v", res.Hits)
 	}
 }
+
+func TestLongPlainConversationQueryKeepsLegacyTermLimit(t *testing.T) {
+	query := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+	f := installFake(t)
+	f.metas = []session.Meta{{Name: "release", Kind: "claude"}}
+	f.turns["release"] = []transcript.Turn{say(0, "user", query+" draft"), say(1, "user", query)}
+	_ = runPass()
+
+	res, err := Search(Query{Q: query + " missing", TermSyntax: true, Limit: 2, PerSession: 2})
+	if err != nil || len(res.Hits) != 2 {
+		t.Fatalf("long plain query: %+v %v", res.Hits, err)
+	}
+	res, err = Search(Query{Q: query + " -draft", TermSyntax: true, Limit: 2, PerSession: 2})
+	if err != nil || len(res.Hits) != 1 || res.Hits[0].Idx != 1 {
+		t.Fatalf("trailing exclusion: %+v %v", res.Hits, err)
+	}
+}

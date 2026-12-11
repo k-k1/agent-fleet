@@ -42,8 +42,20 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	qPath := r.URL.Query().Get("path")
 	terms := []searchquery.Term{{Text: q}}
+	syntax := ""
 	if r.URL.Query().Get("syntax") == searchquery.Syntax {
+		syntax = searchquery.Syntax
 		terms = searchquery.Parse(q)
+	}
+	answer := func(results []string, truncated, includeRoot bool) {
+		out := map[string]any{"results": results, "truncated": truncated}
+		if syntax != "" {
+			out["syntax"] = syntax
+		}
+		if includeRoot {
+			out["root"] = BrowseRoot()
+		}
+		httpx.WriteJSON(w, http.StatusOK, out)
 	}
 	full, rel, ok := SafeBrowsePath(qPath)
 	if !ok || isCodexGeneratedImagesPath(full) || !fsQueryResolvedOK(qPath, full) {
@@ -54,7 +66,7 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 		terms[i].Text = strings.ToLower(terms[i].Text)
 	}
 	if q == "" || len(terms) == 0 {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+		answer([]string{}, false, false)
 		return
 	}
 	if fi, err := os.Stat(full); err != nil || !fi.IsDir() {
@@ -96,12 +108,12 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	cmd.Dir = full
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+		answer([]string{}, false, false)
 		return
 	}
 	if err := cmd.Start(); err != nil {
 		// rg missing / unstartable: degrade to an empty result rather than 500.
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": []string{}, "truncated": false})
+		answer([]string{}, false, false)
 		return
 	}
 
@@ -136,5 +148,5 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 	cancel() // stop rg once we've collected enough / hit the timeout
 	_ = cmd.Wait()
 	sort.Strings(results)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": results, "truncated": truncated, "root": BrowseRoot()})
+	answer(results, truncated, true)
 }

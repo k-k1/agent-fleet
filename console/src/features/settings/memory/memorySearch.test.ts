@@ -20,7 +20,7 @@ const mem = (name: string, extra: Partial<MemoryListed> = {}): MemoryListed => (
 });
 const hit = (m: MemoryListed): MemorySearchHit => ({ ...m, snippets: ["line"] });
 
-const matchMemories = (rows: MemoryListed[], hits: MemorySearchHit[], q: string) => matchSearchResults(rows, hits, parseSearchQuery(q));
+const matchMemories = (rows: MemoryListed[], hits: MemorySearchHit[], q: string) => matchSearchResults(rows, { hits, metadataMatches: [] }, parseSearchQuery(q));
 
 describe("matchMemories", () => {
   const a = mem("alpha", { description: "build steps" });
@@ -51,6 +51,11 @@ describe("matchMemories", () => {
     expect(matchMemories(rows, [], "build -draft")).toEqual([]);
     expect(matchMemories(rows, [hit(a)], "build -draft")).toEqual([a]);
     expect(matchMemories(rows, [hit(c)], "-draft")).toEqual([c]);
+  });
+  it("keeps confirmed metadata matches beyond the ranked hit cap", () => {
+    const terms = parseSearchQuery("build -draft");
+    const result = { hits: [hit(c)], metadataMatches: [{ scope: "user" as const, name: a.name }] };
+    expect(matchSearchResults(rows, result, terms)).toEqual([a, c]);
   });
   it("drops a hit that is not among the rows", () => {
     expect(matchMemories([a], [hit(b)], "zzz")).toEqual([]);

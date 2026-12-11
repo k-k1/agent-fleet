@@ -69,6 +69,7 @@ export const common = {
   "common.save_failed": "保存に失敗しました",
 
   // --- 共通（削除/キャンセル）---
+  "common.search_update_agent": "この検索構文を使うには、ワークスペースのエージェントを更新してください。",
   "common.search_terms": "空白で区切ったすべての語に一致する項目を探します。「-語」で除外できます。",
   "common.cancel": "キャンセル",
   "common.delete": "削除",

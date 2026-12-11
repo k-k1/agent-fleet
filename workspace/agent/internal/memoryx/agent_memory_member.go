@@ -102,10 +102,31 @@ type agentMemMemberHit struct {
 	Project *agentMemProject `json:"project,omitempty"`
 }
 
+// agentMemMemberSearchKey identifies an entry already listed in the Console.
+type agentMemMemberSearchKey struct {
+	Name    string                    `json:"name"`
+	Scope   string                    `json:"scope"`
+	Project *agentMemMemberProjectKey `json:"project,omitempty"`
+}
+
+type agentMemMemberProjectKey struct {
+	ID string `json:"id"`
+}
+
+func memberSearchKey(e agentMemEntry, src agentMemSearchSrc) agentMemMemberSearchKey {
+	key := agentMemMemberSearchKey{Name: e.Name, Scope: e.Scope}
+	if p := src.c.Project; p != nil {
+		key.Project = &agentMemMemberProjectKey{ID: p.ID}
+	}
+	return key
+}
+
 // agentMemMemberSearchOut is the Console's search answer.
 type agentMemMemberSearchOut struct {
-	Hits     []agentMemMemberHit `json:"hits"`
-	Fallback string              `json:"fallback,omitempty"`
+	Syntax          string                    `json:"syntax,omitempty"`
+	Hits            []agentMemMemberHit       `json:"hits"`
+	Fallback        string                    `json:"fallback,omitempty"`
+	MetadataMatches []agentMemMemberSearchKey `json:"metadataMatches,omitempty"`
 }
 
 // agentMemMemberSearch ranks the memories of the user scope and every project (or the one scope
@@ -117,6 +138,7 @@ func agentMemMemberSearch(scope, project, query string, limit int, console *agen
 	out := agentMemMemberSearchOut{Hits: []agentMemMemberHit{}}
 	terms := agentMemSearchTerms(query)
 	if console != nil {
+		out.Syntax = searchquery.Syntax
 		parsed := searchquery.Parse(query)
 		if len(parsed) == 0 {
 			return out, nil
@@ -172,6 +194,9 @@ func agentMemMemberSearch(scope, project, query string, limit int, console *agen
 		return out, err
 	}
 	out.Fallback = fallback
+	if console != nil {
+		out.MetadataMatches = console.metadataMatches
+	}
 	for _, s := range found {
 		out.Hits = append(out.Hits, agentMemMemberHit{agentMemHit: agentMemHitOf(s, fallback), Project: s.src.c.Project})
 	}

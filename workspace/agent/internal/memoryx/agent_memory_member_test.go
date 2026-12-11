@@ -477,7 +477,7 @@ func TestAgentMemoryMemberSearchTermsBeforeLimit(t *testing.T) {
 		t.Helper()
 		params := url.Values{"q": {query}, "limit": {"1"}, "syntax": {syntax}}
 		code, out, body := memberSearch(t, params.Encode())
-		if code != http.StatusOK || out.Fallback != fallback {
+		if code != http.StatusOK || out.Fallback != fallback || out.Syntax != syntax {
 			t.Fatalf("%q fallback %q: %d %s", query, out.Fallback, code, body)
 		}
 		if want == "" && len(out.Hits) != 0 || want != "" && (len(out.Hits) != 1 || out.Hits[0].Name != want) {
@@ -489,4 +489,28 @@ func TestAgentMemoryMemberSearchTermsBeforeLimit(t *testing.T) {
 	check("release 日本語 missing", "terms", "", "")
 	check("release 日本語 missing", "", "release-new", "any")
 	check("-draft -English", "terms", "release-good", "")
+}
+
+func TestAgentMemoryMemberSearchConfirmsMetadataBeyondHitLimit(t *testing.T) {
+	_, _, _ = agentMemTestEnv(t)
+	c := agentMemCallerT(t, "claude-main")
+	now := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC)
+	memSearchSave(t, c, "release-first", "guide", "ready", now)
+	memSearchSave(t, c, "release-second", "guide", "ready", now.Add(time.Minute))
+	memSearchSave(t, c, "release-excluded", "guide", "draft", now.Add(2*time.Minute))
+
+	code, out, body := memberSearch(t, "syntax=terms&limit=1&q=release+-draft")
+	if code != http.StatusOK || len(out.Hits) != 1 || out.Hits[0].Name != "release-second" {
+		t.Fatalf("ranked hits: %d %s", code, body)
+	}
+	confirmed := make(map[string]bool)
+	for _, m := range out.MetadataMatches {
+		if m.Scope != "project" || m.Project == nil || m.Project.ID != c.Project.ID {
+			t.Fatalf("wrong scope for metadata match: %+v", m)
+		}
+		confirmed[m.Name] = true
+	}
+	if len(confirmed) != 2 || !confirmed["release-first"] || !confirmed["release-second"] {
+		t.Fatalf("metadata confirmation was capped or included the draft: %s", body)
+	}
 }

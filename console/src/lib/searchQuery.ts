@@ -21,3 +21,8 @@ export function matchesSearchText(terms: readonly SearchTerm[], text: string): b
   const lower = text.toLowerCase();
   return matchesSearch(terms, (term) => lower.includes(term.text));
 }
+
+/** Legacy Agent searches already understand ordinary words, but they treat a leading minus as text. */
+export function usesSearchOperators(query: string): boolean {
+  return parseSearchQuery(query).some((term) => term.excluded || term.literal);
+}
