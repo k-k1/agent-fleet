@@ -934,6 +934,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 			e.Issuer, e.Registration = p.issuer, p.registration
 			return CompleteResult{}, e
 		}
+		// Another request may have seen the pin not live while this check was out, and the pin
+		// come back before the Control Plane read it for this one: the retirement that answer
+		// ran must not be undone, so the code is not sent at all.
+		if pinStaleCount(p.serverID, p.pinGen) != staleAt {
+			return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's sign-in changed while this sign-in was open; sign in again")
+		}
 	}
 	group := p.group
 	tok, terr := exchange(resources)
@@ -1043,6 +1049,10 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while this sign-in was open; sign in again")
 	}
 	releaseStoreGate := gate.RUnlock
+	if p.pinned {
+		// Under the server's lock, which a retirement takes too: it sees this record or runs first.
+		recordPinStore(g.SignInID, staleAt)
+	}
 	if next := successorOf(&g); next != "" {
 		// The AS answered with a refresh token a renewal had already rotated while this exchange
 		// was out: that one is spent, the newest successor is the live one.

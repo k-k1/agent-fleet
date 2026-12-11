@@ -238,12 +238,12 @@ func catalogPinCheck(ctx context.Context, d ServerDef, end bool) (ended func(), 
 	}
 	log.Printf("mcp oauth: %s: the catalog pin moved (generation %d here, %d live)", d.ID, r.PinGen, a.Gen)
 	stale := r.PinGen
-	markPinStale(d.ID, stale)
+	mark := markPinStale(d.ID, stale)
 	tellPinMoved()
 	ended = func() {
 		own := func(g *secrets.MCPOAuthGrant) bool {
 			_, member := grantMember(g, d.ID)
-			return member && g.Group == "" && g.CatalogPinGen == stale
+			return member && g.Group == "" && g.CatalogPinGen == stale && !confirmedSince(g, mark)
 		}
 		if _, err := disconnectWhere(context.WithoutCancel(ctx), d.ID, "", own,
 			disconnectOpt{local: true, keepSignIns: true}); err != nil {
@@ -272,10 +272,33 @@ var (
 
 func stalePinKey(id string, gen int64) string { return id + "\n" + strconv.FormatInt(gen, 10) }
 
-func markPinStale(id string, gen int64) {
+// markPinStale moves the count of id's pin at gen and returns its new value.
+func markPinStale(id string, gen int64) uint64 {
 	staleMu.Lock()
 	defer staleMu.Unlock()
-	stalePin[stalePinKey(id, gen)]++
+	k := stalePinKey(id, gen)
+	stalePin[k]++
+	return stalePin[k]
+}
+
+// pinStoredAt is, per sign-in (SignInID), the stale count its exchange was confirmed at. A
+// retirement that runs late leaves a grant whose sign-in read the count at or after the answer
+// that asked for the retirement: that sign-in was confirmed after the pin came back. A grant with
+// no record (stored before, or read back after a restart) is older than any answer here.
+var pinStoredAt = map[string]uint64{}
+
+func recordPinStore(signInID string, count uint64) {
+	staleMu.Lock()
+	defer staleMu.Unlock()
+	pinStoredAt[signInID] = count
+}
+
+// confirmedSince reports whether g's sign-in was confirmed at count mark or later.
+func confirmedSince(g *secrets.MCPOAuthGrant, mark uint64) bool {
+	staleMu.Lock()
+	defer staleMu.Unlock()
+	c, ok := pinStoredAt[g.SignInID]
+	return ok && g.SignInID != "" && c >= mark
 }
 
 func pinStaleCount(id string, gen int64) uint64 {

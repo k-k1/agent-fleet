@@ -1036,3 +1036,67 @@ func TestCatalogPinStaleAnswerOfAnOlderPinLeavesANewerSignIn(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+// Another request sees the pin hidden while this exchange's own check is out, and the pin is back
+// before the Control Plane reads it for this one: the check answers the right pin, but the
+// retirement that other answer ran must not be undone, so no code is sent.
+func TestCatalogPinHiddenWhileTheCheckIsOutSendsNoCode(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	req := startReq(nil)
+	mustStart(t, d.ID, req)
+	cp.set(func(c *pinCP) {
+		c.afterAnswer = func(*pinCP) {
+			c.afterAnswer = nil
+			// The other request's answer (pinned=false) lands now. It is recorded directly: a
+			// second ask from inside the fake's handler would wait on the fake itself.
+			markPinStale(d.ID, 1)
+		}
+	})
+	sent := tokenRequests(f)
+	_, err := CompleteOAuth(context.Background(), d.ID, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+	wantCode(t, err, OAuthErrStateMismatch)
+	if tokenRequests(f) != sent {
+		t.Fatal("the code was sent")
+	}
+}
+
+// A retirement for a hidden pin that runs late, after the pin came back at the same generation and
+// a sign-in confirmed after that stored its grant, leaves that grant; one confirmed before the
+// hidden answer still goes.
+func TestCatalogPinLateHiddenRetirementLeavesALaterSignIn(t *testing.T) {
+	f, cp, d := pinEnv(t, 1)
+	older := currentGrant(d.ID)
+	recordPinStore(older.SignInID, pinStaleCount(d.ID, 1)) // confirmed before the hidden answer
+	cp.set(func(c *pinCP) { c.live[d.ID] = livePinAnswer{} })
+	ended, err := catalogPinCheck(context.Background(), d, false)
+	if !errors.Is(err, ErrCatalogPinMoved) || ended == nil {
+		t.Fatalf("%v", err)
+	}
+	cp.set(func(c *pinCP) { delete(c.live, d.ID) }) // back at the same generation
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCPOAuth {
+			if s.MCPOAuth[i].SignInID == older.SignInID {
+				s.MCPOAuth[i].Resource = d.URL + "/older" // kept apart from the new one below
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	signInVia(t, f, d.ID)
+	later := currentGrant(d.ID)
+	if later == nil || later.SignInID == older.SignInID {
+		t.Fatalf("no new sign-in: %+v", later)
+	}
+	ended()
+	s, _ := secrets.Load()
+	var left []string
+	for _, g := range s.MCPOAuth {
+		if g.ServerID == d.ID {
+			left = append(left, g.SignInID)
+		}
+	}
+	if len(left) != 1 || left[0] != later.SignInID {
+		t.Fatalf("grants left %v, want only the later sign-in %s", left, later.SignInID)
+	}
+}
