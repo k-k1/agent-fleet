@@ -98,18 +98,25 @@ func TestCatalogPinTakesOnlyANonce(t *testing.T) {
 	a, _ := newMCPServerAPITest(t, true)
 	pinRow(t, a, "pinned", true, true)
 	for name, body := range map[string]string{
-		"empty":         ``,
-		"no nonce":      `{}`,
-		"short":         pinBody("AAAAAAAAAAAAAAAAAAAAA"),
-		"long":          pinBody(strings.Repeat("A", 65)),
-		"not base64url": pinBody(strings.Repeat("A", 30) + "+/"),
-		"another field": `{"nonce":"` + pinNonce + `","id":"x"}`,
-		"two values":    pinBody(pinNonce) + pinBody(pinNonce),
-		"too large":     `{"nonce":"` + pinNonce + `"` + strings.Repeat(" ", 300) + `}`,
+		"empty":                ``,
+		"no nonce":             `{}`,
+		"short":                pinBody("AAAAAAAAAAAAAAAAAAAAA"),
+		"long":                 pinBody(strings.Repeat("A", 65)),
+		"not base64url":        pinBody(strings.Repeat("A", 30) + "+/"),
+		"another field":        `{"nonce":"` + pinNonce + `","id":"x"}`,
+		"two values":           pinBody(pinNonce) + pinBody(pinNonce),
+		"too large":            `{"nonce":"` + pinNonce + `"` + strings.Repeat(" ", 300) + `}`,
+		"a brace after":        pinBody(pinNonce) + `}`,
+		"a bracket after":      pinBody(pinNonce) + `]`,
+		"text after":           pinBody(pinNonce) + `x`,
+		"past the bound after": pinBody(pinNonce) + strings.Repeat(" ", 300),
 	} {
 		if w := pinCall(a, "m-body", "tenant-a", "pinned", body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
+	}
+	if w := pinCall(a, "m-body", "tenant-a", "pinned", pinBody(pinNonce)+" \n"); w.Code != http.StatusOK {
+		t.Errorf("trailing whitespace within the bound: %d %s", w.Code, w.Body)
 	}
 	for _, n := range []string{strings.Repeat("A", 22), strings.Repeat("a-_9", 16)} {
 		if w := pinCall(a, "m-body", "tenant-a", "pinned", pinBody(n)); w.Code != http.StatusOK {
@@ -158,5 +165,29 @@ func TestCatalogPinIsBoundedPerWorkspace(t *testing.T) {
 	catalogPinBounds.mu.Unlock()
 	if left != 0 {
 		t.Fatalf("%d entries left with nothing in flight", left)
+	}
+}
+
+// A row Distribute leaves out because its headers do not open is not pinned here either.
+func TestCatalogPinHidesARowDistributeLeavesOut(t *testing.T) {
+	a, _ := newMCPServerAPITest(t, true)
+	row := store.MCPServerRow{ID: "broken", TenantID: "tenant-a", Name: "broken", Transport: "http", URL: "https://broken.example/mcp",
+		Enabled: true, Auth: mcpAuthOAuth, HeadersEnc: "bm90LWEtdmFsaWQtY2lwaGVydGV4dA==", KeyRef: "tenant-a",
+		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Catalog: store.MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/broken", Version: "1.0.0",
+			URL: "https://broken.example/mcp", Issuer: "https://as.example/realm"}}
+	if err := a.store.CreateMCPServer(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	w := pinCall(a, "m-ok", "tenant-a", "broken", pinBody(pinNonce))
+	var ans catalogPinAnswer
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &ans) != nil || ans.Pinned ||
+		ans.Sig != CatalogPinSig(pinToken, CatalogPinSigned(pinNonce, "broken", false, 0, "", "", false)) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	dw := httptest.NewRecorder()
+	a.Distribute(dw, httptest.NewRequest(http.MethodGet, "/internal/mcp-servers", nil), store.MembershipView{TenantID: "tenant-a"})
+	if strings.Contains(dw.Body.String(), `"broken"`) {
+		t.Fatalf("Distribute serves the row: %s", dw.Body)
 	}
 }

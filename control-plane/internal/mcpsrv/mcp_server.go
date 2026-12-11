@@ -240,7 +240,7 @@ type distCatalogRef struct {
 	NoOAuth     bool   `json:"noOAuth,omitempty"`
 	VerdictAt   string `json:"verdictAt,omitempty"`
 	// PinGen is the pin's generation, which the Agent records in a grant made under it and
-	// compares with the live one (CatalogPin) before every use of that grant.
+	// compares with the live one (CatalogPin) before it exchanges a code or renews that grant.
 	PinGen int64 `json:"pinGen,omitempty"`
 }
 

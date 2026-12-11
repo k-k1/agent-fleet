@@ -4,7 +4,7 @@
 -- 0 is a row without a reference.
 --
 -- Each workspace's Agent records it in a grant made under the pin and asks the Control Plane for
--- the live value before it exchanges, renews or presents that grant: a cached pin alone could still
+-- the live value before it exchanges a code or renews that grant: a cached pin alone could still
 -- be an old one. It is a counter rather than the issuer itself, so a pin moved from A to B and back
 -- to A does not make a grant made under the first A serve again.
 ALTER TABLE mcp_server ADD COLUMN catalog_pin_gen INTEGER NOT NULL DEFAULT 0;

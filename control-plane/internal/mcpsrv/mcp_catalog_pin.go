@@ -17,15 +17,17 @@ package mcpsrv
 //     definition's answer) fails its check.
 //   - The body is the nonce and nothing else, and each workspace (membership) has a bound on the
 //     checks in flight: an Agent asks once per exchange or renewal, so more is a runaway.
-//   - A row the caller's poll would not get (another tenant's, disabled, gone) or one without a
-//     pin answers pinned=false, signed, never an error: the Agent then refuses as it would for a
+//   - A row the caller's poll would not get (another tenant's, disabled, gone, or one whose
+//     headers do not open, which Distribute leaves out) or one without a pin answers pinned=false, signed, never an error: the Agent then refuses as it would for a
 //     moved pin.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -112,6 +114,12 @@ func (p *pinBounds) enter(mid string) (done func(), ok bool) {
 	}, true
 }
 
+// headersOpen reports whether row's headers decrypt, as Distribute requires of a row it serves.
+func (a ServerAPI) headersOpen(ctx context.Context, row store.MCPServerRow) bool {
+	_, err := a.openHeaders(ctx, row.HeadersEnc, row.KeyRef)
+	return err == nil
+}
+
 // CatalogPin (POST /internal/mcp-servers/{id}/catalog-pin) answers the live pin of one of the
 // caller's tenant's distributed definitions, signed over the caller's nonce.
 func (a ServerAPI) CatalogPin(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
@@ -126,7 +134,10 @@ func (a ServerAPI) CatalogPin(w http.ResponseWriter, r *http.Request, mv store.M
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	var in catalogPinRequest
-	if err := dec.Decode(&in); err != nil || dec.More() || !catalogPinNonce.MatchString(in.Nonce) {
+	// One value and then the end of the body: a second Decode that is not io.EOF is trailing data,
+	// a stray delimiter, or a body past the bound (MaxBytesReader's error).
+	var extra json.RawMessage
+	if err := dec.Decode(&in); err != nil || dec.Decode(&extra) != io.EOF || !catalogPinNonce.MatchString(in.Nonce) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "the body is {\"nonce\": <22 to 64 base64url characters>}"})
 		return
 	}
@@ -137,7 +148,9 @@ func (a ServerAPI) CatalogPin(w http.ResponseWriter, r *http.Request, mv store.M
 		return
 	}
 	var out catalogPinAnswer
-	if found && row.Enabled && row.Catalog.Registry != "" {
+	// The rows Distribute serves and no others: one whose headers do not open is left out of the
+	// poll, so it is not pinned here either.
+	if found && row.Enabled && row.Catalog.Registry != "" && a.headersOpen(r.Context(), row) {
 		c := row.Catalog
 		out = catalogPinAnswer{Pinned: true, Gen: c.PinGen, URL: row.URL, Issuer: c.Issuer, NoOAuth: c.NoOAuth}
 	}
