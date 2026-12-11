@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -119,39 +118,33 @@ func TestCatalogPinTakesOnlyANonce(t *testing.T) {
 	}
 }
 
-// Each workspace has its own rate and concurrency bound; spending one's leaves the others alone.
+// Each workspace has its own bound on the checks in flight; spending one's leaves the others
+// alone, and a check that ends gives its slot back.
 func TestCatalogPinIsBoundedPerWorkspace(t *testing.T) {
 	a, _ := newMCPServerAPITest(t, true)
 	pinRow(t, a, "pinned", true, true)
 	old := catalogPinBounds
-	catalogPinBounds = &pinBounds{by: map[string]*pinBound{}}
+	catalogPinBounds = &pinBounds{by: map[string]int{}}
 	t.Cleanup(func() { catalogPinBounds = old })
-	ok := 0
-	for i := 0; i < catalogPinBurst+5; i++ {
-		if w := pinCall(a, "m-rate", "tenant-a", "pinned", pinBody(pinNonce)); w.Code == http.StatusOK {
-			ok++
-		} else if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
-			t.Fatalf("%d %s", w.Code, w.Body)
+	for i := 0; i < 3*catalogPinInFlight; i++ {
+		if w := pinCall(a, "m-seq", "tenant-a", "pinned", pinBody(pinNonce)); w.Code != http.StatusOK {
+			t.Fatalf("check %d one at a time: %d", i, w.Code)
 		}
 	}
-	if ok < catalogPinBurst || ok > catalogPinBurst+1 {
-		t.Fatalf("%d checks passed, the burst is %d", ok, catalogPinBurst)
-	}
-	if w := pinCall(a, "m-other", "tenant-a", "pinned", pinBody(pinNonce)); w.Code != http.StatusOK {
-		t.Fatalf("another workspace: %d", w.Code)
-	}
-	// Concurrency: checks still running hold their slot.
-	now := time.Now()
 	var dones []func()
 	for i := 0; i < catalogPinInFlight; i++ {
-		done, ok := catalogPinBounds.enter("m-busy", now)
+		done, ok := catalogPinBounds.enter("m-busy")
 		if !ok {
 			t.Fatalf("slot %d refused", i)
 		}
 		dones = append(dones, done)
 	}
-	if w := pinCall(a, "m-busy", "tenant-a", "pinned", pinBody(pinNonce)); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("over the concurrency: %d", w.Code)
+	w := pinCall(a, "m-busy", "tenant-a", "pinned", pinBody(pinNonce))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("over the bound: %d", w.Code)
+	}
+	if w := pinCall(a, "m-other", "tenant-a", "pinned", pinBody(pinNonce)); w.Code != http.StatusOK {
+		t.Fatalf("another workspace: %d", w.Code)
 	}
 	dones[0]()
 	if w := pinCall(a, "m-busy", "tenant-a", "pinned", pinBody(pinNonce)); w.Code != http.StatusOK {
@@ -160,18 +153,10 @@ func TestCatalogPinIsBoundedPerWorkspace(t *testing.T) {
 	for _, d := range dones[1:] {
 		d()
 	}
-	// Idle bounds go; a busy one stays.
-	hold, _ := catalogPinBounds.enter("m-held", now)
-	later := now.Add(2 * catalogPinIdle)
-	if _, ok := catalogPinBounds.enter("m-new", later); !ok {
-		t.Fatal("refused after idle")
-	}
-	hold()
 	catalogPinBounds.mu.Lock()
-	_, rate := catalogPinBounds.by["m-rate"]
-	_, held := catalogPinBounds.by["m-held"]
+	left := len(catalogPinBounds.by)
 	catalogPinBounds.mu.Unlock()
-	if rate || !held {
-		t.Fatalf("swept: idle kept %v, in flight kept %v", rate, held)
+	if left != 0 {
+		t.Fatalf("%d entries left with nothing in flight", left)
 	}
 }

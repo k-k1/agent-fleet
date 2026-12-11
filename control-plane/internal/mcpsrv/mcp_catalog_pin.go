@@ -6,17 +6,17 @@ package mcpsrv
 // Moving a pin on the Control Plane (an issuer confirmation, an adoption that moves the URL or the
 // authorization server) reaches each workspace's Agent only at its next successful poll, and a
 // member-registered client never passes the Control Plane's bridge. So before the Agent exchanges
-// a code, renews a token or presents a grant for a catalog-pinned tenant definition, it asks here
-// for the pin's live generation (store.MCPServerCatalog.PinGen) and refuses when it cannot learn it
-// or when it differs from the generation the grant was made under.
+// a code or renews a token for a catalog-pinned tenant definition, it asks here for the pin's live
+// generation (store.MCPServerCatalog.PinGen) and refuses when it cannot learn it or when it
+// differs from the generation the grant was made under.
 //
 // Rules that must not erode:
 //
 //   - The answer is signed with a key derived from the caller's own MCP token over the caller's
 //     nonce, so an answer the Agent did not ask for (a replay, a cache in between, another
 //     definition's answer) fails its check.
-//   - The body is the nonce and nothing else, and each workspace (membership) has a rate and a
-//     concurrency bound: the route sits on the path of every relayed call.
+//   - The body is the nonce and nothing else, and each workspace (membership) has a bound on the
+//     checks in flight: an Agent asks once per exchange or renewal, so more is a runaway.
 //   - A row the caller's poll would not get (another tenant's, disabled, gone) or one without a
 //     pin answers pinned=false, signed, never an error: the Agent then refuses as it would for a
 //     moved pin.
@@ -31,9 +31,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
-
-	"golang.org/x/time/rate"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -45,15 +42,8 @@ const CatalogPinSignVersion = "af-mcp-catalog-pin/v1"
 const (
 	// catalogPinBodyMax bounds the request: {"nonce":"<64 characters>"} with room for spacing.
 	catalogPinBodyMax = 256
-	// catalogPinRate and catalogPinBurst are each workspace's sustained and burst checks. The
-	// Agent sends one per relayed call to a catalog-pinned OAuth server and coalesces concurrent
-	// ones per definition, so this is well above a session's own pace and bounds a runaway.
-	catalogPinRate  = 20
-	catalogPinBurst = 60
-	// catalogPinInFlight is each workspace's concurrent checks.
-	catalogPinInFlight = 8
-	// catalogPinIdle is how long a workspace's bound is kept without a check.
-	catalogPinIdle = 10 * time.Minute
+	// catalogPinInFlight is each workspace's checks in flight.
+	catalogPinInFlight = 4
 )
 
 // catalogPinNonce is the caller's nonce: 22 to 64 base64url characters (at least 128 bits).
@@ -95,60 +85,40 @@ func CatalogPinSig(token string, msg []byte) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// pinBound is one workspace's rate and concurrency bound.
-type pinBound struct {
-	limit    *rate.Limiter
-	inFlight int
-	used     time.Time
-}
-
-// pinBounds holds the bounds by membership id. Entries idle for catalogPinIdle go at the next
-// check, so the map holds the workspaces that checked recently.
+// pinBounds counts each workspace's checks in flight, by membership id; an entry goes when its
+// count returns to zero.
 type pinBounds struct {
-	mu    sync.Mutex
-	by    map[string]*pinBound
-	swept time.Time
+	mu sync.Mutex
+	by map[string]int
 }
 
-var catalogPinBounds = &pinBounds{by: map[string]*pinBound{}}
+var catalogPinBounds = &pinBounds{by: map[string]int{}}
 
-// enter takes one check for membership mid, or reports false when its rate or concurrency is
-// spent. done gives the concurrency back.
-func (p *pinBounds) enter(mid string, now time.Time) (done func(), ok bool) {
+// enter takes one check for membership mid, or reports false when its bound is spent. done gives
+// it back.
+func (p *pinBounds) enter(mid string) (done func(), ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if now.Sub(p.swept) > catalogPinIdle {
-		for k, b := range p.by {
-			if b.inFlight == 0 && now.Sub(b.used) > catalogPinIdle {
-				delete(p.by, k)
-			}
-		}
-		p.swept = now
-	}
-	b := p.by[mid]
-	if b == nil {
-		b = &pinBound{limit: rate.NewLimiter(catalogPinRate, catalogPinBurst)}
-		p.by[mid] = b
-	}
-	b.used = now
-	if b.inFlight >= catalogPinInFlight || !b.limit.AllowN(now, 1) {
+	if p.by[mid] >= catalogPinInFlight {
 		return nil, false
 	}
-	b.inFlight++
+	p.by[mid]++
 	return func() {
 		p.mu.Lock()
-		b.inFlight--
-		p.mu.Unlock()
+		defer p.mu.Unlock()
+		if p.by[mid]--; p.by[mid] == 0 {
+			delete(p.by, mid)
+		}
 	}, true
 }
 
 // CatalogPin (POST /internal/mcp-servers/{id}/catalog-pin) answers the live pin of one of the
 // caller's tenant's distributed definitions, signed over the caller's nonce.
 func (a ServerAPI) CatalogPin(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	done, ok := catalogPinBounds.enter(mv.MembershipID, time.Now())
+	done, ok := catalogPinBounds.enter(mv.MembershipID)
 	if !ok {
 		w.Header().Set("Retry-After", "1")
-		writeAPIErr(w, &APIError{http.StatusTooManyRequests, "rate_limited", "too many catalog pin checks from this workspace"})
+		writeAPIErr(w, &APIError{http.StatusTooManyRequests, "rate_limited", "too many catalog pin checks in flight from this workspace"})
 		return
 	}
 	defer done()
