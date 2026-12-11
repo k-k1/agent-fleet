@@ -162,7 +162,12 @@ func fetchTenant() (TenantFetchResult, error) {
 	// definitions is stored or renewed meanwhile), and written as retired with the set: a grant
 	// made after this poll is never taken for one, and ending them cannot be lost between two
 	// writes.
-	ending := endingGrants(res.EndedOAuth, kept)
+	ending, err := endingGrants(res.EndedOAuth, kept)
+	if err != nil {
+		// Without the store the grants to end are not known: applying the set without them would
+		// let a later read bring them back.
+		return res, err
+	}
 	var retired []string
 	for _, gs := range ending {
 		for i := range gs {
@@ -430,11 +435,18 @@ func WatchSourcesAllowed() bool { return loadTenantCache().WatchSources }
 // endingGrants are, by definition, the own grants (not a group's) the catalog changes of ended
 // end: for an issuer move those the new reference does not allow, for any other change of a
 // definition with a catalog reference before or after it, every one. Read from the store as it is
-// now; a store that cannot be read ends none here, and grantApplies keeps them unused.
-func endingGrants(ended []EndedOAuth, next []ServerDef) map[string][]secrets.MCPOAuthGrant {
+// now; a store that cannot be read is an error when there is anything to choose.
+func endingGrants(ended []EndedOAuth, next []ServerDef) (map[string][]secrets.MCPOAuthGrant, error) {
+	any := false
+	for _, e := range ended {
+		any = any || e.Catalog
+	}
+	if !any {
+		return nil, nil
+	}
 	data, err := secrets.Load()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("mcp tenant: the grants a change ends could not be read: %w", err)
 	}
 	out := map[string][]secrets.MCPOAuthGrant{}
 	for _, e := range ended {
@@ -456,7 +468,7 @@ func endingGrants(ended []EndedOAuth, next []ServerDef) map[string][]secrets.MCP
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // sweepRetired takes the grants keys names out of the store.
@@ -474,4 +486,33 @@ func sweepRetired(keys []string) error {
 		s.MCPOAuth = kept
 		return nil
 	})
+}
+
+// retiredSnap is the tenant cache's Retired, read again whenever the file changes: every write
+// renames a new file into place (writeFileAtomic), so a write is another file even within one
+// mtime tick. The cache is the one place a retirement is recorded, so a restart reads it too.
+var retiredSnap struct {
+	sync.Mutex
+	path string
+	file os.FileInfo
+	keys map[string]bool
+}
+
+// grantRetired reports whether the tenant cache in force lists g as retired.
+func grantRetired(g *secrets.MCPOAuthGrant) bool {
+	path := tenantCachePath()
+	st, err := os.Stat(path)
+	if err != nil {
+		return false // no cache: no tenant definition either
+	}
+	retiredSnap.Lock()
+	defer retiredSnap.Unlock()
+	if f := retiredSnap.file; retiredSnap.path != path || f == nil || !os.SameFile(f, st) || !f.ModTime().Equal(st.ModTime()) || f.Size() != st.Size() {
+		keys := map[string]bool{}
+		for _, k := range loadTenantCache().Retired {
+			keys[k] = true
+		}
+		retiredSnap.path, retiredSnap.file, retiredSnap.keys = path, st, keys
+	}
+	return retiredSnap.keys[grantKey(g)]
 }

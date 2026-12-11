@@ -1092,3 +1092,60 @@ func TestCatalogRepointEndsItsGrantsAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// A grant a change retired serves nothing while it is still in the store, at the same issuer and
+// URL, before and after a restart; the next poll takes it out.
+func TestRetiredGrantAtTheSamePinServesNothing(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	def := tenantCatalogDef(f.url(""), f.url(""), false)
+	pollTenant(t, def)
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	if g := currentGrant("t-cat"); g == nil {
+		t.Fatal("the grant does not serve before it is retired")
+	}
+	s, _ := secrets.Load()
+	key := grantKey(&s.MCPOAuth[0])
+	c := loadTenantCache()
+	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, c.WatchSources, []string{key}); err != nil {
+		t.Fatal(err)
+	}
+	if g := currentGrant("t-cat"); g != nil {
+		t.Errorf("a retired grant serves: %+v", g)
+	}
+	if _, _, _, err := refreshGrantGen(context.Background(), "t-cat", ""); err == nil {
+		t.Error("a retired grant was renewed")
+	}
+	resetOAuthState(t) // a restart: only the files remain
+	if g := currentGrant("t-cat"); g != nil {
+		t.Errorf("a retired grant serves after a restart: %+v", g)
+	}
+	pollTenant(t, def)
+	if s, _ := secrets.Load(); len(s.MCPOAuth) != 0 {
+		t.Errorf("the retired grant survived the poll: %+v", s.MCPOAuth)
+	}
+	if n := f.tokenCount(); n != 0 {
+		t.Errorf("%d token requests", n)
+	}
+}
+
+// A poll that has grants to end and cannot read the store applies nothing.
+func TestPollThatCannotReadTheGrantsAppliesNothing(t *testing.T) {
+	withTempHome(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	pollTenant(t, tenantCatalogDef(f.url(""), f.url(""), false))
+	plantGrant(t, "t-cat", f.url(""), f.url("/mcp"))
+	before := loadTenantCache()
+	if err := os.WriteFile(secrets.Path(), []byte("not a store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{tenantCatalogDef(f.url(""), "https://as.other.example", false)}})
+	if _, err := fetchTenant(); err == nil {
+		t.Fatal("the poll applied without reading the grants")
+	}
+	if after := loadTenantCache(); !reflect.DeepEqual(after.Servers, before.Servers) {
+		t.Errorf("the set changed: %+v", after.Servers)
+	}
+}

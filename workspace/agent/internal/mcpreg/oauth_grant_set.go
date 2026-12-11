@@ -137,6 +137,10 @@ func grantApplies(g *secrets.MCPOAuthGrant, d ServerDef) bool {
 	if r := d.CatalogRef; r != nil && (r.Lost || r.NoOAuth || !issuerEquivalent(r.Issuer, g.Issuer)) {
 		return false
 	}
+	// A grant a tenant change ended serves nothing, even before it has left the store.
+	if d.Origin == OriginTenant && grantRetired(g) {
+		return false
+	}
 	// Nor is a group's grant: a peer may sign in and renew it at its own issuer, over its own
 	// network, with no gate of this definition held, so a pinned definition uses its own grants.
 	if d.CatalogRef != nil && g.Group != "" {
