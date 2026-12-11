@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -600,8 +601,8 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 	}
 
 	// Two rows allowed: the two oldest definitions' versions, due at once.
-	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 2); err != nil || made != 2 {
-		t.Fatalf("made %d: %v", made, err)
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 1000, 2); err != nil || made != 2 || !full {
+		t.Fatalf("made %d, full %v: %v", made, full, err)
 	}
 	for name, want := range map[string]bool{"old": true, "mid": true, "new": false} {
 		r, ok := catalogRow(t, st, catalogKey(name))
@@ -609,11 +610,14 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 			t.Errorf("%s: row %v %+v", name, ok, r)
 		}
 	}
-	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 2); err != nil || made != 0 {
-		t.Fatalf("past the bound: made %d: %v", made, err)
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 2); err != nil || made != 0 || !full {
+		t.Fatalf("past the bound: made %d, full %v: %v", made, full, err)
 	}
-	if made, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 10); err != nil || made != 1 {
-		t.Fatalf("room again: made %d: %v", made, err)
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 10); err != nil || made != 1 || full {
+		t.Fatalf("room again: made %d, full %v: %v", made, full, err)
+	}
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 2000, 3); err != nil || made != 0 || full {
+		t.Fatalf("exactly full, nothing waiting: made %d, full %v: %v", made, full, err)
 	}
 
 	// Three rows only tenant definitions name: a member's one-row budget is still free.
@@ -651,6 +655,102 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 	for name, want := range map[string]bool{"old": true, "mid": true, "new": false} {
 		if _, ok := catalogRow(t, st, catalogKey(name)); ok != want {
 			t.Errorf("after the deletes, %s: row %v", name, ok)
+		}
+	}
+}
+
+func TestMCPCatalogTenantPoolsAreApartSQLite(t *testing.T) {
+	checkMCPCatalogTenantPoolsAreApart(t, openCatalogStatusSQLite(t))
+}
+
+func TestMCPCatalogTenantPoolsAreApartPostgres(t *testing.T) {
+	checkMCPCatalogTenantPoolsAreApart(t, openCatalogStatusPostgres(t))
+}
+
+// A row a member's claim made for a version a tenant definition is pinned to is the members': it
+// takes no tenant slot, so an older definition's version still gets one. When that claim goes the
+// row counts for the tenants again, holding the pool over its bound until definitions go; the
+// rows already there stay and a version pinned later waits.
+func checkMCPCatalogTenantPoolsAreApart(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "pools", "Pools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := func(id, name, at string) {
+		t.Helper()
+		k := catalogKey(name)
+		if err := st.CreateMCPServer(ctx, MCPServerRow{ID: id, TenantID: tn.ID, Name: id, Transport: "http",
+			URL: "https://" + name + ".example/mcp", CreatedAt: at, UpdatedAt: at, Catalog: MCPServerCatalog{Registry: k.Registry,
+				Name: k.Name, Version: k.Version, URL: "https://" + name + ".example/mcp", NoOAuth: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def("old", "old", "2026-12-01T00:00:00Z")
+	def("new", "new", "2026-12-02T00:00:00Z")
+	if _, made, err := st.ClaimMCPCatalogStatus(ctx, "m-1", tn.ID, []MCPCatalogStatusKey{catalogKey("new")}, 10, 0, roomy); err != nil || made != 1 {
+		t.Fatalf("the member's claim: %d %v", made, err)
+	}
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 20, 1); err != nil || made != 1 || full {
+		t.Fatalf("the older definition behind a member's row: made %d, full %v: %v", made, full, err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("old")); !ok {
+		t.Fatal("the older definition's version has no row")
+	}
+	// The claim lapses: the row stays, a definition names it, and the pool is now over its bound.
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("new")); !ok {
+		t.Fatal("a row a definition names went with its last claim")
+	}
+	def("later", "later", "2026-12-03T00:00:00Z")
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 30, 2); err != nil || made != 0 || !full {
+		t.Fatalf("over the bound: made %d, full %v: %v", made, full, err)
+	}
+	if err := st.DeleteMCPServer(ctx, tn.ID, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneMCPCatalogStatus(ctx, 1<<60); err != nil {
+		t.Fatal(err)
+	}
+	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, 40, 2); err != nil || made != 1 || full {
+		t.Fatalf("a slot freed: made %d, full %v: %v", made, full, err)
+	}
+}
+
+// The status rows' questions about definitions are index lookups on SQLite, not a read of every
+// definition per row: the store's one connection would otherwise be held for the whole scan.
+func TestMCPCatalogTenantQueriesUseTheIndexSQLite(t *testing.T) {
+	st := openCatalogStatusSQLite(t)
+	for name, q := range map[string]string{
+		"prune": mcpCatalogPruneRowsSQL,
+		"held":  mcpCatalogTenantHeldSQL,
+	} {
+		rows, err := st.db.QueryContext(context.Background(), `EXPLAIN QUERY PLAN `+q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		searched := false
+		for _, d := range plan {
+			if d == "SCAN m" || strings.HasPrefix(d, "SCAN m ") || strings.HasPrefix(d, "SCAN mcp_server") {
+				t.Errorf("%s reads every definition: %q", name, plan)
+			}
+			searched = searched || (strings.HasPrefix(d, "SEARCH m ") && strings.Contains(d, "mcp_server_catalog_key"))
+		}
+		if !searched {
+			t.Errorf("%s does not look definitions up by the index: %q", name, plan)
 		}
 	}
 }

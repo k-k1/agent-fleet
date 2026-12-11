@@ -204,8 +204,12 @@ func (c *Checker) checkDue(ctx context.Context) {
 	if _, err := c.st.PruneMCPCatalogStatus(ctx, now.Add(-statusClaimWindow).UnixMilli()); err != nil {
 		log.Printf("mcp catalog status: prune: %v", err)
 	}
-	if _, err := c.st.TrackTenantMCPCatalogVersions(ctx, now.UnixMilli(), statusTenantRows); err != nil {
+	if _, full, err := c.st.TrackTenantMCPCatalogVersions(ctx, now.UnixMilli(), statusTenantRows); err != nil {
 		log.Printf("mcp catalog status: tenant definitions: %v", err)
+	} else if full {
+		// Rows already made are never displaced: a version pinned later waits for one to go.
+		log.Printf("mcp catalog status: tenant definitions name more than %d versions; the newest are not checked until some go",
+			statusTenantRows)
 	}
 	done := map[store.MCPCatalogStatusKey]bool{}
 	sem := make(chan struct{}, c.workers)
