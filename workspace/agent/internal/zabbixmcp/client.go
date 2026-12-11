@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -67,23 +66,40 @@ func ZabbixFrontendURL(raw string) (string, error) {
 		return "", err
 	}
 	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
-	p := strings.TrimRight(u.Path, "/")
-	if strings.HasSuffix(strings.ToLower(path.Base(p)), ".php") {
-		p = path.Dir(p)
+	// Segments are cut on the escaped path: the decoded one turns %2F into a separator, which
+	// a proxy may route to another instance.
+	segs := strings.Split(strings.TrimRight(u.EscapedPath(), "/"), "/")
+	isPage := func(seg string) bool { return strings.HasSuffix(strings.ToLower(seg), ".php") }
+	if len(segs) > 1 && isPage(segs[len(segs)-1]) {
+		segs = segs[:len(segs)-1]
 	}
-	u.Path = strings.TrimRight(p, "/")
-	u.RawPath = ""
+	// A base that still ends in a .php segment would lose it the next time it is normalized
+	// (an edit sends the stored URL back), so it is refused rather than stored.
+	if len(segs) > 1 && isPage(segs[len(segs)-1]) {
+		return "", errors.New("the URL's path ends in two .php segments; enter the frontend's base URL")
+	}
+	ep := strings.TrimRight(strings.Join(segs, "/"), "/")
+	if u.Path, err = url.PathUnescape(ep); err != nil {
+		return "", err
+	}
+	u.RawPath = ep
 	return u.String(), nil
 }
 
-// zabbixEndpoint derives the API endpoint from the frontend URL the member entered.
+// zabbixEndpoint appends the API file to a stored frontend base. It does not normalize again:
+// a base is stored normalized, and cutting a second .php segment off it (/team.php) would
+// change the path.
 func zabbixEndpoint(base string) string {
-	b, err := ZabbixFrontendURL(base)
-	if err != nil {
-		b = strings.TrimRight(strings.TrimSpace(base), "/")
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(b, "/api_jsonrpc.php") {
+		return b
 	}
 	return b + "/api_jsonrpc.php"
 }
+
+// zabbixLoginGrace is how long a login in flight may still finish after the server was told to
+// stop. The logout after it has its own timeout (zabbix_run.go).
+const zabbixLoginGrace = 3 * time.Second
 
 // errZabbixRedirect stops a redirect: following one would resend the login body (the
 // password) or the session id to wherever the frontend points, http or another host included.
@@ -196,7 +212,13 @@ func (c *zabbixClient) login(ctx context.Context) error {
 		}
 		c.verified = true
 	}
-	raw, err := c.rpc(ctx, "user.login", map[string]string{"user": c.user, "password": c.password}, "")
+	// A login already sent is let finish for a short while after ctx ends: cancelled between
+	// the server's commit and the answer, it would leave a live session nobody logs out.
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.http.Timeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(zabbixLoginGrace, cancel) })
+	defer stop()
+	raw, err := c.rpc(lctx, "user.login", map[string]string{"user": c.user, "password": c.password}, "")
 	var ae *zabbixAPIError
 	if errors.As(err, &ae) {
 		// The API's own text is not passed on: a gateway in front of Zabbix may echo the
@@ -225,6 +247,10 @@ func (c *zabbixClient) Get(ctx context.Context, method string, params any) (json
 	defer c.mu.Unlock()
 	for attempt := 0; ; attempt++ {
 		if c.auth == "" {
+			// No new login once the server is stopping.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if err := c.login(ctx); err != nil {
 				return nil, err
 			}

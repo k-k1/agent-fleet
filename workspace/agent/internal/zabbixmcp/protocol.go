@@ -70,15 +70,17 @@ func validateMeta(req rpcReq) (resp []byte, stop bool) {
 	if !ok {
 		return nil, false
 	}
-	var ver string
-	if json.Unmarshal(raw, &ver) != nil || ver == "" {
-		return nil, false
-	}
 	fail := func(code int, msg string, data any) ([]byte, bool) {
 		if req.isNotification() {
 			return nil, true
 		}
 		return rpcError(req.ID, code, msg, data), true
+	}
+	// A version key that is there but not a version is a malformed request, not one from the
+	// initialize era: passing it would skip the checks below.
+	var ver string
+	if json.Unmarshal(raw, &ver) != nil || ver == "" {
+		return fail(errInvalidParams, "_meta field "+metaProtocolVersion+" must be a version string", nil)
 	}
 	supported := false
 	for _, v := range supportedVersions {

@@ -30,6 +30,8 @@ type fakeZabbix struct {
 	// echoLogin makes a failed login answer with the request it got, as a gateway might.
 	echoLogin bool
 	logins    int
+	// password is the one user.login accepts ("pw" when empty).
+	password string
 }
 
 type fakeZabbixCall struct {
@@ -73,7 +75,11 @@ func (f *fakeZabbix) serve(w http.ResponseWriter, r *http.Request) {
 	case "user.login":
 		var p map[string]string
 		_ = json.Unmarshal(c.Params, &p)
-		if p["user"] != "ro" || p["password"] != "pw" {
+		want := f.password
+		if want == "" {
+			want = "pw"
+		}
+		if p["user"] != "ro" || p["password"] != want {
 			if f.echoLogin {
 				fail("rejected request " + string(c.Params))
 				return
@@ -130,14 +136,39 @@ func TestZabbixEndpoint(t *testing.T) {
 		"https://z.example.test/zabbix":                 "https://z.example.test/zabbix/api_jsonrpc.php",
 		"https://z.example.test/zabbix/ ":               "https://z.example.test/zabbix/api_jsonrpc.php",
 		"https://z.example.test/zabbix/api_jsonrpc.php": "https://z.example.test/zabbix/api_jsonrpc.php",
-		// A page URL copied from the browser: the page, query and fragment are dropped.
-		"https://z.example.test/zabbix/zabbix.php?action=problem.view": "https://z.example.test/zabbix/api_jsonrpc.php",
-		"https://z.example.test/zabbix/#/dash":                         "https://z.example.test/zabbix/api_jsonrpc.php",
-		"https://z.example.test/index.php?sid=abc":                     "https://z.example.test/api_jsonrpc.php",
-		"https://z.example.test":                                       "https://z.example.test/api_jsonrpc.php",
+		// A stored base is not normalized again: a directory named like a page stays.
+		"https://z.example.test/team.php": "https://z.example.test/team.php/api_jsonrpc.php",
 	} {
 		if got := zabbixEndpoint(in); got != want {
 			t.Errorf("zabbixEndpoint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestZabbixFrontendURLRefusesAmbiguousPaths(t *testing.T) {
+	if got, err := ZabbixFrontendURL("https://z.example.test/team.php/zabbix.php"); err == nil {
+		t.Fatalf("stored %q, which a second normalization would change", got)
+	}
+}
+
+// What a member pastes is stored as the frontend's base: the page, query and fragment are
+// dropped, an escaped slash stays escaped, and normalizing twice changes nothing.
+func TestZabbixFrontendURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://z.example.test/zabbix/zabbix.php?action=problem.view": "https://z.example.test/zabbix",
+		"https://z.example.test/zabbix/#/dash":                         "https://z.example.test/zabbix",
+		"https://z.example.test/index.php?sid=abc":                     "https://z.example.test",
+		"https://z.example.test/zabbix/api_jsonrpc.php":                "https://z.example.test/zabbix",
+		"https://z.example.test/team%2Fprod/zabbix.php":                "https://z.example.test/team%2Fprod",
+		"https://z.example.test":                                       "https://z.example.test",
+	} {
+		got, err := ZabbixFrontendURL(in)
+		if err != nil || got != want {
+			t.Errorf("ZabbixFrontendURL(%q) = %q, %v; want %q", in, got, err, want)
+			continue
+		}
+		if again, _ := ZabbixFrontendURL(got); again != got {
+			t.Errorf("ZabbixFrontendURL(%q) = %q, not stable", got, again)
 		}
 	}
 }
@@ -492,10 +523,11 @@ func TestZabbixForgetsASessionThatStaysDead(t *testing.T) {
 func TestZabbixCancelEndsTheCallInFlight(t *testing.T) {
 	f, srv := newFakeZabbix(t)
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	arrived := make(chan struct{}, 1)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(b), `"host.get"`) {
+			arrived <- struct{}{}
 			select {
 			case <-r.Context().Done():
 			case <-release:
@@ -506,7 +538,9 @@ func TestZabbixCancelEndsTheCallInFlight(t *testing.T) {
 		r.URL.Path = "/zabbix/api_jsonrpc.php"
 		f.serve(w, r)
 	}))
+	// Cleanups run last first: release the handler before the server waits for it.
 	t.Cleanup(slow.Close)
+	t.Cleanup(func() { close(release) })
 	_ = srv
 	z := &Server{c: newZabbixClient(slow.URL+"/zabbix", "ro", "pw"), now: time.Now}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -515,7 +549,7 @@ func TestZabbixCancelEndsTheCallInFlight(t *testing.T) {
 		z.dispatch(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zabbix_hosts","arguments":{}}}`))
 		close(done)
 	}()
-	time.Sleep(200 * time.Millisecond)
+	<-arrived
 	cancel()
 	select {
 	case <-done:
@@ -602,7 +636,7 @@ func TestZabbixProtocolLeniencyAndNegotiation(t *testing.T) {
 	if !strings.Contains(bad, "-32602") {
 		t.Fatalf("null capabilities = %s", bad)
 	}
-	for req, want := range map[string]string{"2025-11-25": "2025-11-25", "2099-01-01": protocolLegacy} {
+	for req, want := range map[string]string{"2025-11-25": "2025-11-25", "2025-06-18": "2025-06-18", "2099-01-01": "2025-11-25"} {
 		var init struct {
 			Result struct {
 				ProtocolVersion string `json:"protocolVersion"`
@@ -623,5 +657,97 @@ func TestZabbixRefusedLoginDropsTheAPIsText(t *testing.T) {
 	_, err := c.Get(context.Background(), "host.get", map[string]any{})
 	if err == nil || strings.Contains(err.Error(), "rejected request") || !strings.Contains(err.Error(), "was refused") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A login answered after the server was told to stop is still collected and logged out:
+// Zabbix had already committed that session.
+func TestZabbixLoginInFlightAtStopIsLoggedOut(t *testing.T) {
+	f, _ := newFakeZabbix(t)
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), `"user.login"`) {
+			arrived <- struct{}{}
+			<-release
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		r.URL.Path = "/zabbix/api_jsonrpc.php"
+		f.serve(w, r)
+	}))
+	t.Cleanup(front.Close)
+	c := newZabbixClient(front.URL+"/zabbix", "ro", "pw")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := c.Get(ctx, "host.get", map[string]any{}); done <- err }()
+	<-arrived
+	cancel()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("the read ran after the stop")
+	}
+	c.Logout(context.Background())
+	if got := f.methods(); got[len(got)-1] != "user.logout" || f.last("user.logout").Auth == nil {
+		t.Fatalf("calls = %v, want the collected session logged out", got)
+	}
+	for _, m := range f.methods() {
+		if m == "host.get" {
+			t.Fatal("host.get was sent after the stop")
+		}
+	}
+}
+
+// Secrets are found in results even where JSON escapes them, and the JSON stays valid.
+func TestZabbixRedactsEscapedSecrets(t *testing.T) {
+	f, srv := newFakeZabbix(t)
+	pw := `p<w>&"x`
+	f.password = pw
+	z := &Server{c: newZabbixClient(srv.URL+"/zabbix", "ro", pw), now: time.Now}
+	f.answer["event.get"] = []map[string]any{{"echo": "got " + pw, "sid1": 1}}
+	text, isErr := callZabbixTool(t, z, "zabbix_get", map[string]any{"method": "event.get"})
+	if isErr || !json.Valid([]byte(text)) {
+		t.Fatalf("answer = %q", text)
+	}
+	if strings.Contains(text, "p<w>") || strings.Contains(text, `p\u003cw`) || strings.Contains(text, "sid1") {
+		t.Fatalf("answer = %q, want the password and session id redacted", text)
+	}
+}
+
+func TestZabbixGetRefusesExplicitNullParams(t *testing.T) {
+	f, z := newTestZabbixServer(t)
+	if text, isErr := callZabbixTool(t, z, "zabbix_get", json.RawMessage(`{"method":"event.get","params":null}`)); !isErr {
+		t.Fatalf("null params accepted: %s", text)
+	}
+	for _, m := range f.methods() {
+		if m == "event.get" {
+			t.Fatal("event.get was sent")
+		}
+	}
+}
+
+func TestZabbixStatelessRefusesAMalformedVersion(t *testing.T) {
+	_, z := newTestZabbixServer(t)
+	for _, v := range []string{"null", "7", `""`} {
+		r := string(z.dispatch(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":`+v+`}}}`)))
+		if !strings.Contains(r, "-32602") {
+			t.Errorf("version %s = %s", v, r)
+		}
+	}
+}
+
+// Once the server is stopping, no new session is opened.
+func TestZabbixNoLoginAfterStop(t *testing.T) {
+	f, srv := newFakeZabbix(t)
+	c := newZabbixClient(srv.URL+"/zabbix", "ro", "pw")
+	c.verified = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Get(ctx, "host.get", map[string]any{}); err == nil {
+		t.Fatal("want an error")
+	}
+	if m := f.methods(); len(m) != 0 {
+		t.Fatalf("calls after the stop: %v", m)
 	}
 }

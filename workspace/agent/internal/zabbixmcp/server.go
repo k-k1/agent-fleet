@@ -174,9 +174,9 @@ func (z *Server) dispatch(ctx context.Context, line []byte) []byte {
 			"instructions":      z.instructions(),
 		})
 	case "initialize":
-		// Version negotiation: echo a version this era speaks, otherwise answer the one it
-		// is sure of, and the client decides whether to go on.
-		ver := protocolLegacy
+		// Version negotiation: echo a version this era speaks, otherwise answer the newest it
+		// speaks, and the client decides whether to go on.
+		ver := initializeVersions[0]
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
@@ -235,7 +235,7 @@ func (z *Server) dispatch(ctx context.Context, line []byte) []byte {
 		}
 		return rpcResult(req.ID, map[string]any{
 			"resultType": "complete",
-			"content":    []map[string]any{{"type": "text", "text": zabbixClip(z.redact(text))}},
+			"content":    []map[string]any{{"type": "text", "text": zabbixClip(text)}},
 		})
 	default:
 		if isNotif {
@@ -257,17 +257,10 @@ var zabbixToolNames = func() map[string]bool {
 // zabbixRedacted replaces a secret found in a tool answer.
 const zabbixRedacted = "[redacted]"
 
-// redact removes the password and the session ids from text bound for the model. Nothing
-// should put them there; this is the net under an API or a gateway in front of it that echoes
-// a request back.
-func (z *Server) redact(text string) string {
-	for _, v := range z.c.secrets() {
-		if v != "" {
-			text = strings.ReplaceAll(text, v, zabbixRedacted)
-		}
-	}
-	return text
-}
+// redact removes the password and the session ids from an error's text bound for the model.
+// Nothing should put them there; this is the net under an API, or a gateway in front of it,
+// that echoes a request back. Results go through redactJSON instead.
+func (z *Server) redact(text string) string { return redactText(text, z.c.secrets()) }
 
 func zabbixClip(s string) string {
 	if len(s) <= zabbixMaxText {
@@ -331,7 +324,7 @@ func (z *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 		}
 		if err = json.Unmarshal(raw, &a); err == nil {
 			p := bytes.TrimSpace(a.Params)
-			if len(p) == 0 || string(p) == "null" {
+			if len(p) == 0 { // omitted
 				p = []byte("{}")
 			}
 			if p[0] != '{' {
@@ -347,11 +340,60 @@ func (z *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 	if err != nil {
 		return "", err
 	}
+	return z.redactJSON(v)
+}
+
+// redactJSON encodes a tool's result with the secrets taken out of every string, keys
+// included. The comparison has to happen on decoded strings: in encoded JSON a password with
+// a character such as < is escaped (\u003c), so a plain search would miss it, and a search
+// over the encoding could cut into the JSON's own syntax. Numbers are kept as written.
+func (z *Server) redactJSON(v any) (string, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
-	return string(b), nil
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var tree any
+	if err := d.Decode(&tree); err != nil {
+		return "", err
+	}
+	secrets := z.c.secrets()
+	var buf bytes.Buffer
+	e := json.NewEncoder(&buf)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(redactTree(tree, secrets)); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+func redactTree(v any, secrets []string) any {
+	switch t := v.(type) {
+	case string:
+		return redactText(t, secrets)
+	case []any:
+		for i := range t {
+			t[i] = redactTree(t[i], secrets)
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[redactText(k, secrets)] = redactTree(x, secrets)
+		}
+		return out
+	}
+	return v
+}
+
+func redactText(s string, secrets []string) string {
+	for _, v := range secrets {
+		if v != "" {
+			s = strings.ReplaceAll(s, v, zabbixRedacted)
+		}
+	}
+	return s
 }
 
 func clampLimit(n, def, max int) int {
