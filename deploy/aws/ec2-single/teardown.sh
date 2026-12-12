@@ -125,10 +125,12 @@ if [ -n "$st" ]; then
   fqdn="$(stack_param Fqdn)"
   persistence="$(stack_param Persistence)"; persistence="${persistence:-retain}"
   ssm_prefix="$(stack_param SsmPrefix)"
+  itype="$(stack_param InstanceType)"
   vol="$(stack_data_volume)"
   id="$(stack_instance)"
 else
   fqdn="$(rec_get fqdn)"; persistence="$(rec_get persistence)"; ssm_prefix="$(rec_get ssm_prefix)"
+  itype="$(rec_get instance_type)"
   vol="$rec_vol"; id=""
   if [ -n "$vol" ] && ! volume_exists "$vol"; then vol=""; fi
 fi
@@ -180,6 +182,7 @@ if [ -n "$st" ] && [ "$(rec_get ssm_prefix)" != "$ssm_prefix" ]; then
 fi
 rec_put stack_id "$STACK_ID"; rec_put account "$account"; rec_put fqdn "$fqdn"
 rec_put persistence "$persistence"; rec_put ssm_prefix "$ssm_prefix"
+rec_put instance_type "$itype"
 [ -z "$vol" ] || rec_put volume "$vol"
 # The parameters this deployment owns, as they are while the stack exists, listed once. A list
 # is the only thing a later purge deletes: a record without one never lists again.
@@ -326,6 +329,8 @@ if [ -n "$snap" ]; then
   say "      AF_INSTALL_STACK_PREFIX=$STACK"
   say "      AF_INSTALL_FQDN=$fqdn"
   say "      AF_INSTALL_DATA_SNAPSHOT=$snap"
+  # The installer's default is t3.large: a rebuild that leaves it out can change the architecture.
+  [ -z "$itype" ] || say "      AF_INSTALL_INSTANCE_TYPE=$itype"
   say "    and the sign-in answers (guide: Restore from a snapshot of the data volume)."
   say "    Delete the snapshot when it is no longer needed: $AWS_SHOWN ec2 delete-snapshot --snapshot-id $snap"
 elif [ "$NO_SNAP" = 1 ]; then

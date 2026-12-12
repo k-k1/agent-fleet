@@ -21,10 +21,10 @@ Use the AWS CLI to create or delete the stack. Terraform is unnecessary. The tea
 
 | What you need | Notes |
 |---|---|
-| The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
+| The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`), and `ssm:GetParameters` on Canonical's public `/aws/service/canonical/*` parameters (CloudFormation reads both the x86_64 and the arm64 AMI parameter for every stack). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
 | A Route 53 public hosted zone | If the domain is not delegated to that zone, see [The DNS caveat](#dns-delegation) below. |
 | The region's default VPC | The stack puts the instance and its security group in the region's default VPC; the template takes no VPC or subnet. An account set up with AWS Control Tower has it removed in the regions Control Tower governs. Create it with `aws ec2 create-default-vpc --region <region>` (no cost), build in a region that has one, or deploy [ECS](aws-ecs/install.md), which creates its own VPC. The installer checks this before it asks about the Console name, sign-in or instance. |
-| By hand only: Docker on an x86_64 (amd64) machine | Builds the release bundle and images. The instance is amd64, so images built on an arm64 machine such as an Apple Silicon Mac do not run on it. The installer downloads a release instead. |
+| By hand only: Docker on a machine of the instance's architecture | Builds the release bundle and images: x86_64 (amd64) for `t3`, arm64 (an Apple Silicon Mac, for example) for `t4g`. The installer downloads a release instead. |
 | An IdP client for sign-in | [Set up how people sign in](signin/overview.md) |
 
 ## Build from AWS CloudShell
@@ -42,7 +42,7 @@ The installer downloads the latest release or the release pinned by `AF_VERSION=
 | Stack name | `af-single` by default |
 | Console | DNS name and Route 53 hosted zone (matching public zone offered) |
 | Sign-in | Administrator, allowed users, and IdP client |
-| EC2 | `Persistence` and instance type |
+| EC2 | `Persistence` and instance type: `t3` (x86_64) or `t4g` ([Graviton](#graviton-instances)) |
 
 Before writing anything, the installer applies the same validation as `install-compose.sh` on the instance. Secrets cannot contain spaces, quotes, or `$`. Include the administrator in the sign-in allowlist. Review and confirm the plan to start the deployment.
 
@@ -122,9 +122,9 @@ Without `--yes`, `pause` and `teardown` print the plan and change nothing.
 
 ### Restore from a snapshot of the data volume
 
-1. Snapshot the data volume (the `DataVolumeId` output): `aws ec2 create-snapshot --volume-id <id>`, and wait until it is `completed`.
+1. Snapshot the data volume (the `DataVolumeId` output): `aws ec2 create-snapshot --volume-id <id>`, and wait until it is `completed`. Note the old stack's `InstanceType` too, while the stack still exists.
 2. Delete the old stack, or choose another stack name and FQDN: the DNS name has to be free.
-3. Build with `AF_INSTALL_DATA_SNAPSHOT=snap-…` (by hand: `DataSnapshotId`, with `DataVolumeSizeGb` at least the snapshot's size, and `Version` empty; the installer sets both). No secrets are written, and nothing is installed afresh: the deployment keeps its own `.env`.
+3. Build with `AF_INSTALL_DATA_SNAPSHOT=snap-…` (by hand: `DataSnapshotId`, with `DataVolumeSizeGb` at least the snapshot's size, and `Version` empty; the installer sets both). Name the instance type you noted as well (`AF_INSTALL_INSTANCE_TYPE`, by hand `InstanceType`): the default is `t3.large`, which puts a `t4g` deployment's data on the other architecture. No secrets are written, and nothing is installed afresh: the deployment keeps its own `.env`.
 4. The first boot starts the deployment at `/srv/agent-fleet/current` as it is, whatever version it is; run the installer again with a newer `AF_VERSION` to upgrade it. A volume without `current` (a manual install that never made the link) starts nothing, and the installer stops: open a shell, `sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current`, `sudo systemctl restart agent-fleet-boot`, and run the installer again.
 5. Under another FQDN, the restored `.env` still names the old one, and the installer stops on it. In a shell, set `PUBLIC_DOMAIN=<new fqdn>` and `PUBLIC_BASE_URL=https://<new fqdn>` in `/srv/agent-fleet/current/.env` (`sudo`), run `sudo systemctl restart agent-fleet-boot`, register `https://<new fqdn>/oauth2/callback` with the IdP client, and run the installer again.
 
@@ -162,14 +162,14 @@ Run the commands in `deploy/aws/ec2-single/`.
 | `Fqdn` | (required) | The Console's host name. Used for TLS and the OAuth redirect. |
 | `SSHLocation` | `0.0.0.0/0` | The CIDR allowed to SSH. Pass your `<ip>/32` to lock it down. |
 | `PublicKey` | empty | The SSH public key to import (the contents of your `*.pub`). Empty: no key pair and no port 22; reach the instance with Session Manager. |
-| `InstanceType` | `t3.large` | `t3.medium`, `t3.large`, `t3.xlarge` or `t3.2xlarge`. For `t3.medium` (4 GB), see [A small instance](#low-memory-instances) below. |
+| `InstanceType` | `t3.large` | `medium`, `large`, `xlarge` or `2xlarge`, of `t3` (x86_64) or `t4g` ([Graviton](#graviton-instances), arm64). For a `medium` one (4 GB), see [A small instance](#low-memory-instances) below. |
 | `VolumeSizeGb` | `30` | The size of the root volume (the OS, Docker and its images). Deleted with the instance. |
 | `AvailabilityZone` | the region's first | The zone of the instance and the data volume, fixed so the volume never has to move. |
 | `DataVolumeSizeGb` | `50` | The encrypted data volume mounted at `/srv/agent-fleet`. Put `DATA_DIR` and the compose directory there. |
 | `Persistence` | `retain` | `retain`: the data volume outlives the stack. `delete`: it goes with it. |
 | `DataSnapshotId` | empty | Create the data volume from this snapshot ([Restore from a snapshot](#restore-from-a-snapshot-of-the-data-volume)). |
 | `Version`, `SsmPrefix`, `AdminEmails`, … | empty | What the installer sets for the first-boot install. Leave them empty by hand |
-| `LatestUbuntuAmi` | Canonical's SSM parameter | The latest Ubuntu 24.04 AMI. Leave it as is; it works in any region. |
+| `LatestUbuntuAmi`, `LatestUbuntuArm64Ami` | Canonical's SSM parameters | The latest Ubuntu 24.04 AMI for x86_64 and for arm64; the instance type decides which is used. Leave them as they are; they work in any region. |
 
 The outputs are `PublicIp`, `InstanceId`, `DataVolumeId`, `Fqdn`, `ConsoleUrl`, `OAuthRedirectUri`, `SessionCommand` and, with a key, `SshCommand`. The security group opens ports 80 and 443 to everyone, and port 22 to `SSHLocation` when `PublicKey` is given.
 
@@ -197,7 +197,7 @@ scp -i deploy/aws/ec2-single/agent-fleet-test-key \
 `0.1.0` is an example; use the version you build. `--save` writes, besides the bundle (`agent-fleet-<version>.tar.gz`), a tar of the images saved with `docker save` (`agent-fleet-images-<version>.tar.gz`).
 
 > [!IMPORTANT]
-> **Run this on an x86_64 (amd64) machine.** `--save` writes the images for the architecture of the machine it runs on only (it refuses several architectures). The template's AMI is amd64 Ubuntu, so images built on an arm64 machine do not run on the instance.
+> **Run this on a machine of the instance's architecture** (x86_64 for `t3`, arm64 for `t4g`). `--save` writes the images for the architecture of the machine it runs on only (it refuses several architectures), and images of the other one do not run on the instance.
 
 ## 3. Start Agent Fleet on the instance
 
@@ -233,7 +233,17 @@ About the first administrator:
 
 ### Low-memory instances
 
-On `t3.medium` (4 GB), lower `WS_MEMORY` in `.env` (e.g. `2g`) before starting a workspace. Otherwise the instance runs out of memory during the Claude install.
+On `t3.medium` or `t4g.medium` (4 GB), lower `WS_MEMORY` in `.env` (e.g. `2g`) before starting a workspace. Otherwise the instance runs out of memory during the Claude install.
+
+### Graviton instances
+
+Choose a `t4g` type to run the deployment on Graviton (arm64): answer it at the instance type question, or set `AF_INSTALL_INSTANCE_TYPE=t4g.large`. The template picks the arm64 Ubuntu AMI for it. A release's images are published for both architectures unless the publisher turns arm64 off; a mirror or a fork that holds amd64 images only does not start on `t4g`.
+
+- It needs a release whose template lists `t4g`. With an earlier `AF_VERSION` the installer stops before it writes a secret or creates the stack.
+- The architecture is chosen when the stack is built. Changing an existing stack between `t3` and `t4g` replaces the instance, which the stack policy refuses. Tear the deployment down and build it again.
+- The type has to be offered in the Region's first Availability Zone, where the installer builds; by hand, set `AvailabilityZone`.
+- A teardown prints the instance type among the rebuild settings. Keep it: without it the rebuild is a `t3.large`.
+- A rebuild from a data snapshot keeps the data and starts with the saved `.env`, so the images it names have to exist for the new architecture. A workspace reinstalls the npm, pip and uv packages it can at its next start; other programs that members installed have to be installed again.
 
 ## Protect the instance metadata
 

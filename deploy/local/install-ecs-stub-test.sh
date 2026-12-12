@@ -157,6 +157,7 @@ case "$args" in
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
       *"'Persistence'"*) echo "${STUB_PERSISTENCE:-retain}" ;;
+      *"'InstanceType'"*) echo "${STUB_INSTANCE_TYPE:-t3.large}" ;;
       *"'SsmPrefix'"*) echo "${STUB_SSM_PREFIX-/agent-fleet/afs}" ;;
       *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
       *"'ClientSecretName'"*) sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\([^"]*\)".*/\1/p' "$STUB_STATE/ec2-params.json" ;;
@@ -1171,6 +1172,42 @@ expect 1 e19e "cannot look for the default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN=
 hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
 fresh4
 
+echo "== 19f: Graviton: a t4g type reaches the stack; a bundle whose template predates it stops early =="
+fresh4
+expect 0 e19f "up: https://afs.example.test ($VER)" "${EC2_ANS[@]}" AF_INSTALL_INSTANCE_TYPE=t4g.large AF_INSTALL_YES=1
+grep -qF '{"ParameterKey":"InstanceType","ParameterValue":"t4g.large"}' "$S4/ec2-params.json" || fail "e19f: the stack lacks InstanceType=t4g.large"
+fresh4
+expect 2 e19g "the same size of t4g" "${EC2_ANS[@]}" AF_INSTALL_INSTANCE_TYPE=t4g.nano AF_INSTALL_YES=1
+hasnt "ssm put-parameter"
+mkdir -p "$W/old-aws"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/." "$W/old-aws/"
+# The trailing comment names a t4g type: a comment is not an offer.
+sed -i 's/^\(    AllowedValues: \[t3\.medium.*t3\.2xlarge\).*\]$/\1] # not t4g.large/' "$W/old-aws/ec2-single/cfn.yaml"
+grep -qxF '    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge] # not t4g.large' "$W/old-aws/ec2-single/cfn.yaml" || fail "e19h: the old template was not made"
+expect 1 e19h "does not offer t4g.large" "${EC2_ANS[@]}" AF_ECS_SOURCE="$W/old-aws" AF_INSTALL_INSTANCE_TYPE=t4g.large AF_INSTALL_YES=1
+hasnt "ssm put-parameter"; hasnt "cloudformation create-stack"
+fresh4
+expect 0 e19i "plan only" "${EC2_ANS[@]}" AF_ECS_SOURCE="$W/old-aws"
+fresh4
+
+echo "== 19j: every instance type the installer takes is in the template, and every t4g picks the arm64 AMI =="
+CFN_T="$ROOT/deploy/aws/ec2-single/cfn.yaml"
+# shellcheck disable=SC2016 # the $1 is the text being matched
+types="$(sed -n -E 's/^valid_instance_type\(\) \{ case "\$1" in ([^)]*)\).*/\1/p' "$INSTALL" | tr '|' '\n' | sort)"
+[ -n "$types" ] || fail "e19j: the installer's types were not read"
+listed="$(sed -n -E 's/^    AllowedValues: \[(t3\..*)\]$/\1/p' "$CFN_T" | tr -d ' ' | tr ',' '\n' | sort)"
+[ "$types" = "$listed" ] || fail "e19j: installer and template differ: [$types] vs [$listed]"
+arm="$(sed -n -E 's/^    - !Equals \[!Ref InstanceType, (.*)\]$/\1/p' "$CFN_T" | sort)"
+[ "$(printf '%s\n' "$listed" | grep '^t4g\.')" = "$arm" ] || fail "e19j: the Arm64 condition does not list exactly the t4g types: [$arm]"
+grep -qxF '  Arm64: !Or' "$CFN_T" || fail "e19j: the Arm64 condition is not an OR of the types"
+grep -qF 'ImageId: !If [Arm64, !Ref LatestUbuntuArm64Ami, !Ref LatestUbuntuAmi]' "$CFN_T" || fail "e19j: the AMI does not follow Arm64"
+for a in ':amd64' 'Arm64:arm64'; do
+  sed -n "/^  LatestUbuntu${a%:*}Ami:/,/Default:/p" "$CFN_T" | grep -qxF '    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>' \
+    || fail "e19j: the ${a#*:} AMI parameter is not resolved from SSM"
+  sed -n "/^  LatestUbuntu${a%:*}Ami:/,/Default:/p" "$CFN_T" \
+    | grep -qxF "    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/${a#*:}/hvm/ebs-gp3/ami-id" \
+    || fail "e19j: the ${a#*:} AMI parameter does not name Canonical's ${a#*:} image"
+done
+
 echo "== 20: a DNS record of the name, or a stack another run created meanwhile, stops a first build =="
 fresh4
 expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	CNAME"
@@ -1653,7 +1690,7 @@ e2 t1 teardown || { cat "$W/out.t1"; fail "the ec2-single teardown plan failed";
 grep -q "snapshot the data volume vol-0data" "$W/out.t1" || fail "the plan does not name the snapshot"
 hasnt "create-snapshot"; hasnt "delete-stack"
 # --yes (no terminal): stop, snapshot, then the stack; secrets stay, the volume stays.
-e2 t2 teardown --yes || { cat "$W/out.t2"; fail "the ec2-single teardown failed"; }
+e2 t2 teardown --yes STUB_INSTANCE_TYPE=t4g.large || { cat "$W/out.t2"; fail "the ec2-single teardown failed"; }
 for step in 'ec2 stop-instances' 'ec2 create-snapshot' 'cloudformation delete-stack'; do
   n="$(grep -n "$step" "$LOG" | head -1 | cut -d: -f1)"; [ -n "$n" ] || fail "no '$step' in the teardown"
   [ "${n:-0}" -gt "${prev:-0}" ] || fail "'$step' is out of order"; prev="$n"
@@ -1661,6 +1698,7 @@ done
 unset prev
 hasnt "ec2 delete-volume"; hasnt "ssm delete-parameters"
 grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t2" || fail "the rebuild command was not printed"
+grep -q "AF_INSTALL_INSTANCE_TYPE=t4g.large" "$W/out.t2" || fail "the rebuild command does not name the instance type"
 [ ! -s "$S4/ec2" ] || fail "the stack is still there"
 [ ! -e "$W/deploy-state/ec2-single.ap-northeast-3.afs.teardown" ] || fail "the teardown left its record"
 # --purge-*: the volume and the parameters go, the snapshot is the rebuild source and stays.
@@ -1702,7 +1740,8 @@ has "ec2 create-snapshot"; hasnt "snap-0old"
 # A delete-stack the AWS refuses leaves no proof of a deletion: the next run snapshots again (the
 # volume may have been written to after a resume) and the record is never taken as a deletion.
 up4; rm -f "$REC25"
-e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1
+e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1 STUB_INSTANCE_TYPE=t4g.xlarge
+grep -qx 'instance_type=t4g.xlarge' "$REC25" || fail "the record does not keep the instance type: $(cat "$REC25")"
 ! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack was recorded as a deletion"
 e2 t9c teardown --yes || { cat "$W/out.t9c"; fail "the run after a refused delete-stack failed"; }
 has "ec2 create-snapshot"
@@ -1713,10 +1752,11 @@ e2rc t9d 1 "never had its deletion accepted" teardown --yes --purge-secrets --pu
 hasnt "ssm delete-parameters"; hasnt "ec2 delete-volume"; rm -f "$REC25" "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
 # The volume is already gone (Persistence=delete) when a cut-off teardown is run again: the
 # recorded snapshot is still named for the rebuild.
-up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nssm_prefix=/agent-fleet/afs\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
+up4; printf 'stack_id=%s\naccount=123456789012\nfqdn=afs.example.test\npersistence=delete\nssm_prefix=/agent-fleet/afs\ninstance_type=t4g.xlarge\nvolume=vol-0data\nsnapshot=snap-0final\ndeleting=%s\n' "$ARN" "$ARN" > "$REC25"
 rm -f "$S4/ec2"; : > "$S4/vol-gone"; printf 'afs.example.test\n' > "$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afs.teardown"
 e2 t9e teardown --yes || { cat "$W/out.t9e"; fail "the teardown of a stack whose volume is gone failed"; }
 grep -q "AF_INSTALL_DATA_SNAPSHOT=snap-0final" "$W/out.t9e" || fail "the recorded snapshot was not named when the volume was gone"
+grep -q "AF_INSTALL_INSTANCE_TYPE=t4g.xlarge" "$W/out.t9e" || fail "the recorded instance type was not named"
 rm -f "$S4/vol-gone"
 # Parameters listed on two pages are all deleted.
 up4; printf '{"Name":"/agent-fleet/afs/oidc-client-secret"}' > "$S4/ssm_agent-fleet_afs_oidc-client-secret"; rm -f "$REC25"

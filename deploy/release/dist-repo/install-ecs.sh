@@ -92,6 +92,7 @@
 #   AF_INSTALL_PERSISTENCE   retain (default: the data outlives the stacks) | delete
 #   AF_INSTALL_POOL          1: run workspaces on the EC2 slot pool (ecs-ec2); default 0
 #   AF_INSTALL_INSTANCE_TYPE ec2-single: t3.medium | t3.large (default) | t3.xlarge | t3.2xlarge
+#                            (x86_64), or t4g with the same sizes (Graviton, arm64)
 #   AF_INSTALL_DATA_SNAPSHOT ec2-single: build the data volume from this snapshot (snap-...); its
 #                            deployment starts with its own .env, and no secrets are written
 #   AF_INSTALL_BUNDLE_REVIEWED  ec2-single: 1 lets an upgrade go on when the release changes the
@@ -267,7 +268,15 @@ valid_persistence() { case "$1" in retain|delete) ;; *) VMSG="choose retain or d
 valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; }
 valid_on_off() { case "$1" in on|off) ;; *) VMSG="choose on or off"; return 1 ;; esac; }
 valid_target() { case "$1" in ecs|ec2-single) ;; *) VMSG="choose ecs or ec2-single"; return 1 ;; esac; }
-valid_instance_type() { case "$1" in t3.medium|t3.large|t3.xlarge|t3.2xlarge) ;; *) VMSG="choose t3.medium, t3.large, t3.xlarge or t3.2xlarge"; return 1 ;; esac; }
+valid_instance_type() { case "$1" in t3.medium|t3.large|t3.xlarge|t3.2xlarge|t4g.medium|t4g.large|t4g.xlarge|t4g.2xlarge) ;; *) VMSG="choose t3.medium, t3.large, t3.xlarge, t3.2xlarge, or the same size of t4g (arm64)"; return 1 ;; esac; }
+# template_offers <type>: whether the bundle's template lists it under InstanceType. The script is
+# newer than the bundle it may be run against, and create-stack refuses an unlisted value only
+# after the secrets are written.
+template_offers() {
+  awk -v t="$1" '/^  [A-Za-z0-9]+:/ { inside = ($1 == "InstanceType:") }
+    inside && $1 == "AllowedValues:" { sub(/[ \t]#.*/, ""); gsub(/[][,]/, " "); for (i = 2; i <= NF; i++) if ($i == t) found = 1 }
+    END { exit !found }' "$CFN"
+}
 valid_dir() { [ -d "$1" ] && [ -r "$1/params/30-ingress" ] || { VMSG="'$1' is not a directory laid out like deploy/aws/ecs/example/ (no params/30-ingress)"; return 1; }; }
 
 check_one() { # check_one <KEY> <validator>: validate a given answer
@@ -1395,7 +1404,9 @@ or build in a region that has one, or build ecs, which creates its own VPC. Then
   fi
   [ -z "$(ans "$secret_key")" ] || check_one "$secret_key" valid_compose_secret
   need PERSISTENCE "keep the data volume when the stack is deleted (retain) or not (delete)" retain valid_persistence
-  need INSTANCE_TYPE "instance type" t3.large valid_instance_type
+  need INSTANCE_TYPE "instance type (t3: x86_64, t4g: Graviton/arm64)" t3.large valid_instance_type
+  template_offers "$(ans INSTANCE_TYPE)" \
+    || die "agent-fleet $VER's template does not offer $(ans INSTANCE_TYPE); choose a newer AF_VERSION, or a t3 type"
   data_size=50 snap="$(ans DATA_SNAPSHOT)"
   if [ -n "$snap" ]; then
     check_one DATA_SNAPSHOT valid_snapshot

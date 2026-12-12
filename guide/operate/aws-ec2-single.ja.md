@@ -21,10 +21,10 @@ CloudFormation と AWS CLI を使用し、EC2 インスタンス 1 台に Agent 
 
 | 前提条件 | 補足 |
 |---|---|
-| AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
+| AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。また、Canonical の公開パラメータ `/aws/service/canonical/*` への `ssm:GetParameters` も必要です（CloudFormation は、どのスタックでも x86_64 と arm64 の両方の AMI パラメータを読みます）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
 | Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の委任) |
 | そのリージョンのデフォルト VPC | スタックは、インスタンスとセキュリティグループをそのリージョンのデフォルト VPC に作ります。テンプレートに VPC やサブネットの指定はありません。AWS Control Tower で作ったアカウントでは、Control Tower が管理するリージョンのデフォルト VPC が削除されています。`aws ec2 create-default-vpc --region <リージョン>` で作成できます（無料）。デフォルト VPC があるリージョンで構築するか、独自の VPC を作る [ECS](aws-ecs/install.ja.md) で構築することもできます。インストーラーは、Console の名前などの構築の質問より前にこれを確認します |
-| 手で使うときだけ: x86_64（amd64）のマシンの Docker | リリースのバンドルとイメージを作ります。インスタンスは amd64 なので、Apple Silicon などの arm64 のマシンで作ったイメージは動きません。インストーラはリリースをダウンロードします |
+| 手で使うときだけ: インスタンスと同じアーキテクチャのマシンの Docker | リリースのバンドルとイメージを作ります。`t3` なら x86_64（amd64）、`t4g` なら arm64（Apple Silicon の Mac など）です。インストーラはリリースをダウンロードします |
 | サインイン用の IdP のクライアント | [サインインの設定手順](signin/overview.ja.md)を参照してください。 |
 
 ## AWS CloudShell から構築する
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | スタック名 | デフォルトは `af-single` |
 | Console | DNS 名と Route 53 ホストゾーン（該当するパブリックゾーンを候補として表示） |
 | サインイン | 管理者、許可するユーザー、IdP クライアント |
-| EC2 | `Persistence` とインスタンスタイプ |
+| EC2 | `Persistence` とインスタンスタイプ。`t3`（x86_64）か `t4g`（[Graviton](#graviton-インスタンス)） |
 
 インストーラーは、インスタンス上の `install-compose.sh` と同じ条件で事前に入力値を検証します。シークレットに空白、引用符、`$` を含めることはできません。管理者はサインイン許可リストに含めてください。計画を確認すると構築が開始されます。
 
@@ -125,9 +125,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 ### データボリュームのスナップショットから復元する
 
-1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`
+1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`。古いスタックがあるうちに、その `InstanceType` も控えます。
 2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません。
-3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。デプロイメントは自分の `.env` を使い続けます。
+3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。控えたインスタンスタイプ（`AF_INSTALL_INSTANCE_TYPE`、手で使うときは `InstanceType`）も指定します。デフォルトは `t3.large` なので、指定を忘れると `t4g` のデプロイのデータが別のアーキテクチャに移ります。シークレットは書かず、新しくインストールもしません。デプロイメントは自分の `.env` を使い続けます。
 4. 初回の起動は `/srv/agent-fleet/current` のデプロイメントを、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` のないボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します。
 5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します。
 
@@ -165,14 +165,14 @@ aws cloudformation describe-stacks --stack-name agent-fleet-test \
 | `Fqdn` | （必須） | Console のホスト名。TLS と OAuth のリダイレクトに使います |
 | `SSHLocation` | `0.0.0.0/0` | SSH を許す CIDR。自分の `<ip>/32` にして絞ります |
 | `PublicKey` | 空 | 取り込む SSH の公開鍵（`*.pub` の中身）。空ならキーペアも 22 番も作らず、Session Manager で入ります |
-| `InstanceType` | `t3.large` | `t3.medium`・`t3.large`・`t3.xlarge`・`t3.2xlarge`。`t3.medium`（4 GB）なら下の [メモリの小さいインスタンス](#メモリ容量が小さいインスタンス) |
+| `InstanceType` | `t3.large` | `t3`（x86_64）か `t4g`（[Graviton](#graviton-インスタンス)、arm64）の `medium`・`large`・`xlarge`・`2xlarge`。`medium`（4 GB）なら下の [メモリの小さいインスタンス](#メモリ容量が小さいインスタンス) |
 | `VolumeSizeGb` | `30` | ルートボリューム（OS・Docker・イメージ）のサイズ。インスタンスと一緒に消えます |
 | `AvailabilityZone` | リージョンの最初のゾーン | インスタンスとデータボリュームのゾーン。ボリュームを動かさずに済むよう固定します |
 | `DataVolumeSizeGb` | `50` | `/srv/agent-fleet` にマウントする、暗号化したデータボリューム。`DATA_DIR` と compose のディレクトリをここに置きます |
 | `Persistence` | `retain` | `retain`: データボリュームはスタックより長く残ります。`delete`: 一緒に消えます |
 | `DataSnapshotId` | 空 | このスナップショットからデータボリュームを作ります（[スナップショットから復元する](#データボリュームのスナップショットから復元する)） |
 | `Version`・`SsmPrefix`・`AdminEmails` ほか | 空 | インストーラが初回の起動のインストールに渡す値。手で使うときは空のままにします |
-| `LatestUbuntuAmi` | Canonical の SSM パラメータ | 最新の Ubuntu 24.04 の AMI。そのままにします。どのリージョンでも使えます |
+| `LatestUbuntuAmi`・`LatestUbuntuArm64Ami` | Canonical の SSM パラメータ | x86_64 用と arm64 用の最新の Ubuntu 24.04 AMI です。どちらを使うかはインスタンスタイプで決まります。そのままにします。どのリージョンでも使えます |
 
 出力には `PublicIp`・`InstanceId`・`DataVolumeId`・`Fqdn`・`ConsoleUrl`・`OAuthRedirectUri`・`SessionCommand` と、鍵があれば `SshCommand` が出ます。セキュリティグループは 80 番と 443 番を全体に、`PublicKey` があれば 22 番を `SSHLocation` に開きます。
 
@@ -200,7 +200,7 @@ scp -i deploy/aws/ec2-single/agent-fleet-test-key \
 `0.1.0` は例です。作るバージョンに置き換えます。`--save` を付けると、バンドル（`agent-fleet-<版>.tar.gz`）に加えて、イメージを `docker save` した tar（`agent-fleet-images-<版>.tar.gz`）もできます。
 
 > [!IMPORTANT]
-> **x86_64（amd64）のマシンで実行してください。** `--save` は、実行したマシンのアーキテクチャのイメージだけを書き出します（複数のアーキテクチャを指定すると、`--save` は実行を拒否します）。テンプレートの AMI は amd64 の Ubuntu なので、arm64 のマシンで作ったイメージはインスタンスで動きません。
+> **インスタンスと同じアーキテクチャのマシンで実行してください**（`t3` なら x86_64、`t4g` なら arm64）。`--save` は、実行したマシンのアーキテクチャのイメージだけを書き出します（複数のアーキテクチャを指定すると、`--save` は実行を拒否します）。違うアーキテクチャのイメージはインスタンスで動きません。
 
 ## 3. インスタンスで Agent Fleet を起動する
 
@@ -236,7 +236,17 @@ docker compose logs -f caddy cp
 
 ### メモリ容量が小さいインスタンス
 
-`t3.medium`（4 GB）では、ワークスペースを起動する前に `.env` の `WS_MEMORY` を下げます（例: `2g`）。下げないと、Claude のインストールの途中でインスタンスがメモリ不足になります。
+`t3.medium` や `t4g.medium`（4 GB）では、ワークスペースを起動する前に `.env` の `WS_MEMORY` を下げます（例: `2g`）。下げないと、Claude のインストールの途中でインスタンスがメモリ不足になります。
+
+### Graviton インスタンス
+
+`t4g` のタイプを選ぶと、デプロイは Graviton（arm64）で動きます。インスタンスタイプの質問で答えるか、`AF_INSTALL_INSTANCE_TYPE=t4g.large` を設定します。テンプレートは arm64 の Ubuntu AMI を選びます。リリースのイメージは、公開する側が arm64 を無効にしない限り、両方のアーキテクチャで公開されます。amd64 のイメージしか持たないミラーやフォークは、`t4g` では起動しません。
+
+- テンプレートに `t4g` があるリリースが必要です。それより前の `AF_VERSION` では、インストーラは、シークレットの書き込みとスタックの作成をする前に止まります。
+- アーキテクチャはスタックを作るときに決まります。既存のスタックを `t3` と `t4g` の間で変えるとインスタンスの置き換えになり、スタックポリシーが拒否します。撤収して作り直してください。
+- そのタイプは、インストーラが構築するリージョンの最初のアベイラビリティゾーンで提供されている必要があります。手で作る場合は `AvailabilityZone` を指定できます。
+- 撤収は、作り直しの設定の中にインスタンスタイプも表示します。指定を忘れると `t3.large` で作り直されます。
+- データのスナップショットから作り直すと、データは残り、保存されている `.env` で起動します。そのため、そこに書かれたイメージが新しいアーキテクチャ向けにも存在する必要があります。ワークスペースは、次の起動時に npm・pip・uv のパッケージを可能な範囲で入れ直します。メンバーが入れたそれ以外のプログラムは、入れ直してください。
 
 ## インスタンスのメタデータを守る
 
