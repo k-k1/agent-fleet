@@ -234,6 +234,11 @@ case "$args" in
   # STUB_RECORD: the records at or after the FQDN, one name<TAB>type per line (unset: one record of
   # another name; set but empty: an empty window, as the CLI answers when nothing follows the name).
   *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD-zz.example.test.	A}" ;;
+  # The region's default VPC: STUB_NO_DEFAULT_VPC=1 has none (the CLI prints None for an empty
+  # result); STUB_VPC_ERR=1 cannot read.
+  *"ec2 describe-vpcs"*)
+    [ "${STUB_VPC_ERR:-0}" != 1 ] || { echo "An error occurred (UnauthorizedOperation) when calling the DescribeVpcs operation: not allowed" >&2; exit 254; }
+    if [ "${STUB_NO_DEFAULT_VPC:-0}" = 1 ]; then echo None; else echo vpc-0default; fi ;;
   *"ec2 describe-snapshots"*) echo "${STUB_SNAP_SIZE:-8}" ;;
   # STUB_EIP: the address a rebuild record names: free (default), used (associated), gone (released),
   # denied (the lookup is refused).
@@ -1151,6 +1156,20 @@ kill "$holder"; wait "$holder" 2>/dev/null || true
 hasnt "update.sh AF_VERSION"
 expect 1 e19c "has not ended" "${RERUN[@]}" AF_INSTALL_YES=1 STUB_CMD_HANG=1
 grep -q "cmd-1" "$W/out.e19c" || fail "the command ID was not printed"
+
+echo "== 19d: ec2-single needs the region's default VPC: it is looked for before any question =="
+fresh4
+# No Console name is given: were the check after the first build question, the run would stop on
+# "AF_INSTALL_FQDN is required" instead.
+expect 1 e19d "has no default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN= AF_INSTALL_YES=1 STUB_NO_DEFAULT_VPC=1
+has "ec2 describe-vpcs"; hasnt "route53"
+grep -qF "ec2 create-default-vpc" "$W/out.e19d" || fail "e19d: the way out was not shown"
+grep -qF "ap-northeast-3" "$W/out.e19d" || fail "e19d: the region was not named"
+hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
+expect 1 e19e "cannot look for the default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN= AF_INSTALL_YES=1 STUB_VPC_ERR=1
+! grep -qF "has no default VPC" "$W/out.e19e" || fail "e19e: a failed lookup was reported as a missing VPC"
+hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
+fresh4
 
 echo "== 20: a DNS record of the name, or a stack another run created meanwhile, stops a first build =="
 fresh4
