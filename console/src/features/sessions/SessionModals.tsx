@@ -21,12 +21,17 @@ import { SpendBudgetModal } from "./SpendBudgetModal.tsx";
 import { MoveSessionModal } from "./MoveSessionModal.tsx";
 import { ArchiveStoppedHost } from "../active/ArchiveStoppedDialog.tsx";
 import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
+import { DeleteCopyModal } from "../repos/DeleteCopyModal.tsx";
 import { ShareCreateModal } from "../sharing/ShareCreateModal.tsx";
 import { HandoffOfferModal } from "../sharing/HandoffOfferModal.tsx";
 import { spacesOwner } from "../spaces/store.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
+import { useT } from "../../lib/i18n/index.ts";
+import { useToast } from "../../ui/ToastProvider.tsx";
 
 export function SessionModals() {
+  const tr = useT();
+  const toast = useToast();
   const refreshSessions = useSessionsStore((s) => s.refresh);
   const rename = useSessionUI((s) => s.rename);
   const branchRename = useSessionUI((s) => s.branchRename);
@@ -50,15 +55,17 @@ export function SessionModals() {
   const shareAny = useSessionUI((s) => s.share);
   const handoffAny = useSessionUI((s) => s.memberHandoff);
   const recreateAny = useSessionUI((s) => s.recreateWorktree);
+  const deleteCopyAny = useSessionUI((s) => s.deleteCopy);
   const loginAny = useSessionUI((s) => s.ssmLogin);
   const share = here(shareAny);
   const memberHandoff = here(handoffAny);
   const recreateWorktree = here(recreateAny);
+  const deleteCopy = here(deleteCopyAny);
   const ssmLogin = here(loginAny);
   useEffect(() => {
     const ui = useSessionUI.getState();
     for (const which of MENU_DIALOGS) if (ui[which] && ui[which].owner !== owner) dismiss(which);
-  }, [identity, owner, dismiss, shareAny, handoffAny, recreateAny, loginAny]);
+  }, [identity, owner, dismiss, shareAny, handoffAny, recreateAny, deleteCopyAny, loginAny]);
 
   return (
     <>
@@ -119,6 +126,14 @@ export function SessionModals() {
           sessions={[]}
           onClose={() => dismiss("recreateWorktree")}
           onChanged={() => void refreshSessions()}
+        />
+      )}
+      {deleteCopy && (
+        <DeleteCopyModal
+          key={deleteCopy.node.repo.name}
+          node={deleteCopy.node}
+          onClose={() => dismiss("deleteCopy")}
+          onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })}
         />
       )}
       {share && <ShareCreateModal key={share.name} initialTarget={`session:${share.name}`} onClose={() => dismiss("share")} />}

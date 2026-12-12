@@ -12,6 +12,7 @@
 // of the previous one.
 import { create } from "zustand";
 import { spacesOwner } from "../spaces/store.ts";
+import type { RepoTreeNode } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 
 /** A menu dialog's target, with the workspace it belongs to. */
@@ -32,6 +33,7 @@ interface SessionUI {
   share: Owned<{ name: string }> | null; // share the conversation with a member
   memberHandoff: Owned<{ name: string; title: string }> | null; // hand the session off to a member
   recreateWorktree: Owned<{ dir: string }> | null; // put back the worktree folder a session lost
+  deleteCopy: Owned<{ node: RepoTreeNode }> | null;
   ssmLogin: Owned<{ name: string }> | null; // the SSO login of an SSM session the menu duplicated
   openRename(s: Session): void;
   openBranchRename(s: Session): void;
@@ -44,6 +46,7 @@ interface SessionUI {
   openShare(name: string): void;
   openMemberHandoff(name: string, title: string): void;
   openRecreateWorktree(dir: string): void;
+  openDeleteCopy(node: RepoTreeNode): void;
   /** owner: the workspace the duplicate was made in, read before the request went out. */
   openSsmLogin(name: string, owner: string): void;
   /** Closes one of the menu's dialogs. They close on their own and never through close(): the
@@ -52,7 +55,7 @@ interface SessionUI {
   close(): void; // clears every session dialog but the menu's own (see dismiss)
 }
 
-export const MENU_DIALOGS = ["share", "memberHandoff", "recreateWorktree", "ssmLogin"] as const;
+export const MENU_DIALOGS = ["share", "memberHandoff", "recreateWorktree", "deleteCopy", "ssmLogin"] as const;
 export type MenuDialog = (typeof MENU_DIALOGS)[number];
 
 export const useSessionUI = create<SessionUI>((set) => ({
@@ -70,6 +73,7 @@ export const useSessionUI = create<SessionUI>((set) => ({
   share: null,
   memberHandoff: null,
   recreateWorktree: null,
+  deleteCopy: null,
   ssmLogin: null,
   openRename: (s) => set({ rename: s }),
   openBranchRename: (s) => set({ branchRename: s }),
@@ -82,6 +86,7 @@ export const useSessionUI = create<SessionUI>((set) => ({
   openShare: (name) => set({ share: { name, owner: spacesOwner() } }),
   openMemberHandoff: (name, title) => set({ memberHandoff: { name, title, owner: spacesOwner() } }),
   openRecreateWorktree: (dir) => set({ recreateWorktree: { dir, owner: spacesOwner() } }),
+  openDeleteCopy: (node) => set({ deleteCopy: { node, owner: spacesOwner() } }),
   openSsmLogin: (name, owner) => set({ ssmLogin: { name, owner } }),
   dismiss: (which) => set({ [which]: null }),
   close: () =>

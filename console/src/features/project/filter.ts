@@ -7,7 +7,9 @@
 // branch or a directory name finds both the repo node and the session rows in
 // it, even when every session carries a hand-written title. A query shaped like a ticket
 // reference (`#1662`, `PROJ-123`) also finds the session tied to it (sessions/refSearch).
+import { filterRepoTree, placeByWorkingCopy, repoTree, sessionsInFolder, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { matchesSearch, matchesSearchText, type SearchTerm } from "../../lib/searchQuery.ts";
+import { repoInSet, type WorkingSet } from "../../lib/workingSets.ts";
 import { create } from "zustand";
 import { displayName } from "../../lib/sessionview.ts";
 import { matchesSessionTermText, matchSessionRef, refQuery, type RefIndex } from "../sessions/refSearch.ts";
@@ -52,4 +54,24 @@ export function sessionMatches(s: Session, terms: readonly SearchTerm[], refs: R
 
 export function repoMatches(r: Repo, terms: readonly SearchTerm[]): boolean {
   return matchesSearchText(terms, [r.name, r.branch || "", r.url || ""].join("\n"));
+}
+
+export function projectRepoTrees(repos: Repo[], sessions: Session[], options: {
+  set: WorkingSet | null;
+  shown: ReadonlySet<string>;
+  terms: readonly SearchTerm[];
+  refs: RefIndex;
+}) {
+  const { set, shown, terms, refs } = options;
+  const scoped = repoTree(repos, sessions, shown).filter((t) => !set || repoInSet(set, t.repo));
+  if (!terms.length) return { scoped, roots: scoped };
+
+  const displayed = withoutTerminals(withoutUnattended(placeByWorkingCopy(sessions, repos, set), shown));
+  const visible = (r: Repo) =>
+    repoMatches(r, terms) || sessionsInFolder(displayed, r.name).some((s) => sessionMatches(s, terms, refs));
+  // Bulk actions also reach matches among stored sessions, including unattended runs.
+  // Rows placed by checkout ID for display cannot widen that scope.
+  const reaches = (r: Repo) =>
+    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, terms, refs));
+  return { scoped, roots: filterRepoTree(scoped, visible, reaches) };
 }
