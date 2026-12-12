@@ -12,6 +12,24 @@ import { BRAND_SETS, BRAND_CLASS, brandClass } from "./brandicons.ts";
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.join(SRC, "assets/brandicons");
 
+// The id of every <ProviderCard> the settings tree renders.
+function settingsCardIds(): Set<string> {
+  const cards = new Set<string>();
+  const dir = path.join(SRC, "features/settings");
+  const walk = (d: string) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".tsx") && !e.name.includes(".test.")) {
+        const src = fs.readFileSync(p, "utf8");
+        for (const m of src.matchAll(/<ProviderCard[^>]*?\bid="([\w-]+)"/gs)) cards.add(m[1]);
+      }
+    }
+  };
+  walk(dir);
+  return cards;
+}
+
 describe("brand icons", () => {
   it("names the same icons in the asset folders, the key lists and the CSS", () => {
     const onDisk = new Set<string>();
@@ -75,21 +93,8 @@ describe("brand icons", () => {
     // without an icon is only visible as "that one still shows two letters". The exceptions
     // are listed, which is what makes leaving one out a decision rather than an oversight.
     // af-engine is the deployment's own engine on Model credentials: not a brand either.
-    // zabbix: simple-icons has no Zabbix mark (see ATTRIBUTION.md).
-    const MONOGRAM_ONLY = ["svn", "internal", "af-engine", "zabbix"];
-    const cards = new Set<string>();
-    const dir = path.join(SRC, "features/settings");
-    const walk = (d: string) => {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        const p = path.join(d, e.name);
-        if (e.isDirectory()) walk(p);
-        else if (e.name.endsWith(".tsx") && !e.name.includes(".test.")) {
-          const src = fs.readFileSync(p, "utf8");
-          for (const m of src.matchAll(/<ProviderCard[^>]*?\bid="([\w-]+)"/gs)) cards.add(m[1]);
-        }
-      }
-    };
-    walk(dir);
+    const MONOGRAM_ONLY = ["svn", "internal", "af-engine"];
+    const cards = settingsCardIds();
 
     expect(cards.size).toBeGreaterThan(10); // positive control: the walk really found cards
     const { AGENTS } = await import("../agents/registry.ts");
@@ -98,6 +103,19 @@ describe("brand icons", () => {
       .filter((id) => !MONOGRAM_ONLY.includes(id) && !agentIds.has(id))
       .filter((id) => brandClass(id) === null);
     expect(missing.sort()).toEqual([]);
+  });
+
+  it("gives every settings card badge a fill behind its label colour", async () => {
+    // A badge with no fill paints the near-black label straight onto the card, which is
+    // unreadable in the dark theme and raises no error anywhere.
+    const css = fs.readFileSync(path.join(SRC, "features/settings/parts/providercard.css"), "utf8");
+    const filled = new Set<string>();
+    for (const m of css.matchAll(/^\.p-badge\.pb-([\w-]+)\s*\{[^}]*background:/gm)) filled.add(m[1]);
+    const { AGENTS } = await import("../agents/registry.ts");
+    const agentIds = new Set(Object.values(AGENTS).map((a) => a.id as string));
+    const cards = settingsCardIds();
+    expect(cards.has("zabbix")).toBe(true); // positive control
+    expect([...cards].filter((id) => !agentIds.has(id) && !filled.has(id)).sort()).toEqual([]);
   });
 
   it("keeps ui/Icon.tsx free of Vite-only syntax, which the esbuild harnesses cannot bundle", () => {
