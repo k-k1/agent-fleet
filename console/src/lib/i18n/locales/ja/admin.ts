@@ -1389,7 +1389,7 @@ export const admin = {
   "admin.mcp_cat_adopted": "{name} はバージョン {version} を使います",
   "admin.mcp_cat_newer_adopt": "採用はあなたの編集です。勝手には変わりません。",
   "admin.mcp_cat_untracked": "未チェック: 日次チェックが追うバージョン数には全テナント合計の上限があり、このバージョンはまだ入っていません。",
-  "admin.mcp_cat_pinned_hint": "MCP カタログに固定されています。アドレスとサインインは配布したときのままです。変えるには、新しいバージョンを採用するか、新しい認可サーバーを確認してください",
+  "admin.mcp_cat_pinned_hint": "MCP カタログに固定されています。アドレス・サインイン・資格情報を誰が入力するかは配布したときのままです。変えるには、新しいバージョンを採用するか、新しい認可サーバーを確認してください",
   "admin.mcp_cat_issuer_pending": "メンバーのサインインで、別の認可サーバーが報告されました: {issuer}",
   "admin.mcp_cat_issuer_pending_hint": "この報告は検証されておらず、古い可能性もあり、何も決めません。メンバーがサインインできないときは、あなた自身の接続テストが選ぶ認可サーバーを確認してください",
   "admin.mcp_cat_issuer_btn": "新しい認可サーバーを確認",

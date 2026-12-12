@@ -75,3 +75,48 @@ func TestAdminListShowsTheCatalogPinAndASaveIgnoresIt(t *testing.T) {
 		t.Fatalf("after the save: %+v", row)
 	}
 }
+
+// A generic save of a pinned definition without OAuth may change its metadata but not who enters
+// the credential: the store refuses it with 409 mcp_catalog_pinned, as it does the URL, the auth
+// and the issuer, and nothing is written.
+func TestAdminSaveRefusesThePinnedMemberCredentialChoice(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	tn := store.Tenant{ID: "tenant-a", Slug: "a"}
+	cp := a.cp.(testCP)
+	cp.admin = &tn
+	a = NewServerAPI(cp)
+	c := store.MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/p", Version: "1.0.0",
+		URL: "https://p.example/mcp", NoOAuth: true}
+	if err := a.store.CreateMCPServer(ctx, store.MCPServerRow{ID: "pin", TenantID: tn.ID, Name: "pin", Transport: "http",
+		URL: c.URL, Enabled: true, Targets: "session", Catalog: c, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(edit func(m map[string]any)) *httptest.ResponseRecorder {
+		t.Helper()
+		m := map[string]any{"tenant_slug": tn.Slug, "name": "pin", "label": "", "transport": "http", "url": c.URL,
+			"targets": map[string]bool{"assistant": false, "session": true}, "enabled": true}
+		edit(m)
+		raw, _ := json.Marshal(m)
+		r := httptest.NewRequest(http.MethodPut, "/api/admin/mcp-servers/pin", strings.NewReader(string(raw)))
+		r.SetPathValue("id", "pin")
+		w := httptest.NewRecorder()
+		a.AdminUpsert(w, r)
+		return w
+	}
+	w := put(func(m map[string]any) {
+		m["user_secret"] = true
+		m["headers"] = map[string]string{"Authorization": ""}
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "mcp_catalog_pinned") {
+		t.Fatalf("member-credential change: %d %s", w.Code, w.Body)
+	}
+	if row, _, _ := a.store.GetMCPServer(ctx, tn.ID, "pin"); row.UserSecret || row.HeadersEnc != "" {
+		t.Fatalf("a refused save was stored: %+v", row)
+	}
+	if w := put(func(m map[string]any) { m["label"] = "Renamed" }); w.Code != http.StatusOK {
+		t.Fatalf("metadata save: %d %s", w.Code, w.Body)
+	}
+	if row, _, _ := a.store.GetMCPServer(ctx, tn.ID, "pin"); row.Label != "Renamed" || row.UserSecret {
+		t.Fatalf("after the metadata save: %+v", row)
+	}
+}

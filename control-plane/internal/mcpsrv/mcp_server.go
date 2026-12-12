@@ -869,7 +869,7 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, store.ErrMCPServerCatalogPinned) {
 			writeAPIErr(w, &APIError{http.StatusConflict, codeMCPCatalogPinned,
-				"this server was added from the MCP catalog: its URL, sign-in and issuer stay as added. Remove it and add it again to change them"})
+				"this server was added from the MCP catalog: its URL, sign-in, issuer and who enters the credential stay as added. Remove it and add it again to change them"})
 			return
 		}
 		writeAPIErr(w, mcpServerWriteError(err))
