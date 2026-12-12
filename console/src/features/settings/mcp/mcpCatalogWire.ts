@@ -352,3 +352,102 @@ export const catalogServers = (servers: readonly McpServer[]): McpServer[] =>
 /** The catalog definitions the daily check follows: a lost reference is no longer checked. */
 export const checkedCatalogServers = (servers: readonly McpServer[]): McpServer[] =>
   catalogServers(servers).filter((s) => !s.catalogRef?.lost);
+
+// --- Tenant distribution (ADR 0150 decisions 5 and 6) ------------------------------------------
+
+/** How the issuer the connection test selected compares with what mcporigin observed. */
+export interface IssuerCheck {
+  comparison: IssuerComparison | string;
+  observedIssuer?: string;
+  observedAt?: string;
+}
+
+/** POST api/admin/tenants/{slug}/mcp-catalog/distribute. A new definition takes defName and
+ *  targets; an adoption takes adoptId and nothing of the definition's own. */
+export interface DistributeRequest {
+  name: string;
+  version: string;
+  remoteIndex: number;
+  defName?: string;
+  label?: string;
+  targets?: { assistant: boolean; session: boolean };
+  adoptId?: string;
+  confirm?: string;
+}
+
+export interface DistributedServer {
+  id: string;
+  name: string;
+  revision: number;
+  url: string;
+  auth?: string;
+  catalogRef: CatalogRef;
+}
+
+export interface DistributeAnswer {
+  server: DistributedServer;
+  probe?: ProbeResult;
+  issuerCheck?: IssuerCheck;
+  badge?: CatalogBadge;
+  adopted?: boolean;
+  egress?: EgressProposal[];
+}
+
+/** A refusal of the distribution or the issuer confirmation. The 409 mcp_catalog_confirm also
+ *  carries what the confirmation is about: the reference it writes, as read and tested for it, and
+ *  for an adoption or an issuer confirmation the pin now. */
+export interface CatalogConfirmRefusal {
+  error: { code?: string; message?: string; probe?: ProbeResult };
+  confirm?: { badge: string; reason: string; token: string };
+  badge?: CatalogBadge;
+  issuer?: string;
+  target?: CatalogRef;
+  pinned?: CatalogRef;
+  issuerCheck?: IssuerCheck;
+  probe?: ProbeResult;
+}
+
+/** The answer of POST api/admin/tenants/{slug}/mcp-servers/{id}/catalog-issuer. */
+export interface IssuerConfirmAnswer {
+  server: DistributedServer;
+  probe?: ProbeResult;
+  badge?: CatalogBadge;
+  issuerCheck?: IssuerCheck;
+}
+
+/** Whether an administrator may try to distribute a remote: anything the Registry still offers, a
+ *  Warning included (decision 6), except what a tenant definition cannot carry (URL variables,
+ *  declared headers). The member policy does not apply. The Control Plane decides on fresh reads. */
+export function distributable(e: Pick<CatalogEntry, "status">, r: Pick<CatalogRemote, "hasVariables" | "headers" | "notAddable">): boolean {
+  if (e.status === "deleted" || r.notAddable === "deleted") return false;
+  if (r.hasVariables || r.notAddable === "variables") return false;
+  return !(r.headers && r.headers.length > 0) && r.notAddable !== "headers";
+}
+
+/** One part of a confirmation's reason, as the Console words it. */
+export type ReasonPart =
+  | { kind: "badge"; badge: string }
+  | { kind: "warning"; facts: string[] }
+  | { kind: "issuer-host" }
+  | { kind: "issuer-moved" };
+
+/** The parts of a confirmation's reason (distribute.go confirmationFor): the badge that asks for
+ *  it, a Warning's failed facts, an issuer on another host than mcporigin observed, and an issuer
+ *  that moves. The issuers themselves are shown from the target and the pin, not from the reason,
+ *  which names them only by host and hash. */
+export function reasonParts(reason: string): ReasonPart[] {
+  const out: ReasonPart[] = [];
+  for (const p of reason.split(";")) {
+    if (!p) continue;
+    if (p.startsWith("warning:")) out.push({ kind: "warning", facts: p.slice("warning:".length).split(",").filter(Boolean) });
+    else if (p.startsWith("issuer-host:")) out.push({ kind: "issuer-host" });
+    else if (p.startsWith("issuer-moved:")) out.push({ kind: "issuer-moved" });
+    else out.push({ kind: "badge", badge: p });
+  }
+  return out;
+}
+
+/** The status entries of the tenant's pinned definitions, by definition id. */
+export function statusById(st: CatalogStatus | null | undefined): Map<string, CatalogRefStatus> {
+  return new Map((st?.refs ?? []).map((r) => [r.id, r]));
+}

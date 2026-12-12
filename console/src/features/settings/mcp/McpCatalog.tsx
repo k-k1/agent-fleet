@@ -18,7 +18,7 @@ import type { McpServer } from "./mcpWire.ts";
 import { ProbeView } from "./mcpServerRow.tsx";
 import { addFromCatalog, getCatalogInfo, searchCatalog } from "./mcpCatalogApi.ts";
 import { BadgeView, POLICY_LABEL } from "./mcpCatalogBadge.tsx";
-import { headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import { distributable, headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
 import type { CatalogAddRefusal, CatalogEntry, CatalogInfo, CatalogPolicy, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
 type T = ReturnType<typeof useT>;
@@ -71,16 +71,21 @@ const websiteText = (u?: string): string | undefined => {
   }
 };
 
+// onDistribute makes this the tenant administrator's search (ADR 0150 decision 6): any remote the
+// Registry still offers can be distributed, Warning included, and the member policy does not
+// apply; the Control Plane decides on fresh reads and asks for a confirmation where one is needed.
 export function McpCatalog({
   info,
   servers,
   onAdded,
   onClose,
+  onDistribute,
 }: {
   info: CatalogInfo;
   servers: readonly McpServer[];
   onAdded: () => void;
   onClose: () => void;
+  onDistribute?: (entry: CatalogEntry, remote: CatalogRemote) => void;
 }) {
   const tr = useT();
   const [q, setQ] = useState("");
@@ -139,11 +144,13 @@ export function McpCatalog({
           {tr("mcp.catalog_close")}
         </button>
       </div>
-      <p className="muted ds-note">{tr("mcp.catalog_intro")}</p>
-      <p className="ds-note mcp-catalog-policy" data-testid="mcp-catalog-policy">
-        {tr("mcp.catalog_policy_line", { level: tr(POLICY_LABEL[policy] ?? POLICY_LABEL.official) })}
-        {isDefault && <>{tr("mcp.catalog_sentence_sep")}{tr("mcp.catalog_policy_default_note")}</>}
-      </p>
+      <p className="muted ds-note">{tr(onDistribute ? "admin.mcp_cat_intro" : "mcp.catalog_intro")}</p>
+      {!onDistribute && (
+        <p className="ds-note mcp-catalog-policy" data-testid="mcp-catalog-policy">
+          {tr("mcp.catalog_policy_line", { level: tr(POLICY_LABEL[policy] ?? POLICY_LABEL.official) })}
+          {isDefault && <>{tr("mcp.catalog_sentence_sep")}{tr("mcp.catalog_policy_default_note")}</>}
+        </p>
+      )}
       <form className="mcp-catalog-search" onSubmit={(e) => void search(e)} role="search">
         <input
           className="cinput"
@@ -186,6 +193,7 @@ export function McpCatalog({
                   remotes={shownRemotes(e, showAll)}
                   policy={policy}
                   onAdd={(remote) => setAdding({ entry: e, remote })}
+                  onDistribute={onDistribute && ((remote) => onDistribute(e, remote))}
                 />
               ))}
             </ul>
@@ -213,11 +221,13 @@ function EntryItem({
   remotes,
   policy,
   onAdd,
+  onDistribute,
 }: {
   e: CatalogEntry;
   remotes: CatalogRemote[];
   policy: CatalogPolicy;
   onAdd: (r: CatalogRemote) => void;
+  onDistribute?: (r: CatalogRemote) => void;
 }) {
   const tr = useT();
   const site = websiteText(e.websiteUrl);
@@ -245,7 +255,17 @@ function EntryItem({
           <li key={r.index} className="mcp-catalog-remote" data-remote={r.index}>
             <code className="mcp-catalog-url">{r.url}</code>
             <BadgeView remote={r} />
-            {r.addable ? (
+            {onDistribute ? (
+              distributable(e, r) ? (
+                <button type="button" className="ghost mcp-btn" onClick={() => onDistribute(r)}>
+                  {tr("admin.mcp_cat_distribute_btn")}
+                </button>
+              ) : (
+                <p className="muted mcp-catalog-na" data-not-addable={r.notAddable}>
+                  {notAddableText(tr, r, policy)}
+                </p>
+              )
+            ) : r.addable ? (
               <button type="button" className="ghost mcp-btn" onClick={() => onAdd(r)}>
                 {tr("mcp.catalog_add_btn")}
               </button>
@@ -415,7 +435,7 @@ function AddDialog({
 
 /** A field in the shared modal look: the settings form's Field is styled only inside Settings, and
  *  the dialog renders outside it. */
-function ModalField({ label, req, hint, children }: { label: ReactNode; req?: boolean; hint?: ReactNode; children: ReactNode }) {
+export function ModalField({ label, req, hint, children }: { label: ReactNode; req?: boolean; hint?: ReactNode; children: ReactNode }) {
   return (
     <label className="ui-field">
       <span className="ui-field-label">

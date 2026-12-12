@@ -510,12 +510,32 @@ export interface TenantServer {
   daily_call_limit?: number;
   // Raised by every change; compared with the revision each member's Agent adopted.
   revision?: number;
+  // Read-only (ADR 0150): the catalog entry the definition is pinned to, and the issuer a member's
+  // refused sign-in reported, a hint for the administrator's confirmation. A save never sends them.
+  catalog_ref?: TenantCatalogRef;
+  catalog_issuer_pending?: string;
   created_by?: string;
   updated_at?: string;
 }
 
+/** A tenant definition's catalog pin, as GET /api/admin/mcp-servers lists it. */
+export interface TenantCatalogRef {
+  registry: string;
+  name: string;
+  version: string;
+  remoteIndex: number;
+  url: string;
+  issuer?: string;
+  noOAuth?: boolean;
+  verdictAt?: string;
+  pinGen?: number;
+}
+
 export interface TenantForm {
   id: string; // "" = a new distribution
+  // Pinned to a catalog entry: the URL and the sign-in stay as distributed, and a save that changes
+  // them is refused (409 mcp_catalog_pinned).
+  pinned?: boolean;
   name: string; // the ID (see Form)
   label: string; // the display name
   nameEdited: boolean;
@@ -586,6 +606,7 @@ export const emptyTenantForm = (): TenantForm => ({
 
 export const tenantFormOf = (s: TenantServer): TenantForm => ({
   id: s.id,
+  pinned: !!s.catalog_ref,
   name: s.name,
   label: s.label || "",
   nameEdited: true,

@@ -46,6 +46,9 @@ import { hostsOf } from "./egressCheck.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 import type { Tenant } from "../parts/adminShared.ts";
 import { CatalogPolicyCard } from "./mcpCatalogPolicy.tsx";
+import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
+import { DistributeDialog, IssuerConfirmDialog, TenantCatalogRow, useTenantCatalogStatus } from "./mcpTenantCatalog.tsx";
+import type { DistributeSource } from "./mcpTenantCatalog.tsx";
 
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) -------------------------
 //
@@ -71,6 +74,14 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
   const [form, setForm] = useState<TenantForm | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState<TenantServer | null>(null);
+  // The catalog (ADR 0150): its search, a distribution or adoption under way, and an issuer
+  // confirmation. listGen counts the list's reads, so the daily check's status is read with it.
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [dist, setDist] = useState<{ source: DistributeSource; adopt?: TenantServer } | null>(null);
+  const [issuerFor, setIssuerFor] = useState<TenantServer | null>(null);
+  const [listGen, setListGen] = useState(0);
+  const catalogInfo = useCatalogInfo(true);
+  const catalogStatus = useTenantCatalogStatus(slug, listGen, !!rows?.some((r) => r.catalog_ref));
   const loadVersion = useRef(0);
   const { check: egress, recheck: recheckEgress } = useEgressCheck(
     hostsOf([...(rows || []).map((s) => s.url), form?.url]),
@@ -90,6 +101,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
       }
       if (!d) throw new TypeError("empty reply body");
       setRows(d.servers || []);
+      setListGen((g) => g + 1);
       if (d.google_workspace) setPreset(d.google_workspace);
     } catch {
       if (version === loadVersion.current) setErr(tr("admin.load_error"));
@@ -107,6 +119,9 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
     setPreset(undefined);
     setForm(null);
     setConfirmDel(null);
+    setCatalogOpen(false);
+    setDist(null);
+    setIssuerFor(null);
   };
 
   const save = async (f: TenantForm) => {
@@ -199,6 +214,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
                   {s.auth === "oauth" && (
                     <span className="mcp-origin mcp-origin-tenant">{tr("admin.mcp_oauth_badge")}</span>
                   )}
+                  {s.catalog_ref && <span className="mcp-origin mcp-origin-tenant">{tr("admin.mcp_cat_badge")}</span>}
                   {!s.enabled && <span className="muted">{tr("admin.mcp_disabled")}</span>}
                   <span className="allow-acts">
                     <button type="button" className="ghost xs" disabled={busy || presetOpen} onClick={() => setForm(tenantFormOf(s))}>
@@ -209,6 +225,19 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
                     </button>
                   </span>
                 </div>
+                <TenantCatalogRow
+                  s={s}
+                  status={catalogStatus.get(s.id)}
+                  disabled={busy || presetOpen || !!form}
+                  onAdopt={(version) =>
+                    s.catalog_ref &&
+                    setDist({
+                      source: { name: s.catalog_ref.name, version, remoteIndex: s.catalog_ref.remoteIndex, title: s.label },
+                      adopt: s,
+                    })
+                  }
+                  onConfirmIssuer={() => setIssuerFor(s)}
+                />
                 <EgressNote
                   url={s.url}
                   check={egress}
@@ -238,7 +267,32 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
                 <Icon name="add" /> {tr("admin.mcp_workspace")}
               </button>
             )}
+            {catalogInfo && catalogInfo !== "off" && !catalogOpen && (
+              <button type="button" className="ghost" disabled={!slug || busy} onClick={() => setCatalogOpen(true)}>
+                <Icon name="add" /> {tr("admin.mcp_cat_open")}
+              </button>
+            )}
           </div>
+        )}
+        {catalogOpen && catalogInfo && catalogInfo !== "off" && (
+          <McpCatalog
+            info={catalogInfo}
+            servers={[]}
+            onAdded={() => undefined}
+            onClose={() => setCatalogOpen(false)}
+            onDistribute={(entry, remote) =>
+              setDist({
+                source: {
+                  name: entry.name,
+                  version: entry.version,
+                  remoteIndex: remote.index,
+                  title: entry.title,
+                  url: remote.url,
+                  badge: remote.badge,
+                },
+              })
+            }
+          />
         )}
         {presetOpen && preset && (
           <WorkspaceMcpForm slug={slug} preset={preset} rows={rows || []} onConflict={load}
@@ -246,6 +300,31 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
         )}
       </section>
 
+      {dist && (
+        <DistributeDialog
+          slug={slug}
+          source={dist.source}
+          adopt={dist.adopt}
+          taken={(rows || []).map((r) => r.name)}
+          onClose={() => setDist(null)}
+          onDone={() => {
+            setDist(null);
+            setCatalogOpen(false);
+            void load();
+          }}
+        />
+      )}
+      {issuerFor && (
+        <IssuerConfirmDialog
+          slug={slug}
+          s={issuerFor}
+          onClose={() => setIssuerFor(null)}
+          onDone={() => {
+            setIssuerFor(null);
+            void load();
+          }}
+        />
+      )}
       {confirmDel && (
         <ConfirmDialog
           title={tr("admin.mcp_del_title")}
@@ -453,8 +532,10 @@ export function McpAdminForm({
               className="cinput"
               placeholder="https://"
               value={form.url}
+              readOnly={form.pinned}
               onChange={(e) => patch(tenantUrlPatch(form, e.target.value))}
             />
+            {form.pinned && <span className="ui-field-hint" data-testid="adm-mcp-pinned-hint">{tr("admin.mcp_cat_pinned_hint")}</span>}
           </Field>
           {tenantHostMoved(form) && !form.userSecret && form.auth !== "oauth" && form.headers.length > 0 && (
             <span className="ps-note-warn">{tr("admin.mcp_headers_host_moved")}</span>
@@ -472,6 +553,7 @@ export function McpAdminForm({
               </CheckRow>
             </Field>
           )}
+          <fieldset className="adm-mcp-auth" disabled={form.pinned}>
           <AuthFields
             auth={form.auth}
             onAuth={(auth) => patch({
@@ -489,6 +571,7 @@ export function McpAdminForm({
             oauthNote={tr("admin.mcp_oauth_note")}
             headersHint={form.userSecret ? tr("admin.mcp_headers_names_hint") : tr("admin.mcp_headers_hint")}
           />
+          </fieldset>
           {form.auth === "oauth" && (
             <>
               <TenantClientFields form={form} patch={patch} />

@@ -130,7 +130,7 @@ export function ServerRow({
           <Meta k={tr("mcp.f_headers")} v={Object.keys(s.headers || {}).join(", ")} />
         )}
       </div>
-      <CatalogRowNotes s={s} status={catalog} />
+      <CatalogRowNotes catalogRef={s.catalogRef} status={catalog} />
       {/* A row that is on but not "ready" would start and fail — say why rather than
           leaving the user to discover it from a broken session. */}
       {s.enabled && !s.ready && (
