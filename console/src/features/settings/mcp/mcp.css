@@ -418,3 +418,10 @@
   margin: 0;
   font-size: 12px;
 }
+
+/* The fieldset only carries the native disabled state of a pinned row's sign-in controls; it
+   generates no box, so its fields keep their places in the form's two-column grid (a wide field
+   still spans both) and no browser border or padding appears on any form. */
+.adm-mcp-auth {
+  display: contents;
+}
