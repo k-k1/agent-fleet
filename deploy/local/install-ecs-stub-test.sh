@@ -1180,8 +1180,9 @@ fresh4
 expect 2 e19g "the same size of t4g" "${EC2_ANS[@]}" AF_INSTALL_INSTANCE_TYPE=t4g.nano AF_INSTALL_YES=1
 hasnt "ssm put-parameter"
 mkdir -p "$W/old-aws"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/." "$W/old-aws/"
-sed -i 's/^\(    AllowedValues: \[t3\.medium.*t3\.2xlarge\).*\]$/\1]/' "$W/old-aws/ec2-single/cfn.yaml"
-grep -qxF '    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]' "$W/old-aws/ec2-single/cfn.yaml" || fail "e19h: the old template was not made"
+# The trailing comment names a t4g type: a comment is not an offer.
+sed -i 's/^\(    AllowedValues: \[t3\.medium.*t3\.2xlarge\).*\]$/\1] # not t4g.large/' "$W/old-aws/ec2-single/cfn.yaml"
+grep -qxF '    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge] # not t4g.large' "$W/old-aws/ec2-single/cfn.yaml" || fail "e19h: the old template was not made"
 expect 1 e19h "does not offer t4g.large" "${EC2_ANS[@]}" AF_ECS_SOURCE="$W/old-aws" AF_INSTALL_INSTANCE_TYPE=t4g.large AF_INSTALL_YES=1
 hasnt "ssm put-parameter"; hasnt "cloudformation create-stack"
 fresh4
@@ -1200,6 +1201,8 @@ arm="$(sed -n -E 's/^    - !Equals \[!Ref InstanceType, (.*)\]$/\1/p' "$CFN_T" |
 grep -qxF '  Arm64: !Or' "$CFN_T" || fail "e19j: the Arm64 condition is not an OR of the types"
 grep -qF 'ImageId: !If [Arm64, !Ref LatestUbuntuArm64Ami, !Ref LatestUbuntuAmi]' "$CFN_T" || fail "e19j: the AMI does not follow Arm64"
 for a in ':amd64' 'Arm64:arm64'; do
+  sed -n "/^  LatestUbuntu${a%:*}Ami:/,/Default:/p" "$CFN_T" | grep -qxF '    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>' \
+    || fail "e19j: the ${a#*:} AMI parameter is not resolved from SSM"
   sed -n "/^  LatestUbuntu${a%:*}Ami:/,/Default:/p" "$CFN_T" \
     | grep -qxF "    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/${a#*:}/hvm/ebs-gp3/ami-id" \
     || fail "e19j: the ${a#*:} AMI parameter does not name Canonical's ${a#*:} image"
@@ -1737,7 +1740,8 @@ has "ec2 create-snapshot"; hasnt "snap-0old"
 # A delete-stack the AWS refuses leaves no proof of a deletion: the next run snapshots again (the
 # volume may have been written to after a resume) and the record is never taken as a deletion.
 up4; rm -f "$REC25"
-e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1
+e2rc t9b 1 "cannot delete afs" teardown --yes STUB_DELETE_DENIED=1 STUB_INSTANCE_TYPE=t4g.xlarge
+grep -qx 'instance_type=t4g.xlarge' "$REC25" || fail "the record does not keep the instance type: $(cat "$REC25")"
 ! grep -q '^deleting=' "$REC25" || fail "a refused delete-stack was recorded as a deletion"
 e2 t9c teardown --yes || { cat "$W/out.t9c"; fail "the run after a refused delete-stack failed"; }
 has "ec2 create-snapshot"

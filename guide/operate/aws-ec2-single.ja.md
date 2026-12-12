@@ -127,7 +127,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`
 2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません。
-3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。デプロイメントは自分の `.env` を使い続けます。
+3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。インスタンスタイプ（`AF_INSTALL_INSTANCE_TYPE`、手で使うときは `InstanceType`）も、古いスタックを消す前に値を控えて指定します。デフォルトは `t3.large` なので、指定を忘れると `t4g` のデプロイのデータが別のアーキテクチャに移ります。シークレットは書かず、新しくインストールもしません。デプロイメントは自分の `.env` を使い続けます。
 4. 初回の起動は `/srv/agent-fleet/current` のデプロイメントを、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` のないボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します。
 5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します。
 
