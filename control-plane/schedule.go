@@ -1106,7 +1106,7 @@ func (p schedulePatch) apply(sch *store.Schedule) (specChanged bool, aerr *apiEr
 // scheduleModeWake is the session_mode of the hidden wake-only target.
 const scheduleModeWake = "wake"
 
-// maxWakesPerMembership bounds the hidden rows one member can hold. The Agent's own limit is
+// maxWakesPerMembership bounds a member's pending wake bookings. The Agent's own limit is
 // 200 watches per workspace; the margin covers a booking whose watch never got saved.
 const maxWakesPerMembership = 250
 
@@ -1157,7 +1157,8 @@ func (a scheduleAPI) createWake(w http.ResponseWriter, r *http.Request, mv store
 	}
 	n := 0
 	for _, s := range rows {
-		if isWakeSchedule(s) {
+		// A spent booking is disarmed before cleanup deletes it. Retries stay enabled.
+		if isWakeSchedule(s) && s.Enabled {
 			n++
 		}
 	}

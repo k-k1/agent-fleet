@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -188,16 +189,40 @@ func TestDeleteWakeIsIdempotentAndScoped(t *testing.T) {
 func TestCreateWakeLimit(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	withScheduler(t, true)
-	for i := 0; i < maxWakesPerMembership; i++ {
-		s := store.Schedule{ID: "w" + string(rune('A'+i%26)) + time.Duration(i).String(), MembershipID: mv.MembershipID, TenantID: "default",
-			SpecKind: "once", Spec: "2099-01-01T00:00:00Z", TZ: "UTC", SessionMode: scheduleModeWake, Enabled: true,
-			NextRun: "2099-01-01T00:00:00Z", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
-		if err := api.store.CreateSchedule(ctx, s); err != nil {
+	now := time.Now().UTC()
+	future := now.Add(time.Hour).Format(time.RFC3339)
+	wake := store.Schedule{
+		MembershipID: mv.MembershipID, TenantID: mv.TenantID, SpecKind: "once", Spec: future,
+		TZ: "UTC", SessionMode: scheduleModeWake, Enabled: true, NextRun: future,
+		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}
+	for i := 0; i < maxWakesPerMembership-2; i++ {
+		wake.ID = fmt.Sprintf("wake-%d", i)
+		if err := api.store.CreateSchedule(ctx, wake); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), ""); rec.Code != http.StatusConflict {
-		t.Fatalf("wake past the limit -> %d, want 409", rec.Code)
+
+	wake.Spec = now.Add(-time.Minute).Format(time.RFC3339)
+	wake.NextRun = wake.Spec
+	for _, attempt := range []struct{ id, status, nextRun string }{
+		{id: "spent", status: statusWakeFired},
+		{id: "retry", status: "skipped_quota", nextRun: now.Add(time.Minute).Format(time.RFC3339)},
+	} {
+		wake.ID = attempt.id
+		if err := api.store.CreateSchedule(ctx, wake); err != nil {
+			t.Fatal(err)
+		}
+		// Leave the disarmed row in place as if cleanup after recording the attempt failed.
+		if ok, err := api.store.RecordWakeAttempt(ctx, wake, now.Format(time.RFC3339), attempt.status, attempt.nextRun, nil); err != nil || !ok {
+			t.Fatalf("record %s attempt: updated=%v err=%v", attempt.id, ok, err)
+		}
+	}
+	if rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), ""); rec.Code != http.StatusCreated {
+		t.Fatalf("register with one slot left and a spent row -> %d %s, want 201", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "too_many_wakes") {
+		t.Fatalf("register at the limit including a retry -> %d %s, want 409 too_many_wakes", rec.Code, rec.Body.String())
 	}
 }
 
