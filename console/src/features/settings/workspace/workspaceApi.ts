@@ -119,6 +119,13 @@ export const startNodeInstall = (major: string): Promise<InstallJob | null> =>
   rawApiJSON("api/env/node-install", "POST", { major });
 export const getNodeInstall = (): Promise<InstallJob | null> => rawApi("api/env/node-install");
 
+export type Language = "go" | "rust";
+export type LanguageInstallJob = InstallJob & { version?: string };
+export const startLanguageInstall = (language: Language, version: string): Promise<LanguageInstallJob | null> =>
+  rawApiJSON(`api/env/language-install/${language}`, "POST", { version });
+export const getLanguageInstall = (language: Language): Promise<LanguageInstallJob | null> =>
+  rawApi(`api/env/language-install/${language}`);
+
 export type ToolchainInstalls = { java: ToolchainInstall[]; node: ToolchainInstall[] };
 export const getToolchainInstalls = (): Promise<Rep<ToolchainInstalls> | null> =>
   rawApi("api/env/toolchain-installs");

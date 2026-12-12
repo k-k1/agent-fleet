@@ -104,6 +104,46 @@ const rowOf = (tool: string, version: string) =>
   rows().find((r) => r.cells[0].textContent === tool && r.cells[1].textContent!.startsWith(version))!;
 const btnOf = (tool: string, version: string) => rowOf(tool, version).querySelector("button");
 
+describe("EnvTab language installation", () => {
+  it("offers the pinned Go install on ECS before a version is selected", async () => {
+    let ready = false;
+    api.mockImplementation(async (path: string) => {
+      if (path === "api/env/language-install/go") {
+        ready = true;
+        return { state: "done", version: "1.27.5" };
+      }
+      if (path === "api/env/toolchains") {
+        return {
+          ...toolchains,
+          go: ready ? "1.27.5" : "system",
+          go_version: "1.27.5",
+          go_baked: false,
+          go_ready: ready,
+          go_options: ["system", "1.27.5"],
+        };
+      }
+      return path === "api/env/toolchain-installs" ? listing() : {};
+    });
+    apiJSON.mockResolvedValue({ state: "installing", version: "1.27.5" });
+    const installButton = () =>
+      [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("1.27.5"));
+    vi.useFakeTimers();
+    try {
+      await mount();
+      expect(installButton()).toBeDefined();
+      await act(async () => installButton()!.click());
+      expect(apiJSON).toHaveBeenCalledWith("api/env/language-install/go", "POST", { version: "1.27.5" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect([...document.querySelectorAll("select")].some((select) => select.value === "1.27.5")).toBe(true);
+      expect(installButton()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("EnvTab installed versions", () => {
   it("lists every tree and offers Uninstall only where the agent allows it", async () => {
     await mount();

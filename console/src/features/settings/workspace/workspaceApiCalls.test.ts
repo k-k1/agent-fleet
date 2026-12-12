@@ -58,6 +58,7 @@ const writes: [string, () => Promise<unknown>, unknown[]][] = [
   ["applyHostUpdate", () => A.applyHostUpdate(), ["api/update/apply", "POST", {}]],
   ["startJdkInstall", () => A.startJdkInstall("21"), ["api/env/jdk-install", "POST", { major: "21" }]],
   ["startNodeInstall", () => A.startNodeInstall("22"), ["api/env/node-install", "POST", { major: "22" }]],
+  ["startLanguageInstall", () => A.startLanguageInstall("rust", "1.100.1"), ["api/env/language-install/rust", "POST", { version: "1.100.1" }]],
   ["deleteToolchain jdk", () => A.deleteToolchain("jdk", "21"), ["api/env/jdk/21", "DELETE"]],
   ["deleteToolchain node", () => A.deleteToolchain("node", "2/2"), ["api/env/node/2%2F2", "DELETE"]],
 ];

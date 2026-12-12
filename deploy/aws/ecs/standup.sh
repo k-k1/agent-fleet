@@ -490,13 +490,20 @@ done
 # where dev-deploy does not bake workspace it only re-tags inside ECR, so that dev tag's
 # workspace never exists in GHCR — and once a teardown takes ECR with it, the image exists
 # nowhere at all.
+workspace_source=""
 if [ "$AF_DRY" != 1 ] && command -v crane >/dev/null; then
   for pair in "control-plane=af-control-plane" "workspace=af-workspace"; do
     if "${AWS[@]}" ecr describe-images --repository-name "${pair#*=}" --image-ids "imageTag=$TAG" >/dev/null 2>&1; then
       continue    # already in ECR (a rebuild re-run from the middle)
     fi
-    crane manifest "$FROM/${pair%%=*}:$TAG" >/dev/null 2>&1 \
-      || say_missing "no $FROM/${pair%%=*}:$TAG (in neither ECR nor GHCR). Bake dev-image.yml with image=both, or pass a tag that has both to --image-tag"
+    src="$FROM/${pair%%=*}:$TAG"
+    if [ "${pair%%=*}" = workspace ]; then
+      workspace_source="$(af_ecs_workspace_source "$FROM" "$TAG")" \
+        || say_missing "cannot resolve the ECS workspace source image for $TAG"
+      src="$workspace_source"
+    fi
+    crane manifest "$src" >/dev/null 2>&1 \
+      || say_missing "no $src (in neither ECR nor GHCR). Bake dev-image.yml with image=both, or pass a tag that has both to --image-tag"
   done
 fi
 
@@ -508,7 +515,7 @@ case "$(p30 Ec2SlotTypes)" in
   *"|arm64|"*)
     [ -n "$(p30 Ec2SlotAmiArm64)" ] || say_missing "Ec2SlotTypes declares an arm64 class but Ec2SlotAmiArm64 is empty (the CP will refuse to start)"
     if [ "$AF_DRY" != 1 ] && command -v crane >/dev/null; then
-      ws_manifest="$(crane manifest "$FROM/workspace:$TAG" 2>/dev/null || true)"
+      ws_manifest="$(crane manifest "${workspace_source:-$FROM/workspace:$TAG-ecs}" 2>/dev/null || true)"
       case "$ws_manifest" in
         "") ;;                       # unreadable (not in GHCR — the check above already said so)
         *'"manifests"'*)             # an index: the architectures are readable, so this can be asserted
@@ -663,6 +670,14 @@ for pair in "control-plane=af-control-plane" "workspace=af-workspace"; do
   if "${AWS[@]}" ecr describe-images --repository-name "${pair#*=}" --image-ids "imageTag=$TAG" >/dev/null 2>&1; then
     echo "    · ${pair#*=}:$TAG is already in ECR"
   else
+    if [ "${pair%%=*}" = workspace ]; then
+      if [ "$AF_DRY" = 1 ]; then
+        echo "    · workspace source will fall back to $src if the registry has no ECS variant"
+        src="$src-ecs"
+      else
+        src="${workspace_source:-$(af_ecs_workspace_source "$FROM" "$TAG")}"
+      fi
+    fi
     echo "    · crane copy $src"
     af_run crane copy "$src" "$dst"
   fi

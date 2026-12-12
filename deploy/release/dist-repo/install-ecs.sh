@@ -1562,14 +1562,26 @@ case "$status" in
     "${AWS[@]}" ecr get-login-password | crane auth login "$ecr" -u AWS --password-stdin
     for img in control-plane workspace; do
       src="ghcr.io/k-k1/agent-fleet/$img"; dst="$ecr/af-$img:$VER"
-      want="$(crane digest "$src:$VER")" || die "cannot read $src:$VER"
+      ref="$src:$VER"
+      if [ "$img" = workspace ] && [ -f "$ECS/env.sh" ]; then
+        ref="$(
+          # shellcheck disable=SC1091
+          . "$ECS/env.sh"
+          if declare -F af_ecs_workspace_source >/dev/null; then
+            af_ecs_workspace_source "ghcr.io/k-k1/agent-fleet" "$VER"
+          else
+            printf '%s\n' "$ref"
+          fi
+        )" || die "cannot select the ECS workspace image for $VER"
+      fi
+      want="$(crane digest "$ref")" || die "cannot read $ref"
       # ImageNotFoundException is the one answer that means "no such tag".
       if have="$("${AWS[@]}" ecr describe-images --repository-name "af-$img" --image-ids "imageTag=$VER" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
         [ "$have" = "$want" ] || die "ECR af-$img:$VER is $have, but the release is $want; it was pushed some other way. Delete that tag, or push the release under it, and run again"
         say "    · af-$img:$VER is already in ECR ($want)"
       else
         case "$have" in *"(ImageNotFoundException) when calling the DescribeImages operation"*) ;; *) die "cannot read ECR af-$img:$VER: $have" ;; esac
-        say "    · crane copy $src@$want"
+        say "    · crane copy $src@$want (resolved from $ref)"
         crane copy "$src@$want" "$dst"
         have="$("${AWS[@]}" ecr describe-images --repository-name "af-$img" --image-ids "imageTag=$VER" --query 'imageDetails[0].imageDigest' --output text)"
         [ "$have" = "$want" ] || die "af-$img:$VER in ECR is $have after the copy, not $want"

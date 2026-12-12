@@ -519,6 +519,21 @@ af_cp_tasks_wait() {
 # towards keeping the captured state from going stale.
 AF_GHCR_DEFAULT="${AF_DEV_GHCR:-ghcr.io/k-k1/agent-fleet}"
 
+# Older releases and captured dev tags have only the original workspace tag.
+# Fall back only on a registry miss, so an outage or denied read cannot select a
+# different image for a current release.
+af_ecs_workspace_source() {
+  local base="$1/workspace:$2" result
+  if result="$(crane manifest "$base-ecs" 2>&1)"; then
+    printf '%s\n' "$base-ecs"
+    return
+  fi
+  case "$result" in
+    *MANIFEST_UNKNOWN*|*NAME_UNKNOWN*|*"404 Not Found"*) printf '%s\n' "$base" ;;
+    *) printf '%s\n' "$result" >&2; return 1 ;;
+  esac
+}
+
 # af_ghcr_has <repo> <tag|sha256:…> — is that tag (or that digest) in GHCR?
 #   0=yes / 1=no / 2=could not tell (no crane, etc.).
 # Do not fold 2 into 1 (no): "no tool, could not measure" and "measured, absent" are

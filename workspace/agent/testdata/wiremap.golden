@@ -54,7 +54,7 @@ connections_slack.go handleSlackInspect x1 {botName,botUserId,teamName}
 engines.go handleEngineCatalogChanged x1 {refreshing}
 engines.go handleEngineUsage x1 {recorded}
 env_tool_versions.go handleToolVersions x1 {checkedAt,tools}
-env_toolchains.go handleToolchainsGet x1 {agentUpdate,go,go_options,java,java_available,java_installed,java_versions,node,node_installed,node_options,node_versions,timezone,tz_options}
+env_toolchains.go handleToolchainsGet x1 {agentUpdate,go,go_baked,go_options,go_ready,go_version,java,java_available,java_installed,java_versions,node,node_installed,node_options,node_versions,rust_baked,rust_ready,rust_version,timezone,tz_options}
 internal/afdb/http.go HandleDatabasesAction x6 {status}
 internal/afdb/http.go HandleDatabasesGet x1 {engines}
 internal/agents/agy/auth.go HandleComplete x1 {connected,stored}

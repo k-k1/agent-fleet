@@ -94,12 +94,26 @@ fi
 for pair in "control-plane=af-control-plane" "workspace=af-workspace"; do
   local_name="$LOCAL_REGISTRY/${pair%%=*}:$VERSION"
   ecr_uri="$ECR_HOST/${pair#*=}:$VERSION"
+  local_variant=0
+  if [ "${pair%%=*}" = workspace ]; then
+    if docker image inspect "$local_name-ecs" >/dev/null 2>&1; then
+      local_name="$local_name-ecs"
+      local_variant=1
+    elif [ -z "$IMAGES_TAR" ] && [ "$LOCAL_REGISTRY" = agent-fleet ] && command -v crane >/dev/null; then
+      ws_source="$(af_ecs_workspace_source "$AF_GHCR_DEFAULT" "$VERSION")"
+      if [ "$ws_source" = "$AF_GHCR_DEFAULT/workspace:$VERSION-ecs" ]; then
+        echo "==> copy $ws_source -> $ecr_uri"
+        crane copy "$ws_source" "$ecr_uri"
+        continue
+      fi
+    fi
+  fi
   # ⚠️ This path goes through the LOCAL docker, so it is single-architecture by
   # construction: a multi-arch build (WS_PLATFORMS / CP_PLATFORMS — docs/log/70 §70.9,
   # docs/log/72) produces a manifest LIST, which buildx pushes straight to a registry and
   # never loads locally. The image is then simply absent here, and `docker tag`'s
   # "No such image" reads like a failed build rather than the wrong tool. Say so.
-  if ! docker image inspect "$local_name" >/dev/null 2>&1; then
+  if [ "$local_variant" = 0 ] && ! docker image inspect "$local_name" >/dev/null 2>&1; then
     echo "ERROR: $local_name is not in the local docker." >&2
     echo "       If it was built multi-arch, it never will be — a manifest list cannot be" >&2
     echo "       loaded locally. Copy the index registry-to-registry instead:" >&2

@@ -213,9 +213,9 @@ doing it reflexively "because it is heavy" is not.
 
 ## 93.7 Rust and the languages that are not in the image
 
-The Dockerfile installs no Rust toolchain, so install `rustup` yourself; `~/.cargo`
-persists in the home (it is not in the relocation list) and its registry cache is shared
-automatically.
+Compose ships a reduced Rust toolchain. On ECS, install Rust in Settings → Toolchains
+when needed. `~/.cargo` persists in the home and its registry cache is shared across
+worktrees.
 
 The target directory reaches gigabytes (estimate). Pointing several worktrees at one
 shared target directory (`CARGO_TARGET_DIR`) saves that disk, but Cargo takes a build lock

@@ -186,8 +186,8 @@ worktree 特有の注意が 1 点: **`./gradlew --stop` はその利用者の、
 
 ## 93.7 Rust ほか（イメージに無い言語）
 
-Dockerfile は Rust の toolchain を入れていないので、`rustup` は自分で入れる。`~/.cargo` はホームに
-あって永続し（退避の対象一覧に無い）、registry キャッシュはそこで自動的に共有される。
+Compose には軽量構成の Rust が入っている。ECS では必要に応じて設定の「ツールチェーン」から入れる。
+`~/.cargo` はホームに保存され、registry キャッシュは worktree 間で共有される。
 
 target ディレクトリは数GB になる（見積もり）。複数の worktree で 1 つの共有 target ディレクトリ
 （`CARGO_TARGET_DIR`）を指せばそのディスクは浮くが、cargo は target ディレクトリにビルドロックを取る

@@ -289,18 +289,20 @@ func runInstallGo(args []string) {
 }
 
 func installGo(ver string) error {
-	dest := filepath.Join(goHomeRoot(), ver)
-	if _, err := os.Stat(filepath.Join(dest, "bin", "go")); err == nil {
+	root := goHomeRoot()
+	unlock, _, err := installLock(root, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	dest := filepath.Join(root, ver)
+	if fileExecutable(filepath.Join(dest, "bin", "go")) {
 		fmt.Fprintf(os.Stderr, "[install-go] go %s already installed at %s\n", ver, dest)
 		return nil
 	}
 	fname := fmt.Sprintf("go%s.linux-%s.tar.gz", ver, runtime.GOARCH)
 	sum, err := goDLSha256(ver, fname)
 	if err != nil {
-		return err
-	}
-	root := goHomeRoot()
-	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
 	tgz := filepath.Join(root, "."+fname+".part")

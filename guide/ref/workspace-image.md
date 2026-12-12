@@ -15,6 +15,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 - For a **Selectable** tool, the workspace uses the image default until the member selects a version under **Settings** → **Toolchains**. The same tab can configure most agent CLIs to update to the latest version at startup. See [choosing toolchains](../user/workspace/toolchains.md).
 - Some tools, including agent CLIs, rtk, the Google Cloud CLI, and database servers, download into the home directory at first startup or first use. The tables list their download versions.
+- Compose includes Go and Rust. On ECS, install them individually from **Settings** → **Toolchains** when needed.
 - Chromium is unavailable in deployments without browser support. See [deployment targets](deploy-targets.md).
 - Third-party agent CLIs are subject to their respective vendor licences or terms. Each member signs in with their own account.
 - Members can install additional tools in `~/.local`.

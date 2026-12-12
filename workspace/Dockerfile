@@ -324,38 +324,8 @@ RUN apt-get update \
 # Frequently changing COPYs (entrypoint, workspace-notes, …) are grouped after them so a
 # small edit does not invalidate these layers' cache (layer ordering = build time).
 
-# Go toolchain from the official pinned tarball (decoupled from the agent builder
-# image; arch auto-detected). Pure-Go builds work as-is; cgo / node-gyp / native
-# Python wheels use the C toolchain (build-essential) installed above. `go install`
-# binaries and the module cache land under ~/go (home volume → persist). Keep
-# GO_VERSION in step with every go.mod `go` directive and the golang: build images (control-plane/Dockerfile,
-# deploy/release/native/Dockerfile.afcp); bump all of them together to upgrade (image-vuln-scan follows
-# control-plane/go.mod by itself).
 ARG GO_VERSION
-RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
-    arch="$(dpkg --print-architecture)"; \
-    case "$arch" in amd64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://go.dev/dl/go${GO_VERSION}.linux-${goarch}.tar.gz" -o /tmp/go.tgz; \
-    tar -C /usr/local -xzf /tmp/go.tgz; \
-    rm /tmp/go.tgz; \
-    /usr/local/go/bin/go version; \
-    fi
-
-# The image toolchain is independent of rustup's writable per-user toolchains.
 ARG RUST_VERSION=1.100.1
-RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) triple=x86_64-unknown-linux-gnu; sha=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;; \
-      arm64) triple=aarch64-unknown-linux-gnu; sha=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;; \
-      *) echo "unsupported Rust architecture" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-${triple}.tar.xz" -o /tmp/rust.tar.xz; \
-    echo "$sha  /tmp/rust.tar.xz" | sha256sum -c -; \
-    mkdir /tmp/rust-dist; tar -xJf /tmp/rust.tar.xz -C /tmp/rust-dist --strip-components=1; \
-    /tmp/rust-dist/install.sh --prefix=/usr/local --without=rust-docs --disable-ldconfig; \
-    rm -rf /tmp/rust-dist /tmp/rust.tar.xz; \
-    rustc --version; cargo --version; \
-    fi
 
 # AWS CLI v2 + Session Manager plugin for SSM login sessions (kind="ssm"): a member
 # opens a browser terminal that runs `aws sso login` (device-code URL surfaced in the
@@ -887,7 +857,41 @@ ENV PATH="/home/dev/.local/bin:/home/dev/.cargo/bin:/home/dev/go/bin:/usr/local/
 ENV GOFLAGS=-trimpath
 # A login shell (bash -l) overwrites PATH in /etc/profile, so prepend in profile.d too, or a
 # terminal may not find claude / go.
-RUN echo 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' > /etc/profile.d/claude-path.sh
+RUN echo 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:${GOROOT:-/usr/local/go}/bin:$PATH"' > /etc/profile.d/claude-path.sh
+
+# Keep these layers after common tools so ECS and Compose can share those layers.
+ARG BAKE_LANGUAGE_TOOLCHAINS=1
+# Go toolchain from the official pinned tarball (decoupled from the agent builder
+# image; arch auto-detected). Pure-Go builds work as-is; cgo / node-gyp / native
+# Python wheels use the C toolchain (build-essential) installed above. `go install`
+# binaries and the module cache land under ~/go (home volume → persist). Keep
+# GO_VERSION in step with every go.mod `go` directive and the golang: build images (control-plane/Dockerfile,
+# deploy/release/native/Dockerfile.afcp); bump all of them together to upgrade (image-vuln-scan follows
+# control-plane/go.mod by itself).
+RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ] && [ "${BAKE_LANGUAGE_TOOLCHAINS}" = "1" ]; then set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in amd64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://go.dev/dl/go${GO_VERSION}.linux-${goarch}.tar.gz" -o /tmp/go.tgz; \
+    tar -C /usr/local -xzf /tmp/go.tgz; \
+    rm /tmp/go.tgz; \
+    /usr/local/go/bin/go version; \
+    fi
+
+# The image toolchain is independent of rustup's writable per-user toolchains.
+RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ] && [ "${BAKE_LANGUAGE_TOOLCHAINS}" = "1" ]; then set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-gnu; sha=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;; \
+      arm64) triple=aarch64-unknown-linux-gnu; sha=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;; \
+      *) echo "unsupported Rust architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-${triple}.tar.xz" -o /tmp/rust.tar.xz; \
+    echo "$sha  /tmp/rust.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/rust-dist; tar -xJf /tmp/rust.tar.xz -C /tmp/rust-dist --strip-components=1; \
+    /tmp/rust-dist/install.sh --prefix=/usr/local --disable-ldconfig \
+      --components="rustc,rust-std-${triple},cargo,rustfmt-preview,clippy-preview"; \
+    rm -rf /tmp/rust-dist /tmp/rust.tar.xz; \
+    rustc --version; cargo --version; \
+    fi
 
 # ── From here on: frequently changing, cheap inputs (mostly COPY), grouped at the end so
 # they do not invalidate the go/npm layers above. All run as root, so before USER dev.
