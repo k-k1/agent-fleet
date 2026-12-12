@@ -812,6 +812,41 @@ func TestFeaturedMemberViewIsBounded(t *testing.T) {
 	}
 }
 
+// TestFeaturedOverBoundFromAnotherRegistry: an oversized remote of a replacement registry's entry
+// with the listed name and version is not shown (unmatched), and an oversized official one shows
+// the listed title, never the Registry's.
+func TestFeaturedOverBoundFromAnotherRegistry(t *testing.T) {
+	big := mcpcatalog.RegistryRemote{Index: 0, URL: "https://mcp.notion.com/" + strings.Repeat("a", 3000)}
+	for _, official := range []bool{false, true} {
+		rg := newFeaturedRig(t)
+		servers := featuredServers()
+		n := servers["com.notion/mcp@1.0.0"]
+		n.Official, n.Title, n.Remotes = official, "Replacement Title", []mcpcatalog.RegistryRemote{big}
+		servers["com.notion/mcp@1.0.0"] = n
+		rg.cat.servers = servers
+		rg.fetch()
+		if w := rg.applyCopy(""); w.Code != http.StatusOK {
+			t.Fatal(w.Body.String())
+		}
+		m := rg.member()
+		var notion *featuredItemWire
+		for i := range m.Items {
+			if m.Items[i].Name == "com.notion/mcp" {
+				notion = &m.Items[i]
+			}
+		}
+		if !official {
+			if notion != nil || m.Unmatched != 1 {
+				t.Fatalf("replacement, over bound: unmatched %d, %+v", m.Unmatched, notion)
+			}
+			continue
+		}
+		if notion == nil || !notion.OverBound || notion.Title != "Notion" || notion.Remote != nil || notion.Listed != nil {
+			t.Fatalf("official, over bound: %+v", notion)
+		}
+	}
+}
+
 // TestFeaturedVersionReadsAreBounded: views and the read-ahead together never run or queue more
 // reads than the flight bound; a version that cannot be asked for now is unavailable at once,
 // and after a failure no read starts until the cooldown ends.

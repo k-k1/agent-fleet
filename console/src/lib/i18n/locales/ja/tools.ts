@@ -1729,7 +1729,7 @@ export const tools = {
   "mcp.featured_member_title": "おすすめ",
   "mcp.featured_member_intro": "mcporigin の候補リスト（{when} 公開）から管理者が選んだものです。どれも今 MCP Registry から読み込んでいます",
   "mcp.featured_unavailable": "今は MCP Registry から読み込めませんでした。しばらくしてからもう一度お試しください",
-  "mcp.featured_over_bound": "アドレスがカタログで表示できる長さを超えています。URL で追加してください",
+  "mcp.featured_over_bound": "MCP Registry のエントリーがカタログで表示できる大きさを超えているため、掲載内容と照合できず、ここからは追加できません",
   "mcp.featured_applied_off": "適用しました。この環境ではカタログが無効なので、メンバーに表示されるのは有効にしてからです",
   "mcp.featured_auto_on_off": "自動適用をオンにしました。この環境ではカタログが無効なので、有効にするまで取得も適用もされません",
   "mcp.featured_taken_in_fetched": "取得しました。最新の公開は上に表示しています",

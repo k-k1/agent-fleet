@@ -453,9 +453,20 @@ func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.
 	if i, ok := rd.remoteAt[fr.RemoteIndex]; ok {
 		rem = &s.Remotes[i]
 	}
+	// The source first: mcporigin's verdicts are about the official Registry's entries, so a
+	// replacement registry's entry of the same name and version is never shown as listed, whatever
+	// its remotes are.
+	if !s.Official {
+		if rem == nil && !rd.overBound[fr.RemoteIndex] {
+			return item, featuredLeftOut
+		}
+		return item, featuredUnmatched
+	}
 	if rem == nil {
 		if rd.overBound[fr.RemoteIndex] {
-			item.Title, item.Status = s.Title, string(s.Status)
+			// The remote's URL is over the display bounds, so it cannot be compared with the one the
+			// verdict names: shown with the listed title only, as one that cannot be checked here.
+			item.Status = string(s.Status)
 			item.OverBound = true
 			return item, featuredShown
 		}

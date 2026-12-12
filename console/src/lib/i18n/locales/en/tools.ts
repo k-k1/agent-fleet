@@ -1729,7 +1729,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.featured_member_title": "Featured",
   "mcp.featured_member_intro": "Chosen by your administrators from mcporigin's shortlist (published {when}). Each is read from the MCP Registry now.",
   "mcp.featured_unavailable": "Could not be read from the MCP Registry now. Try again later.",
-  "mcp.featured_over_bound": "Its address is longer than the catalog shows. Add it by its URL.",
+  "mcp.featured_over_bound": "Its entry in the MCP Registry is larger than the catalog can show, so it cannot be checked against the listing or added from here.",
   "mcp.featured_applied_off": "Applied. The catalog is turned off on this deployment, so members see the list only once it is turned on.",
   "mcp.featured_auto_on_off": "Automatic apply is on. The catalog is turned off on this deployment, so nothing is fetched or applied until it is turned on.",
   "mcp.featured_taken_in_fetched": "Fetched. The latest publication is shown above.",

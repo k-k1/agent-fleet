@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // TestFeaturedShutdownCancelsWorkInFlight: a caller who leaves does not cancel a fetch or a
@@ -58,9 +59,11 @@ func TestFeaturedShutdownCancelsWorkInFlight(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("Shutdown waited %s for cancelled work", d)
 	}
+	// fetchDone is closed by the caller's goroutine just after the fetch's own work ends: a bounded
+	// wait, so scheduler order is not what the test checks.
 	select {
 	case <-fetchDone:
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("the fetch still runs after Shutdown")
 	}
 	if !readCancelled.Load() {
@@ -87,4 +90,53 @@ func TestFeaturedShutdownCancelsWorkInFlight(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after Shutdown")
 	}
+}
+
+// blockingStore's GetMCPShortlistFetch blocks until its context ends, as a stuck database would.
+type blockingStore struct {
+	anyLease
+	entered chan struct{}
+	ended   atomic.Bool
+}
+
+func (b *blockingStore) GetMCPShortlistFetch(ctx context.Context) (store.MCPShortlistFetch, bool, error) {
+	b.entered <- struct{}{}
+	<-ctx.Done()
+	b.ended.Store(true)
+	return store.MCPShortlistFetch{}, false, ctx.Err()
+}
+
+// TestFeaturedShutdownCancelsTheTick: a tick blocked in the store is cancelled by Shutdown, which
+// returns only after Run has; the caller's own context still ends Run as before.
+func TestFeaturedShutdownCancelsTheTick(t *testing.T) {
+	rg := newFeaturedRig(t)
+	bs := &blockingStore{anyLease: anyLease{rg.cp.st}, entered: make(chan struct{}, 1)}
+	f := newFeatured(bs, rg.src, rg.cat.Version, rg.now)
+	ran := make(chan struct{})
+	go func() { f.Run(context.Background()); close(ran) }()
+	<-bs.entered
+	f.Shutdown(5 * time.Second)
+	if !bs.ended.Load() {
+		t.Fatal("Shutdown returned while the store read still ran")
+	}
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return on Shutdown")
+	}
+
+	// The caller's cancellation, without Shutdown.
+	bs2 := &blockingStore{anyLease: anyLease{rg.cp.st}, entered: make(chan struct{}, 1)}
+	f2 := newFeatured(bs2, rg.src, rg.cat.Version, rg.now)
+	ctx, cancel := context.WithCancel(context.Background())
+	ran2 := make(chan struct{})
+	go func() { f2.Run(ctx); close(ran2) }()
+	<-bs2.entered
+	cancel()
+	select {
+	case <-ran2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return when its caller's context ended")
+	}
+	f2.Shutdown(time.Second)
 }

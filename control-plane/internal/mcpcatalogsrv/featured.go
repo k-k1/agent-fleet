@@ -99,9 +99,9 @@ func newFeatured(st featuredStore, src shortlistSource,
 	return &Featured{st: st, src: src, now: now, versions: vc, fetchBudget: featuredFetchBudget, life: life, stop: stop}
 }
 
-// Shutdown cancels everything the service runs (the daily tick, a fetch in progress, the
-// read-ahead and the Registry reads members' views started) and waits up to wait for it to
-// end. A nil *Featured returns at once. After it, Run returns and nothing new starts upstream.
+// Shutdown cancels everything the service runs (the Run loop and the tick in progress, its
+// store reads and auto-apply writes included, a fetch, the read-ahead and the Registry reads
+// members' views started) and waits up to wait for it to end. A nil *Featured returns at once. After it, Run returns and nothing new starts upstream.
 func (f *Featured) Shutdown(wait time.Duration) {
 	if f == nil {
 		return
@@ -127,22 +127,31 @@ func (f *Featured) Shutdown(wait time.Duration) {
 }
 
 // Run fetches when a fetch is due and applies the copy for the tenants that apply
-// automatically, every featuredTick until ctx ends. A nil *Featured returns at once.
+// automatically, every featuredTick until ctx ends or Shutdown. A nil *Featured returns at once.
+// Each tick runs on ctx cancelled by either, so Shutdown also stops a store read or a tenant
+// write in progress, and waits for Run to return.
 func (f *Featured) Run(ctx context.Context) {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	if f.life.Err() != nil {
+		f.mu.Unlock()
+		return
+	}
+	f.work.Add(1)
+	f.mu.Unlock()
+	defer f.work.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unhook := context.AfterFunc(f.life, cancel)
+	defer unhook()
 	t := time.NewTicker(featuredTick)
 	defer t.Stop()
 	for {
-		if f.life.Err() != nil {
-			return
-		}
 		f.tick(ctx)
 		select {
 		case <-ctx.Done():
-			return
-		case <-f.life.Done():
 			return
 		case <-t.C:
 		}
@@ -159,6 +168,9 @@ func (f *Featured) tick(ctx context.Context) {
 		if _, err := f.fetch(ctx); err != nil {
 			log.Printf("mcp catalog featured: fetch: %v", err)
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	f.autoApply(ctx)
 }

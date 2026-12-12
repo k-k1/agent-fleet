@@ -212,7 +212,8 @@ describe("the member's featured list", () => {
     expect(f).toBeTruthy();
     expect(f.querySelector('[data-entry="a"] .mcp-catalog-remote button')?.textContent).toMatch(/^Add/);
     expect(f.querySelector('[data-entry="b"]')?.textContent).toContain("Could not be read from the MCP Registry now");
-    expect(f.querySelector('[data-entry="c"]')?.textContent).toContain("longer than the catalog shows");
+    expect(f.querySelector('[data-entry="c"]')?.textContent).toContain("cannot be checked against the listing or added from here");
+    expect(f.querySelector('[data-entry="c"]')?.textContent).not.toMatch(/by its URL/);
     expect(f.querySelector('[data-testid="mcp-featured-left-out"]')?.textContent).toContain("2 listed remotes");
     expect(f.querySelector('[data-testid="mcp-featured-unmatched"]')?.textContent).toContain("1 listed remotes are not shown");
     // The listing is dated, apart from the badge, which is the current one.
