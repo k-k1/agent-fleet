@@ -64,34 +64,25 @@ If other people will use this deployment from the start, skip Personal mode and 
 
 ## 2. Prepare the deployment
 
-Follow [Start from a published release](install.md#1-start-from-a-published-release) with these answers, and **decline its offer to start**: the override below has to be in place before the first start, or Caddy starts with it.
+Follow [Start from a published release](install.md#1-start-from-a-published-release) with these answers, and **decline its offer to start**: configure the workspace listener below before starting.
 
 | Question | Answer |
 |---|---|
 | The Console's DNS name | `<machine>.<tailnet>.ts.net` |
+| Where HTTPS terminates | `external` (Tailscale) |
 | The sign-in provider | `google`, with the client ID and secret from step 1 |
 | The first administrator, and who may sign in | Your address: the account from step 1 |
 
 With [Manual installation](install.md#manual-installation), do its steps 1–5 and stop before `docker compose up -d`. Either way the installer's own keys (`AF_MASTER_KEY`, `AF_COOKIE_SECRET`, `DOCKER_GID`, `DATA_DIR`) stay as generated.
 
-In the deployment directory (next to `docker-compose.yml`), create `docker-compose.override.yml` so that Caddy starts only when asked for by name:
-
-```yaml
-services:
-  caddy:
-    profiles: ["caddy"]
-```
-
-Compose reads this file on its own, so a plain `docker compose up -d`, and `update.sh` after a release, leave Caddy off. If you set `COMPOSE_FILE`, list the override in it too.
-
-- The override is not in the backups. When you restore onto another host, copy or recreate it there before the first start
-- Moving an existing deployment that ran Caddy: remove its container with `docker compose rm -sf caddy`. `backup.sh` restarts a Caddy container that still exists, profile or not
+Set `COMPOSE_PROFILES=` in `.env`. If you are switching from a running Caddy deployment, stop Caddy with `docker compose stop caddy` before updating or backing up.
 
 Then check these keys in `.env`:
 
 ```sh
 PUBLIC_DOMAIN=<machine>.<tailnet>.ts.net
 PUBLIC_BASE_URL=https://<machine>.<tailnet>.ts.net
+COMPOSE_PROFILES=
 AUTH=oauth
 GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
@@ -111,7 +102,7 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Start the Control Plane and Tailscale
 
-Check that the override is read. This must list `cp` and no `caddy`; if `caddy` appears, fix the override (or `COMPOSE_PROFILES`) before going on:
+Check that Compose lists only `cp`. If it lists `caddy`, check `COMPOSE_PROFILES` in both `.env` and the current shell.
 
 ```sh
 docker compose config --services

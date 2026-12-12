@@ -40,6 +40,7 @@ AUTH=dev                                  # one fixed user, no IdP
 AF_ALLOW_INSECURE_DEV_AUTH=1              # required: the CP refuses AUTH=dev on Docker without it
 AF_PROVISION=auto                         # the template's `invite` leaves that user in no tenant
 PUBLIC_BASE_URL=http://127.0.0.1:8099
+COMPOSE_PROFILES=
 AF_TRUSTED_PROXY_HOPS=0                   # no Caddy in front; the template's 1 assumes one
 VERSION=<version>                         # the template's `dev` is not a published CP tag
 WS_IMAGE=ghcr.io/k-k1/agent-fleet/workspace:<version>

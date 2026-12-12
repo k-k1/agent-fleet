@@ -482,6 +482,7 @@ CBIN="$WORK/cbin"; mkdir -p "$CBIN"; DOCKER_LOG="$WORK/docker.log"
 cat > "$CBIN/docker" <<'FAKE'
 #!/bin/sh
 echo "docker $*" >> "$DOCKER_LOG"
+echo "${COMPOSE_PROFILES-unset} $*" >> "$DOCKER_LOG.profiles"
 exit 0
 FAKE
 cat > "$CBIN/chown" <<'FAKE'
@@ -525,6 +526,7 @@ E17="$D17/agent-fleet-$V/.env"
 [ -f "$E17" ] || fail ".env not written"
 [ "$(envval "$E17" PUBLIC_DOMAIN)" = af.example.org ] || fail "PUBLIC_DOMAIN"
 [ "$(envval "$E17" PUBLIC_BASE_URL)" = https://af.example.org ] || fail "PUBLIC_BASE_URL"
+grep -qxF 'COMPOSE_PROFILES=caddy' "$E17" || fail "Caddy was not enabled by default"
 [ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_ID)" = gid ] || fail "Google client ID"
 [ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_SECRET)" = 'g&s/e=c' ] || fail "Google secret (& / = survive)"
 for f in "$D17/agent-fleet-$V"/.env.*; do
@@ -563,6 +565,7 @@ cat > "$WORK/answers19" <<ANS
 # comments and blank lines are fine
 
 AF_INSTALL_DOMAIN=console.example.net
+AF_INSTALL_TLS=external
 AF_INSTALL_IDP=oidc
 AF_INSTALL_OIDC_ID=entra
 AF_INSTALL_OIDC_ISSUER=https://login.example.net/tenant/v2.0
@@ -579,9 +582,13 @@ ANS
 sed -i 's/$/\r/' "$WORK/answers19" # a file saved on Windows
 D19="$WORK/dest19"
 run_compose "$D19" AF_INSTALL_ANSWERS="$WORK/answers19" AF_INSTALL_DATA_DIR="$DATA_BASE/data19" AF_INSTALL_DOCKER_GID=1 \
+  AF_SKIP_PULL= COMPOSE_PROFILES=caddy \
   || { cat "$WORK/c.err"; fail "install-compose.sh failed with an answers file"; }
 E19="$D19/agent-fleet-$V/.env"
 [ "$(envval "$E19" AF_OIDC_PROVIDERS)" = entra ] || fail "AF_OIDC_PROVIDERS"
+grep -qxF 'COMPOSE_PROFILES=' "$E19" || fail "external TLS did not disable Caddy"
+grep -qxF ' compose --env-file .env.example pull' "$DOCKER_LOG.profiles" || fail "external TLS pull enabled Caddy"
+grep -qxF ' compose up -d' "$DOCKER_LOG.profiles" || fail "external TLS startup enabled Caddy"
 [ "$(envval "$E19" AF_OIDC_ENTRA_ISSUER)" = https://login.example.net/tenant/v2.0 ] || fail "issuer"
 [ "$(envval "$E19" AF_OIDC_ENTRA_CLIENT_ID)" = cid ] || fail "quotes in the answers file were kept"
 [ "$(envval "$E19" AF_OIDC_ENTRA_TRUST)" = issuer ] || fail "trust"
@@ -596,6 +603,22 @@ echo notok > "$WORK/healthz"; rc=0
 run_compose "$WORK/dest19b" AF_INSTALL_ANSWERS="$WORK/answers19" AF_INSTALL_DATA_DIR="$DATA_BASE/data19" || rc=$?
 echo ok > "$WORK/healthz"
 [ "$rc" = 1 ] || fail "expected exit 1 when healthz never says ok, got $rc"
+echo "== case 19a: external TLS rejects a bundle without the Caddy profile =="
+LEGACY="$WORK/legacy/agent-fleet-$V"
+mkdir -p "$LEGACY" "$WORK/legacy-release/v$V"
+cp "$CB2/docker-compose.yml" "$LEGACY/docker-compose.yml"
+sed '/^COMPOSE_PROFILES=/d' "$CB2/.env.example" > "$LEGACY/.env.example"
+(
+  cd "$WORK/legacy-release/v$V"
+  tar czf "agent-fleet-$V.tar.gz" -C "$WORK/legacy" "agent-fleet-$V"
+  sha256sum "agent-fleet-$V.tar.gz" > SHA256SUMS
+)
+rc=0
+run_compose "$WORK/dest19legacy" AF_INSTALL_ANSWERS="$WORK/answers19" \
+  AF_DIST_URL_BASE="file://$WORK/legacy-release" || rc=$?
+[ "$rc" = 1 ] || fail "legacy bundle accepted external TLS"
+grep -q 'does not support disabling Caddy' "$WORK/c.err" || fail "missing legacy bundle explanation"
+[ ! -e "$WORK/dest19legacy/agent-fleet-$V/.env" ] || fail "legacy bundle wrote .env for external TLS"
 echo "ok"
 
 echo "== case 19b: each /healthz probe and sleep is cut to the time left =="
@@ -648,6 +671,7 @@ refused() { # refused <message-fragment> <extra VAR=value ...>
   grep -qF -- "$frag" "$WORK/c.err" || { cat "$WORK/c.err"; fail "no '$frag' for: $*"; }
 }
 : > "$WORK/net.log"
+refused "choose caddy or external" AF_INSTALL_TLS=invalid
 refused "at least 32 bytes" AF_INSTALL_MASTER_KEY=tooshort
 # 44 hex digits are 22 bytes to the Control Plane (built at run time: no credential-shaped literal)
 refused "at least 32 bytes" AF_INSTALL_MASTER_KEY="$(printf '%s' 01234567 89abcdef 01234567 89abcdef 01234567 89ab)"
@@ -812,23 +836,25 @@ echo "ok"
 
 echo "== case 22: interactive run on a terminal (AF_TTY): prompts, hidden secrets, start =="
 : > "$DOCKER_LOG"
-# answers, in the order asked: domain, IdP, client ID, client secret, administrator,
+# answers, in the order asked: domain, TLS, IdP, client ID, client secret, administrator,
 # allowed (Enter = default), provision (Enter), data dir, "press Enter" after the
 # master key, start now?
-printf '%s\n' af.example.org google gid gsecret admin@example.org '' '' "$DATA_BASE/data22" '' y > "$WORK/tty22"
+printf '%s\n' af.example.org '' google gid gsecret admin@example.org '' '' "$DATA_BASE/data22" '' y > "$WORK/tty22"
 run_compose "$WORK/dest22" AF_TTY="$WORK/tty22" || { cat "$WORK/c.err"; fail "interactive run failed"; }
 E22="$WORK/dest22/agent-fleet-$V/.env"
 [ "$(envval "$E22" PUBLIC_DOMAIN)" = af.example.org ] || fail "interactive domain"
+grep -qxF 'COMPOSE_PROFILES=caddy' "$E22" || fail "interactive default did not enable Caddy"
 [ "$(envval "$E22" AF_OAUTH_ALLOWED_EMAILS)" = admin@example.org ] || fail "interactive allowed default"
 [ "$(envval "$E22" AF_PROVISION)" = invite ] || fail "interactive provision default"
 grep -q "^docker compose up -d" "$DOCKER_LOG" || fail "interactive start not run"
 if grep -qF gsecret "$WORK/c.err" "$WORK/c.out"; then fail "the client secret was echoed"; fi
 # an invalid answer is asked again; IdP none never offers to start
-printf '%s\n' not-a-domain af.example.org none a@example.org '' '' "$DATA_BASE/data22b" '' > "$WORK/tty22b"
+printf '%s\n' not-a-domain af.example.org external none a@example.org '' '' "$DATA_BASE/data22b" '' > "$WORK/tty22b"
 : > "$DOCKER_LOG"
 run_compose "$WORK/dest22b" AF_TTY="$WORK/tty22b" || { cat "$WORK/c.err"; fail "re-ask run failed"; }
 grep -q "must be a DNS name" "$WORK/c.err" || fail "an invalid domain was not rejected"
 [ "$(envval "$WORK/dest22b/agent-fleet-$V/.env" PUBLIC_DOMAIN)" = af.example.org ] || fail "re-asked domain"
+grep -qxF 'COMPOSE_PROFILES=' "$WORK/dest22b/agent-fleet-$V/.env" || fail "interactive external TLS did not disable Caddy"
 if grep -q "compose up" "$DOCKER_LOG"; then fail "started with no sign-in provider"; fi
 echo "ok"
 
@@ -857,7 +883,7 @@ def pump():
             err += os.read(p.stderr.fileno(), 4096)
 
 seen = 0
-for prompt, answer in [("DNS name", "af.example.org"), ("Sign-in provider", "google"),
+for prompt, answer in [("DNS name", "af.example.org"), ("HTTPS terminate", "caddy"), ("Sign-in provider", "google"),
                        ("OAuth client ID", "shown-client-id"), ("OAuth client secret", "hidden-client-secret"),
                        ("First administrator", "admin@example.org"), ("Who may sign in", ""),
                        ("Anyone else", ""), ("Data directory", data_dir),

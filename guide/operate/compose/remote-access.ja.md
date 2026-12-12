@@ -63,34 +63,25 @@ Personal mode の意味は次のとおりです。
 
 ## 2. デプロイメントを準備する
 
-[公開リリースから始める](install.ja.md#1-公開リリースから始める) の手順に、次のように答えます。**最後の起動の提案には「いいえ」と答えます。** 下の override を置く前に起動すると、Caddy も一緒に起動するためです。
+[公開リリースから始める](install.ja.md#1-公開リリースから始める) の手順に、次のように答えます。**最後の起動の提案には「いいえ」と答えます。** ワークスペース用の待ち受けを下で設定してから起動します。
 
 | 質問 | 答え |
 |---|---|
 | Console の DNS 名 | `<machine>.<tailnet>.ts.net` |
+| HTTPS の終端 | `external`（Tailscale） |
 | サインインプロバイダー | `google`。クライアント ID とシークレットは手順 1 のもの |
 | 最初の管理者と、サインインできる人 | 自分のアドレス（手順 1 のアカウント） |
 
 [手動インストール](install.ja.md#手動インストール) なら、その 1〜5 を行い、`docker compose up -d` の前で止めます。どちらの場合も、インストーラーが作るキー（`AF_MASTER_KEY`、`AF_COOKIE_SECRET`、`DOCKER_GID`、`DATA_DIR`）は生成されたまま使います。
 
-デプロイ用のディレクトリ（`docker-compose.yml` と同じ場所）に `docker-compose.override.yml` を作り、Caddy が名前を指定したときだけ起動するようにします。
-
-```yaml
-services:
-  caddy:
-    profiles: ["caddy"]
-```
-
-Compose はこのファイルを自動で読むので、ふつうの `docker compose up -d` でも、リリース後の `update.sh` でも Caddy は起動しません。`COMPOSE_FILE` を設定しているなら、そこにも override を加えます。
-
-- override はバックアップに含まれません。別のホストに復元するときは、最初に起動する前に、そこへコピーするか作り直します。
-- Caddy を動かしていた既存のデプロイメントを移すときは、`docker compose rm -sf caddy` で Caddy のコンテナを削除します。`backup.sh` は、残っている Caddy のコンテナを profile に関係なく再起動するためです。
+`.env` では `COMPOSE_PROFILES=` にします。稼働中の Caddy から移す場合は、更新やバックアップの前に `docker compose stop caddy` で Caddy を停止します。
 
 続けて、`.env` の次のキーを確かめます。
 
 ```sh
 PUBLIC_DOMAIN=<machine>.<tailnet>.ts.net
 PUBLIC_BASE_URL=https://<machine>.<tailnet>.ts.net
+COMPOSE_PROFILES=
 AUTH=oauth
 GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
@@ -110,7 +101,7 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Control Plane と Tailscale を起動する
 
-override が読まれていることを確かめます。表示されるのが `cp` だけで、`caddy` がないことを確認します。`caddy` が出たら、先に進む前に override（または `COMPOSE_PROFILES`）を直します。
+`cp` だけが表示されることを確かめます。`caddy` が表示される場合は、`.env` と現在のシェルの `COMPOSE_PROFILES` を確認します。
 
 ```sh
 docker compose config --services

@@ -24,7 +24,7 @@
 #   }
 #
 # --- Alternative 2: fronting with your own existing proxy / load balancer ---------
-# Drop this caddy service from compose and route from your proxy to the CP. The CP
+# Set COMPOSE_PROFILES= in .env and route from your proxy to the CP. The CP
 # keeps its loopback bind, so either run your proxy on the same host (targeting
 # 127.0.0.1:8099) or change CP_ADDR to an internal-network interface (protect it
 # with a firewall / security group so it is not exposed). Either way, pass

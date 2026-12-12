@@ -48,7 +48,7 @@ Docker Compose のデプロイに必要なホスト、DNS、ファイアウォ�
 ### DNS と TLS
 
 - [ ] D-01 Console の名前（`PUBLIC_DOMAIN` と、`https://<PUBLIC_DOMAIN>` にする `PUBLIC_BASE_URL`）
-- [ ] D-02 証明書の取り方。Let's Encrypt（デフォルト）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-証明書の選択肢)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` は Control Plane だけを止める（[自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#外部リバースプロキシを使う場合)）
+- [ ] D-02 証明書の取り方。Let's Encrypt（デフォルト）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-証明書の選択肢)）。同梱の Caddy なら `.env` に `COMPOSE_PROFILES=caddy` を残す。自前のプロキシなら `COMPOSE_PROFILES=` にすると Control Plane だけが起動する（[自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#外部リバースプロキシを使う場合)）
 - [ ] D-12 プレビュー用サブドメイン（`AF_PREVIEW_DOMAIN`）
   - ワイルドカード DNS レコードと証明書を用意します。TLS の終端は `*.<AF_PREVIEW_DOMAIN>` を受け付け、元の `Host` ヘッダーを Control Plane に転送するように設定します。
   - 同梱の `Caddyfile` は Console のホスト名のみを扱い、ワイルドカード証明書は発行しません。[プレビュー用ドメインを別のドメインに置く](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)を参照してください。
@@ -115,7 +115,7 @@ ec2-single では、次もあとから変えられません。
 | 番号・項目 | 場所 | 変数 | 例 |
 |---|---|---|---|
 | D-01 Console の名前 | `.env` | `PUBLIC_DOMAIN` / `PUBLIC_BASE_URL` | `af.example.com` / `https://af.example.com` |
-| D-02 証明書 | `Caddyfile` | | Let's Encrypt（同梱のまま） |
+| D-02 証明書 | `COMPOSE_PROFILES`、`Caddyfile` | | Let's Encrypt（同梱のまま） |
 | ホスト | `.env` | `DOCKER_GID` / `WS_MEMORY` | `<getent group docker の値>` / `5g`（デフォルト） |
 | D-03 サインイン | `.env` | `AUTH` | `oauth` |
 | D-04 IdP | `.env` | `AF_OIDC_PROVIDERS` / `AF_OIDC_ENTRA_ISSUER` / `AF_OIDC_ENTRA_CLIENT_ID` / `AF_OIDC_ENTRA_TRUST` | `entra` / `https://login.microsoftonline.com/<テナントの GUID>/v2.0` / `<アプリケーション ID>` / `issuer` |

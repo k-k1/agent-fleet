@@ -31,6 +31,7 @@
 #   AF_INSTALL_ANSWERS        file of AF_INSTALL_*=value lines (read, never sourced;
 #                             a variable already set wins over the file)
 #   AF_INSTALL_DOMAIN         required. The Console's DNS name [PUBLIC_DOMAIN, PUBLIC_BASE_URL]
+#   AF_INSTALL_TLS            caddy (default) | external (proxy or tunnel) [COMPOSE_PROFILES]
 #   AF_INSTALL_IDP            required. google | oidc | none (none: add the IdP to .env by hand)
 #   AF_INSTALL_GOOGLE_CLIENT_ID, AF_INSTALL_GOOGLE_CLIENT_SECRET
 #                             google [GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET]
@@ -90,7 +91,7 @@ fetch() { # fetch <url> <out>
 
 # ---- answers -> .env ---------------------------------------------------------
 # bash 3.2 (macOS) compatible: no associative arrays, no ${v,,}.
-INSTALL_KEYS="DOMAIN IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST ADMIN ALLOWED PROVISION DATA_DIR DOCKER_GID MASTER_KEY COOKIE_SECRET UP HEALTH_TIMEOUT"
+INSTALL_KEYS="DOMAIN TLS IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST ADMIN ALLOWED PROVISION DATA_DIR DOCKER_GID MASTER_KEY COOKIE_SECRET UP HEALTH_TIMEOUT"
 TTY="${AF_TTY:-/dev/tty}"
 VMSG=""
 
@@ -279,10 +280,16 @@ check_one() { # check_one <KEY> <validator>: validate a given answer
   local v; v="$(ans "$1")"
   "$2" "$v" || die_usage "AF_INSTALL_$1: $VMSG"
 }
+valid_tls() {
+  case "$1" in caddy|external) return 0 ;; esac
+  VMSG="choose caddy or external"
+  return 1
+}
 check_env_answers() {
   local idp k allowed
   [ -n "$(ans DOMAIN)" ] || die_usage "AF_INSTALL_DOMAIN is required (the Console's DNS name)"
   check_one DOMAIN valid_domain
+  [ -z "$(ans TLS)" ] || check_one TLS valid_tls
   idp="$(ans IDP)"
   [ -n "$idp" ] || die_usage "AF_INSTALL_IDP is required (google, oidc or none)"
   check_one IDP valid_idp
@@ -344,7 +351,11 @@ ask_answers() {
   local def
   say ""
   say "A few questions to write .env (Enter keeps the value in brackets)."
-  ask DOMAIN "Console's DNS name (its A/AAAA record must point at this host)" "" valid_domain
+  ask DOMAIN "Console's DNS name" "" valid_domain
+  ask TLS "Where should HTTPS terminate: caddy (bundled) or external (proxy or tunnel)?" caddy valid_tls
+  if [ "$(ans TLS)" = caddy ]; then
+    say "  For Let's Encrypt, point the domain's A/AAAA record at this host."
+  fi
   say "  Register this redirect URI at your IdP: https://$(ans DOMAIN)/oauth2/callback"
   ask IDP "Sign-in provider: google, oidc (Entra ID, Okta, Keycloak, ...) or none" google valid_idp
   case "$(ans IDP)" in
@@ -431,6 +442,7 @@ write_env() {
   dom="$(ans DOMAIN)"
   set_kv "$f" PUBLIC_DOMAIN "$dom"
   set_kv "$f" PUBLIC_BASE_URL "https://$dom"
+  set_kv "$f" COMPOSE_PROFILES "$TLS_PROFILE"
   set_kv "$f" AF_MASTER_KEY "$(ans MASTER_KEY)"
   set_kv "$f" AF_COOKIE_SECRET "$(ans COOKIE_SECRET)"
   gid="$(ans DOCKER_GID)"; [ -n "$gid" ] || gid="$(default_docker_gid)"
@@ -498,7 +510,7 @@ EOF
 start_stack() {
   local addr url timeout end left body
   say "==> docker compose up -d"
-  ( cd "$TARGET" && docker compose up -d < /dev/null ) || { say "ERROR: docker compose up failed"; return 1; }
+  ( cd "$TARGET" && COMPOSE_PROFILES="$TLS_PROFILE" docker compose up -d < /dev/null ) || { say "ERROR: docker compose up failed"; return 1; }
   addr="$(sed -n 's/^CP_ADDR=//p' "$TARGET/.env" | head -1)"
   url="${AF_HEALTH_URL:-http://${addr:-127.0.0.1:8099}/healthz}"
   timeout="$(ans HEALTH_TIMEOUT)"; timeout=$((10#${timeout:-120}))
@@ -601,6 +613,17 @@ else
   mv "$TMP/x/agent-fleet-$VER" "$TARGET"
 fi
 
+TLS_PROFILE=caddy
+if [ "$CONFIG" = ask ]; then ask_answers; fi
+if [ "$CONFIG" = ask ] || [ "$CONFIG" = env ]; then
+  if [ "$(ans TLS)" = external ]; then
+    # The installer can fetch older releases whose Caddy service is unconditional.
+    grep -qxF 'COMPOSE_PROFILES=caddy' "$TARGET/.env.example" \
+      || die "this release does not support disabling Caddy through .env. Choose a newer release for AF_INSTALL_TLS=external"
+    TLS_PROFILE=""
+  fi
+fi
+
 # ADR 0037: images come from the registry the bundle's .env.example points at.
 # Pulling here is a convenience and a connectivity check; `docker compose up`
 # would pull anyway. A failure is not fatal — the operator still has to edit .env
@@ -608,7 +631,11 @@ fi
 if [ "$PULL_IMAGES" = 1 ]; then
   ok=1
   echo "==> pulling images (docker compose pull)"
-  ( cd "$TARGET" && docker compose --env-file .env.example pull < /dev/null ) || ok=0
+  (
+    cd "$TARGET" || exit 1
+    if [ "$CONFIG" = ask ] || [ "$CONFIG" = env ]; then export COMPOSE_PROFILES="$TLS_PROFILE"; fi
+    docker compose --env-file .env.example pull < /dev/null
+  ) || ok=0
   # The workspace image is not a compose service (the CP launches it per user with
   # `docker run`), so `compose pull` skips it. Fetch it here too, otherwise the
   # first person to press Start pays for the whole download.
@@ -629,7 +656,6 @@ STARTED=0
 FAILED=0
 case "$CONFIG" in
   ask|env)
-    [ "$CONFIG" = env ] || ask_answers
     echo "==> writing $TARGET/.env"
     write_env
     [ "$MASTER_GENERATED" = 0 ] || show_master_key
@@ -659,8 +685,7 @@ if [ "$STARTED" = 1 ]; then
   cat <<EOF
 
 Agent Fleet $VER is running (healthz answers ok).
-  Console:  https://$(ans DOMAIN)   (its DNS record must point at this host; Caddy
-            obtains the certificate on the first request)
+  Console:  https://$(ans DOMAIN)
   Sign in with $(ans ADMIN) — the first administrator.
   Logs:     cd $TARGET && docker compose logs -f cp
 EOF
@@ -690,6 +715,7 @@ Next steps (.env was not written):
   #   docker compose -f docker-compose.yml -f docker-compose.macos.yml up -d
   # fill in .env: AF_MASTER_KEY / AF_COOKIE_SECRET / DOCKER_GID /
   #   PUBLIC_DOMAIN / PUBLIC_BASE_URL / SUPER_ADMIN_EMAILS / DATA_DIR
+  #   Set COMPOSE_PROFILES= if a proxy or tunnel terminates TLS, or for local macOS.
   #   and the login IdP: GOOGLE_OAUTH_* and/or AF_OIDC_PROVIDERS + AF_OIDC_<ID>_*
   #   (Entra ID / Okta / Keycloak / Auth0 / Cognito / GitLab), and/or GitHub via
   #   AF_GITHUB_ALLOWED_ORGS + GITHUB_OAUTH_CLIENT_ID/_SECRET

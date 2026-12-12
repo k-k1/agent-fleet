@@ -29,8 +29,8 @@ services:
       - .env
     environment:
       # The CP binds loopback only (never 0.0.0.0, even on host-net = the existing
-      # loopback-only invariant is kept). Public exposure is handled by the stage-2
-      # Caddy service.
+      # loopback-only invariant is kept). TLS is handled by the optional Caddy
+      # service or an external proxy.
       CP_ADDR: ${CP_ADDR:-127.0.0.1:8099}
       # (B) Where the CP creates the DB/homes. Must be the same path as the
       # workspace -v source.
@@ -73,9 +73,10 @@ services:
   # Caddy: automatic TLS for the public domain (ACME/Let's Encrypt) + reverse proxy
   # to the CP. Host-net so it shares the host loopback and reaches 127.0.0.1:8099
   # (the CP) (§20.4: both host-net). Runs as root to bind 80/443 (privileged ports).
-  # Certs persist under DATA_DIR, so the stage-3 backup picks them up too. Companies
-  # fronting with their own proxy drop this service (see Caddyfile alternative 2).
+  # Certs persist under DATA_DIR, so the backup picks them up too. Enable this
+  # profile only when Caddy terminates TLS.
   caddy:
+    profiles: ["caddy"]
     image: caddy:2-alpine
     network_mode: host
     env_file:

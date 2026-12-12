@@ -36,8 +36,8 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 | 1 | Resolves the target version and **refuses a downgrade**. Going back means restoring a backup. It also refuses when the running Control Plane is not on the `VERSION` in `.env`. |
 | 2 | Fetches the target release's bundle (checked against its `SHA256SUMS`) and compares it with your files. **It stops if the release changed `docker-compose.yml`, `docker-compose.macos.yml` or `Caddyfile`, or added a key to `.env.example`**. |
 | 3 | Pulls the new control plane, proxy and workspace images, and prepares the new `.env` next to the old one. A failure here changes nothing. |
-| 4 | Stops `cp` and `caddy` (only the ones your deployment has, including a proxy enabled by a profile) and runs `backup.sh --no-stop`. **It stops if either fails, or if you interrupt it, and starts the services again**. |
-| 5 | Installs the new `.env` (`VERSION` and, when applicable, `WS_IMAGE`) and runs `docker compose up -d`. |
+| 4 | Stops `cp` and `caddy` (Caddy only if it was running, including when enabled via a profile) and runs `backup.sh --no-stop`. **It stops if either fails, or if you interrupt it, and starts the services again**. |
+| 5 | Installs the new `.env` (`VERSION` and, when applicable, `WS_IMAGE` and `COMPOSE_PROFILES`) and runs `docker compose up -d`. |
 | 6 | Waits for `/healthz`, checks that the Control Plane runs the new tag (it fails otherwise), and lists the running workspaces. |
 
 - **A first run from an older install:** a bundle from before `update.sh` existed does not contain it. Download the latest bundle with its `SHA256SUMS`, check it, and take the script out of it before running it:
@@ -55,13 +55,15 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 
 When a release changes the bundle, `update.sh` stops before taking the backup. It prints the release changes and saves the new bundle under `.update/`. Apply those changes to the local files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`.
 
+When upgrading to the bundle that introduces the Caddy profile, apply the new Compose file and copy the new `update.sh` and `backup.sh` before re-running the upgrade. Keep Caddy running if it still handles TLS so the new script can detect it. For an external proxy, stop any running Caddy and set `COMPOSE_PROFILES=` in `.env`.
+
 Files that already match the new release or that did not change in that release do not interrupt the upgrade. If the installed release’s bundle is unavailable, the script cannot distinguish local edits from release changes. It lists every difference and identifies new `.env.example` keys by comparing with the `.env.example` in the script’s directory.
 
 ### Runtime constraints
 
 - It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image)).
 - If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included.
-- The proxy is quiesced and brought back with the Control Plane, also when you started it with `--profile caddy`.
+- A running Caddy is quiesced and brought back with the Control Plane, including when you started it with `--profile caddy`. If `.env` has no `COMPOSE_PROFILES` assignment, the script adds `COMPOSE_PROFILES=caddy` so later starts also include it. An explicit value, even an empty one, is preserved.
 - The `.env` file supports leading whitespace and `export`. Use `KEY=value` without spaces around `=`.
 - `backup.sh` reads `DATA_DIR` as text. Secrets containing characters such as `;` or `(` do not affect parsing.
 - `update.sh` edits `.env` line by line and rejects multiline quoted values. Set `VERSION` and `WS_IMAGE` manually in this case.
@@ -74,7 +76,7 @@ Files that already match the new release or that did not change in that release 
 
 ### Manual upgrade
 
-To upgrade without `update.sh`, back up the deployment, set `VERSION` in `.env` to the new tag, fetch or build the images, and run `docker compose up -d`.
+To upgrade without `update.sh`, back up the deployment, set `VERSION` in `.env` to the new tag, fetch or build the images, and run `docker compose up -d`. Set `COMPOSE_PROFILES=caddy` in `.env` first if bundled Caddy handles TLS.
 
 ```bash
 ./backup.sh

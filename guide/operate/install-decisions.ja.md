@@ -17,9 +17,9 @@ TLS、メンバーのプロビジョニング、テナント分離、テナン�
 
 | 状況 | 選択肢 |
 |---|---|
-| 公開 DNS を用意できる | デフォルトのまま（Let's Encrypt） |
+| 公開 DNS を用意できる | `COMPOSE_PROFILES=caddy` とデフォルトの Caddyfile を使う（Let's Encrypt） |
 | 社内だけ・閉域で、公開 DNS を用意できない | Caddyfile の代わりの設定（`tls internal`、自己署名）に切り替える |
-| すでに TLS を終端するプロキシが前にある | Caddy のサービスそのものを外す（Caddyfile の代わりの設定 2） |
+| すでに TLS を終端するプロキシが前にある | `.env` で `COMPOSE_PROFILES=` にし、プロキシから Control Plane へ転送する |
 
 - `tls internal` ではブラウザに証明書の警告が出ます。社内の認証局を配るなどの対応を、別に考えてください。
 - 切り替え方は、`deploy/compose/` の `Caddyfile` にあります（[Docker Compose で構築する](compose/install.ja.md#前提条件)）。
