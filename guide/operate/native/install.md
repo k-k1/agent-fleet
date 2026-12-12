@@ -69,6 +69,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 There is no sign-in screen. It runs as one fixed `AUTH=dev` user, and that user is a deployment administrator (super_admin).
 The tenant settings screen is reachable straight after `af start`.
+Never put a public tunnel such as Tailscale Funnel in front of an `AUTH=dev` deployment. The Control Plane refuses requests when it detects public traffic.
 
 ### The agent CLIs
 

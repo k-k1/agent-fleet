@@ -60,6 +60,7 @@ func TestScheduleOutcomeOverHTTP(t *testing.T) {
 	for name, h := range map[string]http.Handler{"main": mux, "workspace listener": listener} {
 		get := func(path string) *httptest.ResponseRecorder {
 			r := httptest.NewRequest("GET", path, nil)
+			r.RemoteAddr = privateWorkspaceTestPeer
 			r.Header.Set("Authorization", "Bearer "+tok)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)

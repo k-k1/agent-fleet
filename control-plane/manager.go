@@ -38,6 +38,8 @@ type manager struct {
 	memberConns memberConnRegistry
 	// removalStops: workspace ids with a removed-member sweep stop in flight.
 	removalStops sync.Map
+	// publicDevAuthWarning is shared by the main and workspace listeners.
+	publicDevAuthWarning sync.Once
 	// mcpOAuthServed: the /mcp authorization server is on (set once at route registration),
 	// which authGate reads to answer 404 instead of a login redirect while it is off.
 	mcpOAuthServed atomic.Bool

@@ -17,12 +17,14 @@ Workspaces run in Docker inside WSL. The `deploy/local/run-dev.sh wsl` command s
 
 | Item | In this setup |
 |---|---|
-| Sign-in | The fixed `AUTH=dev` user `dev`. There is no sign-in screen and no oauth2-proxy; every request resolves to `dev`. The script passes `AF_ALLOW_INSECURE_DEV_AUTH=1` as well. |
+| Sign-in | The fixed `AUTH=dev` user `dev`. There is no sign-in screen or oauth2-proxy. The script passes `AF_ALLOW_INSECURE_DEV_AUTH=1` as well. |
 | Tenants | A `default` tenant is created internally and `dev` joins it automatically. With one membership, the tenant picker never appears. |
 | Encryption | `AF_MASTER_KEY` is not set, so at-rest encryption is off: secrets are stored as plain JSON. Acceptable for trying it alone. |
 | Runtime | `AF_RUNTIME=local`. Workspace containers start in Docker inside WSL, with container isolation and per-workspace cgroup limits, as on the production targets. |
 
 No code changes are needed: all of the above is what `run-dev.sh wsl` does by default.
+
+Never put a public tunnel such as Tailscale Funnel in front of an `AUTH=dev` deployment. The Control Plane refuses requests when it detects public traffic.
 
 ## 1. Install the prerequisites
 

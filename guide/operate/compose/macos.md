@@ -31,6 +31,8 @@ Testing on Colima, OrbStack, and Docker Desktop covered arm64 workspace startup,
 
 ### 1. Configure `.env`
 
+Never put a public tunnel such as Tailscale Funnel in front of an `AUTH=dev` deployment. The Control Plane refuses requests when it detects public traffic.
+
 Besides the secrets from [Deploy with Docker Compose](install.md#manual-installation), write:
 
 ```bash

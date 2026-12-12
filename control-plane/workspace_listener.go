@@ -164,10 +164,11 @@ func viaWorkspaceListener(ctx context.Context) bool {
 	return v
 }
 
-// workspaceListenerHandler is the whole handler of the workspace listener: no auth gate
-// (every route carries its own token), no preview dispatcher, no Console.
+// workspaceListenerHandler checks for public dev traffic before workspaceEdge
+// strips the evidence. Every allowed route carries its own bearer token.
 func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
-	return workspaceEdge(logRequests(gzipMiddleware(etagJSON(mgr.invalidatesSessionsOnWrite(workspaceOnly(full))))), mgr.emailHeader)
+	handler := logRequests(gzipMiddleware(etagJSON(mgr.invalidatesSessionsOnWrite(workspaceOnly(full)))))
+	return mgr.refusePublicDevAuth(workspaceEdge(handler, mgr.emailHeader))
 }
 
 // serveWorkspaceListener starts the workspace listener on addr. A listener that cannot

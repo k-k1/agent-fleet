@@ -777,11 +777,8 @@ func main() {
 			log.Printf("development OIDC IdP: turned off in the admin modal")
 		}
 	}
-	// withClientIP is OUTERMOST on purpose: it is the only place the forwarding
-	// headers are read, so nothing downstream can be tempted to trust a client's own
-	// claim about where it is calling from (docs/log/66 §66.6) — the preview dispatcher
-	// below reads the resolved client IP for the tenant network check, so it has to
-	// sit inside it.
+	// The preview dispatcher reads the client IP resolved by the listener for the
+	// tenant network check, so it must sit inside withClientIP (docs/log/66 §66.6).
 	served := newPreviewHostAPI(cfg).dispatch(gzipMiddleware(etagJSON(writegate.FrameHeaders(handler))))
 	// The workspace-only listener (ADR 0106 decision 8). Unset = no second port, today's
 	// behaviour.
@@ -811,7 +808,7 @@ func main() {
 		}
 		os.Exit(code)
 	}()
-	srv := &http.Server{Addr: cfg.addr, Handler: withClientIP(logRequests(served)), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.addr, Handler: mainListenerHandler(served, mgr), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
@@ -876,6 +873,28 @@ func intervalOff(s string, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+func mainListenerHandler(next http.Handler, mgr *manager) http.Handler {
+	return mgr.refusePublicDevAuth(withClientIP(logRequests(next)))
+}
+
+const publicDevAuthRefusal = "AUTH=dev has no authentication and refuses public requests or malformed forwarding headers. Use a private connection or configure AUTH=oauth or AUTH=proxy."
+
+func (mgr *manager) refusePublicDevAuth(next http.Handler) http.Handler {
+	if mgr.authMode != "dev" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reason := devAuthRefusalReason(r); reason != "" {
+			mgr.publicDevAuthWarning.Do(func() {
+				log.Printf("WARNING: AUTH=dev refused a request (%s)", reason)
+			})
+			http.Error(w, publicDevAuthRefusal, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func logRequests(next http.Handler) http.Handler {

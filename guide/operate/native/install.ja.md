@@ -69,6 +69,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 サインインの画面はありません。`AUTH=dev` の固定のユーザー 1 人で動き、そのユーザーはデプロイメント管理者（super_admin）です。
 テナント設定の画面にも、`af start` の直後から入れます。
+`AUTH=dev` のデプロイメントを Tailscale Funnel などの公開トンネルで公開しないでください。Control Plane は、公開経由と判定したリクエストを拒否します。
 
 ### エージェントの CLI
 

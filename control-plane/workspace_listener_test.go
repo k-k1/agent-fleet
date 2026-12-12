@@ -20,6 +20,8 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
+const privateWorkspaceTestPeer = "172.17.0.2:1234"
+
 // routeSample turns a route line of muxRoutes ("GET /internal/memos/{id}", "ANY /git/…")
 // back into the pattern buildMux registered and a request that pattern matches.
 func routeSample(line string) (pattern string, req *http.Request) {
@@ -67,6 +69,7 @@ func TestWorkspaceListenerServesOnlyWorkspaceRoutes(t *testing.T) {
 	var served, refused int
 	for _, line := range muxRoutes(t, mux) {
 		pattern, req := routeSample(line)
+		req.RemoteAddr = privateWorkspaceTestPeer
 		if _, got := mux.Handler(req); got != pattern {
 			// The sample hit a more specific route; that route is checked on its own line.
 			continue
@@ -101,7 +104,9 @@ func TestWorkspaceListenerServesOnlyWorkspaceRoutes(t *testing.T) {
 		{"DELETE", "/internal/docs"}, // a listed path under a method it is not listed for
 	} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(c.method, c.path, nil))
+		req := httptest.NewRequest(c.method, c.path, nil)
+		req.RemoteAddr = privateWorkspaceTestPeer
+		h.ServeHTTP(w, req)
 		if w.Code != http.StatusNotFound {
 			t.Errorf("%s %s on the workspace listener: %d, want 404", c.method, c.path, w.Code)
 		}
@@ -286,6 +291,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 	}
 	for _, c := range calls {
 		req := httptest.NewRequest(c.method, c.path, nil)
+		req.RemoteAddr = privateWorkspaceTestPeer
 		_, pattern := mux.Handler(req)
 		if !workspaceRoutes[pattern] {
 			t.Errorf("%s %s (pattern %q) is not served on the workspace listener", c.method, c.path, pattern)
