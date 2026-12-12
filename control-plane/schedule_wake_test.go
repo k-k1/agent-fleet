@@ -218,11 +218,23 @@ func TestCreateWakeLimit(t *testing.T) {
 			t.Fatalf("record %s attempt: updated=%v err=%v", attempt.id, ok, err)
 		}
 	}
-	if rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), ""); rec.Code != http.StatusCreated {
-		t.Fatalf("register with one slot left and a spent row -> %d %s, want 201", rec.Code, rec.Body.String())
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	body := wakeAt(time.Hour)
+	for range 2 {
+		go func() {
+			<-start
+			results <- doJSON(api.createWake, mv, "POST", body, "")
+		}()
 	}
-	if rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "too_many_wakes") {
-		t.Fatalf("register at the limit including a retry -> %d %s, want 409 too_many_wakes", rec.Code, rec.Body.String())
+	close(start)
+	created, refused := <-results, <-results
+	if created.Code != http.StatusCreated {
+		created, refused = refused, created
+	}
+	if created.Code != http.StatusCreated || refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "too_many_wakes") {
+		t.Fatalf("concurrent registrations with one slot left -> %d %s and %d %s, want 201 and 409 too_many_wakes",
+			created.Code, created.Body.String(), refused.Code, refused.Body.String())
 	}
 }
 

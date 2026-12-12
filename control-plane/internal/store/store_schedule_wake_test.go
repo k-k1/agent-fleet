@@ -2,9 +2,110 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestCreateWakeScheduleConcurrentLimit(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, pg bool) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		owner := newRevokeFixture(t, st)
+		now := NowTS()
+		next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+		wake := Schedule{ID: "retry", MembershipID: owner.membership, TenantID: owner.tenant,
+			SpecKind: "once", Spec: now, SessionMode: "wake", NextRun: now, Enabled: true}
+		for _, attempt := range []struct{ id, status, nextRun string }{
+			{id: "retry", status: "skipped_quota", nextRun: next},
+			{id: "spent", status: "fired"},
+		} {
+			wake.ID = attempt.id
+			if err := st.CreateSchedule(ctx, wake); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := st.RecordWakeAttempt(ctx, wake, now, attempt.status, attempt.nextRun, nil); err != nil || !ok {
+				t.Fatalf("record %s attempt: updated=%v err=%v", attempt.id, ok, err)
+			}
+		}
+		ordinary, otherMember := wake, wake
+		ordinary.ID, ordinary.SessionMode = "ordinary", "new"
+		otherMember.ID, otherMember.MembershipID = "other-wake", "another-member"
+		for _, sc := range []Schedule{ordinary, otherMember} {
+			if err := st.CreateSchedule(ctx, sc); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		const limit = 2
+		var gate *sqlTx
+		var gatePID int
+		if pg {
+			var err error
+			gate, err = st.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback()
+			if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "af:wake-schedule:"+owner.membership); err != nil {
+				t.Fatal(err)
+			}
+			if err := gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, id := range []string{"wake-a", "wake-b"} {
+			booking := wake
+			booking.ID, booking.Spec, booking.NextRun = id, next, next
+			go func() {
+				<-start
+				results <- st.CreateWakeSchedule(ctx, booking, limit)
+			}()
+		}
+		close(start)
+		if pg {
+			// A fast insert could win the race even without the lock. Wait for both contenders.
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				var waiting int
+				if err := st.db.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, gatePID).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting == 2 {
+					break
+				}
+				select {
+				case err := <-results:
+					t.Fatalf("registration bypassed the member's lock: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-tick.C:
+				}
+			}
+			if err := gate.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		if first != nil || !errors.Is(second, ErrWakeScheduleLimit) {
+			t.Fatalf("concurrent bookings returned %v and %v, want one success and one cap error", first, second)
+		}
+		rows, err := st.ListSchedules(ctx, owner.membership)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 4 {
+			t.Fatalf("stored %d schedules, want the ordinary schedule, retry, spent booking and one new booking", len(rows))
+		}
+	})
+}
 
 func TestRecordWakeAttemptCommitsFailureNoticeWithDisarm(t *testing.T) {
 	dialects(t, func(t *testing.T, st *SQL, _ bool) {
