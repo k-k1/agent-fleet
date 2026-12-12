@@ -111,10 +111,15 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Start the Control Plane and Tailscale
 
-Start the deployment. With the override from step 2, only the Control Plane starts:
+Check that the override is read. This must list `cp` and no `caddy`; if `caddy` appears, fix the override (or `COMPOSE_PROFILES`) before going on:
 
 ```sh
-docker compose config --services   # cp only: no caddy
+docker compose config --services
+```
+
+Then start the deployment. Only the Control Plane starts:
+
+```sh
 docker compose up -d
 ```
 

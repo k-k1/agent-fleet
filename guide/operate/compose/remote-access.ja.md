@@ -110,10 +110,15 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Control Plane と Tailscale を起動する
 
-デプロイメントを起動します。手順 2 の override があるので、起動するのは Control Plane だけです。
+override が読まれていることを確かめます。表示されるのが `cp` だけで、`caddy` がないことを確認します。`caddy` が出たら、先に進む前に override（または `COMPOSE_PROFILES`）を直します。
 
 ```sh
-docker compose config --services   # cp only: no caddy
+docker compose config --services
+```
+
+続けて、デプロイメントを起動します。起動するのは Control Plane だけです。
+
+```sh
 docker compose up -d
 ```
 
