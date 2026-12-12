@@ -56,7 +56,7 @@ WORKDIR /src
 RUN set -eux; \
     git clone --quiet --depth 1 --branch "v${JIRA_CLI_VERSION}" https://github.com/ankitpokhrel/jira-cli.git .; \
     test "$(git rev-parse HEAD)" = "${JIRA_CLI_COMMIT}"; \
-    go get golang.org/x/net@v0.62.0 golang.org/x/text@v0.43.0 github.com/yuin/goldmark@v1.7.17; \
+    go get golang.org/x/net@v0.64.0 golang.org/x/text@v0.44.0 github.com/yuin/goldmark@v1.7.17; \
     go mod tidy; \
     ts="$(git log -1 --format=%ct)"; \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
