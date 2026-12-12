@@ -12,7 +12,7 @@ with no public DNS record, no open port and no certificate of your own.
 Tailscale gives the host an HTTPS name, and a Google OAuth client in Personal mode lets only your own Google account sign in.
 
 > [!WARNING]
-> **Never put Serve or Funnel in front of the native package, WSL, or anything running `AUTH=dev`.** That mode has no
+> **Never put Serve or Funnel in front of the [native package](../native/install.md), [WSL](../wsl.md), or anything running `AUTH=dev`.** That mode has no
 > sign-in: every request is the deployment administrator, and on native and WSL the workspaces run as your OS user
 > with no container isolation. Through Funnel, anyone on the internet would get a shell on the machine. This page is for
 > Docker Compose with `AUTH=oauth` only.

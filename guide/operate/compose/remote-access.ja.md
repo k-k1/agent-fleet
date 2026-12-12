@@ -12,7 +12,7 @@ source_of_truth: "Control Plane 側は `deploy/compose/docker-compose.yml` と `
 Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OAuth クライアントが、自分の Google アカウントだけをサインインさせます。
 
 > [!WARNING]
-> **ネイティブパッケージ、WSL、`AUTH=dev` で動いているものには、Serve も Funnel も絶対に使わないでください。** このモードにはサインインがなく、
+> **[ネイティブパッケージ](../native/install.ja.md)、[WSL](../wsl.ja.md)、`AUTH=dev` で動いているものには、Serve も Funnel も絶対に使わないでください。** このモードにはサインインがなく、
 > どのリクエストもデプロイメント管理者として扱われます。ネイティブと WSL では、ワークスペースがコンテナで隔離されず、自分の OS ユーザーのまま動きます。
 > Funnel を通すと、インターネットの誰でもマシンのシェルを取れてしまいます。このページは、Docker Compose で `AUTH=oauth` を使う場合だけが対象です。
 
