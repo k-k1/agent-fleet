@@ -1155,6 +1155,21 @@ echo "== 20: a DNS record of the name, or a stack another run created meanwhile,
 fresh4
 expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	CNAME"
 hasnt "cloudformation create-stack"
+# What stops a build is a record the stack's A record cannot sit beside, by type: an A or CNAME at
+# the name (even behind another record there), an NS below the apex. The zone's own name, with only
+# its NS and SOA, is a valid Console name; a TXT or AAAA at the name does not collide either.
+expect 1 e20d "already has a DNS record (A)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	A"
+expect 1 e20e "already has a DNS record (A)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 \
+  STUB_RECORD=$'afs.example.test.\tAAAA\nafs.example.test.\tA'
+expect 1 e20f "already has a DNS record (NS, a delegation)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	NS"
+hasnt "cloudformation create-stack"
+fresh4
+expect 0 e20g "example.test" "${EC2_ANS[@]}" AF_INSTALL_FQDN=example.test \
+  STUB_RECORD=$'example.test.\tNS\nexample.test.\tSOA'
+! grep -qF "already has a DNS record" "$W/out.e20g" || fail "e20g: the zone apex with only NS and SOA was refused"
+expect 0 e20h "afs.example.test" "${EC2_ANS[@]}" STUB_RECORD=$'afs.example.test.\tAAAA\nafs.example.test.\tTXT'
+! grep -qF "already has a DNS record" "$W/out.e20h" || fail "e20h: a TXT and an AAAA at the name were refused"
+fresh4
 expect 1 e20b "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1
 [ ! -s "$S4/ec2" ] || fail "the race stand-in made a stack"
 # A replaced client secret goes to a parameter of the build's own, written before the stack:

@@ -791,6 +791,22 @@ need_zone() {
   done <<< "$zones"
   need ZONE "the Route 53 hosted zone ID for $fqdn${zname:+ (found: $zname)}" "$zone" valid_zone
 }
+# dns_conflict <fqdn> <zone name, with its trailing dot> <records, one "name<TAB>type" per line>:
+# prints the type of a record at <fqdn> that the stack's A record cannot sit beside and returns 0;
+# returns 1 when there is none. An A or a CNAME always collides. An NS does only below the zone's
+# apex, where it is a delegation that hides the new record. The apex's own NS and SOA, and a TXT,
+# MX or AAAA, sit beside an A: a zone's own name is a valid Console name.
+dns_conflict() {
+  local fqdn="${1,,}" zname="${2,,}" name type
+  while read -r name type; do
+    [ "${name,,}" = "$fqdn." ] || continue
+    case "$type" in
+      A|CNAME) printf '%s\n' "$type"; return 0 ;;
+      NS) [ "$fqdn." = "$zname" ] || { printf 'NS\n'; return 0; } ;;
+    esac
+  done <<< "$3"
+  return 1
+}
 STATE_DIR="$HOME_DIR/state"; mkdir -p "$STATE_DIR"
 # An upgrade is finished when update.sh exits 0. It moves the ingress stack's ImageTag before
 # its last steps, so ImageTag alone would call a half-done upgrade finished on the next run.
@@ -1336,10 +1352,14 @@ SUMMARY
   read -r zname zpriv <<< "$zinfo"
   [ "$zpriv" = False ] || die "hosted zone $ZONE ($zname) is private; the Console's name has to be in a public zone"
   case ".$FQDN." in *".$zname") ;; *) die "$FQDN is not in the zone $zname" ;; esac
-  # A record of that name belongs to something else: the stack would roll back on it.
-  rec="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$ZONE" --start-record-name "$FQDN" \
-    --max-items 1 --query 'ResourceRecordSets[0].[Name,Type]' --output text 2>&1)" || die "cannot read the records of $zname: $rec"
-  case "$rec" in "$FQDN."[[:space:]]*) die "$FQDN already has a DNS record ($rec) in $zname; choose another name" ;; esac
+  # A record the stack's own A record cannot sit beside would roll the stack back (dns_conflict).
+  # The records of one name are listed together, so the window starts at the name.
+  recs="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$ZONE" --start-record-name "$FQDN" \
+    --max-items 100 --query 'ResourceRecordSets[].[Name,Type]' --output text 2>&1)" || die "cannot read the records of $zname: $recs"
+  if rtype="$(dns_conflict "$FQDN" "$zname" "$recs")"; then
+    [ "$rtype" != NS ] || rtype="NS, a delegation"
+    die "$FQDN already has a DNS record ($rtype) in $zname; choose another name"
+  fi
   need ADMIN "first administrator's address(es), comma-separated" "" valid_emails
   need ALLOWED "who may sign in: addresses and/or domains, comma-separated" "$(ans ADMIN)" valid_allowed
   admin_covered "$(ans ADMIN)" "$(ans ALLOWED)" || die_usage "AF_INSTALL_ALLOWED: $VMSG"
