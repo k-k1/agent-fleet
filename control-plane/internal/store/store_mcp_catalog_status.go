@@ -141,6 +141,10 @@ type MCPCatalogStatusStore interface {
 	// MCPCatalogVersionUses lists the definitions pinned to key of tenantIDs that are active, at
 	// most perTenant of each, by tenant slug then definition name.
 	MCPCatalogVersionUses(ctx context.Context, key MCPCatalogStatusKey, tenantIDs []string, perTenant int) ([]MCPCatalogVersionUse, error)
+	// TenantMCPCatalogStatus answers the status rows the tenants' pool holds (tenant_admitted) for
+	// the versions of registry the tenant's definitions pin, by key. A pinned version the pool
+	// does not hold (it was full, or the definition is from another registry) has no entry.
+	TenantMCPCatalogStatus(ctx context.Context, tenantID, registry string) (map[MCPCatalogStatusKey]MCPCatalogStatus, error)
 	// TellMCPCatalogVersionGone tells tenantID's administrators that key is gone, each at most once
 	// for as long as the tenant pins it: in one transaction, it records a delivery
 	// (mcp_catalog_gone_notice) for every membership that is, in that same statement, an active
@@ -432,6 +436,26 @@ func (s *SQL) TouchMCPCatalogClaims(ctx context.Context, membershipID string, li
 		return nil, 0, err
 	}
 	return out, restored, tx.Commit()
+}
+
+func (s *SQL) TenantMCPCatalogStatus(ctx context.Context, tenantID, registry string) (map[MCPCatalogStatusKey]MCPCatalogStatus, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+mcpCatalogStatusCols+` FROM mcp_catalog_status WHERE registry=? AND tenant_admitted<>0
+		 AND EXISTS (SELECT 1 FROM mcp_server m WHERE m.tenant_id=? AND m.catalog_registry=mcp_catalog_status.registry
+		   AND m.catalog_name=mcp_catalog_status.name AND m.catalog_version=mcp_catalog_status.version)`, registry, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[MCPCatalogStatusKey]MCPCatalogStatus{}
+	for rows.Next() {
+		r, err := scanMCPCatalogStatus(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[r.MCPCatalogStatusKey] = r
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) DueMCPCatalogStatus(ctx context.Context, now int64, limit int) ([]MCPCatalogStatus, error) {

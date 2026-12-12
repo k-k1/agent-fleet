@@ -176,10 +176,16 @@ type mcpServerBody struct {
 	DailyCallLimit *int64 `json:"daily_call_limit,omitempty"`
 	// Revision is the stored row's revision (read-only): raised by every change, distributed with
 	// the definition, and compared with what each member's Agent adopted.
-	Revision  int64  `json:"revision,omitempty"`
-	CreatedBy string `json:"created_by,omitempty"`
-	CreatedAt string `json:"created_at,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	Revision int64 `json:"revision,omitempty"`
+	// CatalogRef and CatalogIssuerPending are read-only, listed to the tenant's administrators:
+	// the catalog entry the definition is pinned to (ADR 0150), and the issuer a member's refused
+	// sign-in reported, a hint for the administrator's confirmation. A save ignores both: a pin
+	// moves only by a distribution, an adoption or a confirmation.
+	CatalogRef           *distCatalogRef `json:"catalog_ref,omitempty"`
+	CatalogIssuerPending string          `json:"catalog_issuer_pending,omitempty"`
+	CreatedBy            string          `json:"created_by,omitempty"`
+	CreatedAt            string          `json:"created_at,omitempty"`
+	UpdatedAt            string          `json:"updated_at,omitempty"`
 }
 
 type mcpOAuthClientBody struct {
@@ -681,6 +687,7 @@ func rowToBody(row store.MCPServerRow, headers map[string]string) mcpServerBody 
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		OAuthClient: maskedOAuthClient(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
 		GroupLabel: labelPtr(distGroupLabelOf(row)), DailyCallLimit: limitPtr(distLimitOf(row)), Revision: row.Revision,
+		CatalogRef: distCatalogRefOf(row), CatalogIssuerPending: row.Catalog.IssuerPending,
 	}
 }
 
