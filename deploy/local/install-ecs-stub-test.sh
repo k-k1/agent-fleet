@@ -1158,13 +1158,16 @@ grep -q "cmd-1" "$W/out.e19c" || fail "the command ID was not printed"
 
 echo "== 19d: ec2-single needs the region's default VPC: it is looked for before any question =="
 fresh4
-expect 1 e19d "has no default VPC" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_NO_DEFAULT_VPC=1
+# No Console name is given: were the check after the first build question, the run would stop on
+# "AF_INSTALL_FQDN is required" instead.
+expect 1 e19d "has no default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN= AF_INSTALL_YES=1 STUB_NO_DEFAULT_VPC=1
+has "ec2 describe-vpcs"; hasnt "route53"
 grep -qF "ec2 create-default-vpc" "$W/out.e19d" || fail "e19d: the way out was not shown"
 grep -qF "ap-northeast-3" "$W/out.e19d" || fail "e19d: the region was not named"
 hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
-expect 1 e19e "cannot look for the default VPC" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_VPC_ERR=1
+expect 1 e19e "cannot look for the default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN= AF_INSTALL_YES=1 STUB_VPC_ERR=1
 ! grep -qF "has no default VPC" "$W/out.e19e" || fail "e19e: a failed lookup was reported as a missing VPC"
-hasnt "cloudformation create-stack"
+hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
 fresh4
 
 echo "== 20: a DNS record of the name, or a stack another run created meanwhile, stops a first build =="
