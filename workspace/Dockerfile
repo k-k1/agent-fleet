@@ -197,7 +197,7 @@ RUN set -eux; \
 #   agy/rtk): the lean variant, because the proprietary CLIs are treated as not
 #   redistributable. The entrypoint's boot-install puts the versions.json pins into
 #   ~/.local on first start.
-# BAKE_OPTIONAL_TOOLS=0 … do not bake chromium + CJK fonts, Go, awscli + SSM plugin or
+# BAKE_OPTIONAL_TOOLS=0 … do not bake chromium + CJK fonts, Go, Rust, awscli + SSM plugin or
 #   the ops MCP servers (size; for the native rootfs). The chromium runtime libraries
 #   and fontconfig/DejaVu stay; chromium itself is downloaded on demand.
 # BAKE_AGENT_CLIS defaults to 0 so that a plain `docker build` never puts a
@@ -339,6 +339,22 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     tar -C /usr/local -xzf /tmp/go.tgz; \
     rm /tmp/go.tgz; \
     /usr/local/go/bin/go version; \
+    fi
+
+# The image toolchain is independent of rustup's writable per-user toolchains.
+ARG RUST_VERSION=1.100.1
+RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-gnu; sha=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;; \
+      arm64) triple=aarch64-unknown-linux-gnu; sha=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;; \
+      *) echo "unsupported Rust architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-${triple}.tar.xz" -o /tmp/rust.tar.xz; \
+    echo "$sha  /tmp/rust.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/rust-dist; tar -xJf /tmp/rust.tar.xz -C /tmp/rust-dist --strip-components=1; \
+    /tmp/rust-dist/install.sh --prefix=/usr/local --without=rust-docs --disable-ldconfig; \
+    rm -rf /tmp/rust-dist /tmp/rust.tar.xz; \
+    rustc --version; cargo --version; \
     fi
 
 # AWS CLI v2 + Session Manager plugin for SSM login sessions (kind="ssm"): a member
@@ -755,8 +771,8 @@ RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
       arm64) agy_sha="${AGY_SHA256_ARM64}"; cursor_sha="${CURSOR_SHA256_ARM64}"; kiro_sha="${KIRO_SHA256_ARM64}"; muse_sha="${MUSE_SHA256_ARM64}"; pg_sha="${POSTGRES_SHA256_ARM64}"; mysql_sha="${MYSQL_SHA256_ARM64}"; gcloud_sha="${GCLOUD_SHA256_ARM64}" ;; \
       *) agy_sha=""; cursor_sha=""; kiro_sha=""; muse_sha=""; pg_sha=""; mysql_sha=""; gcloud_sha="" ;; \
     esac; \
-    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s"}\n' \
-      "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$CHROMIUM_VERSION" \
+    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s"}\n' \
+      "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$RUST_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$CHROMIUM_VERSION" \
       "$CHROMIUM_CFT_VERSION" "$CHROMIUM_DL_VERSION" "$NOTO_CJK_VERSION" "$MCP_GRAFANA_VERSION" "$CLOUDWATCH_MCP_VERSION" "$AWS_MCP_PROXY_VERSION" "$AWSCLI_VERSION" "$SESSION_MANAGER_PLUGIN_VERSION" "$GITLEAKS_VERSION" \
       "$GCLOUD_VERSION" "$gcloud_sha" \
       > /usr/local/share/agent-fleet/versions.json
@@ -863,7 +879,7 @@ RUN usermod -l dev -d /home/dev -m node && groupmod -n dev node
 # claude installs into ~/.local/bin; add it to the default PATH for docker exec and the like
 # (non-login shells, the Agent). Go prepends /usr/local/go/bin (go itself) and ~/go/bin
 # (`go install` target).
-ENV PATH="/home/dev/.local/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
+ENV PATH="/home/dev/.local/bin:/home/dev/.cargo/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
 # Go builds in a session share cache entries across worktrees only when the checkout path stays
 # out of the action IDs; -trimpath does that (measured: a second checkout adds ~0 instead of
 # +27..38%, docs/log/137). A GOFLAGS the member exports still wins over this ENV, but one set
@@ -871,7 +887,7 @@ ENV PATH="/home/dev/.local/bin:/home/dev/go/bin:/usr/local/go/bin:${PATH}"
 ENV GOFLAGS=-trimpath
 # A login shell (bash -l) overwrites PATH in /etc/profile, so prepend in profile.d too, or a
 # terminal may not find claude / go.
-RUN echo 'export PATH="$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' > /etc/profile.d/claude-path.sh
+RUN echo 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' > /etc/profile.d/claude-path.sh
 
 # ── From here on: frequently changing, cheap inputs (mostly COPY), grouped at the end so
 # they do not invalidate the go/npm layers above. All run as root, so before USER dev.

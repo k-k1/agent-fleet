@@ -10,6 +10,10 @@ English | [日本語](toolchains.ja.md)
 Choose the Node.js, Java and Go versions your workspace uses, and its time zone. A version that is not installed yet
 can be installed on the spot.
 
+## Rust project toolchains
+
+The standard workspace image includes [Rust and Cargo](../../ref/workspace-image.md). For a repository's `rust-toolchain.toml`, install [rustup](https://rustup.rs/) without sudo, selecting no default toolchain during installation (`--default-toolchain none`). Then run `rustup toolchain link system /usr/local` and `rustup default system` to use the bundled compiler outside pinned projects. Open a new shell or agent session: the image puts `$HOME/.cargo/bin` on `PATH`, and rustup downloads project-pinned toolchains into your persistent home. The image's compiler alone does not interpret project pins.
+
 ## Settings behavior
 
 Version and time zone selections apply to sessions and shells started after you change them. Agents use the versions selected when their sessions started. **Install** and **Update to …** download the selected versions into the home volume. Sessions started after installation can use those versions. Uninstall unused versions to reclaim space in the home volume.

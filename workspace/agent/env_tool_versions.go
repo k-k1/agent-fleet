@@ -128,6 +128,7 @@ var toolSpecs = []toolSpec{
 	// /usr/local/libexec/confluence links to its bin. `confluence --version` prints the bare number.
 	{Name: "confluence", Title: "Confluence CLI", URL: "https://github.com/pchuri/confluence-cli", Cmd: "confluence", Baked: "/usr/local/libexec/confluence", Pin: "confluence"},
 	{Name: "go", Title: "Go", URL: "https://go.dev/", Cmd: "go", Baked: "/usr/local/go/bin/go", Args: []string{"version"}, Pin: "go"},
+	{Name: "rust", Title: "Rust", URL: "https://www.rust-lang.org/", Cmd: "rustc", Baked: "/usr/local/bin/rustc", Pin: "rust"},
 	{Name: "node", Title: "Node.js", URL: "https://nodejs.org/", Cmd: "node", Baked: "/usr/local/bin/node"},
 	{Name: "python", Title: "Python", URL: "https://www.python.org/", Cmd: "python3", Baked: "/usr/bin/python3"},
 	// AWS / ops MCP servers (docs/log/25). Less prominent than the CLIs, but they drift from

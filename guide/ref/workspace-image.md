@@ -83,6 +83,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 |---|---|---|---|
 | [Node.js](https://nodejs.org/) | JavaScript runtime | [Selectable](../user/workspace/toolchains.md) (image default `24`) | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
 | [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md) (image default `1.27.5`) | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.5/LICENSE) |
+| [Rust](https://www.rust-lang.org/) | Rust compiler and Cargo | `1.100.1` | [MIT OR Apache-2.0](https://github.com/rust-lang/rust/blob/1.100.1/LICENSE-MIT) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Java Development Kit from Eclipse Adoptium | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Java Development Kit from Amazon | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |
 | [Python](https://www.python.org/) | Python with pip and venv | Debian 13 (trixie) package | [PSF-2.0](https://github.com/python/cpython/blob/main/LICENSE) |
