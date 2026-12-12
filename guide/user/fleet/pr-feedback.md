@@ -210,6 +210,7 @@ An agent can also set a timer (`watch` with `source: time`): "tell me in 20 minu
 
 - **While the workspace is running** the timer fires from the workspace, and the session is told using the same delivery mechanism as a pull request watch.
 - **Workspace startup.** With `wake`, the Control Plane starts a stopped workspace when the timer is due. The workspace delivers the notice without a prompt. Normal workspace stop behavior still applies. The timer requires the Control Plane scheduler (the scheduled-execution feature). The Control Plane rejects it if the scheduler is unavailable.
+- If the Control Plane gives up trying to wake the workspace, the notification center shows the timer's original time. A successful retry needs no failure notice. An explicit Workspace Stop silently cancels due wake bookings, including pending retries. If the watch is still active, the workspace delivers its timer notice the next time it starts.
 - **Without `wake`**, a timer that falls due while the workspace is stopped is told at the next start, marked late. It is dropped if its watch has expired by then (a timer lives until a day after it is due).
 - The booking made for `wake` does not appear under Scheduled execution and cannot be edited there. It is removed when the timer fires, when the agent ends the watch, or when the session holding it ends.
 - `list_watches` shows each timer's due time and whether it has a wake.

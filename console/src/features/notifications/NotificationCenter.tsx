@@ -145,9 +145,10 @@ function FleetRow({ n, onActivate }: { n: FleetNotification; onActivate: (n: Fle
     n.kind === "spend-budget" && n.target.type === "session" ? st.sessions.find((x) => x.name === n.target.id) : undefined);
   const openBudget = useSessionUI((u) => u.openBudget);
   const canRaise = !!budgetSession && !budgetSession.alive && !!budgetSession.spendCapHitAt;
+  const watchWakeFailed = n.kind === "watch-wake-failed";
   return <div className={"notification-row" + (n.seen ? "" : " unread")}>
     <Dot seen={n.seen} />
-    <Button className="notification-item"
+    <Button className={"notification-item" + (watchWakeFailed ? " notification-item--watch-wake" : "")}
       onClick={(e) => onActivate(n, e.ctrlKey || e.metaKey)}
       // Enter opens in the active pane; Ctrl/⌘+Enter in a new pane. Handled here (not left
       // to the native click) so the modifier is honored consistently across browsers.
@@ -155,7 +156,7 @@ function FleetRow({ n, onActivate }: { n: FleetNotification; onActivate: (n: Fle
       onMouseDown={(e) => e.button === 1 && e.preventDefault()}
       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onActivate(n, true); } }}>
       <Icon name={n.kind === "answer-ready" ? "check"
-        : n.kind.startsWith("schedule-") ? "watch" // same glyph as the schedule section in the left rail
+        : watchWakeFailed || n.kind.startsWith("schedule-") ? "watch"
           : n.kind.startsWith("handoff-") ? "git-branch" // same glyph as the handoff badge in the sharing rail
           : n.kind === "pr-merged" ? "git-merge"
           : n.kind.startsWith("pr-") ? "git-pull-request"

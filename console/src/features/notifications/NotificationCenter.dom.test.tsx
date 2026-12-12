@@ -118,6 +118,20 @@ describe("a handoff offer that is no longer pending (#2041)", () => {
   });
 });
 
+it("a failed watch wake shows the full workspace notice and acknowledges it on activation", async () => {
+  const n: FleetNotification = {
+    ...unseenEvent(), kind: "watch-wake-failed", target: { type: "workspace", id: "" }, displayName: "",
+    payload: { at: "2026-09-22T00:00:00Z", reason: "quota" },
+  };
+  useNotificationStore.setState({ items: [n] });
+  await render();
+  await click(".notification-btn");
+  expect(host.querySelector(".notification-item--watch-wake small")?.textContent).toContain(t("notif.watch_wake_failed.next_start"));
+  await click(".notification-item--watch-wake");
+  expect(seenCalls()).toEqual([["api/notifications/seen", "POST", { throughSeq: undefined, eventIds: [n.id] }]]);
+  expect(document.body.textContent).not.toContain(t("noti.session_not_in_list"));
+});
+
 describe("controls", () => {
   // Every control here is a ui/Button (#1631): the bar's old element rule that styled raw
   // buttons is gone, so a raw one would fall back to the browser's own button chrome.

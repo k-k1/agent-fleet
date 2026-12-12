@@ -187,7 +187,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 			if wakeOnly {
 				switch aerr.code {
 				case codeWakeBookingInactive:
-					return "skipped_stopped", "", nil
+					return statusWakeCancelled, "", nil
 				case codeWakeRetryExpired:
 					return sch.LastStatus, "", nil
 				case "quota_workspaces":

@@ -72,7 +72,7 @@ type scheduleStore interface {
 	InsertNotification(ctx context.Context, n store.Notification) error
 	// DeleteSchedule removes a spent hidden wake-only row (finishWake).
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
-	RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error)
+	RecordWakeAttempt(ctx context.Context, sch store.Schedule, lastRun, lastStatus, nextRun string, notice *store.Notification) (bool, error)
 }
 
 // scheduleRunKeep bounds the per-schedule run history (docs/log/38 P3 get_schedule_runs).
@@ -785,11 +785,10 @@ func sameWallMinute(a, b time.Time) bool {
 	return ay == by && am == bm && ad == bd && a.Hour() == b.Hour() && a.Minute() == b.Minute()
 }
 
-// Outcomes of the hidden wake-only target. Neither is a failure, and neither is recorded in the
-// member's run history or notifications: the member never saw the row.
 const (
-	statusWakeFired   = "fired_wake"
-	statusWakeRunning = "fired_wake_running"
+	statusWakeFired     = "fired_wake"
+	statusWakeRunning   = "fired_wake_running"
+	statusWakeCancelled = "cancelled_wake"
 )
 
 // fireWake retries refusals within scheduleRetryWindow of the original watch time.
@@ -803,7 +802,7 @@ func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now 
 	// An untried booking still catches up after CP downtime. Once an attempt
 	// has been deferred, its original watch time governs the retry deadline.
 	if wakeRetryPending(sch) && (slotErr != nil || !now.Before(deadline)) {
-		sc.finishWake(ctx, sch, sch.LastStatus, now)
+		sc.finishWake(ctx, sch, sch.LastStatus, slot, now)
 		return
 	}
 	status, _, err := sc.firer.fire(ctx, sch, slot)
@@ -818,7 +817,7 @@ func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now 
 		}
 		if next := now.Add(delay); next.Before(deadline) {
 			nextRFC := next.UTC().Format(time.RFC3339)
-			deferred, err := sc.store.RecordWakeAttempt(ctx, sch.ID, sch.NextRun, now.UTC().Format(time.RFC3339), status, nextRFC)
+			deferred, err := sc.store.RecordWakeAttempt(ctx, sch, now.UTC().Format(time.RFC3339), status, nextRFC, nil)
 			if err != nil {
 				log.Printf("scheduler: wake %s: defer retry: %v", sch.ID, err)
 			} else if deferred {
@@ -827,21 +826,29 @@ func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now 
 			return
 		}
 	}
-	sc.finishWake(ctx, sch, status, now)
+	sc.finishWake(ctx, sch, status, slot, now)
 }
 
 func wakeRetryPending(sch store.Schedule) bool {
 	return sch.NextRun != sch.Spec && sch.LastRun != ""
 }
 
-// finishWake closes a wake-only row after its fire. The ledger is advanced first, so a failed
-// delete leaves a spent row nothing will fire again rather than one that wakes the workspace on
-// every tick; the delete then removes it. The Agent deletes the same id when its watch fires,
-// and reads this 404 as "gone". An error status is logged only: the watch is still fired from
-// the Agent's own store the next time the workspace starts.
-func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, now time.Time) {
+// finishWake disarms a spent booking and commits any notification in the same transaction.
+// Stop or Agent cleanup can delete the booking first, in which case the attempt has no outcome
+// to report. Once disarmed, the row cannot fire again even if cleanup fails.
+func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, slot, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
-	advanced, err := sc.store.RecordWakeAttempt(ctx, sch.ID, sch.NextRun, nowRFC, status, "")
+	var notice *store.Notification
+	if strings.HasPrefix(status, "error:") || strings.HasPrefix(status, "skipped_") {
+		payload, _ := json.Marshal(map[string]string{
+			"at": slot.UTC().Format(time.RFC3339), "reason": watchWakeFailureReason(status),
+		})
+		notice = &store.Notification{
+			EventID: "watch-wake-failed:" + sch.ID, Kind: "watch-wake-failed", TargetType: "workspace",
+			Payload: string(payload), CreatedAt: nowRFC,
+		}
+	}
+	advanced, err := sc.store.RecordWakeAttempt(ctx, sch, nowRFC, status, "", notice)
 	if err != nil {
 		log.Printf("scheduler: wake %s: ledger did not advance (it may fire again): %v", sch.ID, err)
 		return
@@ -849,10 +856,22 @@ func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status 
 	if !advanced {
 		return
 	}
-	if strings.HasPrefix(status, "error") || strings.HasPrefix(status, "skipped") {
+	if notice != nil {
 		log.Printf("scheduler: wake %s: %s", sch.ID, status)
 	}
 	if err := sc.store.DeleteSchedule(ctx, sch.ID, sch.MembershipID); err != nil {
 		log.Printf("scheduler: wake %s: could not delete the spent row: %v", sch.ID, err)
+	}
+}
+
+// Only stable reason codes reach the member. Runtime errors can contain internal details.
+func watchWakeFailureReason(status string) string {
+	switch status {
+	case "skipped_quota":
+		return "quota"
+	case "skipped_stopped", "skipped_workspace_operation_in_progress", "skipped_" + errCodeHomeOperationInProgress:
+		return "workspace_busy"
+	default:
+		return ""
 	}
 }

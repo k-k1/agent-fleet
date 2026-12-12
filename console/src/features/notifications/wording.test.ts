@@ -12,6 +12,7 @@ import { NOTIFICATION_KIND_LABELS, agentSilentStopBody, notificationKindLabel, n
 import { setLocale } from "../../lib/i18n/index.ts";
 import { ja } from "../../lib/i18n/locales/ja.ts";
 import { en } from "../../lib/i18n/locales/en.ts";
+import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 
 /** Collect the kinds appearing in wording()'s `n.kind === "…"` branches from its source. */
 function kindsInWording(): string[] {
@@ -22,6 +23,22 @@ function kindsInWording(): string[] {
 }
 
 describe("notification row headings", () => {
+  it.each([
+    ["en", "A timer could not wake your Workspace", "running Workspace limit", "when the Workspace next starts"],
+    ["ja", "タイマーでワークスペースを起動できませんでした", "同時起動数が上限", "次回起動時にタイマーが発火"],
+  ] as const)("shows a failed watch wake on the row in %s", (locale, heading, reason, nextStart) => {
+    setLocale(locale);
+    const at = "2026-12-12T10:42:30Z";
+    const n = { kind: "watch-wake-failed", displayName: "", payload: { at, reason: "quota" } };
+    const wording = notificationWording(n);
+    expect(notificationKindLabel(n.kind)).toBe(heading);
+    expect(wording.title).toBe(heading);
+    expect(wording.body).toContain(fmtDateTime(at, DATETIME_FULL));
+    expect(wording.body).toContain(reason);
+    expect(wording.body).toContain(nextStart);
+    expect(notificationRowSubtitle(n)).toBe(wording.body);
+  });
+
   it("every kind wording() handles has a translation", () => {
     const kinds = kindsInWording();
     // If the scrape stops matching (the code was written differently) the check would silently
