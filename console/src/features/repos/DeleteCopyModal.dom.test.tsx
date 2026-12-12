@@ -106,6 +106,38 @@ afterEach(async () => {
 });
 
 describe("作業コピー削除モーダル", () => {
+  it.each([
+    ["branch", { branch: "temp/renamed" }],
+    ["parent", { parent: "another-base" }],
+  ])("requires review again when the planned %s changes before branch cleanup", async (_field, change) => {
+    const base = repo("app", { worktree: false, workingCopyId: "base" });
+    const copy = repo("app@a", { workingCopyId: "copy" });
+    useReposStore.setState({ repos: [base, copy], loaded: true });
+    await render(node(copy), []);
+    await click(optBoxes()[0]); // local branch
+    await click(optBoxes()[1]); // remote branch
+    useReposStore.setState({ repos: [base, { ...copy, ...change }] });
+    await click(runButton());
+    expect(sent()).toEqual([]);
+    expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
+  });
+
+  it("skips branch cleanup if the planned ref changes while the worktree delete is in flight", async () => {
+    const base = repo("app", { worktree: false, workingCopyId: "base" });
+    const copy = repo("app@a", { workingCopyId: "copy" });
+    useReposStore.setState({ repos: [base, copy], loaded: true });
+    let release!: (response: ReturnType<typeof ok>) => void;
+    raw.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await render(node(copy), []);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    useReposStore.setState({ repos: [base, { ...copy, branch: "temp/renamed" }] });
+    await act(async () => release(ok()));
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(document.querySelector(".wcdel-result")?.textContent).toContain(t("rp.del.copy_changed"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("disables an open confirmation when the member changes in the same tenant", async () => {
     const user = getUser();
     await render(node(repo("app@a")), []);

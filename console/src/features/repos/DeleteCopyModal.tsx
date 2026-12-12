@@ -52,13 +52,14 @@ const enc = encodeURIComponent;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Check against the latest inventory without changing the rows the user confirmed. */
-function copyIsCurrent(repo: Repo): boolean {
+function copyIsCurrent(repo: Repo, { checkBranch = false, allowMissing = false } = {}): boolean {
   const { loaded, repos } = useReposStore.getState();
   const current = repos.find((r) => r.name === repo.name);
-  if (!current) return !loaded && !repo.workingCopyId;
+  if (!current) return allowMissing || (!loaded && !repo.workingCopyId);
   return !!current.worktree === !!repo.worktree &&
     (!repo.workingCopyId || current.workingCopyId === repo.workingCopyId) &&
-    (!repo.createdAt || current.createdAt === repo.createdAt);
+    (!repo.createdAt || current.createdAt === repo.createdAt) &&
+    (!checkBranch || (current.branch === repo.branch && current.parent === repo.parent));
 }
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
@@ -176,12 +177,14 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       return next;
     });
 
+  const planIsCurrent = (p: CopyPlan) => copyIsCurrent(p.repo, { checkBranch: withBranches && !!p.branch });
+
   /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
    *  itself. Returns the first failure's text, "" when all landed: a copy whose live sessions could
    *  not be stopped is not asked again, since the Agent would refuse it anyway. */
-  const haltSessions = async (copy: Repo, list: Session[]): Promise<string> => {
+  const haltSessions = async (p: CopyPlan, list: Session[]): Promise<string> => {
     for (const s of list) {
-      if (!workspaceIsCurrent() || !copyIsCurrent(copy)) return tr("rp.del.copy_changed");
+      if (!workspaceIsCurrent() || !planIsCurrent(p)) return tr("rp.del.copy_changed");
       const res = await raw(`api/sessions/${enc(s.name)}/halt`, { method: "POST" }).catch(() => null);
       if (!res?.ok) {
         const j = await res?.json().catch(() => null);
@@ -201,7 +204,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
    *  them the same way, or, refused, leaves them stopped and listed. */
   const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
     const send = async (stop: Session[]) => {
-      if (!workspaceIsCurrent() || !copyIsCurrent(p.repo)) return null;
+      if (!workspaceIsCurrent() || !planIsCurrent(p)) return null;
       const q = new URLSearchParams();
       if (p.force) q.set("force", "true");
       if (stop.length) q.set("stop", stop.map((s) => s.name).join(","));
@@ -213,7 +216,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     const stop = sessionsToStop(p, withStop);
     let result = await send(stop);
     if (result?.res?.status === 409 && stop.length > 0 && result.j?.error?.code === "sessions_running_delete") {
-      const sessErr = await haltSessions(p.repo, stop);
+      const sessErr = await haltSessions(p, stop);
       if (sessErr) return { ok: false, err: "", sessErr };
       result = await send([]);
     }
@@ -228,7 +231,8 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   const clearBranch = async (p: CopyPlan): Promise<string> => {
     if (!workspaceIsCurrent() || !withBranches || !p.branch || !p.branchIn) return "";
     const base = baseCopies.get(p.branchIn);
-    if (base ? !copyIsCurrent(base) : inventoryLoaded || useReposStore.getState().loaded) {
+    const baseChanged = base ? !copyIsCurrent(base) : inventoryLoaded || useReposStore.getState().loaded;
+    if (baseChanged || !copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
       return " " + tr("rp.del.branch_failed", { branch: p.branch, err: tr("rp.del.copy_changed") });
     }
     const q = `branch=${enc(p.branch)}` + (withRemote ? "&remote=1" : "");

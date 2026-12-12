@@ -742,6 +742,26 @@ describe("auto-run sessions outside the member's lists", () => {
     expect(isUnattendedOnlyFolder(sessions, wtree, [wtree])).toBe(false);
     expect(isUnattendedOnlyFolder(sessions, undefined, all)).toBe(false);
   });
+
+  it("keeps an unattended child detached when its parent checkout was replaced", () => {
+    const replacement = wt("af@run", "af", {
+      workingCopyId: "replacement",
+      createdAt: "2026-09-03T00:00:00Z",
+    });
+    const child = wt("af@child", "af", {
+      workingCopyId: "child",
+      createdAt: "2026-09-02T00:00:00Z",
+      createdBy: "child",
+    });
+    const sessions = [
+      sess("run", { repo: replacement.name, createdAt: "2026-09-01T00:00:00Z", workingCopyId: "replacement", origin: "queue" }),
+      sess("child", { repo: child.name, createdAt: "2026-09-02T00:00:00Z", workingCopyId: "child", origin: "session", originSession: "run" }),
+    ];
+    const [base] = repoTree([repo("af"), replacement, child], sessions);
+    expect(shapes([base])).toEqual([["af", [[replacement.name, []]]]]);
+    expect(base.detached?.map((n) => n.repo.name)).toEqual([child.name]);
+    expect(planTree(base.children[0], sessions).map((p) => p.repo.name)).toEqual([replacement.name]);
+  });
 });
 
 describe("a filter narrows stop and delete by every session, hidden auto-run included", () => {

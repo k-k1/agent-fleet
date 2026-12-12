@@ -536,6 +536,9 @@ export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet
   // widen anything); only "does a member work in this copy" reads the placed ones, or a copy a
   // linked session works in would be hidden as an unattended-only one and listed nowhere.
   const placed = placeByWorkingCopy(sessions, repos);
+  // An unattended session can still inherit its origin from a parent whose
+  // current checkout cannot establish a worktree lineage edge.
+  const originByName = new Map(sessions.map((s) => [s.name, s]));
   const worktreesByName = new Map(repos.filter((r) => r.worktree).map((r) => [r.name, r]));
   const ix = lineageIndex(sessions.filter((s) => {
     const worktree = worktreesByName.get(sessionFolder(s));
@@ -570,9 +573,9 @@ export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet
     // later) stays in the ordinary tree, so that session is not buried; unattended copies are kept
     // out of sight in `detached`, where stop / delete still reach them.
     for (const w of worktrees) {
-      const k = sessionAutoKind(ix.owners.get(w.name), ix.byName, shown);
+      const k = sessionAutoKind(ix.owners.get(w.name), originByName, shown);
       // Mixed = any session of a different origin kind, a run of another category included.
-      const mixed = sessionsInFolder(placed, w.name).some((s) => sessionAutoKind(s, ix.byName, shown) !== k);
+      const mixed = sessionsInFolder(placed, w.name).some((s) => sessionAutoKind(s, originByName, shown) !== k);
       kindOf.set(w.name, mixed ? "" : k);
     }
     // A copy whose parent copy is unattended nests under it as a plain child (the run's reviewers
