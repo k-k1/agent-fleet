@@ -681,13 +681,19 @@ func TestLiveDriftCodexForkAtLastTurn(t *testing.T) {
 		t.Errorf("fork kept turn %s, want %s (the turn we forked through)", got[0], resolved)
 	}
 
-	// §55.10-1: does a fork get a rollout before its first turn? Only informational — the
-	// managed route never needs it, but the TUI route (`codex resume <fork>`) would.
-	if p := rolloutPath(st.threadID); p == "" {
-		t.Log("note: the fork has no rollout before its first turn — a TUI resume of a fresh fork " +
-			"cannot work (docs/log/55 §55.10-1); managed is unaffected")
-	} else {
-		t.Log("note: the fork's rollout exists immediately (docs/log/55 §55.10-1)")
+	// thread/read resolves a paginated base even when the local rollout has
+	// no messages of its own. The mirror must see that same boundary.
+	fork := session.Meta{Name: "live-drift-child", Dir: work, Kind: session.KindCodex, Driver: session.DriverManaged}
+	RememberSid(session.UUID(work, fork.Name), st.threadID)
+	mirror, _ := readTranscript(fork)
+	var prompts []string
+	for _, turn := range mirror.Turns {
+		if turn.Role == "user" && turn.AnchorID != "" {
+			prompts = append(prompts, turn.AnchorID)
+		}
+	}
+	if len(prompts) != 1 || prompts[0] != resolved {
+		t.Fatalf("fork mirror anchors = %v, want %v from thread/read", prompts, got)
 	}
 }
 

@@ -325,6 +325,9 @@ type TranscriptData struct {
 	Turns []transcript.Turn
 	Path  string
 	Tasks []transcript.Task
+	// MissingPrefix means a fork's local turns are available but its inherited
+	// history is not. A turn-count cursor must reset when the prefix returns.
+	MissingPrefix bool
 	// StepIndexed opts into paging by stable Turn.Idx when turns can materialize
 	// between already published turns. Other readers use a turn-count cursor.
 	StepIndexed bool
