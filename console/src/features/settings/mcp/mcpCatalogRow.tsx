@@ -6,10 +6,10 @@ import { useT } from "../../../lib/i18n/index.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { tMaybe } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
-import type { McpServer } from "./mcpWire.ts";
+import type { ReactNode } from "react";
 import { BadgeChip, BadgeView } from "./mcpCatalogBadge.tsx";
 import { catalogNotes } from "./mcpCatalogWire.ts";
-import type { CatalogNote, CatalogRefStatus } from "./mcpCatalogWire.ts";
+import type { CatalogNote, CatalogRef, CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 const CHANGE: Record<string, MsgKey> = {
   none: "mcp.catalog_change_none",
@@ -18,9 +18,21 @@ const CHANGE: Record<string, MsgKey> = {
   gone: "mcp.catalog_change_gone",
 };
 
-export function CatalogRowNotes({ s, status }: { s: McpServer; status?: CatalogRefStatus }) {
+// tenant words the notes for a tenant definition's administrator: its check is the tenants' pool's,
+// not a member's claim, and a newer version is adopted with `adopt` (the row's action) rather than
+// by removing and adding again.
+export function CatalogRowNotes({
+  catalogRef: ref,
+  status,
+  tenant,
+  adopt,
+}: {
+  catalogRef?: CatalogRef;
+  status?: CatalogRefStatus;
+  tenant?: boolean;
+  adopt?: ReactNode;
+}) {
   const tr = useT();
-  const ref = s.catalogRef;
   if (!ref) return null;
   const notes = catalogNotes(ref, status);
   const warn = (n: CatalogNote) => n.kind === "lost" || n.kind === "deleted" || n.kind === "missing" || n.kind === "issuer-differs";
@@ -60,13 +72,14 @@ export function CatalogRowNotes({ s, status }: { s: McpServer; status?: CatalogR
             {CHANGE[n.change] && <>{sep}{tr(CHANGE[n.change])}</>}
             {n.badge && <> <BadgeChip badge={n.badge} /> </>}
             {!n.badge && sep}
-            {tr("mcp.catalog_note_newer_adopt")}
+            {tenant ? tr("admin.mcp_cat_newer_adopt") : tr("mcp.catalog_note_newer_adopt")}
+            {adopt && <> {adopt}</>}
           </>
         );
       case "pending":
         return <>{tr("mcp.catalog_note_pending")}</>;
       case "untracked":
-        return <>{tr("mcp.catalog_note_untracked")}</>;
+        return <>{tr(tenant ? "admin.mcp_cat_untracked" : "mcp.catalog_note_untracked")}</>;
       case "other-registry":
         return <>{tr("mcp.catalog_note_other_registry")}</>;
     }

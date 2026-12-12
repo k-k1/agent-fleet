@@ -112,3 +112,16 @@ describe("TenantDialog opened from a member notification", () => {
     expect(document.querySelector(".settings-layout.entered")).not.toBeNull();
   });
 });
+
+describe("TenantDialog opened from a notice about a tenant's section", () => {
+  it("switches to that tenant's section from another tenant's, with no member", async () => {
+    await mount("mcp");
+    await act(async () => { useSettingsUI.getState().openTenantSettings("members", { slug: "acme", userKey: "tanaka" }); });
+    await flush();
+    expect(crumb()).toBe("tanaka");
+    await act(async () => { useSettingsUI.getState().openTenantSettings("mcp", { slug: "beta" }); });
+    await flush();
+    expect(api).toHaveBeenCalledWith("api/admin/mcp-servers?tenant=beta");
+    expect(crumb()).not.toBe("tanaka");
+  });
+});
