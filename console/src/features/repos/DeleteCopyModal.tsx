@@ -13,18 +13,20 @@
 //     deliberate act the old second dialog asked for.
 //   - A blocked row is not a scarier review row. A lock or a live session is refused by
 //     the Agent whatever flags we send, so those rows cannot be ticked at all and say why.
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { raw, errText } from "../../core/api/client.ts";
+import { subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
-import { useReposStore } from "./store.ts";
+import { useReposStore, type Repo } from "./store.ts";
 import { useFilesStore } from "../files/store.ts";
+import { spacesOwner } from "../spaces/store.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
@@ -49,6 +51,16 @@ import {
 
 const enc = encodeURIComponent;
 const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** Check against the latest inventory without changing the rows the user confirmed. */
+function copyIsCurrent(repo: Repo): boolean {
+  const { loaded, repos } = useReposStore.getState();
+  const current = repos.find((r) => r.name === repo.name);
+  if (!current) return !loaded && !repo.workingCopyId;
+  return !!current.worktree === !!repo.worktree &&
+    (!repo.workingCopyId || current.workingCopyId === repo.workingCopyId) &&
+    (!repo.createdAt || current.createdAt === repo.createdAt);
+}
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
  *  two; a long list would push the grades — the dialog's actual argument — off screen. */
@@ -112,6 +124,21 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   const [withRemote, setWithRemote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
+  const [owner] = useState(spacesOwner);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = spacesOwner() === owner;
+    const unsubscribe = subscribeFoldScope(() => {
+      if (spacesOwner() !== owner) active.current = false;
+    });
+    return () => {
+      unsubscribe();
+      active.current = false;
+    };
+  }, [owner]);
+  // A wave or an old-Agent retry can outlive the dialog. The API client routes
+  // each new request with the tenant and login active when that request starts.
+  const workspaceIsCurrent = () => active.current && spacesOwner() === owner;
 
   // The base clone's block depends on what is ticked right now, so it is recomputed here
   // rather than being part of the grade.
@@ -153,8 +180,9 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
    *  itself. Returns the first failure's text, "" when all landed: a copy whose live sessions could
    *  not be stopped is not asked again, since the Agent would refuse it anyway. */
-  const haltSessions = async (list: Session[]): Promise<string> => {
+  const haltSessions = async (copy: Repo, list: Session[]): Promise<string> => {
     for (const s of list) {
+      if (!workspaceIsCurrent() || !copyIsCurrent(copy)) return tr("rp.del.copy_changed");
       const res = await raw(`api/sessions/${enc(s.name)}/halt`, { method: "POST" }).catch(() => null);
       if (!res?.ok) {
         const j = await res?.json().catch(() => null);
@@ -174,6 +202,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
    *  them the same way, or, refused, leaves them stopped and listed. */
   const deleteCopy = async (p: CopyPlan): Promise<{ ok: boolean; err: string; sessErr?: string }> => {
     const send = async (stop: Session[]) => {
+      if (!workspaceIsCurrent() || !copyIsCurrent(p.repo)) return null;
       const q = new URLSearchParams();
       if (p.force) q.set("force", "true");
       if (stop.length) q.set("stop", stop.map((s) => s.name).join(","));
@@ -183,12 +212,14 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       return { res, j };
     };
     const stop = sessionsToStop(p, withStop);
-    let { res, j } = await send(stop);
-    if (!res?.ok && res?.status === 409 && stop.length > 0 && j?.error?.code === "sessions_running_delete") {
-      const sessErr = await haltSessions(stop);
+    let result = await send(stop);
+    if (result?.res?.status === 409 && stop.length > 0 && result.j?.error?.code === "sessions_running_delete") {
+      const sessErr = await haltSessions(p.repo, stop);
       if (sessErr) return { ok: false, err: "", sessErr };
-      ({ res, j } = await send([]));
+      result = await send([]);
     }
+    if (!result) return { ok: false, err: tr("rp.del.copy_changed") };
+    const { res, j } = result;
     if (res?.ok) return { ok: true, err: "" };
     return { ok: false, err: j?.error ? errText(j.error) : "" };
   };
@@ -196,7 +227,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   /** Deletes the copy's branch from the parent clone — after the copy is gone, because the
    *  branch is checked out in it until then. Returns a note to append, "" when silent. */
   const clearBranch = async (p: CopyPlan): Promise<string> => {
-    if (!withBranches || !p.branch || !p.branchIn) return "";
+    if (!workspaceIsCurrent() || !withBranches || !p.branch || !p.branchIn) return "";
     const q = `branch=${enc(p.branch)}` + (withRemote ? "&remote=1" : "");
     const res = await raw(`api/repos/${enc(p.branchIn)}/branch?${q}`, { method: "DELETE" }).catch(() => null);
     const j = await res?.json().catch(() => null);
@@ -212,6 +243,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   };
 
   const run = async () => {
+    if (!workspaceIsCurrent()) return;
     const now = recheck?.();
     const stale = now?.kept ?? EMPTY_SET;
     // The edges the dialog opened with, plus the ones that appeared since: a copy waits for, and
@@ -238,6 +270,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
         return r;
       };
       const doRow = async (p: CopyPlan) => {
+        if (!workspaceIsCurrent()) return;
         // A copy waits for the ones it depends on (holdLevels runs them first); if one of them
         // did not go, deleting this one would strand the sessions left in it.
         if ((depsNow.get(p.repo.name) ?? []).some((d) => !out.get(d)?.ok)) {
@@ -245,6 +278,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
           return;
         }
         const del = await deleteCopy(p);
+        if (!workspaceIsCurrent()) return;
         if (del.sessErr) {
           out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: del.sessErr }) });
           return;
@@ -265,8 +299,9 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       }
     } finally {
       setBusy(false);
-      setResults(out);
+      if (workspaceIsCurrent()) setResults(out);
     }
+    if (!workspaceIsCurrent()) return;
     void useReposStore.getState().refresh();
     void useSessionsStore.getState().refresh();
     useFilesStore.getState().bump();

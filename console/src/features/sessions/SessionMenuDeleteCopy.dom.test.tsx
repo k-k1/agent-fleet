@@ -82,6 +82,29 @@ describe("session menu working-copy deletion", () => {
     expect(folders()).toEqual([parent.name]);
   });
 
+  it("includes a detached descendant whose unattended session matches the search", async () => {
+    const matchingSource = { ...source, title: "delete target" };
+    useSessionsStore.setState({
+      sessions: [
+        matchingSource,
+        session("srun", parent, { origin: "queue" }),
+        session("schild", child, { origin: "session", originSession: "srun", title: "delete target" }),
+        session("ssibling", sibling),
+      ],
+    });
+    useProjectFilter.getState().setQ("delete target");
+    await render(matchingSource);
+    await act(async () => entry()!.click());
+    expect(folders()).toEqual([parent.name, child.name]);
+    expect(document.querySelector(".wcdel-row:nth-child(2) .wcdel-branch")?.textContent).toBe(t("rp.lineage_detached"));
+  });
+
+  it("hides the action when matching IDs come from a checkout created after the session", async () => {
+    useReposStore.setState({ repos: [base, { ...parent, createdAt: "2026-12-12T10:00:00Z" }] });
+    await render({ ...source, createdAt: "2026-12-12T09:00:00Z" });
+    expect(entry()).toBeUndefined();
+  });
+
   it("disables deletion for a locked worktree", async () => {
     useReposStore.getState().setLocked(parent.name, true);
     await render();

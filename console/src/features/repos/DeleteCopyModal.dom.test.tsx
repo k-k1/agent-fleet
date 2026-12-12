@@ -28,6 +28,8 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useReposStore } = await import("./store.ts");
 const { useFilesStore } = await import("../files/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { getTenant, setTenant } = await import("../../core/api/client.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 type Repo = import("./store.ts").Repo;
 type Session = import("../../types/session.ts").Session;
 type RepoTreeNode = import("../../lib/project.ts").RepoTreeNode;
@@ -92,7 +94,7 @@ beforeEach(() => {
   closeSessionPanes.mockReset();
   onClose.mockReset();
   raw.mockResolvedValue(ok());
-  useReposStore.setState({ repos: [] });
+  useReposStore.setState({ repos: [], loaded: false });
   useFilesStore.setState({ ...useFilesStore.getState() });
 });
 
@@ -104,6 +106,40 @@ afterEach(async () => {
 });
 
 describe("作業コピー削除モーダル", () => {
+  it("skips a child replaced at the same path after its row was confirmed", async () => {
+    const parent = repo("app@a", { workingCopyId: "parent" });
+    const child = repo("app@b", { workingCopyId: "child" });
+    useReposStore.setState({ repos: [parent, child], loaded: true });
+    await render(node(parent, [node(child)]), []);
+    expect(rowFor(child.name).checked).toBe(true);
+    useReposStore.setState({ repos: [parent, { ...child, workingCopyId: "replacement" }] });
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("stops between waves after a tenant switch (switch back: %s)", async (switchBack) => {
+    const tenant = getTenant();
+    let release!: (response: ReturnType<typeof ok>) => void;
+    raw.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const child = repo("app@b");
+    await render(node(repo("app@a"), [node(child)]), [sess("s1", child.name)]);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+    try {
+      setTenant("different-workspace");
+      if (switchBack) setTenant(tenant);
+      await act(async () => release(ok()));
+      expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+      expect(closeSessionPanes).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      setTenant(tenant);
+    }
+  });
+
   it("安全な行だけ既定でチェックが入り、要確認は空、不可は触れない", async () => {
     await render(
       node(repo("app@a"), [
