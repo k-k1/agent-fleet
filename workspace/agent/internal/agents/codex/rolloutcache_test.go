@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -73,11 +74,11 @@ func TestRolloutResumeEqualsWholeParse(t *testing.T) {
 	writeRollout(t, path, tail)
 	got := snapshotOf(t, path)
 
-	lines, err := rolloutLines(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _, _, _ := parseRolloutFull(lines)
+	want, _, _, _ := parseRolloutFull(bytes.Split(bytes.TrimSpace(data), []byte("\n")))
 	sameTurns(t, got, want, "resumed parse")
 	// The output attached to the call parsed in the EARLIER chunk — the whole point of
 	// keeping the parser rather than its result.

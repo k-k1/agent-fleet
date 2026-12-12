@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,8 +126,11 @@ func parseRolloutFull(lines [][]byte) ([]transcript.Turn, []transcript.Task, []t
 // measured 3.9 s of CPU for a 94 KB answer (2026-09-05). Re-opening such a session took
 // seconds, and the polls behind it kept the Agent busy the rest of the time.
 type rolloutParser struct {
-	turns []transcript.Turn
-	tasks []transcript.Task
+	rolloutHistory
+	threadID string
+	base     *historyBase
+	prefix   *rolloutHistory
+	tasks    []transcript.Task
 
 	cwd, branch, model, effort, mode string
 	// The rollout turn currently open (task_started … task_complete). Every displayable
@@ -198,14 +202,30 @@ func (p *rolloutParser) feed(ln []byte) {
 	}
 	switch ev.Type {
 	case "session_meta":
-		p.cwd, p.branch = metaContext(ev.Payload)
+		var meta struct {
+			ID   string       `json:"id"`
+			Base *historyBase `json:"history_base"`
+			Cwd  string       `json:"cwd"`
+			Git  struct {
+				Branch string `json:"branch"`
+			} `json:"git"`
+		}
+		if json.Unmarshal(ev.Payload, &meta) == nil {
+			p.cwd, p.branch = meta.Cwd, meta.Git.Branch
+			if i == 0 {
+				p.threadID, p.base = meta.ID, meta.Base
+			}
+		}
 	case "turn_context":
 		// turn_context also carries turn_id, and it can appear WITHOUT a task_started
 		// (settings applied between turns), so it is the fallback anchor source — but
 		// never the primary: it repeats more often than turns do (measured: 19 turn_context
 		// vs 15 task_started in one rollout).
-		if id := payloadTurnID(ev.Payload); id != "" && p.curTurn == "" {
-			p.curTurn = id
+		if id := payloadTurnID(ev.Payload); id != "" {
+			p.turnIDs = append(p.turnIDs, id)
+			if p.curTurn == "" {
+				p.curTurn = id
+			}
 		}
 		// Precedes each turn; carries the model (e.g. "gpt-5.5") and reasoning effort
 		// in effect. effort is often null (default) — kept only when codex records one.
@@ -263,7 +283,8 @@ func (p *rolloutParser) feed(ln []byte) {
 			// task_started opens the turn every following item belongs to (measured: it
 			// precedes the user prompt's response_item), so the anchor is set here and
 			// stays until the next one.
-			if id := taskStartedTurnID(ev.Payload); id != "" {
+			if id := payloadTurnID(ev.Payload); id != "" {
+				p.turnIDs = append(p.turnIDs, id)
 				p.curTurn = id
 			}
 			p.noteLifecycle("task_started", ev.Timestamp)
@@ -388,14 +409,24 @@ func (p *rolloutParser) noteTurnError(payload json.RawMessage, ts string, idx in
 // (terminalSince); an open question asked before it is left in the transcript as an
 // unanswered block. Zero applies no bound.
 func (p *rolloutParser) snapshot(since time.Time) ([]transcript.Turn, []transcript.Task, []transcript.Question, string) {
-	turns := cloneTurns(p.turns)
+	return p.snapshotWithPrefix(since, nil)
+}
+
+func (p *rolloutParser) snapshotWithPrefix(since time.Time, prefix []transcript.Turn) ([]transcript.Turn, []transcript.Task, []transcript.Question, string) {
+	turns := cloneTurns(prefix, p.turns)
+	if len(prefix) != 0 {
+		for i := len(prefix); i < len(turns); i++ {
+			turns[i].Idx += p.base.EndOrdinal
+		}
+	}
 	// Pending question = the open ask (openAsk). Its function_call is already in the
 	// rollout, so drop that turn from the transcript (it's surfaced interactively as pending
 	// instead) to avoid showing it twice — once answered it stays in the transcript as a
 	// normal answered question block.
 	var pending []transcript.Question
 	if id, ok := p.openAsk(); ok {
-		if ti, ok := p.callTurn[id]; ok && len(turns[ti].Parts) > 0 && askedSince(turns[ti].TS, since) {
+		if ti, ok := p.callTurn[id]; ok && len(p.turns[ti].Parts) > 0 && askedSince(p.turns[ti].TS, since) {
+			ti += len(prefix)
 			pending = turns[ti].Parts[0].Questions
 			turns = append(turns[:ti], turns[ti+1:]...)
 		}
@@ -441,9 +472,8 @@ func terminalSince(m session.Meta) time.Time {
 // into the cached parse: /messages rewrites each userfile part's paths in place
 // (resolveUserFiles) and removes parts (hidePendingInteraction). Sharing the slices would
 // make those edits permanent — and cumulative, poll after poll.
-func cloneTurns(in []transcript.Turn) []transcript.Turn {
-	out := make([]transcript.Turn, len(in))
-	copy(out, in)
+func cloneTurns(prefix, local []transcript.Turn) []transcript.Turn {
+	out := slices.Concat(prefix, local)
 	for i := range out {
 		parts := make([]transcript.Part, len(out[i].Parts))
 		copy(parts, out[i].Parts)
@@ -558,20 +588,6 @@ func parseQuestions(payload json.RawMessage) []transcript.Question {
 		return []transcript.Question{one}
 	}
 	return nil
-}
-
-// metaContext pulls the working dir and git branch from a session_meta payload.
-func metaContext(payload json.RawMessage) (cwd, branch string) {
-	var m struct {
-		Cwd string `json:"cwd"`
-		Git struct {
-			Branch string `json:"branch"`
-		} `json:"git"`
-	}
-	if json.Unmarshal(payload, &m) != nil {
-		return "", ""
-	}
-	return m.Cwd, m.Git.Branch
 }
 
 // turnModel pulls the model name and reasoning effort from a turn_context payload.
@@ -1576,37 +1592,6 @@ func compactedText(payload json.RawMessage) string {
 	return transcript.CapOutput(sb.String())
 }
 
-// rolloutLines reads a rollout and returns its non-blank lines — the input every parser
-// here takes. Shared by readTranscript and ResolveForkAt so the two never disagree about
-// which lines exist.
-func rolloutLines(path string) ([][]byte, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var lines [][]byte
-	for _, ln := range strings.Split(string(b), "\n") {
-		if strings.TrimSpace(ln) != "" {
-			lines = append(lines, []byte(ln))
-		}
-	}
-	return lines, nil
-}
-
-// taskStartedTurnID returns the turn id an event_msg/task_started payload opens, or ""
-// for any other event. This id is codex's own unit of "one exchange" and the currency of
-// `thread/fork`'s lastTurnId (docs/log/55 §55.2).
-func taskStartedTurnID(payload json.RawMessage) string {
-	var p struct {
-		Type   string `json:"type"`
-		TurnID string `json:"turn_id"`
-	}
-	if json.Unmarshal(payload, &p) != nil || p.Type != "task_started" {
-		return ""
-	}
-	return p.TurnID
-}
-
 // payloadTurnID pulls turn_id off any payload that carries one (turn_context).
 func payloadTurnID(payload json.RawMessage) string {
 	var p struct {
@@ -1616,36 +1601,6 @@ func payloadTurnID(payload json.RawMessage) string {
 		return ""
 	}
 	return p.TurnID
-}
-
-// rolloutTurnIDs lists the rollout's turn ids in order, de-duplicated. ResolveForkAt
-// walks it to translate an anchor ("branch before THIS turn") into codex's inclusive
-// lastTurnId ("keep through THAT turn") — the previous entry.
-func rolloutTurnIDs(lines [][]byte) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, ln := range lines {
-		var ev struct {
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		if json.Unmarshal(ln, &ev) != nil {
-			continue
-		}
-		var id string
-		switch ev.Type {
-		case "event_msg":
-			id = taskStartedTurnID(ev.Payload)
-		case "turn_context":
-			id = payloadTurnID(ev.Payload)
-		}
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
 }
 
 // tokenUsage extracts the fresh-input / output / cached-read token counts from a
@@ -1793,13 +1748,13 @@ func openQuestions(path string) map[string]string {
 // path (for diagnostics). ok is always true (codex supports generic transcript); an
 // absent rollout (no conversation yet) yields nil turns, which the chat shows as empty.
 func readTranscript(m session.Meta) (agents.TranscriptData, bool) {
-	td, _ := readTranscriptFresh(m)
+	td, _ := readTranscriptFresh(m, true)
 	return td, true
 }
 
-// readTranscriptFresh is readTranscript that also reports whether the turns reflect the whole
-// rollout (false: a read failed and a cached parse was served, or there is no rollout).
-func readTranscriptFresh(m session.Meta) (agents.TranscriptData, bool) {
+// readTranscriptFresh reports whether every requested segment could be read.
+// Accounting must see only local turns, even after a mirror read cached the prefix.
+func readTranscriptFresh(m session.Meta, includeHistory bool) (agents.TranscriptData, bool) {
 	slot := session.UUID(m.Dir, m.Name)
 	cxid := sids.Read(slot)
 	compacting := isCompacting(m)
@@ -1810,10 +1765,16 @@ func readTranscriptFresh(m session.Meta) (agents.TranscriptData, bool) {
 		if _, open := p.openAsk(); open {
 			since = terminalSince(m) // only when there is a question to bound: it runs tmux
 		}
-		td.Turns, td.Tasks, td.Pending, td.Mode = p.snapshot(since)
+		var prefix rolloutHistory
+		if includeHistory {
+			var ok bool
+			prefix, ok = p.inherited(slot)
+			td.MissingPrefix = !ok
+		}
+		td.Turns, td.Tasks, td.Pending, td.Mode = p.snapshotWithPrefix(since, prefix.turns)
 	})
 	managedEnrich(m, &td)
-	return td, fresh
+	return td, fresh && !td.MissingPrefix
 }
 
 // rolloutCompletedAfter reports whether codex recorded the end of the current turn —

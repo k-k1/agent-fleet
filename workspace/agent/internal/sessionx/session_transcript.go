@@ -422,8 +422,18 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	window := genericMessageWindow
 	if td.StepIndexed {
 		window = stepIndexedMessageWindow
+	} else if td.MissingPrefix {
+		// Keep incremental reads cheap while a parent is unavailable. Once
+		// it returns, the tagged cursor exceeds the total and resets the
+		// window instead of skipping the first page of inherited messages.
+		if since, _ := strconv.Atoi(query.Get("since")); since >= forkPreviewCursor {
+			query.Set("since", strconv.Itoa(since-forkPreviewCursor))
+		}
 	}
 	turns, cursor, firstLine, reset, hasMore := window(all, query, alive)
+	if td.MissingPrefix && !td.StepIndexed && cursor > 0 {
+		cursor += forkPreviewCursor
+	}
 	// userfile parts exist here too (codex imagegen's generated file) — map their
 	// paths browse-root-relative so the Console's shared-files panel can open them.
 	resolveUserFiles(turns)
