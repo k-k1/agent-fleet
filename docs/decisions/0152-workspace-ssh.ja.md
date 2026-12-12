@@ -37,3 +37,9 @@ Claude Code Desktop は SSH 経由でヘルパーと Claude Code を導入し、
 - **ACP または MCP。** AF の既存会話を続け、ライフサイクルと承認を使うのに適している。Workspace のファイルシステムやツールをデスクトップから使う用途には別の連携が要る。
 - **Workspace Agent 内の SSH エンドポイント、または非公開のデーモン。** 互換性検証で SFTP、コマンド、ターミナル、ソケットの要件を確かめてから選ぶ。保守されているサーバー実装と必要な権限を評価する。設計上は、Workspace 内の専用エンドポイントに Agent 経由でのみ到達する。
 - **製品の範囲。** プレビューが通れば Workspace へのアクセス機能を提供できる。一般的な Remote-SSH IDE 対応、自動起動、ベンダーの会話を AF に取り込む機能は、それぞれ製品判断を要する。デプロイメントでの確認が通り、AF のファイルや計算資源への繰り返し利用が見えたときに正式提供を判断する。
+
+## 追記（2026-12-12）— 既存の EC2 single サンドボックスを最初に使う
+
+Docker の段階では既存の非本番 `ec2-single` デプロイメントを使う。Docker Compose 上で `docker` ランタイムが動き、デスクトップアプリから実際の HTTPS 入口に接続できる。まず非公開の標準 SSH ホストで基準を取り、AF の中継は `ec2-single` 上の使い捨て Workspace と合成リポジトリで検証する。プロトタイプが対応した段階で、メンバーとテナントの分離、失効、監査イベント、自動停止、強制停止もそこで確認する。ホストの管理は Systems Manager を使い、中継には既存の HTTPS 入口を使う。開発ビルドの適用前に現在のイメージと Compose 設定を記録し、戻し方を確認する。 [EC2 single のデプロイメント](../../guide/operate/aws-ec2-single.ja.md) · [ランタイムの種類](../../guide/ref/deploy-targets.ja.md)
+
+`ecs-ec2` に対応する際は、そのランタイムでも一連の検証を繰り返す。ロードバランサーと Service Connect を通る接続の寿命、別スロットへの Workspace の交換、Control Plane が複数ある場合のレプリカ間での失効を含める。Docker の結果で Docker プレビューの判断を進められる。 [ECS のアーキテクチャ](../../guide/operate/aws-ecs/overview.ja.md)
