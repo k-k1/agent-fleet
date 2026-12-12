@@ -24,7 +24,7 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 | Personal mode で Google OAuth クライアントを作ります | Google は、プロジェクトを Personal mode に設定したアカウントだけをサインインで通します |
 | その名前とクライアントを `.env` に書きます | Control Plane が Google でサインインさせ、アドレスを許可リストと照らし合わせます |
 
-同梱の Caddy は使いません。TLS は Tailscale が終端します。Console の待ち受けは今までどおりループバックだけです。ワークスペース用には、docker0 のアドレスに 2 つ目の待ち受けを作ります（手順 2）。
+同梱の Caddy は止めておきます。Caddy の仕事は公開の名前の TLS だけで、ここでは Tailscale が TLS を終端するためです。Console の待ち受けは今までどおりループバックだけです。ワークスペース用には、docker0 のアドレスに 2 つ目の待ち受けを作ります（手順 2）。
 
 ## Serve と Funnel の選び方
 
@@ -63,7 +63,7 @@ Personal mode の意味は次のとおりです。
 
 ## 2. デプロイメントを準備する
 
-[公開リリースから始める](install.ja.md#1-公開リリースから始める) の手順に、次のように答えます。**最後の起動の提案には「いいえ」と答えます**（`docker compose up -d` だと同梱の Caddy も起動するためです）。
+[公開リリースから始める](install.ja.md#1-公開リリースから始める) の手順に、次のように答えます。**最後の起動の提案には「いいえ」と答えます。** 下の override を置く前に起動すると、Caddy も一緒に起動するためです。
 
 | 質問 | 答え |
 |---|---|
@@ -72,6 +72,16 @@ Personal mode の意味は次のとおりです。
 | 最初の管理者と、サインインできる人 | 自分のアドレス（手順 1 のアカウント） |
 
 [手動インストール](install.ja.md#手動インストール) なら、その 1〜5 を行い、`docker compose up -d` の前で止めます。どちらの場合も、インストーラーが作るキー（`AF_MASTER_KEY`、`AF_COOKIE_SECRET`、`DOCKER_GID`、`DATA_DIR`）は生成されたまま使います。
+
+デプロイ用のディレクトリ（`docker-compose.yml` と同じ場所）に `docker-compose.override.yml` を作り、Caddy が名前を指定したときだけ起動するようにします。
+
+```yaml
+services:
+  caddy:
+    profiles: ["caddy"]
+```
+
+Compose はこのファイルを自動で読むので、ふつうの `docker compose up -d` でも、リリース後の `update.sh` でも Caddy は起動しません。`COMPOSE_FILE` を設定しているなら、そこにも override を加えます。
 
 続けて、`.env` の次のキーを確かめます。
 
@@ -97,13 +107,14 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Control Plane と Tailscale を起動する
 
-同梱の Caddy は起動せず、Control Plane だけを起動します。
+デプロイメントを起動します。手順 2 の override があるので、起動するのは Control Plane だけです。
 
 ```sh
-docker compose up -d cp
+docker compose up -d
+docker compose ps          # cp only, no caddy
 ```
 
-`.env` を変えて再起動するときも、いつも `docker compose up -d cp` を使います。続けて、tailnet に公開します。
+続けて、tailnet に公開します。
 
 ```sh
 tailscale serve --bg http://127.0.0.1:8099
@@ -139,7 +150,7 @@ Funnel では、同じ端末でも Console は開けますが、インターネ�
 
 ### ワークスペースが Control Plane に届かない
 
-手順 2 の 2 つの `AF_CP_INTERNAL_*` キーが設定されているか、設定したあとでワークスペースを停止・起動したかを確かめます（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。そのページは `docker compose up -d` で再起動しますが、ここでは `docker compose up -d cp` を使います。そうしないと同梱の Caddy も起動します。
+手順 2 の 2 つの `AF_CP_INTERNAL_*` キーが設定されているか、設定したあとでワークスペースを停止・起動したかを確かめます（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。
 
 ## 公開をやめる
 

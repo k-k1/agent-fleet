@@ -25,7 +25,7 @@ Tailscale gives the host an HTTPS name, and a Google OAuth client in Personal mo
 | Create a Google OAuth client in Personal mode | Google lets only the account that set the project up in Personal mode through its sign-in |
 | Write that name and the client into `.env` | The Control Plane signs you in with Google and checks your address against the allowlist |
 
-The bundled Caddy is not used: Tailscale terminates TLS. The Console's listener stays on loopback only; workspaces get a second listener on the docker0 address (step 2).
+The bundled Caddy is switched off: its only job is TLS for a public name, and Tailscale terminates TLS here. The Console's listener stays on loopback only; workspaces get a second listener on the docker0 address (step 2).
 
 ## Serve or Funnel
 
@@ -64,7 +64,7 @@ If other people will use this deployment from the start, skip Personal mode and 
 
 ## 2. Prepare the deployment
 
-Follow [Start from a published release](install.md#1-start-from-a-published-release) with these answers, and **decline its offer to start** (`docker compose up -d` would also start the bundled Caddy):
+Follow [Start from a published release](install.md#1-start-from-a-published-release) with these answers, and **decline its offer to start**: the override below has to be in place before the first start, or Caddy starts with it.
 
 | Question | Answer |
 |---|---|
@@ -73,6 +73,16 @@ Follow [Start from a published release](install.md#1-start-from-a-published-rele
 | The first administrator, and who may sign in | Your address: the account from step 1 |
 
 With [Manual installation](install.md#manual-installation), do its steps 1–5 and stop before `docker compose up -d`. Either way the installer's own keys (`AF_MASTER_KEY`, `AF_COOKIE_SECRET`, `DOCKER_GID`, `DATA_DIR`) stay as generated.
+
+In the deployment directory (next to `docker-compose.yml`), create `docker-compose.override.yml` so that Caddy starts only when asked for by name:
+
+```yaml
+services:
+  caddy:
+    profiles: ["caddy"]
+```
+
+Compose reads this file on its own, so a plain `docker compose up -d`, and `update.sh` after a release, leave Caddy off. If you set `COMPOSE_FILE`, list the override in it too.
 
 Then check these keys in `.env`:
 
@@ -98,13 +108,14 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 
 ## 3. Start the Control Plane and Tailscale
 
-Start only the Control Plane, without the bundled Caddy:
+Start the deployment. With the override from step 2, only the Control Plane starts:
 
 ```sh
-docker compose up -d cp
+docker compose up -d
+docker compose ps          # cp only, no caddy
 ```
 
-Use `docker compose up -d cp` whenever you restart it after changing `.env`. Then expose it on your tailnet:
+Then expose it on your tailnet:
 
 ```sh
 tailscale serve --bg http://127.0.0.1:8099
@@ -140,7 +151,7 @@ With Funnel, the same device opens the Console anyway, but over the internet: Fu
 
 ### Workspaces cannot reach the Control Plane
 
-Check that the two `AF_CP_INTERNAL_*` keys from step 2 are set and that you stopped and started the workspace after setting them ([Restore workspace access to the Control Plane](workspace-listener.md)). That page restarts with `docker compose up -d`; here use `docker compose up -d cp`, or the bundled Caddy starts too.
+Check that the two `AF_CP_INTERNAL_*` keys from step 2 are set and that you stopped and started the workspace after setting them ([Restore workspace access to the Control Plane](workspace-listener.md)).
 
 ## Stop exposing it
 
