@@ -164,7 +164,7 @@ describe("the admin's featured card", () => {
     expect(text()).toContain("members see the list only once it is turned on");
     expect(text()).not.toContain("Members see the new list");
     await click(document.querySelector('.mcp-featured-acts input[type="checkbox"]') as HTMLElement);
-    expect(text()).toContain("nothing is fetched or applied until it is turned on");
+    expect(text()).toContain("nothing is fetched or applied automatically until it is turned on. You can still apply a list fetched earlier.");
     // The applied list is counted as remotes and not called what members see.
     expect(document.querySelector('[data-testid="mcp-featured-held"]')?.textContent).toMatch(/^1 remotes/);
     expect(document.querySelector(".mcp-featured-facts dt")?.textContent).toBe("Applied list");
@@ -205,7 +205,7 @@ describe("the featured list's own switch", () => {
     await click(button("Apply this list"));
     expect(text()).toContain("The featured list is turned off on this deployment, so members see it only once it is turned on.");
     await click(document.querySelector('.mcp-featured-acts input[type="checkbox"]') as HTMLElement);
-    expect(text()).toContain("The featured list is turned off on this deployment, so nothing is fetched or applied until it is turned on.");
+    expect(text()).toContain("The featured list is turned off on this deployment, so nothing is fetched or applied automatically until it is turned on. You can still apply a list fetched earlier.");
     expect(text()).not.toContain("The catalog is turned off");
   });
 
