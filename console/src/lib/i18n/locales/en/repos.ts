@@ -467,6 +467,8 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.del.done": "Deleted {count} working copies",
   "rp.del.row_done": "Deleted.",
   "rp.del.row_failed": "Delete failed: {err}",
+  "rp.del.copy_changed": "The working copy or its branch changed or disappeared. Reopen the delete dialog to review the current list.",
+  "rp.del.workspace_changed": "The workspace changed. Reopen the delete dialog in the current workspace.",
   "rp.del.kept_sessions_failed": "kept, because its sessions could not be cleared: {err}",
   "rp.del.session_failed_generic": "could not clear session {name}",
   "rp.del.branch_failed": "branch {branch} could not be deleted: {err}",

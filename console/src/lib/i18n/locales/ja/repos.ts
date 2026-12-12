@@ -465,6 +465,8 @@ export const repos = {
   "rp.del.done": "作業ディレクトリ {count} 件を削除しました",
   "rp.del.row_done": "削除しました。",
   "rp.del.row_failed": "削除に失敗しました: {err}",
+  "rp.del.copy_changed": "作業コピーかブランチが変更されたか、見つからなくなりました。削除画面を開き直して現在の一覧を確認してください。",
+  "rp.del.workspace_changed": "ワークスペースが切り替わりました。現在のワークスペースで削除画面を開き直してください。",
   "rp.del.kept_sessions_failed": "セッションの片付けに失敗したので、この作業ディレクトリは残しました: {err}",
   "rp.del.session_failed_generic": "セッション {name} を片付けられませんでした",
   "rp.del.branch_failed": "ブランチ {branch} は削除できませんでした: {err}",

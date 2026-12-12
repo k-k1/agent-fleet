@@ -16,7 +16,8 @@ vi.mock("../sharing/ShareCreateModal.tsx", () => ({
 }));
 
 const { SessionModals } = await import("./SessionModals.tsx");
-const { useSessionUI } = await import("./ui.ts");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { MENU_DIALOGS, useSessionUI } = await import("./ui.ts");
 const { spacesOwner } = await import("../spaces/store.ts");
 
 let root: Root;
@@ -26,11 +27,11 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root.render(<SessionModals />));
+  await act(async () => root.render(<ToastProvider><SessionModals /></ToastProvider>));
 });
 afterEach(() => {
   act(() => {
-    for (const which of ["share", "memberHandoff", "recreateWorktree", "ssmLogin"] as const) useSessionUI.getState().dismiss(which);
+    for (const which of MENU_DIALOGS) useSessionUI.getState().dismiss(which);
   });
   act(() => root.unmount());
   host.remove();
