@@ -241,6 +241,13 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     useSettingsUI.getState().openTenantSettings("members", { slug: n.payload.tenantSlug, userKey: n.target.id });
     return { opened: true };
   }
+  // An admin notice that a catalog version the tenant's definitions are pinned to is gone (ADR 0150,
+  // #6081 part 5b): open that tenant's MCP servers, where the pinned rows show it and offer adopting
+  // a newer version.
+  if (n.kind === "mcp-catalog-version-deleted" && typeof n.payload.tenantSlug === "string" && n.payload.tenantSlug) {
+    useSettingsUI.getState().openTenantSettings("mcp", { slug: n.payload.tenantSlug });
+    return { opened: true };
+  }
   // A notification of the retired memory review (ADR 0130 decision 2) leads to the change list.
   if (n.kind === "memory-review") {
     openMemoryView("changes");

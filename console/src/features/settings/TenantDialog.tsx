@@ -33,6 +33,7 @@ export function TenantDialog() {
   const closeTenantSettings = useSettingsUI((s) => s.closeTenantSettings);
   const tenantSection = useSettingsUI((s) => s.tenantSection);
   const memberTarget = useSettingsUI((s) => s.tenantMemberTarget);
+  const slugTarget = useSettingsUI((s) => s.tenantSlugTarget);
   const [section, setSection] = useState(
     TENANT_SCOPE_SECTIONS.includes(tenantSection) ? tenantSection : "signin",
   );
@@ -84,6 +85,17 @@ export function TenantDialog() {
     setEntered(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new target only
   }, [memberTarget]);
+  // A notification that links to a tenant's section (no member): show that tenant in that section,
+  // and step past the rail on a phone. The section is set here too, for a dialog already showing it
+  // for another tenant, where the section effect above does not run.
+  useEffect(() => {
+    if (!slugTarget) return;
+    setSlug(slugTarget.slug);
+    if (TENANT_SCOPE_SECTIONS.includes(tenantSection)) setSection(tenantSection);
+    setMember(null);
+    setEntered(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new target only
+  }, [slugTarget]);
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
   // the rail's, so it is popped first.
   useBackClose(() => setMember(null), !!member);

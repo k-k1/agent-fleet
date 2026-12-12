@@ -162,6 +162,7 @@ func TestWakeRetryRecoversAfterQuotaClears(t *testing.T) {
 		}
 		sc.tickAt(t.Context(), e.slot.Add(time.Minute))
 		e.wantSpent()
+		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
 			t.Fatalf("starts = %d, want one after quota cleared", e.rt.starts.Load())
 		}
@@ -215,6 +216,7 @@ func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
 				}
 				sc.tickAt(ctx, e.slot.Add(time.Minute))
 				e.wantSpent()
+				assertWakeNotifications(t, e.st, e.wake)
 				if e.rt.starts.Load() != 1 {
 					t.Fatal("did not start after the lifecycle operation finished")
 				}
@@ -230,6 +232,7 @@ func TestWakeCatchesUpOnFirstAttemptAfterRetryWindow(t *testing.T) {
 		e.blocker.running.Store(false)
 		e.scheduler(e.mgr).tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
 		e.wantSpent()
+		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
 			t.Fatal("a late first attempt must still wake the workspace")
 		}
@@ -245,11 +248,13 @@ func TestWakeRetryExhausts(t *testing.T) {
 		sc.tickAt(t.Context(), e.slot.Add(attempt))
 		if i+1 < len(attempts) {
 			e.pending(attempts[i+1], "skipped_quota")
+			assertWakeNotifications(t, e.st, e.wake)
 		}
 	}
 	e.wantSpent()
 	e.blocker.running.Store(false)
 	e.restart().tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
+	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
 		t.Fatalf("starts = %d after exhausting the quota retries", e.rt.starts.Load())
 	}
@@ -262,6 +267,7 @@ func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 	e.blocker.running.Store(false)
 	e.restart().tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
 	e.wantSpent()
+	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
 		t.Fatal("a restart after the deadline started an expired retry")
 	}
@@ -289,7 +295,9 @@ func TestExplicitStopCancelsPendingWakeRetry(t *testing.T) {
 	sc.tickAt(t.Context(), e.slot.Add(time.Minute))
 	// A scheduler may already have listed this attempt before Stop acquired the fence.
 	sc.fireOne(t.Context(), stale, e.slot.Add(time.Minute))
+	sc.fireOne(t.Context(), stale, e.slot.Add(scheduleRetryWindow))
 	e.wantSpent()
+	assertWakeNotifications(t, e.st, e.wake)
 	if e.rt.starts.Load() != 0 {
 		t.Fatal("a stale retry undid the explicit stop")
 	}
@@ -340,6 +348,7 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 		t.Fatal("retry did not return")
 	}
 	e.restart().tickAt(ctx, e.slot.Add(3*time.Minute))
+	assertWakeNotifications(t, e.st, e.wake)
 	ws, ok, err := e.st.GetWorkspaceByMembership(ctx, e.ws.MembershipID)
 	if err != nil || !ok || ws.State != "stopped" || e.rt.running.Load() || e.rt.starts.Load() != 1 {
 		t.Fatalf("stop lost to retry: state=%s running=%v starts=%d err=%v", ws.State, e.rt.running.Load(), e.rt.starts.Load(), err)

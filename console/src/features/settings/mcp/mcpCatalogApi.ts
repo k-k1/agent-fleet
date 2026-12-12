@@ -15,6 +15,10 @@ import type {
   CatalogSearch,
   CatalogStatus,
   CatalogVerdict,
+  CatalogConfirmRefusal,
+  DistributeAnswer,
+  DistributeRequest,
+  IssuerConfirmAnswer,
 } from "./mcpCatalogWire.ts";
 
 export const getCatalogInfo = (): Promise<Reply<CatalogInfo> | null> => api("api/mcp-catalog");
@@ -43,3 +47,25 @@ export const getCatalogPolicy = (slug: string): Promise<Reply<CatalogPolicyWire>
 
 export const putCatalogPolicy = (slug: string, policy: CatalogPolicy): Promise<Reply<CatalogPolicyWire> | null> =>
   apiJSON(`api/admin/tenants/${encodeURIComponent(slug)}/mcp-catalog-policy`, "PUT", { policy });
+
+/** The status of the tenant's definitions pinned to a catalog entry, from the daily check. */
+export const getTenantCatalogStatus = (slug: string): Promise<Reply<CatalogStatus> | null> =>
+  api(`api/admin/tenants/${encodeURIComponent(slug)}/mcp-catalog/status`);
+
+/** Distributes a catalog entry to the tenant, or adopts a version into a pinned definition. The
+ *  Control Plane reads the Registry and mcporigin again and runs the connection test in the
+ *  administrator's workspace; an entry that needs a confirmation answers 409 mcp_catalog_confirm. */
+export const distributeFromCatalog = (slug: string, body: DistributeRequest): Promise<DistributeAnswer | CatalogConfirmRefusal | null> =>
+  apiJSON(`api/admin/tenants/${encodeURIComponent(slug)}/mcp-catalog/distribute`, "POST", body);
+
+/** Moves a pinned tenant definition to the issuer the administrator's own connection test selects. */
+export const confirmTenantCatalogIssuer = (
+  slug: string,
+  id: string,
+  issuer: string,
+  confirm?: string,
+): Promise<IssuerConfirmAnswer | CatalogConfirmRefusal | null> =>
+  apiJSON(`api/admin/tenants/${encodeURIComponent(slug)}/mcp-servers/${encodeURIComponent(id)}/catalog-issuer`, "POST", {
+    issuer,
+    ...(confirm ? { confirm } : {}),
+  });

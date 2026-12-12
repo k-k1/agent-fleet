@@ -420,7 +420,8 @@ func checkMCPServerTenantDeleteOrder(t *testing.T, st *SQL) {
 
 // checkMCPServerCatalogRef checks the catalog reference columns against each dialect's own
 // migrations: a create stores them, an update never takes them from the caller, and an update
-// that would move the URL, the auth or the OAuth issuer is refused with nothing written.
+// that would move the URL, the auth, the member-credential choice or the OAuth issuer is refused
+// with nothing written, while metadata edits and removing the registered client still save.
 func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 	t.Helper()
 	ctx := context.Background()
@@ -456,10 +457,11 @@ func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 		t.Fatalf("an update wrote or lost the reference: %+v", got)
 	}
 	for name, edit := range map[string]func(*MCPServerRow){
-		"url":       func(r *MCPServerRow) { r.URL = "https://y.example/mcp" },
-		"url bytes": func(r *MCPServerRow) { r.URL = "https://X.example/mcp" },
-		"auth":      func(r *MCPServerRow) { r.Auth = "" },
-		"issuer":    func(r *MCPServerRow) { r.OAuthIssuer = "https://as.example/realm/" },
+		"url":         func(r *MCPServerRow) { r.URL = "https://y.example/mcp" },
+		"url bytes":   func(r *MCPServerRow) { r.URL = "https://X.example/mcp" },
+		"auth":        func(r *MCPServerRow) { r.Auth = "" },
+		"issuer":      func(r *MCPServerRow) { r.OAuthIssuer = "https://as.example/realm/" },
+		"user secret": func(r *MCPServerRow) { r.UserSecret = !r.UserSecret },
 	} {
 		moved := row
 		edit(&moved)
@@ -470,8 +472,44 @@ func checkMCPServerCatalogRef(t *testing.T, st *SQL) {
 			t.Errorf("%s change touched the reference: %+v", name, got)
 		}
 	}
-	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.URL != row.URL || got.Auth != "oauth" || got.OAuthIssuer != row.OAuthIssuer {
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.URL != row.URL || got.Auth != "oauth" || got.OAuthIssuer != row.OAuthIssuer || got.UserSecret != row.UserSecret {
 		t.Fatalf("a refused save was stored: %+v", got)
+	}
+
+	// Positive controls: metadata and the removal of the registered client are not the pin's.
+	meta := row
+	meta.Label, meta.Enabled, meta.Targets = "metadata", false, "session"
+	if err := st.UpdateMCPServer(ctx, meta); err != nil {
+		t.Fatalf("metadata save of a pinned row: %v", err)
+	}
+	noClient := meta
+	noClient.OAuthIssuer, noClient.OAuthClientID = "", ""
+	if err := st.UpdateMCPServer(ctx, noClient); err != nil {
+		t.Fatalf("removing the registered client of a pinned row: %v", err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-1"); got.Label != "metadata" || got.OAuthClientID != "" || got.Catalog != ref {
+		t.Fatalf("allowed saves: %+v", got)
+	}
+
+	// A pin without OAuth: the member-credential choice is the pin's too.
+	plainRef := MCPServerCatalog{Registry: "https://registry.example", Name: "io.example/y", Version: "1.0.0",
+		URL: "https://y.example/mcp", NoOAuth: true, PinGen: 1}
+	plain := MCPServerRow{ID: "ref-2", TenantID: tn.ID, Name: "y", Transport: "http", URL: plainRef.URL, Catalog: plainRef}
+	if err := st.CreateMCPServer(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	flipped := plain
+	flipped.UserSecret = true
+	if err := st.UpdateMCPServer(ctx, flipped); !errors.Is(err, ErrMCPServerCatalogPinned) {
+		t.Fatalf("member-credential change of a no-OAuth pin: %v", err)
+	}
+	relabeled := plain
+	relabeled.Label = "plain metadata"
+	if err := st.UpdateMCPServer(ctx, relabeled); err != nil {
+		t.Fatalf("metadata save of a no-OAuth pin: %v", err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "ref-2"); got.UserSecret || got.Label != "plain metadata" {
+		t.Fatalf("no-OAuth pin after saves: %+v", got)
 	}
 }
 

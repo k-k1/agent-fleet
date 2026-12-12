@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -610,6 +612,30 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 			t.Errorf("%s: row %v %+v", name, ok, r)
 		}
 	}
+	// A tenant's administrator reads the pool's rows of its own pins only: a's two admitted
+	// versions, b's one, and nothing for a version the pool does not hold.
+	held := func(tenantID string) []string {
+		t.Helper()
+		m, err := st.TenantMCPCatalogStatus(ctx, tenantID, catalogKey("").Registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for k := range m {
+			out = append(out, k.Name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if got := held(a.ID); !slices.Equal(got, []string{catalogKey("mid").Name, catalogKey("old").Name}) {
+		t.Errorf("tenant a holds %v", got)
+	}
+	if got := held(b.ID); !slices.Equal(got, []string{catalogKey("old").Name}) {
+		t.Errorf("tenant b holds %v", got)
+	}
+	if m, err := st.TenantMCPCatalogStatus(ctx, a.ID, "https://registry.other.example"); err != nil || len(m) != 0 {
+		t.Errorf("another registry: %v %v", m, err)
+	}
 	if made, full, err := st.TrackTenantMCPCatalogVersions(ctx, catalogKey("").Registry, 2000, 2); err != nil || made != 0 || !full {
 		t.Fatalf("past the bound: made %d, full %v: %v", made, full, err)
 	}
@@ -656,6 +682,20 @@ func checkMCPCatalogTenantTracking(t *testing.T, st *SQL) {
 		if _, ok := catalogRow(t, st, catalogKey(name)); ok != want {
 			t.Errorf("after the deletes, %s: row %v", name, ok)
 		}
+	}
+	// A member's claim makes a row for a version tenant a pins that the pool does not hold: not the
+	// tenant's to read.
+	def(a.ID, "a-claimed", "claimed", "2026-12-09T00:00:00Z")
+	if _, _, err := st.ClaimMCPCatalogStatus(ctx, "m-track", a.ID, []MCPCatalogStatusKey{catalogKey("claimed")}, 1000, 0, roomy); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalogRow(t, st, catalogKey("claimed")); !ok {
+		t.Fatal("the claim made no row")
+	}
+	if m, err := st.TenantMCPCatalogStatus(ctx, a.ID, catalogKey("").Registry); err != nil {
+		t.Fatal(err)
+	} else if _, ok := m[catalogKey("claimed")]; ok {
+		t.Error("the tenant reads a row only a member's claim made")
 	}
 }
 

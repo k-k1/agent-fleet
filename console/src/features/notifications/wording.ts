@@ -1,5 +1,6 @@
 import { t, type MsgKey } from "../../lib/i18n/index.ts";
 import { phaseKey } from "../../lib/bootPhase.ts";
+import { DATETIME_FULL, fmtDateTime } from "../../lib/intl.ts";
 
 // Row headings for the notification center. Every kind wording() handles must appear here too: a
 // missing kind renders the raw identifier (`handoff-offer`) in the row instead of a translation,
@@ -21,6 +22,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "schedule-failed": "noti.kind_schedule_failed",
   "schedule-skipped": "noti.kind_schedule_skipped",
   "schedule-result": "noti.kind_schedule_result",
+  "watch-wake-failed": "notif.watch_wake_failed.title",
   "carried-interaction": "noti.kind_carried_interaction",
   "stop-after-turn": "noti.kind_stop_after_turn",
   "spend-budget": "noti.kind_spend_budget",
@@ -74,6 +76,7 @@ export function notificationRowSubtitle(n: NotificationWordingInput): string {
   const conv = typeof n.payload.conversationTitle === "string" ? n.payload.conversationTitle : "";
   if (isMemoQueueKind(n.kind)) return memoQueueLabel(n.displayName);
   if (n.kind === "session-report" && conv) return `${n.displayName} → ${conv}`;
+  if (n.kind === "watch-wake-failed") return notificationWording(n).body;
   // arch-residue has no session, so displayName is empty and the default would leave the row
   // showing nothing but a timestamp — which is what a member saw. Clicking it opens nothing by
   // design (below), so the list of what has to be reinstalled has to be ON the row or it is
@@ -340,6 +343,17 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
         : t("notif.schedule_skipped.speech", { name: label });
     return { title, body: reason ? t("notif.schedule.body_reason", { name: label, reason }) : label, speech };
   }
+  if (n.kind === "watch-wake-failed") {
+    const title = t("notif.watch_wake_failed.title");
+    const parts: string[] = [];
+    if (typeof n.payload.at === "string" && n.payload.at) {
+      parts.push(t("notif.watch_wake_failed.at", { at: fmtDateTime(n.payload.at, DATETIME_FULL) }));
+    }
+    if (n.payload.reason === "quota") parts.push(t("notif.watch_wake_failed.quota"));
+    if (n.payload.reason === "workspace_busy") parts.push(t("notif.watch_wake_failed.busy"));
+    parts.push(t("notif.watch_wake_failed.next_start"));
+    return { title, body: parts.join(" "), speech: title };
+  }
   if (n.kind === "schedule-result") {
     // A scheduled run's result, raised because its schedule named the notification center, or
     // because it failed, or because a chosen chat connection could not take it (#1560). The
@@ -501,8 +515,8 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
   }
   // An admin notice (ADR 0150, #6081 part 5b): the daily check found a catalog version that the
   // tenant's definitions are pinned to deleted from the Registry, or gone ("missing"). The payload
-  // names up to 20 of those definitions and counts them all. It opens nothing yet: the row is the
-  // notice.
+  // names up to 20 of those definitions and counts them all. It opens the tenant's MCP servers
+  // (store.ts).
   if (n.kind === "mcp-catalog-version-deleted") {
     const entry = `${typeof n.payload.name === "string" ? n.payload.name : "?"} ${typeof n.payload.version === "string" ? n.payload.version : ""}`.trim();
     const servers = Array.isArray(n.payload.servers)

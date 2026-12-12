@@ -162,8 +162,9 @@ type ScheduleStore interface {
 	// again meanwhile (a resume, run-now, an edit that moved its time, a pause) keeps that newer
 	// booking: advanced=false. The scheduler is the only caller, so no membership scoping.
 	RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (advanced bool, err error)
-	// RecordWakeAttempt advances only the wake booking named by from. An empty nextRun disarms it.
-	RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error)
+	// RecordWakeAttempt advances only the listed booking. An empty nextRun disarms it.
+	// A failure notice is committed with the disarm and belongs to the booking's active owner.
+	RecordWakeAttempt(ctx context.Context, sch Schedule, lastRun, lastStatus, nextRun string, notice *Notification) (bool, error)
 	// CancelDueWakeSchedules removes due wake bookings, including ones waiting to retry.
 	// The caller holds the workspace lifecycle lease and fence used to start a wake.
 	CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error
@@ -460,11 +461,45 @@ func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC s
 
 // RecordWakeAttempt moves a wake's next attempt or disarms a spent wake.
 // A stale attempt cannot change the current booking or recreate a cancelled one.
-func (s *SQL) RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+func (s *SQL) RecordWakeAttempt(ctx context.Context, sch Schedule, lastRun, lastStatus, nextRun string, notice *Notification) (bool, error) {
+	if notice == nil {
+		return recordWakeAttempt(ctx, s.db, sch, lastRun, lastStatus, nextRun)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if advanced, err := recordWakeAttempt(ctx, tx, sch, lastRun, lastStatus, nextRun); err != nil || !advanced {
+		return false, err
+	}
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM membership WHERE id=? AND status='active')`, sch.MembershipID).Scan(&active); err != nil {
+		return false, err
+	}
+	n := *notice
+	n.MembershipID = sch.MembershipID
+	var inserted bool
+	if active {
+		inserted, err = insertNotification(ctx, tx, n)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if inserted && s.onNotification != nil {
+		s.onNotification(n)
+	}
+	return true, nil
+}
+
+func recordWakeAttempt(ctx context.Context, q memoQuerier, sch Schedule, lastRun, lastStatus, nextRun string) (bool, error) {
+	res, err := q.ExecContext(ctx,
 		`UPDATE schedule SET next_run=?, last_run=?, last_status=?, updated_at=?, enabled=?
-		 WHERE id=? AND session_mode='wake' AND enabled=1 AND next_run=?`,
-		nextRun, lastRun, lastStatus, lastRun, b2i(nextRun != ""), id, from)
+		 WHERE id=? AND membership_id=? AND session_mode='wake' AND enabled=1 AND next_run=?`,
+		nextRun, lastRun, lastStatus, lastRun, b2i(nextRun != ""), sch.ID, sch.MembershipID, sch.NextRun)
 	if err != nil {
 		return false, err
 	}

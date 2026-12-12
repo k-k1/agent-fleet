@@ -201,31 +201,69 @@ func TestCreateWakeLimit(t *testing.T) {
 	}
 }
 
-// A due wake row is fired once and removed, leaves no run history and notifies nobody, even
-// when the fire failed: the member never saw the row.
 func TestSchedulerFiresWakeOnceAndDeletesIt(t *testing.T) {
-	for _, status := range []string{"", statusWakeRunning, "error: boom", "skipped_quota"} {
-		st, ctx := newSchedTestStore(t)
-		sc := store.Schedule{
-			ID: "sch_w", MembershipID: "m1", TenantID: "default", SpecKind: "once", Spec: "2000-01-01T00:00:00Z",
-			TZ: "UTC", SessionMode: scheduleModeWake, WakePolicy: "wake", Enabled: true,
-			NextRun: "2000-01-01T00:00:00Z", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	for _, tc := range []struct {
+		status string
+		notify bool
+		reason string
+	}{
+		{status: statusWakeFired},
+		{status: statusWakeRunning},
+		{status: statusWakeCancelled},
+		{status: statusMembershipInactive},
+		{status: "error: runtime details", notify: true},
+		{status: "skipped_quota", notify: true, reason: "quota"},
+		{status: "skipped_stopped", notify: true, reason: "workspace_busy"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			st, ctx := newSchedTestStore(t)
+			mid := realMembership(t, st, ctx)
+			sc := store.Schedule{
+				ID: "sch_w", MembershipID: mid, TenantID: "default", SpecKind: "once", Spec: "2000-01-01T00:00:00Z",
+				TZ: "UTC", SessionMode: scheduleModeWake, WakePolicy: "wake", Enabled: true,
+				NextRun: "2000-01-01T00:00:00Z", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+			}
+			if err := st.CreateSchedule(ctx, sc); err != nil {
+				t.Fatal(err)
+			}
+			ff := &fakeFirer{status: tc.status}
+			sched := newScheduler(st, ff, time.Minute)
+			sched.tick(ctx)
+			sched.tick(ctx)
+			if len(ff.fired) != 1 {
+				t.Fatalf("fired %v, want exactly once", ff.fired)
+			}
+			if _, ok, _ := st.GetSchedule(ctx, "sch_w"); ok {
+				t.Fatal("the spent wake row was not deleted")
+			}
+			if runs, err := st.ListScheduleRuns(ctx, "sch_w", mid, 10); err != nil || len(runs) != 0 {
+				t.Fatalf("wake run history: %+v, err=%v", runs, err)
+			}
+			if tc.notify {
+				assertWakeNotifications(t, st, sc, tc.reason)
+			} else {
+				assertWakeNotifications(t, st, sc)
+			}
+		})
+	}
+}
+
+func assertWakeNotifications(t *testing.T, st *store.SQL, wake store.Schedule, reasons ...string) {
+	t.Helper()
+	notes, err := st.ListNotifications(t.Context(), wake.MembershipID, "", 10)
+	if err != nil || len(notes) != len(reasons) {
+		t.Fatalf("wake notifications = %+v, want %d, err=%v", notes, len(reasons), err)
+	}
+	for i, want := range reasons {
+		n := notes[i]
+		if n.Kind != "watch-wake-failed" || n.TargetType != "workspace" || n.TargetID != "" ||
+			n.EventID != "watch-wake-failed:"+wake.ID {
+			t.Fatalf("unexpected notification: %+v", n)
 		}
-		if err := st.CreateSchedule(ctx, sc); err != nil {
-			t.Fatal(err)
-		}
-		ff := &fakeFirer{status: status}
-		sched := newScheduler(st, ff, time.Minute)
-		sched.tick(ctx)
-		sched.tick(ctx)
-		if len(ff.fired) != 1 {
-			t.Fatalf("status %q: fired %v, want exactly once", status, ff.fired)
-		}
-		if _, ok, _ := st.GetSchedule(ctx, "sch_w"); ok {
-			t.Fatalf("status %q: the spent wake row was not deleted", status)
-		}
-		if runs, _ := st.ListScheduleRuns(ctx, "sch_w", "m1", 10); len(runs) != 0 {
-			t.Fatalf("status %q: wake fire wrote run history: %+v", status, runs)
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(n.Payload), &payload); err != nil || len(payload) != 2 ||
+			payload["at"] != wake.Spec || payload["reason"] != want {
+			t.Fatalf("wake notification payload = %s, want original time %s and reason %q, err=%v", n.Payload, wake.Spec, want, err)
 		}
 	}
 }
