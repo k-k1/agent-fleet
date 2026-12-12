@@ -460,7 +460,8 @@ func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
 	switch language {
 	case "go":
 		if validGoInstallVersion(version) {
-			activate := !validGoInstallVersion(readToolchains().Go) && !fileExecutable("/usr/local/go/bin/go")
+			selection := readToolchains().Go
+			activate := (selection == "" || selection == "system") && !fileExecutable("/usr/local/go/bin/go")
 			install = func() error {
 				if goRootFor(version) == "" {
 					if err := installGo(version); err != nil {
@@ -468,7 +469,7 @@ func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if activate {
-					return activateInstalledGo(version)
+					return activateInstalledGo(version, selection)
 				}
 				return nil
 			}
@@ -485,12 +486,12 @@ func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusAccepted, job.start(version, install))
 }
 
-func activateInstalledGo(version string) error {
+func activateInstalledGo(version, previousSelection string) error {
 	toolchainsMu.Lock()
 	defer toolchainsMu.Unlock()
 	t := readToolchains()
-	// A member can choose another version while the download is running.
-	if validGoInstallVersion(t.Go) {
+	// A member can change the starting selection while the download is running.
+	if t.Go != previousSelection {
 		return nil
 	}
 	t.Go = version

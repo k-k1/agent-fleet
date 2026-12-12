@@ -168,6 +168,16 @@ expect_set "$WORK/want2"
 expect_order "docker load" "docker tag agent-fleet/control-plane:2.0.0"
 echo "ok"
 
+echo "== case 2b: an air-gap archive with both workspace variants selects the ECS image =="
+: > "$LOG"
+VERSION=2.0.0 "$SCRIPT" --profile p2 --region us-east-1 --account 000011112222 \
+  --images-tar "$WORK/images.tar.gz" > /dev/null
+expect_order "docker load" "docker tag agent-fleet/workspace:2.0.0-ecs $H2/af-workspace:2.0.0"
+if grep -Eq '^crane |^docker tag agent-fleet/workspace:2\.0\.0 ' "$LOG"; then
+  fail "the air-gap push used the registry or the Compose image"
+fi
+echo "ok"
+
 echo "== case 3: repos missing -> fail with 20-platform guidance, no push =="
 : > "$LOG"
 rc=0

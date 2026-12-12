@@ -63,22 +63,27 @@ func TestLanguageInstallRejectsUnsupportedInputs(t *testing.T) {
 }
 
 func TestActivateInstalledGoPreservesSettings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	initial := toolchains{Go: "system", Node: "24", Timezone: "UTC"}
-	if err := saveToolchains(initial); err != nil {
-		t.Fatal(err)
-	}
-	if err := activateInstalledGo("1.27.5"); err != nil {
-		t.Fatal(err)
-	}
-	initial.Go = "1.27.5"
-	if got := readToolchains(); got != initial {
-		t.Fatalf("settings = %+v, want %+v", got, initial)
-	}
-	if err := activateInstalledGo("1.28.0"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readToolchains(); got != initial {
-		t.Fatalf("another selection was overwritten: %+v", got)
+	for _, tt := range []struct {
+		name, previous, current, want string
+	}{
+		{"fresh workspace", "", "", "1.27.5"},
+		{"workspace with previous image default", "system", "system", "1.27.5"},
+		{"another version selected during download", "system", "1.28.0", "1.28.0"},
+		{"system selected during download", "", "system", "system"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			settings := toolchains{Go: tt.current, Node: "24", Timezone: "UTC"}
+			if err := saveToolchains(settings); err != nil {
+				t.Fatal(err)
+			}
+			if err := activateInstalledGo("1.27.5", tt.previous); err != nil {
+				t.Fatal(err)
+			}
+			settings.Go = tt.want
+			if got := readToolchains(); got != settings {
+				t.Fatalf("settings = %+v, want %+v", got, settings)
+			}
+		})
 	}
 }
