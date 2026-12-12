@@ -51,7 +51,7 @@ Both use the same name, so you can switch later without changing `.env` or the O
 1. Open Google Auth Platform's Personal mode onboarding: `https://console.cloud.google.com/auth/overview/personal`
 2. Sign in with **the Google account you will sign in to Agent Fleet with**. Pick or create the project (by default it creates one named `personal-mode-app`)
 3. Choose **Web application**, and add `https://<machine>.<tailnet>.ts.net/oauth2/callback` under **Authorized redirect URIs**
-4. Create it, and copy the **client ID** and **client secret** on the spot. The secret is not shown again
+4. Accept the terms and press **Continue**. Copy the **client ID** and **client secret** on the spot. The secret is not shown again
 
 What Personal mode means:
 
@@ -84,6 +84,9 @@ services:
 
 Compose reads this file on its own, so a plain `docker compose up -d`, and `update.sh` after a release, leave Caddy off. If you set `COMPOSE_FILE`, list the override in it too.
 
+- The override is not in the backups. When you restore onto another host, copy or recreate it there before the first start
+- Moving an existing deployment that ran Caddy: remove its container with `docker compose rm -sf caddy`. `backup.sh` restarts a Caddy container that still exists, profile or not
+
 Then check these keys in `.env`:
 
 ```sh
@@ -111,8 +114,8 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 Start the deployment. With the override from step 2, only the Control Plane starts:
 
 ```sh
+docker compose config --services   # cp only: no caddy
 docker compose up -d
-docker compose ps          # cp only, no caddy
 ```
 
 Then expose it on your tailnet:
@@ -129,7 +132,7 @@ For Funnel instead, run `tailscale funnel --bg http://127.0.0.1:8099`.
 1. On a device in your tailnet, open `https://<machine>.<tailnet>.ts.net`
 2. Sign in with Google using the account from step 1. You land in the Console as the deployment administrator
 3. Add your own address to the `default` tenant as a member, as in [Add your first members](install.md#5-add-your-first-members). Invite-only provisioning lets nobody, not even you, start a workspace before that
-4. Start a workspace and a session, to see that the workspace reaches the Control Plane
+4. Start a workspace and a session. In the session's terminal, `curl -s -o /dev/null -w '%{http_code}\n' http://host.docker.internal:8098/internal/docs` prints `401`: the workspace reaches the internal listener, which refuses the request only because it carries no token
 5. With Funnel, also open the name from a device outside your tailnet (a phone on mobile data with Tailscale off) and check that you reach the Google sign-in
 
 A remote MCP client calling `/mcp` through Funnel needs the settings in [Sign remote MCP clients in with OAuth](../secure/mcp.md#sign-remote-mcp-clients-in-with-oauth) as well.

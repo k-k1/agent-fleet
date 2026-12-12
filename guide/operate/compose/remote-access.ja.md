@@ -50,7 +50,7 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 1. Google Auth Platform の Personal mode のオンボーディング `https://console.cloud.google.com/auth/overview/personal` を開きます。
 2. **Agent Fleet にサインインするときの Google アカウント**でサインインします。プロジェクトを選ぶか作ります（デフォルトでは `personal-mode-app` という名前で作られます）。
 3. **Web application**を選び、**Authorized redirect URIs**に `https://<machine>.<tailnet>.ts.net/oauth2/callback` を追加します。
-4. 作成し、その場で **client ID**と **client secret**をコピーします。シークレットは二度と表示されません。
+4. 利用規約に同意して **Continue**を押します。その場で **client ID**と **client secret**をコピーします。シークレットは二度と表示されません。
 
 Personal mode の意味は次のとおりです。
 
@@ -83,6 +83,9 @@ services:
 
 Compose はこのファイルを自動で読むので、ふつうの `docker compose up -d` でも、リリース後の `update.sh` でも Caddy は起動しません。`COMPOSE_FILE` を設定しているなら、そこにも override を加えます。
 
+- override はバックアップに含まれません。別のホストに復元するときは、最初に起動する前に、そこへコピーするか作り直します。
+- Caddy を動かしていた既存のデプロイメントを移すときは、`docker compose rm -sf caddy` で Caddy のコンテナを削除します。`backup.sh` は、残っている Caddy のコンテナを profile に関係なく再起動するためです。
+
 続けて、`.env` の次のキーを確かめます。
 
 ```sh
@@ -110,8 +113,8 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 デプロイメントを起動します。手順 2 の override があるので、起動するのは Control Plane だけです。
 
 ```sh
+docker compose config --services   # cp only: no caddy
 docker compose up -d
-docker compose ps          # cp only, no caddy
 ```
 
 続けて、tailnet に公開します。
@@ -128,7 +131,7 @@ Funnel を使う場合は、代わりに `tailscale funnel --bg http://127.0.0.1
 1. tailnet の端末で `https://<machine>.<tailnet>.ts.net` を開きます。
 2. 手順 1 のアカウントで Google にサインインします。デプロイメント管理者として Console が開きます。
 3. [最初のメンバーを追加する](install.ja.md#5-最初のメンバーを追加する) のとおり、自分のアドレスを `default` テナントのメンバーに追加します。招待制では、追加するまで自分でもワークスペースを起動できません。
-4. ワークスペースとセッションを起動し、ワークスペースが Control Plane に届くことを確かめます。
+4. ワークスペースとセッションを起動します。セッションのターミナルで `curl -s -o /dev/null -w '%{http_code}\n' http://host.docker.internal:8098/internal/docs` が `401` を表示すれば、ワークスペースは内部リスナーに届いています。トークンがないので拒否されるだけです。
 5. Funnel なら、tailnet の外の端末（Tailscale を切ってモバイル回線にしたスマートフォンなど）でも名前を開き、Google のサインインまで届くことを確かめます。
 
 Funnel 経由でリモートの MCP クライアントに `/mcp` を呼ばせるには、[リモートの MCP クライアントを OAuth でサインインさせる](../secure/mcp.ja.md#リモートの-mcp-クライアントを-oauth-でサインインさせる) の設定も必要です。
