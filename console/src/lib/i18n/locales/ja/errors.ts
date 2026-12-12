@@ -585,6 +585,7 @@ export const errors = {
   "err.mcp_catalog_origin_unavailable": "mcporigin を読めませんでした。しばらくしてから、もう一度試してください。",
   "err.mcp_catalog_verdict_url": "mcporigin がこのリモートを判定したアドレスが、いまの MCP Registry のアドレスと違うため追加できません。しばらくしてから、もう一度試してください。",
   "err.mcp_catalog_featured_moved": "確認したあとで、おすすめリストか mcporigin の公開版が変わりました。何も変更していません。変更点をもう一度確認してから適用してください。",
+  "err.mcp_catalog_featured_off": "この環境ではおすすめリストが無効です。有効にするには、デプロイメント管理者に依頼してください。",
   "err.mcp_catalog_featured_none": "適用できるおすすめリストがありません。最初のリストは管理者が変更点を確認して適用します。自動適用は、そのあとで有効にできます。",
   "err.catalog_probe_inconclusive": "接続テストで、サインインが必要か、どこでサインインするかを確かめられなかったため、追加しませんでした。テスト結果を確認してから、もう一度試してください。",
   "err.catalog_issuer_mismatch": "このサーバーのサインイン先が、mcporigin が確認したホストと違うため、追加しませんでした。",

@@ -530,7 +530,7 @@ func TestMCPCatalogFeaturedRouteAuthorisation(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	mcpcatalogsrv.RegisterFeatured(mux, cpMCPCatalog{memberAuth{mgr}}, mcpcatalogsrv.NewFeatured(st, shortlistCatalog{}))
+	mcpcatalogsrv.RegisterFeatured(mux, cpMCPCatalog{memberAuth{mgr}}, mcpcatalogsrv.NewFeatured(st, shortlistCatalog{}), true)
 	const path = "/api/admin/tenants/ops/mcp-catalog-featured"
 	apply := `{"publication":"` + digest + `","base":""}`
 	held := func(id string) bool {
@@ -581,4 +581,32 @@ func mustTenant(t *testing.T, st store.Store, slug string) string {
 		t.Fatalf("tenant %s: %v %v", slug, ok, err)
 	}
 	return tn.ID
+}
+
+// TestMCPCatalogFeaturedSwitchInBuildMux: the real route table tells the two switches apart. With
+// the catalog on and no featured service (AF_MCP_CATALOG_FEATURED=off), the member's featured list
+// and the take-in answer mcp_catalog_featured_off while the catalog's own info route still
+// answers; with the catalog off too, they answer mcp_catalog_off.
+func TestMCPCatalogFeaturedSwitchInBuildMux(t *testing.T) {
+	_, mgr, _, _, _ := networkFixture(t) // boss@acme.co.jp is the tenant_admin of "sales"
+	for _, c := range []struct {
+		cat  mcpcatalogsrv.Catalog
+		code string
+	}{{shortlistCatalog{}, "mcp_catalog_featured_off"}, {nil, "mcp_catalog_off"}} {
+		mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}, mcpCatalog: c.cat})
+		for _, r := range []struct{ method, path string }{
+			{"GET", "/api/mcp-catalog/featured"},
+			{"POST", "/api/admin/tenants/sales/mcp-catalog-featured/fetch"},
+		} {
+			w := callMCPCatalog(mux, r.method, r.path, "boss@acme.co.jp", "", "")
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"`+c.code+`"`) {
+				t.Errorf("catalog %v: %s %s = %d %s, want %s", c.cat != nil, r.method, r.path, w.Code, w.Body.String(), c.code)
+			}
+		}
+		if c.cat != nil {
+			if w := callMCPCatalog(mux, "GET", "/api/mcp-catalog", "boss@acme.co.jp", "", ""); w.Code != http.StatusOK {
+				t.Errorf("catalog info with the featured list off = %d %s", w.Code, w.Body.String())
+			}
+		}
+	}
 }

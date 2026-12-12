@@ -14,7 +14,9 @@ Environment and fails when
   - McpOAuth=on without McpEnabled=on is accepted by the Rules;
   - the trusted-hosts list does not arrive verbatim;
   - McpCatalog (ADR 0150) is not on by default emitting nothing, or off does not reach the CP as
-    AF_MCP_CATALOG=off, a value its switch reads as off; or update.sh cannot set it.
+    AF_MCP_CATALOG=off, a value its switch reads as off; or update.sh cannot set it;
+  - McpCatalogFeatured is not on by default emitting nothing, or off does not reach the CP as
+    AF_MCP_CATALOG_FEATURED=off; or update.sh cannot set it.
 
 Positive controls at the end run the same checks against broken copies of the template.
 
@@ -74,6 +76,17 @@ def check(tpl):
         got = ev.val(env["AF_MCP_CATALOG"]) if "AF_MCP_CATALOG" in env else None
         if got != want:
             fails.append("AF_MCP_CATALOG=%r for McpCatalog=%s, want %r" % (got, v, want))
+    p = P.get("McpCatalogFeatured") or {}
+    if p.get("Default") != "on" or p.get("AllowedValues") != ["on", "off"]:
+        fails.append("McpCatalogFeatured must default to 'on' with AllowedValues ['on', 'off']: %r" % p)
+    if "AF_MCP_CATALOG_FEATURED" in base:
+        fails.append("AF_MCP_CATALOG_FEATURED is in the CP environment with McpCatalogFeatured at its default")
+    for v, want in (("on", None), ("off", "off")):
+        ev = dek.Ev(tpl, {"McpCatalogFeatured": v})
+        env = ev.cp_env_names()
+        got = ev.val(env["AF_MCP_CATALOG_FEATURED"]) if "AF_MCP_CATALOG_FEATURED" in env else None
+        if got != want:
+            fails.append("AF_MCP_CATALOG_FEATURED=%r for McpCatalogFeatured=%s, want %r" % (got, v, want))
     # Pass-throughs from the settings audit: empty by default (the CP reads empty as unset).
     for name, var in (("SessionTtl", "AF_SESSION_TTL"), ("CookiePurposeKeys", "AF_COOKIE_PURPOSE_KEYS"), ("GithubAllowedEmails", "AF_GITHUB_ALLOWED_EMAILS"),
                       ("KmsDataKeyCacheTtl", "AF_KMS_DATA_KEY_CACHE_TTL")):
@@ -89,11 +102,13 @@ def check_go():
     fails = []
     for f, needle in (("routes.go", 'envx.Or("AF_MCP_ENABLED", "") == "true"'),
                       ("mcp_oauth.go", 'envx.Or("AF_MCP_OAUTH", "") == "1"'),
-                      ("internal/mcpcatalogsrv/catalog.go", 'case "0", "false", "off", "no":')):
+                      ("internal/mcpcatalogsrv/catalog.go", 'case "0", "false", "off", "no":'),
+                      ("internal/mcpcatalogsrv/featured.go", 'case "0", "false", "off", "no":')):
         if needle not in open(os.path.join(ROOT, "control-plane", f)).read():
             fails.append("control-plane/%s no longer contains %s" % (f, needle))
     upd = open(os.path.join(ROOT, "deploy", "aws", "ecs", "update.sh")).read()
-    for needle in ('--mcp-catalog)', 'CATALOG_OVR=("McpCatalog=$MCP_CATALOG")', '${CATALOG_OVR[@]+"${CATALOG_OVR[@]}"}'):
+    for needle in ('--mcp-catalog)', 'CATALOG_OVR=("McpCatalog=$MCP_CATALOG")', '${CATALOG_OVR[@]+"${CATALOG_OVR[@]}"}',
+                   '--mcp-catalog-featured)', 'CATALOG_OVR+=("McpCatalogFeatured=$MCP_FEATURED")'):
         if needle not in upd:
             fails.append("deploy/aws/ecs/update.sh no longer contains %s" % needle)
     return fails
@@ -138,6 +153,11 @@ def main():
             e.__setitem__("!If", [e["!If"][0], {"Name": "AF_MCP_CATALOG", "Value": "0ff"}, e["!If"][2]]) for e in cp_env(t)
             if isinstance(e, dict) and "!If" in e and e["!If"][0] == "McpCatalogOff"],
         "catalog always off": lambda t: t["Conditions"].__setitem__("McpCatalogOff", {"!Equals": ["a", "a"]}),
+        "featured default off": lambda t: t["Parameters"]["McpCatalogFeatured"].__setitem__("Default", "off"),
+        "featured off unwired": lambda t: [
+            e.__setitem__("!If", [e["!If"][0], {"Name": "AF_MCP_CATALOG_FEATURED", "Value": "0ff"}, e["!If"][2]]) for e in cp_env(t)
+            if isinstance(e, dict) and "!If" in e and e["!If"][0] == "McpCatalogFeaturedOff"],
+        "featured always off": lambda t: t["Conditions"].__setitem__("McpCatalogFeaturedOff", {"!Equals": ["a", "a"]}),
     }
     for name, m in controls.items():
         t = copy.deepcopy(tpl)

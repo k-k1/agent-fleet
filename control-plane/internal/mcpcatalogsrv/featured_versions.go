@@ -98,6 +98,11 @@ type versionCache struct {
 	workers    int
 	cooldown   time.Duration
 
+	// life bounds every read this cache starts, detached from the caller who asked for it
+	// (Featured.Shutdown cancels it); flying counts the reads running.
+	life   context.Context
+	flying sync.WaitGroup
+
 	mu        sync.Mutex
 	entries   map[string]cachedVersion
 	flights   map[string]*versionFlight
@@ -105,7 +110,7 @@ type versionCache struct {
 }
 
 func newVersionCache(read func(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error), now func() time.Time) *versionCache {
-	return &versionCache{read: read, now: now, sem: make(chan struct{}, featuredVersionReads),
+	return &versionCache{read: read, now: now, life: context.Background(), sem: make(chan struct{}, featuredVersionReads),
 		limit:      rate.NewLimiter(featuredVersionRate, featuredVersionBurst),
 		maxFlights: featuredVersionFlights, workers: featuredViewWorkers, cooldown: featuredVersionCooldown,
 		entries: map[string]cachedVersion{}, flights: map[string]*versionFlight{}}
@@ -127,12 +132,13 @@ func (c *versionCache) get(ctx context.Context, name, version string) versionRea
 	f, ok := c.flights[key]
 	if !ok {
 		// A caller who has gone starts nothing.
-		if ctx.Err() != nil || len(c.flights) >= c.maxFlights || c.now().Before(c.coolUntil) {
+		if ctx.Err() != nil || c.life.Err() != nil || len(c.flights) >= c.maxFlights || c.now().Before(c.coolUntil) {
 			c.mu.Unlock()
 			return versionRead{failed: true}
 		}
 		f = &versionFlight{done: make(chan struct{})}
 		c.flights[key] = f
+		c.flying.Add(1)
 		go c.fly(key, name, version, f)
 	}
 	c.mu.Unlock()
@@ -145,7 +151,8 @@ func (c *versionCache) get(ctx context.Context, name, version string) versionRea
 }
 
 func (c *versionCache) fly(key, name, version string, f *versionFlight) {
-	ctx, cancel := context.WithTimeout(context.Background(), featuredVersionBudget)
+	defer c.flying.Done()
+	ctx, cancel := context.WithTimeout(c.life, featuredVersionBudget)
 	defer cancel()
 	rd, reached := c.readOnce(ctx, name, version)
 	ttl := featuredVersionTTL
@@ -283,7 +290,7 @@ func (c *versionCache) getAll(ctx context.Context, l mcpcatalog.FeaturedList) ma
 // warm reads ahead the versions of a newly fetched list, so the first member to look does not
 // wait on them. It is bounded like any view.
 func (c *versionCache) warm(l mcpcatalog.FeaturedList) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(c.life, 5*time.Minute)
 	defer cancel()
 	c.getAll(ctx, l)
 }

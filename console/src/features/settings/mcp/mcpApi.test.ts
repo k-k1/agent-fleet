@@ -72,8 +72,8 @@ describe("mcp typed API layer: source pins", () => {
   const dir = fileURLToPath(new URL("./", import.meta.url));
   const read = (name: string) => readFileSync(dir + name, "utf8");
 
-  it("no component in the area imports api() / apiJSON() from the client (mcpOAuthApi.ts, mcpApi.ts and mcpCatalogApi.ts are the wrappers)", () => {
-    const wrappers = ["mcpApi.ts", "mcpOAuthApi.ts", "mcpCatalogApi.ts"];
+  it("no component in the area imports api() / apiJSON() from the client (mcpOAuthApi.ts, mcpApi.ts, mcpCatalogApi.ts and mcpFeaturedApi.ts are the wrappers)", () => {
+    const wrappers = ["mcpApi.ts", "mcpOAuthApi.ts", "mcpCatalogApi.ts", "mcpFeaturedApi.ts"];
     const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f) && !wrappers.includes(f));
     expect(files.length).toBeGreaterThan(8);
     const offenders = files.filter((f) =>
