@@ -1171,6 +1171,34 @@ expect 1 e19e "cannot look for the default VPC" "${EC2_ANS[@]}" AF_INSTALL_FQDN=
 hasnt "cloudformation create-stack"; hasnt "ssm put-parameter"
 fresh4
 
+echo "== 19f: Graviton: a t4g type reaches the stack; a bundle whose template predates it stops early =="
+fresh4
+expect 0 e19f "up: https://afs.example.test ($VER)" "${EC2_ANS[@]}" AF_INSTALL_INSTANCE_TYPE=t4g.large AF_INSTALL_YES=1
+grep -qF '{"ParameterKey":"InstanceType","ParameterValue":"t4g.large"}' "$S4/ec2-params.json" || fail "e19f: the stack lacks InstanceType=t4g.large"
+fresh4
+expect 2 e19g "the same size of t4g" "${EC2_ANS[@]}" AF_INSTALL_INSTANCE_TYPE=t4g.nano AF_INSTALL_YES=1
+hasnt "ssm put-parameter"
+mkdir -p "$W/old-aws"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/." "$W/old-aws/"
+sed -i 's/^\(    AllowedValues: \[t3\.medium.*t3\.2xlarge\).*\]$/\1]/' "$W/old-aws/ec2-single/cfn.yaml"
+grep -qxF '    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]' "$W/old-aws/ec2-single/cfn.yaml" || fail "e19h: the old template was not made"
+expect 1 e19h "does not offer t4g.large" "${EC2_ANS[@]}" AF_ECS_SOURCE="$W/old-aws" AF_INSTALL_INSTANCE_TYPE=t4g.large AF_INSTALL_YES=1
+hasnt "ssm put-parameter"; hasnt "cloudformation create-stack"
+fresh4
+expect 0 e19i "plan only" "${EC2_ANS[@]}" AF_ECS_SOURCE="$W/old-aws"
+fresh4
+
+echo "== 19j: every instance type the installer takes is in the template, and every t4g picks the arm64 AMI =="
+CFN_T="$ROOT/deploy/aws/ec2-single/cfn.yaml"
+# shellcheck disable=SC2016 # the $1 is the text being matched
+types="$(sed -n -E 's/^valid_instance_type\(\) \{ case "\$1" in ([^)]*)\).*/\1/p' "$INSTALL" | tr '|' '\n' | sort)"
+[ -n "$types" ] || fail "e19j: the installer's types were not read"
+listed="$(sed -n -E 's/^    AllowedValues: \[(t3\..*)\]$/\1/p' "$CFN_T" | tr -d ' ' | tr ',' '\n' | sort)"
+[ "$types" = "$listed" ] || fail "e19j: installer and template differ: [$types] vs [$listed]"
+arm="$(sed -n -E 's/^    - !Equals \[!Ref InstanceType, (.*)\]$/\1/p' "$CFN_T" | sort)"
+[ "$(printf '%s\n' "$listed" | grep '^t4g\.')" = "$arm" ] || fail "e19j: the Arm64 condition does not list exactly the t4g types: [$arm]"
+grep -qF 'ImageId: !If [Arm64, !Ref LatestUbuntuArm64Ami, !Ref LatestUbuntuAmi]' "$CFN_T" || fail "e19j: the AMI does not follow Arm64"
+sed -n '/^  LatestUbuntuArm64Ami:/,/Default:/p' "$CFN_T" | grep -qF '/arm64/' || fail "e19j: the arm64 AMI parameter does not resolve an arm64 image"
+
 echo "== 20: a DNS record of the name, or a stack another run created meanwhile, stops a first build =="
 fresh4
 expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	CNAME"

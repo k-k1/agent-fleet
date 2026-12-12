@@ -35,8 +35,11 @@ Parameters:
   InstanceType:
     Type: String
     Default: t3.large
-    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]
-    Description: t3.large (8GB) recommended; t3.medium (4GB) works if WS_MEMORY is lowered.
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge, t4g.medium, t4g.large, t4g.xlarge, t4g.2xlarge]
+    Description: >-
+      t3 is x86_64, t4g is Graviton (arm64). A large size (8GB) is recommended; a medium one
+      (4GB) works if WS_MEMORY is lowered. Changing between the two on an existing stack
+      replaces the instance, which the stack policy refuses.
   AvailabilityZone:
     Type: String
     Default: ""
@@ -73,6 +76,10 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
     Description: Canonical-published SSM parameter resolving the latest Ubuntu 24.04 AMI (leave as-is).
+  LatestUbuntuArm64Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+    Description: The same for the arm64 instance types, t4g (leave as-is).
   PublicKey:
     Type: String
     Default: ""
@@ -154,6 +161,12 @@ Conditions:
   HasZoneId: !Not [!Equals [!Ref HostedZoneId, ""]]
   NoZoneId: !Equals [!Ref HostedZoneId, ""]
   HasAz: !Not [!Equals [!Ref AvailabilityZone, ""]]
+  # Listed one by one: every arm64 value of InstanceType has to be here.
+  Arm64: !Or
+    - !Equals [!Ref InstanceType, t4g.medium]
+    - !Equals [!Ref InstanceType, t4g.large]
+    - !Equals [!Ref InstanceType, t4g.xlarge]
+    - !Equals [!Ref InstanceType, t4g.2xlarge]
 
 Resources:
   KeyPair:
@@ -265,7 +278,7 @@ Resources:
     Type: AWS::EC2::Instance
     Properties:
       InstanceType: !Ref InstanceType
-      ImageId: !Ref LatestUbuntuAmi
+      ImageId: !If [Arm64, !Ref LatestUbuntuArm64Ami, !Ref LatestUbuntuAmi]
       AvailabilityZone: !If [HasAz, !Ref AvailabilityZone, !Select [0, !GetAZs ""]]
       KeyName: !If [HasKey, !Ref KeyPair, !Ref AWS::NoValue]
       IamInstanceProfile: !Ref InstanceProfile
