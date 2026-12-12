@@ -104,6 +104,7 @@ source_of_truth: "コマンドは `deploy/` 配下の runbook、各手順が何�
 - [Docker Compose のデプロイを準備する](compose/prepare.ja.md)：Linux ホスト 1 台または EC2 1 台への構築に先立って、依頼事項、変更できない設定、決定事項を確認します。
 - [Docker Compose で構築する](compose/install.ja.md)：`.env` を設定し、公開リリースまたはソースビルドで起動して、最初の管理者としてサインインします。
 - [Apple Silicon Mac で実行する](compose/macos.ja.md)：Apple Silicon Mac の Docker エンジンまたは Linux VM で、シングルユーザー構成を実行します。
+- [自分用のデプロイメントに Tailscale 経由でアクセスする](compose/remote-access.ja.md)：Tailscale の Serve または Funnel と Personal mode の Google クライアントで、自宅サーバーの Console をほかの端末から開きます。
 - [ワークスペースから Control Plane への接続を復旧する](compose/workspace-listener.ja.md)：ワークスペース専用リスナーで、ホスト内から Control Plane に接続できるようにします。
 
 ## ネイティブパッケージ

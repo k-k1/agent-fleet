@@ -36,7 +36,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 | 用意するもの | 補足 |
 |---|---|
 | Docker（Engine と `docker compose`）が動く Linux ホスト | Apple Silicon の Mac なら 1 人で使えます（[Apple Silicon Mac で実行する](macos.ja.md)） |
-| 公開ドメインと、このホストを指す DNS の A / AAAA レコード | TLS に使います。社内だけなら `Caddyfile` の `tls internal` を使います |
+| 公開ドメインと、このホストを指す DNS の A / AAAA レコード | TLS に使います。社内だけなら `Caddyfile` の `tls internal` を使います。公開の名前がない自分用なら、代わりに Tailscale を使います（[自分用のデプロイメントに Tailscale 経由でアクセスする](remote-access.ja.md)） |
 | サインイン用の IdP のクライアント | Google の OAuth 2.0 ウェブクライアント、または Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab の OIDC アプリ。登録するリダイレクト URI は、いくつ使っても 1 つです |
 | エージェントのシート | 各メンバーが最初の起動のあとに Console から自分のシートでログインします。個人の Pro / Max より、会社の Team / Enterprise のシートをおすすめします |
 | （`agy` を使うなら）RDRAND を出す CPU | 下の「Antigravity CLI と RDRAND」 |

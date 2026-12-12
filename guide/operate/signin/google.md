@@ -24,6 +24,7 @@ and put two values in `.env`.
 2. Configure that project's **OAuth consent screen**.
    - Choose **Internal** to restrict the screen to users of your Google Workspace domain; otherwise choose **External**.
    - This setting controls who can reach the consent screen. Who may sign in is decided by Agent Fleet's allowlist.
+   - Do not use **Personal mode** for a deployment others sign in to: only the account that created the client can sign in, and the choice cannot be changed later. It suits a deployment one person uses ([Reach a one-person deployment over Tailscale](../compose/remote-access.md)).
 3. Choose **Credentials → Create credentials → OAuth client ID**, with the type **Web application**.
 4. Add `https://<PUBLIC_DOMAIN>/oauth2/callback` under **Authorized redirect URIs** ([Register the redirect URI](overview.md#register-the-redirect-uri)). **Authorized JavaScript origins** is not needed.
 5. Create the client and note the **client ID** and **client secret** immediately.

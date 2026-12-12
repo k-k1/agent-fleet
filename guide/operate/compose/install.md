@@ -36,7 +36,7 @@ Released images are published to GHCR.
 | What you need | Notes |
 |---|---|
 | A Linux host with Docker (Engine and `docker compose`) | An Apple Silicon Mac works for one person ([Run on an Apple Silicon Mac](macos.md)). |
-| A public domain with a DNS A / AAAA record pointing at this host | For internal deployments, configure `tls internal` in the `Caddyfile`. |
+| A public domain with a DNS A / AAAA record pointing at this host | For internal deployments, configure `tls internal` in the `Caddyfile`. For one person with no public name, use Tailscale instead ([Reach a one-person deployment over Tailscale](remote-access.md)). |
 | An IdP client for sign-in | A Google OAuth 2.0 web client, or an OIDC app at Entra ID, Okta, Keycloak, Auth0, Cognito or GitLab. You register one redirect URI however many you use. |
 | Agent seats | Each member signs in with their own seat from the Console after the first launch. Company Team / Enterprise seats are recommended over personal Pro / Max. |
 | (For `agy`) a CPU that exposes RDRAND | "The Antigravity CLI and RDRAND" below |

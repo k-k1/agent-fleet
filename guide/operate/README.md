@@ -104,6 +104,7 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 - [Prepare a Docker Compose deployment](compose/prepare.md): Review prerequisites, settings that require migration, and configuration choices for a single Linux host or EC2 instance.
 - [Deploy with Docker Compose](compose/install.md): Write `.env`, start from source or from the published release images, and sign in as the first administrator.
 - [Run on an Apple Silicon Mac](compose/macos.md): Run it for one person on a Mac's Docker engine or in a Linux VM.
+- [Reach a one-person deployment over Tailscale](compose/remote-access.md): Open a home server's Console from your other devices with Tailscale Serve or Funnel and a Personal mode Google client.
 - [Restore workspace access to the Control Plane](compose/workspace-listener.md): Configure a dedicated listener so workspaces can reach the Control Plane through the host.
 
 ## Native package
