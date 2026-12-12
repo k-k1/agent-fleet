@@ -11,7 +11,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 
 `deploy/compose/` またはリリースバンドルの展開先でコマンドを実行します。`.env` にシークレット、`DOCKER_GID`、公開 URL、IdP を設定します。ワークスペースイメージを取得またはビルドすると、Control Plane が `docker run` でメンバーごとのワークスペースを起動できます。
 
-`docker compose up -d` で Control Plane（`cp`）と Caddy が起動し、Caddy が TLS 証明書を取得します。`SUPER_ADMIN_EMAILS` に記載されたアカウントでデプロイメント管理者としてサインインし、ワークスペースを起動できます。
+`docker compose up -d` で Control Plane（`cp`）と Caddy が起動し、Caddy が TLS 証明書を取得します。`SUPER_ADMIN_EMAILS` に記載されたアカウントでデプロイメント管理者としてサインインし、メンバーを追加できます。
 
 ## デプロイ用ファイル
 
@@ -187,12 +187,22 @@ https://<PUBLIC_DOMAIN>/oauth2/callback
 
 1. `https://<PUBLIC_DOMAIN>` を開きます。
 2. `SUPER_ADMIN_EMAILS` に書いたアカウントでサインインします。
-3. ワークスペースを起動します。
 
 - `SUPER_ADMIN_EMAILS` は起動のときに 1 回だけ読まれ、デプロイメント管理者を決めるのはこの値だけです。リストから外して再起動すると、その人のデプロイメント管理者のロールも外れます。
-- `.env.example` は `AF_PROVISION=invite` で始まります。管理者が追加するまで、ほかの人にはワークスペースができません。追加された人は、`AF_OAUTH_ALLOWED_*` に入っていなくてもサインインできます。
 - テナント・メンバー・テナント専用のサインインページ（`<PUBLIC_BASE_URL>/login/<slug>`）の決め方は [テナントとプロビジョニングの方式を決める](../install-decisions.ja.md) にあります。
 - 人を外す方法は [アクセスを取り消す・super_admin を引き継ぐ](../secure/offboarding.ja.md) にあります。
+
+## 5. 最初のメンバーを追加する
+
+新規インストールのデフォルトは招待制（`AF_PROVISION=invite`）です。起動時に作られる `default` テナントを使います。
+
+1. Console のアカウントメニューから **テナント設定**を開きます。テナントの選択欄がある場合は **Default**（slug は `default`）を選びます。
+2. **運用**の **メンバー**を開き、名簿の下にある **メンバー追加**までスクロールします。
+3. **email** 欄に本人がサインインに使うメールアドレスを入力し、ロールが `member` であることを確認して **追加**を押します。
+
+追加したメンバーに Console の URL を伝えます。デプロイメント共通のサインイン方法では、デプロイメントやプロバイダーのメールアドレス・ドメインの許可リストに載っていなくても、そのアドレスでサインインできます。GitHub の組織への所属や Entra のテナント制限などは引き続き適用されます。
+
+招待のルールやトラブルシューティングは [メンバーを追加する](../../admin/members/add.ja.md) を参照してください。
 
 ## トラブルシューティング
 

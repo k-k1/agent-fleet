@@ -143,12 +143,17 @@ Open `https://<PUBLIC_DOMAIN>` in a browser and sign in with an account listed i
 
 ## 7. Add members
 
-From **Admin** you can create tenants, add members, and set limits and idle stop.
+The `default` tenant is created during startup. New installations use invite-only provisioning (`AF_PROVISION=invite`) by default.
 
-- With one tenant, there is no tenant to create.
-- With `AF_PROVISION=auto`, members on the allowlist start just by signing in.
+1. In the Console account menu, open **Tenant settings**. If there is a tenant picker, select **Default** (slug `default`).
+2. Open **Members** under **Operations** and scroll to **Add member** below the roster.
+3. Enter the address the person signs in with in the **email** field, make sure the role is `member`, and press **Add**.
+
+Send the member the Console URL. With a deployment-wide sign-in method, they can sign in with that address without being on the deployment's or the provider's email or domain allowlist. Requirements such as GitHub organization membership and Entra tenant restrictions still apply.
+
+- With `AF_PROVISION=auto`, people on the allowlist can join the default tenant by signing in.
 - After starting their workspace, each member **logs in with their own agent seat** in the Console. The operator never sets up a member's credentials for them.
-- The screens for members, limits and audit are in [Administering a tenant](../admin/README.md).
+- See [Add a member](../admin/members/add.md) for invite rules and troubleshooting.
 
 ### Names a tenant slug cannot take
 

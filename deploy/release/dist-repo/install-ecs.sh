@@ -694,12 +694,18 @@ capture_incomplete() {
     fi
   done
 }
-summary() {
+console_summary() {
   local fqdn="$1"
   cat <<SUMMARY
 
 ==> Console:      https://$fqdn
     Redirect URI: https://$fqdn/oauth2/callback   (register it with your IdP client if you have not)
+    After the first build, sign in as the administrator. In the account menu, open Tenant settings > Operations > Members > Add member.
+SUMMARY
+}
+summary() {
+  console_summary "$1"
+  cat <<SUMMARY
     Run this script again to continue an interrupted build or, with a newer AF_VERSION, to upgrade.
 SUMMARY
 }
@@ -1262,10 +1268,8 @@ if [ "$TARGET" = ec2-single ]; then
     [ -z "$d" ] || [ "$d" = "$2" ] || die "the deployment on $1 serves $d (PUBLIC_DOMAIN in its .env), not $2. For a restore under a new name: in a shell on it, set PUBLIC_DOMAIN=$2 and PUBLIC_BASE_URL=https://$2 in /srv/agent-fleet/current/.env (sudo), run sudo systemctl restart agent-fleet-boot, register https://$2/oauth2/callback with the IdP client, then run this script again"
   }
   ec2_summary() {
+    console_summary "$1"
     cat <<SUMMARY
-
-==> Console:      https://$1
-    Redirect URI: https://$1/oauth2/callback   (register it with your IdP client if you have not)
     A shell on the instance: $AWS_SHOWN ssm start-session --target $2
     Run this script again with a newer AF_VERSION to upgrade.
 SUMMARY

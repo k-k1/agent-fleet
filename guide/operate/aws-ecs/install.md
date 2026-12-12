@@ -47,7 +47,7 @@ It writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-f
 | Deployment configuration capture | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file). |
 | Pause, resume and tear down | `bash -s -- pause`, `resume` or `teardown` runs the bundle's `pause.sh` and `teardown.sh` with the same profile. See [Pause, resume and tear down from AWS CloudShell](lifecycle.md#pause-resume-and-tear-down-from-aws-cloudshell). |
 
-- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end.
+- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end. Then [add your first members](#add-your-first-members).
 - Each AWS account can host one deployment per Region because ECR repository names are fixed.
   - For a second deployment in the same account, use a different Region and stack name prefix. The default prefix is `af-ecs`, and stack names range from `<prefix>-network` to `<prefix>-ingress`. IAM role names include the stack name and omit the Region.
   - If another deployment owns the repositories or an IAM role with the same name, `standup.sh` exits before creating resources.
@@ -285,7 +285,19 @@ ACM's DNS validation and the Route 53 alias are automated. Certificate issuance 
 
 1. Check that `https://<your-fqdn>/readyz` answers 200. `/healthz` answers 200 even with a dead database, so `/readyz` is the one to check.
 2. Open the Console and sign in as one of the `SuperAdminEmails`.
-3. If you split spend per member, start one workspace now ([Split spend per member](#enable-per-member-cost-attribution)).
+3. [Add your first members](#add-your-first-members). If you split spend per member, have a member start a workspace to [check cost attribution](#enable-per-member-cost-attribution).
+
+## Add your first members
+
+Open the Console URL and sign in with an account listed in `SuperAdminEmails`. New installations use invite-only provisioning (`AfProvision=invite`) by default. Use the `default` tenant created at startup.
+
+1. In the Console account menu, open **Tenant settings**. If there is a tenant picker, select **Default** (slug `default`).
+2. Open **Members** under **Operations** and scroll to **Add member** below the roster.
+3. Enter the address the person signs in with in the **email** field, make sure the role is `member`, and press **Add**.
+
+Send the member the Console URL. With a deployment-wide sign-in method, they can sign in with that address without being on the deployment's or the provider's email or domain allowlist. The deployment's lists are `AllowedEmails` and `AllowedDomains`. Requirements such as GitHub organization membership and Entra tenant restrictions still apply.
+
+See [Add a member](../../admin/members/add.md) for invite rules and troubleshooting.
 
 ## Enable per-member cost attribution
 
