@@ -173,8 +173,9 @@ func (agentImpl) ResolveForkAt(m session.Meta, at agents.ForkPoint) (string, err
 		complete = ok
 		ids = slices.Concat(prefix.turnIDs, p.turnIDs)
 	})
-	if !fresh || !complete {
-		return "", errors.New("codex の会話ログを読めません / cannot read the codex conversation log")
+	unreadable := errors.New("codex の会話ログを読めません / cannot read the codex conversation log")
+	if !fresh {
+		return "", unreadable
 	}
 	// turn_context can repeat a task_started ID even after a settings change.
 	seen := make(map[string]bool)
@@ -194,9 +195,17 @@ func (agentImpl) ResolveForkAt(m session.Meta, at agents.ForkPoint) (string, err
 			return tid, nil
 		}
 		if previous == "" {
+			// With a missing prefix only the predecessor of the first local
+			// turn is unknown. Never guess it or send an empty lastTurnId.
+			if !complete {
+				return "", unreadable
+			}
 			return "", errors.New("最初のやり取りからは分岐できません（新しいセッションを作ってください） / cannot fork from the first exchange (create a new session instead)")
 		}
 		return previous, nil
+	}
+	if !complete {
+		return "", unreadable
 	}
 	return "", agents.ErrForkPointNotFound
 }

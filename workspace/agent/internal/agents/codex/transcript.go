@@ -127,10 +127,11 @@ func parseRolloutFull(lines [][]byte) ([]transcript.Turn, []transcript.Task, []t
 // seconds, and the polls behind it kept the Agent busy the rest of the time.
 type rolloutParser struct {
 	rolloutHistory
-	threadID string
-	base     *historyBase
-	prefix   *rolloutHistory
-	tasks    []transcript.Task
+	threadID    string
+	base        *historyBase
+	prefix      *rolloutHistory
+	invalidBase historyFiles
+	tasks       []transcript.Task
 
 	cwd, branch, model, effort, mode string
 	// The rollout turn currently open (task_started … task_complete). Every displayable

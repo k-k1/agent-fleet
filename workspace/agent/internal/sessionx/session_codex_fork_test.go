@@ -48,6 +48,7 @@ func TestCodexForkMirrorPagesAndUsage(t *testing.T) {
 		Messages          []transcript.Turn
 		Cursor, FirstLine int
 		HasMore, Reset    bool
+		MissingPrefix     bool
 	}
 	read := func(query string) page {
 		t.Helper()
@@ -62,8 +63,8 @@ func TestCodexForkMirrorPagesAndUsage(t *testing.T) {
 
 	write(child, header+exchange("local"))
 	partial := read("tail=1")
-	if len(partial.Messages) != 2 || partial.Messages[0].Text != "local" {
-		t.Fatal("local exchange unavailable without parent")
+	if !partial.MissingPrefix || len(partial.Messages) != 2 || partial.Messages[0].Text != "local" {
+		t.Fatalf("partial page: missingPrefix=%t messages=%d", partial.MissingPrefix, len(partial.Messages))
 	}
 	since := "since=" + strconv.Itoa(partial.Cursor)
 	if next := read(since); next.Reset || next.Cursor != partial.Cursor || len(next.Messages) > 1 {
@@ -71,8 +72,8 @@ func TestCodexForkMirrorPagesAndUsage(t *testing.T) {
 	}
 	write(parent, src+exchange("excluded"))
 	tail := read(since)
-	if !tail.Reset || tail.Cursor != 54 || len(tail.Messages) != 50 || !tail.HasMore || tail.FirstLine != 4 {
-		t.Fatalf("recovered page: reset=%t cursor=%d messages=%d first=%d", tail.Reset, tail.Cursor, len(tail.Messages), tail.FirstLine)
+	if tail.MissingPrefix || !tail.Reset || tail.Cursor != 54 || len(tail.Messages) != 50 || !tail.HasMore || tail.FirstLine != 4 {
+		t.Fatalf("recovered page: missingPrefix=%t reset=%t cursor=%d messages=%d first=%d", tail.MissingPrefix, tail.Reset, tail.Cursor, len(tail.Messages), tail.FirstLine)
 	}
 	older := read("before=" + strconv.Itoa(tail.FirstLine))
 	if older.HasMore || len(older.Messages) != 4 {

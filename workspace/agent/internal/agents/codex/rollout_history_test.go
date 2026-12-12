@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -101,6 +103,71 @@ func TestPaginatedForkRejectsInvalidBase(t *testing.T) {
 				t.Fatalf("bad base yielded %+v", td)
 			}
 		})
+	}
+}
+
+func TestPaginatedForkBrokenIntermediate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Dir: t.TempDir(), Name: "leaf", Kind: session.KindCodex, Driver: session.DriverManaged}
+	parent := session.Meta{Dir: m.Dir, Name: "parent"}
+	root := [][]byte{
+		[]byte(`{"type":"session_meta","payload":{"id":"` + historyRoot + `"}}`),
+		taskStarted("", "A"), userSays("", "first"),
+	}
+	end := func(lines [][]byte) int { return len(bytes.Join(lines, []byte("\n"))) + 1 }
+	child := [][]byte{
+		historyHeader(historyChild, historyRoot, len(root), end(root)),
+		taskStarted("", "D"), userSays("", "middle"),
+	}
+	writeSlotRollout(t, parent, historyRoot, root...)
+	writeSlotRollout(t, m, historyLeaf, historyHeader(historyLeaf, historyChild, len(root)+len(child), end(child)),
+		taskStarted("", "F"), userSays("", "local"), taskStarted("", "G"), userSays("", "next"))
+	a := agentImpl{}
+	localOnly := func() {
+		t.Helper()
+		td, _ := a.Transcript(m)
+		if !td.MissingPrefix || len(td.Turns) != 2 || td.Turns[0].AnchorID != "F" || td.Turns[1].AnchorID != "G" {
+			t.Fatalf("expected only local turns, got %+v", td)
+		}
+	}
+	localOnly()
+	for _, at := range []agents.ForkPoint{{Anchor: "F", Include: true}, {Anchor: "G"}} {
+		if got, err := a.ResolveForkAt(m, at); got != "F" || err != nil {
+			t.Fatalf("local fork at %+v: got %q, %v", at, got, err)
+		}
+	}
+	for _, at := range []agents.ForkPoint{{Anchor: "F"}, {Anchor: "A", Include: true}} {
+		if got, err := a.ResolveForkAt(m, at); err == nil || got != "" || errors.Is(err, agents.ErrForkPointNotFound) {
+			t.Fatalf("missing history at %+v: got %q, %v", at, got, err)
+		}
+	}
+
+	// The intermediate file appears but its base ordinal is wrong. Detecting
+	// this requires consuming the full inherited portion of the root.
+	writeSlotRollout(t, parent, historyChild, historyHeader(historyChild, historyRoot, len(root)-1, end(root)), child[1], child[2])
+	open := openHistoryRollout
+	t.Cleanup(func() { openHistoryRollout = open })
+	opens := 0
+	openHistoryRollout = func(path string) (*os.File, error) {
+		opens++
+		return open(path)
+	}
+	localOnly()
+	localOnly()
+	if opens != 2 {
+		t.Fatalf("opened ancestors %d times, want one read of each", opens)
+	}
+	writeSlotRollout(t, parent, historyChild, child...)
+	// Same size, different mtime even on a coarse filesystem.
+	stamp := time.Unix(1, 0)
+	if err := os.Chtimes(rolloutPath(historyChild), stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.ResolveForkAt(m, agents.ForkPoint{Anchor: "F"}); got != "D" || err != nil {
+		t.Fatalf("after repair got %q, %v", got, err)
+	}
+	if td, _ := a.Transcript(m); td.MissingPrefix || len(td.Turns) != 4 || td.Turns[0].AnchorID != "A" || opens != 4 {
+		t.Fatalf("after repair: opens=%d transcript=%+v", opens, td)
 	}
 }
 

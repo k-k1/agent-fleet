@@ -454,6 +454,9 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	if td.StepIndexed {
 		resp["stepIndexed"] = true
 	}
+	if td.MissingPrefix {
+		resp["missingPrefix"] = true
+	}
 	// Current ToDo list (opencode todo table / codex update_plan), so the chat shows the
 	// same progress checklist claude gets. Whole-transcript (not windowed), like claude's.
 	if len(td.Tasks) > 0 {
