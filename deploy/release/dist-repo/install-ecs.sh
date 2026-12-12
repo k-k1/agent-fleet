@@ -1353,7 +1353,8 @@ SUMMARY
   [ "$zpriv" = False ] || die "hosted zone $ZONE ($zname) is private; the Console's name has to be in a public zone"
   case ".$FQDN." in *".$zname") ;; *) die "$FQDN is not in the zone $zname" ;; esac
   # A record the stack's own A record cannot sit beside would roll the stack back (dns_conflict).
-  # The records of one name are listed together, so the window starts at the name.
+  # The records of one name are listed together, so the window starts at the name. It holds 100
+  # records: a name with more record sets than that (routing policies) is checked only in part.
   recs="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$ZONE" --start-record-name "$FQDN" \
     --max-items 100 --query 'ResourceRecordSets[].[Name,Type]' --output text 2>&1)" || die "cannot read the records of $zname: $recs"
   if rtype="$(dns_conflict "$FQDN" "$zname" "$recs")"; then
