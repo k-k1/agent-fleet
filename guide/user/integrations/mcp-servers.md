@@ -76,7 +76,7 @@ Where the deployment has the catalog on, the tab offers "**Add from the MCP cata
 | **Warning** | mcporigin found something wrong, such as a look-alike name or a sign-in on an unrelated host. The facts are shown. |
 
 - The badges are [mcporigin](https://mcporigin.dev)'s verdicts, shown as published, not Agent Fleet's own judgement. Each one shows two times: when the verdict was published, and when mcporigin last read the remote ("Remote not read" when it has not). "**See the evidence on mcporigin**" opens the facts behind it.
-- When your administrators applied a featured list, it shows above the search as "**Featured**": servers chosen from mcporigin's shortlist, each read from the Registry at the version listed, with its badge. Each also says how mcporigin listed it and when; the badge is its state now. You add one the same way as from a search.
+- When your administrators applied a featured list, it shows above the search as "**Featured**": servers chosen from mcporigin's shortlist, each read from the Registry at the version listed, with its badge. Each also says how mcporigin listed it and when. Its badge is the verdict from the list your administrators applied, adjusted for the version's current state in the Registry. You add one the same way as from a search.
 - Remotes marked "Operator not confirmed" or "Not judged" are hidden at first. "**Show all (+_N_)**" shows them.
 - Your organisation decides which badges members may add, shown at the top of the catalog: "**Official only**" (the default), "**Official and the publisher's own domain**" or "**Anything not marked Warning**". No member can add a Warning from the catalog.
 - **The setting is guidance, not a boundary.** "**Add MCP server**" still takes any URL, whatever the setting. What stops a request is the outbound allowlist.
@@ -110,7 +110,7 @@ If a server added from the catalog now signs in at another authorization server 
 Your administrators can distribute a server from the catalog to the whole tenant. Its address and its authorization server stay as they distributed it.
 
 - When the server moves to another authorization server, "**Sign in**" stops with the message "This server now signs in with a different authorization server. Your administrator must review and confirm it before anyone signs in." No sign-in redirect and no credential goes to the new server until an administrator confirms it (the workspace still asks the server where it signs in, which is how the move is found).
-- Once they confirm it, your workspace picks it up at its next successful poll of Agent Fleet (about five minutes, longer while polls fail). A sign-in started before that, which would complete it at the old authorization server, stops with "**Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.**"
+- Once they confirm it, your workspace picks it up at its next successful poll of Agent Fleet (about five minutes, longer while polls fail). A sign-in you started before that may fail; start it again. When the check finds the change first, it stops with "**Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.**"
 - After the Agent Fleet update that brings this, you sign in once more to each such server you signed in to before it, even when nothing about it changed.
 
 ## Check it with a connection test

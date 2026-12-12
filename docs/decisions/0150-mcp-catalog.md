@@ -515,8 +515,10 @@ are shown before a search is answered by decision 1: they are not.
     request, and a request it lets through can straddle a confirmation committed meanwhile:
     accepted by the owner, with no proxy and no acknowledgement protocol. The first poll that
     brings a pin generation ends the grants an older Agent recorded without one.
-  - K. Agents older than the pinning are accepted, not refused: they, and an Agent that never
-    received the pin, treat a pinned row as an ordinary tenant definition. This is stated in the
+  - K. Agents older than the live pin check (#6142) are accepted, not refused. One that never
+    received the pin (every release up to v0.56.0) treats a pinned row as an ordinary tenant
+    definition; one that reads the pin but has no live check (#6128 without #6142) compares it at a
+    sign-in's start only. Either can keep renewing at an old issuer. This is stated in the
     upgrade guide, not guaranteed. An Agent that already holds the pin keeps it for a definition at
     the same URL when a rolled-back Control Plane stops sending it, and it refuses every exchange and
     renewal of a pinned definition while the live-pin route answers 404 (also the case of an Agent
@@ -535,9 +537,12 @@ are shown before a search is answered by decision 1: they are not.
   - N. The featured list is fetched by the Control Plane: a due check at start-up and every
     10 minutes, a fetch about once a day under a deployment-wide lease, and the Registry read for
     the exact listed versions. A listing is shown to members only while it describes the remote the
-    official Registry answers now, dated apart from the current badge. The owner decided to give it
+    official Registry answers now. Its badge combines mcporigin's verdict as held in the applied
+    publication with the version's current Registry status; the listing is dated by that
+    publication. The owner decided to give it
     its own switch, `AF_MCP_CATALOG_FEATURED` (on by default, read like `AF_MCP_CATALOG`; on ECS the
     `McpCatalogFeatured` parameter): off, the shortlist is not fetched, the listed versions are not
     read ahead and nothing is applied automatically, while the rest of the catalog keeps working.
-    `AF_MCP_CATALOG=off` wins over it. This fetch is the only outbound traffic phase 4 adds; the
-    catalog stays on by default, and no default flips.
+    `AF_MCP_CATALOG=off` wins over it. Distribution, confirmation and the daily check use the
+    Registry and mcporigin reads phase 3 already had; the shortlist and the listed versions' reads
+    are the only fetch paths phase 4 adds. The catalog stays on by default, and no default flips.

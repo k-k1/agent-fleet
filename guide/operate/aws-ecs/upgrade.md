@@ -93,9 +93,9 @@ It deploys `20-platform` (which owns the ECR repositories) first, through a chan
 
 A value the network or data stack no longer has (`WorkspaceSubnets` after a downgrade and the like) is cleared on `30-ingress` and `20-platform` through a change set and read back. A failed read of the network stack stops the run rather than clear anything.
 
-#### Lists the workspaces still on the old image
+#### Lists the running workspaces
 
-Nothing moves them automatically. It never stops one: stopping kills that member's sessions, and when to take that is their call. The list does not check their images. A workspace running an Agent older than this release does not keep to definitions pinned from the MCP catalog: stop and start it before relying on them ([Before relying on definitions from the MCP catalog](../run/upgrade.md#before-relying-on-definitions-from-the-mcp-catalog)).
+Nothing moves them automatically. It never stops one: stopping kills that member's sessions, and when to take that is their call. The list does not check their images. A workspace whose Agent has no live pin check does not keep to definitions pinned from the MCP catalog: stop and start it before relying on them ([Before relying on definitions from the MCP catalog](../run/upgrade.md#before-relying-on-definitions-from-the-mcp-catalog)).
 
 #### Lists the running workspaces still in a private subnet
 
