@@ -21,7 +21,7 @@ Use the AWS CLI to create or delete the stack. Terraform is unnecessary. The tea
 
 | What you need | Notes |
 |---|---|
-| The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
+| The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`), and `ssm:GetParameters` on Canonical's public `/aws/service/canonical/*` parameters (CloudFormation reads both the x86_64 and the arm64 AMI parameter for every stack). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
 | A Route 53 public hosted zone | If the domain is not delegated to that zone, see [The DNS caveat](#dns-delegation) below. |
 | The region's default VPC | The stack puts the instance and its security group in the region's default VPC; the template takes no VPC or subnet. An account set up with AWS Control Tower has it removed in the regions Control Tower governs. Create it with `aws ec2 create-default-vpc --region <region>` (no cost), build in a region that has one, or deploy [ECS](aws-ecs/install.md), which creates its own VPC. The installer checks this before it asks about the Console name, sign-in or instance. |
 | By hand only: Docker on a machine of the instance's architecture | Builds the release bundle and images: x86_64 (amd64) for `t3`, arm64 (an Apple Silicon Mac, for example) for `t4g`. The installer downloads a release instead. |
@@ -237,11 +237,13 @@ On `t3.medium` or `t4g.medium` (4 GB), lower `WS_MEMORY` in `.env` (e.g. `2g`) b
 
 ### Graviton instances
 
-Choose a `t4g` type to run the deployment on Graviton (arm64): answer it at the instance type question, or set `AF_INSTALL_INSTANCE_TYPE=t4g.large`. The template picks the arm64 Ubuntu AMI for it, and the release's images are published for both architectures.
+Choose a `t4g` type to run the deployment on Graviton (arm64): answer it at the instance type question, or set `AF_INSTALL_INSTANCE_TYPE=t4g.large`. The template picks the arm64 Ubuntu AMI for it. A release's images are published for both architectures unless the publisher turns arm64 off; a mirror or a fork that holds amd64 images only does not start on `t4g`.
 
-- It needs a release whose template lists `t4g`. With an earlier `AF_VERSION` the installer stops before it writes anything.
+- It needs a release whose template lists `t4g`. With an earlier `AF_VERSION` the installer stops before it writes a secret or creates the stack.
 - The architecture is chosen when the stack is built. Changing an existing stack between `t3` and `t4g` replaces the instance, which the stack policy refuses. Tear the deployment down and build it again.
-- A rebuild from a data snapshot keeps the data, but programs that members installed in their homes were built for the old architecture and have to be installed again.
+- The type has to be offered in the Region's first Availability Zone, where the installer builds; by hand, set `AvailabilityZone`.
+- A teardown prints the instance type among the rebuild settings. Keep it: without it the rebuild is a `t3.large`.
+- A rebuild from a data snapshot keeps the data and starts with the saved `.env`, so the images it names have to exist for the new architecture. A workspace reinstalls the npm, pip and uv packages it can at its next start; other programs that members installed have to be installed again.
 
 ## Protect the instance metadata
 

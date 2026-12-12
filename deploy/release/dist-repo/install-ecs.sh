@@ -274,7 +274,7 @@ valid_instance_type() { case "$1" in t3.medium|t3.large|t3.xlarge|t3.2xlarge|t4g
 # after the secrets are written.
 template_offers() {
   awk -v t="$1" '/^  [A-Za-z0-9]+:/ { inside = ($1 == "InstanceType:") }
-    inside && $1 == "AllowedValues:" { gsub(/[][,]/, " "); for (i = 2; i <= NF; i++) if ($i == t) found = 1 }
+    inside && $1 == "AllowedValues:" { sub(/[ \t]#.*/, ""); gsub(/[][,]/, " "); for (i = 2; i <= NF; i++) if ($i == t) found = 1 }
     END { exit !found }' "$CFN"
 }
 valid_dir() { [ -d "$1" ] && [ -r "$1/params/30-ingress" ] || { VMSG="'$1' is not a directory laid out like deploy/aws/ecs/example/ (no params/30-ingress)"; return 1; }; }

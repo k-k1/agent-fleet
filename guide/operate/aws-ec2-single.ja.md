@@ -21,7 +21,7 @@ CloudFormation と AWS CLI を使用し、EC2 インスタンス 1 台に Agent 
 
 | 前提条件 | 補足 |
 |---|---|
-| AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
+| AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。また、Canonical の公開パラメータ `/aws/service/canonical/*` への `ssm:GetParameters` も必要です（CloudFormation は、どのスタックでも x86_64 と arm64 の両方の AMI パラメータを読みます）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
 | Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の委任) |
 | そのリージョンのデフォルト VPC | スタックは、インスタンスとセキュリティグループをそのリージョンのデフォルト VPC に作ります。テンプレートに VPC やサブネットの指定はありません。AWS Control Tower で作ったアカウントでは、Control Tower が管理するリージョンのデフォルト VPC が削除されています。`aws ec2 create-default-vpc --region <リージョン>` で作成できます（無料）。デフォルト VPC があるリージョンで構築するか、独自の VPC を作る [ECS](aws-ecs/install.ja.md) で構築することもできます。インストーラーは、Console の名前などの構築の質問より前にこれを確認します |
 | 手で使うときだけ: インスタンスと同じアーキテクチャのマシンの Docker | リリースのバンドルとイメージを作ります。`t3` なら x86_64（amd64）、`t4g` なら arm64（Apple Silicon の Mac など）です。インストーラはリリースをダウンロードします |
@@ -240,11 +240,13 @@ docker compose logs -f caddy cp
 
 ### Graviton インスタンス
 
-`t4g` のタイプを選ぶと、デプロイは Graviton（arm64）で動きます。インスタンスタイプの質問で答えるか、`AF_INSTALL_INSTANCE_TYPE=t4g.large` を設定します。テンプレートは arm64 の Ubuntu AMI を選びます。リリースのイメージは両方のアーキテクチャで公開しています。
+`t4g` のタイプを選ぶと、デプロイは Graviton（arm64）で動きます。インスタンスタイプの質問で答えるか、`AF_INSTALL_INSTANCE_TYPE=t4g.large` を設定します。テンプレートは arm64 の Ubuntu AMI を選びます。リリースのイメージは、公開する側が arm64 を無効にしない限り、両方のアーキテクチャで公開されます。amd64 のイメージしか持たないミラーやフォークは、`t4g` では起動しません。
 
-- テンプレートに `t4g` があるリリースが必要です。それより前の `AF_VERSION` では、インストーラは何も書き込まずに止まります。
+- テンプレートに `t4g` があるリリースが必要です。それより前の `AF_VERSION` では、インストーラは、シークレットの書き込みとスタックの作成をする前に止まります。
 - アーキテクチャはスタックを作るときに決まります。既存のスタックを `t3` と `t4g` の間で変えるとインスタンスの置き換えになり、スタックポリシーが拒否します。撤収して作り直してください。
-- データのスナップショットから作り直すとデータは残りますが、メンバーがホームに入れたプログラムは前のアーキテクチャ向けなので、入れ直しが必要です。
+- そのタイプは、インストーラが構築するリージョンの最初のアベイラビリティゾーンで提供されている必要があります。手で作る場合は `AvailabilityZone` を指定できます。
+- 撤収は、作り直しの設定の中にインスタンスタイプも表示します。指定を忘れると `t3.large` で作り直されます。
+- データのスナップショットから作り直すと、データは残り、保存されている `.env` で起動します。そのため、そこに書かれたイメージが新しいアーキテクチャ向けにも存在する必要があります。ワークスペースは、次の起動時に npm・pip・uv のパッケージを可能な範囲で入れ直します。メンバーが入れたそれ以外のプログラムは、入れ直してください。
 
 ## インスタンスのメタデータを守る
 
