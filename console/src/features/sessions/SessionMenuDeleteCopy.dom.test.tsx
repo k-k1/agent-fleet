@@ -16,8 +16,8 @@ import { useSessionUI } from "./ui.ts";
 import type { SessionActions } from "./useSessionActions.tsx";
 
 const { raw } = vi.hoisted(() => ({ raw: vi.fn() }));
-vi.mock("../../core/api/client.ts", async (original) => ({
-  ...await original<typeof import("../../core/api/client.ts")>(),
+vi.mock("../../core/api/client.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../core/api/client.ts")>(),
   api: async () => ({}),
   raw,
 }));
