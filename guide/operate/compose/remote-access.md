@@ -25,7 +25,7 @@ Tailscale gives the host an HTTPS name, and a Google OAuth client in Personal mo
 | Create a Google OAuth client in Personal mode | Google lets only the account that set the project up in Personal mode through its sign-in |
 | Write that name and the client into `.env` | The Control Plane signs you in with Google and checks your address against the allowlist |
 
-The bundled Caddy is not used: Tailscale terminates TLS. The Control Plane still listens on loopback only.
+The bundled Caddy is not used: Tailscale terminates TLS. The Console's listener stays on loopback only; workspaces get a second listener on the docker0 address (step 2).
 
 ## Serve or Funnel
 
@@ -40,7 +40,8 @@ Both use the same name, so you can switch later without changing `.env` or the O
 
 ## Before you start
 
-- A Linux host with Docker (Engine and `docker compose`), as in the prerequisites of [Deploy with Docker Compose](install.md#prerequisites). A public DNS record is not needed
+- A Linux host with rootful Docker Engine 20.10 or later and `docker compose`, as in the prerequisites of [Deploy with Docker Compose](install.md#prerequisites). A public DNS record is not needed
+- **Port 443 of this machine's Tailscale name free**: `tailscale serve status` shows nothing on it. Funnel publishes the whole port, including anything you already serve there privately, and turning the Console off later removes everything on the port
 - Tailscale installed on the host and logged in to your tailnet, and on each device you will open the Console from
 - In the Tailscale admin console, **MagicDNS** and **HTTPS certificates** turned on. For Funnel, the tailnet policy has to allow Funnel for the host; `tailscale funnel` tells you when it does not
 - To run `tailscale serve` without `sudo`, run `sudo tailscale set --operator=$USER` once
@@ -92,7 +93,7 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 - Use the same address in both email keys
 - `AF_OAUTH_ALLOWED_DOMAINS` is empty: a domain there lets every address in it through the allowlist
 - `AF_TRUSTED_PROXY_HOPS=1` is right: Tailscale is the one proxy in front of the Control Plane and replaces any `X-Forwarded-For` the client sent
-- The two `AF_CP_INTERNAL_*` keys let workspaces call the Control Plane on the host instead of through Tailscale, which may not accept traffic from Docker's bridge. Use the docker0 address your host reports, never `0.0.0.0` ([Restore workspace access to the Control Plane](workspace-listener.md))
+- The two `AF_CP_INTERNAL_*` keys let workspaces call the Control Plane on the host instead of through Tailscale, which may not accept traffic from Docker's bridge. Use the address `host-gateway` resolves to: docker0's gateway (`docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`), or the daemon's `host-gateway-ip` if it sets one. Never `0.0.0.0` ([Restore workspace access to the Control Plane](workspace-listener.md))
 - Leave `AF_PREVIEW_DOMAIN` unset. Tailscale gives the host one name, and preview subdomains need a wildcard name and certificate. The Console's own preview path still works
 
 ## 3. Start the Control Plane and Tailscale
@@ -147,7 +148,7 @@ Check that the two `AF_CP_INTERNAL_*` keys from step 2 are set and that you stop
 tailscale serve --https=443 off     # with Funnel: tailscale funnel --https=443 off
 ```
 
-This removes only the Console's endpoint; anything else you serve from the host stays. If you are retiring the deployment, also delete the OAuth client in Google Auth Platform → **Clients**.
+This removes everything served on port 443 of the machine's Tailscale name, which is why the port had to be free. If you are retiring the deployment, also delete the OAuth client in Google Auth Platform → **Clients**.
 
 ## Related
 

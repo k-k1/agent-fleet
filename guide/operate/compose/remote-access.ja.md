@@ -24,7 +24,7 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 | Personal mode で Google OAuth クライアントを作ります | Google は、プロジェクトを Personal mode に設定したアカウントだけをサインインで通します |
 | その名前とクライアントを `.env` に書きます | Control Plane が Google でサインインさせ、アドレスを許可リストと照らし合わせます |
 
-同梱の Caddy は使いません。TLS は Tailscale が終端します。Control Plane は今までどおりループバックだけで待ち受けます。
+同梱の Caddy は使いません。TLS は Tailscale が終端します。Console の待ち受けは今までどおりループバックだけです。ワークスペース用には、docker0 のアドレスに 2 つ目の待ち受けを作ります（手順 2）。
 
 ## Serve と Funnel の選び方
 
@@ -39,7 +39,8 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 
 ## 始める前に
 
-- Docker（Engine と `docker compose`）が入った Linux ホストを用意します。条件は [Docker Compose で構築する](install.ja.md#前提条件) の前提条件と同じですが、公開の DNS レコードは不要です。
+- rootful の Docker Engine 20.10 以降と `docker compose` が入った Linux ホストを用意します。条件は [Docker Compose で構築する](install.ja.md#前提条件) の前提条件と同じですが、公開の DNS レコードは不要です。
+- **このマシンの Tailscale の名前のポート 443 を空けておきます。** `tailscale serve status` で、そこに何もないことを確かめます。Funnel はポート全体を公開するので、そこで非公開に提供していたものも公開されます。あとで Console の公開をやめるときも、ポート上のすべてが外れます。
 - ホストと、Console を開く各端末に Tailscale を入れ、自分の tailnet にログインします。
 - Tailscale の管理画面で **MagicDNS**と **HTTPS certificates**を有効にします。Funnel を使うなら、tailnet のポリシーでホストに Funnel を許可します。許可されていなければ `tailscale funnel` が知らせます。
 - `sudo` なしで `tailscale serve` を実行するには、一度だけ `sudo tailscale set --operator=$USER` を実行します。
@@ -91,7 +92,7 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 - 2 つのメールアドレスのキーには同じアドレスを書きます。
 - `AF_OAUTH_ALLOWED_DOMAINS` は空にします。ここにドメインがあると、そのドメインのアドレスがすべて許可リストを通ります。
 - `AF_TRUSTED_PROXY_HOPS=1` で合っています。Control Plane の前にあるプロキシは Tailscale 1 つで、クライアントが送った `X-Forwarded-For` を置き換えます。
-- 2 つの `AF_CP_INTERNAL_*` キーで、ワークスペースは Tailscale を通らず、ホスト上で Control Plane を呼びます。Tailscale は Docker のブリッジからの通信を受け付けないことがあるためです。アドレスはホストの docker0 のものを使い、`0.0.0.0` にはしません（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。
+- 2 つの `AF_CP_INTERNAL_*` キーで、ワークスペースは Tailscale を通らず、ホスト上で Control Plane を呼びます。Tailscale は Docker のブリッジからの通信を受け付けないことがあるためです。アドレスは `host-gateway` が指すもの、つまり docker0 のゲートウェイ（`docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`）か、デーモンに `host-gateway-ip` があればそのアドレスにします。`0.0.0.0` にはしません（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。
 - `AF_PREVIEW_DOMAIN` は設定しません。Tailscale がホストに付ける名前は 1 つで、プレビューのサブドメインにはワイルドカードの名前と証明書が必要です。Console 自身のプレビューのパスは使えます。
 
 ## 3. Control Plane と Tailscale を起動する
@@ -146,7 +147,7 @@ Funnel では、同じ端末でも Console は開けますが、インターネ�
 tailscale serve --https=443 off     # with Funnel: tailscale funnel --https=443 off
 ```
 
-外すのは Console のエンドポイントだけで、ホストで公開しているほかのものは残ります。デプロイメント自体をやめるときは、Google Auth Platform → **Clients**で OAuth クライアントも削除します。
+これで、このマシンの Tailscale の名前のポート 443 で提供しているものがすべて外れます。始める前にポートを空けておいたのはこのためです。デプロイメント自体をやめるときは、Google Auth Platform → **Clients**で OAuth クライアントも削除します。
 
 ## 関連ページ
 
