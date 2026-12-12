@@ -103,10 +103,94 @@ func parseHostIP(s string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// withClientIP is the outermost middleware: it resolves the caller once and puts the
-// answer in the request context. Nothing downstream reads the forwarding headers
-// itself — the same discipline authGate applies to the identity header, and for the
-// same reason (a second reader is a second chance to trust the client's own claim).
+// Forwarding headers can only cause a refusal here. They confer no trust, so
+// inspect every hop regardless of the deployment's trusted proxy count.
+func publicDevAuthReason(r *http.Request) string {
+	if _, present := r.Header["Tailscale-Funnel-Request"]; present {
+		return "Tailscale-Funnel-Request present"
+	}
+	if devAuthPublicIP(r.RemoteAddr) {
+		return "public peer address"
+	}
+	for _, addr := range forwardedChain(r) {
+		if devAuthPublicIP(addr) {
+			return "public address in X-Forwarded-For"
+		}
+	}
+	for _, header := range []string{"X-Real-IP", "CF-Connecting-IP"} {
+		for _, value := range r.Header.Values(header) {
+			for addr := range strings.SplitSeq(value, ",") {
+				if devAuthPublicIP(addr) {
+					return "public address in " + header
+				}
+			}
+		}
+	}
+	for _, value := range r.Header.Values("Forwarded") {
+		if forwardedHasPublicIP(value) {
+			return "public address in Forwarded"
+		}
+	}
+	return ""
+}
+
+func devAuthPublicIP(addr string) bool {
+	addr = strings.TrimSpace(addr)
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		addr = addr[1 : len(addr)-1]
+	}
+	ip, ok := parseHostIP(addr)
+	return ok && isPublicIP(ip)
+}
+
+// RFC 7239 separates parameters and hops with semicolons and commas outside
+// quoted values. The for and by parameters can identify clients and proxies by IP.
+func forwardedHasPublicIP(value string) bool {
+	start := 0
+	quoted, escaped := false, false
+	for i := range len(value) {
+		switch c := value[i]; {
+		case escaped:
+			escaped = false
+		case quoted && c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ',' || c == ';'):
+			if forwardedNodeIsPublic(value[start:i]) {
+				return true
+			}
+			start = i + 1
+		}
+	}
+	return forwardedNodeIsPublic(value[start:])
+}
+
+func forwardedNodeIsPublic(param string) bool {
+	name, value, ok := strings.Cut(param, "=")
+	name = strings.TrimSpace(name)
+	if !ok || !(strings.EqualFold(name, "for") || strings.EqualFold(name, "by")) {
+		return false
+	}
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = value[1 : len(value)-1]
+		if strings.Contains(value, `\`) {
+			var unescaped strings.Builder
+			for i := 0; i < len(value); i++ {
+				if value[i] == '\\' && i+1 < len(value) {
+					i++
+				}
+				unescaped.WriteByte(value[i])
+			}
+			value = unescaped.String()
+		}
+	}
+	return devAuthPublicIP(value)
+}
+
+// withClientIP resolves the caller at the listener and puts the answer in the
+// request context. Downstream handlers use that answer for access decisions.
 func withClientIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info := resolveClientIP(r, trustedProxyHops)

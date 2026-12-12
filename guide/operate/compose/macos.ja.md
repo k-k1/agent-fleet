@@ -31,6 +31,8 @@ colima・OrbStack・Docker Desktop のそれぞれで、ワークスペースの
 
 ### 1. `.env` を設定する
 
+`AUTH=dev` のデプロイメントを Tailscale Funnel などの公開トンネルで公開しないでください。Control Plane は、公開経由と判定したリクエストを拒否します。
+
 [Docker Compose で構築する](install.ja.md#手動インストール) のシークレットに加えて、次を書きます。
 
 ```bash
