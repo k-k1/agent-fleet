@@ -415,14 +415,28 @@ export interface IssuerConfirmAnswer {
   issuerCheck?: IssuerCheck;
 }
 
-/** Whether an administrator may try to distribute a remote: anything the Registry still offers, a
- *  Warning included (decision 6), except what a tenant definition cannot carry (URL variables,
- *  declared headers). The member policy does not apply. The Control Plane decides on fresh reads. */
-export function distributable(e: Pick<CatalogEntry, "status">, r: Pick<CatalogRemote, "hasVariables" | "headers" | "notAddable">): boolean {
-  if (e.status === "deleted" || r.notAddable === "deleted") return false;
-  if (r.hasVariables || r.notAddable === "variables") return false;
-  return !(r.headers && r.headers.length > 0) && r.notAddable !== "headers";
+/** Why an administrator cannot distribute a remote, or null when they may try: anything the
+ *  Registry still offers, a Warning included (decision 6), except a deleted version, a verdict
+ *  about another URL (the distribution refuses it), and what a tenant definition cannot carry (URL
+ *  variables, declared or omitted headers). Read from the remote's own fields, not only from
+ *  notAddable: that names the member's first reason, and a Warning or the policy can hide the
+ *  administrator's. The Control Plane decides again on fresh reads. */
+export type DistributeBlocker = "deleted" | "verdict-url" | "variables" | "headers";
+export function distributeBlocker(
+  e: Pick<CatalogEntry, "status">,
+  r: Pick<CatalogRemote, "hasVariables" | "headers" | "headersOmitted" | "notAddable">,
+): DistributeBlocker | null {
+  if (e.status === "deleted" || r.notAddable === "deleted") return "deleted";
+  if (r.notAddable === "verdict-url") return "verdict-url";
+  if (r.hasVariables || r.notAddable === "variables") return "variables";
+  if ((r.headers && r.headers.length > 0) || r.headersOmitted || r.notAddable === "headers") return "headers";
+  return null;
 }
+
+export const distributable = (
+  e: Pick<CatalogEntry, "status">,
+  r: Pick<CatalogRemote, "hasVariables" | "headers" | "headersOmitted" | "notAddable">,
+): boolean => distributeBlocker(e, r) === null;
 
 /** One part of a confirmation's reason, as the Console words it. */
 export type ReasonPart =
@@ -450,4 +464,23 @@ export function reasonParts(reason: string): ReasonPart[] {
 /** The status entries of the tenant's pinned definitions, by definition id. */
 export function statusById(st: CatalogStatus | null | undefined): Map<string, CatalogRefStatus> {
   return new Map((st?.refs ?? []).map((r) => [r.id, r]));
+}
+
+/** The status read for a definition, only while it is about the pin the row holds now: after an
+ *  adoption (here or elsewhere) the last read is about another version until it is read again, and
+ *  an action from it would target the wrong one. */
+export function statusForPin(
+  st: CatalogRefStatus | undefined,
+  ref: Pick<CatalogRef, "name" | "version" | "remoteIndex"> | undefined,
+): CatalogRefStatus | undefined {
+  if (!st || !ref) return undefined;
+  return st.name === ref.name && st.version === ref.version && st.remoteIndex === ref.remoteIndex ? st : undefined;
+}
+
+/** The newer version an administrator can adopt: not deleted, and still with a remote at the
+ *  pinned index (a version that dropped it is answered change "gone" with no remote, and the
+ *  adoption would be refused). */
+export function adoptable(st: CatalogRefStatus | undefined): NewerVersion | undefined {
+  const n = st?.newer;
+  return n && n.status !== "deleted" && n.remote ? n : undefined;
 }

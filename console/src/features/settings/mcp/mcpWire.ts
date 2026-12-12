@@ -621,7 +621,9 @@ export const tenantFormOf = (s: TenantServer): TenantForm => ({
   timeoutMs: s.timeoutMs ? String(s.timeoutMs) : "",
   enabled: s.enabled,
   userSecret: !!s.user_secret,
-  oauthIssuer: s.oauth_client?.issuer || "",
+  // A pinned row's client can only be registered at the pinned issuer, so a client added to it
+  // starts there (the field is locked).
+  oauthIssuer: s.oauth_client?.issuer || (s.catalog_ref && !s.catalog_ref.noOAuth ? (s.catalog_ref.issuer ?? "") : ""),
   oauthClientId: s.oauth_client?.client_id || "",
   oauthSecret: "",
   oauthSecretStored: !!s.oauth_client?.client_secret,

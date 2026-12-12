@@ -366,6 +366,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
           className="cinput"
           placeholder="https://"
           value={form.oauthIssuer}
+          disabled={form.pinned}
           onChange={(e) => patch({ oauthIssuer: e.target.value })}
         />
       </Field>
@@ -544,6 +545,9 @@ export function McpAdminForm({
           {/* The credential decision comes BEFORE the authentication, because it decides what
               the rows even ask for (name+value vs name only). OAuth distributes no credential,
               so there is nothing to decide. */}
+          {/* A pinned row's credential policy and sign-in stay as distributed: the URL, the auth
+              and the OAuth issuer are what the store refuses to change (409 mcp_catalog_pinned). */}
+          <fieldset className="adm-mcp-auth" disabled={form.pinned}>
           {form.auth !== "oauth" && (
             <Field label={tr("admin.mcp_secret_policy")} wide hint={tr("admin.mcp_user_secret_hint")}>
               <CheckRow>
@@ -553,7 +557,6 @@ export function McpAdminForm({
               </CheckRow>
             </Field>
           )}
-          <fieldset className="adm-mcp-auth" disabled={form.pinned}>
           <AuthFields
             auth={form.auth}
             onAuth={(auth) => patch({

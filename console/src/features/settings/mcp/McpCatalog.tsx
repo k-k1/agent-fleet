@@ -18,7 +18,8 @@ import type { McpServer } from "./mcpWire.ts";
 import { ProbeView } from "./mcpServerRow.tsx";
 import { addFromCatalog, getCatalogInfo, searchCatalog } from "./mcpCatalogApi.ts";
 import { BadgeView, POLICY_LABEL } from "./mcpCatalogBadge.tsx";
-import { distributable, headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import { distributeBlocker, headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import type { DistributeBlocker } from "./mcpCatalogWire.ts";
 import type { CatalogAddRefusal, CatalogEntry, CatalogInfo, CatalogPolicy, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
 type T = ReturnType<typeof useT>;
@@ -29,6 +30,15 @@ const NOT_ADDABLE: Record<string, MsgKey> = {
   variables: "mcp.catalog_na_variables",
   headers: "mcp.catalog_na_headers",
   "verdict-url": "mcp.catalog_na_verdict-url",
+};
+
+/** Why an administrator cannot distribute a remote: the administrator's own blocker, never the
+ *  member's policy or Warning reason (neither applies to a distribution). */
+const NOT_DISTRIBUTABLE: Record<DistributeBlocker, MsgKey> = {
+  deleted: "mcp.catalog_na_deleted",
+  "verdict-url": "mcp.catalog_na_verdict-url",
+  variables: "mcp.catalog_na_variables",
+  headers: "admin.mcp_cat_na_headers",
 };
 
 /** Why a remote cannot be added, in words; the policy reason names the level the tenant allows. */
@@ -256,13 +266,13 @@ function EntryItem({
             <code className="mcp-catalog-url">{r.url}</code>
             <BadgeView remote={r} />
             {onDistribute ? (
-              distributable(e, r) ? (
+              distributeBlocker(e, r) === null ? (
                 <button type="button" className="ghost mcp-btn" onClick={() => onDistribute(r)}>
                   {tr("admin.mcp_cat_distribute_btn")}
                 </button>
               ) : (
-                <p className="muted mcp-catalog-na" data-not-addable={r.notAddable}>
-                  {notAddableText(tr, r, policy)}
+                <p className="muted mcp-catalog-na" data-not-distributable={distributeBlocker(e, r)}>
+                  {tr(NOT_DISTRIBUTABLE[distributeBlocker(e, r)!])}
                 </p>
               )
             ) : r.addable ? (

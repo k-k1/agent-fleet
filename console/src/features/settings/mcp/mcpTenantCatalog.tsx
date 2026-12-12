@@ -4,7 +4,7 @@
 // Plane decides every one of them on fresh reads and the administrator's own connection test; the
 // Console only shows what it answered, and repeats a request with the confirmation token a 409
 // mcp_catalog_confirm gave.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { Modal } from "../../../ui/Modal.tsx";
@@ -22,13 +22,14 @@ import { ModalField } from "./McpCatalog.tsx";
 import { BadgeView } from "./mcpCatalogBadge.tsx";
 import { CatalogRowNotes } from "./mcpCatalogRow.tsx";
 import { confirmTenantCatalogIssuer, distributeFromCatalog, getTenantCatalogStatus } from "./mcpCatalogApi.ts";
-import { reasonParts, statusById, suggestDefName } from "./mcpCatalogWire.ts";
+import { adoptable, reasonParts, statusById, statusForPin, suggestDefName } from "./mcpCatalogWire.ts";
 import type {
   CatalogBadge,
   CatalogConfirmRefusal,
   CatalogRef,
   CatalogRefStatus,
   DistributeAnswer,
+  DistributeRequest,
   EgressProposal,
   IssuerConfirmAnswer,
 } from "./mcpCatalogWire.ts";
@@ -55,6 +56,13 @@ export function useTenantCatalogStatus(slug: string, version: number, any: boole
   }, [slug, version, any]);
   return st;
 }
+
+/** Whether a 2xx answer is the server the Control Plane wrote: anything else (an empty or HTML
+ *  body from a proxy) is no evidence that the write happened, and is not reported as done. */
+const isWritten = (r: unknown): r is { server: { catalogRef: CatalogRef } } => {
+  const server = (r as { server?: { catalogRef?: unknown } } | null)?.server;
+  return !!server && typeof server === "object" && !!server.catalogRef && typeof server.catalogRef === "object";
+};
 
 /** What the egress proposals of a distribution say, as toasts. */
 function egressToasts(tr: T, toast: ReturnType<typeof useToast>, egress: EgressProposal[] | undefined) {
@@ -83,7 +91,8 @@ export function TenantCatalogRow({
   const tr = useT();
   const ref = s.catalog_ref;
   if (!ref) return null;
-  const newer = status?.newer;
+  const st = statusForPin(status, ref);
+  const newer = adoptable(st);
   const pending = s.catalog_issuer_pending;
   // Only a definition pinned to an OAuth issuer at its own URL has one to confirm.
   const confirmable = s.auth === "oauth" && !ref.noOAuth && ref.url === s.url;
@@ -91,10 +100,10 @@ export function TenantCatalogRow({
     <div className="adm-mcp-catalog" data-testid="adm-mcp-catalog">
       <CatalogRowNotes
         catalogRef={ref}
-        status={status}
+        status={st}
         tenant
         adopt={
-          newer && newer.status !== "deleted" ? (
+          newer ? (
             <button type="button" className="ghost xs" disabled={disabled} onClick={() => onAdopt(newer.version)}>
               {tr("admin.mcp_cat_adopt_btn", { version: newer.version })}
             </button>
@@ -184,6 +193,15 @@ export function ConfirmPanel({ r }: { r: CatalogConfirmRefusal }) {
             observed: r.issuerCheck.observedIssuer ?? "",
             when: r.issuerCheck.observedAt ? fmtDateTime(r.issuerCheck.observedAt, DATETIME_FULL) : "",
           })}
+          {r.issuerCheck.comparison === "not-compared" && r.issuerCheck.observedIssuer && (
+            <>
+              {" "}
+              {tr("admin.mcp_cat_check_observed", {
+                observed: r.issuerCheck.observedIssuer,
+                when: r.issuerCheck.observedAt ? fmtDateTime(r.issuerCheck.observedAt, DATETIME_FULL) : "",
+              })}
+            </>
+          )}
         </p>
       )}
     </div>
@@ -225,48 +243,75 @@ export function DistributeDialog({
   const [assistant, setAssistant] = useState(true);
   const [session, setSession] = useState(true);
   const [busy, setBusy] = useState(false);
+  // Set synchronously: two submit events can arrive before the busy render disables the button.
+  const inFlight = useRef(false);
+  // The request a confirmation is about: its token is bound to it, so the confirm repeats exactly
+  // that request, never whatever the fields hold now.
+  const [asked, setAsked] = useState<{ req: DistributeRequest; refusal: CatalogConfirmRefusal } | null>(null);
   const [refusal, setRefusal] = useState<CatalogConfirmRefusal | null>(null);
   const [problem, setProblem] = useState("");
   const nameOk = NAME_RE.test(defName);
-  const token = refusal?.error.code === "mcp_catalog_confirm" ? refusal.confirm?.token : undefined;
+  const token = asked?.refusal.confirm?.token;
+  const locked = busy || !!token;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy) return;
-    if (!adopt && !nameOk) {
-      setProblem(tr("mcp.f_name_bad"));
-      return;
-    }
-    if (!adopt && !assistant && !session) {
-      setProblem(tr("admin.mcp_cat_targets_none"));
-      return;
-    }
-    setProblem("");
-    setBusy(true);
-    try {
-      const r = await distributeFromCatalog(slug, {
+    if (inFlight.current) return;
+    let req: DistributeRequest;
+    if (asked && token) {
+      req = { ...asked.req, confirm: token };
+    } else {
+      if (!adopt && !nameOk) {
+        setProblem(tr("mcp.f_name_bad"));
+        return;
+      }
+      if (!adopt && !assistant && !session) {
+        setProblem(tr("admin.mcp_cat_targets_none"));
+        return;
+      }
+      req = {
         name: source.name,
         version: source.version,
         remoteIndex: source.remoteIndex,
         ...(adopt
           ? { adoptId: adopt.id }
           : { defName, ...(label.trim() ? { label: label.trim() } : {}), targets: { assistant, session } }),
-        ...(token ? { confirm: token } : {}),
-      });
-      if (!r || "error" in r) {
-        setRefusal((r as CatalogConfirmRefusal | null) ?? { error: { code: "http_0" } });
+      };
+    }
+    inFlight.current = true;
+    setProblem("");
+    setBusy(true);
+    try {
+      const r = await distributeFromCatalog(slug, req);
+      if (r && "error" in r) {
+        const rf = r as CatalogConfirmRefusal;
+        if (rf.error.code === "mcp_catalog_confirm" && rf.confirm?.token) {
+          const { confirm: _old, ...base } = req;
+          setAsked({ req: base, refusal: rf });
+          setRefusal(null);
+        } else {
+          setAsked(null);
+          setRefusal(rf);
+        }
+        return;
+      }
+      if (!isWritten(r)) {
+        setAsked(null);
+        setRefusal({ error: { code: "http_0" } });
         return;
       }
       const done = r as DistributeAnswer;
-      const shown = adopt ? adopt.label || adopt.name : label.trim() || defName;
+      const shown = adopt ? adopt.label || adopt.name : (req.label ?? req.defName ?? defName);
       toast(tr(done.adopted ? "admin.mcp_cat_adopted" : "admin.mcp_cat_distributed", { name: shown, version: source.version }), {
         kind: "success",
       });
       egressToasts(tr, toast, done.egress);
       onDone();
     } catch (ex) {
+      setAsked(null);
       setRefusal({ error: { message: ex instanceof Error ? ex.message : String(ex) } });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -298,7 +343,7 @@ export function DistributeDialog({
                 aria-label={tr("mcp.f_name")}
                 aria-invalid={!nameOk}
                 spellCheck={false}
-                disabled={!!token}
+                disabled={locked}
                 {...NO_AUTOFILL}
                 onChange={(e) => setDefName(e.target.value)}
               />
@@ -308,7 +353,7 @@ export function DistributeDialog({
                 type="text"
                 value={label}
                 aria-label={tr("mcp.f_label")}
-                disabled={!!token}
+                disabled={locked}
                 {...NO_AUTOFILL}
                 onChange={(e) => setLabel(e.target.value)}
               />
@@ -316,11 +361,11 @@ export function DistributeDialog({
             <fieldset className="mcp-catalog-targets">
               <legend>{tr("admin.mcp_cat_targets")}</legend>
               <label>
-                <input type="checkbox" checked={assistant} disabled={!!token} onChange={(e) => setAssistant(e.target.checked)} />{" "}
+                <input type="checkbox" checked={assistant} disabled={locked} onChange={(e) => setAssistant(e.target.checked)} />{" "}
                 {tr("admin.mcp_cat_target_assistant")}
               </label>
               <label>
-                <input type="checkbox" checked={session} disabled={!!token} onChange={(e) => setSession(e.target.checked)} />{" "}
+                <input type="checkbox" checked={session} disabled={locked} onChange={(e) => setSession(e.target.checked)} />{" "}
                 {tr("admin.mcp_cat_target_session")}
               </label>
             </fieldset>
@@ -331,8 +376,8 @@ export function DistributeDialog({
             {problem}
           </p>
         )}
-        {token && refusal ? (
-          <ConfirmPanel r={refusal} />
+        {token && asked ? (
+          <ConfirmPanel r={asked.refusal} />
         ) : (
           refusal && (
             <div className="mcp-catalog-refusal" role="alert">
@@ -375,32 +420,56 @@ export function IssuerConfirmDialog({
 }) {
   const tr = useT();
   const toast = useToast();
-  const [issuer, setIssuer] = useState(s.catalog_issuer_pending ?? "");
+  const pendingHint = s.catalog_issuer_pending ?? "";
+  const [issuer, setIssuer] = useState(pendingHint);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  // The issuer a confirmation is about: the confirm repeats it with the token, whatever the field holds.
+  const [asked, setAsked] = useState<{ issuer: string; refusal: CatalogConfirmRefusal } | null>(null);
   const [refusal, setRefusal] = useState<CatalogConfirmRefusal | null>(null);
-  const token = refusal?.error.code === "mcp_catalog_confirm" ? refusal.confirm?.token : undefined;
+  const token = asked?.refusal.confirm?.token;
+  const locked = busy || !!token;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy || !issuer.trim()) return;
+    const named = asked && token ? asked.issuer : issuer.trim();
+    if (inFlight.current || !named) return;
+    inFlight.current = true;
     setBusy(true);
     try {
-      const r = await confirmTenantCatalogIssuer(slug, s.id, issuer.trim(), token);
-      if (!r || "error" in r) {
-        setRefusal((r as CatalogConfirmRefusal | null) ?? { error: { code: "http_0" } });
+      const r = await confirmTenantCatalogIssuer(slug, s.id, named, token);
+      if (r && "error" in r) {
+        const rf = r as CatalogConfirmRefusal;
+        if (rf.error.code === "mcp_catalog_confirm" && rf.confirm?.token) {
+          setAsked({ issuer: named, refusal: rf });
+          setRefusal(null);
+        } else {
+          setAsked(null);
+          setRefusal(rf);
+        }
+        return;
+      }
+      if (!isWritten(r)) {
+        setAsked(null);
+        setRefusal({ error: { code: "http_0" } });
         return;
       }
       const done = r as IssuerConfirmAnswer;
-      toast(tr("admin.mcp_cat_issuer_confirmed", { name: s.label || s.name, issuer: done.server.catalogRef.issuer ?? issuer.trim() }), {
+      toast(tr("admin.mcp_cat_issuer_confirmed", { name: s.label || s.name, issuer: done.server.catalogRef.issuer ?? named }), {
         kind: "success",
       });
       onDone();
     } catch (ex) {
+      setAsked(null);
       setRefusal({ error: { message: ex instanceof Error ? ex.message : String(ex) } });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
+  // A stale refusal names the issuer the administrator's own test selected: shown so that a
+  // mistyped or missing issuer can be corrected, never taken over by itself.
+  const selected = refusal?.error.code === "mcp_catalog_issuer_stale" ? refusal.issuer : undefined;
 
   const probe = refusal?.error.probe ?? refusal?.probe;
   return (
@@ -414,6 +483,7 @@ export function IssuerConfirmDialog({
     >
       <div className="ui-modal-body">
         <p className="field-help">{tr("admin.mcp_cat_issuer_note")}</p>
+        {pendingHint && <p className="muted">{tr("admin.mcp_cat_issuer_prefilled")}</p>}
         <p className="muted">
           {tr("admin.mcp_cat_issuer_now")} <span className="mono">{issuerText(tr, s.catalog_ref)}</span>
         </p>
@@ -424,17 +494,22 @@ export function IssuerConfirmDialog({
             aria-label={tr("admin.mcp_cat_issuer_field")}
             placeholder="https://"
             spellCheck={false}
-            disabled={!!token}
+            disabled={locked}
             {...NO_AUTOFILL}
             onChange={(e) => setIssuer(e.target.value)}
           />
         </ModalField>
-        {token && refusal ? (
-          <ConfirmPanel r={refusal} />
+        {token && asked ? (
+          <ConfirmPanel r={asked.refusal} />
         ) : (
           refusal && (
             <div className="mcp-catalog-refusal" role="alert">
               <p className="ps-note ps-note-warn">{tr("admin.mcp_cat_failed", { msg: errText(refusal.error) })}</p>
+              {selected && (
+                <p className="muted" data-testid="adm-mcp-issuer-selected">
+                  {tr("admin.mcp_cat_issuer_selected")} <span className="mono">{selected}</span>
+                </p>
+              )}
               {probe && <ProbeView probe={probe} hideSignInHint />}
             </div>
           )
@@ -444,7 +519,7 @@ export function IssuerConfirmDialog({
         <Button variant="ghost" disabled={busy} onClick={onClose}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={busy || !issuer.trim()}>
+        <Button variant="primary" type="submit" disabled={busy || !(token || issuer.trim())}>
           {busy ? tr("admin.mcp_cat_testing") : token ? tr("admin.mcp_cat_confirm_submit") : tr("admin.mcp_cat_issuer_submit")}
         </Button>
       </footer>
