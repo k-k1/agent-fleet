@@ -46,6 +46,7 @@ import { hostsOf } from "./egressCheck.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 import type { Tenant } from "../parts/adminShared.ts";
 import { CatalogPolicyCard } from "./mcpCatalogPolicy.tsx";
+import { FeaturedCard } from "./mcpFeaturedAdmin.tsx";
 import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
 import { DistributeDialog, IssuerConfirmDialog, TenantCatalogRow, useTenantCatalogStatus } from "./mcpTenantCatalog.tsx";
 import type { DistributeSource } from "./mcpTenantCatalog.tsx";
@@ -180,6 +181,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
       </section>
 
       {slug && <CatalogPolicyCard key={slug} slug={slug} />}
+      {slug && <FeaturedCard key={"featured-" + slug} slug={slug} />}
 
       <section className="admin-panel">
         <h4>{tr("admin.mcp_distributed")}</h4>

@@ -289,6 +289,7 @@ const (
 	errCodeMCPCatalogVerdictURL          = "mcp_catalog_verdict_url"
 	errCodeMCPCatalogFeaturedMoved       = "mcp_catalog_featured_moved"
 	errCodeMCPCatalogFeaturedNone        = "mcp_catalog_featured_none"
+	errCodeMCPCatalogFeaturedOff         = "mcp_catalog_featured_off"
 	// The tenant distribution of a catalog entry (internal/mcpcatalogsrv distribute.go,
 	// internal/mcpsrv mcp_catalog_def.go).
 	errCodeMCPCatalogConfirm       = "mcp_catalog_confirm"

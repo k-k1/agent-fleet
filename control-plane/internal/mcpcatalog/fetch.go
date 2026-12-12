@@ -65,7 +65,7 @@ func newFetcher(base string) (*fetcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newFetcherWith(u, egressallow.NewPublicOnlyClient(DefaultTimeout)), nil
+	return newFetcherWith(u, egressallow.NewStrictPublicOnlyClient(DefaultTimeout)), nil
 }
 
 // newFetcherWith is the constructor tests use to aim the fetcher at an httptest server. The
