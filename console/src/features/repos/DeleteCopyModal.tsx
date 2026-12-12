@@ -132,10 +132,25 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   const [scope] = useState(getFoldScopeRev);
   const scopeChanged = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev) !== scope;
   const active = useRef(true);
+  const changedBranchTargets = useRef(new Set<string>());
   useEffect(() => {
     active.current = true;
-    return () => { active.current = false; };
-  }, []);
+    const branches = plans.filter((p) => p.branch);
+    const unsubscribe = useReposStore.subscribe((current, previous) => {
+      if (current.repos === previous.repos) return;
+      // A removed row is expected after DELETE succeeds. Keep any change we
+      // observed while the row still existed so its disappearance cannot clear it.
+      for (const p of branches) {
+        if (!copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
+          changedBranchTargets.current.add(p.repo.name);
+        }
+      }
+    });
+    return () => {
+      unsubscribe();
+      active.current = false;
+    };
+  }, [plans]);
   // A wave or an old-Agent retry can outlive the dialog. The API client routes
   // each new request with the tenant and login active when that request starts.
   const workspaceIsCurrent = () => active.current && getFoldScopeRev() === scope;
@@ -177,7 +192,10 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       return next;
     });
 
-  const planIsCurrent = (p: CopyPlan) => copyIsCurrent(p.repo, { checkBranch: withBranches && !!p.branch });
+  const planIsCurrent = (p: CopyPlan) => {
+    const checkBranch = withBranches && !!p.branch;
+    return (!checkBranch || !changedBranchTargets.current.has(p.repo.name)) && copyIsCurrent(p.repo, { checkBranch });
+  };
 
   /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
    *  itself. Returns the first failure's text, "" when all landed: a copy whose live sessions could
@@ -232,7 +250,8 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     if (!workspaceIsCurrent() || !withBranches || !p.branch || !p.branchIn) return "";
     const base = baseCopies.get(p.branchIn);
     const baseChanged = base ? !copyIsCurrent(base) : inventoryLoaded || useReposStore.getState().loaded;
-    if (baseChanged || !copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
+    if (baseChanged || changedBranchTargets.current.has(p.repo.name) ||
+      !copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
       return " " + tr("rp.del.branch_failed", { branch: p.branch, err: tr("rp.del.copy_changed") });
     }
     const q = `branch=${enc(p.branch)}` + (withRemote ? "&remote=1" : "");

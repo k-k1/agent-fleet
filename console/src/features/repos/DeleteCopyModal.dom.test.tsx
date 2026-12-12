@@ -122,7 +122,7 @@ describe("作業コピー削除モーダル", () => {
     expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
   });
 
-  it("skips branch cleanup if the planned ref changes while the worktree delete is in flight", async () => {
+  it.each([false, true])("skips branch cleanup if the planned ref changes in flight (row vanishes: %s)", async (vanishes) => {
     const base = repo("app", { worktree: false, workingCopyId: "base" });
     const copy = repo("app@a", { workingCopyId: "copy" });
     useReposStore.setState({ repos: [base, copy], loaded: true });
@@ -132,6 +132,7 @@ describe("作業コピー削除モーダル", () => {
     await click(optBoxes()[0]);
     await click(runButton());
     useReposStore.setState({ repos: [base, { ...copy, branch: "temp/renamed" }] });
+    if (vanishes) useReposStore.setState({ repos: [base] });
     await act(async () => release(ok()));
     expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
     expect(document.querySelector(".wcdel-result")?.textContent).toContain(t("rp.del.copy_changed"));
