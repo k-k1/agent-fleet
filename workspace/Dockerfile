@@ -373,7 +373,7 @@ RUN set -eux; \
 # The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
 # wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
 # release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.42.2
+ARG BKT_VERSION=0.42.3
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -488,7 +488,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.341
+ARG CLAUDE_CODE_VERSION=2.1.346
 ARG OPENCODE_VERSION=2.5.1
 ARG CODEX_VERSION=0.177.3
 ARG COPILOT_VERSION=1.0.125
@@ -520,10 +520,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.29
-ARG AGY_RELEASE_BUILD=4984632496750592
-ARG AGY_SHA256_X64=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555
-ARG AGY_SHA256_ARM64=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20
+ARG AGY_VERSION=1.5.30
+ARG AGY_RELEASE_BUILD=6546581994995712
+ARG AGY_SHA256_X64=716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
+ARG AGY_SHA256_ARM64=7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
