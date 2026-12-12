@@ -55,7 +55,7 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 
 When a release changes the bundle, `update.sh` stops before taking the backup. It prints the release changes and saves the new bundle under `.update/`. Apply those changes to the local files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`.
 
-When upgrading to the bundle that introduces the Caddy profile, apply the new Compose file and copy the new `update.sh` and `backup.sh` before re-running the upgrade. Keep Caddy running if it still handles TLS so the new script can detect it. For an external proxy, stop any running Caddy and set `COMPOSE_PROFILES=` in `.env`.
+When upgrading to the bundle that introduces the Caddy profile, apply the new Compose file and copy the new `update.sh` and `backup.sh` before re-running the upgrade. If bundled Caddy handles TLS, set `COMPOSE_PROFILES=caddy` in `.env` or add `caddy` to the existing list, for example `COMPOSE_PROFILES=caddy,egress`. Keep Caddy running during preparation so the script can detect it. If an external proxy handles TLS, stop any running Caddy and omit `caddy` from the list, leaving `COMPOSE_PROFILES=` when there are no other profiles.
 
 Files that already match the new release or that did not change in that release do not interrupt the upgrade. If the installed release’s bundle is unavailable, the script cannot distinguish local edits from release changes. It lists every difference and identifies new `.env.example` keys by comparing with the `.env.example` in the script’s directory.
 
@@ -76,7 +76,7 @@ Files that already match the new release or that did not change in that release 
 
 ### Manual upgrade
 
-To upgrade without `update.sh`, back up the deployment, set `VERSION` in `.env` to the new tag, fetch or build the images, and run `docker compose up -d`. Set `COMPOSE_PROFILES=caddy` in `.env` first if bundled Caddy handles TLS.
+To upgrade without `update.sh`, back up the deployment, set `VERSION` in `.env` to the new tag, fetch or build the images, and run `docker compose up -d`. Include `caddy` in `COMPOSE_PROFILES` first if bundled Caddy handles TLS.
 
 ```bash
 ./backup.sh

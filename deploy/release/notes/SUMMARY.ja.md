@@ -12,6 +12,31 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.57.0](0.57.0.ja.md) — 2026-12-13
+
+**CLI ピン** — Claude Code 2.1.341 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.29 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2
+
+**New / Improved**
+
+- **[MCP]** カタログからの検索・追加・確認、版を固定したテナント配布、管理者が選ぶおすすめ一覧 ([#6081](https://github.com/k-k1/agent-fleet/issues/6081))
+- **[git]** GitLab.com、自社運用の GitLab、Gitea、Forgejo でリポジトリの一覧表示と HTTPS での Git 操作 ([#5793](https://github.com/k-k1/agent-fleet/issues/5793))
+- **[運用・監視]** アシスタントとセッションで読み取り専用の Zabbix 5.0 と 5.2 の接続 ([#6132](https://github.com/k-k1/agent-fleet/issues/6132))
+- **[ec2-single]** Graviton に対応し、既定の VPC の事前確認とホストゾーンのルート指定が可能に ([#6173](https://github.com/k-k1/agent-fleet/issues/6173), [#6170](https://github.com/k-k1/agent-fleet/issues/6170), [#6168](https://github.com/k-k1/agent-fleet/issues/6168))
+- **[Console]** コマンドパレットや一覧で複数の語に一致する項目を探し、指定した語に一致する項目を除外 ([#6138](https://github.com/k-k1/agent-fleet/issues/6138))
+- **[セッション]** セッションのメニューから作業コピーの削除を開く ([#6181](https://github.com/k-k1/agent-fleet/issues/6181))
+- **[ミラー]** 折りたたまれた長いプロンプトをその場で展開 ([#6152](https://github.com/k-k1/agent-fleet/issues/6152))
+- **[ワークスペース]** Compose は Go と Rust を同梱し、ECS は個別インストールに対応 ([#6116](https://github.com/k-k1/agent-fleet/issues/6116), [#6186](https://github.com/k-k1/agent-fleet/issues/6186))
+- **[compose]** 同梱 Caddy をプロファイルで起動し、インストーラーで外部 TLS を選択できる ([#6193](https://github.com/k-k1/agent-fleet/issues/6193))
+
+**Fixed**
+
+- **[ミラー]** Codex の分岐元の履歴を表示し、送信を確認できなかったプロンプトを手動で再送できる ([#6195](https://github.com/k-k1/agent-fleet/issues/6195), [#5589](https://github.com/k-k1/agent-fleet/issues/5589), [#6150](https://github.com/k-k1/agent-fleet/issues/6150))
+- **[claude]** 拒否の後も後続の許可カードを操作でき、ターミナル（CLI）の確認はターミナルで回答する ([#6111](https://github.com/k-k1/agent-fleet/issues/6111), [#6114](https://github.com/k-k1/agent-fleet/issues/6114))
+- **[ウォッチ]** ワークスペースの起動失敗を再試行・通知し、起動予約の上限を守って消化済みの枠を空ける ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
+- **[運用・監視]** 接続が追加されても起動時に選んだ接続を保持 ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
+- **[MCP]** Codex と OpenCode で既存の MCP サーバー名との衝突をより広く検出 ([#6073](https://github.com/k-k1/agent-fleet/issues/6073))
+- **[セキュリティ]** 開発用認証での公開リクエストを拒否し、Go のネットワークライブラリを更新 ([#6188](https://github.com/k-k1/agent-fleet/issues/6188), [#6159](https://github.com/k-k1/agent-fleet/issues/6159))
+
 ## [0.56.0](0.56.0.ja.md) — 2026-12-09
 
 **CLI ピン** — OpenCode 2.5.0 / Codex 0.175.0 / Copilot 1.0.123 / Antigravity 1.5.27 / Kiro 3.10.0 / Muse 1.4.28-R10562.1

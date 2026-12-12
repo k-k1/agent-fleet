@@ -55,7 +55,7 @@ AF_VERSION=0.54.0 ./update.sh  # 版を指定して
 
 リリースにバンドルの変更がある場合、`update.sh` はバックアップ前に停止し、リリースによる差分を表示して新しいバンドルを `.update/` に保存します。差分を手元のファイルに反映してから `AF_VERSION=<版> ./update.sh --bundle-reviewed` を実行します。
 
-Caddy プロファイルが追加されたバンドルに更新するときは、新しい Compose ファイルを反映し、バンドルの `update.sh` と `backup.sh` をコピーしてから更新をやり直します。TLS を引き続き Caddy で終端する場合は、新しいスクリプトが検出できるように Caddy を起動したままにします。外部プロキシを使う場合は、稼働中の Caddy を止めて `.env` を `COMPOSE_PROFILES=` にします。
+Caddy プロファイルが追加されたバンドルに更新するときは、新しい Compose ファイルを反映し、バンドルの `update.sh` と `backup.sh` をコピーしてから更新をやり直します。同梱の Caddy で TLS を終端する場合は、`.env` を `COMPOSE_PROFILES=caddy` にするか、既存の一覧に `caddy` を足します。たとえば `COMPOSE_PROFILES=caddy,egress` です。準備中は、スクリプトが検出できるように Caddy を起動したままにします。外部プロキシで TLS を終端する場合は、稼働中の Caddy を止めて一覧から `caddy` を外します。他のプロファイルがなければ `COMPOSE_PROFILES=` にします。
 
 新しい内容を反映済みのファイルと、リリースで変更されていないファイルは停止の対象外です。インストール済みのリリースバンドルを取得できない場合は、ローカルの編集とリリースの変更を区別できないため、すべての差分を表示します。この場合、`.env.example` の新規キーはスクリプトと同じディレクトリのファイルを基準に判定します。
 
@@ -76,7 +76,7 @@ Caddy プロファイルが追加されたバンドルに更新するときは�
 
 ### 手動アップグレード
 
-スクリプトを使えないときの同じ手順です。`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。同梱の Caddy で TLS を終端する場合は、先に `.env` に `COMPOSE_PROFILES=caddy` を設定します。
+スクリプトを使えないときの同じ手順です。`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。同梱の Caddy で TLS を終端する場合は、先に `COMPOSE_PROFILES` に `caddy` を含めます。
 
 ```bash
 ./backup.sh

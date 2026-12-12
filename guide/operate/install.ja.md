@@ -11,14 +11,14 @@ Docker Compose のデプロイメントを設定して起動し、最初の管�
 
 作業ディレクトリは `deploy/compose/` です。以下の変数は Compose の `.env` で設定します。他の形態については、[デプロイ先を選ぶ](choose.ja.md)、[ECS デプロイの準備手順](aws-ecs/prepare.ja.md)、[Kubernetes デプロイの準備手順](kubernetes/prepare.ja.md)、[デプロイメントの決定事項](../ref/deploy-decisions.ja.md)を参照してください。
 
-Control Plane は `AF_MASTER_KEY` で保存する認証情報を暗号化します。サインインページには有効な方法が表示されます。起動時に Caddy が TLS 証明書を取得し、メンバーがサインインすると Control Plane がワークスペースを準備します。
+Control Plane は `AF_MASTER_KEY` で保存する認証情報を暗号化します。サインインページには有効な方法が表示され、メンバーがサインインすると Control Plane がワークスペースを準備します。TLS には、同梱の Caddy を有効にするか、自前のプロキシやトンネルを使います。[TLS 証明書の選択肢](install-decisions.ja.md#tls-証明書の選択肢)を参照してください。
 
 ## 前提条件
 
 | 用意するもの | 補足 |
 |---|---|
 | Docker Engine と `docker compose` が動く Linux ホスト | 1 台で足ります |
-| 公開ドメインと、このホストを指す DNS の A / AAAA レコード | TLS に使います。社内だけで使うなら [`tls internal` を使うか](install-decisions.ja.md#tls-証明書の選択肢) を先に決めます |
+| Console の DNS 名と TLS の終端先 | 同梱の Caddy と Let's Encrypt を使う場合は、DNS の A または AAAA レコードをこのホストに向けます。公開 DNS がない自分用の構成は [Tailscale 経由のアクセス](compose/remote-access.ja.md)を参照してください。 |
 | サインイン用の IdP のクライアント | 手順 3 で作ります。Google の OAuth 2.0 ウェブクライアント、または Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab の OIDC アプリ |
 | シート | 各メンバーがあとから持ち込むので、いまは不要です |
 

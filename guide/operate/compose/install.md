@@ -52,7 +52,7 @@ An IdP that only speaks SAML (HENNGE One, TrustLogin, CloudGate …) goes behind
 
 ## 1. Start from a published release
 
-A published release needs no build: the Control Plane, Caddy and workspace images come from GHCR, and the release bundle carries the compose files.
+A published release needs no build. GHCR hosts the Control Plane and workspace images, and the bundle carries the Compose files. The optional Caddy service uses `caddy:2-alpine`.
 Run `install-compose.sh` from the [distribution repository](https://github.com/k-k1/agent-fleet-dist) on the deployment host.
 
 ```bash
@@ -65,7 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | Input | Prompts for values in the terminal, including where TLS terminates. |
 | Pull | Pulls `cp`, and `caddy` when selected. It pulls the workspace image separately because `docker compose pull` does not include it. |
 | Prepare | Creates `.env` from `.env.example` with mode 600 and keeps the comments. Generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, fills `DOCKER_GID` from the host, and creates `DATA_DIR` owned by 1000:1000. It asks for `sudo` only for that directory. |
-| Start | Offers `docker compose up -d` and waits for `/healthz` to answer `ok`. |
+| Start | Offers `docker compose up -d` and waits for the local Control Plane's `/healthz` to answer `ok`. |
+
+After startup, open `https://<PUBLIC_DOMAIN>` from a browser and sign in. This checks the TLS route and the IdP callback too. For an external proxy or tunnel, point it to `CP_ADDR` (default `127.0.0.1:8099`) and set `AF_TRUSTED_PROXY_HOPS` to the number of proxies on the path.
 
 The installer uses the following inputs to populate `.env`.
 

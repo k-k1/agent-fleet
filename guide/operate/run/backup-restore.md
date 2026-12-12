@@ -47,7 +47,7 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 ### Deployments with an external reverse proxy
 
-With your own proxy in front, set `COMPOSE_PROFILES=` in `.env` and stop Caddy if it was running. Run `backup.sh` as usual, in cron too. It stops and restarts `cp` and leaves a stopped Caddy container alone. Your proxy keeps running and answers with an error while the Control Plane is down.
+With your own proxy in front, stop Caddy if it was running and remove `caddy` from `COMPOSE_PROFILES` in `.env`. Keep other profiles such as `egress` if you use them. Run `backup.sh` as usual, in cron too. It stops and restarts `cp`. Your proxy keeps running and answers with an error while the Control Plane is down.
 
 `backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again; if that start fails, it exits non-zero too. It never archives a database that is being written, unless you pass `--no-stop`.
 
@@ -69,7 +69,7 @@ With your own proxy in front, set `COMPOSE_PROFILES=` in `.env` and stop Caddy i
 
 Do this on a clean host, or on a host that lost its data.
 
-1. Prepare `.env` and put back **the same `AF_MASTER_KEY` as the source**, from your vault. Restore `COMPOSE_PROFILES=caddy` if bundled Caddy handles TLS, or `COMPOSE_PROFILES=` if an external proxy handles it.
+1. Prepare `.env` and put back **the same `AF_MASTER_KEY` as the source**, from your vault. Restore `COMPOSE_PROFILES` for the services you use. Include `caddy` if bundled Caddy handles TLS.
 2. Run `deploy/compose/restore.sh <archive>`.
 3. Bring up the Control Plane and any enabled profiles with `docker compose up -d`.
 4. Members (or an administrator) press **Start** on each workspace in the Console.

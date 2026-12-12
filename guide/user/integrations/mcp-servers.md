@@ -64,7 +64,7 @@ Open **⚙ Settings → "MCP servers (used by sessions)"** and select "**Add MCP
 
 ## Add a server from the MCP catalog
 
-Where the deployment has the catalog on, the tab offers "**Add from the MCP catalog**" next to "**Add MCP server**". It searches the official [MCP Registry](https://registry.modelcontextprotocol.io) by name and shows each server's remotes with a badge.
+Where the deployment has the catalog on, the tab offers "**Add from the MCP catalog**" next to "**Add MCP server**". It searches by name and shows each server's remotes with a badge. The default source is the official [MCP Registry](https://registry.modelcontextprotocol.io).
 
 | Badge | What it means |
 |---|---|
@@ -80,13 +80,14 @@ Where the deployment has the catalog on, the tab offers "**Add from the MCP cata
 - Remotes marked "Operator not confirmed" or "Not judged" are hidden at first. "**Show all (+_N_)**" shows them.
 - Your organisation decides which badges members may add, shown at the top of the catalog: "**Official only**" (the default), "**Official and the publisher's own domain**" or "**Anything not marked Warning**". No member can add a Warning from the catalog.
 - **The setting is guidance, not a boundary.** "**Add MCP server**" still takes any URL, whatever the setting. What stops a request is the outbound allowlist.
+- If a remote's URL contains variables such as `{region}`, fill them in and register the completed URL with "**Add MCP server**".
 
 To add one, select "**Add…**" on a remote, check the **ID** and **Display name**, fill in any headers the server asks for, and select "**Test and add**". Before anything is stored, the Control Plane reads the Registry and mcporigin again and your workspace tests the connection. The add stops, with the test's result shown, when:
 
 - the test cannot tell whether, or where, the server signs in;
 - the server signs in on another host than the one mcporigin observed.
 
-Once added, the hosts the workspace has to reach are requested on the outbound allowlist for you; an administrator approves them.
+After adding a server, the Control Plane requests allowlist entries for the hosts the workspace needs to reach. If a deployment restricts outbound traffic, a deployment administrator can approve requests for hosts that still need access ([Control outbound traffic](../../operate/secure/egress.md)).
 
 ### What a server added from the catalog shows
 

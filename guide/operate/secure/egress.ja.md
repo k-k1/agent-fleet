@@ -147,7 +147,7 @@ COMPOSE_PROFILES=egress
 | `AF_EGRESS_DOCKER_GATEWAY` | プロキシのコンテナ名を指定します。設定するとネットワーク制限が有効になります。 |
 | `AF_EGRESS_PROXY_ADDR` | 同じ名前とプロキシのポートを指定します。ワークスペースにプロキシ変数として渡ります。名前が違うと Control Plane は起動を拒否します。 |
 | `AF_EGRESS_TOKEN` | Control Plane とプロキシが共有するシークレットを指定します。プロキシの報告に使います。 |
-| `COMPOSE_PROFILES` | `egress` を指定します。`docker compose up -d` でプロキシも起動するようにします。 |
+| `COMPOSE_PROFILES` | `egress` を指定すると、`docker compose up -d` でプロキシも起動します。同梱の Caddy で HTTPS を終端する場合は `COMPOSE_PROFILES=caddy,egress` にすると、両方のサービスが起動します。 |
 
 ### ネットワーク制限と例外
 

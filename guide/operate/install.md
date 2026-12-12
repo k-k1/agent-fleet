@@ -11,14 +11,14 @@ Configure and start a Docker Compose deployment, sign in as the first administra
 
 Run commands from `deploy/compose/`. The variables below are for the Compose `.env` file. For other targets, see [Choose where to deploy](choose.md), [Prepare an ECS deployment](aws-ecs/prepare.md), [Prepare a Kubernetes deployment](kubernetes/prepare.md), and [Deployment decisions](../ref/deploy-decisions.md).
 
-The Control Plane uses `AF_MASTER_KEY` to encrypt stored credentials. The sign-in page shows enabled methods. At startup, Caddy obtains the TLS certificate, and the Control Plane prepares each member’s workspace when they sign in.
+The Control Plane uses `AF_MASTER_KEY` to encrypt stored credentials. The sign-in page shows enabled methods, and the Control Plane prepares each member’s workspace when they sign in. For TLS, enable bundled Caddy or use your own proxy or tunnel. See [TLS certificate options](install-decisions.md#tls-certificate-options).
 
 ## Prerequisites
 
 | Requirement | Notes |
 |---|---|
 | A Linux host running Docker Engine and `docker compose` | One host is enough. |
-| A public domain, and DNS A / AAAA records pointing at this host | For TLS. If it is internal only, decide [whether to use `tls internal`](install-decisions.md#tls-certificate-options) first. |
+| The Console's DNS name and a TLS endpoint | For bundled Caddy with Let's Encrypt, point the DNS A or AAAA record at this host. For a one-person deployment without public DNS, see [Tailscale access](compose/remote-access.md). |
 | A client at the sign-in IdP | In step 3, create a Google OAuth 2.0 web client or an OIDC app with Entra ID, Okta, Keycloak, Auth0, Cognito, or GitLab. |
 | Agent seats | Each member brings their own later, so you do not need them now. |
 

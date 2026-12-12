@@ -13,27 +13,27 @@ This page lists supported repository sources and the operations available in the
 
 ✓ = supported, — = not supported or not applicable.
 
-| Capability | GitHub | Bitbucket | Internal Git | SVN | Local |
-|---|:--:|:--:|:--:|:--:|:--:|
-| Connect an account from the Console | ✓ | ✓ | ✓¹ | ✓² | — |
-| Sign in with OAuth | ✓³ | ✓ | — | — | — |
-| Sign in with a token / app password | ✓ | ✓ | ✓¹ | ✓² | — |
-| Tenant-registered OAuth app | ✓ | ✓ | — | — | — |
-| Browse and pick a repository | ✓ | ✓ | ✓ | — | — |
-| Private repositories | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Clone / checkout | ✓ | ✓ | ✓ | ✓ | ✓⁴ |
-| Push with automatic credential handling | ✓ | ✓ | ✓ | ✓ | — |
-| Branches and worktrees | ✓ | ✓ | ✓ | —⁵ | ✓ |
-| Commit graph and diff | ✓ | ✓ | ✓ | —⁵ | ✓ |
-| Large files (LFS) | ✓ | ✓ | ✓ | — | ✓ |
-| Issues in the work-item inbox | ✓ | — | — | — | — |
-| Pull requests in the work-item inbox | ✓ | ✓⁶ | — | — | — |
-| Start a review from a pull request (its head branch checked out) | ✓ | ✓⁶ | — | — | — |
-| Search across repositories | ✓ | —⁷ | — | — | — |
-| Comments on work items | ✓ | ✓⁸ | — | — | — |
-| Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | — | — | — |
-| Notification when the branch's pull request is merged or closed | ✓ | ✓ | — | — | — |
-| Notification when the branch's pull request is ready to merge | ✓ | — | — | — | — |
+| Capability | GitHub | Bitbucket | GitLab / Gitea / Forgejo | Internal Git | SVN | Local |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|
+| Connect an account from the Console | ✓ | ✓ | ✓⁹ | ✓¹ | ✓² | — |
+| Sign in with OAuth | ✓³ | ✓ | — | — | — | — |
+| Sign in with a token / app password | ✓ | ✓ | ✓⁹ | ✓¹ | ✓² | — |
+| Tenant-registered OAuth app | ✓ | ✓ | — | — | — | — |
+| Browse and pick a repository | ✓ | ✓ | ✓ | ✓ | — | — |
+| Private repositories | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Clone / checkout | ✓ | ✓ | ✓ | ✓ | ✓ | ✓⁴ |
+| Push with automatic credential handling | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| Branches and worktrees | ✓ | ✓ | ✓ | ✓ | —⁵ | ✓ |
+| Commit graph and diff | ✓ | ✓ | ✓ | ✓ | —⁵ | ✓ |
+| Large files (LFS) | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Issues in the work-item inbox | ✓ | — | — | — | — | — |
+| Pull requests in the work-item inbox | ✓ | ✓⁶ | — | — | — | — |
+| Start a review from a pull request (its head branch checked out) | ✓ | ✓⁶ | — | — | — | — |
+| Search across repositories | ✓ | —⁷ | — | — | — | — |
+| Comments on work items | ✓ | ✓⁸ | — | — | — | — |
+| Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | — | — | — | — |
+| Notification when the branch's pull request is merged or closed | ✓ | ✓ | — | — | — | — |
+| Notification when the branch's pull request is ready to merge | ✓ | — | — | — | — | — |
 
 ¹ The deployment hosts Internal Git. Credentials are derived on demand per membership and are never stored. No manual connection is required.
 
@@ -50,6 +50,8 @@ This page lists supported repository sources and the operations available in the
 ⁷ Bitbucket's search API requires a workspace in the query and usually also a repository. The Console builds the query automatically. A query without a workspace returns the same empty result as a query with no assigned items.
 
 ⁸ Posting a comment on a Bitbucket pull request requires the `pullrequest:write` scope on the OAuth app. A tenant administrator must add the scope and every member must reauthorize. Read access is available without it. The Console displays the comment button only when the connection is known to have the scope. Otherwise the integration is read-only. The inbox lists no Bitbucket issues, so comments are available only on pull requests. See [Bitbucket scopes](../user/integrations/bitbucket-cli.md#scopes).
+
+⁹ [Connect GitLab, Gitea or Forgejo](../user/code/connect-git.md#connect-gitlab-gitea-or-forgejo) with a personal access token over HTTPS. Each connected server gets a repository picker tab.
 
 ## Issue trackers
 

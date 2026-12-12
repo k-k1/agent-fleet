@@ -94,13 +94,13 @@ ec2-single のスタックは、インスタンス、データボリューム、
 
 | 前提条件 | 詳細 |
 |---|---|
-| 権限 | AWS CLI と、EC2、Route 53、IAM インスタンスロール、CloudFormation をデプロイし、AMI を示す SSM パラメータを読み取る IAM 権限が必要です。インストーラーは SSM パラメータを書き込み、Run Command を送信します。インポート済みのキーペアを削除するには、SSM の権限も必要です（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#インポートしたキーペアの-deletefailed-を解消する)）。 |
-| デフォルトの VPC | テンプレートは VPC を指定しないため、インスタンスはリージョンのデフォルト VPC に配置されます。 |
+| 権限 | AWS CLI と、EC2・Route 53・IAM インスタンスロール・CloudFormation のデプロイや、Ubuntu AMI の SSM パラメータの読み取りができる IAM 権限が必要です。インストーラーはデフォルト VPC の確認、SSM パラメータの書き込み、Run Command の送信も行います。必要な権限は[前提条件](../aws-ec2-single.ja.md#前提条件)を参照してください。 |
+| デフォルトの VPC | インスタンスはリージョンのデフォルト VPC に配置されます。インストーラーは、デプロイの設定を尋ねる前にデフォルト VPC があることを確認します。 |
 | SSH の鍵（`PublicKey`）、任意 | ローカルで鍵を生成し、公開鍵のみをスタックに指定します。鍵を指定しない場合は Session Manager を使用します。 |
 | ゾーン（`HostedZoneName`） | `Fqdn` を含む既存の Route 53 パブリックホストゾーンを指定します。`example.com.` のように末尾にドットを付けます。スタックはこのゾーンに A レコードを書き込みます。公開 DNS が別のゾーンに委任されている場合は、そのゾーンにも A レコードを追加します（[DNS の委任](../aws-ec2-single.ja.md#dns-の委任)）。 |
-| ビルドするマシン（手で使うときだけ） | Docker をインストールした x86_64（amd64）マシンを使用します。インスタンスは amd64 なので、Apple Silicon Mac でビルドしたイメージは実行できません。 |
+| ビルドするマシン（手で使うときだけ） | EC2 インスタンスと同じアーキテクチャのマシンに Docker を入れて使用します。`t3` は x86_64（amd64）、`t4g` は arm64 です。 |
 | SSH できる人（`SSHLocation`） | 接続元 IP を `<IP>/32` の形式で指定します。デフォルトは `0.0.0.0/0` です。 |
-| 大きさ（`InstanceType`・`VolumeSizeGb`・`DataVolumeSizeGb`） | デフォルトでは `t3.large`、30 GB のルートボリューム、50 GB のデータボリュームを使用します。`t3.medium` では `WS_MEMORY` を下げます（例: `2g`。[メモリ容量が小さいインスタンス](../aws-ec2-single.ja.md#メモリ容量が小さいインスタンス)）。`DATA_DIR` はデータボリュームに配置されます。 |
+| 大きさ（`InstanceType`・`VolumeSizeGb`・`DataVolumeSizeGb`） | デフォルトでは `t3.large`、30 GB のルートボリューム、50 GB のデータボリュームを使用します。Graviton を使う場合は [`t4g` のインスタンスタイプ](../aws-ec2-single.ja.md#graviton-インスタンス)を選びます。どちらのファミリーでも `medium` を使う場合は `WS_MEMORY` を下げます（例は `2g`）。`DATA_DIR` はデータボリュームに配置されます。 |
 | `Persistence` | `retain`（デフォルト）はインスタンスやスタックを削除してもデータボリュームを保持します。`delete` はデータボリュームを同時に削除します。 |
 
 ec2-single では、次もあとから変えられません。

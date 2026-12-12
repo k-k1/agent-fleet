@@ -147,7 +147,7 @@ COMPOSE_PROFILES=egress
 | `AF_EGRESS_DOCKER_GATEWAY` | The proxy's container name. Setting it turns the fence on. |
 | `AF_EGRESS_PROXY_ADDR` | The same name and the proxy's port. Workspaces get it as their proxy variables. The Control Plane refuses to start when the name differs. |
 | `AF_EGRESS_TOKEN` | A secret the Control Plane and the proxy share, for the proxy's reports. |
-| `COMPOSE_PROFILES` | `egress`, so that `docker compose up -d` also starts the proxy. |
+| `COMPOSE_PROFILES` | `egress`, so that `docker compose up -d` also starts the proxy. If bundled Caddy handles HTTPS, use `COMPOSE_PROFILES=caddy,egress` to start both services. |
 
 ### Network restrictions and exceptions
 

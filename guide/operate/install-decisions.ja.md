@@ -13,15 +13,16 @@ TLS、メンバーのプロビジョニング、テナント分離、テナン�
 
 ## TLS 証明書の選択肢
 
-これは Docker Compose で決めることで、ECS と GKE は証明書を自分で取ります。Caddy は、公開ドメインの証明書を Let's Encrypt から自動で取ります。これには公開 DNS と、80・443 番ポートに外から届くことが必要です。
+これは Docker Compose で決めることで、ECS と GKE はそれぞれで証明書を管理します。同梱の Caddy は、公開ドメインの証明書を Let's Encrypt から自動で取得できます。公開 DNS と、外から 80・443 番ポートに届く経路が必要です。
 
 | 状況 | 選択肢 |
 |---|---|
 | 公開 DNS を用意できる | `COMPOSE_PROFILES=caddy` とデフォルトの Caddyfile を使う（Let's Encrypt） |
-| 社内だけ・閉域で、公開 DNS を用意できない | Caddyfile の代わりの設定（`tls internal`、自己署名）に切り替える |
+| 社内だけ・閉域で、公開 DNS を用意できない | `COMPOSE_PROFILES=caddy` を設定し、Caddyfile の `tls internal` を有効にする |
 | すでに TLS を終端するプロキシが前にある | `.env` で `COMPOSE_PROFILES=` にし、プロキシから Control Plane へ転送する |
 
 - `tls internal` ではブラウザに証明書の警告が出ます。社内の認証局を配るなどの対応を、別に考えてください。
+- 使用中の他のプロファイルは、カンマ区切りの一覧に残します。同梱の Caddy で TLS を終端し、ワークスペースの egress プロキシも使う場合は `COMPOSE_PROFILES=caddy,egress` にします。
 - 切り替え方は、`deploy/compose/` の `Caddyfile` にあります（[Docker Compose で構築する](compose/install.ja.md#前提条件)）。
 
 ## プロビジョニングモード

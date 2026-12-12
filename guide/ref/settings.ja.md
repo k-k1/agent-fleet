@@ -51,11 +51,11 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | メモリのスナップショット | エージェント自身のメモリ（各エージェントの種類が持つメモリ）のバージョン管理。3 つの表示: 履歴（この時点に戻すつき。Agent Fleet のメモリの書き込みは頼まない限り隠す）、対象（対象のルートディレクトリ・codex のメモリ・自動スナップショット）、書き出し・取り込み | [スナップショットでメモリを戻す](../user/memory/snapshots.ja.md) |
 | モデルの認証情報 | 各エージェントのログイン・API キー・接続先。行き先ごとにまとまる（Anthropic・OpenAI・opencode.ai・Google・Meta・GitHub・Cursor・Kiro・その他のプロバイダ・Amazon Bedrock・セルフホスト）。カードごとに使えるエージェントを表示。プロバイダーの API キーはそのプロバイダーのカード、印を付けた AWS プロファイルとデプロイメントのエンジンは読み取り専用：Claude、Codex、Cursor、GitHub Copilot、Kiro、Antigravity、OpenCode（アカウント・キー・課金）、自分の llama-server の接続先、Muse Code。組織のポリシーで使えない保存済みの認証情報の削除 | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | エージェント | 各エージェントのオン／オフ・デフォルトの経路・使える経路と、動作：起動時のデフォルト値（モデル・effort・開始モード・権限確認）、使わないモデル、思考とストリーミングの表示、自動再開、Remote Control、通知、アイドル時の圧縮、約 40 万トークンでの自動圧縮、RTK、Muse Code の contributor モード、llama.cpp のオン／オフ、Kiro と Muse Code の導入と更新 | [エージェントを選ぶ](../user/agents/choose.ja.md#動作設定を選ぶ) |
-| Git ホスティング | GitHub / Bitbucket の接続 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
+| Git ホスティング | GitHub、Bitbucket、GitLab、Gitea、Forgejo の接続、Subversion の認証情報、コミットの作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
 | 運用・監視 | 監視連携 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | 課題管理 | Jira ほか作業項目の取得元 | [課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md) |
 | チャット連携 | Discord / Slack のブリッジ | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
-| MCP サーバー（セッションで使う） | エージェントが使える連携サーバー | [セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md) |
+| MCP サーバー（セッションで使う） | エージェントが使える連携サーバーと、カタログが有効な場合の検索と追加 | [セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md) |
 | AWS プロファイル/SSM | AWS プロファイルとリモートログイン先 | [AWS SSO を使う](../user/integrations/aws-sso.ja.md)・[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
 | Google Cloud | `af-gcloud-exec` がコマンドの実行に使う Google Cloud のプロファイル | [Google Cloud を使う](../user/integrations/gcloud.ja.md) |
 | MCP トークン・接続アプリ | 外部から自分のセッションを動かすためのトークン。エージェントメモリの設定と合わせれば、外部のエージェントから自分の Agent Fleet のメモリを使うためにも使う | [外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md)・[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md) |
@@ -138,7 +138,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | サインイン規則 | 効いている参加方式とドメイン（読み取り専用）|
 | 接続元の制限 | メンバーがどこから接続してよいか。同じ画面にある **MCP OAuth**の欄で、外のアプリが OAuth でテナントに接続してよいかも決める（[MCP サーバーを全員に配る](../admin/mcp-distribute.ja.md#外部のアプリからの-oauth-接続を止める)）|
 | 連携アプリの OAuth | テナント自身の GitHub / Bitbucket OAuth アプリ |
-| MCP 配布 | 全メンバーへ渡す連携サーバー |
+| MCP 配布 | 全メンバーへ渡す連携サーバー、メンバーが MCP カタログから追加できる範囲、おすすめリスト（[MCP サーバーを全員に配る](../admin/mcp-distribute.ja.md)） |
 | MCP 呼び出し数 | 配ったサーバーへの各メンバーのツール呼び出しを日付とサーバーごとに、締めと網羅つきで（[MCP 呼び出し数を見る](../admin/mcp-distribute.ja.md#mcp-呼び出し数を見る)）|
 | ブランチ命名ルール | 新しいブランチの名前と起点の、テナントとしてのデフォルト（リポジトリのパターンごと・JSON の一覧）。メンバーのワークスペースは 5 分以内に取り込む。**助言のみ**。外れた名前は警告になるだけで、拒否はされない |
 | ウォッチのソース | メンバーが自分の MCP サーバーをウォッチのソースにできるか。ブロック（デフォルト）時の設定の拒否とテナント内の全ソースの停止（[MCP サーバーをウォッチのソースに許可する](../admin/watch-sources.ja.md)） |

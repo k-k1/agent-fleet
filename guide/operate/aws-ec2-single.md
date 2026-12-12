@@ -23,7 +23,7 @@ Use the AWS CLI to create or delete the stack. Terraform is unnecessary. The tea
 |---|---|
 | The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`), and `ssm:GetParameters` on Canonical's public `/aws/service/canonical/*` parameters (CloudFormation reads both the x86_64 and the arm64 AMI parameter for every stack). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
 | A Route 53 public hosted zone | If the domain is not delegated to that zone, see [The DNS caveat](#dns-delegation) below. |
-| The region's default VPC | The stack puts the instance and its security group in the region's default VPC; the template takes no VPC or subnet. An account set up with AWS Control Tower has it removed in the regions Control Tower governs. Create it with `aws ec2 create-default-vpc --region <region>` (no cost), build in a region that has one, or deploy [ECS](aws-ecs/install.md), which creates its own VPC. The installer checks this before it asks about the Console name, sign-in or instance. |
+| The region's default VPC | The instance and its security group go into the region's default VPC. The installer checks for it with `ec2:DescribeVpcs` before asking about the Console name, sign-in or instance. If the region has no default VPC, as can happen with AWS Control Tower, create one with `aws ec2 create-default-vpc --region <region>`, choose a region that has one, or deploy [ECS](aws-ecs/install.md), which creates its own VPC. |
 | By hand only: Docker on a machine of the instance's architecture | Builds the release bundle and images: x86_64 (amd64) for `t3`, arm64 (an Apple Silicon Mac, for example) for `t4g`. The installer downloads a release instead. |
 | An IdP client for sign-in | [Set up how people sign in](signin/overview.md) |
 
@@ -68,13 +68,17 @@ The service runs on every boot. If a package download or SSM read fails, reboot 
 
 ### Name conflicts and stack policy
 
-The installer stops if a DNS record with the requested name already exists in the hosted zone or another run creates the stack first. It creates stacks and leaves existing stacks in place. The data volume is a separate resource, and [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) blocks updates that would replace the instance or data volume.
+The installer accepts the hosted zone's own name, such as `example.com`, as the Console name. It stops on an existing A or CNAME record for the name or an NS record delegating that subdomain elsewhere. The zone's own NS and SOA records can coexist with the new A record, as can TXT, MX and AAAA records.
+
+The installer also stops if another run creates the stack first. The data volume is a separate resource, and [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) blocks updates that would replace the instance or data volume.
 
 ### Upgrade with the installer
 
 With the CloudFormation stack in place, rerun the installer with a newer `AF_VERSION` to update the Agent Fleet release. It reads the installed version and, after confirmation, invokes the new release’s `update.sh` on the instance through Systems Manager Run Command. SSH is unnecessary. The script runs a dry run before the upgrade and takes a backup before applying changes. See [Upgrade](run/upgrade.md).
 
 If the release changes `docker-compose.yml` or `Caddyfile`, or adds a key to `.env.example`, the installer stops before making changes and prints differences between the releases. For differences against the instance’s files, it prints only the filenames to avoid exposing secrets. Full output is available on the instance at `/var/lib/agent-fleet/logs/` to root only. After reviewing the differences, rerun with `AF_INSTALL_BUNDLE_REVIEWED=1` or confirm when prompted in an interactive run.
+
+When adopting the Compose bundle with the Caddy profile, use Session Manager to apply the Compose file changes and copy the new `backup.sh` to `/srv/agent-fleet/current` before continuing. If Caddy handles TLS, include `caddy` in `COMPOSE_PROFILES` and keep Caddy running. The installer runs the new `update.sh`. See [Release bundle changes](run/upgrade.md#release-bundle-changes).
 
 If the installed version, instance Compose files, or release changes between the dry run and the upgrade, the installer stops before applying changes. Downgrades are unsupported. Only one command runs on the instance at a time.
 
@@ -215,6 +219,7 @@ cp .env.example .env
 #   AF_OIDC_PROVIDERS + AF_OIDC_<ID>_*, and/or AF_GITHUB_ALLOWED_ORGS +
 #   GITHUB_OAUTH_CLIENT_ID/_SECRET), AF_COOKIE_SECRET,
 #   AF_MASTER_KEY (generate!), AF_OAUTH_ALLOWED_DOMAINS, SUPER_ADMIN_EMAILS
+# Keep COMPOSE_PROFILES=caddy for the bundled TLS proxy.
 sudo mkdir -p /srv/agent-fleet/data && sudo chown 1000:1000 /srv/agent-fleet/data
 # agent-fleet-boot.service starts what current points at on every boot
 sudo ln -sfn /srv/agent-fleet/agent-fleet-0.1.0 /srv/agent-fleet/current

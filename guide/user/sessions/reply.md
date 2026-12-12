@@ -20,6 +20,7 @@ Every session kind that supports conversations can be driven from the chat view,
 
 - Click the heading of a **Work-in-progress** or **thinking** block to expand or collapse it.
 - When a long block is expanded, **"Collapse"** also appears at its bottom so you can fold it without scrolling back up.
+- Long prompts also fold. Use **"Read more"** on the prompt to read the full message.
 
 ## Answer a card
 

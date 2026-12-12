@@ -23,7 +23,7 @@ CloudFormation と AWS CLI を使用し、EC2 インスタンス 1 台に Agent 
 |---|---|
 | AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。また、Canonical の公開パラメータ `/aws/service/canonical/*` への `ssm:GetParameters` も必要です（CloudFormation は、どのスタックでも x86_64 と arm64 の両方の AMI パラメータを読みます）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
 | Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の委任) |
-| そのリージョンのデフォルト VPC | スタックは、インスタンスとセキュリティグループをそのリージョンのデフォルト VPC に作ります。テンプレートに VPC やサブネットの指定はありません。AWS Control Tower で作ったアカウントでは、Control Tower が管理するリージョンのデフォルト VPC が削除されています。`aws ec2 create-default-vpc --region <リージョン>` で作成できます（無料）。デフォルト VPC があるリージョンで構築するか、独自の VPC を作る [ECS](aws-ecs/install.ja.md) で構築することもできます。インストーラーは、Console の名前などの構築の質問より前にこれを確認します |
+| そのリージョンのデフォルト VPC | インスタンスとセキュリティグループは、そのリージョンのデフォルト VPC に作られます。インストーラーは、Console 名・サインイン・インスタンスについて質問する前に `ec2:DescribeVpcs` で確認します。AWS Control Tower の管理下などでデフォルト VPC がないときは、`aws ec2 create-default-vpc --region <リージョン>` で作成するか、デフォルト VPC があるリージョンを選ぶか、独自の VPC を作る [ECS](aws-ecs/install.ja.md) を使います。 |
 | 手で使うときだけ: インスタンスと同じアーキテクチャのマシンの Docker | リリースのバンドルとイメージを作ります。`t3` なら x86_64（amd64）、`t4g` なら arm64（Apple Silicon の Mac など）です。インストーラはリリースをダウンロードします |
 | サインイン用の IdP のクライアント | [サインインの設定手順](signin/overview.ja.md)を参照してください。 |
 
@@ -68,13 +68,17 @@ Compose ディレクトリは `/srv/agent-fleet/agent-fleet-<version>` で、`/s
 
 ### 名前の競合とスタックポリシー
 
-ゾーンに同名のレコードが存在する場合や、別の実行が先にスタックを作成した場合は停止します。インストーラーはスタックの作成のみを行い、更新は行いません。データボリュームは独立したリソースで、[`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) がインスタンスまたはデータボリュームを置き換える更新を拒否します。
+`example.com` のようなホストゾーン自体の名前も Console 名に使えます。指定した名前に既存の A または CNAME レコードがある場合や、そのサブドメインを別のゾーンへ委任する NS レコードがある場合、インストーラーは停止します。ゾーン自体の NS・SOA レコードと TXT・MX・AAAA レコードは、新しい A レコードと共存できます。
+
+別の実行が先にスタックを作成した場合も、インストーラーは停止します。データボリュームは独立したリソースで、[`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) がインスタンスまたはデータボリュームを置き換える更新を拒否します。
 
 ### インストーラーで更新する
 
 CloudFormation スタックが作成済みの場合は、新しい `AF_VERSION` でインストーラーを再実行し、Agent Fleet のリリースを更新します。インストーラーがインストール済みのバージョンを確認し、承認後に Systems Manager Run Command 経由で新しいリリースの `update.sh` を実行します。SSH は不要です。ドライランの後に更新し、変更前にバックアップを取得します。[アップグレードする](run/upgrade.ja.md)を参照してください。
 
 リリースで `docker-compose.yml` または `Caddyfile` が変更された場合や、`.env.example` にキーが追加された場合は、デプロイメントを変更せずに停止し、リリース間の差分を表示します。インスタンスのファイルとの差分は、機密情報の表示を避けるためファイル名のみを表示します。完全な出力はインスタンス上の `/var/lib/agent-fleet/logs/` にあり、root のみが読めます。差分の確認後に `AF_INSTALL_BUNDLE_REVIEWED=1` を指定して再実行します。対話実行では確認が表示されます。
+
+Caddy プロファイルを含む Compose バンドルに移行するときは、Session Manager でインスタンスに入り、Compose ファイルの変更を反映し、新しい `backup.sh` を `/srv/agent-fleet/current` にコピーしてから続行します。Caddy で TLS を終端している場合は、`COMPOSE_PROFILES` に `caddy` を含め、起動したままにします。新しい `update.sh` はインストーラーが実行します。[リリースバンドルの変更](run/upgrade.ja.md#リリースバンドルの変更)を参照してください。
 
 ドライランと更新の間にインストール済みバージョン、インスタンス上の Compose ファイル、または対象リリースが変わると、更新せずに停止します。ダウングレードには対応しません。インスタンス上で同時に実行できるコマンドは 1 つです。
 
@@ -218,6 +222,7 @@ cp .env.example .env
 #   AF_OIDC_PROVIDERS + AF_OIDC_<ID>_*、AF_GITHUB_ALLOWED_ORGS +
 #   GITHUB_OAUTH_CLIENT_ID/_SECRET のどれか、または複数）、AF_COOKIE_SECRET、
 #   AF_MASTER_KEY（新しく作る）、AF_OAUTH_ALLOWED_DOMAINS、SUPER_ADMIN_EMAILS
+# Keep COMPOSE_PROFILES=caddy for the bundled TLS proxy.
 sudo mkdir -p /srv/agent-fleet/data && sudo chown 1000:1000 /srv/agent-fleet/data
 # agent-fleet-boot.service は起動のたびに current の先を起動する
 sudo ln -sfn /srv/agent-fleet/agent-fleet-0.1.0 /srv/agent-fleet/current

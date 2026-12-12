@@ -16,7 +16,7 @@ GitHub、Bitbucket、GitLab、Gitea、Forgejo を接続すると、プライベ�
 | GitHub、Bitbucket、GitLab、Gitea、Forgejo を接続します。 | トークンを求めずに `git clone`、`git fetch`、`git push` を実行します。 |
 | コミットに使用する名前とメールアドレスを設定します。 | 設定された名前とメールアドレスでコミットを作成します。 |
 
-- 同じ接続により、セッション内の `gh`（Bitbucket Cloud の場合は `bkt`）も追加のログインなしで利用できます。詳細は[GitHub の CLI を使う](../integrations/github-cli.ja.md)および[Bitbucket の CLI を使う](../integrations/bitbucket-cli.ja.md)を参照してください。
+- GitHub を接続するとセッション内の `gh` が、Bitbucket Cloud を接続すると `bkt` が、追加のログインなしで利用できます。詳細は[GitHub の CLI を使う](../integrations/github-cli.ja.md)および[Bitbucket の CLI を使う](../integrations/bitbucket-cli.ja.md)を参照してください。
 - GitHub を接続すると、GitHub Copilot の接続も同時に設定されます。
 
 ## 前提条件
@@ -151,6 +151,7 @@ GitHub App のトークンは約 8 時間で期限切れになりますが、ワ
 ## 関連
 
 - [リポジトリをクローンする](clone.ja.md)
+- [リポジトリプロバイダーの対応機能](../../ref/repos.ja.md)
 - [内蔵の Git を使う](internal-git.ja.md)：外部サービスを使用せずテナント内にリポジトリを配置する
 - [Subversion のリポジトリを使う](svn.ja.md)：保存した Subversion の認証情報も同じタブに表示されます
 - [GitHub の CLI を使う](../integrations/github-cli.ja.md)

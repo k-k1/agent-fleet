@@ -94,13 +94,13 @@ The ec2-single stack creates the instance, a data volume, an Elastic IP, a Route
 
 | What | What to prepare |
 |---|---|
-| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53, IAM (the instance role) and CloudFormation, and to read the SSM parameter that names the AMI. The installer also writes SSM parameters and sends Run Command. Deleting an imported key pair also needs SSM rights ([When the key pair does not delete](../aws-ec2-single.md#resolve-deletefailed-for-an-imported-key-pair)). |
-| A default VPC | The template names no VPC, so the instance goes into the region's default VPC |
+| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53, IAM (the instance role) and CloudFormation, and to read the SSM parameters for the Ubuntu AMIs. The installer also checks the default VPC, writes SSM parameters and sends Run Command. See [Prerequisites](../aws-ec2-single.md#prerequisites) for the permissions. |
+| A default VPC | The instance goes into the region's default VPC. The installer checks that it exists before asking for deployment settings. |
 | An SSH key (`PublicKey`), optional | Generated on your machine; only the public key goes into the stack. Without one, reach the instance with Session Manager. |
 | The zone (`HostedZoneName`) | An existing Route 53 public hosted zone that contains `Fqdn`, with the trailing dot (`example.com.`). The stack always writes the A record there. If public DNS for the domain is delegated elsewhere, add the record people actually look up there as well ([DNS delegation](../aws-ec2-single.md#dns-delegation)). |
-| A build machine (by hand only) | x86_64 (amd64) with Docker. The instance is amd64, and images built on an Apple Silicon Mac do not run on it. |
+| A build machine (by hand only) | Docker on a machine that matches the EC2 instance's architecture. Use x86_64 (amd64) for `t3` or arm64 for `t4g`. |
 | Who may SSH in (`SSHLocation`) | Your `<IP>/32`. The default is `0.0.0.0/0`. |
-| The size (`InstanceType`, `VolumeSizeGb`, `DataVolumeSizeGb`) | `t3.large`, a 30 GB root volume and a 50 GB data volume by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [Low-memory instances](../aws-ec2-single.md#low-memory-instances)). `DATA_DIR` lives on the data volume. |
+| The size (`InstanceType`, `VolumeSizeGb`, `DataVolumeSizeGb`) | `t3.large`, a 30 GB root volume and a 50 GB data volume by default. For Graviton, choose a [`t4g` type](../aws-ec2-single.md#graviton-instances). On a `medium` instance of either family, lower `WS_MEMORY` (for example `2g`). `DATA_DIR` lives on the data volume. |
 | `Persistence` | `retain` (the default) keeps the data volume when the instance or the stack goes; `delete` deletes it with them |
 
 Plan for these constraints when updating or deleting an ec2-single stack.

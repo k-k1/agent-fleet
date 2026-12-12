@@ -52,7 +52,7 @@ SAML しかない IdP（HENNGE One・TrustLogin・CloudGate など）は、oauth
 
 ## 1. 公開リリースから始める
 
-公開リリースを使う場合、ビルドは不要です。Control Plane・Caddy・ワークスペースのイメージは GHCR から取り、compose のファイルはリリースのバンドルに入っています。
+公開リリースを使う場合、ビルドは不要です。Control Plane とワークスペースのイメージは GHCR から取得し、Compose ファイルはリリースバンドルに含まれます。オプションの Caddy サービスは `caddy:2-alpine` を使います。
 [配布リポジトリ](https://github.com/k-k1/agent-fleet-dist) の `install-compose.sh` が、何もない状態から Console が動くところまで進めます。ホストで次を実行します。
 
 ```bash
@@ -65,7 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | 質問 | TLS の終端先などをターミナルで尋ねます。 |
 | イメージの取得 | `cp` と、選んだ場合は `caddy` のイメージを取得します。ワークスペースイメージはインストーラーが個別に取得します。 |
 | 準備 | コメントを残したまま、`.env.example` から権限 600 で `.env` を生成します。 `AF_MASTER_KEY` と `AF_COOKIE_SECRET` を生成し、`DOCKER_GID` をホストから埋め、`DATA_DIR` を UID と GID が 1000 のディレクトリとして作成します。`sudo` はこのディレクトリの作成時のみ使用します |
-| 起動 | `docker compose up -d` の実行を確認し、`/healthz` が `ok` を返すまで待機します。 |
+| 起動 | `docker compose up -d` の実行を確認し、ローカルの Control Plane の `/healthz` が `ok` を返すまで待機します。 |
+
+起動後、ブラウザで `https://<PUBLIC_DOMAIN>` を開いてサインインします。TLS の経路と IdP からのコールバックも確認できます。外部プロキシやトンネルを使う場合は、転送先を `CP_ADDR`（デフォルトは `127.0.0.1:8099`）にし、経路上のプロキシの数を `AF_TRUSTED_PROXY_HOPS` に設定します。
 
 入力項目と、対応する `.env` の変数を示します。
 

@@ -94,10 +94,11 @@ af start
 
 ### private リポジトリのクローン（git プロバイダ OAuth）
 
-各利用者は自分の GitHub / Bitbucket を Console（**⚙設定 → 「Gitホスティング」**）から接続します。
-アクセストークン（PAT）を貼り付ける方式は何の設定もなしで動きます。加えて
-ワンクリックの **「OAuth で接続」** ボタンを有効にするには、OAuth アプリを **Console で**
-登録します（**テナント設定 → 連携 → git プロバイダ OAuth**）:
+**設定 → Git ホスティング**から GitHub、Bitbucket、GitLab、Gitea、Forgejo に接続できます。
+GitLab、Gitea、Forgejo は、サーバーの HTTPS URL と個人アクセストークンを使います。
+必要な権限や独自の証明書を使う場合の手順は、[Git のサービスを接続する](https://github.com/k-k1/agent-fleet/blob/main/guide/user/code/connect-git.ja.md)を参照してください。
+
+GitHub または Bitbucket の「**OAuth で接続**」を使うには、**テナント設定 → 連携 → 連携アプリの OAuth** でアプリを登録します。
 
 | プロバイダ | 入力するもの | 補足 |
 |---|---|---|
@@ -149,12 +150,16 @@ compose バンドル（`agent-fleet-<版>.tar.gz`）は
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh | bash
 ```
 
-たずねるのは、Console の DNS 名、IdP のクライアント（Google、または Entra ID・Okta などの
+たずねるのは、Console の DNS 名、HTTPS の終端先、IdP のクライアント（Google、または Entra ID・Okta などの
 OIDC）、最初の管理者、サインインを許す相手、データのディレクトリです。`AF_MASTER_KEY` と
 `AF_COOKIE_SECRET` は生成し（マスターキーは 1 度だけ表示するので保管庫に入れてください）、
 `DOCKER_GID` を埋め、`DATA_DIR` を 1000:1000 の持ち物として作り、`docker compose up -d` の
-実行と `/healthz` の待機まで提案します。すでにある `.env` は上書きしません。ヘルパーが代わりに
-できないのは DNS レコードと IdP クライアントの用意です（ガイドの「Docker Compose での配備を準備する」を参照）。
+実行と `/healthz` の待機まで提案します。すでにある `.env` はそのまま使います。
+DNS レコードと IdP クライアントは、ガイドの「Docker Compose のデプロイを準備する」を見て事前に用意します。
+
+デプロイメント内で HTTPS を終端する場合は、同梱の Caddy を選びます。自前のプロキシやトンネルを使う場合は
+`external`（ターミナルがないときは `AF_INSTALL_TLS=external`）を選び、デプロイメントホスト上の
+`127.0.0.1:8099` へリクエストを転送します。
 
 ターミナルがないときは、答えを `AF_INSTALL_*` 変数（または `AF_INSTALL_ANSWERS` で指すファイル）で渡します。
 一覧は `install-compose.sh` の冒頭と、ガイドの「Docker Compose で構築する」にあります。版を固定するなら
@@ -238,6 +243,10 @@ Agent Fleet は、Claude Code、Codex、GitHub Copilot などのコーディン�
 | **スペースかリポジトリで始める**：最初のプロンプトを書き、次に場所を選びます。エージェント・経路・モデルは 1 本の帯で選びます。 | **動いているもの、待っているもの**：リポジトリとスペースごとのカード。自動実行とスケジュール実行は、畳まれた専用の区画に入ります。 |
 
 <sub>スクリーンショットはデモ用データです。英語表示の同じ画面は [README.md](README.md) にあります。</sub>
+
+MCP カタログが有効なら、メンバーは **設定 → MCP サーバー（セッションで使う）**でサーバーを探し、
+mcporigin の判定バッジを確認して追加できます。テナント管理者は、メンバーが追加できる範囲を決め、
+おすすめリストを適用し、サーバーを配布できます。[MCP カタログから追加する](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)
 
 ## エージェント種別ごとの機能対応
 
