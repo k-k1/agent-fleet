@@ -68,6 +68,13 @@ type Featured struct {
 	// fetchBudget is featuredFetchBudget; tests shorten it.
 	fetchBudget time.Duration
 
+	// life is the service's lifetime: every upstream read and the writes that record it derive
+	// from it, never from a caller, so an admin or member who leaves cancels nothing, and
+	// Shutdown cancels it all. work counts what runs on it: fetches and read-aheads.
+	life context.Context
+	stop context.CancelFunc
+	work sync.WaitGroup
+
 	mu sync.Mutex
 	// flight is closed when the fetch running on this Control Plane ends; nil when none runs.
 	// A second caller waits on it instead of fetching again.
@@ -86,7 +93,37 @@ func NewFeatured(st store.Store, cat Catalog) *Featured {
 
 func newFeatured(st featuredStore, src shortlistSource,
 	version func(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error), now func() time.Time) *Featured {
-	return &Featured{st: st, src: src, now: now, versions: newVersionCache(version, now), fetchBudget: featuredFetchBudget}
+	life, stop := context.WithCancel(context.Background())
+	vc := newVersionCache(version, now)
+	vc.life = life
+	return &Featured{st: st, src: src, now: now, versions: vc, fetchBudget: featuredFetchBudget, life: life, stop: stop}
+}
+
+// Shutdown cancels everything the service runs (the daily tick, a fetch in progress, the
+// read-ahead and the Registry reads members' views started) and waits up to wait for it to
+// end. A nil *Featured returns at once. After it, Run returns and nothing new starts upstream.
+func (f *Featured) Shutdown(wait time.Duration) {
+	if f == nil {
+		return
+	}
+	// Cancelled under both locks that admit new work (a fetch under f.mu, a read under the
+	// cache's mu), so nothing is added to a wait group after the wait below has begun.
+	f.mu.Lock()
+	f.versions.mu.Lock()
+	f.stop()
+	f.versions.mu.Unlock()
+	f.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		f.work.Wait()
+		f.versions.flying.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+		log.Printf("mcp catalog featured: shutdown: work still running after %s", wait)
+	}
 }
 
 // Run fetches when a fetch is due and applies the copy for the tenants that apply
@@ -98,9 +135,14 @@ func (f *Featured) Run(ctx context.Context) {
 	t := time.NewTicker(featuredTick)
 	defer t.Stop()
 	for {
+		if f.life.Err() != nil {
+			return
+		}
 		f.tick(ctx)
 		select {
 		case <-ctx.Done():
+			return
+		case <-f.life.Done():
 			return
 		case <-t.C:
 		}
@@ -176,19 +218,25 @@ func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
 		}
 		return false, nil
 	}
+	if f.life.Err() != nil {
+		f.mu.Unlock()
+		return false, nil
+	}
 	ch := make(chan struct{})
 	f.flight = ch
+	f.work.Add(1)
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
 		f.flight = nil
 		f.mu.Unlock()
 		close(ch)
+		f.work.Done()
 	}()
 
-	// Detached: an admin who leaves does not cancel the fetch that the others wait on, nor
-	// leave its outcome unrecorded.
-	base := context.WithoutCancel(ctx)
+	// The service's lifetime, not the caller's: an admin who leaves does not cancel the fetch
+	// that the others wait on, nor leave its outcome unrecorded; a shutdown cancels it.
+	base := f.life
 	lctx, lcancel := context.WithTimeout(base, featuredLeaseBudget)
 	ok, err := f.st.AcquireCPLease(lctx, featuredLease, store.NewID(), featuredFetchGap)
 	lcancel()
@@ -211,7 +259,11 @@ func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
 		return true, err
 	}
 	if out == store.MCPShortlistStored {
-		go f.versions.warm(l)
+		f.work.Add(1)
+		go func() {
+			defer f.work.Done()
+			f.versions.warm(l)
+		}()
 	}
 	return true, nil
 }

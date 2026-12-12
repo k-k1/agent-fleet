@@ -531,8 +531,18 @@ func TestFeaturedMemberView(t *testing.T) {
 		t.Fatalf("held: %+v", m)
 	}
 	notion := m.Items[0]
-	if notion.Name != "com.notion/mcp" || notion.Title != "Notion MCP" || notion.Remote == nil {
+	if notion.Name != "com.notion/mcp" || notion.Title != "Notion MCP" || notion.Remote == nil || !notion.Official {
 		t.Fatalf("notion: %+v", notion)
+	}
+	// The listing, dated by its publication and with mcporigin's read time, apart from the badge.
+	if l := notion.Listed; l == nil || l.Tier != "first-party" || l.RelativeTo == nil || l.RelativeTo.Organisation != "notion" ||
+		!l.PublishedAt.Equal(pub1) || l.ReadAt == nil || !l.ReadAt.Equal(readAt) {
+		t.Fatalf("notion listed: %+v", notion.Listed)
+	}
+	// Two remotes of one version are two items, told apart by their index.
+	if m.Items[1].Name != m.Items[2].Name || m.Items[1].Version != m.Items[2].Version ||
+		m.Items[1].RemoteIndex != 0 || m.Items[2].RemoteIndex != 2 {
+		t.Fatalf("remote identity: %+v %+v", m.Items[1], m.Items[2])
 	}
 	rw := notion.Remote
 	if rw.Badge.Kind != string(mcpcatalog.BadgeOfficial) || rw.Badge.Organisation != "notion" || rw.VerdictAt == nil ||
@@ -557,8 +567,9 @@ func TestFeaturedMemberView(t *testing.T) {
 	}
 }
 
-// TestFeaturedMemberViewReadsTheExactVersion: the listed version and index or nothing; a URL the
-// held verdict does not name gets no badge and is not addable; a failed read is unavailable.
+// TestFeaturedMemberViewReadsTheExactVersion: the listed version and index or nothing; a remote
+// whose URL the held verdict does not name is not shown (counted unmatched); a failed read is
+// unavailable.
 func TestFeaturedMemberViewReadsTheExactVersion(t *testing.T) {
 	rg := newFeaturedRig(t)
 	// The Registry's state is set before the fetch, which reads the versions ahead.
@@ -578,12 +589,8 @@ func TestFeaturedMemberViewReadsTheExactVersion(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	m := rg.member()
-	if m.LeftOut != 2 || len(m.Items) != 1 {
-		t.Fatalf("left out %d, %d items: %+v", m.LeftOut, len(m.Items), m.Items)
-	}
-	rw := m.Items[0].Remote
-	if rw.Badge.Kind != string(mcpcatalog.BadgeNotJudged) || rw.Addable || rw.NotAddable != notAddableVerdictURL {
-		t.Fatalf("another URL: %+v", rw)
+	if m.LeftOut != 2 || m.Unmatched != 1 || len(m.Items) != 0 {
+		t.Fatalf("left out %d, unmatched %d, %d items: %+v", m.LeftOut, m.Unmatched, len(m.Items), m.Items)
 	}
 	// A Registry that cannot be read: the entries are shown unavailable, from the held list, and
 	// the failure is kept a few minutes rather than read again per view.
@@ -1059,5 +1066,81 @@ func TestFeaturedVersionReadIndexesItsRemotes(t *testing.T) {
 	c.mu.Unlock()
 	if e.size != len(b)+500*featuredVersionIndexBytes {
 		t.Fatalf("entry counted as %d bytes, server %d", e.size, len(b))
+	}
+}
+
+// TestFeaturedMemberViewOnlyRecommendsWhatWasListed: a deployment reading another registry gets
+// no held verdict attached, so nothing is shown as recommended (all unmatched); a version
+// deprecated since keeps its listing, dated, while its badge and its add follow the current
+// status (Not judged, so not addable under the official level).
+func TestFeaturedMemberViewOnlyRecommendsWhatWasListed(t *testing.T) {
+	rg := newFeaturedRig(t)
+	servers := featuredServers()
+	for k, v := range servers {
+		v.Official = false
+		servers[k] = v
+	}
+	rg.cat.servers = servers
+	rg.fetch()
+	if w := rg.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if m := rg.member(); len(m.Items) != 0 || m.Unmatched != 3 || m.LeftOut != 0 {
+		t.Fatalf("another registry: %+v", m)
+	}
+
+	rg2 := newFeaturedRig(t)
+	servers = featuredServers()
+	n := servers["com.notion/mcp@1.0.0"]
+	n.Status = mcpcatalog.StatusDeprecated
+	servers["com.notion/mcp@1.0.0"] = n
+	rg2.cat.servers = servers
+	rg2.fetch()
+	if w := rg2.applyCopy(""); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	m := rg2.member()
+	if len(m.Items) != 3 || m.Items[0].Name != "com.notion/mcp" {
+		t.Fatalf("deprecated: %+v", m)
+	}
+	it := m.Items[0]
+	if it.Listed == nil || it.Listed.Tier != "first-party" || !it.Listed.PublishedAt.Equal(pub1) || it.Status != "deprecated" {
+		t.Fatalf("deprecated listing: %+v %+v", it, it.Listed)
+	}
+	if it.Remote.Badge.Kind != string(mcpcatalog.BadgeNotJudged) || it.Remote.Addable {
+		t.Fatalf("deprecated badge and add: %+v", it.Remote)
+	}
+}
+
+// TestFeaturedTakeInSaysWhatItDid: the take-in's 200 tells a fetch that failed from one that
+// stored the copy and from no attempt at all.
+func TestFeaturedTakeInSaysWhatItDid(t *testing.T) {
+	rg := newFeaturedRig(t)
+	takeIn := func() string {
+		t.Helper()
+		w := rg.admin(http.MethodPost, "/fetch", "")
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Body.String())
+		}
+		var v featuredAdminWire
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.TakeIn
+	}
+	rg.src.set(mcpcatalog.Shortlist{}, &mcpcatalog.StatusError{Code: 503})
+	if got := takeIn(); got != takeInFailed {
+		t.Fatalf("failed fetch: %q", got)
+	}
+	rg.src.set(shortlistAt(pub1), nil)
+	if got := takeIn(); got != takeInFetched {
+		t.Fatalf("stored: %q", got)
+	}
+	if got := takeIn(); got != takeInNotDue {
+		t.Fatalf("fresh copy: %q", got)
+	}
+	// The plain view carries no outcome.
+	if v := rg.view(); v.TakeIn != "" {
+		t.Fatalf("view: %q", v.TakeIn)
 	}
 }

@@ -800,6 +800,9 @@ func main() {
 		signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 		sig := <-sigc
 		stopDiskRefresh()
+		// The featured list's fetch and Registry reads end with the process, not after it:
+		// cancelled here, waited on briefly.
+		cfg.mcpCatalogFeatured.Shutdown(5 * time.Second)
 		// Provided routes stop admitting and let admitted calls finish (bounded) before exit.
 		drainProvidedRoutes()
 		code := 130
