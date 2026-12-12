@@ -98,7 +98,10 @@
 /* AWS orange — light enough that the default near-black monogram clears 4.5:1 in both themes */
 /* Brand fills that are dark in BOTH themes — Slack aubergine, Discord blurple,
    CloudWatch pink — carried a near-black monogram at 1.4–4.4:1. */
+.p-badge.pb-zabbix { background: #d40000; }
+
 .p-badge.pb-slack,
+.p-badge.pb-zabbix,
 .p-badge.pb-discord,
 .p-badge.pb-cloudwatch,
 .p-badge.pb-jira {
@@ -329,6 +332,10 @@
 .p-badge.pb-gitlab { background: #fc6d26; }
 .p-badge.pb-gitea { background: #609926; }
 .p-badge.pb-forge { background: #9aa3ad; }
+
+/* Model credentials: Bedrock takes the AWS orange, the deployment's own engine is not a brand. */
+.p-badge.pb-amazon-bedrock { background: #ff9900; }
+.p-badge.pb-af-engine { background: #9aa3ad; }
 
 /* The certificate chain a forge presented, shown before the member pins one of them. */
 .forge-chain { margin: 8px 0; padding-left: 20px; font-size: 12px; }

@@ -80,6 +80,9 @@
 .bi-service-slack {
   mask-image: url("../assets/brandicons/services/slack.svg");
 }
+.bi-service-zabbix {
+  mask-image: url("../assets/brandicons/services/zabbix.svg");
+}
 
 /* Model makers (the model picker's brand marks). Keyed by the provider id the Agent resolves
    into each model choice (workspace/agent/model_provider.go), so the picker needs no id→icon

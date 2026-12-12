@@ -16,12 +16,14 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
-import { isUnattendedOnlyFolder, sessionFolder } from "../../lib/project.ts";
+import { isUnattendedOnlyFolder, sessionFolder, worktreeMatchesSession, type RepoTreeNode } from "../../lib/project.ts";
+import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import { getSettings, useSettings } from "../../lib/settings.ts";
 import { activeWorkingSet, autoAddToActiveWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useArchiveStoppedTarget } from "../active/archiveStoppedStore.ts";
-import { sessionArchiveScope } from "../active/archiveStopped.ts";
+import { runsInWorktree, sessionArchiveScope } from "../active/archiveStopped.ts";
+import { projectRepoTrees, useProjectFilter } from "../project/filter.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName, remainingShort, KEEP_AWAKE_HOURS } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -33,6 +35,7 @@ import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
 import { useSessionListIsCurrent, useSessionsStore } from "./store.ts";
+import { useRefIndex } from "./useRefIndex.ts";
 import { exportSessionMarkdown } from "./exportMarkdown.ts";
 import { recreatableGroup } from "./ArchivedModal.tsx";
 import type { SessionActions } from "./useSessionActions.tsx";
@@ -70,6 +73,14 @@ interface MenuSection {
   items: Array<ReactElement | false | null | undefined>;
 }
 
+function findRepoNode(nodes: RepoTreeNode[], folder: string): RepoTreeNode | undefined {
+  for (const node of nodes) {
+    if (node.repo.name === folder) return node;
+    const child = findRepoNode(node.children, folder);
+    if (child) return child;
+  }
+}
+
 export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, onClose }: SessionMenuProps) {
   useKindCatalogVersion(); // the driver-switch item reads the catalog's driver facts
   const openRename = useSessionUI((u) => u.openRename);
@@ -80,6 +91,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const openShare = useSessionUI((u) => u.openShare);
   const openMemberHandoff = useSessionUI((u) => u.openMemberHandoff);
   const openRecreateWorktree = useSessionUI((u) => u.openRecreateWorktree);
+  const openDeleteCopy = useSessionUI((u) => u.openDeleteCopy);
   const openSsmLogin = useSessionUI((u) => u.openSsmLogin);
   const startSession = useSessionsStore((st) => st.start);
   const toast = useToast();
@@ -149,6 +161,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const wsets = workingSetList(useSettings());
   const repos = useReposStore((st) => st.repos);
   const folder = sessionFolder(s);
+  const copy = repos.find((r) => r.name === folder);
   // "Archive stopped sessions in this worktree…": the bulk dialog scoped to this session's linked
   // worktree. Offered only where the dialog itself lists the session (verified checkout, working
   // set) and a current list backs it; the dialog re-derives everything from the live stores.
@@ -158,7 +171,18 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const openArchiveStopped = useArchiveStoppedTarget((u) => u.open);
   // Only an open menu computes it: rows mount a closed SessionMenu each, and the scan is per worktree.
   const archiveScope = open && running && listCurrent ? sessionArchiveScope(s, allSessions, repos, wsetNow) : null;
-  const repoLess = !folder || !repos.some((r) => r.name === folder);
+  const shownSchedules = useShownSchedules();
+  const query = useProjectFilter((f) => open ? f.q : "");
+  const refs = useRefIndex(!!query);
+  // Use the same filtered node as the working copy's own menu, including the
+  // descendants and detached copies its deletion plan can reach.
+  const deleteNode = open && running && listCurrent && !dead && copy?.worktree && worktreeMatchesSession(copy, s) &&
+    ((s.workingCopyId && copy.workingCopyId) || (s.dir && copy.path)) && runsInWorktree(s, copy)
+    ? findRepoNode(projectRepoTrees(repos, allSessions, {
+        set: wsetNow, shown: shownSchedules, terms: parseSearchQuery(query), refs,
+      }).roots, folder)
+    : undefined;
+  const repoLess = !folder || !copy;
   const wsetShown = repoLess && wsets.length > 0;
   // The Agent reads the transcript, so it has to be reachable; the session itself may be stopped.
   const exportShown = agentOf(s.kind).caps.transcript && running;
@@ -167,7 +191,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   // shell can open.
   const popout = usePopoutMode() === "popout";
   const mobile = useIsMobile();
-  const autoRunCopy = isUnattendedOnlyFolder(useSessionsStore((st) => st.sessions), repos.find((r) => r.name === folder), repos, useShownSchedules());
+  const autoRunCopy = isUnattendedOnlyFolder(allSessions, copy, repos, shownSchedules);
   const showRepoMenu = running && !repoLess && !popout && !mobile && !autoRunCopy;
   const openRepoMenu = () => {
     onClose();
@@ -531,6 +555,16 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
             onClose();
             void actions.recreate(s.name, displayName(s));
           }, <Icon name="refresh" />, tr("srow.recreate")),
+        deleteNode &&
+          item("delete-copy", () => {
+            if (deleteNode.repo.locked || owner !== spacesOwner()) return;
+            onClose();
+            openDeleteCopy(deleteNode);
+          }, <Icon name="trash" />, tr("repo.delete_wc"), {
+            danger: true,
+            disabled: deleteNode.repo.locked,
+            title: deleteNode.repo.locked ? tr("repo.locked_hint") : undefined,
+          }),
       ],
     },
   ];

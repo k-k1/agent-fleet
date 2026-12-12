@@ -130,7 +130,7 @@ The following are not restored:
 
 ## Delete one job's working copies
 
-Clean up surveys the entire workspace. To clear a single finished job (a parent worktree and the worktrees of child sessions it launched), right-click the working copy row and choose **"Delete the working copy"**.
+Clean up surveys the entire workspace. To clear a single finished job (a parent worktree and the worktrees of child sessions it launched), right-click the working copy row and choose **"Delete the working copy"**. The same action is available in the context menu of a session in that worktree.
 
 Nested copies shown under that row in the left pane are listed together, **archiving their sessions and deleting their working copies in one step**. Only local working copies are removed; commit history and remote branches remain.
 

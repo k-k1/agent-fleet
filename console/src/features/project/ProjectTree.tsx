@@ -30,9 +30,9 @@ import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { refQuery } from "../sessions/refSearch.ts";
 import { useLedgerWhile, useRefIndex } from "../sessions/useRefIndex.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
-import { repoTree, filterRepoTree, countRepoNodes, placeByWorkingCopy, sessionsInFolder, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
-import { useActiveWorkingSet, repoInSet, autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
-import { useProjectFilter, repoMatches, sessionMatches } from "./filter.ts";
+import { countRepoNodes } from "../../lib/project.ts";
+import { useActiveWorkingSet, autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { projectRepoTrees, useProjectFilter } from "./filter.ts";
 import { RepoNode } from "./RepoNode.tsx";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -100,22 +100,9 @@ export const ProjectTree = memo(function ProjectTree() {
     [refreshRepos, running, tenant],
   );
 
-  // Working sets (docs/log/52): scope to the active set first — a whole project
-  // (base + everything nested under it) is in or out by the base's membership.
   const wset = useActiveWorkingSet();
   const shownSchedules = useShownSchedules();
-  const placed = placeByWorkingCopy(sessions, repos, wset);
-  const scoped = repoTree(repos, sessions, shownSchedules).filter((t) => !wset || repoInSet(wset, t.repo));
-  // Filtering: a working copy is visible when it matches itself or hosts a
-  // matching session; an ancestor also stays as the anchor of a matching descendant.
-  const visible = (r: (typeof repos)[number]) =>
-    repoMatches(r, terms) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, terms, refs));
-  // What stop / delete reach narrows by every session, an auto-run's included, as it always did, by the
-  // stored rows: an unattended run placed by its id into a hidden copy must not bring that copy in. It
-  // also holds every copy that is shown (visible), as the plan walks the tree that is drawn.
-  const reaches = (r: (typeof repos)[number]) =>
-    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, terms, refs));
-  const roots = terms.length ? filterRepoTree(scoped, visible, reaches) : scoped;
+  const { scoped, roots } = projectRepoTrees(repos, sessions, { set: wset, shown: shownSchedules, terms, refs });
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by

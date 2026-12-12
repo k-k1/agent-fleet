@@ -55,6 +55,19 @@ export function sessionFolder(s: Session): string {
   return dir ? dir.split("/").filter(Boolean).pop() || "" : "";
 }
 
+/** The wire reads the checkout ID from the saved path on each poll. A new
+ *  checkout can therefore have the same ID as a session from the old one. */
+export function worktreeMatchesSession(r: Repo, s: Session): boolean {
+  if (r.workingCopyId && s.workingCopyId && r.workingCopyId !== s.workingCopyId) return false;
+  if (r.createdBy === s.name) return true;
+  const checkoutTime = Date.parse(r.createdAt || "");
+  const sessionTime = Date.parse(s.createdAt || "");
+  if (checkoutTime > sessionTime) return false;
+  // Both timestamps are truncated to seconds. An older Agent without IDs
+  // still uses the legacy folder-based association.
+  return checkoutTime !== sessionTime || !r.workingCopyId || !s.workingCopyId;
+}
+
 type ListedCopy = Pick<Repo, "name" | "worktree" | "parent" | "workingCopyId">;
 
 /** The listed working copy that alone carries `id`, for a view to place a row by. Two listed copies
@@ -523,7 +536,20 @@ export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet
   // widen anything); only "does a member work in this copy" reads the placed ones, or a copy a
   // linked session works in would be hidden as an unattended-only one and listed nowhere.
   const placed = placeByWorkingCopy(sessions, repos);
-  const ix = lineageIndex(sessions);
+  // An unattended session can still inherit its origin from a parent whose
+  // current checkout cannot establish a worktree lineage edge.
+  const originByName = new Map(sessions.map((s) => [s.name, s]));
+  const worktreesByName = new Map(repos.filter((r) => r.worktree).map((r) => [r.name, r]));
+  const ix = lineageIndex(sessions.filter((s) => {
+    const worktree = worktreesByName.get(sessionFolder(s));
+    return !worktree || worktreeMatchesSession(worktree, s);
+  }));
+  for (const [folder, worktree] of worktreesByName) {
+    if (!worktree.createdBy && !worktree.createdByState) continue;
+    const creator = worktree.createdBy ? ix.byName.get(worktree.createdBy) : undefined;
+    if (creator && sessionFolder(creator) === folder) ix.owners.set(folder, creator);
+    else ix.owners.delete(folder);
+  }
   const lineages = sessionLineages(sessions);
   const spineOf = (folder: string): string => {
     const owner = ix.owners.get(folder);
@@ -547,9 +573,9 @@ export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet
     // later) stays in the ordinary tree, so that session is not buried; unattended copies are kept
     // out of sight in `detached`, where stop / delete still reach them.
     for (const w of worktrees) {
-      const k = sessionAutoKind(ix.owners.get(w.name), ix.byName, shown);
+      const k = sessionAutoKind(ix.owners.get(w.name), originByName, shown);
       // Mixed = any session of a different origin kind, a run of another category included.
-      const mixed = sessionsInFolder(placed, w.name).some((s) => sessionAutoKind(s, ix.byName, shown) !== k);
+      const mixed = sessionsInFolder(placed, w.name).some((s) => sessionAutoKind(s, originByName, shown) !== k);
       kindOf.set(w.name, mixed ? "" : k);
     }
     // A copy whose parent copy is unattended nests under it as a plain child (the run's reviewers

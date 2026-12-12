@@ -4,8 +4,8 @@ import { ensureWorkItems, POLL_MS, useWorkItemStore } from "../workitems/store.t
 import { refIndex, type RefIndex } from "./refSearch.ts";
 
 /** The work-item ledger as a session → ticket keys index, rebuilt only when the ledger changes. */
-export function useRefIndex(): RefIndex {
-  const ledger = useWorkItemStore((s) => s.payload?.sessions);
+export function useRefIndex(enabled = true): RefIndex {
+  const ledger = useWorkItemStore((s) => enabled ? s.payload?.sessions : undefined);
   return useMemo(() => refIndex(ledger), [ledger]);
 }
 
