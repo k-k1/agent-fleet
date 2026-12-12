@@ -122,9 +122,9 @@ Without `--yes`, `pause` and `teardown` print the plan and change nothing.
 
 ### Restore from a snapshot of the data volume
 
-1. Snapshot the data volume (the `DataVolumeId` output): `aws ec2 create-snapshot --volume-id <id>`, and wait until it is `completed`.
+1. Snapshot the data volume (the `DataVolumeId` output): `aws ec2 create-snapshot --volume-id <id>`, and wait until it is `completed`. Note the old stack's `InstanceType` too, while the stack still exists.
 2. Delete the old stack, or choose another stack name and FQDN: the DNS name has to be free.
-3. Build with `AF_INSTALL_DATA_SNAPSHOT=snap-…` (by hand: `DataSnapshotId`, with `DataVolumeSizeGb` at least the snapshot's size, and `Version` empty; the installer sets both). Name the instance type as well (`AF_INSTALL_INSTANCE_TYPE`, by hand `InstanceType`) with the old stack's value, read before you delete it: the default is `t3.large`, which puts a `t4g` deployment's data on the other architecture. No secrets are written, and nothing is installed afresh: the deployment keeps its own `.env`.
+3. Build with `AF_INSTALL_DATA_SNAPSHOT=snap-…` (by hand: `DataSnapshotId`, with `DataVolumeSizeGb` at least the snapshot's size, and `Version` empty; the installer sets both). Name the instance type you noted as well (`AF_INSTALL_INSTANCE_TYPE`, by hand `InstanceType`): the default is `t3.large`, which puts a `t4g` deployment's data on the other architecture. No secrets are written, and nothing is installed afresh: the deployment keeps its own `.env`.
 4. The first boot starts the deployment at `/srv/agent-fleet/current` as it is, whatever version it is; run the installer again with a newer `AF_VERSION` to upgrade it. A volume without `current` (a manual install that never made the link) starts nothing, and the installer stops: open a shell, `sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current`, `sudo systemctl restart agent-fleet-boot`, and run the installer again.
 5. Under another FQDN, the restored `.env` still names the old one, and the installer stops on it. In a shell, set `PUBLIC_DOMAIN=<new fqdn>` and `PUBLIC_BASE_URL=https://<new fqdn>` in `/srv/agent-fleet/current/.env` (`sudo`), run `sudo systemctl restart agent-fleet-boot`, register `https://<new fqdn>/oauth2/callback` with the IdP client, and run the installer again.
 
