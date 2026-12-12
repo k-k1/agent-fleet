@@ -22,7 +22,7 @@ Tailscale gives the host an HTTPS name, and a Google OAuth client in Personal mo
 | What you do | What happens |
 |---|---|
 | Put the host in your tailnet and turn on Serve (or Funnel) | Tailscale serves `https://<machine>.<tailnet>.ts.net` with its own certificate and passes requests to the Control Plane on `127.0.0.1:8099` |
-| Create a Google OAuth client in Personal mode | Google lets only the account that created the client through its sign-in |
+| Create a Google OAuth client in Personal mode | Google lets only the account that set the project up in Personal mode through its sign-in |
 | Write that name and the client into `.env` | The Control Plane signs you in with Google and checks your address against the allowlist |
 
 The bundled Caddy is not used: Tailscale terminates TLS. The Control Plane still listens on loopback only.
@@ -40,7 +40,7 @@ Both use the same name, so you can switch later without changing `.env` or the O
 
 ## Before you start
 
-- A Linux host that runs the Docker Compose deployment ([Deploy with Docker Compose](install.md)); stop at its step 3 and come back here
+- A Linux host with Docker (Engine and `docker compose`), as in the prerequisites of [Deploy with Docker Compose](install.md#prerequisites). A public DNS record is not needed
 - Tailscale installed on the host and logged in to your tailnet, and on each device you will open the Console from
 - In the Tailscale admin console, **MagicDNS** and **HTTPS certificates** turned on. For Funnel, the tailnet policy has to allow Funnel for the host; `tailscale funnel` tells you when it does not
 - To run `tailscale serve` without `sudo`, run `sudo tailscale set --operator=$USER` once
@@ -55,13 +55,25 @@ Both use the same name, so you can switch later without changing `.env` or the O
 What Personal mode means:
 
 - No consent screen to configure, no app verification, no seven-day expiry for test users
-- **Only the account that created the client can sign in.** Any other account, even an owner of the project, is refused by Google with `client_user_mismatch`
+- **Only the account that set the project up in Personal mode can sign in.** Any other account, even an owner of the project, is refused by Google with `client_user_mismatch`. Another client you add to the same project later still lets only that account in
 - **The choice is permanent.** A Personal mode project cannot become an Internal or External app. If you later want other people to sign in, create a separate project with an ordinary client ([Sign in with Google](../signin/google.md))
 - A Google Workspace account may be held back by its organisation's policy. A personal Google account is the simplest
 
 If other people will use this deployment from the start, skip Personal mode and follow [Sign in with Google](../signin/google.md) with the same redirect URI.
 
-## 2. Write `.env`
+## 2. Prepare the deployment
+
+Follow [Start from a published release](install.md#1-start-from-a-published-release) with these answers, and **decline its offer to start** (`docker compose up -d` would also start the bundled Caddy):
+
+| Question | Answer |
+|---|---|
+| The Console's DNS name | `<machine>.<tailnet>.ts.net` |
+| The sign-in provider | `google`, with the client ID and secret from step 1 |
+| The first administrator, and who may sign in | Your address: the account from step 1 |
+
+With [Manual installation](install.md#manual-installation), do its steps 1–5 and stop before `docker compose up -d`. Either way the installer's own keys (`AF_MASTER_KEY`, `AF_COOKIE_SECRET`, `DOCKER_GID`, `DATA_DIR`) stay as generated.
+
+Then check these keys in `.env`:
 
 ```sh
 PUBLIC_DOMAIN=<machine>.<tailnet>.ts.net
@@ -70,13 +82,17 @@ AUTH=oauth
 GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
 AF_OAUTH_ALLOWED_EMAILS=<you>@gmail.com
+AF_OAUTH_ALLOWED_DOMAINS=
 SUPER_ADMIN_EMAILS=<you>@gmail.com
 AF_TRUSTED_PROXY_HOPS=1
+AF_CP_INTERNAL_LISTEN=172.17.0.1:8098
+AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 ```
 
-- Use the same address in both email keys, and make it the account that created the client
-- Empty `AF_OAUTH_ALLOWED_DOMAINS`, which `.env.example` fills in. A domain there lets every address in it through the allowlist
+- Use the same address in both email keys
+- `AF_OAUTH_ALLOWED_DOMAINS` is empty: a domain there lets every address in it through the allowlist
 - `AF_TRUSTED_PROXY_HOPS=1` is right: Tailscale is the one proxy in front of the Control Plane and replaces any `X-Forwarded-For` the client sent
+- The two `AF_CP_INTERNAL_*` keys let workspaces call the Control Plane on the host instead of through Tailscale, which may not accept traffic from Docker's bridge. Use the docker0 address your host reports, never `0.0.0.0` ([Restore workspace access to the Control Plane](workspace-listener.md))
 - Leave `AF_PREVIEW_DOMAIN` unset. Tailscale gives the host one name, and preview subdomains need a wildcard name and certificate. The Console's own preview path still works
 
 ## 3. Start the Control Plane and Tailscale
@@ -87,7 +103,7 @@ Start only the Control Plane, without the bundled Caddy:
 docker compose up -d cp
 ```
 
-Then expose it on your tailnet:
+Use `docker compose up -d cp` whenever you restart it after changing `.env`. Then expose it on your tailnet:
 
 ```sh
 tailscale serve --bg http://127.0.0.1:8099
@@ -100,15 +116,17 @@ For Funnel instead, run `tailscale funnel --bg http://127.0.0.1:8099`.
 
 1. On a device in your tailnet, open `https://<machine>.<tailnet>.ts.net`
 2. Sign in with Google using the account from step 1. You land in the Console as the deployment administrator
-3. Start a workspace and a session, to see that the workspace reaches the Control Plane through the same name
+3. Add your own address to the `default` tenant as a member, as in [Add your first members](install.md#5-add-your-first-members). Invite-only provisioning lets nobody, not even you, start a workspace before that
+4. Start a workspace and a session, to see that the workspace reaches the Control Plane
+5. With Funnel, also open the name from a device outside your tailnet (a phone on mobile data with Tailscale off) and check that you reach the Google sign-in
 
-Then continue with [Deploy with Docker Compose](install.md#4-sign-in-as-the-first-administrator) from step 4.
+A remote MCP client calling `/mcp` through Funnel needs the settings in [Sign remote MCP clients in with OAuth](../secure/mcp.md#sign-remote-mcp-clients-in-with-oauth) as well.
 
 ## When it goes wrong
 
 ### Google shows `client_user_mismatch`
 
-You signed in with a different Google account from the one that created the Personal mode client. Use that account, or create the client again while signed in as the account you want.
+You signed in with a different Google account from the one that set the Personal mode project up. Use that account, or set up a new project in Personal mode while signed in as the account you want.
 
 ### Google shows `redirect_uri_mismatch`
 
@@ -121,15 +139,15 @@ With Funnel, the same device opens the Console anyway, but over the internet: Fu
 
 ### Workspaces cannot reach the Control Plane
 
-Workspaces call the Control Plane at `PUBLIC_BASE_URL`, through the host's Tailscale. If the Console works from the browser but workspaces fail, use [Restore workspace access to the Control Plane](workspace-listener.md).
+Check that the two `AF_CP_INTERNAL_*` keys from step 2 are set and that you stopped and started the workspace after setting them ([Restore workspace access to the Control Plane](workspace-listener.md)). That page restarts with `docker compose up -d`; here use `docker compose up -d cp`, or the bundled Caddy starts too.
 
 ## Stop exposing it
 
 ```sh
-tailscale serve reset     # clears Funnel too
+tailscale serve --https=443 off     # with Funnel: tailscale funnel --https=443 off
 ```
 
-If you are retiring the deployment, also delete the OAuth client in Google Auth Platform → **Clients**.
+This removes only the Console's endpoint; anything else you serve from the host stays. If you are retiring the deployment, also delete the OAuth client in Google Auth Platform → **Clients**.
 
 ## Related
 

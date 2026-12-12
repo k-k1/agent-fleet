@@ -21,7 +21,7 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 | すること | 起きること |
 |---|---|
 | ホストを tailnet に入れ、Serve（または Funnel）を有効にします | Tailscale が自分の証明書で `https://<machine>.<tailnet>.ts.net` を提供し、リクエストを `127.0.0.1:8099` の Control Plane に渡します |
-| Personal mode で Google OAuth クライアントを作ります | Google は、クライアントを作ったアカウントだけをサインインで通します |
+| Personal mode で Google OAuth クライアントを作ります | Google は、プロジェクトを Personal mode に設定したアカウントだけをサインインで通します |
 | その名前とクライアントを `.env` に書きます | Control Plane が Google でサインインさせ、アドレスを許可リストと照らし合わせます |
 
 同梱の Caddy は使いません。TLS は Tailscale が終端します。Control Plane は今までどおりループバックだけで待ち受けます。
@@ -39,7 +39,7 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 
 ## 始める前に
 
-- Docker Compose のデプロイメントを動かす Linux ホストを用意します（[Docker Compose で構築する](install.ja.md)）。その手順 3 まで進めたら、ここに戻ります。
+- Docker（Engine と `docker compose`）が入った Linux ホストを用意します。条件は [Docker Compose で構築する](install.ja.md#前提条件) の前提条件と同じですが、公開の DNS レコードは不要です。
 - ホストと、Console を開く各端末に Tailscale を入れ、自分の tailnet にログインします。
 - Tailscale の管理画面で **MagicDNS**と **HTTPS certificates**を有効にします。Funnel を使うなら、tailnet のポリシーでホストに Funnel を許可します。許可されていなければ `tailscale funnel` が知らせます。
 - `sudo` なしで `tailscale serve` を実行するには、一度だけ `sudo tailscale set --operator=$USER` を実行します。
@@ -54,13 +54,25 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 Personal mode の意味は次のとおりです。
 
 - 同意画面の設定、アプリの審査、テストユーザーの 7 日での失効がありません。
-- **サインインできるのは、クライアントを作ったアカウントだけです。** ほかのアカウントは、プロジェクトのオーナーであっても、Google が `client_user_mismatch` で拒否します。
+- **サインインできるのは、プロジェクトを Personal mode に設定したアカウントだけです。** ほかのアカウントは、プロジェクトのオーナーであっても、Google が `client_user_mismatch` で拒否します。あとで同じプロジェクトにクライアントを追加しても、通れるのはそのアカウントだけです。
 - **この選択は変えられません。** Personal mode のプロジェクトは Internal や External のアプリにできません。あとでほかの人にもサインインさせたくなったら、別のプロジェクトで通常のクライアントを作ります（[Google でサインインする](../signin/google.ja.md)）。
 - Google Workspace のアカウントは、組織のポリシーで止められることがあります。個人の Google アカウントがいちばん簡単です。
 
 最初からほかの人も使うデプロイメントなら、Personal mode は使わず、同じリダイレクト URI で [Google でサインインする](../signin/google.ja.md) の手順に従います。
 
-## 2. `.env` を書く
+## 2. デプロイメントを準備する
+
+[公開リリースから始める](install.ja.md#1-公開リリースから始める) の手順に、次のように答えます。**最後の起動の提案には「いいえ」と答えます**（`docker compose up -d` だと同梱の Caddy も起動するためです）。
+
+| 質問 | 答え |
+|---|---|
+| Console の DNS 名 | `<machine>.<tailnet>.ts.net` |
+| サインインプロバイダー | `google`。クライアント ID とシークレットは手順 1 のもの |
+| 最初の管理者と、サインインできる人 | 自分のアドレス（手順 1 のアカウント） |
+
+[手動インストール](install.ja.md#手動インストール) なら、その 1〜5 を行い、`docker compose up -d` の前で止めます。どちらの場合も、インストーラーが作るキー（`AF_MASTER_KEY`、`AF_COOKIE_SECRET`、`DOCKER_GID`、`DATA_DIR`）は生成されたまま使います。
+
+続けて、`.env` の次のキーを確かめます。
 
 ```sh
 PUBLIC_DOMAIN=<machine>.<tailnet>.ts.net
@@ -69,13 +81,17 @@ AUTH=oauth
 GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
 AF_OAUTH_ALLOWED_EMAILS=<you>@gmail.com
+AF_OAUTH_ALLOWED_DOMAINS=
 SUPER_ADMIN_EMAILS=<you>@gmail.com
 AF_TRUSTED_PROXY_HOPS=1
+AF_CP_INTERNAL_LISTEN=172.17.0.1:8098
+AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 ```
 
-- 2 つのメールアドレスのキーには同じアドレスを書き、クライアントを作ったアカウントにします。
-- `.env.example` に入っている `AF_OAUTH_ALLOWED_DOMAINS` は空にします。ここにドメインがあると、そのドメインのアドレスがすべて許可リストを通ります。
+- 2 つのメールアドレスのキーには同じアドレスを書きます。
+- `AF_OAUTH_ALLOWED_DOMAINS` は空にします。ここにドメインがあると、そのドメインのアドレスがすべて許可リストを通ります。
 - `AF_TRUSTED_PROXY_HOPS=1` で合っています。Control Plane の前にあるプロキシは Tailscale 1 つで、クライアントが送った `X-Forwarded-For` を置き換えます。
+- 2 つの `AF_CP_INTERNAL_*` キーで、ワークスペースは Tailscale を通らず、ホスト上で Control Plane を呼びます。Tailscale は Docker のブリッジからの通信を受け付けないことがあるためです。アドレスはホストの docker0 のものを使い、`0.0.0.0` にはしません（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。
 - `AF_PREVIEW_DOMAIN` は設定しません。Tailscale がホストに付ける名前は 1 つで、プレビューのサブドメインにはワイルドカードの名前と証明書が必要です。Console 自身のプレビューのパスは使えます。
 
 ## 3. Control Plane と Tailscale を起動する
@@ -86,7 +102,7 @@ AF_TRUSTED_PROXY_HOPS=1
 docker compose up -d cp
 ```
 
-続けて、tailnet に公開します。
+`.env` を変えて再起動するときも、いつも `docker compose up -d cp` を使います。続けて、tailnet に公開します。
 
 ```sh
 tailscale serve --bg http://127.0.0.1:8099
@@ -99,15 +115,17 @@ Funnel を使う場合は、代わりに `tailscale funnel --bg http://127.0.0.1
 
 1. tailnet の端末で `https://<machine>.<tailnet>.ts.net` を開きます。
 2. 手順 1 のアカウントで Google にサインインします。デプロイメント管理者として Console が開きます。
-3. ワークスペースとセッションを起動し、ワークスペースが同じ名前で Control Plane に届くことを確かめます。
+3. [最初のメンバーを追加する](install.ja.md#5-最初のメンバーを追加する) のとおり、自分のアドレスを `default` テナントのメンバーに追加します。招待制では、追加するまで自分でもワークスペースを起動できません。
+4. ワークスペースとセッションを起動し、ワークスペースが Control Plane に届くことを確かめます。
+5. Funnel なら、tailnet の外の端末（Tailscale を切ってモバイル回線にしたスマートフォンなど）でも名前を開き、Google のサインインまで届くことを確かめます。
 
-続きは、[Docker Compose で構築する](install.ja.md#4-最初の管理者としてサインインする) の手順 4 から進めます。
+Funnel 経由でリモートの MCP クライアントに `/mcp` を呼ばせるには、[リモートの MCP クライアントを OAuth でサインインさせる](../secure/mcp.ja.md#リモートの-mcp-クライアントを-oauth-でサインインさせる) の設定も必要です。
 
 ## うまくいかないとき
 
 ### Google が `client_user_mismatch` を表示する
 
-Personal mode のクライアントを作ったのとは別の Google アカウントでサインインしています。作ったアカウントを使うか、使いたいアカウントでサインインし直してクライアントを作り直します。
+Personal mode のプロジェクトを設定したのとは別の Google アカウントでサインインしています。そのアカウントを使うか、使いたいアカウントでサインインして新しいプロジェクトを Personal mode に設定します。
 
 ### Google が `redirect_uri_mismatch` を表示する
 
@@ -120,15 +138,15 @@ Funnel では、同じ端末でも Console は開けますが、インターネ�
 
 ### ワークスペースが Control Plane に届かない
 
-ワークスペースは、ホストの Tailscale を通して `PUBLIC_BASE_URL` の Control Plane を呼びます。ブラウザーからは Console が使えるのにワークスペースが失敗するときは、[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md) を使います。
+手順 2 の 2 つの `AF_CP_INTERNAL_*` キーが設定されているか、設定したあとでワークスペースを停止・起動したかを確かめます（[ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)）。そのページは `docker compose up -d` で再起動しますが、ここでは `docker compose up -d cp` を使います。そうしないと同梱の Caddy も起動します。
 
 ## 公開をやめる
 
 ```sh
-tailscale serve reset     # clears Funnel too
+tailscale serve --https=443 off     # with Funnel: tailscale funnel --https=443 off
 ```
 
-デプロイメント自体をやめるときは、Google Auth Platform → **Clients**で OAuth クライアントも削除します。
+外すのは Console のエンドポイントだけで、ホストで公開しているほかのものは残ります。デプロイメント自体をやめるときは、Google Auth Platform → **Clients**で OAuth クライアントも削除します。
 
 ## 関連ページ
 
