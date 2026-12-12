@@ -149,7 +149,7 @@ A tenant definition distributed from the MCP catalog is pinned to the Registry e
 
 The upgrade order stays as above: the Control Plane first, then each workspace at its next start. **Stop and start every running workspace whose Agent has no live pin check before you distribute from the catalog, or before relying on definitions already distributed.** Before the first distribution, you can instead keep `AF_MCP_CATALOG=off` while older Agents remain. It stops new distributions and adoptions (and the rest of the catalog, see [The MCP catalog](../secure/mcp.md#the-mcp-catalog)), but definitions already distributed still reach older Agents, so once you have distributed, it is no substitute for the restart. A stopped workspace takes the new image at its next start and needs nothing. How a rollback of the Control Plane differs is in [Limits of definitions distributed from the catalog](../secure/mcp.md#limits-of-definitions-distributed-from-the-catalog).
 
-To tell whether any remain, compare the image a running workspace was started from, or the output of `workspace-agent --version` inside it, with the first release after v0.56.0. A build from source can report `dev` or a version of its own, so check that the source it was built from includes the live pin check. These point at candidates, but do not read the Agent's version:
+The live pin check is available starting with v0.57.0. To find older Agents, check the image a running workspace was started from or run `workspace-agent --version` inside it. A build from source can report `dev` or a custom version, so check that its source includes the live pin check. The following indicators help identify workspace images to check.
 
 | Where | What it shows |
 |---|---|

@@ -15,7 +15,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 ---
 ## [0.57.0](0.57.0.md) — 2026-12-13
 
-**CLI pins** — Claude Code 2.1.341 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.29 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2
+**CLI pins** — Claude Code 2.1.346 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.30 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2
 
 **New / Improved**
 
