@@ -231,8 +231,9 @@ case "$args" in
   *"cloudformation describe-stack-resource --stack-name afs "*|*"cloudformation describe-stack-resource --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/"*)
     case "$args" in *"--logical-resource-id DataVolume"*) echo vol-0data ;; *) echo i-0abc ;; esac ;;
   *"route53 get-hosted-zone"*) if [ "${STUB_ZONE_PRIVATE:-0}" = 1 ]; then printf 'example.test.\tTrue\n'; else printf 'example.test.\tFalse\n'; fi ;;
-  # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
-  *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD:-zz.example.test.	A}" ;;
+  # STUB_RECORD: the records at or after the FQDN, one name<TAB>type per line (unset: one record of
+  # another name; set but empty: an empty window, as the CLI answers when nothing follows the name).
+  *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD-zz.example.test.	A}" ;;
   *"ec2 describe-snapshots"*) echo "${STUB_SNAP_SIZE:-8}" ;;
   # STUB_EIP: the address a rebuild record names: free (default), used (associated), gone (released),
   # denied (the lookup is refused).
@@ -1155,6 +1156,25 @@ echo "== 20: a DNS record of the name, or a stack another run created meanwhile,
 fresh4
 expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	CNAME"
 hasnt "cloudformation create-stack"
+# What stops a build is a record the stack's A record cannot sit beside, by type: an A or CNAME at
+# the name (even behind another record there), an NS below the apex. The zone's own name, with only
+# its NS and SOA, is a valid Console name; a TXT or AAAA at the name does not collide either.
+expect 1 e20i "already has a DNS record (A)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	A"
+hasnt "cloudformation create-stack"
+expect 1 e20j "already has a DNS record (A)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 \
+  STUB_RECORD=$'afs.example.test.\tAAAA\nafs.example.test.\tA'
+hasnt "cloudformation create-stack"
+expect 1 e20k "already has a DNS record (NS, a delegation)" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	NS"
+hasnt "cloudformation create-stack"
+fresh4
+expect 0 e20g "example.test" "${EC2_ANS[@]}" AF_INSTALL_FQDN=example.test \
+  STUB_RECORD=$'example.test.\tNS\nexample.test.\tSOA'
+! grep -qF "already has a DNS record" "$W/out.e20g" || fail "e20g: the zone apex with only NS and SOA was refused"
+expect 0 e20h "afs.example.test" "${EC2_ANS[@]}" STUB_RECORD=$'afs.example.test.\tAAAA\nafs.example.test.\tTXT'
+! grep -qF "already has a DNS record" "$W/out.e20h" || fail "e20h: a TXT and an AAAA at the name were refused"
+expect 0 e20l "afs.example.test" "${EC2_ANS[@]}" STUB_RECORD=
+! grep -qF "already has a DNS record" "$W/out.e20l" || fail "e20l: an empty window was taken for a record"
+fresh4
 expect 1 e20b "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1
 [ ! -s "$S4/ec2" ] || fail "the race stand-in made a stack"
 # A replaced client secret goes to a parameter of the build's own, written before the stack:
