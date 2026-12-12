@@ -65,4 +65,6 @@ The relay in this run listened on loopback inside the test container. The AF HTT
 
 Claude Desktop and Codex Desktop each opened a synthetic remote Git project over Windows OpenSSH and Systems Manager port forwarding to a disposable `linux/amd64` reference container. The two runs used separate fixtures. Each app changed `value.txt` from `before` to `after` and reported exit 0 from `sh check.sh`. Separate host-side checks confirmed the intended directory, the single-file unstaged change, and exit 0.
 
-Codex CLI 0.177.1 was available to the remote login shell. On this Windows client, Codex Desktop's SSH connection succeeded after the passphrase-protected key was loaded into `ssh-agent` and `BatchMode` login returned UID 1000. Device-code sign-in authenticated the remote Codex. The desktop task needed an explicitly selected remote project. The reference runs establish editing and execution over SSH. Track reconnect and the AF HTTPS relay under #6183.
+Codex CLI 0.177.1 was available to the remote login shell. On this Windows client, Codex Desktop's SSH connection succeeded after the passphrase-protected key was loaded into `ssh-agent` and `BatchMode` login returned UID 1000. Device-code sign-in authenticated the remote Codex. The desktop task needed an explicitly selected remote project.
+
+The Windows tester reported a successful reconnect. A final server-side check on the same reference container found `after` in both projects and confirmed exit 0 from both test scripts. The AF HTTPS relay acceptance is tracked in #6183.
