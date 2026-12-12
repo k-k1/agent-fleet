@@ -16,7 +16,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
-import { isUnattendedOnlyFolder, sessionFolder, type RepoTreeNode } from "../../lib/project.ts";
+import { isUnattendedOnlyFolder, sessionFolder, worktreeMatchesSession, type RepoTreeNode } from "../../lib/project.ts";
 import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import { getSettings, useSettings } from "../../lib/settings.ts";
 import { activeWorkingSet, autoAddToActiveWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
@@ -174,13 +174,9 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const shownSchedules = useShownSchedules();
   const query = useProjectFilter((f) => open ? f.q : "");
   const refs = useRefIndex(!!query);
-  // The session wire reads the ID at its saved path on every listing. A reused
-  // path can therefore supply matching IDs even to a session from an older copy.
-  const copyPostdatesSession = Date.parse(copy?.createdAt || "") > Date.parse(s.createdAt || "") &&
-    copy?.createdBy !== s.name;
   // Use the same filtered node as the working copy's own menu, including the
   // descendants and detached copies its deletion plan can reach.
-  const deleteNode = open && running && listCurrent && !dead && copy?.worktree && !copyPostdatesSession &&
+  const deleteNode = open && running && listCurrent && !dead && copy?.worktree && worktreeMatchesSession(copy, s) &&
     ((s.workingCopyId && copy.workingCopyId) || (s.dir && copy.path)) && runsInWorktree(s, copy)
     ? findRepoNode(projectRepoTrees(repos, allSessions, {
         set: wsetNow, shown: shownSchedules, terms: parseSearchQuery(query), refs,

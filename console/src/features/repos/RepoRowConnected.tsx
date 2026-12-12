@@ -22,7 +22,6 @@ import { useStartWork } from "./useStartWork.ts";
 import { useQuickLaunch } from "./useQuickLaunch.ts";
 import { SvnAuthModal } from "./SvnAuthModal.tsx";
 import { GitflowInitModal } from "./GitflowInitModal.tsx";
-import { DeleteCopyModal } from "./DeleteCopyModal.tsx";
 import { StopSessionsModal } from "./StopSessionsModal.tsx";
 import { liveSessionCount } from "./stopTree.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
@@ -71,7 +70,6 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unrea
   // because both routes into it are here: the menu item, and an update that came back
   // svn_auth_required — the failure IS the moment to ask, and answering it retries.
   const [authOpen, setAuthOpen] = useState(false);
-  const [delOpen, setDelOpen] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [gitflowOpen, setGitflowOpen] = useState(false);
   // The subtree both plan dialogs work on. A row rendered outside the tree (the flat Repos
@@ -184,7 +182,7 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unrea
       // Delete opens the plan (DeleteCopyModal) rather than a confirm: the copies the rail
       // nests under this one are almost always the rest of the same job, and the dirty /
       // force question is asked per row there instead of as a second dialog.
-      onDelete={() => setDelOpen(true)}
+      onDelete={() => useSessionUI.getState().openDeleteCopy(treeNode)}
       onOpenArchived={r.path ? () => useSessionUI.getState().openArchived(r.path) : undefined}
       // Quick launch (▼): no prompt, straight to a session. Shared with the Active view's heading.
       onLaunch={(kind, split) => quickLaunch(r, kind, split)}
@@ -210,15 +208,6 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unrea
           ];
           toast(parts.join(tr("common.list_sep")), { kind: "success" });
         }}
-      />
-    )}
-    {delOpen && (
-      <DeleteCopyModal
-        node={treeNode}
-        onClose={() => setDelOpen(false)}
-        // Not r.name: a run can end with the children gone and this row held back (a live
-        // session, a lock), and a toast naming this copy would then be a lie.
-        onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })}
       />
     )}
     {gitflowOpen && <GitflowInitModal repo={r.name} onClose={() => setGitflowOpen(false)} />}

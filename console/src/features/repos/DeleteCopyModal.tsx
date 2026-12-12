@@ -13,20 +13,19 @@
 //     deliberate act the old second dialog asked for.
 //   - A blocked row is not a scarier review row. A lock or a live session is refused by
 //     the Agent whatever flags we send, so those rows cannot be ticked at all and say why.
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { raw, errText } from "../../core/api/client.ts";
-import { subscribeFoldScope } from "../../lib/foldStore.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useReposStore, type Repo } from "./store.ts";
 import { useFilesStore } from "../files/store.ts";
-import { spacesOwner } from "../spaces/store.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
@@ -109,36 +108,36 @@ interface DeleteCopyModalProps {
 export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, recheck, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
   const uid = useId();
-  const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
-  // Frozen at open: the sessions list is polled every 4s, and rows appearing or being
-  // re-graded under the pointer is how a tick lands on a row the user never read.
-  const plans = useMemo(() => {
+  // Polls can update both the session list and the subtree props. The selected
+  // folder names must keep pointing to the exact rows the user reviewed.
+  const [{ plans, flat, baseCopies, inventoryLoaded }] = useState(() => {
     const seen = new Set<string>();
-    return (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen));
-  }, [node, nodes]); // eslint-disable-line react-hooks/exhaustive-deps
-  const flat = !!nodes && nodes.length > 1;
+    const { sessions } = useSessionsStore.getState();
+    const { repos, loaded } = useReposStore.getState();
+    return {
+      plans: (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen)),
+      flat: !!nodes && nodes.length > 1,
+      baseCopies: new Map(repos.filter((r) => !r.worktree).map((r) => [r.name, r])),
+      inventoryLoaded: loaded,
+    };
+  });
   const [selected, setSelected] = useState<Set<string>>(() => defaultSelection(plans));
   const [withStop, setWithStop] = useState(false);
   const [withBranches, setWithBranches] = useState(false);
   const [withRemote, setWithRemote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
-  const [owner] = useState(spacesOwner);
+  const [scope] = useState(getFoldScopeRev);
+  const scopeChanged = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev) !== scope;
   const active = useRef(true);
   useEffect(() => {
-    active.current = spacesOwner() === owner;
-    const unsubscribe = subscribeFoldScope(() => {
-      if (spacesOwner() !== owner) active.current = false;
-    });
-    return () => {
-      unsubscribe();
-      active.current = false;
-    };
-  }, [owner]);
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   // A wave or an old-Agent retry can outlive the dialog. The API client routes
   // each new request with the tenant and login active when that request starts.
-  const workspaceIsCurrent = () => active.current && spacesOwner() === owner;
+  const workspaceIsCurrent = () => active.current && getFoldScopeRev() === scope;
 
   // The base clone's block depends on what is ticked right now, so it is recomputed here
   // rather than being part of the grade.
@@ -228,6 +227,10 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
    *  branch is checked out in it until then. Returns a note to append, "" when silent. */
   const clearBranch = async (p: CopyPlan): Promise<string> => {
     if (!workspaceIsCurrent() || !withBranches || !p.branch || !p.branchIn) return "";
+    const base = baseCopies.get(p.branchIn);
+    if (base ? !copyIsCurrent(base) : inventoryLoaded || useReposStore.getState().loaded) {
+      return " " + tr("rp.del.branch_failed", { branch: p.branch, err: tr("rp.del.copy_changed") });
+    }
     const q = `branch=${enc(p.branch)}` + (withRemote ? "&remote=1" : "");
     const res = await raw(`api/repos/${enc(p.branchIn)}/branch?${q}`, { method: "DELETE" }).catch(() => null);
     const j = await res?.json().catch(() => null);
@@ -259,6 +262,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       if (stale.has(p.repo.name)) out.set(p.repo.name, { ok: false, note: tr("rp.del.why_outside_failed") });
     }
     let deleted = 0;
+    let branchWarning = false;
     try {
       // Rows of one depth have no order between them and run through a small pool; a wave
       // starts only after the deeper one settled, and a base clone is the last wave (see
@@ -292,7 +296,9 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
         // last one included (the pane reconcile ignores an empty list on purpose).
         for (const s of p.sessions) closeSessionPanes(s.name);
         deleted += 1;
-        out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
+        const branchNote = await branchInTurn(p);
+        if (branchNote) branchWarning = true;
+        out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + branchNote });
       };
       for (const level of holdLevels(order, depsNow)) {
         for (const wave of deleteWaves(level)) await runPool(wave, DELETE_CONCURRENCY, doRow);
@@ -307,7 +313,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     useFilesStore.getState().bump();
     // Nothing left to read means nothing left to fix — close instead of making the user
     // dismiss a list of ticks.
-    if (deleted === all.length) {
+    if (deleted === all.length && !branchWarning) {
       onDeleted?.(deleted);
       onClose();
     }
@@ -342,6 +348,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
         </p>
 
         {pending && <p className="wcdel-why" role="status">{tr("rp.del.pending_outside")}</p>}
+        {scopeChanged && <p className="wcdel-why" role="status">{tr("rp.del.workspace_changed")}</p>}
 
         <ul className="wcdel-list">
           {plans.map((p, i) => {
@@ -486,7 +493,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
             <Button
               variant="danger"
               onClick={() => void run()}
-              disabled={busy || pending || sum.copies === 0}
+              disabled={busy || pending || scopeChanged || sum.copies === 0}
               data-autofocus
             >
               {tr("rp.del.run", { count: sum.copies })}

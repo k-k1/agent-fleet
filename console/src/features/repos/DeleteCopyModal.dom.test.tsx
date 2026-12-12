@@ -28,7 +28,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useReposStore } = await import("./store.ts");
 const { useFilesStore } = await import("../files/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
-const { getTenant, setTenant } = await import("../../core/api/client.ts");
+const { getTenant, getUser, setTenant, setUser } = await import("../../core/api/client.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 type Repo = import("./store.ts").Repo;
 type Session = import("../../types/session.ts").Session;
@@ -106,6 +106,38 @@ afterEach(async () => {
 });
 
 describe("作業コピー削除モーダル", () => {
+  it("disables an open confirmation when the member changes in the same tenant", async () => {
+    const user = getUser();
+    await render(node(repo("app@a")), []);
+    expect(runButton().disabled).toBe(false);
+    try {
+      await act(async () => setUser("another-member"));
+      expect(runButton().disabled).toBe(true);
+      expect(document.querySelector(".wcdel-why")?.textContent).toBe(t("rp.del.workspace_changed"));
+      await click(runButton());
+      expect(sent()).toEqual([]);
+    } finally {
+      await act(async () => setUser(user));
+    }
+  });
+
+  it("keeps branch cleanup from running in a same-named replacement base", async () => {
+    const base = repo("app", { worktree: false, workingCopyId: "base" });
+    const child = repo("app@b", { workingCopyId: "child" });
+    useReposStore.setState({ repos: [base, child], loaded: true });
+    let release!: (response: ReturnType<typeof ok>) => void;
+    raw.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await render(node(child), []);
+    await click(optBoxes()[0]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+    useReposStore.setState({ repos: [{ ...base, workingCopyId: "replacement" }] });
+    await act(async () => release(ok()));
+    expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+    expect(document.querySelector(".wcdel-result")?.textContent).toContain(t("rp.del.copy_changed"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("skips a child replaced at the same path after its row was confirmed", async () => {
     const parent = repo("app@a", { workingCopyId: "parent" });
     const child = repo("app@b", { workingCopyId: "child" });
@@ -116,6 +148,26 @@ describe("作業コピー削除モーダル", () => {
     await click(runButton());
     expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
     expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not re-plan selected rows when its subtree prop changes", async () => {
+    const parent = repo("app@a", { workingCopyId: "parent" });
+    const child = repo("app@b", { workingCopyId: "child" });
+    useReposStore.setState({ repos: [parent, child], loaded: true });
+    await render(node(parent, [node(child)]), []);
+    const replacement = { ...child, workingCopyId: "replacement", dirty: true };
+    await act(async () => {
+      useReposStore.setState({ repos: [parent, replacement] });
+      root!.render(
+        <ToastProvider>
+          <DeleteCopyModal node={node(parent, [node(replacement)])} onClose={onClose} />
+        </ToastProvider>,
+      );
+    });
+    expect(rowFor(child.name).checked).toBe(true);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
     expect(onClose).not.toHaveBeenCalled();
   });
 
