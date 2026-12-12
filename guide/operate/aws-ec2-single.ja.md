@@ -23,6 +23,7 @@ CloudFormation と AWS CLI を使用し、EC2 インスタンス 1 台に Agent 
 |---|---|
 | AWS CLI と、デプロイに使う IAM 権限 | EC2・Route 53・CloudFormation・IAM。スタックはインスタンスロールを作り（`CAPABILITY_IAM`）、`AWS::LanguageExtensions` 変換を使います（`CAPABILITY_AUTO_EXPAND`）。インストーラは SSM Parameter Store にシークレットを書き（`/agent-fleet/*` への `ssm:PutParameter` と `ssm:GetParameter`）、Run Command も送ります（`ssm:SendCommand`・`ssm:GetCommandInvocation`・`ssm:DescribeInstanceInformation`）。CloudShell には AWS CLI が入っています |
 | Route 53 のパブリックホストゾーン | ドメインがそのゾーンに委任されていないときは、下の [DNS の注意](#dns-の委任) |
+| そのリージョンのデフォルト VPC | スタックは、インスタンスとセキュリティグループをそのリージョンのデフォルト VPC に作ります。テンプレートに VPC やサブネットの指定はありません。AWS Control Tower で作ったアカウントでは、Control Tower が管理するリージョンのデフォルト VPC が削除されています。`aws ec2 create-default-vpc --region <リージョン>` で作成できます（無料）。デフォルト VPC があるリージョンで構築するか、独自の VPC を作る [ECS](aws-ecs/install.ja.md) で構築することもできます。インストーラーは、最初の質問の前にこれを確認します。 |
 | 手で使うときだけ: x86_64（amd64）のマシンの Docker | リリースのバンドルとイメージを作ります。インスタンスは amd64 なので、Apple Silicon などの arm64 のマシンで作ったイメージは動きません。インストーラはリリースをダウンロードします |
 | サインイン用の IdP のクライアント | [サインインの設定手順](signin/overview.ja.md)を参照してください。 |
 

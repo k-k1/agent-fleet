@@ -23,6 +23,7 @@ Use the AWS CLI to create or delete the stack. Terraform is unnecessary. The tea
 |---|---|
 | The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM: the stack creates the instance role (`CAPABILITY_IAM`) and uses the `AWS::LanguageExtensions` transform (`CAPABILITY_AUTO_EXPAND`). The installer also writes the secrets to SSM Parameter Store (`ssm:PutParameter` and `ssm:GetParameter` on `/agent-fleet/*`) and sends Run Command (`ssm:SendCommand`, `ssm:GetCommandInvocation`, `ssm:DescribeInstanceInformation`). CloudShell already has the AWS CLI. |
 | A Route 53 public hosted zone | If the domain is not delegated to that zone, see [The DNS caveat](#dns-delegation) below. |
+| The region's default VPC | The stack puts the instance and its security group in the region's default VPC; the template takes no VPC or subnet. An account set up with AWS Control Tower has it removed in the regions Control Tower governs. Create it with `aws ec2 create-default-vpc --region <region>` (no cost), build in a region that has one, or deploy [ECS](aws-ecs/install.md), which creates its own VPC. The installer checks this before it asks anything else. |
 | By hand only: Docker on an x86_64 (amd64) machine | Builds the release bundle and images. The instance is amd64, so images built on an arm64 machine such as an Apple Silicon Mac do not run on it. The installer downloads a release instead. |
 | An IdP client for sign-in | [Set up how people sign in](signin/overview.md) |
 

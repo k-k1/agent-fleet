@@ -1323,6 +1323,19 @@ SUMMARY
       die "$STACK is $status; settle it in the CloudFormation console and run this script again" ;;
   esac
 
+  # The template takes no VPC or subnet: the security group and the instance go into the region's
+  # default VPC. Without one the stack rolls back at its first resource, after every question and
+  # the confirmation, so it is looked for before either. An account set up with AWS Control Tower
+  # has it removed in the regions Control Tower governs.
+  dvpc="$("${AWS[@]}" ec2 describe-vpcs --filters Name=is-default,Values=true \
+    --query 'Vpcs[0].VpcId' --output text 2>&1)" || die "cannot look for the default VPC of $REGION: $dvpc"
+  case "$dvpc" in
+    vpc-*) ;;
+    *) die "$REGION has no default VPC, and ec2-single builds into it (an account set up with AWS Control Tower has it removed). Create it, which costs nothing:
+  $AWS_SHOWN ec2 create-default-vpc
+or build in a region that has one, or build ecs, which creates its own VPC. Then run this again" ;;
+  esac
+
   # A first build. The answers become the stack's parameters, so a re-run reads them back
   # from the stack, never from a file. Every answer is checked as install-compose.sh will
   # check it on the instance, before anything is written: a refusal there comes after the
