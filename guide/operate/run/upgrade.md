@@ -141,6 +141,21 @@ What a deployment administrator should know about automatic refresh:
 - It restarts, never recreates, and tries each image once per workspace. If the start fails, the workspace stays stopped.
 - Each time, the audit log gets `workspace.image_refresh` and the member gets one notification.
 
+### Before relying on definitions from the MCP catalog
+
+A tenant definition distributed from the MCP catalog is pinned to the Registry entry's URL and sign-in server ([What a definition from the catalog keeps](../../admin/mcp-distribute.md#what-a-definition-from-the-catalog-keeps)). Only an Agent from a release that brings that pinning keeps to it. An Agent on an older image is not refused: it treats a pinned definition as an ordinary tenant definition, and its sign-ins are not held to the pinned server. So does every Agent after a rollback of the Control Plane to a release without the pinning.
+
+Until those workspaces are restarted, either accept that, or keep the catalog off (`AF_MCP_CATALOG=off`, [The MCP catalog](../secure/mcp.md#the-mcp-catalog)) and turn it on once they are. To tell whether any remain:
+
+| Where | How |
+|---|---|
+| Any deployment | The "**Restart needed**" badge on a running workspace in the Console. |
+| ECS | `update.sh` lists the workspaces still on the old image ([Lists the workspaces still on the old image](../aws-ecs/upgrade.md#lists-the-workspaces-still-on-the-old-image)). |
+| Kubernetes | The Console marks the workspaces still on an older image as stale ([Upgrade the CP](../kubernetes/upgrade.md#upgrade)). |
+| Docker Compose | Point `WS_IMAGE` at the new release's workspace image: it is not derived from `VERSION`, and a workspace started from the old one keeps the old Agent. |
+
+A stopped workspace takes the new image at its next start, so it needs nothing.
+
 ## Related
 
 - [Back up and restore](backup-restore.md)

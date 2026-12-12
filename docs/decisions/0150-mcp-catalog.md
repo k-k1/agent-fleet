@@ -5,10 +5,11 @@ English | [日本語](0150-mcp-catalog.ja.md)
 - Status: **accepted** (proposed 2026-12-05; revised 2026-12-08 once mcporigin was live, and
   2026-12-09 to show mcporigin's verdict instead of re-deriving it and to let each tenant take in the
   shortlist). Phase 1 is mcporigin's; phases 2 and 3 are built in af (#6090, #6092, #6104, #6105,
-  #6106, #6115; see Notes); phases 4 and 5 remain in #6081. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
+  #6106, #6115; see Notes); phase 4 is built too (#6081, parts 1-6; see Notes); phase 5 remains
+  in #6081. The registry facts were read on 2026-12-05 from the MCP Registry documentation and its
   repository; the server facts were measured the same day with unauthenticated requests from a
   workspace. The figures from mcporigin are from its publication of 2026-12-08 (see Notes).
-- Follow-ups: #6081 (phases 4-5), #6117
+- Follow-ups: #6081 (phase 5), #6117
 - Related: [0031](0031-mcp-registry.md) (af's own server registry and tenant distribution, which this
   catalog writes into) / [0119](0119-mcp-client-oauth.md) (OAuth for registered servers; its probe
   reports the authorization server whose host af checks) / [0146](0146-google-workspace-mcp.md) (the
@@ -493,3 +494,39 @@ are shown before a search is answered by decision 1: they are not.
     case are ignored). A deployment upgraded without the variable has the catalog on. Remotes whose URL has variables are shown but not addable
     from the catalog; mcporigin does not read them either. Searches have no per-member limit beyond
     the shared concurrency bound and the five-minute cache.
+- **Phase 4 settled on 2026-12-12** (#6081, parts 1-6: #6119, #6127, #6128, #6131, #6135, #6140,
+  #6142, #6143, #6148, #6151, #6160, #6165, #6166). Where decisions 4 and 5 left a choice open, phase 4
+  took these:
+  - I. A tenant definition distributed from the catalog keeps a `catalog_ref`: the registry, name,
+    version, remote index, URL and issuer it was distributed with. A generic save may not change its
+    URL, its sign-in kind, its OAuth issuer (a client issuer equal to the pin's, or cleared, is
+    allowed) or who enters the credential (`user_secret`); the store answers 409
+    `mcp_catalog_pinned`. Metadata edits and removing the registered client stay allowed. The
+    bearer and header fields are locked in the Console only: headers are encrypted with a fresh
+    nonce, so the store cannot compare them, and the catalog distributes no remote with headers.
+    The ways to change a pinned definition are an adoption of another version, the confirmation of
+    a new issuer, or a regular definition by URL.
+  - J. The workspace checks the live pin at the Control Plane before a token exchange, a renewal
+    and a revocation, and at nothing else. Presenting a held access token is not checked: it goes
+    to the server's URL, which an issuer move alone does not change. So a workspace that has not
+    polled since a change can present a token it holds until its next successful poll (about
+    5 minutes; failing polls stretch it; the token's lifetime also bounds it). Each live answer
+    covers one request, and a request it lets through can straddle a confirmation committed
+    meanwhile: accepted by the owner, with no proxy and no acknowledgement protocol.
+  - K. Agents older than the pinning are accepted, not refused: they, and every Agent after a
+    rollback of the Control Plane to a release without the pinning, treat a pinned row as an
+    ordinary tenant definition. This is stated in the upgrade guide, not guaranteed. An Agent newer
+    than its Control Plane is the other way round: it refuses every exchange and renewal of a pinned
+    definition while the live-pin route answers 404.
+  - L. Only a refused sign-in sets a pending issuer: the member's Agent reports the issuer it met,
+    the latest report replaces an earlier one, and any active member of the tenant can place it.
+    It is advisory: the administrator's own connection test in the confirmation decides.
+  - M. Only the deletion of a pinned version is told, to each active tenant administrator of the
+    tenants that hold it, once per deletion (a delivery ledger keyed by recipient). A changed
+    issuer, a newer version or a changed badge stays what the status shows. The daily check follows
+    up to 10,000 pinned versions across tenants, oldest definition first.
+  - N. The featured list is fetched by the Control Plane: a due check at start-up and every
+    10 minutes, a fetch about once a day under a deployment-wide lease, and the Registry read for
+    the exact listed versions. A listing is shown to members only while it describes the remote the
+    official Registry answers now, dated apart from the current badge. `AF_MCP_CATALOG` is the only
+    switch; the catalog stays on by default, and this phase flips no default.

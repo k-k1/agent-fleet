@@ -95,7 +95,7 @@ A value the network or data stack no longer has (`WorkspaceSubnets` after a down
 
 #### Lists the workspaces still on the old image
 
-Nothing moves them automatically. It never stops one: stopping kills that member's sessions, and when to take that is their call.
+Nothing moves them automatically. It never stops one: stopping kills that member's sessions, and when to take that is their call. Their Agents do not keep to definitions pinned from the MCP catalog until they are restarted ([Before relying on definitions from the MCP catalog](../run/upgrade.md#before-relying-on-definitions-from-the-mcp-catalog)).
 
 #### Lists the running workspaces still in a private subnet
 

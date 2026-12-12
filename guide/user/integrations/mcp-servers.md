@@ -76,6 +76,7 @@ Where the deployment has the catalog on, the tab offers "**Add from the MCP cata
 | **Warning** | mcporigin found something wrong, such as a look-alike name or a sign-in on an unrelated host. The facts are shown. |
 
 - The badges are [mcporigin](https://mcporigin.dev)'s verdicts, shown as published, not Agent Fleet's own judgement. Each one shows two times: when the verdict was published, and when mcporigin last read the remote ("Remote not read" when it has not). "**See the evidence on mcporigin**" opens the facts behind it.
+- When your administrators applied a featured list, it shows above the search as "**Featured**": servers chosen from mcporigin's shortlist, each read from the Registry at the version listed, with its badge. Each also says how mcporigin listed it and when; the badge is its state now. You add one the same way as from a search.
 - Remotes marked "Operator not confirmed" or "Not judged" are hidden at first. "**Show all (+_N_)**" shows them.
 - Your organisation decides which badges members may add, shown at the top of the catalog: "**Official only**" (the default), "**Official and the publisher's own domain**" or "**Anything not marked Warning**". A Warning cannot be added from the catalog by anyone.
 - **The setting is guidance, not a boundary.** "**Add MCP server**" still takes any URL, whatever the setting. What stops a request is the outbound allowlist.
@@ -103,6 +104,14 @@ If a server added from the catalog now signs in at another authorization server 
 - The verdict is shown only while the catalog still lists the remote the server was added from. The dialog also says whether mcporigin saw the server sign in at the new host or at another one.
 - A server that needed no sign-in when it was added shows a note with a "**Sign in**" button. When the server starts asking for a sign-in, select it, and the same dialog appears. Once you confirm, the entry becomes an OAuth server.
 - "**Test connection**" on a server added from the catalog tests it the way the add did. When it sends header values, the server's own messages are not shown, only what kind of failure it was.
+
+### A tenant server your administrators distributed from the catalog
+
+Your administrators can distribute a server from the catalog to the whole tenant. Its address and its authorization server stay as they distributed it.
+
+- When the server moves to another authorization server, "**Sign in**" stops with the message "Your administrator must review and confirm it before anyone signs in." Nothing is sent to the new server until an administrator confirms it.
+- Once they confirm it, your workspace picks it up within five minutes. A sign-in started before that stops with "**Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.**"
+- After the Agent Fleet update that brings this, you sign in once more to each such server, even when nothing about it changed.
 
 ## Check it with a connection test
 
