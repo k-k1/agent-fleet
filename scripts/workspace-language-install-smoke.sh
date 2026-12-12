@@ -60,10 +60,8 @@ install() {
   return 1
 }
 
-api -X PUT -d "$(jq -nc --arg go "$go_version" '{go:$go}')" "$base/env/toolchains" \
-  | jq -e '.go_ready == false'
 install go "$go_version"
-api "$base/env/toolchains" | jq -e '.go_ready == true and .rust_ready == false'
+api "$base/env/toolchains" | jq -e --arg go "$go_version" '.go == $go and .go_ready and (.rust_ready | not)'
 test ! -e "$HOME/.rustup"
 install rust "$rust_version"
 api "$base/env/toolchains" | jq -e '.go_ready == true and .rust_ready == true'

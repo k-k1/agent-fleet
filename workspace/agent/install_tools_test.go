@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -85,17 +86,13 @@ func TestGoOptions(t *testing.T) {
 	if err := os.WriteFile(goBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got := goOptions()
+	got := goOptions("1.24.4")
 	if len(got) < 2 || got[0] != "system" {
 		t.Fatalf("goOptions = %v, want [system ... 1.25.0]", got)
 	}
-	found := false
-	for _, v := range got {
-		if v == "1.25.0" {
-			found = true
+	for _, want := range []string{"1.25.0", "1.24.4"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("goOptions = %v missing %s", got, want)
 		}
-	}
-	if !found {
-		t.Errorf("goOptions = %v missing installed 1.25.0", got)
 	}
 }

@@ -12,7 +12,7 @@ can be installed on the spot.
 
 ## Go and Rust
 
-The Docker Compose image includes Go and a [Rust toolchain](../../ref/workspace-image.md) with Cargo, rustfmt, and Clippy. On ECS, open **Settings** → **Toolchains** and install Go, Rust, or both as needed. For Go, select a version to see its **Install** button. The downloads go into your persistent home, and sessions and shells opened after installation can use them without restarting the workspace.
+The Docker Compose image includes Go and a [Rust toolchain](../../ref/workspace-image.md) with Cargo, rustfmt, and Clippy. On ECS, open **Settings** → **Toolchains** and install Go, Rust, or both as needed. Use the **Install** button to install the default offered Go version, or select another offered version first. The downloads go into your persistent home, and sessions and shells opened after installation can use them without restarting the workspace.
 
 On ECS, an upgrade from an image that bundled Go or Rust may require installing the language once in Settings. Installing Rust this way sets the version shown in Settings as the [rustup](https://rustup.rs/) default and retains your other toolchains. rustup uses a repository's `rust-toolchain.toml` when present.
 

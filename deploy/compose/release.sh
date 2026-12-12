@@ -266,8 +266,10 @@ if [ "$DO_SAVE" = 1 ]; then
     echo "ERROR: --save needs both images (got --only $ONLY)" >&2
     exit 1
   fi
-  echo "==> docker save (local hand-off) $CP_IMAGE + $WS_IMAGE"
-  docker save "$CP_IMAGE" "$WS_IMAGE" | gzip > "$DIST/agent-fleet-images-$VERSION.tar.gz"
+  images=("$CP_IMAGE" "$WS_IMAGE")
+  if [ "$PUBLISH_ECS_WORKSPACE" = 1 ]; then images+=("$WS_ECS_IMAGE"); fi
+  echo "==> docker save (local hand-off) ${images[*]}"
+  docker save "${images[@]}" | gzip > "$DIST/agent-fleet-images-$VERSION.tar.gz"
 fi
 
 echo "==> tar bundle"

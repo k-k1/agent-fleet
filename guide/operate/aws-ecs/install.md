@@ -178,7 +178,7 @@ VERSION=<v> ./release-ecr.sh --profile af-sandbox --region <region> \
 ```
 
 - The first form is for images built on this machine by `deploy/release/build.sh`, the second for pushing from the images tar made on another machine.
-- Published releases include `workspace:<tag>-ecs` for ECS. It omits Go and Rust, which members can install in Settings. Copy it to `af-workspace:<tag>` to keep the tag in step with the Control Plane. For a local build, set `PUBLISH_ECS_WORKSPACE=1` when running `deploy/compose/release.sh` to build the same variant.
+- Published releases include `workspace:<tag>-ecs` for ECS. It omits Go and Rust, which members can install in Settings. Copy it to `af-workspace:<tag>` to keep the tag in step with the Control Plane. Set `PUBLISH_ECS_WORKSPACE=1` when running `deploy/compose/release.sh` to build it locally and include it in the optional `--save` archive.
 - `release-ecr.sh` copies `af-engine-tools` into ECR only when a `60-engines` stack **already exists** (an upgrade). For the first `60-engines`, copy it yourself in [Deploy the optional stacks](#deploy-the-optional-stacks) below.
 - `af-engine-tools` exists only in GHCR and is never built locally or shipped, so it is copied registry to registry with `crane copy` rather than tagged and pushed. If neither ECR nor GHCR has that tag, the script stops. Run `engine-tools-image.yml` with that tag first.
 

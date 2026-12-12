@@ -380,6 +380,10 @@ function Toolchains({
   const tr = useT();
   const nodeOpts: string[] = d.node_options || ["system"];
   const goOpts: string[] = d.go_options || ["system"];
+  const goSelection = d.go || "system";
+  const goInstall = goSelection === "system"
+    ? (d.go_baked === false ? d.go_version : undefined)
+    : (d.go_ready === false ? goSelection : undefined);
   const tz = d.timezone || "Asia/Tokyo";
   const tzOpts: string[] = d.tz_options && d.tz_options.length ? d.tz_options : [tz];
   const tzList = tzOpts.includes(tz) ? tzOpts : [tz, ...tzOpts];
@@ -405,7 +409,7 @@ function Toolchains({
       <NodeRow d={d} update={update} running={running} reload={reload} nodeOpts={nodeOpts} />
       <Row label="Go (GOROOT)">
         <span className="env-tool-pick">
-          <select value={d.go || "system"} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
+          <select value={goSelection} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
             {goOpts.map((v) => (
               <option key={v} value={v}>
                 {v === "system"
@@ -414,8 +418,8 @@ function Toolchains({
               </option>
             ))}
           </select>
-          {d.go && d.go !== "system" && d.go_ready === false && (
-            <LanguageInstallButton key={d.go} language="go" version={d.go} running={running} reload={reload} />
+          {goInstall && (
+            <LanguageInstallButton key={goInstall} language="go" version={goInstall} running={running} reload={reload} />
           )}
         </span>
       </Row>

@@ -123,6 +123,7 @@ export type Toolchains = {
   /** Major → the patch sessions get. */
   node_versions?: Record<string, string>;
   go_options?: string[];
+  go_version?: string;
   go_baked?: boolean;
   go_ready?: boolean;
   rust_version?: string;

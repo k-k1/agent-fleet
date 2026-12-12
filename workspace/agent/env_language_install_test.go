@@ -48,7 +48,7 @@ func TestLanguageInstallRejectsUnsupportedInputs(t *testing.T) {
 		{"node", "22", http.StatusNotFound},
 		{"go", "system", http.StatusBadRequest},
 		{"go", "../1.27.5", http.StatusBadRequest},
-		{"go", "999.999.999", http.StatusBadRequest},
+		{"go", "1000.999.999", http.StatusBadRequest},
 		{"rust", "", http.StatusBadRequest},
 		{"rust", "nightly", http.StatusBadRequest},
 	} {
@@ -59,5 +59,26 @@ func TestLanguageInstallRejectsUnsupportedInputs(t *testing.T) {
 		if w.Code != tt.code {
 			t.Errorf("install %s %q = %d, want %d: %s", tt.language, tt.version, w.Code, tt.code, w.Body)
 		}
+	}
+}
+
+func TestActivateInstalledGoPreservesSettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	initial := toolchains{Go: "system", Node: "24", Timezone: "UTC"}
+	if err := saveToolchains(initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := activateInstalledGo("1.27.5"); err != nil {
+		t.Fatal(err)
+	}
+	initial.Go = "1.27.5"
+	if got := readToolchains(); got != initial {
+		t.Fatalf("settings = %+v, want %+v", got, initial)
+	}
+	if err := activateInstalledGo("1.28.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readToolchains(); got != initial {
+		t.Fatalf("another selection was overwritten: %+v", got)
 	}
 }

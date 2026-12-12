@@ -1581,7 +1581,7 @@ case "$status" in
         say "    · af-$img:$VER is already in ECR ($want)"
       else
         case "$have" in *"(ImageNotFoundException) when calling the DescribeImages operation"*) ;; *) die "cannot read ECR af-$img:$VER: $have" ;; esac
-        say "    · crane copy $src@$want"
+        say "    · crane copy $src@$want (resolved from $ref)"
         crane copy "$src@$want" "$dst"
         have="$("${AWS[@]}" ecr describe-images --repository-name "af-$img" --image-ids "imageTag=$VER" --query 'imageDetails[0].imageDigest' --output text)"
         [ "$have" = "$want" ] || die "af-$img:$VER in ECR is $have after the copy, not $want"

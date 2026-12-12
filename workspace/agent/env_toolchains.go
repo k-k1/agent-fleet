@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,9 +110,8 @@ func nodeOptionsFor(current string) []string {
 	return append(append([]string{}, nodeOptions...), current)
 }
 
-// goOptions merges "system" (baked /usr/local/go, or none), the build pin and the
-// on-demand versions already installed — the list the Console offers.
-func goOptions() []string {
+// goOptions includes the selected version so it stays visible before download.
+func goOptions(current string) []string {
 	opts := []string{"system"}
 	seen := map[string]bool{}
 	if pin := readBuildPins()["go"]; pin != "" {
@@ -126,7 +124,14 @@ func goOptions() []string {
 			seen[v] = true
 		}
 	}
+	if validGoInstallVersion(current) && !seen[current] {
+		opts = append(opts, current)
+	}
 	return opts
+}
+
+func validGoInstallVersion(version string) bool {
+	return version != "" && version != "system" && toolchainVerRe.MatchString(version)
 }
 
 // nodeBinFor returns the bin dir of the highest installed patch of `major` under the
@@ -289,7 +294,8 @@ func applyToolchainEnv(env []string) []string {
 
 func handleToolchainsGet(w http.ResponseWriter, r *http.Request) {
 	t := readToolchains()
-	rustPin := readBuildPins()["rust"]
+	pins := readBuildPins()
+	rustPin := pins["rust"]
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"node":           t.Node,
 		"java":           t.Java,
@@ -305,7 +311,8 @@ func handleToolchainsGet(w http.ResponseWriter, r *http.Request) {
 		// apart, and selecting an absent one silently did nothing (docs/decisions/0068).
 		"node_installed": installedNodeMajors(),
 		"node_versions":  installedNodeVersions(), // major → the patch sessions get
-		"go_options":     goOptions(),             // "system" ∪ build pin ∪ installed on-demand versions
+		"go_options":     goOptions(t.Go),
+		"go_version":     pins["go"],
 		"go_baked":       fileExecutable("/usr/local/go/bin/go"),
 		"go_ready":       goRootFor(t.Go) != "",
 		"rust_version":   rustPin,
@@ -339,23 +346,26 @@ func handleToolchainsPut(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_go", "invalid go version")
 		return
 	}
-	p := toolchainsPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-		return
-	}
-	b, _ := json.MarshalIndent(req, "", "  ")
 	// Under toolchainsMu, so an uninstall cannot remove a major between reading the
 	// selection and staging it; and replaced atomically, so no reader ever sees a
 	// truncated file and takes it for "nothing selected".
 	toolchainsMu.Lock()
-	err := writeToolchainsAtomic(p, append(b, '\n'))
+	err := saveToolchains(req)
 	toolchainsMu.Unlock()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
 		return
 	}
 	handleToolchainsGet(w, r)
+}
+
+func saveToolchains(t toolchains) error {
+	path := toolchainsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(t, "", "  ")
+	return writeToolchainsAtomic(path, append(data, '\n'))
 }
 
 // writeToolchainsAtomic replaces p with b through a temp file and a rename.
@@ -449,12 +459,18 @@ func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
 	var install func() error
 	switch language {
 	case "go":
-		if version != "" && version != "system" && toolchainVerRe.MatchString(version) && slices.Contains(goOptions(), version) {
+		if validGoInstallVersion(version) {
+			activate := !validGoInstallVersion(readToolchains().Go) && !fileExecutable("/usr/local/go/bin/go")
 			install = func() error {
-				if goRootFor(version) != "" {
-					return nil
+				if goRootFor(version) == "" {
+					if err := installGo(version); err != nil {
+						return err
+					}
 				}
-				return installGo(version)
+				if activate {
+					return activateInstalledGo(version)
+				}
+				return nil
 			}
 		}
 	case "rust":
@@ -467,6 +483,18 @@ func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, job.start(version, install))
+}
+
+func activateInstalledGo(version string) error {
+	toolchainsMu.Lock()
+	defer toolchainsMu.Unlock()
+	t := readToolchains()
+	// A member can choose another version while the download is running.
+	if validGoInstallVersion(t.Go) {
+		return nil
+	}
+	t.Go = version
+	return saveToolchains(t)
 }
 
 func installRust(version string) error {

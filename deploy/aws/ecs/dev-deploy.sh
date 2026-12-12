@@ -271,7 +271,11 @@ ws_same_content=0
 if [ "$IMAGE" = both ]; then
   echo "==> crane copy workspace (index and all)"
   ws_source="$GHCR/workspace:$TAG-ecs"
-  if [ "$DRY" != 1 ]; then ws_source="$(af_ecs_workspace_source "$GHCR" "$TAG")"; fi
+  if [ "$DRY" = 1 ]; then
+    echo "    · workspace source will fall back to $GHCR/workspace:$TAG if the registry has no ECS variant"
+  else
+    ws_source="$(af_ecs_workspace_source "$GHCR" "$TAG")"
+  fi
   run crane copy "$ws_source" "$WS_NEW"
 else
   # A re-tag inside ECR. The blobs are already there, so nothing is duplicated.
