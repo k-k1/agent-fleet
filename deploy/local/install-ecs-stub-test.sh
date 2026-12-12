@@ -1050,6 +1050,7 @@ grep -q "using the deploy files in $W/ecs-only" "$W/out.ecsonly" || { cat "$W/ou
 
 echo "== 14: ec2-single builds: create-stack with its parameters and the stack policy, then /healthz =="
 run4 e14 "${EC2_ANS[@]}" AF_INSTALL_YES=1 || { cat "$W/out.e14"; fail "the ec2-single build failed"; }
+grep -qF "Tenant settings > Operations > Members > Add member" "$W/out.e14" || fail "the ec2-single build summary did not include member onboarding"
 c="$(cat "$S4/ec2-create")"
 for a in "--template-body file://$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/cfn.yaml" \
          "--stack-policy-body file://$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/stack-policy.json" \

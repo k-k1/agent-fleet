@@ -253,9 +253,9 @@ Open the Console URL and sign in with an account listed in `SUPER_ADMIN_EMAILS`.
 
 1. In the Console account menu, open **Tenant settings**. If there is a tenant picker, select **Default** (slug `default`).
 2. Open **Members** under **Operations** and scroll to **Add member** below the roster.
-3. Enter the address the person signs in with in the **email** field, leave the role set to `member`, and press **Add**.
+3. Enter the address the person signs in with in the **email** field, make sure the role is `member`, and press **Add**.
 
-Send the member the Console URL. They can sign in with that address without an entry on the deployment's email or domain allowlist. The sign-in provider's requirements, such as GitHub organization membership, still apply.
+Send the member the Console URL. With a deployment-wide sign-in method, they can sign in with that address without being on the deployment's or the provider's email or domain allowlist. Requirements such as GitHub organization membership and Entra tenant restrictions still apply.
 
 See [Add a member](../admin/members/add.md) for invite rules and troubleshooting.
 

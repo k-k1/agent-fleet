@@ -16,7 +16,7 @@ Registering an email address generates a user key and adds the member to the ros
 
 ## Add a member to the roster
 
-1. Open "**Tenant settings → Operations → Members**" from the Console account menu and go to "**Add member**" at the bottom of the roster. Deployment administrators use the same screen for the `default` tenant. If there is a tenant picker, select **Default**.
+1. Open "**Tenant settings → Operations → Members**" from the Console account menu and go to "**Add member**" at the bottom of the roster. Deployment administrators use the same screen for the `default` tenant. If there is a tenant picker, select **Default** (slug `default`).
 2. Enter the email address the person signs in with in the "email" field.
 3. Press "**Add**".
 
@@ -48,7 +48,7 @@ How a new person gets into this tenant is decided by the deployment's settings a
 - Anyone already on the roster joins according to that roster, regardless of the join policy.
 - Under invite-only, someone who can sign in and has no tenant membership sees a "You haven't been invited yet" page. Use the sign-in address shown there when they ask to be added. It may differ from the address they usually give out.
 - The active policy is shown under "**Tenant settings → Sign-in → Sign-in rules**". It is read-only for you.
-- A roster entry lets the member sign in without an entry on the deployment's email or domain allowlist. The sign-in provider's requirements, such as GitHub organization membership, still apply.
+- With a deployment-wide sign-in method, a roster entry lets the member sign in without being on the deployment's or the provider's email or domain allowlist. Requirements such as GitHub organization membership and Entra tenant restrictions still apply. A tenant's own sign-in method applies its configured domain rules.
 
 ## Troubleshooting
 
