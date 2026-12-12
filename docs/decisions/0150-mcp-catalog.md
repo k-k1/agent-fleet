@@ -517,8 +517,10 @@ are shown before a search is answered by decision 1: they are not.
     brings a pin generation ends the grants an older Agent recorded without one.
   - K. Agents older than the live pin check (#6142) are accepted, not refused. One that never
     received the pin (every release up to v0.56.0) treats a pinned row as an ordinary tenant
-    definition; one that reads the pin but has no live check (#6128 without #6142) compares it at a
-    sign-in's start only. Either can keep renewing at an old issuer. This is stated in the
+    definition; one that reads the pin but has no live check (#6128 without #6142) uses the pin it fetched
+    (it drops grants at another issuer and refuses to finish a sign-in for a changed definition) but
+    does not ask the Control Plane at an exchange or renewal, so it can renew at the old issuer until
+    it fetches the change. The first can keep renewing there. This is stated in the
     upgrade guide, not guaranteed. An Agent that already holds the pin keeps it for a definition at
     the same URL when a rolled-back Control Plane stops sending it, and it refuses every exchange and
     renewal of a pinned definition while the live-pin route answers 404 (also the case of an Agent
