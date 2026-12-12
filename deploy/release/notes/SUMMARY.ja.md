@@ -32,8 +32,8 @@
 
 - **[ミラー]** Codex の分岐元の履歴を表示し、送信を確認できなかったプロンプトを手動で再送できる ([#6195](https://github.com/k-k1/agent-fleet/issues/6195), [#5589](https://github.com/k-k1/agent-fleet/issues/5589), [#6150](https://github.com/k-k1/agent-fleet/issues/6150))
 - **[claude]** 拒否の後も後続の許可カードを操作でき、ターミナル（CLI）の確認はターミナルで回答する ([#6111](https://github.com/k-k1/agent-fleet/issues/6111), [#6114](https://github.com/k-k1/agent-fleet/issues/6114))
-- **[ウォッチ]** ワークスペースの起動失敗を再試行・通知し、起動予約の上限を守って消化済みの枠を空ける ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
-- **[運用・監視]** 接続が追加されても起動時に選んだ接続を保持 ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
+- **[ウォッチ]** 一時的な起動拒否を再試行し、起動の断念を通知し、未消化の起動予約の上限を守る ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
+- **[運用・監視]** 起動設定に指定した接続が削除されるとエラーを返す ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
 - **[MCP]** Codex と OpenCode で既存の MCP サーバー名との衝突をより広く検出 ([#6073](https://github.com/k-k1/agent-fleet/issues/6073))
 - **[セキュリティ]** 開発用認証での公開リクエストを拒否し、Go のネットワークライブラリを更新 ([#6188](https://github.com/k-k1/agent-fleet/issues/6188), [#6159](https://github.com/k-k1/agent-fleet/issues/6159))
 

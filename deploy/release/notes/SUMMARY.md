@@ -33,8 +33,8 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 
 - **[mirror]** Show inherited Codex fork history and preserve unconfirmed prompts for a manual resend ([#6195](https://github.com/k-k1/agent-fleet/issues/6195), [#5589](https://github.com/k-k1/agent-fleet/issues/5589), [#6150](https://github.com/k-k1/agent-fleet/issues/6150))
 - **[claude]** Later permission cards survive a denial, and Terminal prompts are answered in the terminal ([#6111](https://github.com/k-k1/agent-fleet/issues/6111), [#6114](https://github.com/k-k1/agent-fleet/issues/6114))
-- **[watches]** Retry and report failed workspace starts, respect the wake cap and free capacity after use ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
-- **[ops & monitoring]** Launches keep their selected connection when more are added ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
+- **[watches]** Retry temporary startup refusals, report abandoned wakes and enforce the outstanding wake cap ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
+- **[ops & monitoring]** A saved launch for one connection fails if that connection is removed ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
 - **[MCP]** Recognize more server name clashes in Codex and OpenCode configuration ([#6073](https://github.com/k-k1/agent-fleet/issues/6073))
 - **[security]** Reject public requests in dev auth and update the Go networking dependency ([#6188](https://github.com/k-k1/agent-fleet/issues/6188), [#6159](https://github.com/k-k1/agent-fleet/issues/6159))
 
