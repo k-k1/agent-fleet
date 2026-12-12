@@ -11,7 +11,7 @@ Deploy Agent Fleet to one Linux host with Docker Compose and sign in as the firs
 
 Run commands from `deploy/compose/` or from the extracted release directory. Configure the secrets, `DOCKER_GID`, public URL, and IdP in `.env`. Pull or build the workspace image so the Control Plane can use `docker run` to create a workspace per member.
 
-`docker compose up -d` starts the Control Plane (`cp`) and Caddy. Caddy obtains the TLS certificate. An account listed in `SUPER_ADMIN_EMAILS` can then sign in as deployment administrator and launch a workspace.
+`docker compose up -d` starts the Control Plane (`cp`) and Caddy. Caddy obtains the TLS certificate. An account listed in `SUPER_ADMIN_EMAILS` can then sign in as deployment administrator and add members.
 
 ## Deployment files
 
@@ -187,12 +187,22 @@ GitHub's and Bitbucket's "Connect via OAuth" for cloning repositories is not in 
 
 1. Open `https://<PUBLIC_DOMAIN>`.
 2. Sign in with an account you listed in `SUPER_ADMIN_EMAILS`.
-3. Launch a workspace.
 
 - `SUPER_ADMIN_EMAILS` is read once at startup and is the only source of truth. Removing an address and restarting also takes the deployment administrator role away.
-- `.env.example` starts with `AF_PROVISION=invite`: nobody else gets a workspace until an administrator adds them. Someone who was added signs in without also being in `AF_OAUTH_ALLOWED_*`.
 - How to decide tenants, members and each tenant's sign-in page (`<PUBLIC_BASE_URL>/login/<slug>`) is in [Choose the tenant and provisioning model](../install-decisions.md)
 - How to remove someone is in [Revoke access and hand over super_admin](../secure/offboarding.md)
+
+## 5. Add your first members
+
+New installations use invite-only provisioning (`AF_PROVISION=invite`) by default. Use the `default` tenant created at startup.
+
+1. In the Console account menu, open **Tenant settings**. If there is a tenant picker, select **Default** (slug `default`).
+2. Open **Members** under **Operations** and scroll to **Add member** below the roster.
+3. Enter the address the person signs in with in the **email** field, leave the role set to `member`, and press **Add**.
+
+Send the member the Console URL. They can sign in with that address without an entry on the deployment's email or domain allowlist. The sign-in provider's requirements, such as GitHub organization membership, still apply.
+
+See [Add a member](../../admin/members/add.md) for invite rules and troubleshooting.
 
 ## Troubleshooting
 

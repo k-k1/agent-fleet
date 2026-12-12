@@ -481,6 +481,7 @@ for how in saved params; do
 done
 cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the refused run changed the answers"
 run build AF_INSTALL_YES=1 AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_MCP_CATALOG=on || { cat "$W/out.build"; fail "the build run failed"; }
+grep -qF "Tenant settings > Operations > Members > Add member" "$W/out.build" || fail "the build summary did not include member onboarding"
 has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR --image-tag $VER --yes"
 has "capture-env.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
 hasnt "ssm put-parameter"

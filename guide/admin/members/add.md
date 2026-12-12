@@ -16,13 +16,13 @@ Registering an email address generates a user key and adds the member to the ros
 
 ## Add a member to the roster
 
-1. Open "**Tenant settings → Operations → Members**" and go to "**Add member**" at the bottom of the roster.
+1. Open "**Tenant settings → Operations → Members**" from the Console account menu and go to "**Add member**" at the bottom of the roster. Deployment administrators use the same screen for the `default` tenant. If there is a tenant picker, select **Default**.
 2. Enter the email address the person signs in with in the "email" field.
 3. Press "**Add**".
 
 ![The "Add member" form under the roster: the "email" and "or user_key" fields and the "Add" button](../../assets/admin-add-member-en-light.webp)
 
-- You can add plain members (`member`) only. Adding administrators is the deployment administrator's job ([Roles and what they may do](../../ref/roles.md#adding-administrators)).
+- Tenant administrators can add plain members (`member`) only. Adding administrators is the deployment administrator's job ([Roles and what they may do](../../ref/roles.md#adding-administrators)).
 - Point the person you added at [Find what you want to do](../../user/README.md).
 - When the sign-in rules set "**Invite domains**", only addresses in those domains can be added. The refusal names the domains allowed.
 
@@ -46,9 +46,9 @@ How a new person gets into this tenant is decided by the deployment's settings a
 | Auto-join domains (sign-in rules) | People with an address in the domain join this tenant at first sign-in | deployment administrator |
 
 - Anyone already on the roster joins according to that roster, regardless of the join policy.
-- Under invite-only, someone not added still signs in and sees a "You haven't been invited yet" page. It shows the address they signed in with; when they ask to be added, use that address. It is not necessarily their display name or the address they usually give out.
+- Under invite-only, someone who can sign in and has no tenant membership sees a "You haven't been invited yet" page. Use the sign-in address shown there when they ask to be added. It may differ from the address they usually give out.
 - The active policy is shown under "**Tenant settings → Sign-in → Sign-in rules**". It is read-only for you.
-- Which addresses may sign in at all is also the deployment administrator's decision. Someone outside that range cannot sign in even when you add them.
+- A roster entry lets the member sign in without an entry on the deployment's email or domain allowlist. The sign-in provider's requirements, such as GitHub organization membership, still apply.
 
 ## Troubleshooting
 

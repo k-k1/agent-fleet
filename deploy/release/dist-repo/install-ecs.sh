@@ -700,6 +700,7 @@ summary() {
 
 ==> Console:      https://$fqdn
     Redirect URI: https://$fqdn/oauth2/callback   (register it with your IdP client if you have not)
+    After the first build, sign in as the administrator and add members from the account menu: Tenant settings > Operations > Members > Add member.
     Run this script again to continue an interrupted build or, with a newer AF_VERSION, to upgrade.
 SUMMARY
 }

@@ -48,6 +48,8 @@ Before writing anything, the installer applies the same validation as `install-c
 
 Stack creation takes a few minutes. At first boot, the instance installs Docker, pulls the images, and gets a certificate. The installer waits for `https://<fqdn>/healthz` to return `ok`. The full procedure takes 5 to 15 minutes.
 
+When the installer prints the Console URL, [add your first members](#add-your-first-members).
+
 ### Secret storage
 
 Systems Manager Parameter Store holds `master-key`, `cookie-secret`, and the IdP client secret (`google-client-secret` or `oidc-client-secret`) under `/agent-fleet/<stack>/`. The installer generates the master key and cookie secret only if SSM does not have them. It prints a generated master key to the terminal once. Store it in a secret vault.
@@ -227,7 +229,7 @@ docker compose logs -f caddy cp
 
 About the first administrator:
 
-- `AF_OAUTH_ALLOWED_DOMAINS` is what gets the first administrator in. After that, someone invited to a tenant in the Admin panel signs in without being listed there too.
+- Make sure the first administrator is covered by the deployment's sign-in allowlist.
 - Each tenant's sign-in page is `https://<Fqdn>/login/<slug>`.
 - `SUPER_ADMIN_EMAILS` is read once at startup and is the only source of truth. Removing an address and restarting also revokes the role in the database.
 
@@ -244,6 +246,18 @@ Choose a `t4g` type to run the deployment on Graviton (arm64): answer it at the 
 - The type has to be offered in the Region's first Availability Zone, where the installer builds; by hand, set `AvailabilityZone`.
 - A teardown prints the instance type among the rebuild settings. Keep it: without it the rebuild is a `t3.large`.
 - A rebuild from a data snapshot keeps the data and starts with the saved `.env`, so the images it names have to exist for the new architecture. A workspace reinstalls the npm, pip and uv packages it can at its next start; other programs that members installed have to be installed again.
+
+## Add your first members
+
+Open the Console URL and sign in with an account listed in `SUPER_ADMIN_EMAILS`. New installations use invite-only provisioning (`AF_PROVISION=invite`) by default. Use the `default` tenant created at startup.
+
+1. In the Console account menu, open **Tenant settings**. If there is a tenant picker, select **Default** (slug `default`).
+2. Open **Members** under **Operations** and scroll to **Add member** below the roster.
+3. Enter the address the person signs in with in the **email** field, leave the role set to `member`, and press **Add**.
+
+Send the member the Console URL. They can sign in with that address without an entry on the deployment's email or domain allowlist. The sign-in provider's requirements, such as GitHub organization membership, still apply.
+
+See [Add a member](../admin/members/add.md) for invite rules and troubleshooting.
 
 ## Protect the instance metadata
 
