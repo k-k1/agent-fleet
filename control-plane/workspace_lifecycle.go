@@ -194,13 +194,23 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 			return err
 		}
 	}
-	if err := m.stopRecorded(lease.Context(), ws, rt, true); err != nil {
+	if err := m.stopExplicitlyRecorded(lease.Context(), ws, rt); err != nil {
 		return err
 	}
 	if err := lease.checkpoint(ctx); err != nil {
 		return err
 	}
 	return m.store.SetWorkspaceState(ctx, ws.ID, "stopped")
+}
+
+// stopExplicitlyRecorded drops due wakes before stopping the runtime. Even if the
+// Control Plane exits mid-Stop, a retry cannot start the runtime after Stop took effect.
+// The lifecycle lease and fence must be held across both operations.
+func (m *manager) stopExplicitlyRecorded(ctx context.Context, ws store.Workspace, rt runtime.Runtime) error {
+	if err := m.store.CancelDueWakeSchedules(ctx, ws.MembershipID, store.NowTS()); err != nil {
+		return fmt.Errorf("cancel due wake bookings: %w", err)
+	}
+	return m.stopRecorded(ctx, ws, rt, true)
 }
 
 // homeEraseBudget bounds an administrator's Clean home once it no longer follows the

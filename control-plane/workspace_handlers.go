@@ -555,12 +555,16 @@ func (a workspaceAPI) ensureWorkspaceReady(ctx context.Context, res *resolved) *
 // before the agent can listen. Falls back to the normal path if the override runtime
 // cannot be built — a start with self-update is better than no start at all.
 func (a workspaceAPI) ensureWorkspaceStartedUnattended(ctx context.Context, res *resolved) *apiError {
+	return a.ensureWorkspaceStartedUnattendedIf(ctx, res, nil)
+}
+
+func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError) *apiError {
 	rt, err := a.mgr.runtimeForUnattended(ctx, res)
 	if err != nil {
 		log.Printf("unattended runtime for ws %s: %v (falling back to normal start)", res.ws.ID, err)
-		return a.ensureWorkspaceStarted(ctx, res)
+		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed)
 	}
-	return a.ensureWorkspaceStartedRT(ctx, res, rt, runtime.UnattendedStartEnv)
+	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, runtime.UnattendedStartEnv)
 }
 
 // ensureWorkspaceStartedRT is the shared body, parameterized by the runtime that drives
@@ -569,6 +573,21 @@ func (a workspaceAPI) ensureWorkspaceStartedUnattended(ctx context.Context, res 
 // lease): the state check and Start form a check-then-act that explicit starts,
 // auto-starts and scheduler wake must not interleave.
 func (a workspaceAPI) ensureWorkspaceStartedRT(ctx context.Context, res *resolved, rt runtime.Runtime, extraEnv ...string) *apiError {
+	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, nil, extraEnv...)
+}
+
+func (a workspaceAPI) ensureWorkspaceStartedRTIf(ctx context.Context, res *resolved, rt runtime.Runtime, allowed func(context.Context) *apiError, extraEnv ...string) *apiError {
+	return a.withWorkspaceLifecycle(ctx, res, rt, func(ctx context.Context, lease *workspaceLifecycleLeaseGuard) *apiError {
+		if allowed != nil {
+			if aerr := allowed(ctx); aerr != nil {
+				return aerr
+			}
+		}
+		return a.ensureWorkspaceStartedRTLocked(ctx, res, rt, lease, extraEnv...)
+	})
+}
+
+func (a workspaceAPI) withWorkspaceLifecycle(ctx context.Context, res *resolved, rt runtime.Runtime, op func(context.Context, *workspaceLifecycleLeaseGuard) *apiError) *apiError {
 	lock := a.mgr.startLockFor(res.ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -582,7 +601,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRT(ctx context.Context, res *resolve
 		return workspaceLifecycleLeaseError(err)
 	}
 	defer releaseFence()
-	return a.ensureWorkspaceStartedRTLocked(lease.Context(), res, rt, lease, extraEnv...)
+	return op(lease.Context(), lease)
 }
 
 func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *resolved, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard, extraEnv ...string) *apiError {
@@ -783,7 +802,7 @@ func (a workspaceAPI) stop(w http.ResponseWriter, r *http.Request, res *resolved
 		writeAPIErr(w, workspaceLifecycleLeaseError(err))
 		return
 	}
-	if err := a.mgr.stopRecorded(lease.Context(), res.ws, res.rt, true); err != nil {
+	if err := a.mgr.stopExplicitlyRecorded(lease.Context(), res.ws, res.rt); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}

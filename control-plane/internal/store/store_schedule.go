@@ -162,6 +162,11 @@ type ScheduleStore interface {
 	// again meanwhile (a resume, run-now, an edit that moved its time, a pause) keeps that newer
 	// booking: advanced=false. The scheduler is the only caller, so no membership scoping.
 	RecordScheduleFire(ctx context.Context, id string, from ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (advanced bool, err error)
+	// RecordWakeAttempt advances only the wake booking named by from. An empty nextRun disarms it.
+	RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error)
+	// CancelDueWakeSchedules removes due wake bookings, including ones waiting to retry.
+	// The caller holds the workspace lifecycle lease and fence used to start a wake.
+	CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error
 	// ApproveSchedule clears approval_pending and sets next_run (the member's act). approved=false
 	// means the row was not pending, so a repeated approval changes nothing.
 	// ApproveSchedule only approves the version the member saw: generation must still match.
@@ -443,6 +448,28 @@ func (s *SQL) ClaimOneOff(ctx context.Context, name, at string) (bool, error) {
 func (s *SQL) DeleteSchedule(ctx context.Context, id, membershipID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM schedule WHERE id=? AND membership_id=?`, id, membershipID)
 	return err
+}
+
+func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error {
+	// spec is the original time watch instant. next_run moves on retry.
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM schedule WHERE membership_id=? AND session_mode='wake' AND (spec<=? OR next_run<>spec)`,
+		membershipID, nowRFC)
+	return err
+}
+
+// RecordWakeAttempt moves a wake's next attempt or disarms a spent wake.
+// A stale attempt cannot change the current booking or recreate a cancelled one.
+func (s *SQL) RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET next_run=?, last_run=?, last_status=?, updated_at=?, enabled=?
+		 WHERE id=? AND session_mode='wake' AND enabled=1 AND next_run=?`,
+		nextRun, lastRun, lastStatus, lastRun, b2i(nextRun != ""), id, from)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // ScheduleArm is the booking a fire is taken from: the row's next_run, enabled and

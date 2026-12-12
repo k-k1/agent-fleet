@@ -67,6 +67,11 @@ type wakeFirer struct {
 // for its target session to become input-ready once the Agent is answering.
 const scheduleSessionReadyWait = 90 * time.Second
 
+const (
+	codeWakeBookingInactive = "wake_booking_inactive"
+	codeWakeRetryExpired    = "wake_retry_expired"
+)
+
 func newWakeFirer(mgr *manager, settle, readyTimeout time.Duration) *wakeFirer {
 	return &wakeFirer{
 		mgr:                 mgr,
@@ -153,6 +158,9 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	releasePresence, presenceErr := f.mgr.trackWorkspaceConnection(ctx, res.ws.ID, "")
 	if presenceErr != nil {
 		if errors.Is(presenceErr, errWorkspaceStopping) {
+			if wakeOnly {
+				return "skipped_stopped", "", retryableFireErr(presenceErr)
+			}
 			return "skipped_stopped", "", nil
 		}
 		return "", "", presenceErr
@@ -165,7 +173,28 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 
 	var wakeErr error
 	if shouldWake {
-		if aerr := f.wsAPI.ensureWorkspaceStartedUnattended(ctx, res); aerr != nil {
+		var allowed func(context.Context) *apiError
+		if wakeOnly {
+			allowed = func(ctx context.Context) *apiError {
+				if wakeRetryPending(sch) && !time.Now().Before(slot.Add(scheduleRetryWindow)) {
+					return &apiError{http.StatusConflict, codeWakeRetryExpired, "wake retry window elapsed"}
+				}
+				return f.checkWakeBooking(ctx, sch)
+			}
+		}
+		if aerr := f.wsAPI.ensureWorkspaceStartedUnattendedIf(ctx, res, allowed); aerr != nil {
+			if wakeOnly {
+				switch aerr.code {
+				case codeWakeBookingInactive:
+					return "skipped_stopped", "", nil
+				case codeWakeRetryExpired:
+					return sch.LastStatus, "", nil
+				case "quota_workspaces":
+					return "skipped_quota", "", retryableFireErr(errors.New(aerr.message))
+				case "workspace_operation_in_progress", errCodeHomeOperationInProgress:
+					return "skipped_" + aerr.code, "", retryableFireErr(errors.New(aerr.message))
+				}
+			}
 			if aerr.code == "quota_workspaces" {
 				return "skipped_quota", "", nil // soft: tenant is at its running cap
 			}
@@ -204,9 +233,22 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 		// The start reported failure but the Agent is up — it was only slow. Finish the
 		// bookkeeping ensureWorkspaceStarted skipped on its error path, so the workspace
 		// is not left recorded as stopped while it is serving this fire.
-		log.Printf("scheduler: %s recovered — agent became ready after the start deadline (schedule %s)", res.ws.ID, sch.ID)
-		_ = f.mgr.store.SetWorkspaceState(ctx, res.ws.ID, "running")
-		_ = f.mgr.touchWorkspace(ctx, res.ws.ID)
+		if wakeOnly {
+			// Stop can run while readiness is being polled. Repair the state only
+			// under the same fence and while this wake still owns its booking.
+			_ = f.wsAPI.withWorkspaceLifecycle(ctx, res, res.rt, func(ctx context.Context, lease *workspaceLifecycleLeaseGuard) *apiError {
+				if err := lease.checkpoint(ctx); err != nil {
+					return workspaceLifecycleLeaseError(err)
+				}
+				if aerr := f.checkWakeBooking(ctx, sch); aerr != nil {
+					return aerr
+				}
+				f.recordWakeRecovery(ctx, res.ws.ID, sch.ID)
+				return nil
+			})
+		} else {
+			f.recordWakeRecovery(ctx, res.ws.ID, sch.ID)
+		}
 	}
 	if wakeOnly {
 		// Up and answering is all a wake is for: no prompt, no message to the Agent. On start the
@@ -227,6 +269,25 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 		return "", "", fmt.Errorf("inject: %w", err)
 	}
 	return "fired", session, nil
+}
+
+// checkWakeBooking runs under the start fence. Stop and retries both change the
+// durable booking, so a scheduler's cached due list cannot authorize a start.
+func (f *wakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *apiError {
+	row, ok, err := f.mgr.store.GetSchedule(ctx, sch.ID)
+	if err != nil {
+		return internalErr(err)
+	}
+	if !ok || !row.Enabled || !isWakeSchedule(row) || row.NextRun != sch.NextRun {
+		return &apiError{http.StatusConflict, codeWakeBookingInactive, "wake booking is no longer due"}
+	}
+	return nil
+}
+
+func (f *wakeFirer) recordWakeRecovery(ctx context.Context, workspaceID, scheduleID string) {
+	log.Printf("scheduler: %s recovered — agent became ready after the start deadline (schedule %s)", workspaceID, scheduleID)
+	_ = f.mgr.store.SetWorkspaceState(ctx, workspaceID, "running")
+	_ = f.mgr.touchWorkspace(ctx, workspaceID)
 }
 
 // scheduleRelease drops the keep-alive after the settle window. time.AfterFunc runs on

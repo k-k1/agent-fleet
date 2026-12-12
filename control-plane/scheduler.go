@@ -72,6 +72,7 @@ type scheduleStore interface {
 	InsertNotification(ctx context.Context, n store.Notification) error
 	// DeleteSchedule removes a spent hidden wake-only row (finishWake).
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
+	RecordWakeAttempt(ctx context.Context, id, from, lastRun, lastStatus, nextRun string) (bool, error)
 }
 
 // scheduleRunKeep bounds the per-schedule run history (docs/log/38 P3 get_schedule_runs).
@@ -275,6 +276,10 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 	if err != nil {
 		slot = now // defensive: a corrupt next_run should not wedge the loop
 	}
+	if isWakeSchedule(sch) {
+		sc.fireWake(ctx, sch, slot, now)
+		return
+	}
 	// A gated schedule evaluates its gate first and fires only on a claimed verdict. A run-now
 	// is the member's own press, so it goes past the gate (and carries no {{gate.refs}}).
 	gated := false
@@ -302,10 +307,6 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 			return
 		}
 		status = "error:" + truncStatus(ferr.Error())
-	}
-	if sch.SessionMode == scheduleModeWake {
-		sc.finishWake(ctx, sch, status, now)
-		return
 	}
 	// Compute the next fire strictly after `now` (not after the slot) so a backlog
 	// from a stopped CP collapses to a single catch-up fire rather than replaying
@@ -791,6 +792,46 @@ const (
 	statusWakeRunning = "fired_wake_running"
 )
 
+// fireWake retries refusals within scheduleRetryWindow of the original watch time.
+// The retry time and previous attempt time carry the backoff across restarts.
+func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now time.Time) {
+	slot, err := time.Parse(time.RFC3339, sch.Spec)
+	if err != nil {
+		slot = due
+	}
+	deadline := slot.Add(scheduleRetryWindow)
+	if wakeRetryPending(sch) && !now.Before(deadline) {
+		sc.finishWake(ctx, sch, sch.LastStatus, now)
+		return
+	}
+	status, _, err := sc.firer.fire(ctx, sch, slot)
+	if err != nil && status == "" {
+		status = "error:" + truncStatus(err.Error())
+	}
+	var retry scheduleRetryable
+	if errors.As(err, &retry) {
+		delay := time.Minute
+		if last, err := time.Parse(time.RFC3339, sch.LastRun); wakeRetryPending(sch) && err == nil {
+			delay = max(delay, min(2*due.Sub(last), 4*time.Minute))
+		}
+		if next := now.Add(delay); next.Before(deadline) {
+			nextRFC := next.UTC().Format(time.RFC3339)
+			deferred, err := sc.store.RecordWakeAttempt(ctx, sch.ID, sch.NextRun, now.UTC().Format(time.RFC3339), status, nextRFC)
+			if err != nil {
+				log.Printf("scheduler: wake %s: defer retry: %v", sch.ID, err)
+			} else if deferred {
+				log.Printf("scheduler: wake %s: %s, retry at %s", sch.ID, status, nextRFC)
+			}
+			return
+		}
+	}
+	sc.finishWake(ctx, sch, status, now)
+}
+
+func wakeRetryPending(sch store.Schedule) bool {
+	return sch.NextRun != sch.Spec && sch.LastRun != ""
+}
+
 // finishWake closes a wake-only row after its fire. The ledger is advanced first, so a failed
 // delete leaves a spent row nothing will fire again rather than one that wakes the workspace on
 // every tick; the delete then removes it. The Agent deletes the same id when its watch fires,
@@ -798,8 +839,12 @@ const (
 // the Agent's own store the next time the workspace starts.
 func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
-	if _, err := sc.store.RecordScheduleFire(ctx, sch.ID, sch.Arm(), nowRFC, status, "", false, nowRFC); err != nil {
+	advanced, err := sc.store.RecordWakeAttempt(ctx, sch.ID, sch.NextRun, nowRFC, status, "")
+	if err != nil {
 		log.Printf("scheduler: wake %s: ledger did not advance (it may fire again): %v", sch.ID, err)
+		return
+	}
+	if !advanced {
 		return
 	}
 	if strings.HasPrefix(status, "error") || strings.HasPrefix(status, "skipped") {
