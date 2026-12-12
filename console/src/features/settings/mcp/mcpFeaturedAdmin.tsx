@@ -1,0 +1,243 @@
+// The tenant's featured list (ADR 0150 decision 4), an admin card on the tenant's MCP section: the
+// list members see, mcporigin's latest publication as this deployment holds it, the change set an
+// apply makes, and the automatic apply. An apply takes the whole list in one step and is bound to
+// the publication and the held list the change set was computed from; the first list is always an
+// admin's apply. Taking a list in asks the Control Plane to fetch now, which it does only when its
+// copy is over an hour old; it never applies anything.
+import { useEffect, useRef, useState } from "react";
+import { errText } from "../../../core/api/client.ts";
+import { useT } from "../../../lib/i18n/index.ts";
+import type { MsgKey } from "../../../lib/i18n/index.ts";
+import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
+import { isOk } from "../api.ts";
+import type { Reply } from "../api.ts";
+import { applyFeatured, getFeaturedAdmin, putFeaturedAuto, takeInFeatured } from "./mcpFeaturedApi.ts";
+import { changeKinds, remoteKey } from "./mcpFeaturedWire.ts";
+import type { FeaturedAdmin, FeaturedChange, FeaturedRemote } from "./mcpFeaturedWire.ts";
+
+type T = ReturnType<typeof useT>;
+
+const TIER: Record<string, MsgKey> = {
+  "first-party": "mcp.featured_tier_first-party",
+  "third-party": "mcp.featured_tier_third-party",
+  unconfirmed: "mcp.featured_tier_unconfirmed",
+  warning: "mcp.featured_tier_warning",
+};
+
+const CHANGE: Record<string, MsgKey> = {
+  version: "mcp.featured_change_version",
+  url: "mcp.featured_change_url",
+  url_maybe: "mcp.featured_change_url_maybe",
+  tier: "mcp.featured_change_tier",
+  relative: "mcp.featured_change_relative",
+  issuer: "mcp.featured_change_issuer",
+  position: "mcp.featured_change_position",
+};
+
+const when = (v?: string) => (v ? fmtDateTime(v, DATETIME_FULL) : "");
+const tierText = (tr: T, r: FeaturedRemote) => (TIER[r.tier] ? tr(TIER[r.tier]) : r.tier);
+
+function RemoteLine({ r }: { r: FeaturedRemote }) {
+  const tr = useT();
+  return (
+    <span className="mcp-featured-remote">
+      <span className="mcp-title">{r.title || r.name}</span> <span className="mcp-id">{r.version}</span>{" "}
+      <code className="mcp-catalog-url">{r.url}</code> <span className="mcp-origin" data-tier={r.tier}>{tierText(tr, r)}</span>
+    </span>
+  );
+}
+
+function ChangedLine({ c }: { c: FeaturedChange }) {
+  const tr = useT();
+  return (
+    <li data-change={remoteKey(c.after)}>
+      <RemoteLine r={c.after} />
+      <ul className="mcp-featured-what">
+        {changeKinds(c).map((k) => (
+          <li key={k} data-kind={k}>
+            {tr(CHANGE[k], {
+              from: k === "version" ? c.before.version : k === "tier" ? tierText(tr, c.before) : k === "issuer" ? c.before.issuerHost || "—" : c.before.url,
+              to: k === "version" ? c.after.version : k === "tier" ? tierText(tr, c.after) : k === "issuer" ? c.after.issuerHost || "—" : c.after.url,
+            })}
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
+export function FeaturedCard({ slug }: { slug: string }) {
+  const tr = useT();
+  const [view, setView] = useState<FeaturedAdmin | null>(null);
+  const [err, setErr] = useState("");
+  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Set synchronously: two clicks can arrive before the busy render disables the buttons.
+  const inFlight = useRef(false);
+
+  const read = async (live: () => boolean = () => true) => {
+    try {
+      const r = await getFeaturedAdmin(slug);
+      if (!live()) return;
+      if (isOk(r) && r && typeof r === "object" && "tenant" in r) {
+        setView(r);
+        setErr("");
+      } else setErr(tr("mcp.featured_load_failed", { msg: errText((r as { error?: never } | null)?.error) }));
+    } catch (e) {
+      if (live()) setErr(tr("mcp.featured_load_failed", { msg: errText(e instanceof Error ? e.message : String(e)) }));
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    setView(null);
+    setSaid(null);
+    void read(() => live);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  // One action at a time; its answer is the new view. A refusal says why and reads the view again,
+  // so a moved list shows its new change set rather than the one the admin reviewed.
+  const act = async (run: () => Promise<Reply<FeaturedAdmin> | null>, ok: MsgKey) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const r = await run().catch((e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } }));
+      if (isOk(r) && r && typeof r === "object" && "tenant" in r) {
+        setView(r);
+        setSaid({ ok: true, text: tr(ok) });
+      } else {
+        setSaid({ ok: false, text: tr("mcp.featured_failed", { msg: errText((r as { error?: never } | null)?.error) }) });
+        await read();
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+
+  const v = view;
+  const changes = v?.pending ? v.changes : undefined;
+  const added = changes?.added ?? [];
+  const removed = changes?.removed ?? [];
+  const changed = changes?.changed ?? [];
+  return (
+    <section className="admin-panel mcp-featured-card" data-testid="mcp-featured-card">
+      <h4>{tr("mcp.featured_title")}</h4>
+      <p className="muted">{tr("mcp.featured_intro")}</p>
+      {err && <p className="form-err">{err}</p>}
+      {v && (
+        <>
+          {!v.served && <p className="ps-note">{tr("mcp.featured_not_served")}</p>}
+          <dl className="mcp-featured-facts">
+            <dt>{tr("mcp.featured_held")}</dt>
+            <dd data-testid="mcp-featured-held">
+              {v.held
+                ? tr("mcp.featured_held_line", {
+                    n: (v.held.remotes ?? []).length,
+                    generated: when(v.held.generatedAt),
+                    applied: when(v.held.appliedAt),
+                    by: v.held.appliedBy,
+                  })
+                : tr("mcp.featured_held_none")}
+            </dd>
+            <dt>{tr("mcp.featured_publication")}</dt>
+            <dd data-testid="mcp-featured-publication">
+              {v.publication
+                ? tr("mcp.featured_publication_line", { generated: when(v.publication.generatedAt), fetched: when(v.publication.fetchedAt) })
+                : tr("mcp.featured_publication_none")}
+              {v.fetch?.error && (
+                <span className="ps-note-warn" data-fetch-error={v.fetch.error}>
+                  {" "}
+                  {tr("mcp.featured_fetch_failed", { when: when(v.fetch.attemptAt), code: v.fetch.error })}
+                </span>
+              )}
+            </dd>
+          </dl>
+          {v.pending && changes && (
+            <div className="mcp-featured-changes" data-testid="mcp-featured-changes">
+              <p className="ps-note">{v.held ? tr("mcp.featured_pending") : tr("mcp.featured_pending_first")}</p>
+              {added.length > 0 && (
+                <>
+                  <h5>{tr("mcp.featured_added", { n: added.length })}</h5>
+                  <ul data-section="added">
+                    {added.map((r) => (
+                      <li key={remoteKey(r)}>
+                        <RemoteLine r={r} />
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {removed.length > 0 && (
+                <>
+                  <h5>{tr("mcp.featured_removed", { n: removed.length })}</h5>
+                  <ul data-section="removed">
+                    {removed.map((r) => (
+                      <li key={remoteKey(r)}>
+                        <RemoteLine r={r} />
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {changed.length > 0 && (
+                <>
+                  <h5>{tr("mcp.featured_changed", { n: changed.length })}</h5>
+                  <ul data-section="changed">
+                    {changed.map((c) => (
+                      <ChangedLine key={remoteKey(c.after)} c={c} />
+                    ))}
+                  </ul>
+                </>
+              )}
+              {added.length + removed.length + changed.length === 0 && <p className="muted">{tr("mcp.featured_no_changes")}</p>}
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !v.publication}
+                onClick={() => v.publication && void act(() => applyFeatured(slug, v.publication!.digest, v.held?.digest ?? ""), "mcp.featured_applied")}
+              >
+                {tr("mcp.featured_apply")}
+              </button>
+            </div>
+          )}
+          {!v.pending && v.held && <p className="muted">{tr("mcp.featured_up_to_date")}</p>}
+          <div className="mcp-featured-acts">
+            <button type="button" className="ghost" disabled={busy || !v.served} onClick={() => void act(() => takeInFeatured(slug), "mcp.featured_taken_in")}>
+              {tr("mcp.featured_take_in")}
+            </button>
+            <label className="mcp-check">
+              <input
+                type="checkbox"
+                checked={v.autoApply}
+                disabled={busy || (!v.held && !v.autoApply)}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void act(() => putFeaturedAuto(slug, on), on ? "mcp.featured_auto_on" : "mcp.featured_auto_off");
+                }}
+              />
+              {tr("mcp.featured_auto")}
+            </label>
+          </div>
+          <p className="muted">{v.held ? tr("mcp.featured_auto_hint") : tr("mcp.featured_auto_first")}</p>
+          {v.autoError && (
+            <p className="ps-note ps-note-warn" data-auto-error={v.autoError}>
+              {tr("mcp.featured_auto_failed", { when: when(v.autoErrorAt), code: v.autoError })}
+            </p>
+          )}
+          {said && (
+            <p className={said.ok ? "muted" : "form-err"} role="status">
+              {said.text}
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

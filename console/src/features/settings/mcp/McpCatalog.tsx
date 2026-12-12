@@ -18,6 +18,7 @@ import type { McpServer } from "./mcpWire.ts";
 import { ProbeView } from "./mcpServerRow.tsx";
 import { addFromCatalog, getCatalogInfo, searchCatalog } from "./mcpCatalogApi.ts";
 import { BadgeView, POLICY_LABEL } from "./mcpCatalogBadge.tsx";
+import { FeaturedList, useFeatured } from "./mcpFeaturedList.tsx";
 import { headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
 import type { CatalogAddRefusal, CatalogEntry, CatalogInfo, CatalogPolicy, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
@@ -126,6 +127,7 @@ export function McpCatalog({
     [q],
   );
 
+  const featured = useFeatured(true);
   const entries = result ? shownEntries(result, showAll) : [];
   // The policy the results were judged by, said with the default note of the same read: an admin
   // may have changed it since the tab opened.
@@ -163,6 +165,14 @@ export function McpCatalog({
         <p className="ps-note ps-note-warn" role="alert">
           {err}
         </p>
+      )}
+      {!result && featured && (
+        <FeaturedList
+          list={featured}
+          render={(e) => (
+            <EntryItem key={e.name + "@" + e.version} e={e} remotes={e.remotes} policy={featured.policy} onAdd={(remote) => setAdding({ entry: e, remote })} />
+          )}
+        />
       )}
       {result && (
         <div className="mcp-catalog-results" aria-busy={busy}>
