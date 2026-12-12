@@ -24,19 +24,27 @@ function kindsInWording(): string[] {
 
 describe("notification row headings", () => {
   it.each([
-    ["en", "A timer could not wake your Workspace", "running Workspace limit", "when the Workspace next starts"],
-    ["ja", "タイマーでワークスペースを起動できませんでした", "同時起動数が上限", "次回起動時にタイマーが発火"],
-  ] as const)("shows a failed watch wake on the row in %s", (locale, heading, reason, nextStart) => {
+    ["en", en],
+    ["ja", ja],
+  ] as const)("shows a failed watch wake on the row in %s", (locale, catalog) => {
     setLocale(locale);
     const at = "2026-12-12T10:42:30Z";
-    const n = { kind: "watch-wake-failed", displayName: "", payload: { at, reason: "quota" } };
-    const wording = notificationWording(n);
-    expect(notificationKindLabel(n.kind)).toBe(heading);
-    expect(wording.title).toBe(heading);
-    expect(wording.body).toContain(fmtDateTime(at, DATETIME_FULL));
-    expect(wording.body).toContain(reason);
-    expect(wording.body).toContain(nextStart);
-    expect(notificationRowSubtitle(n)).toBe(wording.body);
+    const due = catalog["notif.watch_wake_failed.at"].replace("{at}", fmtDateTime(at, DATETIME_FULL));
+    const nextStart = catalog["notif.watch_wake_failed.next_start"];
+    const heading = catalog["notif.watch_wake_failed.title"];
+    const reasons = {
+      quota: [catalog["notif.watch_wake_failed.quota"]],
+      workspace_busy: [catalog["notif.watch_wake_failed.busy"]],
+      "": [],
+    };
+    for (const [reason, details] of Object.entries(reasons)) {
+      const n = { kind: "watch-wake-failed", displayName: "", payload: { at, reason } };
+      const wording = notificationWording(n);
+      expect(notificationKindLabel(n.kind)).toBe(heading);
+      expect(wording.title).toBe(heading);
+      expect(wording.body).toBe([due, ...details, nextStart].join(" "));
+      expect(notificationRowSubtitle(n)).toBe(wording.body);
+    }
   });
 
   it("every kind wording() handles has a translation", () => {

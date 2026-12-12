@@ -838,8 +838,11 @@ func wakeRetryPending(sch store.Schedule) bool {
 // to report. Once disarmed, the row cannot fire again even if cleanup fails.
 func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, slot, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
+	failed := strings.HasPrefix(status, "error:") || strings.HasPrefix(status, "skipped_")
 	var notice *store.Notification
-	if strings.HasPrefix(status, "error:") || strings.HasPrefix(status, "skipped_") {
+	// A re-invite may restore the owner before the booking disarms, but the wake
+	// was already refused while the membership was inactive.
+	if failed && status != statusMembershipInactive {
 		payload, _ := json.Marshal(map[string]string{
 			"at": slot.UTC().Format(time.RFC3339), "reason": watchWakeFailureReason(status),
 		})
@@ -856,7 +859,7 @@ func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status 
 	if !advanced {
 		return
 	}
-	if notice != nil {
+	if failed {
 		log.Printf("scheduler: wake %s: %s", sch.ID, status)
 	}
 	if err := sc.store.DeleteSchedule(ctx, sch.ID, sch.MembershipID); err != nil {

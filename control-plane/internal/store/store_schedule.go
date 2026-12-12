@@ -496,10 +496,15 @@ func (s *SQL) RecordWakeAttempt(ctx context.Context, sch Schedule, lastRun, last
 }
 
 func recordWakeAttempt(ctx context.Context, q memoQuerier, sch Schedule, lastRun, lastStatus, nextRun string) (bool, error) {
-	return affected(q.ExecContext(ctx,
+	res, err := q.ExecContext(ctx,
 		`UPDATE schedule SET next_run=?, last_run=?, last_status=?, updated_at=?, enabled=?
 		 WHERE id=? AND membership_id=? AND session_mode='wake' AND enabled=1 AND next_run=?`,
-		nextRun, lastRun, lastStatus, lastRun, b2i(nextRun != ""), sch.ID, sch.MembershipID, sch.NextRun))
+		nextRun, lastRun, lastStatus, lastRun, b2i(nextRun != ""), sch.ID, sch.MembershipID, sch.NextRun)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // ScheduleArm is the booking a fire is taken from: the row's next_run, enabled and

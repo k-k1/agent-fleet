@@ -216,6 +216,7 @@ func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
 				}
 				sc.tickAt(ctx, e.slot.Add(time.Minute))
 				e.wantSpent()
+				assertWakeNotifications(t, e.st, e.wake)
 				if e.rt.starts.Load() != 1 {
 					t.Fatal("did not start after the lifecycle operation finished")
 				}
@@ -231,6 +232,7 @@ func TestWakeCatchesUpOnFirstAttemptAfterRetryWindow(t *testing.T) {
 		e.blocker.running.Store(false)
 		e.scheduler(e.mgr).tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
 		e.wantSpent()
+		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
 			t.Fatal("a late first attempt must still wake the workspace")
 		}

@@ -56,3 +56,31 @@ func TestRecordWakeAttemptCommitsFailureNoticeWithDisarm(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordWakeAttemptDisarmsWithoutNotifyingInactiveOwner(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+		ctx := t.Context()
+		owner := newRevokeFixture(t, st)
+		now := NowTS()
+		wake := Schedule{ID: "wake", MembershipID: owner.membership, TenantID: owner.tenant,
+			SpecKind: "once", Spec: now, SessionMode: "wake", NextRun: now, Enabled: true}
+		if err := st.CreateSchedule(ctx, wake); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetMembershipStatus(ctx, owner.membership, "inactive"); err != nil {
+			t.Fatal(err)
+		}
+		st.SetNotificationHook(func(n Notification) { t.Errorf("inactive owner's notice sent: %+v", n) })
+		n := Notification{EventID: "failed", Kind: "watch-wake-failed", CreatedAt: now}
+		// The scheduler can observe a failure before learning of a concurrent revocation.
+		if advanced, err := st.RecordWakeAttempt(ctx, wake, now, "skipped_quota", "", &n); err != nil || !advanced {
+			t.Fatalf("inactive booking advanced=%v err=%v", advanced, err)
+		}
+		if row, ok, err := st.GetSchedule(ctx, wake.ID); err != nil || !ok || row.Enabled || row.NextRun != "" {
+			t.Fatalf("inactive owner's booking was not disarmed: row=%+v ok=%v err=%v", row, ok, err)
+		}
+		if notes, err := st.ListNotifications(ctx, owner.membership, "", 10); err != nil || len(notes) != 0 {
+			t.Fatalf("inactive owner notifications=%+v err=%v", notes, err)
+		}
+	})
+}

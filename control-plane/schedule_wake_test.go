@@ -210,6 +210,7 @@ func TestSchedulerFiresWakeOnceAndDeletesIt(t *testing.T) {
 		{status: statusWakeFired},
 		{status: statusWakeRunning},
 		{status: statusWakeCancelled},
+		{status: statusMembershipInactive},
 		{status: "error: runtime details", notify: true},
 		{status: "skipped_quota", notify: true, reason: "quota"},
 		{status: "skipped_stopped", notify: true, reason: "workspace_busy"},
