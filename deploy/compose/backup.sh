@@ -15,7 +15,7 @@
 # ⚠️ The archive itself is sensitive (contains plaintext claude state). Guard the
 #    storage location's permissions and encryption.
 #
-# By default CP (and Caddy, when it is in compose) are stopped briefly to quiesce SQLite
+# By default CP (and Caddy, if running) are stopped briefly to quiesce SQLite
 # for a consistent snapshot, then restarted (workspace containers af-ws-* are not
 # compose-managed and stay up, so users are not disconnected). If the CP is still running
 # after the stop, the backup fails without writing an archive.
@@ -75,21 +75,20 @@ TS="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE="$OUT_DIR/agent-fleet-$TS.tar.gz"
 mkdir -p "$OUT_DIR"
 
-# Services to quiesce: cp, plus caddy when it is still in compose. The Caddyfile's
-# "Alternative 2" drops caddy for operators with their own proxy, and `docker compose stop`
-# fails as a whole when one named service is undefined, which left cp running underneath tar.
-# --profile '*' only to list which services are defined, so a service behind a profile stays
-# visible; --no-consistency keeps a half-configured unrelated profile from failing the listing.
-# Everything else names cp / caddy without the wildcard, which would also pull in optional
-# depends_on targets and validate profiles that have nothing to do with the backup.
+# Check the model first so an undefined service cannot make the entire stop fail.
+# Use the wildcard here only: validating other profiles could break a backup
+# that needs only cp and caddy. Include Caddy only if it was active before the
+# stop, since starting a leftover container could expose ports 80/443 again.
 STOP_SVCS=()
 pick_services() {
-  local defined svc
+  local defined live
   defined="$(docker compose --profile '*' config --no-consistency --services)" || return 1
-  for svc in cp caddy; do
-    if grep -qx "$svc" <<<"$defined"; then STOP_SVCS+=("$svc"); fi
-  done
-  case " ${STOP_SVCS[*]:-} " in *" cp "*) ;; *) echo "ERROR: no 'cp' service in docker-compose.yml" >&2; return 1 ;; esac
+  grep -qx cp <<<"$defined" || { echo "ERROR: no 'cp' service in docker-compose.yml" >&2; return 1; }
+  STOP_SVCS=(cp)
+  if grep -qx caddy <<<"$defined"; then
+    live="$(docker compose ps --status running --status restarting --services caddy)" || return 1
+    if grep -qx caddy <<<"$live"; then STOP_SVCS+=(caddy); fi
+  fi
 }
 # Stopping is only believed once cp is seen neither running nor waiting to restart (a
 # restart policy brings it back mid-tar): a stop that failed must not produce an archive of

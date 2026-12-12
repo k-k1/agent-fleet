@@ -47,7 +47,7 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 ### Deployments with an external reverse proxy
 
-With your own proxy in front, the `caddy` service is dropped from compose. Run `backup.sh` as usual, in cron too: it stops the services that are in compose, so only `cp` here, and starts them again afterwards. Your proxy keeps running and answers with an error while the Control Plane is down.
+With your own proxy in front, set `COMPOSE_PROFILES=` in `.env` and stop Caddy if it was running. Run `backup.sh` as usual, in cron too. It stops and restarts `cp` and leaves a stopped Caddy container alone. Your proxy keeps running and answers with an error while the Control Plane is down.
 
 `backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again; if that start fails, it exits non-zero too. It never archives a database that is being written, unless you pass `--no-stop`.
 
@@ -61,7 +61,7 @@ With your own proxy in front, the `caddy` service is dropped from compose. Run `
 
 ### Effect on members
 
-- By default `backup.sh` **stops the Control Plane (and Caddy, when it is in compose) while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop.
+- By default `backup.sh` **stops the Control Plane (and Caddy, when running or restarting) while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop.
 - **Members' workspaces (`af-ws-*`) keep running.** They are not compose services, so the agents' work inside them carries on.
 - While they are stopped, Console sign-in, API relaying, and the connections through the Console (terminals, previews) do not answer. An open terminal is cut and has to reconnect.
 
@@ -69,9 +69,9 @@ With your own proxy in front, the `caddy` service is dropped from compose. Run `
 
 Do this on a clean host, or on a host that lost its data.
 
-1. Prepare `.env` and put back **the same `AF_MASTER_KEY` as the source**, from your vault.
+1. Prepare `.env` and put back **the same `AF_MASTER_KEY` as the source**, from your vault. Restore `COMPOSE_PROFILES=caddy` if bundled Caddy handles TLS, or `COMPOSE_PROFILES=` if an external proxy handles it.
 2. Run `deploy/compose/restore.sh <archive>`.
-3. Bring up the Control Plane and Caddy with `docker compose up -d`.
+3. Bring up the Control Plane and any enabled profiles with `docker compose up -d`.
 4. Members (or an administrator) press **Start** on each workspace in the Console.
 
 ```bash

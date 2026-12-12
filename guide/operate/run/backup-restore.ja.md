@@ -47,7 +47,7 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 ### 外部リバースプロキシを使う場合
 
-自前のプロキシを前に置くと、compose から `caddy` サービスを外します。`backup.sh` はそのまま動かせます（cron でも同じです）。compose にあるサービスだけを止め、ここでは `cp` だけを止めて、終わると起動し直します。Control Plane が止まっているあいだ、プロキシは動き続け、エラーを返します。
+自前のプロキシを前に置く場合は `.env` で `COMPOSE_PROFILES=` を設定し、Caddy が稼働中なら停止します。`backup.sh` はそのまま動かせます（cron でも同じです）。`cp` を止めて起動し直し、停止済みの Caddy は起動しません。Control Plane が止まっているあいだ、プロキシは動き続け、エラーを返します。
 
 停止のあとも Control Plane が動いているときは、`backup.sh` はアーカイブを書かずに 0 以外で終わります。そのときも起動し直そうとし、起動し直せなかったときも 0 以外で終わります。`--no-stop` を付けないかぎり、書き込み中のデータベースをアーカイブすることはありません。
 
@@ -61,7 +61,7 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 ### メンバーへの影響
 
-- `backup.sh` はデフォルトで、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy（compose にあるとき）を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります。
+- `backup.sh` はデフォルトで、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy（稼働中か再起動待ちのとき）を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります。
 - **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外なので、中のエージェントの作業は続きます。
 - 止まっているあいだ、Console のサインイン、API の中継、Console を通る接続（ターミナル、プレビュー）は応答しません。開いていたターミナルは切れ、つなぎ直しになります。
 
@@ -69,9 +69,9 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 クリーンなホスト、またはデータを失ったあとのホストで行います。
 
-1. `.env` を用意し、**バックアップ元と同じ `AF_MASTER_KEY`** をシークレットストアから戻します。
+1. `.env` を用意し、**バックアップ元と同じ `AF_MASTER_KEY`** をシークレットストアから戻します。同梱の Caddy で TLS を終端する場合は `COMPOSE_PROFILES=caddy`、外部プロキシを使う場合は `COMPOSE_PROFILES=` にします。
 2. `deploy/compose/restore.sh <アーカイブ>` を実行します。
-3. `docker compose up -d` で Control Plane と Caddy を上げます。
+3. `docker compose up -d` で Control Plane と、有効にしたプロファイルのサービスを起動します。
 4. メンバー（または管理者）が Console でワークスペースを「**起動**」します。
 
 ```bash

@@ -11,7 +11,7 @@ Deploy Agent Fleet to one Linux host with Docker Compose and sign in as the firs
 
 Run commands from `deploy/compose/` or from the extracted release directory. Configure the secrets, `DOCKER_GID`, public URL, and IdP in `.env`. Pull or build the workspace image so the Control Plane can use `docker run` to create a workspace per member.
 
-`docker compose up -d` starts the Control Plane (`cp`) and Caddy. Caddy obtains the TLS certificate. An account listed in `SUPER_ADMIN_EMAILS` can then sign in as deployment administrator and add members.
+`docker compose up -d` starts the Control Plane (`cp`). Keep `COMPOSE_PROFILES=caddy` in `.env` when bundled Caddy handles TLS. If a proxy or tunnel handles TLS, set `COMPOSE_PROFILES=` and route it to the Control Plane. An account listed in `SUPER_ADMIN_EMAILS` can then sign in as deployment administrator and add members.
 
 ## Deployment files
 
@@ -36,7 +36,7 @@ Released images are published to GHCR.
 | What you need | Notes |
 |---|---|
 | A Linux host with Docker (Engine and `docker compose`) | An Apple Silicon Mac works for one person ([Run on an Apple Silicon Mac](macos.md)). |
-| A public domain with a DNS A / AAAA record pointing at this host | For internal deployments, configure `tls internal` in the `Caddyfile`. For one person with no public name, use Tailscale instead ([Reach a one-person deployment over Tailscale](remote-access.md)). |
+| A DNS name for the Console | With bundled Caddy and Let's Encrypt, point the A / AAAA record at this host. For internal deployments, configure `tls internal` in the `Caddyfile`. For one person with no public name, use Tailscale instead ([Reach a one-person deployment over Tailscale](remote-access.md)). |
 | An IdP client for sign-in | A Google OAuth 2.0 web client, or an OIDC app at Entra ID, Okta, Keycloak, Auth0, Cognito or GitLab. You register one redirect URI however many you use. |
 | Agent seats | Each member signs in with their own seat from the Console after the first launch. Company Team / Enterprise seats are recommended over personal Pro / Max. |
 | (For `agy`) a CPU that exposes RDRAND | "The Antigravity CLI and RDRAND" below |
@@ -62,9 +62,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | Step | Behavior |
 |---|---|
 | Fetch | Downloads the latest bundle (or the one named in `AF_VERSION`), checks it against the release's `SHA256SUMS`, and extracts it into `./agent-fleet-<version>/`. |
-| Pull | Pulls the `cp` and `caddy` images. It pulls the workspace image separately because `docker compose pull` does not include it. |
-| Input | Prompts for values in the terminal, then creates `.env` from `.env.example` with mode 600 and keeps the comments. |
-| Prepare | Generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, fills `DOCKER_GID` from the host, and creates `DATA_DIR` owned by 1000:1000. It asks for `sudo` only for that directory. |
+| Input | Prompts for values in the terminal, including where TLS terminates. |
+| Pull | Pulls `cp`, and `caddy` when selected. It pulls the workspace image separately because `docker compose pull` does not include it. |
+| Prepare | Creates `.env` from `.env.example` with mode 600 and keeps the comments. Generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, fills `DOCKER_GID` from the host, and creates `DATA_DIR` owned by 1000:1000. It asks for `sudo` only for that directory. |
 | Start | Offers `docker compose up -d` and waits for `/healthz` to answer `ok`. |
 
 The installer uses the following inputs to populate `.env`.
@@ -72,6 +72,7 @@ The installer uses the following inputs to populate `.env`.
 | Question | Key |
 |---|---|
 | The Console's DNS name | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` |
+| Where HTTPS terminates | `COMPOSE_PROFILES=caddy` for bundled Caddy (default), or `COMPOSE_PROFILES=` for an external proxy or tunnel |
 | The sign-in provider: `google`, `oidc` (Entra ID, Okta, Keycloak …) or `none`, then its client ID and secret (read without echo) | `GOOGLE_OAUTH_*`, or `AF_OIDC_PROVIDERS` and `AF_OIDC_<ID>_*` |
 | The first administrator | `SUPER_ADMIN_EMAILS` |
 | Who may sign in: addresses or domains (default: the administrator) | `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS` |
@@ -96,6 +97,7 @@ To run the helper from another script, such as the EC2 installer, set `AF_INSTAL
 | Variable | Fills | Notes |
 |---|---|---|
 | `AF_INSTALL_DOMAIN` | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` | Required |
+| `AF_INSTALL_TLS` | `COMPOSE_PROFILES` | `caddy` (default) or `external`. The latter requires a release bundle with the Caddy profile. |
 | `AF_INSTALL_IDP` | | Required: `google`, `oidc` or `none` |
 | `AF_INSTALL_GOOGLE_CLIENT_ID`, `AF_INSTALL_GOOGLE_CLIENT_SECRET` | `GOOGLE_OAUTH_CLIENT_ID`, `_SECRET` | Required with `google` |
 | `AF_INSTALL_OIDC_ID`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST` | `AF_OIDC_PROVIDERS`, `AF_OIDC_<ID>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST` | Required with `oidc`. `_ID` is a short lowercase name such as `entra`; `_TRUST` is `email_verified` or `issuer`. |
@@ -130,13 +132,14 @@ head -c 32 /dev/urandom | base64   # -> AF_COOKIE_SECRET
 getent group docker | cut -d: -f3  # -> DOCKER_GID
 # 3) fill in PUBLIC_DOMAIN / PUBLIC_BASE_URL / your IdP (GOOGLE_OAUTH_* and/or
 #    AF_OIDC_*) / AF_OAUTH_ALLOWED_DOMAINS / SUPER_ADMIN_EMAILS / DATA_DIR in .env
+#    Clear COMPOSE_PROFILES if your proxy or tunnel handles TLS.
 # 4) create DATA_DIR owned by uid 1000, the user the CP runs as (the default
 #    /srv/agent-fleet/data needs sudo):
 DATA_DIR="$(grep -E '^DATA_DIR=' .env | cut -d= -f2)"
 sudo mkdir -p "$DATA_DIR" && sudo chown 1000:1000 "$DATA_DIR"
 
 # 5) pull the images (leave REGISTRY, VERSION and WS_IMAGE at the values the bundle ships with):
-docker compose pull                                        # cp + caddy
+docker compose pull                                        # cp, plus caddy if enabled
 docker pull "$(grep -E '^WS_IMAGE=' .env | cut -d= -f2)"   # workspace (see below)
 
 docker compose up -d

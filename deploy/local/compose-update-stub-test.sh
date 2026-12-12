@@ -268,6 +268,7 @@ new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 STUB_CADDY_RUNNING=0 AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && called 'compose stop cp$' || fail "no caddy: rc=$RC"
 ! called 'compose stop cp caddy|up -d caddy' || fail "no caddy: touched a proxy that is not running"
+! grep -q '^COMPOSE_PROFILES=' "$DEP/.env" || fail "no caddy: persisted the Caddy profile"
 
 echo "== case 19: a failed workspace pull leaves .env and the stack alone =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
@@ -505,8 +506,21 @@ STUB_SED_FAIL=3 COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compo
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf '# COMPOSE_PROFILES=\n' >> "$DEP/.env"
+AF_VERSION=0.54.0 run --dry-run
+[ "$RC" = 0 ] && grep -q 'unset -> caddy' "$WORK/out.txt" || fail "running caddy: dry-run did not show migration"
+! env_has 'COMPOSE_PROFILES=caddy' || fail "running caddy: dry-run rewrote .env"
 AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && called 'compose stop cp caddy$' && called 'compose up -d caddy$' || fail "running caddy: rc=$RC"
+env_has 'COMPOSE_PROFILES=caddy' || fail "running caddy: did not persist the profile"
+for setting in 'COMPOSE_PROFILES=caddy,egress' '  export COMPOSE_PROFILES= # managed externally'; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  printf '%s\n' "$setting" >> "$DEP/.env"
+  AF_VERSION=0.54.0 run
+  [ "$RC" = 0 ] && called 'compose up -d caddy$' || fail "explicit profile: running caddy was not restarted"
+  env_has "$setting" || fail "explicit profile: assignment changed"
+  [ "$(grep -c 'COMPOSE_PROFILES=' "$DEP/.env")" = 1 ] || fail "explicit profile: duplicate assignment"
+done
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 STUB_PS_FAIL=1 AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] || fail "docker ps failing: rc=$RC"

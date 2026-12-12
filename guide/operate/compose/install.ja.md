@@ -11,7 +11,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 
 `deploy/compose/` またはリリースバンドルの展開先でコマンドを実行します。`.env` にシークレット、`DOCKER_GID`、公開 URL、IdP を設定します。ワークスペースイメージを取得またはビルドすると、Control Plane が `docker run` でメンバーごとのワークスペースを起動できます。
 
-`docker compose up -d` で Control Plane（`cp`）と Caddy が起動し、Caddy が TLS 証明書を取得します。`SUPER_ADMIN_EMAILS` に記載されたアカウントでデプロイメント管理者としてサインインし、メンバーを追加できます。
+`docker compose up -d` で Control Plane（`cp`）が起動します。同梱の Caddy で TLS を終端する場合は、`.env` の `COMPOSE_PROFILES=caddy` を使います。外部プロキシやトンネルで終端する場合は `COMPOSE_PROFILES=` にして、プロキシから Control Plane へ転送します。`SUPER_ADMIN_EMAILS` に記載されたアカウントでデプロイメント管理者としてサインインし、メンバーを追加できます。
 
 ## デプロイ用ファイル
 
@@ -36,7 +36,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 | 用意するもの | 補足 |
 |---|---|
 | Docker（Engine と `docker compose`）が動く Linux ホスト | Apple Silicon の Mac なら 1 人で使えます（[Apple Silicon Mac で実行する](macos.ja.md)） |
-| 公開ドメインと、このホストを指す DNS の A / AAAA レコード | TLS に使います。社内だけなら `Caddyfile` の `tls internal` を使います。公開の名前がない自分用なら、代わりに Tailscale を使います（[自分用のデプロイメントに Tailscale 経由でアクセスする](remote-access.ja.md)） |
+| Console の DNS 名 | 同梱の Caddy で Let's Encrypt を使う場合は、DNS の A / AAAA レコードをこのホストに向けます。社内だけなら `Caddyfile` の `tls internal` を使います。公開の名前がない自分用なら、代わりに Tailscale を使います（[自分用のデプロイメントに Tailscale 経由でアクセスする](remote-access.ja.md)） |
 | サインイン用の IdP のクライアント | Google の OAuth 2.0 ウェブクライアント、または Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab の OIDC アプリ。登録するリダイレクト URI は、いくつ使っても 1 つです |
 | エージェントのシート | 各メンバーが最初の起動のあとに Console から自分のシートでログインします。個人の Pro / Max より、会社の Team / Enterprise のシートをおすすめします |
 | （`agy` を使うなら）RDRAND を出す CPU | 下の「Antigravity CLI と RDRAND」 |
@@ -62,9 +62,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | 段階 | することは |
 |---|---|
 | 取得 | 最新のバンドル（`AF_VERSION` を指定すればその版）をダウンロードし、リリースの `SHA256SUMS` で検証して、`./agent-fleet-<版>/` に展開します。 |
-| イメージの取得 | `cp` と `caddy` のイメージを取得します。ワークスペースイメージは `docker compose pull` の対象外のため、インストーラーが個別に取得します。 |
-| 質問 | ターミナルで入力を求め、`.env.example` から `.env` を生成します。権限は 600 で、コメントは保持します。 |
-| 準備 | `AF_MASTER_KEY` と `AF_COOKIE_SECRET` を生成し、`DOCKER_GID` をホストから埋め、`DATA_DIR` を UID と GID が 1000 のディレクトリとして作成します。`sudo` はこのディレクトリの作成時のみ使用します |
+| 質問 | TLS の終端先などをターミナルで尋ねます。 |
+| イメージの取得 | `cp` と、選んだ場合は `caddy` のイメージを取得します。ワークスペースイメージはインストーラーが個別に取得します。 |
+| 準備 | コメントを残したまま、`.env.example` から権限 600 で `.env` を生成します。 `AF_MASTER_KEY` と `AF_COOKIE_SECRET` を生成し、`DOCKER_GID` をホストから埋め、`DATA_DIR` を UID と GID が 1000 のディレクトリとして作成します。`sudo` はこのディレクトリの作成時のみ使用します |
 | 起動 | `docker compose up -d` の実行を確認し、`/healthz` が `ok` を返すまで待機します。 |
 
 入力項目と、対応する `.env` の変数を示します。
@@ -72,6 +72,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | 質問 | キー |
 |---|---|
 | Console の DNS 名 | `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL` |
+| HTTPS の終端 | 同梱の Caddy（デフォルト）なら `COMPOSE_PROFILES=caddy`、外部プロキシやトンネルなら `COMPOSE_PROFILES=` |
 | サインインの提供元: `google`、`oidc`（Entra ID・Okta・Keycloak など）、`none`。続いてクライアント ID とシークレット（シークレットは画面に出さずに読む） | `GOOGLE_OAUTH_*`、または `AF_OIDC_PROVIDERS` と `AF_OIDC_<ID>_*` |
 | 最初の管理者 | `SUPER_ADMIN_EMAILS` |
 | サインインを許すアドレスかドメイン（デフォルトは管理者のアドレス） | `AF_OAUTH_ALLOWED_EMAILS`、`AF_OAUTH_ALLOWED_DOMAINS` |
@@ -96,6 +97,7 @@ EC2 インストーラーなど別のスクリプトから実行する場合は�
 | 変数 | 入るキー | 備考 |
 |---|---|---|
 | `AF_INSTALL_DOMAIN` | `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL` | 必須 |
+| `AF_INSTALL_TLS` | `COMPOSE_PROFILES` | `caddy`（デフォルト）または `external`。後者には Caddy プロファイル付きのリリースバンドルが必要です。 |
 | `AF_INSTALL_IDP` | | 必須: `google`、`oidc`、`none` |
 | `AF_INSTALL_GOOGLE_CLIENT_ID`、`AF_INSTALL_GOOGLE_CLIENT_SECRET` | `GOOGLE_OAUTH_CLIENT_ID`、`_SECRET` | `google` のとき必須 |
 | `AF_INSTALL_OIDC_ID`、`_ISSUER`、`_CLIENT_ID`、`_CLIENT_SECRET`、`_TRUST` | `AF_OIDC_PROVIDERS`、`AF_OIDC_<ID>_ISSUER`、`_CLIENT_ID`、`_CLIENT_SECRET`、`_TRUST` | `oidc` のとき必須。`_ID` は `entra` のような短い小文字の名前、`_TRUST` は `email_verified` か `issuer` |
@@ -130,13 +132,14 @@ head -c 32 /dev/urandom | base64   # -> AF_COOKIE_SECRET
 getent group docker | cut -d: -f3  # -> DOCKER_GID
 # 3) .env に PUBLIC_DOMAIN / PUBLIC_BASE_URL / IdP（GOOGLE_OAUTH_* と
 #    AF_OIDC_* のどちらか、または両方）/ AF_OAUTH_ALLOWED_DOMAINS / SUPER_ADMIN_EMAILS / DATA_DIR を書く
+#    外部プロキシやトンネルで TLS を終端する場合は COMPOSE_PROFILES を空にする。
 # 4) DATA_DIR を作り、CP を動かすユーザー uid 1000 の持ち物にする（既定の
 #    /srv/agent-fleet/data には sudo が要る）:
 DATA_DIR="$(grep -E '^DATA_DIR=' .env | cut -d= -f2)"
 sudo mkdir -p "$DATA_DIR" && sudo chown 1000:1000 "$DATA_DIR"
 
 # 5) イメージを取る（REGISTRY・VERSION・WS_IMAGE はバンドルに入っている値のままにする）:
-docker compose pull                                        # cp + caddy
+docker compose pull                                        # cp、Caddy を有効にした場合は caddy も
 docker pull "$(grep -E '^WS_IMAGE=' .env | cut -d= -f2)"   # ワークスペース（下を参照）
 
 docker compose up -d

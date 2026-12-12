@@ -21,8 +21,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # cp down, then exits non-zero), STUB_STOP_NOOP=1 (stop exits 0 but cp keeps running),
 # STUB_STOP_RESTARTING=1 (stop exits 0 and cp is waiting on its restart policy), STUB_PS_FAILS=1,
 # STUB_START_FAILS=1. The state file lists "<service> <running|restarting>" lines. Like real
-# compose, naming an undefined service fails the whole call, and only `--profile '*'` makes
-# services behind a profile visible to `config --services` / `ps`.
+# compose, naming an undefined service fails the whole call. The profile wildcard lists
+# all defined services even when their profiles are disabled.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
@@ -50,8 +50,8 @@ case "$1" in
           for s in "$@"; do sed -i "/^$s /d" "$STUB_STATE"; echo "$s running" >> "$STUB_STATE"; done ;;
   ps)     shift; want=" "; svcs=0; only=""
           while [ $# -gt 0 ]; do case "$1" in
-            --status) want="$want$2 "; shift ;; --services) svcs=1 ;; cp) only=cp ;; *) exit 99 ;; esac; shift; done
-          [ "$svcs" = 1 ] && [ "${only:-}" = cp ] || exit 99
+            --status) want="$want$2 "; shift ;; --services) svcs=1 ;; cp|caddy) only="$1" ;; *) exit 99 ;; esac; shift; done
+          [ "$svcs" = 1 ] && [ -n "$only" ] && check "$only" || exit 99
           [ -z "${STUB_PS_FAILS:-}" ] || exit 1
           # Like compose: only the requested statuses are listed.
           while read -r svc st; do [ "$svc" = "$only" ] || continue; case "$want" in *" $st "*) echo "$svc" ;; esac; done < "$STUB_STATE" ;;
@@ -87,7 +87,7 @@ run() { # <name> <services> <env assignments...>; sets RC, OUT, and the case's d
   printf '%s\n' "DATA_DIR=$C/data" ${ENV_EXTRA:+"$ENV_EXTRA"} > "$C/deploy/.env"
   echo db > "$C/data/control-plane.db"
   STUB_LOG="$C/calls.log"; STUB_DOCKER_LOG="$C/docker.log"; STUB_STATE="$C/state"; : > "$STUB_LOG"; : > "$STUB_DOCKER_LOG"
-  printf 'cp running\ncaddy running\n' > "$STUB_STATE"
+  printf 'cp running\ncaddy %s\n' "${CADDY_STATE:-running}" > "$STUB_STATE"
   RC=0
   OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$STUB_LOG" STUB_DOCKER_LOG="$STUB_DOCKER_LOG" STUB_STATE="$STUB_STATE" \
          STUB_SERVICES="$services" OUT_DIR="$C/out" KEEP=0 "$@" \
@@ -95,13 +95,24 @@ run() { # <name> <services> <env assignments...>; sets RC, OUT, and the case's d
 }
 archives() { ls "$C/out"/agent-fleet-*.tar.gz 2>/dev/null | wc -l; }
 
-# 1. cp and caddy both defined: both are stopped, archived, started again.
+# 1. cp and caddy both running: both are stopped, archived, started again.
 ARGS="" run both $'cp\ncaddy\negress'
 [ "$RC" = 0 ] || fail "1: rc=$RC: $OUT"
 grep -qxF 'docker compose stop cp caddy' "$STUB_LOG" || fail "1: stop cp caddy missing"
 [ "$(archives)" = 1 ] || fail "1: expected one archive"
 grep -qxF 'TAR cp=down' "$STUB_LOG" || fail "1: cp was not down when tar read the data"
 grep -qxF 'docker compose start cp caddy' "$STUB_LOG" || fail "1: start missing"
+
+# A leftover stopped container must stay stopped, even though Caddy is defined.
+CADDY_STATE=exited ARGS="" run caddystopped $'cp\ncaddy'
+[ "$RC" = 0 ] || fail "1b: rc=$RC: $OUT"
+grep -qxF 'docker compose stop cp' "$STUB_LOG" || fail "1b: stop cp missing"
+grep -qxF 'docker compose start cp' "$STUB_LOG" || fail "1b: start cp missing"
+grep -qxF 'caddy exited' "$STUB_STATE" || fail "1b: a stopped Caddy was disturbed"
+
+CADDY_STATE=restarting ARGS="" run caddyrestarting $'cp\ncaddy'
+[ "$RC" = 0 ] || fail "1c: rc=$RC: $OUT"
+grep -qxF 'docker compose start cp caddy' "$STUB_LOG" || fail "1c: a restarting Caddy was not brought back"
 
 # 2. caddy dropped: only cp is named, so the stop works and the archive is taken with cp down.
 ARGS="" run nocaddy $'cp\negress'

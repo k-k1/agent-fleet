@@ -93,5 +93,6 @@ tar --numeric-owner -xzf "$ARCHIVE" -C "$(dirname "$DATA_DIR")"
 
 echo "==> restored. next:"
 echo "   1) confirm AF_MASTER_KEY in .env matches the backup source (separate vault)"
+echo "      set COMPOSE_PROFILES=caddy in .env if bundled Caddy handles TLS"
 echo "   2) docker compose up -d"
 echo "   3) browser → Start to recreate af-ws-* (connections and claude login revive)"

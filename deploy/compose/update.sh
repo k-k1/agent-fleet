@@ -14,13 +14,12 @@
 #      docker-compose.macos.yml, Caddyfile and .env.example keys with yours; stop on a change
 #   3. pull the new images (a failed pull changes nothing)
 #   4. stop the Control Plane and proxy, run backup.sh --no-stop; stop if either fails
-#   5. rewrite VERSION (and WS_IMAGE) in .env, `docker compose up -d`
+#   5. rewrite VERSION, WS_IMAGE and the legacy Caddy opt-in as needed, `docker compose up -d`
 #   6. wait for /healthz, print the running image and the workspaces still on the old one
 #
 # The quiesce is done here, not by backup.sh: a failed `docker compose stop` inside backup.sh
 # is ignored there, and an archive of a running SQLite database is not a backup to upgrade on.
-# Only the services this deployment actually has are stopped (a deployment that dropped caddy
-# for its own proxy has none to stop).
+# Only the Control Plane and a running Caddy are stopped.
 #
 # Never stops a workspace: stopping kills the member's sessions, and choosing the moment
 # belongs to the member (the Console shows "Restart needed").
@@ -465,9 +464,21 @@ if [ -n "$PROJECT" ]; then
     || die "cannot list the project's running containers: nothing was changed"
   if [ -n "$PROXY_ID" ]; then STOP_SVCS="cp caddy"; PROXY_UP=1; fi
 fi
+CADDY_OPT_IN=0
+if [ "$PROXY_UP" = 1 ]; then
+  # An explicit assignment, including an empty one, is the operator's choice.
+  rc=0
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES=' .env || rc=$?
+  case "$rc" in
+    1) CADDY_OPT_IN=1 ;;
+    0) ;;
+    *) die "cannot read COMPOSE_PROFILES in .env: nothing was changed" ;;
+  esac
+fi
 
 echo "==> plan"
 echo "    VERSION   $CUR -> $NEW"
+[ "$CADDY_OPT_IN" = 0 ] || echo "    COMPOSE_PROFILES  unset -> caddy (the bundled proxy was running)"
 if [ -n "$WS_NEW" ]; then
   echo "    WS_IMAGE  $WS_CUR -> $WS_NEW"
 else
@@ -508,8 +519,12 @@ if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW"
 else cp "$WORK/env.1" "$WORK/env.2"; fi
 ENV_CAND="$HERE/.env.update.$$"
 cp -p .env "$ENV_CAND" && cat "$WORK/env.2" > "$ENV_CAND" || die "could not write $ENV_CAND (disk full?): nothing was changed"
+if [ "$CADDY_OPT_IN" = 1 ]; then
+  printf '%s\n' 'COMPOSE_PROFILES=caddy' >> "$ENV_CAND" || die "could not add COMPOSE_PROFILES: nothing was changed"
+fi
 if [ "$(envval VERSION "$ENV_CAND")" != "$NEW" ] || { [ -n "$WS_NEW" ] && [ "$(envval WS_IMAGE "$ENV_CAND")" != "$WS_NEW" ]; } \
-   || [ "$(wc -l < "$ENV_CAND")" -ne "$(wc -l < .env)" ]; then
+   || { [ "$CADDY_OPT_IN" = 1 ] && [ "$(envval COMPOSE_PROFILES "$ENV_CAND")" != caddy ]; } \
+   || [ "$(wc -l < "$ENV_CAND")" -ne "$(( $(awk 'END {print NR}' .env) + CADDY_OPT_IN ))" ]; then
   die "the rewritten .env did not read back as expected: nothing was changed. Set VERSION=$NEW${WS_NEW:+ and WS_IMAGE=$WS_NEW} by hand, then docker compose up -d"
 fi
 
@@ -527,6 +542,7 @@ ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
 mv "$ENV_CAND" .env || die "could not replace .env: the old .env is kept and the candidate is discarded, nothing else was changed"
 ENV_CAND=""
 echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
+[ "$CADDY_OPT_IN" = 0 ] || echo "    set COMPOSE_PROFILES=caddy to keep the bundled proxy enabled"
 QUIESCED=0
 UP_CMD="${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE }docker compose up -d"
 

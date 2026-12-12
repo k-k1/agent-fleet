@@ -48,7 +48,7 @@ Choose the domain name (D-01) before requesting the resources below. The DNS rec
 ### DNS and TLS
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#tls-certificate-options)). With your own proxy, the `caddy` service is dropped and `backup.sh` stops only the Control Plane ([When your own proxy fronts it](../run/backup-restore.md#deployments-with-an-external-reverse-proxy))
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#tls-certificate-options)). Keep `COMPOSE_PROFILES=caddy` in `.env` for bundled Caddy. For your own proxy, set `COMPOSE_PROFILES=` so only the Control Plane starts ([When your own proxy fronts it](../run/backup-restore.md#deployments-with-an-external-reverse-proxy))
 - [ ] D-12 Preview subdomain (`AF_PREVIEW_DOMAIN`)
   - Configure a wildcard DNS record and certificate plus TLS termination that accepts `*.<AF_PREVIEW_DOMAIN>` and forwards the original `Host` header to the Control Plane.
   - The bundled `Caddyfile` serves only the Console hostname and does not issue a wildcard certificate. See [Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain).
@@ -115,7 +115,7 @@ Record the configuration choices using the following example.
 | No. / item | Where | Variable | Example value |
 |---|---|---|---|
 | D-01 Console name | `.env` | `PUBLIC_DOMAIN` / `PUBLIC_BASE_URL` | `af.example.com` / `https://af.example.com` |
-| D-02 Certificate | `Caddyfile` | | Let's Encrypt (as shipped) |
+| D-02 Certificate | `COMPOSE_PROFILES`, `Caddyfile` | | Let's Encrypt (as shipped) |
 | Host | `.env` | `DOCKER_GID` / `WS_MEMORY` | `<from getent group docker>` / `5g` (default) |
 | D-03 Sign-in | `.env` | `AUTH` | `oauth` |
 | D-04 IdP | `.env` | `AF_OIDC_PROVIDERS` / `AF_OIDC_ENTRA_ISSUER` / `AF_OIDC_ENTRA_CLIENT_ID` / `AF_OIDC_ENTRA_TRUST` | `entra` / `https://login.microsoftonline.com/<tenant GUID>/v2.0` / `<application ID>` / `issuer` |
