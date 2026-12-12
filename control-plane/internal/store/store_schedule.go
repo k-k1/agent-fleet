@@ -130,6 +130,7 @@ type ScheduleRun struct {
 // WHERE so one member never touches another's rows.
 type ScheduleStore interface {
 	CreateSchedule(ctx context.Context, s Schedule) error
+	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
 	ListSchedules(ctx context.Context, membershipID string) ([]Schedule, error)
 	// ListApprovalPendingSchedules returns every held schedule of every membership. It exists for
@@ -267,19 +268,64 @@ func scanSchedule(row scanner) (Schedule, error) {
 }
 
 func (s *SQL) CreateSchedule(ctx context.Context, sc Schedule) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := insertSchedule(ctx, s.db, sc, "")
+	return err
+}
+
+// ErrWakeScheduleLimit means the member has no free wake booking slots.
+var ErrWakeScheduleLimit = errors.New("store: too many pending wake bookings")
+
+// CreateWakeSchedule registers an enabled wake schedule if its member has a free slot.
+func (s *SQL) CreateWakeSchedule(ctx context.Context, sc Schedule, maxPending int) error {
+	if s.dialect == "sqlite" {
+		// SQLite serializes writers before evaluating the insert's count.
+		return insertWakeSchedule(ctx, s.db, sc, maxPending)
+	}
+	// Postgres needs a per-member lock, then a fresh snapshot for the count.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "af:wake-schedule:"+sc.MembershipID); err != nil {
+		return err
+	}
+	if err := insertWakeSchedule(ctx, tx, sc, maxPending); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertWakeSchedule(ctx context.Context, q sqlExecQuery, sc Schedule, maxPending int) error {
+	// Spent bookings are disarmed before deletion. Pending retries stay enabled.
+	res, err := insertSchedule(ctx, q, sc, ` WHERE (SELECT COUNT(*) FROM schedule
+		WHERE membership_id=? AND session_mode='wake' AND enabled=1) < ?`, sc.MembershipID, maxPending)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrWakeScheduleLimit
+	}
+	return err
+}
+
+func insertSchedule(ctx context.Context, q sqlExecQuery, sc Schedule, where string, filterArgs ...any) (sql.Result, error) {
+	args := []any{
+		sc.ID, sc.MembershipID, sc.TenantID, sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ,
+		sc.WakePolicy, sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
+		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.LastRun, sc.LastStatus, sc.CreatedAt, sc.UpdatedAt,
+		sc.ReuseSession, sc.ReuseStartedAt, sc.ReuseRunCount, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions),
+	}
+	return q.ExecContext(ctx,
 		`INSERT INTO schedule(id, membership_id, tenant_id, owner_conv, spec_kind, spec, spec_label, tz,
 		   wake_policy, session_mode, reuse_target, agent_kind, model, repo, worktree, new_branch, prompt,
 		   overlap_policy, enabled, next_run, last_run, last_status, created_at, updated_at,
 		   reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy, report,
 		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		sc.ID, sc.MembershipID, sc.TenantID, sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ,
-		sc.WakePolicy, sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
-		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.LastRun, sc.LastStatus, sc.CreatedAt, sc.UpdatedAt,
-		sc.ReuseSession, sc.ReuseStartedAt, sc.ReuseRunCount, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions))
-	return err
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`+where,
+		append(args, filterArgs...)...)
 }
 
 func (s *SQL) GetSchedule(ctx context.Context, id string) (Schedule, bool, error) {

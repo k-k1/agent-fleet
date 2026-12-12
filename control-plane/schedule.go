@@ -1150,22 +1150,6 @@ func (a scheduleAPI) createWake(w http.ResponseWriter, r *http.Request, mv store
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "at must be an RFC 3339 instant in the future, at most 30 days ahead"})
 		return
 	}
-	rows, err := a.store.ListSchedules(r.Context(), mv.MembershipID)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
-	n := 0
-	for _, s := range rows {
-		// A spent booking is disarmed before cleanup deletes it. Retries stay enabled.
-		if isWakeSchedule(s) && s.Enabled {
-			n++
-		}
-	}
-	if n >= maxWakesPerMembership {
-		writeAPIErr(w, &apiError{http.StatusConflict, "too_many_wakes", "too many wake bookings are outstanding"})
-		return
-	}
 	spec := at.UTC().Format(time.RFC3339)
 	stamp := store.NowTS()
 	s := store.Schedule{
@@ -1174,7 +1158,12 @@ func (a scheduleAPI) createWake(w http.ResponseWriter, r *http.Request, mv store
 		WakePolicy: "wake", SessionMode: scheduleModeWake, OverlapPolicy: "skip", MissingTargetPolicy: "fail",
 		AgentKind: "claude", Enabled: true, NextRun: spec, CreatedAt: stamp, UpdatedAt: stamp,
 	}
-	if err := a.store.CreateSchedule(r.Context(), s); err != nil {
+	err = a.store.CreateWakeSchedule(r.Context(), s, maxWakesPerMembership)
+	if errors.Is(err, store.ErrWakeScheduleLimit) {
+		writeAPIErr(w, &apiError{http.StatusConflict, "too_many_wakes", "too many wake bookings are outstanding"})
+		return
+	}
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
