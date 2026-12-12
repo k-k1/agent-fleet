@@ -43,8 +43,11 @@ export interface FeaturedChanges {
 /** GET/POST api/admin/tenants/{slug}/mcp-catalog-featured[...]: the admin's view. */
 export interface FeaturedAdmin {
   tenant: string;
-  /** The deployment has the catalog on; off, nothing is fetched. */
+  /** The deployment fetches and serves the featured list; off, nothing is fetched or applied
+   *  automatically, and members see none. */
   served: boolean;
+  /** The catalog is on but the featured list alone is turned off on this deployment. */
+  featuredOff?: boolean;
   held: {
     digest: string;
     generatedAt: string;

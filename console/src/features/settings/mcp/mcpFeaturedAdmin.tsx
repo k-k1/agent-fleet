@@ -161,7 +161,11 @@ export function FeaturedCard({ slug }: { slug: string }) {
       {err && <p className="form-err">{err}</p>}
       {v && (
         <>
-          {!v.served && <p className="ps-note">{tr("mcp.featured_not_served")}</p>}
+          {!v.served && (
+            <p className="ps-note" data-testid="mcp-featured-off" data-off={v.featuredOff ? "featured" : "catalog"}>
+              {tr(v.featuredOff ? "mcp.featured_switch_off" : "mcp.featured_not_served")}
+            </p>
+          )}
           <dl className="mcp-featured-facts">
             <dt>{tr("mcp.featured_held")}</dt>
             <dd data-testid="mcp-featured-held">
@@ -233,7 +237,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
                   v.publication &&
                   void act(
                     () => applyFeatured(slug, v.publication!.digest, v.held?.digest ?? ""),
-                    (n) => (n.served ? "mcp.featured_applied" : "mcp.featured_applied_off"),
+                    (n) => (n.served ? "mcp.featured_applied" : n.featuredOff ? "mcp.featured_applied_switch_off" : "mcp.featured_applied_off"),
                   )
                 }
               >
@@ -255,7 +259,14 @@ export function FeaturedCard({ slug }: { slug: string }) {
                   const on = e.target.checked;
                   void act(
                     () => putFeaturedAuto(slug, on),
-                    (n) => (!on ? "mcp.featured_auto_off" : n.served ? "mcp.featured_auto_on" : "mcp.featured_auto_on_off"),
+                    (n) =>
+                      !on
+                        ? "mcp.featured_auto_off"
+                        : n.served
+                          ? "mcp.featured_auto_on"
+                          : n.featuredOff
+                            ? "mcp.featured_auto_on_switch_off"
+                            : "mcp.featured_auto_on_off",
                   );
                 }}
               />

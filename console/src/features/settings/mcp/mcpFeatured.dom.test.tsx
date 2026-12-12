@@ -191,6 +191,40 @@ describe("the admin's featured card", () => {
   });
 });
 
+describe("the featured list's own switch", () => {
+  it("says the featured list alone is off, refuses the take-in, and words apply and auto-apply for it", async () => {
+    replies["GET " + BASE] = () => ({ ...pendingView(), served: false, featuredOff: true });
+    replies["POST " + BASE + "/apply"] = () => heldView({ served: false, featuredOff: true, held: { ...heldView().held, digest: "d-new" }, publication: pendingView().publication });
+    replies["PUT " + BASE + "/auto"] = () => heldView({ served: false, featuredOff: true, autoApply: true });
+    await card();
+    const note = document.querySelector('[data-testid="mcp-featured-off"]');
+    expect(note?.getAttribute("data-off")).toBe("featured");
+    expect(note?.textContent).toContain("The featured list is turned off on this deployment");
+    expect(note?.textContent).toContain("The rest of the catalog works as usual");
+    expect(button("Check for a newer list now")?.disabled).toBe(true);
+    await click(button("Apply this list"));
+    expect(text()).toContain("The featured list is turned off on this deployment, so members see it only once it is turned on.");
+    await click(document.querySelector('.mcp-featured-acts input[type="checkbox"]') as HTMLElement);
+    expect(text()).toContain("The featured list is turned off on this deployment, so nothing is fetched or applied until it is turned on.");
+    expect(text()).not.toContain("The catalog is turned off");
+  });
+
+  it("names the catalog when the catalog itself is off", async () => {
+    replies["GET " + BASE] = () => heldView({ served: false });
+    await card();
+    expect(document.querySelector('[data-testid="mcp-featured-off"]')?.getAttribute("data-off")).toBe("catalog");
+  });
+
+  it("shows members no featured list, and keeps the search, when the featured list is off", async () => {
+    replies["GET api/mcp-catalog/featured"] = () => ({ error: { code: "mcp_catalog_featured_off", message: "off" } });
+    const info = { enabled: true, policy: "official", policyIsDefault: false } as const;
+    await act(async () => root.render(<McpCatalog info={info as never} servers={[]} onAdded={() => {}} onClose={() => {}} />));
+    await settle();
+    expect(document.querySelector('[data-testid="mcp-featured"]')).toBeNull();
+    expect(document.querySelector('form input')).toBeTruthy();
+  });
+});
+
 describe("the member's featured list", () => {
   const info = { enabled: true, policy: "official", policyIsDefault: false } as const;
   const okRemote = { index: 0, url: "https://a.example/mcp", badge: { kind: "official", organisation: "A" }, hidden: false, addable: true, hasVariables: false };

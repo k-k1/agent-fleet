@@ -99,11 +99,14 @@ func featuredServers() map[string]mcpcatalog.RegistryServer {
 }
 
 type featuredRig struct {
-	t   *testing.T
-	cp  *fakeCP
-	cat *fakeCatalog
-	src *fakeShortlist
-	f   *Featured
+	// catalogOn is passed to RegisterFeatured: with a nil service, false is the catalog off and
+	// true the featured list alone off.
+	catalogOn bool
+	t         *testing.T
+	cp        *fakeCP
+	cat       *fakeCatalog
+	src       *fakeShortlist
+	f         *Featured
 	// clock is the rig's time; the Featured's own goroutines (the read-ahead) read it, so it is
 	// set through setClock.
 	mu    sync.Mutex
@@ -156,7 +159,7 @@ func (rg *featuredRig) head() store.MCPFeaturedHead {
 
 func (rg *featuredRig) serve(f *Featured, method, target, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	RegisterFeatured(mux, rg.cp, f)
+	RegisterFeatured(mux, rg.cp, f, rg.catalogOn)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return w

@@ -20,16 +20,19 @@ const (
 	// codeFeaturedNone: there is no publication to apply, or no list held to apply
 	// automatically over (the first list is always applied by an admin).
 	codeFeaturedNone = "mcp_catalog_featured_none"
+	// codeFeaturedOff: the catalog is on but the featured list is turned off on this deployment
+	// (AF_MCP_CATALOG_FEATURED).
+	codeFeaturedOff = "mcp_catalog_featured_off"
 )
 
 // featuredViewDeadline bounds the member's view, the Registry reads included.
 const featuredViewDeadline = 30 * time.Second
 
-// RegisterFeatured adds the featured list's routes. f nil is the catalog off: the member's
-// route answers mcp_catalog_off, an admin still reads and applies what is held, and a take-in
-// fetches nothing.
-func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured) {
-	a := featuredAPI{cp: cp, f: f}
+// RegisterFeatured adds the featured list's routes. f nil is the catalog off, or with catalogOn
+// the featured list alone off: the member's route and a take-in answer mcp_catalog_off or
+// mcp_catalog_featured_off, and an admin still reads and applies what is held.
+func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured, catalogOn bool) {
+	a := featuredAPI{cp: cp, f: f, catalogOn: catalogOn}
 	mux.HandleFunc("GET /api/mcp-catalog/featured", a.member)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-featured", a.get)
 	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch", a.takeIn)
@@ -40,6 +43,19 @@ func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured) {
 type featuredAPI struct {
 	cp CP
 	f  *Featured
+	// catalogOn tells which switch made f nil: false is the catalog off (AF_MCP_CATALOG), true
+	// the featured list alone (AF_MCP_CATALOG_FEATURED).
+	catalogOn bool
+}
+
+// off answers a route that needs the featured service while it is nil, naming the switch that
+// is off.
+func (a featuredAPI) off(w http.ResponseWriter) {
+	if a.catalogOn {
+		writeAPIErr(w, &APIError{http.StatusNotFound, codeFeaturedOff, "the featured list is not enabled on this deployment"})
+		return
+	}
+	writeOff(w)
 }
 
 func (a featuredAPI) clock() time.Time {
@@ -52,8 +68,12 @@ func (a featuredAPI) clock() time.Time {
 // featuredAdminWire is the admin's view of the tenant's featured list.
 type featuredAdminWire struct {
 	Tenant string `json:"tenant"`
-	// Served is whether this deployment has the catalog on: off, nothing is fetched.
+	// Served is whether this deployment fetches and serves the featured list: off, nothing is
+	// fetched or applied automatically, and members see none.
 	Served bool `json:"served"`
+	// FeaturedOff is set when the catalog is on but the featured list alone is turned off
+	// (AF_MCP_CATALOG_FEATURED); Served is then false too.
+	FeaturedOff bool `json:"featuredOff,omitempty"`
 	// Held is the list the tenant holds, nil while none was applied.
 	Held *featuredHeldWire `json:"held"`
 	// AutoApply, and the last automatic apply's failure code with its time.
@@ -111,7 +131,7 @@ func ms(v int64) time.Time { return time.UnixMilli(v).UTC() }
 // adminView builds the admin's view of tenant t.
 func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdminWire, error) {
 	st := a.cp.Store()
-	out := featuredAdminWire{Tenant: t.Slug, Served: a.f != nil}
+	out := featuredAdminWire{Tenant: t.Slug, Served: a.f != nil, FeaturedOff: a.f == nil && a.catalogOn}
 	h, rows, err := st.GetTenantMCPFeatured(ctx, t.ID)
 	if err != nil {
 		return out, err
@@ -174,7 +194,7 @@ func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.f == nil {
-		writeOff(w)
+		a.off(w)
 		return
 	}
 	fetched, err := a.f.TakeIn(r.Context())
@@ -393,7 +413,7 @@ func (a featuredAPI) member(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.f == nil {
-		writeOff(w)
+		a.off(w)
 		return
 	}
 	st := a.cp.Store()

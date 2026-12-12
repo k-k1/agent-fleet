@@ -1041,6 +1041,20 @@ VERSION=<v> ./update.sh --profile <p> --region <r> --mcp-catalog off
 `params/30-ingress` on a first build from answers. A parameter directory sets `McpCatalog=off`
 in its `params/30-ingress`. Operator view:
 `guide/operate/secure/mcp.md#the-mcp-catalog`.
+
+### `McpCatalogFeatured`
+
+| Parameter | Values | CP variable it sets |
+|---|---|---|
+| `McpCatalogFeatured` | `on` (default), `off` | `off`: `AF_MCP_CATALOG_FEATURED=off`. `on` emits nothing, and the featured list is on by default |
+
+The featured list's own switch (ADR 0150 decision 4). Off, the CP does not fetch mcporigin's
+shortlist (`mcporigin.dev/v0/shortlist.json`), does not read ahead the Registry versions it lists,
+and applies nothing automatically; members see no featured list, and the rest of the catalog
+keeps working. `McpCatalog=off` wins over it. Set it with
+`update.sh --mcp-catalog-featured off`, in the same `30-ingress` deploy as `ImageTag`; later
+`update.sh` runs leave it out, so the stack keeps it.
+
 Template-size note: the template may exceed the 51,200-byte inline limit (it then goes
 through S3, see the README); `deploy/local/cfn-cp-settings-env-test.py` fails above 64 KiB.
 Keep prose here rather than in the template all the same. Write new

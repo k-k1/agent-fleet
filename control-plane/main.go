@@ -436,10 +436,10 @@ func main() {
 	cfg.mcpCatalog = mcpcatalogsrv.FromEnv()
 	cfg.mcpCatalogChecker = mcpcatalogsrv.NewChecker(mgr.store, cfg.mcpCatalog)
 	go cfg.mcpCatalogChecker.Run(context.Background())
-	cfg.mcpCatalogFeatured = mcpcatalogsrv.NewFeatured(mgr.store, cfg.mcpCatalog)
+	cfg.mcpCatalogFeatured = mcpcatalogsrv.NewFeaturedFromEnv(mgr.store, cfg.mcpCatalog)
 	// Outbound: one GET of mcporigin's /v0/shortlist.json a day per deployment (an hour after a
-	// failure), and Registry reads of the versions a new publication lists. AF_MCP_CATALOG=off
-	// makes it nil, and Run returns at once.
+	// failure), and Registry reads of the versions a new publication lists. AF_MCP_CATALOG=off or
+	// AF_MCP_CATALOG_FEATURED=off makes it nil, and Run returns at once.
 	go cfg.mcpCatalogFeatured.Run(context.Background())
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions

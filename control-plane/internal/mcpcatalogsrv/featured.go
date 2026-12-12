@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -79,6 +81,35 @@ type Featured struct {
 	// flight is closed when the fetch running on this Control Plane ends; nil when none runs.
 	// A second caller waits on it instead of fetching again.
 	flight chan struct{}
+}
+
+// envFeatured is the featured list's own switch, read as envSwitch is; the catalog's switch off
+// wins over it.
+const envFeatured = "AF_MCP_CATALOG_FEATURED"
+
+// FeaturedOn reads envFeatured: unset or empty, 1, true, on or yes is on; 0, false, off or no is
+// off; any other value is off, with a warning. Off, NewFeatured is not called, so nothing of the
+// featured list is fetched, read ahead or applied automatically, while the rest of the catalog
+// keeps working.
+func FeaturedOn() bool {
+	switch v := strings.ToLower(strings.TrimSpace(envx.Or(envFeatured, ""))); v {
+	case "", "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	default:
+		log.Printf("WARN: MCP catalog featured list off: %s=%q is neither on nor off", envFeatured, v)
+		return false
+	}
+}
+
+// NewFeaturedFromEnv is NewFeatured unless envFeatured turns the featured list off: then nil, so
+// main's Run returns at once and the routes answer as for a list turned off.
+func NewFeaturedFromEnv(st store.Store, cat Catalog) *Featured {
+	if cat == nil || !FeaturedOn() {
+		return nil
+	}
+	return NewFeatured(st, cat)
 }
 
 // NewFeatured returns the featured list of cat, nil when the catalog is off or cat cannot read
