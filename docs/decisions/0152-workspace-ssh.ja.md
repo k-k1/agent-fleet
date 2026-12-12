@@ -3,6 +3,7 @@
 [English](0152-workspace-ssh.md) | 日本語
 
 - 状態: **提案中**（2026-12-12）。判断対象は、利用を限定したプレビューを実装するかどうか。公式資料と `c5c7abbcf` 時点のコードに基づく設計。
+- Follow-ups: #6183
 - 関連: [0113](0113-member-origin-mark.ja.md)（Agent に伝えるメンバー権限）、[0122](0122-egress-gateway.ja.md)（外向き通信の制御）、[#4275](https://github.com/k-k1/agent-fleet/issues/4275)（ACP クライアントからの Agent Fleet セッション操作）。
 
 ## 背景
