@@ -105,7 +105,7 @@ func parseHostIP(s string) (netip.Addr, bool) {
 
 // Forwarding headers can only cause a refusal here. They confer no trust, so
 // inspect every hop regardless of the deployment's trusted proxy count.
-func publicDevAuthReason(r *http.Request) string {
+func devAuthRefusalReason(r *http.Request) string {
 	if _, present := r.Header["Tailscale-Funnel-Request"]; present {
 		return "Tailscale-Funnel-Request present"
 	}
@@ -127,8 +127,8 @@ func publicDevAuthReason(r *http.Request) string {
 		}
 	}
 	for _, value := range r.Header.Values("Forwarded") {
-		if forwardedHasPublicIP(value) {
-			return "public address in Forwarded"
+		if reason := forwardedDevAuthRefusal(value); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -145,7 +145,8 @@ func devAuthPublicIP(addr string) bool {
 
 // RFC 7239 separates parameters and hops with semicolons and commas outside
 // quoted values. The for and by parameters can identify clients and proxies by IP.
-func forwardedHasPublicIP(value string) bool {
+func forwardedDevAuthRefusal(value string) string {
+	const publicNode = "public address in Forwarded"
 	start := 0
 	quoted, escaped := false, false
 	for i := range len(value) {
@@ -158,12 +159,19 @@ func forwardedHasPublicIP(value string) bool {
 			quoted = !quoted
 		case !quoted && (c == ',' || c == ';'):
 			if forwardedNodeIsPublic(value[start:i]) {
-				return true
+				return publicNode
 			}
 			start = i + 1
 		}
 	}
-	return forwardedNodeIsPublic(value[start:])
+	// An unterminated quoted value can conceal a hop appended by a proxy.
+	if quoted {
+		return "unterminated quoted value in Forwarded"
+	}
+	if forwardedNodeIsPublic(value[start:]) {
+		return publicNode
+	}
+	return ""
 }
 
 func forwardedNodeIsPublic(param string) bool {

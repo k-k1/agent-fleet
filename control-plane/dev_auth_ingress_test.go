@@ -84,6 +84,8 @@ func assertPublicDevAuthCases(t *testing.T, handler http.Handler, dev bool) {
 		{name: "public Forwarded IPv6 without port", header: "Forwarded", values: []string{`for="[2001:db8::1]"`}, refused: true},
 		{name: "public Forwarded escaped quoted value", header: "Forwarded", values: []string{`for="[2001\:db8::1]"`}, refused: true},
 		{name: "public Forwarded proxy", header: "Forwarded", values: []string{`for=10.0.0.1;by=203.0.113.1`}, refused: true},
+		{name: "unterminated Forwarded node", header: "Forwarded", values: []string{`for="10.0.0.1`}, refused: true},
+		{name: "unterminated Forwarded extension", header: "Forwarded", values: []string{`note="private`}, refused: true},
 		{name: "private and obfuscated Forwarded", header: "Forwarded", values: []string{`by=10.0.0.1; for="[fd00::1]", for=_hidden, for=unknown, note="x\",for=203.0.113.2;for=203.0.113.3,y"`}},
 		{name: "public real IP", header: "X-Real-IP", values: []string{"203.0.113.1"}, refused: true},
 		{name: "public Cloudflare IP", header: "CF-Connecting-IP", values: []string{"2001:db8::1"}, refused: true},

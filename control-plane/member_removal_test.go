@@ -181,6 +181,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	}
 	send := func(method, path string) (pattern string, code int, body string) {
 		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.RemoteAddr = privateWorkspaceTestPeer
 		var auth func(*http.Request)
 		for _, f := range families {
 			if strings.HasPrefix(req.URL.Path, f.prefix) {

@@ -879,16 +879,16 @@ func mainListenerHandler(next http.Handler, mgr *manager) http.Handler {
 	return mgr.refusePublicDevAuth(withClientIP(logRequests(next)))
 }
 
-const publicDevAuthRefusal = "AUTH=dev has no authentication and refuses public requests. Use a private connection or configure AUTH=oauth or AUTH=proxy."
+const publicDevAuthRefusal = "AUTH=dev has no authentication and refuses public requests or malformed forwarding headers. Use a private connection or configure AUTH=oauth or AUTH=proxy."
 
 func (mgr *manager) refusePublicDevAuth(next http.Handler) http.Handler {
 	if mgr.authMode != "dev" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if reason := publicDevAuthReason(r); reason != "" {
+		if reason := devAuthRefusalReason(r); reason != "" {
 			mgr.publicDevAuthWarning.Do(func() {
-				log.Printf("WARNING: AUTH=dev refused a public request (%s)", reason)
+				log.Printf("WARNING: AUTH=dev refused a request (%s)", reason)
 			})
 			http.Error(w, publicDevAuthRefusal, http.StatusForbidden)
 			return

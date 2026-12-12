@@ -89,7 +89,9 @@ func TestRefusedWritesKeepSharedSessions(t *testing.T) {
 			n.Store(0)
 			read()
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest("POST", path, nil))
+			req := httptest.NewRequest("POST", path, nil)
+			req.RemoteAddr = privateWorkspaceTestPeer
+			h.ServeHTTP(rec, req)
 			if rec.Code != 401 && rec.Code != 404 {
 				t.Fatalf("%s %s: %d, want a refusal", name, path, rec.Code)
 			}
@@ -132,7 +134,9 @@ func TestPublicWritesKeepSharedSessions(t *testing.T) {
 			cfg.mgr.sessionsShare.invalidate()
 			n.Store(0)
 			read()
-			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", path, nil))
+			req := httptest.NewRequest("POST", path, nil)
+			req.RemoteAddr = privateWorkspaceTestPeer
+			h.ServeHTTP(httptest.NewRecorder(), req)
 			read()
 			if n.Load() != 1 {
 				t.Errorf("%s: public POST %s dropped the shared read (reads=%d)", name, path, n.Load())
