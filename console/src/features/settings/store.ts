@@ -117,6 +117,9 @@ interface SettingsUIStore {
   /** A member the tenant dialog should open on (an admin notification's link). The roster
    *  consumes it once the member list is loaded, then clears it. */
   tenantMemberTarget: { slug: string; userKey: string } | null;
+  // A notification that links to a tenant's section without a member (the MCP catalog's deleted
+  // version notice): the tenant to show. A new object per open, so the same slug opens again.
+  tenantSlugTarget: { slug: string } | null;
   clearTenantMemberTarget(): void;
   /** Getting-started guide modal (re-openable first-run checklist — GuideModal). */
   guideOpen: boolean;
@@ -154,6 +157,7 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   tenantOpen: false,
   tenantSection: lastTenantSection() || "signin",
   tenantMemberTarget: null,
+  tenantSlugTarget: null,
   clearTenantMemberTarget: () => set({ tenantMemberTarget: null }),
   guideOpen: false,
   previewAddPort: null,
@@ -207,10 +211,11 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
       tenantSection: section || lastTenantSection() || "signin",
       tenantOpen: true,
       tenantMemberTarget: opts?.slug && opts.userKey ? { slug: opts.slug, userKey: opts.userKey } : null,
+      tenantSlugTarget: opts?.slug && !opts.userKey ? { slug: opts.slug } : null,
     });
   },
   closeTenantSettings() {
-    set({ tenantOpen: false, tenantMemberTarget: null });
+    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null });
   },
 
   // Close-on-back comes from ui/Modal (useBackClose), like the settings dialog.

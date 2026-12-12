@@ -20,16 +20,19 @@ const (
 	// codeFeaturedNone: there is no publication to apply, or no list held to apply
 	// automatically over (the first list is always applied by an admin).
 	codeFeaturedNone = "mcp_catalog_featured_none"
+	// codeFeaturedOff: the catalog is on but the featured list is turned off on this deployment
+	// (AF_MCP_CATALOG_FEATURED).
+	codeFeaturedOff = "mcp_catalog_featured_off"
 )
 
 // featuredViewDeadline bounds the member's view, the Registry reads included.
 const featuredViewDeadline = 30 * time.Second
 
-// RegisterFeatured adds the featured list's routes. f nil is the catalog off: the member's
-// route answers mcp_catalog_off, an admin still reads and applies what is held, and a take-in
-// fetches nothing.
-func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured) {
-	a := featuredAPI{cp: cp, f: f}
+// RegisterFeatured adds the featured list's routes. f nil is the catalog off, or with catalogOn
+// the featured list alone off: the member's route and a take-in answer mcp_catalog_off or
+// mcp_catalog_featured_off, and an admin still reads and applies what is held.
+func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured, catalogOn bool) {
+	a := featuredAPI{cp: cp, f: f, catalogOn: catalogOn}
 	mux.HandleFunc("GET /api/mcp-catalog/featured", a.member)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-featured", a.get)
 	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch", a.takeIn)
@@ -40,6 +43,19 @@ func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured) {
 type featuredAPI struct {
 	cp CP
 	f  *Featured
+	// catalogOn tells which switch made f nil: false is the catalog off (AF_MCP_CATALOG), true
+	// the featured list alone (AF_MCP_CATALOG_FEATURED).
+	catalogOn bool
+}
+
+// off answers a route that needs the featured service while it is nil, naming the switch that
+// is off.
+func (a featuredAPI) off(w http.ResponseWriter) {
+	if a.catalogOn {
+		writeAPIErr(w, &APIError{http.StatusNotFound, codeFeaturedOff, "the featured list is not enabled on this deployment"})
+		return
+	}
+	writeOff(w)
 }
 
 func (a featuredAPI) clock() time.Time {
@@ -52,8 +68,12 @@ func (a featuredAPI) clock() time.Time {
 // featuredAdminWire is the admin's view of the tenant's featured list.
 type featuredAdminWire struct {
 	Tenant string `json:"tenant"`
-	// Served is whether this deployment has the catalog on: off, nothing is fetched.
+	// Served is whether this deployment fetches and serves the featured list: off, nothing is
+	// fetched or applied automatically, and members see none.
 	Served bool `json:"served"`
+	// FeaturedOff is set when the catalog is on but the featured list alone is turned off
+	// (AF_MCP_CATALOG_FEATURED); Served is then false too.
+	FeaturedOff bool `json:"featuredOff,omitempty"`
 	// Held is the list the tenant holds, nil while none was applied.
 	Held *featuredHeldWire `json:"held"`
 	// AutoApply, and the last automatic apply's failure code with its time.
@@ -68,7 +88,18 @@ type featuredAdminWire struct {
 	// Changes is then the change set an apply makes, computed now.
 	Pending bool                        `json:"pending"`
 	Changes *mcpcatalog.FeaturedChanges `json:"changes,omitempty"`
+	// TakeIn is set on the take-in's answer only: what the call did (takeIn* below).
+	TakeIn string `json:"takeIn,omitempty"`
 }
+
+// The take-in's outcomes: an upstream attempt that stored or kept the copy, one that failed
+// (recorded as Fetch.Error), or none, because the copy is under an hour old or a fetch started
+// within the deployment-wide gap (or ran on this Control Plane, which the call waited for).
+const (
+	takeInFetched = "fetched"
+	takeInFailed  = "failed"
+	takeInNotDue  = "not-due"
+)
 
 // featuredHeldWire is the list held. GeneratedAt is when mcporigin made the publication,
 // AppliedAt when it was applied here, and each remote's readAt when mcporigin read it: three
@@ -100,7 +131,7 @@ func ms(v int64) time.Time { return time.UnixMilli(v).UTC() }
 // adminView builds the admin's view of tenant t.
 func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdminWire, error) {
 	st := a.cp.Store()
-	out := featuredAdminWire{Tenant: t.Slug, Served: a.f != nil}
+	out := featuredAdminWire{Tenant: t.Slug, Served: a.f != nil, FeaturedOff: a.f == nil && a.catalogOn}
 	h, rows, err := st.GetTenantMCPFeatured(ctx, t.ID)
 	if err != nil {
 		return out, err
@@ -163,10 +194,11 @@ func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.f == nil {
-		writeOff(w)
+		a.off(w)
 		return
 	}
-	if _, err := a.f.TakeIn(r.Context()); err != nil {
+	fetched, err := a.f.TakeIn(r.Context())
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -174,6 +206,14 @@ func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
+	}
+	switch {
+	case !fetched:
+		out.TakeIn = takeInNotDue
+	case out.Fetch != nil && out.Fetch.Error != "":
+		out.TakeIn = takeInFailed
+	default:
+		out.TakeIn = takeInFetched
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -310,13 +350,35 @@ type featuredMemberWire struct {
 	// LeftOut counts the listed remotes not shown: the version is deleted or gone, or has no
 	// streamable-http remote at the listed index any more.
 	LeftOut int `json:"leftOut"`
+	// Unmatched counts the listed remotes not shown because the held verdict no longer
+	// describes what the Registry answers: this deployment reads another registry, or the
+	// remote at that index has another URL now. A recommendation is never shown for a remote
+	// it was not made for.
+	Unmatched int `json:"unmatched"`
+}
+
+// featuredListedWire is how mcporigin's shortlist listed the remote: the held verdict, shown
+// dated by its publication and apart from the badge, which is the current one. It is given only
+// while it describes the remote the Registry answers now (the same registry and URL).
+type featuredListedWire struct {
+	Tier          string                 `json:"tier"`
+	RelativeTo    *mcpcatalog.RelativeTo `json:"relativeTo,omitempty"`
+	UnconfirmedBy string                 `json:"unconfirmedBy,omitempty"`
+	WarningBy     string                 `json:"warningBy,omitempty"`
+	PublishedAt   time.Time              `json:"publishedAt"`
+	ReadAt        *time.Time             `json:"readAt,omitempty"`
 }
 
 // featuredItemWire is one listed remote. Unavailable: its version could not be read now; Remote
 // is then nil and the entry shows the listed name and title only.
 type featuredItemWire struct {
-	Name          string `json:"name"`
-	Version       string `json:"version"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	// RemoteIndex is the listed remote's index: with name and version, the item's identity, as a
+	// list can name several remotes of one version.
+	RemoteIndex int `json:"remoteIndex"`
+	// Official is false when the deployment reads another registry than the official one.
+	Official      bool   `json:"official"`
 	Title         string `json:"title,omitempty"`
 	Description   string `json:"description,omitempty"`
 	WebsiteURL    string `json:"websiteUrl,omitempty"`
@@ -326,9 +388,19 @@ type featuredItemWire struct {
 	// OverBound: the remote exists in its version but is over the display bounds (a URL
 	// longer than the search shows); Remote is nil. Not counted in LeftOut, which is for
 	// remotes that are gone.
-	OverBound bool        `json:"overBound,omitempty"`
-	Remote    *remoteWire `json:"remote,omitempty"`
+	OverBound bool                `json:"overBound,omitempty"`
+	Remote    *remoteWire         `json:"remote,omitempty"`
+	Listed    *featuredListedWire `json:"listed,omitempty"`
 }
+
+// featuredOutcome is what the member's view does with a listed remote.
+type featuredOutcome int
+
+const (
+	featuredShown featuredOutcome = iota
+	featuredLeftOut
+	featuredUnmatched
+)
 
 // member (GET /api/mcp-catalog/featured) is the tenant's held list, each remote read from its
 // exact Registry version and index: never a later version. A deleted or missing version, or an
@@ -341,7 +413,7 @@ func (a featuredAPI) member(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.f == nil {
-		writeOff(w)
+		a.off(w)
 		return
 	}
 	st := a.cp.Store()
@@ -371,39 +443,54 @@ func (a featuredAPI) member(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	reads := a.f.versions.getAll(ctx, l)
 	for _, fr := range l.Remotes {
-		item, shown := featuredItem(p, l, fr, reads[versionKey(fr.Name, fr.Version)])
-		if !shown {
+		item, outcome := featuredItem(p, l, fr, reads[versionKey(fr.Name, fr.Version)])
+		switch outcome {
+		case featuredLeftOut:
 			out.LeftOut++
-			continue
+		case featuredUnmatched:
+			out.Unmatched++
+		default:
+			out.Items = append(out.Items, item)
 		}
-		out.Items = append(out.Items, item)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// featuredItem is fr as the member sees it, from rd, the read of its exact version; shown is
-// false for a remote left out.
-func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.FeaturedRemote, rd versionRead) (featuredItemWire, bool) {
-	item := featuredItemWire{Name: fr.Name, Version: fr.Version, Title: fr.Title}
+// featuredItem is fr as the member sees it, from rd, the read of its exact version, and whether
+// it is shown, left out (gone) or unmatched (the held verdict is not about this remote).
+func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.FeaturedRemote, rd versionRead) (featuredItemWire, featuredOutcome) {
+	item := featuredItemWire{Name: fr.Name, Version: fr.Version, RemoteIndex: fr.RemoteIndex, Title: fr.Title}
 	if rd.failed {
 		item.Unavailable = true
-		return item, true
+		return item, featuredShown
 	}
 	s := rd.server
+	item.Official = s.Official
 	if !rd.found || s.Status == mcpcatalog.StatusDeleted {
-		return item, false
+		return item, featuredLeftOut
 	}
 	var rem *mcpcatalog.RegistryRemote
 	if i, ok := rd.remoteAt[fr.RemoteIndex]; ok {
 		rem = &s.Remotes[i]
 	}
+	// The source first: mcporigin's verdicts are about the official Registry's entries, so a
+	// replacement registry's entry of the same name and version is never shown as listed, whatever
+	// its remotes are.
+	if !s.Official {
+		if rem == nil && !rd.overBound[fr.RemoteIndex] {
+			return item, featuredLeftOut
+		}
+		return item, featuredUnmatched
+	}
 	if rem == nil {
 		if rd.overBound[fr.RemoteIndex] {
-			item.Title, item.Status = s.Title, string(s.Status)
+			// The remote's URL is over the display bounds, so it cannot be compared with the one the
+			// verdict names: shown with the listed title only, as one that cannot be checked here.
+			item.Status = string(s.Status)
 			item.OverBound = true
-			return item, true
+			return item, featuredShown
 		}
-		return item, false
+		return item, featuredLeftOut
 	}
 	item.Title, item.Description, item.WebsiteURL = s.Title, s.Description, s.WebsiteURL
 	item.Status, item.StatusMessage = string(s.Status), s.StatusMessage
@@ -418,9 +505,19 @@ func featuredItem(p mcpcatalog.Policy, l mcpcatalog.FeaturedList, fr mcpcatalog.
 		},
 		HeadersOmitted: rd.headersOmitted,
 	}
+	// A held verdict that Join does not attach (another registry, or another URL at that index
+	// now) recommends a remote it was not made for: such an item is not shown.
+	if sv.Verdict(*rem) == nil {
+		return item, featuredUnmatched
+	}
+	// The listing is shown apart from the badge: the badge is decided by the version's current
+	// status (a deprecated version is never Official), and so is whether it can be added, while
+	// the listing says, dated, what mcporigin published about this same remote.
+	item.Listed = &featuredListedWire{Tier: string(fr.Tier), RelativeTo: fr.RelativeTo, UnconfirmedBy: fr.UnconfirmedBy,
+		WarningBy: fr.WarningBy, PublishedAt: l.GeneratedAt, ReadAt: fr.ReadAt}
 	rw := remoteAnswer(p, sv, *rem)
 	item.Remote = &rw
-	return item, true
+	return item, featuredShown
 }
 
 // heldVerdict is the verdict a held remote keeps. The list keeps the issuer's host only (the

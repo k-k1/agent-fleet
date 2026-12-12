@@ -155,7 +155,7 @@ func cpContractFamilies() []contractFamily {
 			tsName:  "TenantServer",
 			tsKeys: keySet("id", "name", "label", "transport", "url", "headers", "targets",
 				"kinds", "timeoutMs", "enabled", "user_secret", "auth", "oauth_client", "scopes", "elicitation", "group_label",
-				"daily_call_limit", "revision", "created_by", "updated_at"),
+				"daily_call_limit", "revision", "created_by", "updated_at", "catalog_ref", "catalog_issuer_pending"),
 			tsOnly: map[string]string{},
 			goOnly: map[string]string{
 				"tenant_slug": "Gap: it returns which tenant the setting belongs to, but the Console's TenantServer does not declare it.",
@@ -220,6 +220,7 @@ var mcpServerBinding = map[string]string{
 	"UserSecret": "user_secret", "Auth": "auth", "OAuthClient": "oauth_client", "Scopes": "scopes",
 	"Elicitation": "elicitation", "GroupLabel": "group_label", "DailyCallLimit": "daily_call_limit", "Revision": "revision",
 	"CreatedBy": "created_by", "CreatedAt": "created_at", "UpdatedAt": "updated_at",
+	"CatalogRef": "catalog_ref", "CatalogIssuerPending": "catalog_issuer_pending",
 }
 
 var tenantIdPBinding = map[string]string{

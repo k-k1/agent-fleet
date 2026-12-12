@@ -106,8 +106,9 @@ type config struct {
 	// mcpCatalogChecker its daily status check, run by main and woken by the routes.
 	mcpCatalog        mcpcatalogsrv.Catalog
 	mcpCatalogChecker *mcpcatalogsrv.Checker
-	// mcpCatalogFeatured is the featured list (ADR 0150 decision 4). Its Run is not started
-	// yet: the daily fetch is switched on with the Console that shows the list.
+	// mcpCatalogFeatured is the featured list (ADR 0150 decision 4), run by main: the daily fetch
+	// of mcporigin's shortlist and the tenants' automatic apply. nil, and not run, with the
+	// catalog off.
 	mcpCatalogFeatured *mcpcatalogsrv.Featured
 }
 
@@ -435,7 +436,11 @@ func main() {
 	cfg.mcpCatalog = mcpcatalogsrv.FromEnv()
 	cfg.mcpCatalogChecker = mcpcatalogsrv.NewChecker(mgr.store, cfg.mcpCatalog)
 	go cfg.mcpCatalogChecker.Run(context.Background())
-	cfg.mcpCatalogFeatured = mcpcatalogsrv.NewFeatured(mgr.store, cfg.mcpCatalog)
+	cfg.mcpCatalogFeatured = mcpcatalogsrv.NewFeaturedFromEnv(mgr.store, cfg.mcpCatalog)
+	// Outbound: one GET of mcporigin's /v0/shortlist.json a day per deployment (an hour after a
+	// failure), and Registry reads of the versions a new publication lists. AF_MCP_CATALOG=off or
+	// AF_MCP_CATALOG_FEATURED=off makes it nil, and Run returns at once.
+	go cfg.mcpCatalogFeatured.Run(context.Background())
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions
 	// (tier 1) and stops cold workspaces (tier 2).
@@ -795,6 +800,9 @@ func main() {
 		signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 		sig := <-sigc
 		stopDiskRefresh()
+		// The featured list's fetch and Registry reads end with the process, not after it:
+		// cancelled here, waited on briefly.
+		cfg.mcpCatalogFeatured.Shutdown(5 * time.Second)
 		// Provided routes stop admitting and let admitted calls finish (bounded) before exit.
 		drainProvidedRoutes()
 		code := 130

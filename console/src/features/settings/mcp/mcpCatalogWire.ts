@@ -352,3 +352,135 @@ export const catalogServers = (servers: readonly McpServer[]): McpServer[] =>
 /** The catalog definitions the daily check follows: a lost reference is no longer checked. */
 export const checkedCatalogServers = (servers: readonly McpServer[]): McpServer[] =>
   catalogServers(servers).filter((s) => !s.catalogRef?.lost);
+
+// --- Tenant distribution (ADR 0150 decisions 5 and 6) ------------------------------------------
+
+/** How the issuer the connection test selected compares with what mcporigin observed. */
+export interface IssuerCheck {
+  comparison: IssuerComparison | string;
+  observedIssuer?: string;
+  observedAt?: string;
+}
+
+/** POST api/admin/tenants/{slug}/mcp-catalog/distribute. A new definition takes defName and
+ *  targets; an adoption takes adoptId and nothing of the definition's own. */
+export interface DistributeRequest {
+  name: string;
+  version: string;
+  remoteIndex: number;
+  defName?: string;
+  label?: string;
+  targets?: { assistant: boolean; session: boolean };
+  adoptId?: string;
+  confirm?: string;
+}
+
+export interface DistributedServer {
+  id: string;
+  name: string;
+  revision: number;
+  url: string;
+  auth?: string;
+  catalogRef: CatalogRef;
+}
+
+export interface DistributeAnswer {
+  server: DistributedServer;
+  probe?: ProbeResult;
+  issuerCheck?: IssuerCheck;
+  badge?: CatalogBadge;
+  adopted?: boolean;
+  egress?: EgressProposal[];
+}
+
+/** A refusal of the distribution or the issuer confirmation. The 409 mcp_catalog_confirm also
+ *  carries what the confirmation is about: the reference it writes, as read and tested for it, and
+ *  for an adoption or an issuer confirmation the pin now. */
+export interface CatalogConfirmRefusal {
+  error: { code?: string; message?: string; probe?: ProbeResult };
+  confirm?: { badge: string; reason: string; token: string };
+  badge?: CatalogBadge;
+  issuer?: string;
+  target?: CatalogRef;
+  pinned?: CatalogRef;
+  issuerCheck?: IssuerCheck;
+  probe?: ProbeResult;
+}
+
+/** The answer of POST api/admin/tenants/{slug}/mcp-servers/{id}/catalog-issuer. */
+export interface IssuerConfirmAnswer {
+  server: DistributedServer;
+  probe?: ProbeResult;
+  badge?: CatalogBadge;
+  issuerCheck?: IssuerCheck;
+}
+
+/** Why an administrator cannot distribute a remote, or null when they may try: anything the
+ *  Registry still offers, a Warning included (decision 6), except a deleted version, a verdict
+ *  about another URL (the distribution refuses it), and what a tenant definition cannot carry (URL
+ *  variables, declared or omitted headers). Read from the remote's own fields, not only from
+ *  notAddable: that names the member's first reason, and a Warning or the policy can hide the
+ *  administrator's. The Control Plane decides again on fresh reads. */
+export type DistributeBlocker = "deleted" | "verdict-url" | "variables" | "headers";
+export function distributeBlocker(
+  e: Pick<CatalogEntry, "status">,
+  r: Pick<CatalogRemote, "hasVariables" | "headers" | "headersOmitted" | "notAddable">,
+): DistributeBlocker | null {
+  if (e.status === "deleted" || r.notAddable === "deleted") return "deleted";
+  if (r.notAddable === "verdict-url") return "verdict-url";
+  if (r.hasVariables || r.notAddable === "variables") return "variables";
+  if ((r.headers && r.headers.length > 0) || r.headersOmitted || r.notAddable === "headers") return "headers";
+  return null;
+}
+
+export const distributable = (
+  e: Pick<CatalogEntry, "status">,
+  r: Pick<CatalogRemote, "hasVariables" | "headers" | "headersOmitted" | "notAddable">,
+): boolean => distributeBlocker(e, r) === null;
+
+/** One part of a confirmation's reason, as the Console words it. */
+export type ReasonPart =
+  | { kind: "badge"; badge: string }
+  | { kind: "warning"; facts: string[] }
+  | { kind: "issuer-host" }
+  | { kind: "issuer-moved" };
+
+/** The parts of a confirmation's reason (distribute.go confirmationFor): the badge that asks for
+ *  it, a Warning's failed facts, an issuer on another host than mcporigin observed, and an issuer
+ *  that moves. The issuers themselves are shown from the target and the pin, not from the reason,
+ *  which names them only by host and hash. */
+export function reasonParts(reason: string): ReasonPart[] {
+  const out: ReasonPart[] = [];
+  for (const p of reason.split(";")) {
+    if (!p) continue;
+    if (p.startsWith("warning:")) out.push({ kind: "warning", facts: p.slice("warning:".length).split(",").filter(Boolean) });
+    else if (p.startsWith("issuer-host:")) out.push({ kind: "issuer-host" });
+    else if (p.startsWith("issuer-moved:")) out.push({ kind: "issuer-moved" });
+    else out.push({ kind: "badge", badge: p });
+  }
+  return out;
+}
+
+/** The status entries of the tenant's pinned definitions, by definition id. */
+export function statusById(st: CatalogStatus | null | undefined): Map<string, CatalogRefStatus> {
+  return new Map((st?.refs ?? []).map((r) => [r.id, r]));
+}
+
+/** The status read for a definition, only while it is about the pin the row holds now: after an
+ *  adoption (here or elsewhere) the last read is about another version until it is read again, and
+ *  an action from it would target the wrong one. */
+export function statusForPin(
+  st: CatalogRefStatus | undefined,
+  ref: Pick<CatalogRef, "name" | "version" | "remoteIndex"> | undefined,
+): CatalogRefStatus | undefined {
+  if (!st || !ref) return undefined;
+  return st.name === ref.name && st.version === ref.version && st.remoteIndex === ref.remoteIndex ? st : undefined;
+}
+
+/** The newer version an administrator can adopt: not deleted, and still with a remote at the
+ *  pinned index (a version that dropped it is answered change "gone" with no remote, and the
+ *  adoption would be refused). */
+export function adoptable(st: CatalogRefStatus | undefined): NewerVersion | undefined {
+  const n = st?.newer;
+  return n && n.status !== "deleted" && n.remote ? n : undefined;
+}

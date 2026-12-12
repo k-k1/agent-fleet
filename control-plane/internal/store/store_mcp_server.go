@@ -60,7 +60,8 @@ type MCPServerRow struct {
 	LimitRevision int64
 	// Catalog is the definition's MCP catalog reference (ADR 0150 decision 6), Registry "" for
 	// none. Only CreateMCPServers writes it; UpdateMCPServerSaved never takes it from the caller
-	// and refuses a save that changes the URL, the auth or the OAuth issuer of a row that has one
+	// and refuses a save that changes the URL, the auth, the member-credential choice (UserSecret)
+	// or the OAuth issuer of a row that has one
 	// (ErrMCPServerCatalogPinned), except a client issuer set to exactly the pin's or cleared.
 	// AdoptMCPServerCatalog moves all of them at once.
 	Catalog              MCPServerCatalog
@@ -107,8 +108,9 @@ type MCPServerStore interface {
 // ErrMCPServerNameTaken means another definition in the tenant uses the name, ignoring case.
 var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
 
-// ErrMCPServerCatalogPinned means the save would change the URL, the auth or the OAuth issuer of a
-// definition the MCP catalog pinned: what its reference describes. It is removed and added again.
+// ErrMCPServerCatalogPinned means the save would change the URL, the auth, the member-credential
+// choice or the OAuth issuer of a definition the MCP catalog pinned: what its reference describes
+// and who holds its credential. It is removed and added again.
 var ErrMCPServerCatalogPinned = errors.New("MCP server definition is pinned by the catalog")
 
 // ErrMCPServerNotFound means the definition is not in the tenant.
@@ -419,15 +421,16 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 	// A catalog reference is never cleared here: the Agent keeps a pin when a definition arrives at
 	// the same URL without one (an older or incomplete answer), so a reference the CP dropped while
 	// the URL stayed would leave the Agent on the old pin and the bridge on the loose rules. A save
-	// that would move what the pin describes (the URL as stored, the auth, the OAuth issuer) is
+	// that would move what the pin describes (the URL as stored, the auth, the OAuth issuer) or who
+	// holds the credential (the member-credential choice, which the Console locks with them) is
 	// refused instead: the administrator adopts another version through the catalog, or removes
 	// the definition and adds it again. A client registered at exactly the pinned issuer, or none,
 	// keeps the pin's server: the bridge serves only a client at the pin.
 	var pinned int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND catalog_registry<>''
-		   AND (url<>? OR auth<>? OR (oauth_issuer<>? AND ?<>'' AND ?<>catalog_issuer))`,
-		m.TenantID, m.ID, m.URL, m.Auth, m.OAuthIssuer, m.OAuthIssuer, m.OAuthIssuer).Scan(&pinned); err != nil {
+		   AND (url<>? OR auth<>? OR user_secret<>? OR (oauth_issuer<>? AND ?<>'' AND ?<>catalog_issuer))`,
+		m.TenantID, m.ID, m.URL, m.Auth, b2i(m.UserSecret), m.OAuthIssuer, m.OAuthIssuer, m.OAuthIssuer).Scan(&pinned); err != nil {
 		return saved, err
 	}
 	if pinned != 0 {

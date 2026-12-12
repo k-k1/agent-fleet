@@ -515,8 +515,8 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
   }
   // An admin notice (ADR 0150, #6081 part 5b): the daily check found a catalog version that the
   // tenant's definitions are pinned to deleted from the Registry, or gone ("missing"). The payload
-  // names up to 20 of those definitions and counts them all. It opens nothing yet: the row is the
-  // notice.
+  // names up to 20 of those definitions and counts them all. It opens the tenant's MCP servers
+  // (store.ts).
   if (n.kind === "mcp-catalog-version-deleted") {
     const entry = `${typeof n.payload.name === "string" ? n.payload.name : "?"} ${typeof n.payload.version === "string" ? n.payload.version : ""}`.trim();
     const servers = Array.isArray(n.payload.servers)

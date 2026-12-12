@@ -1,9 +1,10 @@
 // The catalog's pure rules: which results the list shows before "show all", the definition name an
-// add suggests, the header values it sends, and the notices a definition's row shows.
+// add suggests, the header values it sends, the notices a definition's row shows, and what an
+// administrator may distribute and how a confirmation's reason reads.
 import { describe, expect, it } from "vitest";
 import { NAME_RE } from "./mcpWire.ts";
 import type { McpServer } from "./mcpWire.ts";
-import { catalogNotes, catalogServers, headerValues, maskValues, refusalProbe, shownEntries, shownRemotes, suggestDefName } from "./mcpCatalogWire.ts";
+import { catalogNotes, catalogServers, distributable, headerValues, maskValues, reasonParts, refusalProbe, shownEntries, shownRemotes, statusById, suggestDefName } from "./mcpCatalogWire.ts";
 import type { CatalogEntry, CatalogRef, CatalogRefStatus, CatalogRemote, CatalogSearch } from "./mcpCatalogWire.ts";
 
 const remote = (index: number, hidden: boolean): CatalogRemote => ({
@@ -122,5 +123,36 @@ describe("catalogServers", () => {
       { ...base, id: "c", name: "c", origin: "tenant", catalogRef: { registry: "r", name: "n", version: "v", remoteIndex: 0, url: "u" } },
     ];
     expect(catalogServers(servers).map((s) => s.id)).toEqual(["a"]);
+  });
+});
+
+describe("tenant distribution", () => {
+  const remote = { hasVariables: false, headers: undefined, notAddable: undefined } as const;
+
+  it("lets an administrator distribute a Warning or a policy refusal, never a deleted version, variables or headers", () => {
+    expect(distributable({ status: "active" }, { ...remote, notAddable: "warning" })).toBe(true);
+    expect(distributable({ status: "active" }, { ...remote, notAddable: "policy" })).toBe(true);
+    expect(distributable({ status: "deprecated" }, remote)).toBe(true);
+    expect(distributable({ status: "deleted" }, remote)).toBe(false);
+    expect(distributable({ status: "active" }, { ...remote, notAddable: "deleted" })).toBe(false);
+    expect(distributable({ status: "active" }, { ...remote, hasVariables: true })).toBe(false);
+    expect(distributable({ status: "active" }, { ...remote, headers: [{ name: "X-Key", isRequired: true, isSecret: true }] })).toBe(false);
+    expect(distributable({ status: "active" }, { ...remote, notAddable: "headers" })).toBe(false);
+  });
+
+  it("reads a confirmation's reason into its parts", () => {
+    expect(reasonParts("third-party;issuer-host:auth.example.com,ab12;issuer-moved:a,1>b,2")).toEqual([
+      { kind: "badge", badge: "third-party" },
+      { kind: "issuer-host" },
+      { kind: "issuer-moved" },
+    ]);
+    expect(reasonParts("warning:issuer,lookalike")).toEqual([{ kind: "warning", facts: ["issuer", "lookalike"] }]);
+    expect(reasonParts("")).toEqual([]);
+  });
+
+  it("indexes the tenant status by definition id", () => {
+    const m = statusById({ refs: [{ id: "a", name: "n", version: "1", remoteIndex: 0, state: "checked" }] });
+    expect(m.get("a")?.state).toBe("checked");
+    expect(statusById(null).size).toBe(0);
   });
 });

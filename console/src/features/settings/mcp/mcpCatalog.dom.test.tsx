@@ -48,7 +48,8 @@ let tab: { closed: boolean; close: ReturnType<typeof vi.fn>; location: { href: s
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   calls.length = 0;
-  replies = {};
+  // The catalog also reads the tenant's featured list; none is held unless a test says so.
+  replies = { "GET api/mcp-catalog/featured": () => ({ policy: "official", policyIsDefault: true, held: false, items: [], leftOut: 0 }) };
   confirms.length = 0;
   confirmAnswer.value = true;
   toasts.length = 0;
@@ -142,7 +143,7 @@ const entryEl = (name: string) => document.querySelector(`[data-entry="${name}"]
 describe("the catalog search", () => {
   it("sends the query encoded, and shows the tenant's policy, saying it is the default", async () => {
     await searchFor("notion & co");
-    expect(calls[0].path).toBe("api/mcp-catalog/search?q=notion%20%26%20co");
+    expect(calls.filter((c) => c.path.startsWith("api/mcp-catalog/search"))[0].path).toBe("api/mcp-catalog/search?q=notion%20%26%20co");
     expect(document.querySelector('[data-testid="mcp-catalog-policy"]')!.textContent).toContain("Official only");
     expect(document.querySelector('[data-testid="mcp-catalog-policy"]')!.textContent).toContain("the default");
   });

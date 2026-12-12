@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -68,10 +70,46 @@ type Featured struct {
 	// fetchBudget is featuredFetchBudget; tests shorten it.
 	fetchBudget time.Duration
 
+	// life is the service's lifetime: every upstream read and the writes that record it derive
+	// from it, never from a caller, so an admin or member who leaves cancels nothing, and
+	// Shutdown cancels it all. work counts what runs on it: fetches and read-aheads.
+	life context.Context
+	stop context.CancelFunc
+	work sync.WaitGroup
+
 	mu sync.Mutex
 	// flight is closed when the fetch running on this Control Plane ends; nil when none runs.
 	// A second caller waits on it instead of fetching again.
 	flight chan struct{}
+}
+
+// envFeatured is the featured list's own switch, read as envSwitch is; the catalog's switch off
+// wins over it.
+const envFeatured = "AF_MCP_CATALOG_FEATURED"
+
+// FeaturedOn reads envFeatured: unset or empty, 1, true, on or yes is on; 0, false, off or no is
+// off; any other value is off, with a warning. Off, NewFeatured is not called, so nothing of the
+// featured list is fetched, read ahead or applied automatically, while the rest of the catalog
+// keeps working.
+func FeaturedOn() bool {
+	switch v := strings.ToLower(strings.TrimSpace(envx.Or(envFeatured, ""))); v {
+	case "", "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	default:
+		log.Printf("WARN: MCP catalog featured list off: %s=%q is neither on nor off", envFeatured, v)
+		return false
+	}
+}
+
+// NewFeaturedFromEnv is NewFeatured unless envFeatured turns the featured list off: then nil, so
+// main's Run returns at once and the routes answer as for a list turned off.
+func NewFeaturedFromEnv(st store.Store, cat Catalog) *Featured {
+	if cat == nil || !FeaturedOn() {
+		return nil
+	}
+	return NewFeatured(st, cat)
 }
 
 // NewFeatured returns the featured list of cat, nil when the catalog is off or cat cannot read
@@ -86,15 +124,59 @@ func NewFeatured(st store.Store, cat Catalog) *Featured {
 
 func newFeatured(st featuredStore, src shortlistSource,
 	version func(ctx context.Context, name, version string) (mcpcatalog.RegistryServer, error), now func() time.Time) *Featured {
-	return &Featured{st: st, src: src, now: now, versions: newVersionCache(version, now), fetchBudget: featuredFetchBudget}
+	life, stop := context.WithCancel(context.Background())
+	vc := newVersionCache(version, now)
+	vc.life = life
+	return &Featured{st: st, src: src, now: now, versions: vc, fetchBudget: featuredFetchBudget, life: life, stop: stop}
+}
+
+// Shutdown cancels everything the service runs (the Run loop and the tick in progress, its
+// store reads and auto-apply writes included, a fetch, the read-ahead and the Registry reads
+// members' views started) and waits up to wait for it to end. A nil *Featured returns at once. After it, Run returns and nothing new starts upstream.
+func (f *Featured) Shutdown(wait time.Duration) {
+	if f == nil {
+		return
+	}
+	// Cancelled under both locks that admit new work (a fetch under f.mu, a read under the
+	// cache's mu), so nothing is added to a wait group after the wait below has begun.
+	f.mu.Lock()
+	f.versions.mu.Lock()
+	f.stop()
+	f.versions.mu.Unlock()
+	f.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		f.work.Wait()
+		f.versions.flying.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+		log.Printf("mcp catalog featured: shutdown: work still running after %s", wait)
+	}
 }
 
 // Run fetches when a fetch is due and applies the copy for the tenants that apply
-// automatically, every featuredTick until ctx ends. A nil *Featured returns at once.
+// automatically, every featuredTick until ctx ends or Shutdown. A nil *Featured returns at once.
+// Each tick runs on ctx cancelled by either, so Shutdown also stops a store read or a tenant
+// write in progress, and waits for Run to return.
 func (f *Featured) Run(ctx context.Context) {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	if f.life.Err() != nil {
+		f.mu.Unlock()
+		return
+	}
+	f.work.Add(1)
+	f.mu.Unlock()
+	defer f.work.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unhook := context.AfterFunc(f.life, cancel)
+	defer unhook()
 	t := time.NewTicker(featuredTick)
 	defer t.Stop()
 	for {
@@ -117,6 +199,9 @@ func (f *Featured) tick(ctx context.Context) {
 		if _, err := f.fetch(ctx); err != nil {
 			log.Printf("mcp catalog featured: fetch: %v", err)
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	f.autoApply(ctx)
 }
@@ -176,19 +261,25 @@ func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
 		}
 		return false, nil
 	}
+	if f.life.Err() != nil {
+		f.mu.Unlock()
+		return false, nil
+	}
 	ch := make(chan struct{})
 	f.flight = ch
+	f.work.Add(1)
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
 		f.flight = nil
 		f.mu.Unlock()
 		close(ch)
+		f.work.Done()
 	}()
 
-	// Detached: an admin who leaves does not cancel the fetch that the others wait on, nor
-	// leave its outcome unrecorded.
-	base := context.WithoutCancel(ctx)
+	// The service's lifetime, not the caller's: an admin who leaves does not cancel the fetch
+	// that the others wait on, nor leave its outcome unrecorded; a shutdown cancels it.
+	base := f.life
 	lctx, lcancel := context.WithTimeout(base, featuredLeaseBudget)
 	ok, err := f.st.AcquireCPLease(lctx, featuredLease, store.NewID(), featuredFetchGap)
 	lcancel()
@@ -211,7 +302,11 @@ func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
 		return true, err
 	}
 	if out == store.MCPShortlistStored {
-		go f.versions.warm(l)
+		f.work.Add(1)
+		go func() {
+			defer f.work.Done()
+			f.versions.warm(l)
+		}()
 	}
 	return true, nil
 }
