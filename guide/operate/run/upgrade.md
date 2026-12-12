@@ -143,18 +143,18 @@ What a deployment administrator should know about automatic refresh:
 
 ### Before relying on definitions from the MCP catalog
 
-A tenant definition distributed from the MCP catalog is pinned to the Registry entry's URL and sign-in server ([What a definition from the catalog keeps](../../admin/mcp-distribute.md#what-a-definition-from-the-catalog-keeps)). Only an Agent from a release that brings that pinning keeps to it. An Agent on an older image is not refused: it treats a pinned definition as an ordinary tenant definition, and its sign-ins are not held to the pinned server. So does every Agent after a rollback of the Control Plane to a release without the pinning.
+A tenant definition distributed from the MCP catalog is pinned to the Registry entry's URL and sign-in server ([What a definition from the catalog keeps](../../admin/mcp-distribute.md#what-a-definition-from-the-catalog-keeps)). Only an Agent from this release or later keeps to that pin. An older Agent treats a pinned definition as an ordinary tenant definition: its sign-ins are not held to the pinned server, and it can keep renewing at an old one for as long as that server accepts its refresh token.
 
-Until those workspaces are restarted, either accept that, or keep the catalog off (`AF_MCP_CATALOG=off`, [The MCP catalog](../secure/mcp.md#the-mcp-catalog)) and turn it on once they are. To tell whether any remain:
+The upgrade order stays as above: the Control Plane first, then each workspace at its next start. Before relying on pinned definitions, **stop and start every running workspace whose Agent is older than this release**, or keep the catalog off (`AF_MCP_CATALOG=off`, [The MCP catalog](../secure/mcp.md#the-mcp-catalog)) until they have been restarted. A stopped workspace takes the new image at its next start and needs nothing.
 
-| Where | How |
+To tell whether any remain, compare the image a running workspace was started from, or the output of `workspace-agent --version` inside it, with this release. These point at candidates, but do not read the Agent's version:
+
+| Where | What it shows |
 |---|---|
-| Any deployment | The "**Restart needed**" badge on a running workspace in the Console. |
-| ECS | `update.sh` lists the workspaces still on the old image ([Lists the workspaces still on the old image](../aws-ecs/upgrade.md#lists-the-workspaces-still-on-the-old-image)). |
-| Kubernetes | The Console marks the workspaces still on an older image as stale ([Upgrade the CP](../kubernetes/upgrade.md#upgrade)). |
-| Docker Compose | Point `WS_IMAGE` at the new release's workspace image: it is not derived from `VERSION`, and a workspace started from the old one keeps the old Agent. |
-
-A stopped workspace takes the new image at its next start, so it needs nothing.
+| Any deployment | The "**Restart needed**" badge compares the image a workspace started from with the one it would start from now. It does not appear when that cannot be compared. |
+| ECS | `update.sh` lists the running workspaces after an update ([Lists the workspaces still on the old image](../aws-ecs/upgrade.md#lists-the-workspaces-still-on-the-old-image)); it does not check their images. |
+| Kubernetes | The Console marks a workspace as stale when its image digest differs from the tag's current one ([Upgrade the CP](../kubernetes/upgrade.md#upgrade)). |
+| Docker Compose | `WS_IMAGE` sets the image of the next start only: point it at this release's workspace image, then restart the running workspaces. |
 
 ## Related
 

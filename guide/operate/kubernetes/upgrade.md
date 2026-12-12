@@ -42,7 +42,7 @@ The workspace image follows `workspaceImage` in `deployment.yaml`.
 
 - A running workspace keeps the image it started with.
 - The next start pins the tag's current digest.
-- The Console marks the workspaces still on an older one as stale. Their Agents do not keep to definitions pinned from the MCP catalog until they are restarted ([Before relying on definitions from the MCP catalog](../run/upgrade.md#before-relying-on-definitions-from-the-mcp-catalog)).
+- The Console marks the workspaces still on an older one as stale. A workspace running an Agent older than this release does not keep to definitions pinned from the MCP catalog: stop and start it before relying on them ([Before relying on definitions from the MCP catalog](../run/upgrade.md#before-relying-on-definitions-from-the-mcp-catalog)).
 
 ## Roll back from backups
 

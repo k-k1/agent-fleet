@@ -172,8 +172,8 @@ Where the deployment has the catalog on, "**Add from the MCP catalog**" under "*
 
 1. Select "**Distribute**" on a remote.
 2. Check the **ID** and **Display name**, and choose where it is "**Available to**": "**Assistants**", "**Sessions**" or both.
-3. Select "**Test and distribute**". Your own workspace tests the connection, and the authorization server that test selects is the one members sign in at.
-4. A server that is not **Official** or on the publisher's own domain, or one whose sign-in is on another host than mcporigin observed, asks you to confirm first. The dialog shows what the test found: the address, the authorization server, the badge, why it needs confirming and how the authorization server compares with mcporigin's observation. "**Confirm**" sends the same request again; nothing changes in between.
+3. Select "**Test and distribute**". Your own workspace in this tenant tests the connection, so you need one there; the authorization server that test selects is the one members sign in at.
+4. A server that is not **Official** or on the publisher's own domain, or one whose sign-in is on another host than mcporigin observed, asks you to confirm first. The dialog shows what the test found: the address, the authorization server, the badge, why it needs confirming and how the authorization server compares with mcporigin's observation. Nothing is written before you confirm. "**Confirm**" sends the same request again, and runs the test again: if the test now finds something else to confirm, the dialog asks you again.
 
 The new definition is distributed like any other, with a "**Catalog**" chip and "**From the catalog**" with the name and version on its row.
 
@@ -192,28 +192,28 @@ To change the address, adopt a newer version. To change the authorization server
 
 ### Adopt a newer version
 
-The Control Plane checks the catalog versions your definitions use once a day. When a newer version exists that still has the remote, the row offers "**Adopt {version}**", with the version in place of `{version}`. Adopting keeps the definition's ID, display name and placement, and runs the same test and confirmation as a distribution. Nothing moves by itself.
+The Control Plane checks the catalog versions your definitions use once a day. When a newer version exists that still has the remote, the row offers "**Adopt {version}**", with the version in place of `{version}`. Adopting keeps the definition's ID, display name and placement, and runs the same test and confirmation as a distribution. When the new version signs in at another authorization server, adopting it always asks you to confirm, even for an **Official** server, and a client you registered for the old authorization server has to be removed first. Nothing moves by itself.
 
 The row also says:
 
 - when the Registry deleted the version or no longer has it (nothing is removed by itself);
 - when mcporigin now observes another sign-in host than the one the definition is pinned to;
 - when the check has not run for over 48 hours;
-- "Not checked" when the check does not follow the version yet. The check follows at most 10,000 versions across all the deployment's tenants, oldest definitions first.
+- "Not checked" when the check does not follow the version yet. The check follows at most 10,000 distinct versions (a registry, name and version each) for the whole deployment, shared by all its tenants: a version several tenants pin takes one place. Older definitions come first.
 
-When a version one of your definitions uses is deleted from the Registry, each tenant administrator gets one notification, which opens the tenant's MCP settings. Nothing else is notified: another sign-in host, a newer version or a changed badge show on the row only.
+When a version one of your definitions uses is deleted from the Registry, or the Registry no longer has that exact version, each active tenant administrator of the tenant gets one notification for that disappearance, which opens the tenant's MCP settings. Nothing else is notified: another sign-in host, a newer version or a changed badge show on the row only.
 
 ### Confirm a new authorization server
 
-When the MCP server of a pinned OAuth definition moves to another authorization server, members' sign-ins stop with the message "Your administrator must review and confirm it before anyone signs in." Nobody signs in at the new server until you confirm it.
+When the MCP server of a pinned OAuth definition moves to another authorization server, members' sign-ins stop with the message "This server now signs in with a different authorization server. Your administrator must review and confirm it before anyone signs in." Nobody signs in at the new server until you confirm it.
 
 1. Select "**Confirm a new authorization server**" on the row.
 2. Enter the issuer, and select "**Test**". Your own connection test must select exactly that issuer.
 3. Review what the test found, and select "**Confirm**".
 
-Members' workspaces pick up the confirmed server at their next fetch (within five minutes), and members sign in once more.
+Members' workspaces pick up the confirmed server at their next successful poll of the Control Plane (about five minutes, longer while polls fail), and members sign in once more.
 
-- The row may show the authorization server a member's sign-in reported. **It is a hint, not a check**: any active member's workspace can report it, a later report replaces it, and it decides nothing. The dialog starts from it; only your own test decides.
+- The row may show the authorization server a member's sign-in reported. **It is a hint, not a check**: the first report a refused sign-in makes, from any active member's workspace, stays until you confirm an issuer or adopt a version, which clears it so a new report can be taken; later reports do not replace it, and it decides nothing. The dialog starts from it; only your own test decides.
 - When your test selects another issuer than the one entered, nothing is saved and the dialog shows what the test selected. Enter it yourself if you trust it.
 - A client you registered at the old authorization server has to be removed first; the confirmation says so.
 
@@ -221,8 +221,8 @@ Members' workspaces pick up the confirmed server at their next fetch (within fiv
 
 [mcporigin](https://mcporigin.dev) publishes a shortlist of remote MCP servers. The "**Featured MCP servers**" card under "**Operations → MCP distribution**" decides whether your members see it, and which publication.
 
-- The Control Plane fetches the shortlist about once a day. The card shows the applied list (how many remotes, when mcporigin published it, and when and by whom it was applied), the latest publication, and the last fetch's failure if there was one.
-- With the catalog turned off on the deployment, nothing is fetched and members see no list. A list fetched earlier can still be applied; it reaches members once the catalog is on.
+- The Control Plane fetches the shortlist about once a day. A deployment administrator can turn the featured list alone off with `AF_MCP_CATALOG_FEATURED=off` (on by default); the card then says so. The card shows the applied list (how many remotes, when mcporigin published it, and when and by whom it was applied), the latest publication, and the last fetch's failure if there was one.
+- With the catalog or the featured list turned off on the deployment, nothing is fetched or applied automatically, "**Check for a newer list now**" is unavailable, and members see no list. A list fetched earlier can still be applied; it reaches members once both are on.
 - **Nothing reaches members until you apply it.** When a newer publication (or the first one) is held, the card shows what an apply changes: servers added, removed and changed, and for a changed one its version, address, verdict, who it is judged against, sign-in host or place in the list. Each server also says who its verdict is judged against and when mcporigin read it. An address mcporigin cannot prove unchanged says it may have changed.
 - "**Apply this list**" replaces the whole list in one step, as reviewed. If the list or the publication moved meanwhile, nothing is applied and the card shows the new changes to review.
 - "**Check for a newer list now**" asks the Control Plane to fetch now, and says what happened: it fetched, it tried and failed (the earlier list is kept), or nothing was due because the copy is under an hour old or a fetch started in the last 10 minutes. It never applies anything.

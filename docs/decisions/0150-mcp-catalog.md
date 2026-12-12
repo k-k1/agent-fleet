@@ -421,7 +421,7 @@ are shown before a search is answered by decision 1: they are not.
   - the add flow that runs the probe;
   - the "issuer changed" confirmation;
   - the featured-list changes for admins;
-  - the newer-version and deleted notices;
+  - the newer-version status and the deleted-version notice (the only notice; see Notes, M);
   - the policy and registry settings.
 - **Guide:**
   - member: what the badge means, who judges it, and what it does not do;
@@ -510,23 +510,34 @@ are shown before a search is answered by decision 1: they are not.
     and a revocation, and at nothing else. Presenting a held access token is not checked: it goes
     to the server's URL, which an issuer move alone does not change. So a workspace that has not
     polled since a change can present a token it holds until its next successful poll (about
-    5 minutes; failing polls stretch it; the token's lifetime also bounds it). Each live answer
-    covers one request, and a request it lets through can straddle a confirmation committed
-    meanwhile: accepted by the owner, with no proxy and no acknowledgement protocol.
-  - K. Agents older than the pinning are accepted, not refused: they, and every Agent after a
-    rollback of the Control Plane to a release without the pinning, treat a pinned row as an
-    ordinary tenant definition. This is stated in the upgrade guide, not guaranteed. An Agent newer
-    than its Control Plane is the other way round: it refuses every exchange and renewal of a pinned
-    definition while the live-pin route answers 404.
-  - L. Only a refused sign-in sets a pending issuer: the member's Agent reports the issuer it met,
-    the latest report replaces an earlier one, and any active member of the tenant can place it.
-    It is advisory: the administrator's own connection test in the confirmation decides.
-  - M. Only the deletion of a pinned version is told, to each active tenant administrator of the
-    tenants that hold it, once per deletion (a delivery ledger keyed by recipient). A changed
-    issuer, a newer version or a changed badge stays what the status shows. The daily check follows
-    up to 10,000 pinned versions across tenants, oldest definition first.
+    5 minutes; failing polls stretch it). That poll ends it even when the token has no lifetime;
+    while polls fail, only the token's own lifetime can end it sooner. Each live answer covers one
+    request, and a request it lets through can straddle a confirmation committed meanwhile:
+    accepted by the owner, with no proxy and no acknowledgement protocol. The first poll that
+    brings a pin generation ends the grants an older Agent recorded without one.
+  - K. Agents older than the pinning are accepted, not refused: they, and an Agent that never
+    received the pin, treat a pinned row as an ordinary tenant definition. This is stated in the
+    upgrade guide, not guaranteed. An Agent that already holds the pin keeps it for a definition at
+    the same URL when a rolled-back Control Plane stops sending it, and it refuses every exchange and
+    renewal of a pinned definition while the live-pin route answers 404 (also the case of an Agent
+    newer than its Control Plane).
+  - L. Only a refused sign-in to a pinned OAuth definition sets a pending issuer: the member's
+    Agent reports the issuer it met, and the first report stands until an administrator confirms
+    an issuer or adopts a version, which clears it so a new report can be taken. Any active member
+    of the tenant can place it. It is advisory: the administrator's own connection test in the
+    confirmation decides.
+  - M. Only the disappearance of a pinned version is told: the Registry's `deleted`, or a 404 for
+    that exact version. Each active tenant administrator of each active tenant that holds it is
+    told once per disappearance (a delivery ledger keyed by recipient). A changed issuer, a newer
+    version or a changed badge stays what the status shows. The daily check follows up to 10,000
+    distinct versions for tenant definitions deployment-wide, one per registry, name and version
+    however many tenants pin it, oldest definition first.
   - N. The featured list is fetched by the Control Plane: a due check at start-up and every
     10 minutes, a fetch about once a day under a deployment-wide lease, and the Registry read for
     the exact listed versions. A listing is shown to members only while it describes the remote the
-    official Registry answers now, dated apart from the current badge. `AF_MCP_CATALOG` is the only
-    switch; the catalog stays on by default, and this phase flips no default.
+    official Registry answers now, dated apart from the current badge. The owner decided to give it
+    its own switch, `AF_MCP_CATALOG_FEATURED` (on by default, read like `AF_MCP_CATALOG`; on ECS the
+    `McpCatalogFeatured` parameter): off, the shortlist is not fetched, the listed versions are not
+    read ahead and nothing is applied automatically, while the rest of the catalog keeps working.
+    `AF_MCP_CATALOG=off` wins over it. This fetch is the only outbound traffic phase 4 adds; the
+    catalog stays on by default, and no default flips.
