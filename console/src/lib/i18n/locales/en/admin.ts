@@ -1393,7 +1393,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.mcp_cat_adopted": "{name} now uses version {version}.",
   "admin.mcp_cat_newer_adopt": "Adopting it is your edit; nothing changes by itself.",
   "admin.mcp_cat_untracked": "Not checked: the daily check follows a bounded number of versions across all tenants, and this one is not among them yet.",
-  "admin.mcp_cat_pinned_hint": "Pinned to the MCP catalog: the address, the sign-in and who enters the credential stay as distributed. Adopt a newer version or confirm a new authorization server to change them.",
+  "admin.mcp_cat_pinned_hint": "Pinned to the MCP catalog: the address, the sign-in and who enters the credential stay as distributed. A newer address comes by adopting a newer version, and a new authorization server by confirming it on the row. Member-entered credentials need a regular definition added by its URL.",
   "admin.mcp_cat_issuer_pending": "A member's sign-in reported another authorization server: {issuer}.",
   "admin.mcp_cat_issuer_pending_hint": "This report is unverified and may be old; it decides nothing. If members cannot sign in, confirm the authorization server your own connection test selects.",
   "admin.mcp_cat_issuer_btn": "Confirm a new authorization server",

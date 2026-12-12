@@ -232,7 +232,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_read_only": "This server is not editable.",
   "err.mcp_not_toggleable": "A built-in server cannot be disabled or enabled.",
   "err.mcp_name_taken": "A server with this name is already registered.",
-  "err.mcp_catalog_pinned": "This server is pinned to the MCP catalog, so its URL, sign-in, authorization server and who enters the credential stay as distributed. To change them, adopt another version or confirm a new authorization server on its row, or remove it and distribute it again.",
+  "err.mcp_catalog_pinned": "This server is pinned to the MCP catalog, so its URL, sign-in, authorization server and who enters the credential stay as distributed. A new URL comes by adopting another version on its row, and a new authorization server by confirming it there. For member-entered credentials, add a regular definition by its URL instead.",
   "err.mcp_catalog_confirm": "Confirm distributing this server: check the badge and the reason shown, then confirm.",
   "err.mcp_catalog_remote_headers": "This remote declares headers, which a tenant server from the MCP catalog cannot carry yet. Add it by its URL instead.",
   "err.mcp_catalog_no_workspace": "Distribute from your own workspace in this tenant: the connection test runs there.",
