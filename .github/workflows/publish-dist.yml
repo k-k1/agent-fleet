@@ -246,6 +246,7 @@ jobs:
           # Empty unless asked for, so an ordinary release is the single-architecture
           # build it has always been.
           WS_PLATFORMS: ${{ inputs.workspace_arm64 && 'linux/amd64,linux/arm64' || '' }}
+          PUBLISH_ECS_WORKSPACE: "1"
           CP_PLATFORMS: ${{ inputs.control_plane_arm64 && 'linux/amd64,linux/arm64' || '' }}
         run: VERSION=$VERSION deploy/release/build.sh --compose --push
 
@@ -257,11 +258,13 @@ jobs:
         if: ${{ inputs.workspace_arm64 }}
         run: |
           set -euo pipefail
-          IMG="ghcr.io/k-k1/agent-fleet/workspace:$VERSION"
-          got=$(docker buildx imagetools inspect --raw "$IMG" \
-            | jq -r '[.manifests[]? | select(.platform.os=="linux") | .platform.architecture] | sort | join(",")')
-          echo "architectures: ${got:-<single-platform manifest>}"
-          [ "$got" = "amd64,arm64" ] || { echo "::error::$IMG is not a two-architecture index (got '${got:-single}')"; exit 1; }
+          for tag in "$VERSION" "$VERSION-ecs"; do
+            IMG="ghcr.io/k-k1/agent-fleet/workspace:$tag"
+            got=$(docker buildx imagetools inspect --raw "$IMG" \
+              | jq -r '[.manifests[]? | select(.platform.os=="linux") | .platform.architecture] | sort | join(",")')
+            echo "architectures: ${got:-<single-platform manifest>}"
+            [ "$got" = "amd64,arm64" ] || { echo "::error::$IMG is not a two-architecture index (got '${got:-single}')"; exit 1; }
+          done
 
       # Same question for the CP image, and it has a sharper failure mode: the ECS
       # task definition names one image tag and one RuntimePlatform (docs/log/72). If an

@@ -274,6 +274,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 - For a **Selectable** tool, the workspace uses the image default until the member selects a version under **Settings** → **Toolchains**. The same tab can configure most agent CLIs to update to the latest version at startup. See [choosing toolchains](../user/workspace/toolchains.md).
 - Some tools, including agent CLIs, rtk, the Google Cloud CLI, and database servers, download into the home directory at first startup or first use. The tables list their download versions.
+- Compose includes Go and Rust. On ECS, install them individually from **Settings** → **Toolchains** when needed.
 - Chromium is unavailable in deployments without browser support. See [deployment targets](deploy-targets.md).
 - Third-party agent CLIs are subject to their respective vendor licences or terms. Each member signs in with their own account.
 - Members can install additional tools in `~/.local`.
@@ -295,6 +296,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 - **選択式**のツールは、メンバーが **設定** → **ツールチェーン**でバージョンを選ぶまで、イメージのデフォルトが適用されます。同じタブで、多くのエージェント CLI を起動時に最新版へ更新するように設定できます。詳細は[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)を参照してください。
 - エージェント CLI、rtk、Google Cloud CLI、データベースサーバーなどは、初回起動時または初回使用時にホームディレクトリにダウンロードされます。表はダウンロードされるバージョンを示します。
+- Compose には Go と Rust が入っています。ECS では、必要な言語を **設定** → **ツールチェーン** からインストールします。
 - ブラウザ機能に対応していないデプロイメントでは Chromium を利用できません。詳細は[デプロイ形態](deploy-targets.ja.md)を参照してください。
 - サードパーティのエージェント CLI には、各提供元のライセンスまたは規約が適用されます。メンバーは各自のアカウントでサインインします。
 - メンバーは `~/.local` に追加のツールをインストールできます。

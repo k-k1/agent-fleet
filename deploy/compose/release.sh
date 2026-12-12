@@ -53,6 +53,8 @@ REGISTRY="${REGISTRY:-agent-fleet}"
 AF_BUILD_SHA="${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)}"
 CP_IMAGE="$REGISTRY/control-plane:$VERSION"
 WS_IMAGE="$REGISTRY/workspace:$VERSION"
+WS_ECS_IMAGE="$WS_IMAGE-ecs"
+PUBLISH_ECS_WORKSPACE="${PUBLISH_ECS_WORKSPACE:-0}"
 # Distribution default is lean (no baked CLIs). BAKE_AGENT_CLIS=1 restores the
 # fully-baked build.
 BAKE_AGENT_CLIS="${BAKE_AGENT_CLIS:-0}"
@@ -126,6 +128,25 @@ esac
 want_cp() { [ "$ONLY" = both ] || [ "$ONLY" = cp ]; }
 want_ws() { [ "$ONLY" = both ] || [ "$ONLY" = ws ]; }
 
+build_workspace() {
+  local image="$1" languages="$2" cache_ref="$3"
+  local args=(
+    -t "$image"
+    --build-arg "VERSION=$VERSION"
+    --build-arg "BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS"
+    --build-arg "BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS"
+    --build-arg "BAKE_LANGUAGE_TOOLCHAINS=$languages"
+  )
+  if [ -n "$WS_PLATFORMS" ]; then
+    local ws_cache=()
+    mapfile -t ws_cache < <(cache_args "$cache_ref")
+    docker buildx build --platform "$WS_PLATFORMS" --push --provenance=false \
+      "${args[@]}" ${ws_cache[@]+"${ws_cache[@]}"} "$ROOT/workspace"
+  else
+    docker build "${args[@]}" "$ROOT/workspace"
+  fi
+}
+
 DIST="${DIST_DIR:-$HERE/dist}"
 OUT="$DIST/agent-fleet-$VERSION"
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -172,27 +193,17 @@ if [ "$DO_BUILD" = 1 ]; then
   # registry, under the same tag, as an index).
   if ! want_ws; then
     echo "==> skip $WS_IMAGE (--only $ONLY)"
-  elif [ -n "$WS_PLATFORMS" ]; then
-    if [ "$DO_PUSH" != 1 ]; then
+  else
+    if [ -n "$WS_PLATFORMS" ] && [ "$DO_PUSH" != 1 ]; then
       echo "ERROR: WS_PLATFORMS needs --push (a manifest list cannot be loaded into the local docker)" >&2
       exit 1
     fi
-    echo "==> buildx $WS_IMAGE (BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS, BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS, platforms=$WS_PLATFORMS${WS_CACHE_REF:+, cache=$WS_CACHE_REF}) -> pushed"
-    mapfile -t ws_cache < <(cache_args "$WS_CACHE_REF")
-    docker buildx build --platform "$WS_PLATFORMS" --push -t "$WS_IMAGE" \
-      --build-arg "VERSION=$VERSION" \
-      --build-arg "BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS" \
-      --build-arg "BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS" \
-      --provenance=false \
-      ${ws_cache[@]+"${ws_cache[@]}"} \
-      "$ROOT/workspace"
-  else
     echo "==> build $WS_IMAGE (BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS, BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS)"
-    docker build -t "$WS_IMAGE" \
-      --build-arg "VERSION=$VERSION" \
-      --build-arg "BAKE_AGENT_CLIS=$BAKE_AGENT_CLIS" \
-      --build-arg "BAKE_OPTIONAL_TOOLS=$BAKE_OPTIONAL_TOOLS" \
-      "$ROOT/workspace"
+    build_workspace "$WS_IMAGE" 1 "$WS_CACHE_REF"
+    if [ "$PUBLISH_ECS_WORKSPACE" = 1 ]; then
+      echo "==> build $WS_ECS_IMAGE"
+      build_workspace "$WS_ECS_IMAGE" 0 "${WS_CACHE_REF:+$WS_CACHE_REF-ecs}"
+    fi
   fi
 fi
 
@@ -237,6 +248,9 @@ if [ "$DO_PUSH" = 1 ]; then
     echo "    ($WS_IMAGE was pushed by buildx as a manifest list)"
   else
     docker push "$WS_IMAGE"
+    if [ "$PUBLISH_ECS_WORKSPACE" = 1 ]; then
+      docker push "$WS_ECS_IMAGE"
+    fi
   fi
 fi
 

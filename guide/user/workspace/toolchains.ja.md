@@ -10,9 +10,13 @@ source_of_truth: "Console の設定 >「ツールチェーン」"
 ワークスペースで使う Node.js、Java、Go のバージョンと、タイムゾーンを選べます。入っていないバージョンも、
 その場でインストールできます。
 
-## Rust のプロジェクト別ツールチェーン
+## Go と Rust
 
-標準ワークスペースイメージには [Rust と Cargo](../../ref/workspace-image.ja.md) が入っています。リポジトリの `rust-toolchain.toml` を使うには、sudo を使わずに [rustup](https://rustup.rs/) をインストールし、その際にデフォルトのツールチェーンを入れないようにします（`--default-toolchain none`）。続けて `rustup toolchain link system /usr/local` と `rustup default system` を実行すると、指定のないプロジェクトではイメージのコンパイラを使えます。新しいシェルまたはエージェントセッションを開くと、イメージが `$HOME/.cargo/bin` を `PATH` に含め、rustup がプロジェクト指定のツールチェーンを永続ホームにダウンロードします。イメージのコンパイラだけではプロジェクトの指定を読みません。
+Docker Compose のイメージには、Go と Cargo・rustfmt・Clippy を含む [Rust ツールチェーン](../../ref/workspace-image.ja.md) が入っています。ECS では、⚙設定 →「**ツールチェーン**」で必要な言語をインストールします。Go はバージョンを選ぶと「**インストール**」ボタンが出ます。永続ホームに保存され、完了後に開いたシェルやセッションから、ワークスペースを再起動せずに使えます。
+
+ECS で以前のイメージに入っていた Go や Rust を使っていた場合は、イメージ更新後に設定から入れ直してください。この操作で、設定に表示された Rust のバージョンが [rustup](https://rustup.rs/) のデフォルトになります。ほかのバージョンは引き続き使えます。リポジトリに `rust-toolchain.toml` がある場合は、その指定が優先されます。
+
+Compose でイメージの Rust をデフォルトにしつつプロジェクト指定版も使うには、デフォルトのツールチェーンを入れずに rustup をインストールし（`--default-toolchain none`）、`rustup toolchain link system /usr/local` と `rustup default system` を実行します。そのあと新しいシェルまたはエージェントセッションを開きます。
 
 ## 設定の適用範囲
 

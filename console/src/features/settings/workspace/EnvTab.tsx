@@ -35,6 +35,10 @@ import {
   getToolchainLatest,
   startJdkInstall,
   startNodeInstall,
+  startLanguageInstall,
+  getLanguageInstall,
+  type Language,
+  type LanguageInstallJob,
 } from "./workspaceApi.ts";
 
 // EnvTab (the "toolchains" tab) selects the workspace toolchains: timezone, node (via nvm),
@@ -400,16 +404,105 @@ function Toolchains({
       </Row>
       <NodeRow d={d} update={update} running={running} reload={reload} nodeOpts={nodeOpts} />
       <Row label="Go (GOROOT)">
-        <select value={d.go || "system"} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
-          {goOpts.map((v) => (
-            <option key={v} value={v}>
-              {v === "system" ? tr("env.go_default") : "go " + v}
-            </option>
-          ))}
-        </select>
+        <span className="env-tool-pick">
+          <select value={d.go || "system"} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
+            {goOpts.map((v) => (
+              <option key={v} value={v}>
+                {v === "system"
+                  ? tr(d.go_baked === false ? "env.language_uninstalled" : "env.go_default")
+                  : "go " + v}
+              </option>
+            ))}
+          </select>
+          {d.go && d.go !== "system" && d.go_ready === false && (
+            <LanguageInstallButton key={d.go} language="go" version={d.go} running={running} reload={reload} />
+          )}
+        </span>
       </Row>
+      {d.rust_version && (
+        <Row label="Rust">
+          <span className="env-tool-pick">
+            {d.rust_baked || d.rust_ready ? (
+              <span>{d.rust_version}</span>
+            ) : (
+              <>
+                <span className="muted">{tr("env.language_uninstalled")}</span>
+                <LanguageInstallButton language="rust" version={d.rust_version} running={running} reload={reload} />
+              </>
+            )}
+          </span>
+        </Row>
+      )}
       <JavaRow d={d} update={update} running={running} reload={reload} />
     </section>
+  );
+}
+
+function LanguageInstallButton({
+  language,
+  version,
+  running,
+  reload,
+}: {
+  language: Language;
+  version: string;
+  running: boolean;
+  reload: () => void;
+}) {
+  const tr = useT();
+  const poll = usePolling();
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState("");
+  const install = async () => {
+    setInstalling(true);
+    setError("");
+    const finish = (message = "") => {
+      setInstalling(false);
+      setError(message);
+      reload();
+    };
+    const handle = (reply: LanguageInstallJob | null) => {
+      if (reply?.version && reply.version !== version) {
+        finish(tr("env.language_install_busy"));
+        return true;
+      }
+      if (reply?.error) {
+        finish(typeof reply.error === "string" ? reply.error : reply.error.message);
+        return true;
+      }
+      if (reply?.state === "done") {
+        finish();
+        return true;
+      }
+      return false;
+    };
+    try {
+      const reply = await startLanguageInstall(language, version);
+      if (!reply) {
+        finish(tr("env.language_install_failed"));
+        return;
+      }
+      if (handle(reply)) return;
+      poll({
+        deadlineMs: 20 * 60 * 1000,
+        firstDelayMs: 2000,
+        onExpire: () => finish(tr("env.language_install_failed")),
+        step: async () => {
+          const status = await getLanguageInstall(language).catch(() => null);
+          return handle(status) ? { stop: true } : { stop: false, nextMs: 2000 };
+        },
+      });
+    } catch {
+      finish(tr("env.language_install_failed"));
+    }
+  };
+  return (
+    <>
+      <button disabled={!running || installing} onClick={install}>
+        {installing ? tr("env.node_installing") : tr("env.java_install_version", { v: version })}
+      </button>
+      {error && <span role="alert">{error}</span>}
+    </>
   );
 }
 

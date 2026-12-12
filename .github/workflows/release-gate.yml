@@ -187,6 +187,15 @@ jobs:
       - name: e2e-smoke (lean mode)
         run: EXPECT_AGENT_CLIS=0 deploy/local/e2e-smoke.sh "agent-fleet/workspace:$VERSION"
 
+      - name: ECS workspace language installation (amd64)
+        run: |
+          docker build --build-arg "VERSION=$VERSION" --build-arg BAKE_AGENT_CLIS=0 \
+            --build-arg BAKE_LANGUAGE_TOOLCHAINS=0 -t "agent-fleet/workspace:$VERSION-ecs" workspace
+          docker image inspect --format '{{.RepoTags}} {{.Size}}' \
+            "agent-fleet/workspace:$VERSION" "agent-fleet/workspace:$VERSION-ecs"
+          docker run --rm -i --entrypoint bash "agent-fleet/workspace:$VERSION-ecs" \
+            < scripts/workspace-language-install-smoke.sh
+
       - name: boot-install live run (lean B)
         timeout-minutes: 15
         run: |
@@ -293,6 +302,15 @@ jobs:
             --build-arg BAKE_AGENT_CLIS=0 -t "agent-fleet/workspace:$VERSION" workspace
       - name: e2e-smoke (lean mode)
         run: EXPECT_AGENT_CLIS=0 deploy/local/e2e-smoke.sh "agent-fleet/workspace:$VERSION"
+
+      - name: ECS workspace language installation (arm64)
+        run: |
+          docker build --platform linux/arm64 --build-arg "VERSION=$VERSION" --build-arg BAKE_AGENT_CLIS=0 \
+            --build-arg BAKE_LANGUAGE_TOOLCHAINS=0 -t "agent-fleet/workspace:$VERSION-ecs" workspace
+          docker image inspect --format '{{.RepoTags}} {{.Size}}' \
+            "agent-fleet/workspace:$VERSION" "agent-fleet/workspace:$VERSION-ecs"
+          docker run --rm -i --entrypoint bash "agent-fleet/workspace:$VERSION-ecs" \
+            < scripts/workspace-language-install-smoke.sh
 
   # Gates (d)+(e) (P2 — docs/log/35 §35.7.2): build and content-check C (native tar) +
   # R (lean rootfs), then live-run on the runner = af start --rootfs → workspace

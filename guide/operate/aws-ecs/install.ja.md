@@ -180,6 +180,7 @@ VERSION=<v> ./release-ecr.sh --profile af-sandbox --region <region> \
 - 1 行目は、`deploy/release/build.sh` でビルドしたイメージがこのマシンにあるとき、2 行目は別のマシンで作ったイメージの tar から push するときです。
 - `release-ecr.sh` が `af-engine-tools` を ECR に入れるのは、`60-engines` のスタックが**すでにある**ときだけです（アップグレード）。初めて `60-engines` を構築するときは、次の [任意のスタックをデプロイする](#任意のスタックをデプロイする) で自分で入れます。
 - `af-engine-tools` は GHCR にしかなく、ローカルでビルドも配布もしないので、タグを付けて push するのではなく、レジストリ間で `crane copy` します。ECR にも GHCR にもそのタグがないと、スクリプトは止まります。先に `engine-tools-image.yml` をそのタグで実行してください。
+- 公開リリースには ECS 用の `workspace:<tag>-ecs` があります。Go と Rust は必要なメンバーが設定画面からインストールします。Control Plane と同じタグで起動するため、ECR には `af-workspace:<tag>` としてコピーします。ローカルで同じ版をビルドするには、`PUBLISH_ECS_WORKSPACE=1` を付けて `deploy/compose/release.sh` を実行します。
 
 ### イメージを手動で push する
 

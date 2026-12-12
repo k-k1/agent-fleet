@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jdkvendor"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -284,6 +289,7 @@ func applyToolchainEnv(env []string) []string {
 
 func handleToolchainsGet(w http.ResponseWriter, r *http.Request) {
 	t := readToolchains()
+	rustPin := readBuildPins()["rust"]
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"node":           t.Node,
 		"java":           t.Java,
@@ -300,6 +306,11 @@ func handleToolchainsGet(w http.ResponseWriter, r *http.Request) {
 		"node_installed": installedNodeMajors(),
 		"node_versions":  installedNodeVersions(), // major → the patch sessions get
 		"go_options":     goOptions(),             // "system" ∪ build pin ∪ installed on-demand versions
+		"go_baked":       fileExecutable("/usr/local/go/bin/go"),
+		"go_ready":       goRootFor(t.Go) != "",
+		"rust_version":   rustPin,
+		"rust_baked":     fileExecutable("/usr/local/bin/rustc"),
+		"rust_ready":     installx.RustReady(homeDir(), rustPin),
 		"tz_options":     tzOptions,
 	})
 }
@@ -367,4 +378,113 @@ func writeToolchainsAtomic(p string, b []byte) error {
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+type languageInstallStatus struct {
+	State   string `json:"state"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+type languageInstall struct {
+	mu     sync.Mutex
+	status languageInstallStatus
+}
+
+func (j *languageInstall) snapshot() languageInstallStatus {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.status.State == "" {
+		return languageInstallStatus{State: "idle"}
+	}
+	return j.status
+}
+
+func (j *languageInstall) start(version string, install func() error) languageInstallStatus {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.status.State == "installing" {
+		return j.status
+	}
+	j.status = languageInstallStatus{State: "installing", Version: version}
+	go func() {
+		err := install()
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if err != nil {
+			j.status.State = "error"
+			j.status.Error = err.Error()
+			return
+		}
+		j.status.State = "done"
+	}()
+	return j.status
+}
+
+var goInstaller, rustInstaller languageInstall
+
+func handleLanguageInstall(w http.ResponseWriter, r *http.Request) {
+	language := r.PathValue("language")
+	var job *languageInstall
+	switch language {
+	case "go":
+		job = &goInstaller
+	case "rust":
+		job = &rustInstaller
+	default:
+		httpx.WriteErr(w, http.StatusNotFound, "unknown_language", "unknown language toolchain")
+		return
+	}
+	if r.Method == http.MethodGet {
+		httpx.WriteJSON(w, http.StatusOK, job.snapshot())
+		return
+	}
+	var req struct {
+		Version string `json:"version"`
+	}
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	version := req.Version
+	var install func() error
+	switch language {
+	case "go":
+		if version != "" && version != "system" && toolchainVerRe.MatchString(version) && slices.Contains(goOptions(), version) {
+			install = func() error {
+				if goRootFor(version) != "" {
+					return nil
+				}
+				return installGo(version)
+			}
+		}
+	case "rust":
+		if version != "" && version == readBuildPins()["rust"] && toolchainVerRe.MatchString(version) {
+			install = func() error { return installRust(version) }
+		}
+	}
+	if install == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "unsupported_version", "this toolchain version is not offered by the workspace")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusAccepted, job.start(version, install))
+}
+
+func installRust(version string) error {
+	root := filepath.Join(agentFleetShareDir(), "rust")
+	unlock, _, err := installLock(root, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if installx.RustReady(homeDir(), version) {
+		return nil
+	}
+	stage, err := os.MkdirTemp(root, ".install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	return installx.InstallRust(ctx, homeDir(), stage, version)
 }

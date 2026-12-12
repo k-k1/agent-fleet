@@ -53,6 +53,8 @@ var settingsRelays = []agentRelay{
 	{route: "DELETE /api/env/node/{major}"},
 	{route: "POST /api/env/node-install"},
 	{route: "GET /api/env/node-install"},
+	{route: "GET /api/env/language-install/{language}"},
+	{route: "POST /api/env/language-install/{language}"},
 	{route: "GET /api/env/tool-versions"},
 	// Per-user UI preferences (Console display settings) — proxied to the Agent. Every write is
 	// signed, because some settings are the member's alone: Muse Code's contributor mode is one,

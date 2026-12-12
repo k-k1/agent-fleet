@@ -10,9 +10,13 @@ English | [日本語](toolchains.ja.md)
 Choose the Node.js, Java and Go versions your workspace uses, and its time zone. A version that is not installed yet
 can be installed on the spot.
 
-## Rust project toolchains
+## Go and Rust
 
-The standard workspace image includes [Rust and Cargo](../../ref/workspace-image.md). For a repository's `rust-toolchain.toml`, install [rustup](https://rustup.rs/) without sudo, selecting no default toolchain during installation (`--default-toolchain none`). Then run `rustup toolchain link system /usr/local` and `rustup default system` to use the bundled compiler outside pinned projects. Open a new shell or agent session: the image puts `$HOME/.cargo/bin` on `PATH`, and rustup downloads project-pinned toolchains into your persistent home. The image's compiler alone does not interpret project pins.
+The Docker Compose image includes Go and a [Rust toolchain](../../ref/workspace-image.md) with Cargo, rustfmt, and Clippy. On ECS, open **Settings** → **Toolchains** and install Go, Rust, or both as needed. For Go, select a version to see its **Install** button. The downloads go into your persistent home, and sessions and shells opened after installation can use them without restarting the workspace.
+
+On ECS, an upgrade from an image that bundled Go or Rust may require installing the language once in Settings. Installing Rust this way sets the version shown in Settings as the [rustup](https://rustup.rs/) default and retains your other toolchains. rustup uses a repository's `rust-toolchain.toml` when present.
+
+On Compose, to use project pins with the bundled Rust as your default, install rustup without a default toolchain (`--default-toolchain none`), run `rustup toolchain link system /usr/local`, then run `rustup default system`. Open a new shell or agent session to pick up the rustup commands.
 
 ## Settings behavior
 

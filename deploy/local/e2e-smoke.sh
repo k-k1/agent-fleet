@@ -85,6 +85,14 @@ if [ "${1:-}" = "--inner" ]; then
   fi
   check_ver rustc    "$EXPECT_RUST"     rustc --version
   if cargo --version; then echo "ok  cargo available"; else echo "NG  cargo missing"; fail=1; fi
+  if cargo fmt --version && cargo clippy --version; then
+    echo "ok  rustfmt and Clippy available"
+  else echo "NG  rustfmt or Clippy missing"; fail=1; fi
+  for component in rust-docs rust-docs-json-preview llvm-tools-preview rust-analyzer-preview; do
+    if test -e "/usr/local/lib/rustlib/manifest-$component"; then
+      echo "NG  unexpected Rust component $component"; fail=1
+    fi
+  done
   rust_smoke="$(mktemp -d)"
   if (cd "$rust_smoke" && mkdir src &&
       printf '[package]\nname = "smoke"\nversion = "0.1.0"\nedition = "2021"\n' > Cargo.toml &&

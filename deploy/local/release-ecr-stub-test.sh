@@ -43,6 +43,7 @@ cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
 if [ "$1" = login ]; then cat >/dev/null; fi
+if [[ "$*" == "image inspect "*-ecs ]] && [ "${STUB_NO_ECS_LOCAL:-0}" = 1 ]; then exit 1; fi
 # Where the login / push would write its token: a private dir, never the real ~/.docker.
 case "$1" in login|push) echo "${DOCKER_CONFIG:-$HOME/.docker}" >> "$STUB_LOG.dockercfg" ;; esac
 FAKE
@@ -53,7 +54,16 @@ cat > "$STUB/crane" <<'FAKE'
 #!/usr/bin/env bash
 echo "crane $*" >> "$STUB_LOG"
 case "$1" in
-  manifest) [ "${STUB_ET_IN_GHCR:-1}" = 1 ] || exit 1; echo '{"manifests":[]}' ;;
+  manifest)
+    case "$2" in
+      */workspace:*-ecs)
+        case "${STUB_ECS_REGISTRY:-present}" in
+          absent) echo 'MANIFEST_UNKNOWN' >&2; exit 1 ;;
+          denied) echo 'DENIED' >&2; exit 1 ;;
+        esac ;;
+      *) [ "${STUB_ET_IN_GHCR:-1}" = 1 ] || exit 1 ;;
+    esac
+    echo '{"manifests":[]}' ;;
   auth)
     cat >/dev/null
     # Like the real one, the token goes to $DOCKER_CONFIG (default ~/.docker). Kept out of the
@@ -91,8 +101,8 @@ docker login --username AWS --password-stdin $H
 docker image inspect agent-fleet/control-plane:1.2.3
 docker tag agent-fleet/control-plane:1.2.3 $H/af-control-plane:1.2.3
 docker push $H/af-control-plane:1.2.3
-docker image inspect agent-fleet/workspace:1.2.3
-docker tag agent-fleet/workspace:1.2.3 $H/af-workspace:1.2.3
+docker image inspect agent-fleet/workspace:1.2.3-ecs
+docker tag agent-fleet/workspace:1.2.3-ecs $H/af-workspace:1.2.3
 docker push $H/af-workspace:1.2.3
 aws --profile p1 --region ap-northeast-1 cloudformation describe-stacks --stack-name af-ecs-ingress --query Stacks[0].Parameters[?ParameterKey=='EnginesSsmParam'].ParameterValue --output text
 aws --profile p1 --region ap-northeast-1 cloudformation describe-stacks --stack-name af-ecs-platform --query Stacks[0].Outputs[?OutputKey=='CfnTemplatesBucket'].OutputValue --output text
@@ -116,10 +126,27 @@ cfg="$(head -1 "$LOG.dockercfg")"
 [ ! -e "$cfg" ] || fail "private DOCKER_CONFIG left behind: $cfg"
 echo "ok"
 
+echo "== case 1b: ECS variant is copied from the registry when absent locally =="
+: > "$LOG"
+VERSION=1.2.3 STUB_NO_ECS_LOCAL=1 "$SCRIPT" --profile p1 --region ap-northeast-1 > /dev/null
+grep -Fxq "crane copy ghcr.io/k-k1/agent-fleet/workspace:1.2.3-ecs $H/af-workspace:1.2.3" "$LOG" \
+  || fail "the ECS workspace variant was not copied"
+: > "$LOG"
+VERSION=1.2.3 STUB_NO_ECS_LOCAL=1 STUB_ECS_REGISTRY=absent "$SCRIPT" --profile p1 --region ap-northeast-1 > /dev/null
+grep -Fxq "docker tag agent-fleet/workspace:1.2.3 $H/af-workspace:1.2.3" "$LOG" \
+  || fail "the older local workspace image was not used"
+: > "$LOG"
+if VERSION=1.2.3 STUB_NO_ECS_LOCAL=1 STUB_ECS_REGISTRY=denied "$SCRIPT" --profile p1 --region ap-northeast-1 > /dev/null 2> "$WORK/denied"; then
+  fail "registry error accepted as an older release"
+fi
+grep -Fxq DENIED "$WORK/denied" || fail "registry error was hidden"
+if grep -Fq "docker tag agent-fleet/workspace:" "$LOG"; then fail "wrong workspace image pushed"; fi
+echo "ok"
+
 echo "== case 2: --account + --images-tar (air-gap B; no sts) =="
 : > "$LOG"
 touch "$WORK/images.tar.gz"
-VERSION=2.0.0 "$SCRIPT" --profile p2 --region us-east-1 --account 000011112222 \
+VERSION=2.0.0 STUB_NO_ECS_LOCAL=1 "$SCRIPT" --profile p2 --region us-east-1 --account 000011112222 \
   --images-tar "$WORK/images.tar.gz" > /dev/null
 H2="000011112222.dkr.ecr.us-east-1.amazonaws.com"
 cat > "$WORK/want2" <<EOF
@@ -130,6 +157,7 @@ docker load -i $WORK/images.tar.gz
 docker image inspect agent-fleet/control-plane:2.0.0
 docker tag agent-fleet/control-plane:2.0.0 $H2/af-control-plane:2.0.0
 docker push $H2/af-control-plane:2.0.0
+docker image inspect agent-fleet/workspace:2.0.0-ecs
 docker image inspect agent-fleet/workspace:2.0.0
 docker tag agent-fleet/workspace:2.0.0 $H2/af-workspace:2.0.0
 docker push $H2/af-workspace:2.0.0
@@ -169,8 +197,8 @@ docker login --username AWS --password-stdin $H
 docker image inspect agent-fleet/control-plane:1.2.3
 docker tag agent-fleet/control-plane:1.2.3 $H/af-control-plane:1.2.3
 docker push $H/af-control-plane:1.2.3
-docker image inspect agent-fleet/workspace:1.2.3
-docker tag agent-fleet/workspace:1.2.3 $H/af-workspace:1.2.3
+docker image inspect agent-fleet/workspace:1.2.3-ecs
+docker tag agent-fleet/workspace:1.2.3-ecs $H/af-workspace:1.2.3
 docker push $H/af-workspace:1.2.3
 aws --profile p1 --region ap-northeast-1 cloudformation describe-stacks --stack-name t-ingress --query Stacks[0].Parameters[?ParameterKey=='EnginesSsmParam'].ParameterValue --output text
 aws --profile p1 --region ap-northeast-1 cloudformation list-exports --query Exports[?Value=='/af-ws/engines'&&ends_with(Name,'-EnginesSsmParam')].Name --output text

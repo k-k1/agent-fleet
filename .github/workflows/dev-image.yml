@@ -105,6 +105,7 @@ jobs:
           REGISTRY: ghcr.io/${{ github.repository }}
           CP_PLATFORMS: ${{ (inputs.image != 'workspace') && inputs.platforms || '' }}
           WS_PLATFORMS: ${{ (inputs.image != 'control-plane') && inputs.platforms || '' }}
+          PUBLISH_ECS_WORKSPACE: "1"
           # A buildx registry cache — the DEV path only. A release still builds cold
           # (release.sh leaves both empty by default), which is the point: nothing a user
           # pulls may depend on a mutable cache blob. Here the trade is the other way
@@ -145,12 +146,14 @@ jobs:
         run: |
           set -euo pipefail
           want=$(echo "${{ inputs.platforms }}" | tr ',' '\n' | sed 's#linux/##' | sort | tr '\n' ',' | sed 's/,$//')
-          for img in control-plane workspace; do
+          for img in control-plane workspace workspace-ecs; do
             case "${{ inputs.image }}" in
               control-plane) [ "$img" = control-plane ] || continue ;;
-              workspace)     [ "$img" = workspace ] || continue ;;
+              workspace)     [[ "$img" == workspace* ]] || continue ;;
             esac
-            raw=$(docker buildx imagetools inspect --raw "$REG/$img:$TAG")
+            ref="$REG/$img:$TAG"
+            if [ "$img" = workspace-ecs ]; then ref="$REG/workspace:$TAG-ecs"; fi
+            raw=$(docker buildx imagetools inspect --raw "$ref")
             got=$(echo "$raw" | jq -r '[.manifests[]? | select(.platform.os=="linux") | .platform.architecture] | sort | join(",")')
             echo "$img: ${got:-<single-platform manifest>}"
             if [ -n "$got" ]; then
@@ -180,9 +183,8 @@ jobs:
             echo ""
             echo '```'
             echo "crane copy $REG/control-plane:$TAG <acct>.dkr.ecr.<region>.amazonaws.com/af-control-plane:$TAG"
-            echo "# ImageTag is shared by both images (ADR 0045 決定 8) — the workspace side must"
-            echo "# exist at the same tag. Re-tagging the one already deployed is free:"
-            echo "crane copy <acct>.dkr.ecr.<region>.amazonaws.com/af-workspace:<current> \\"
+            echo "# Copy the ECS workspace variant, or re-tag the current workspace for a CP-only bake."
+            echo "crane copy $REG/workspace:$TAG-ecs \\"
             echo "           <acct>.dkr.ecr.<region>.amazonaws.com/af-workspace:$TAG"
             echo "VERSION=$TAG deploy/aws/ecs/update.sh --profile <p> --region <r>"
             echo '```'

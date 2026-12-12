@@ -1271,7 +1271,7 @@ order "cloudformation deploy --stack-name t-network" "cloudformation deploy --st
 order "cloudformation deploy --stack-name t-data" "cloudformation deploy --stack-name t-platform"
 # 20 creates the ECR. The image goes in after that, and before 30.
 order "cloudformation deploy --stack-name t-platform" "crane copy ghcr.io/k-k1/agent-fleet/control-plane:9.9.9-dev-test"
-order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name t-pool"
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test-ecs" "cloudformation deploy --stack-name t-pool"
 order "cloudformation deploy --stack-name t-pool" "cloudformation deploy --stack-name t-ingress"
 # Get a capability wrong and it is refused immediately
 grep -q "deploy --stack-name t-data .*CAPABILITY_AUTO_EXPAND" "$LOG" || fail "10-data needs CAPABILITY_AUTO_EXPAND"
@@ -3644,7 +3644,7 @@ grep -q "standup plan: af.example.test" "$WORK/out8b" || fail "the plan did not 
 order "cloudformation deploy --stack-name af-ecs-network" "cloudformation deploy --stack-name af-ecs-data"
 order "cloudformation deploy --stack-name af-ecs-data" "cloudformation deploy --stack-name af-ecs-platform"
 order "cloudformation deploy --stack-name af-ecs-platform" "crane copy ghcr.io/k-k1/agent-fleet/control-plane:9.9.9-dev-test"
-order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ingress"
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test-ecs" "cloudformation deploy --stack-name af-ecs-ingress"
 grep -q "deploy --stack-name af-ecs-ingress .*Fqdn=af.example.test" "$LOG" || fail "30-ingress did not get the filled-in Fqdn"
 grep -q "deploy --stack-name af-ecs-ingress .*ImageTag=9.9.9-dev-test" "$LOG" || fail "30-ingress did not get --image-tag"
 hasnt "0.0.0-from-the-shell"
@@ -3756,7 +3756,7 @@ cp "$ECS/example/optional/40-ec2-pool" "$WORK/first/params/40-ec2-pool"
 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
   --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c" 2>&1 </dev/null \
   || { cat "$WORK/out8c"; fail "standup could not build a first deployment with the pool file"; }
-order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ec2-pool"
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test-ecs" "cloudformation deploy --stack-name af-ecs-ec2-pool"
 order "cloudformation deploy --stack-name af-ecs-ec2-pool" "cloudformation deploy --stack-name af-ecs-ingress"
 grep -q "deploy --stack-name af-ecs-ingress .*WsRuntime=ecs-ec2" "$LOG" || fail "30-ingress did not get WsRuntime=ecs-ec2"
 grep -q "deploy --stack-name af-ecs-ingress .*Ec2SlotLaunchTemplate=lt-NEW" "$LOG" || fail "30-ingress did not get the pool's launch template"

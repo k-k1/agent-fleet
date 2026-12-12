@@ -744,6 +744,8 @@ func buildMux() *http.ServeMux {
 	// node_install.go).
 	mux.HandleFunc("POST /env/node-install", handleNodeInstall)
 	mux.HandleFunc("GET /env/node-install", handleNodeInstall)
+	mux.HandleFunc("GET /env/language-install/{language}", handleLanguageInstall)
+	mux.HandleFunc("POST /env/language-install/{language}", handleLanguageInstall)
 	// Version report for the bundled tools (effective / baked in / ~/.local override /
 	// build-time pin).
 	mux.HandleFunc("GET /env/tool-versions", handleToolVersions)
