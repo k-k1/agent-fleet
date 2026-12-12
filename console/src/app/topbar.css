@@ -127,6 +127,7 @@
 .notification-item span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .notification-item b { font-size: 12px; font-weight: 600; }
 .notification-item small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notification-item--watch-wake small { white-space: normal; }
 .notification-empty { padding: 24px; color: var(--muted); text-align: center; }
 
 /* Text-to-speech pill (docs/log/24). Always shown: while speaking it is a stop button
