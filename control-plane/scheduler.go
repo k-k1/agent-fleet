@@ -795,12 +795,14 @@ const (
 // fireWake retries refusals within scheduleRetryWindow of the original watch time.
 // The retry time and previous attempt time carry the backoff across restarts.
 func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now time.Time) {
-	slot, err := time.Parse(time.RFC3339, sch.Spec)
-	if err != nil {
+	slot, slotErr := time.Parse(time.RFC3339, sch.Spec)
+	if slotErr != nil {
 		slot = due
 	}
 	deadline := slot.Add(scheduleRetryWindow)
-	if wakeRetryPending(sch) && !now.Before(deadline) {
+	// An untried booking still catches up after CP downtime. Once an attempt
+	// has been deferred, its original watch time governs the retry deadline.
+	if wakeRetryPending(sch) && (slotErr != nil || !now.Before(deadline)) {
 		sc.finishWake(ctx, sch, sch.LastStatus, now)
 		return
 	}
@@ -809,7 +811,7 @@ func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now 
 		status = "error:" + truncStatus(err.Error())
 	}
 	var retry scheduleRetryable
-	if errors.As(err, &retry) {
+	if slotErr == nil && errors.As(err, &retry) {
 		delay := time.Minute
 		if last, err := time.Parse(time.RFC3339, sch.LastRun); wakeRetryPending(sch) && err == nil {
 			delay = max(delay, min(2*due.Sub(last), 4*time.Minute))

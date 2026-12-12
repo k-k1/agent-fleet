@@ -20,6 +20,7 @@ type wakeRetryRuntime struct {
 	running  atomic.Bool
 	starts   atomic.Int32
 	startErr error
+	homeTask bool
 }
 
 func (r *wakeRetryRuntime) State(context.Context) string {
@@ -39,6 +40,8 @@ func (r *wakeRetryRuntime) Stop(context.Context) error {
 	r.running.Store(false)
 	return nil
 }
+
+func (r *wakeRetryRuntime) BindHomeTask(runtime.HomeTaskBinding) bool { return r.homeTask }
 
 type wakeRetryFactory map[string]runtime.Runtime
 
@@ -118,10 +121,10 @@ func (e *wakeRetryFixture) restart() *scheduler {
 	return e.scheduler(mgr)
 }
 
-func (e *wakeRetryFixture) pending(next time.Duration) store.Schedule {
+func (e *wakeRetryFixture) pending(next time.Duration, status string) store.Schedule {
 	e.t.Helper()
 	got, ok, err := e.st.GetSchedule(e.t.Context(), e.wake.ID)
-	if err != nil || !ok || !got.Enabled || got.Spec != e.wake.Spec || got.LastStatus != "skipped_quota" ||
+	if err != nil || !ok || !got.Enabled || got.Spec != e.wake.Spec || got.LastStatus != status ||
 		got.NextRun != e.slot.Add(next).Format(time.RFC3339) {
 		e.t.Fatalf("wake pending at %v: %+v, found=%v, err=%v", next, got, ok, err)
 	}
@@ -149,7 +152,7 @@ func TestWakeRetryRecoversAfterQuotaClears(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newWakeRetryFixture(t, nil)
 		e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
-		e.pending(time.Minute)
+		e.pending(time.Minute, "skipped_quota")
 		e.blocker.running.Store(false)
 
 		sc := e.restart()
@@ -167,6 +170,73 @@ func TestWakeRetryRecoversAfterQuotaClears(t *testing.T) {
 	})
 }
 
+func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
+	for _, status := range []string{"skipped_stopped", "skipped_workspace_operation_in_progress", "skipped_" + errCodeHomeOperationInProgress} {
+		t.Run(status, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newWakeRetryFixture(t, nil)
+				e.blocker.running.Store(false)
+				sc := e.scheduler(e.mgr)
+				ctx := t.Context()
+				if status == "skipped_"+errCodeHomeOperationInProgress {
+					e.rt.homeTask = true
+					op := store.HomeOperation{ID: store.NewID(), WorkspaceID: e.ws.ID, MembershipID: e.ws.MembershipID,
+						Kind: store.HomeOpAdminErase, Op: string(runtime.HomeWipeClean)}
+					if err := e.st.InsertHomeOperation(ctx, op); err != nil {
+						t.Fatal(err)
+					}
+					sc.tickAt(ctx, e.slot)
+					e.pending(time.Minute, status)
+					if done, err := e.st.FinishHomeOperation(ctx, op.ID, store.HomeOperationFinish{}); err != nil || !done {
+						t.Fatalf("finish home operation: done=%v err=%v", done, err)
+					}
+				} else {
+					lease, err := acquireWorkspaceLifecycleLease(ctx, e.st, e.ws.MembershipID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer lease.Close()
+					if status == "skipped_stopped" {
+						stamp := leaseTS(e.slot)
+						claimed, err := e.st.ClaimWorkspaceIdleStop(ctx, e.ws.ID, e.ws.MembershipID, lease.token, stamp, stamp)
+						if err != nil || !claimed {
+							t.Fatalf("claim idle stop: claimed=%v err=%v", claimed, err)
+						}
+					}
+					sc.tickAt(ctx, e.slot)
+					e.pending(time.Minute, status)
+					if err := e.st.ReleaseWorkspaceIdleStop(ctx, e.ws.ID, lease.token); err != nil {
+						t.Fatal(err)
+					}
+					lease.Close()
+				}
+				if e.rt.starts.Load() != 0 {
+					t.Fatal("started before the lifecycle operation finished")
+				}
+				sc.tickAt(ctx, e.slot.Add(time.Minute))
+				e.wantSpent()
+				if e.rt.starts.Load() != 1 {
+					t.Fatal("did not start after the lifecycle operation finished")
+				}
+				time.Sleep(mcpCallsAfterStartEvery + time.Second)
+			})
+		})
+	}
+}
+
+func TestWakeCatchesUpOnFirstAttemptAfterRetryWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newWakeRetryFixture(t, nil)
+		e.blocker.running.Store(false)
+		e.scheduler(e.mgr).tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
+		e.wantSpent()
+		if e.rt.starts.Load() != 1 {
+			t.Fatal("a late first attempt must still wake the workspace")
+		}
+		time.Sleep(mcpCallsAfterStartEvery + time.Second)
+	})
+}
+
 func TestWakeRetryExhausts(t *testing.T) {
 	e := newWakeRetryFixture(t, nil)
 	sc := e.scheduler(e.mgr)
@@ -174,7 +244,7 @@ func TestWakeRetryExhausts(t *testing.T) {
 	for i, attempt := range attempts {
 		sc.tickAt(t.Context(), e.slot.Add(attempt))
 		if i+1 < len(attempts) {
-			e.pending(attempts[i+1])
+			e.pending(attempts[i+1], "skipped_quota")
 		}
 	}
 	e.wantSpent()
@@ -188,7 +258,7 @@ func TestWakeRetryExhausts(t *testing.T) {
 func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 	e := newWakeRetryFixture(t, nil)
 	e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
-	e.pending(time.Minute)
+	e.pending(time.Minute, "skipped_quota")
 	e.blocker.running.Store(false)
 	e.restart().tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
 	e.wantSpent()
@@ -200,7 +270,7 @@ func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 func TestExplicitStopCancelsPendingWakeRetry(t *testing.T) {
 	e := newWakeRetryFixture(t, nil)
 	e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
-	stale := e.pending(time.Minute)
+	stale := e.pending(time.Minute, "skipped_quota")
 	future := e.wake
 	future.ID = "sch_wake_future"
 	future.Spec = e.slot.Add(time.Hour).Format(time.RFC3339)
@@ -243,7 +313,7 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 	})
 	sc := e.scheduler(e.mgr)
 	sc.tickAt(ctx, e.slot)
-	e.pending(time.Minute)
+	e.pending(time.Minute, "skipped_quota")
 	e.blocker.running.Store(false)
 	e.rt.startErr = errors.New("ambiguous runtime response")
 
@@ -251,6 +321,10 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 	go func() {
 		defer close(done)
 		sc.tickAt(ctx, e.slot.Add(time.Minute))
+	}()
+	defer func() {
+		cancel()
+		<-done
 	}()
 	select {
 	case <-probing:

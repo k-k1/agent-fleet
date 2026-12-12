@@ -176,6 +176,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 		var allowed func(context.Context) *apiError
 		if wakeOnly {
 			allowed = func(ctx context.Context) *apiError {
+				// The retry can expire while it waits for a fire slot or the start fence.
 				if wakeRetryPending(sch) && !time.Now().Before(slot.Add(scheduleRetryWindow)) {
 					return &apiError{http.StatusConflict, codeWakeRetryExpired, "wake retry window elapsed"}
 				}
@@ -278,7 +279,7 @@ func (f *wakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *a
 	if err != nil {
 		return internalErr(err)
 	}
-	if !ok || !row.Enabled || !isWakeSchedule(row) || row.NextRun != sch.NextRun {
+	if !ok || !row.Enabled || !isWakeSchedule(row) || row.Spec != sch.Spec || row.NextRun != sch.NextRun {
 		return &apiError{http.StatusConflict, codeWakeBookingInactive, "wake booking is no longer due"}
 	}
 	return nil
