@@ -12,7 +12,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { isOk } from "../api.ts";
 import type { Reply } from "../api.ts";
 import { applyFeatured, getFeaturedAdmin, putFeaturedAuto, takeInFeatured } from "./mcpFeaturedApi.ts";
-import { changeKinds, remoteKey } from "./mcpFeaturedWire.ts";
+import { changeKinds, relativeText, remoteKey } from "./mcpFeaturedWire.ts";
 import type { FeaturedAdmin, FeaturedChange, FeaturedRemote } from "./mcpFeaturedWire.ts";
 
 type T = ReturnType<typeof useT>;
@@ -34,6 +34,12 @@ const CHANGE: Record<string, MsgKey> = {
   position: "mcp.featured_change_position",
 };
 
+const TAKE_IN: Record<string, MsgKey> = {
+  fetched: "mcp.featured_taken_in_fetched",
+  failed: "mcp.featured_taken_in_failed",
+  "not-due": "mcp.featured_taken_in_not_due",
+};
+
 const when = (v?: string) => (v ? fmtDateTime(v, DATETIME_FULL) : "");
 const tierText = (tr: T, r: FeaturedRemote) => (TIER[r.tier] ? tr(TIER[r.tier]) : r.tier);
 
@@ -43,8 +49,33 @@ function RemoteLine({ r }: { r: FeaturedRemote }) {
     <span className="mcp-featured-remote">
       <span className="mcp-title">{r.title || r.name}</span> <span className="mcp-id">{r.version}</span>{" "}
       <code className="mcp-catalog-url">{r.url}</code> <span className="mcp-origin" data-tier={r.tier}>{tierText(tr, r)}</span>
+      {relativeText(r.relativeTo) && (
+        <span className="muted" data-relative>
+          {" "}
+          {tr("mcp.featured_relative", { who: relativeText(r.relativeTo) })}
+        </span>
+      )}{" "}
+      <span className="muted" data-read-at={r.readAt ?? ""}>
+        {r.readAt ? tr("mcp.featured_read_at", { when: when(r.readAt) }) : tr("mcp.featured_not_read")}
+      </span>
     </span>
   );
+}
+
+// side is what one side of a change shows for kind k.
+function side(tr: T, k: string, r: FeaturedRemote): string {
+  switch (k) {
+    case "version":
+      return r.version;
+    case "tier":
+      return tierText(tr, r);
+    case "issuer":
+      return r.issuerHost || "—";
+    case "relative":
+      return relativeText(r.relativeTo) || "—";
+    default:
+      return r.url;
+  }
 }
 
 function ChangedLine({ c }: { c: FeaturedChange }) {
@@ -55,10 +86,7 @@ function ChangedLine({ c }: { c: FeaturedChange }) {
       <ul className="mcp-featured-what">
         {changeKinds(c).map((k) => (
           <li key={k} data-kind={k}>
-            {tr(CHANGE[k], {
-              from: k === "version" ? c.before.version : k === "tier" ? tierText(tr, c.before) : k === "issuer" ? c.before.issuerHost || "—" : c.before.url,
-              to: k === "version" ? c.after.version : k === "tier" ? tierText(tr, c.after) : k === "issuer" ? c.after.issuerHost || "—" : c.after.url,
-            })}
+            {tr(CHANGE[k], { from: side(tr, k, c.before), to: side(tr, k, c.after) })}
           </li>
         ))}
       </ul>
@@ -101,7 +129,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
 
   // One action at a time; its answer is the new view. A refusal says why and reads the view again,
   // so a moved list shows its new change set rather than the one the admin reviewed.
-  const act = async (run: () => Promise<Reply<FeaturedAdmin> | null>, ok: MsgKey) => {
+  const act = async (run: () => Promise<Reply<FeaturedAdmin> | null>, ok: (v: FeaturedAdmin) => MsgKey) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
@@ -110,7 +138,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
       const r = await run().catch((e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } }));
       if (isOk(r) && r && typeof r === "object" && "tenant" in r) {
         setView(r);
-        setSaid({ ok: true, text: tr(ok) });
+        setSaid({ ok: r.takeIn !== "failed", text: tr(ok(r)) });
       } else {
         setSaid({ ok: false, text: tr("mcp.featured_failed", { msg: errText((r as { error?: never } | null)?.error) }) });
         await read();
@@ -201,7 +229,13 @@ export function FeaturedCard({ slug }: { slug: string }) {
                 type="button"
                 className="primary"
                 disabled={busy || !v.publication}
-                onClick={() => v.publication && void act(() => applyFeatured(slug, v.publication!.digest, v.held?.digest ?? ""), "mcp.featured_applied")}
+                onClick={() =>
+                  v.publication &&
+                  void act(
+                    () => applyFeatured(slug, v.publication!.digest, v.held?.digest ?? ""),
+                    (n) => (n.served ? "mcp.featured_applied" : "mcp.featured_applied_off"),
+                  )
+                }
               >
                 {tr("mcp.featured_apply")}
               </button>
@@ -209,7 +243,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
           )}
           {!v.pending && v.held && <p className="muted">{tr("mcp.featured_up_to_date")}</p>}
           <div className="mcp-featured-acts">
-            <button type="button" className="ghost" disabled={busy || !v.served} onClick={() => void act(() => takeInFeatured(slug), "mcp.featured_taken_in")}>
+            <button type="button" className="ghost" disabled={busy || !v.served} onClick={() => void act(() => takeInFeatured(slug), (n) => TAKE_IN[n.takeIn ?? "not-due"] ?? "mcp.featured_taken_in_not_due")}>
               {tr("mcp.featured_take_in")}
             </button>
             <label className="mcp-check">
@@ -219,7 +253,10 @@ export function FeaturedCard({ slug }: { slug: string }) {
                 disabled={busy || (!v.held && !v.autoApply)}
                 onChange={(e) => {
                   const on = e.target.checked;
-                  void act(() => putFeaturedAuto(slug, on), on ? "mcp.featured_auto_on" : "mcp.featured_auto_off");
+                  void act(
+                    () => putFeaturedAuto(slug, on),
+                    (n) => (!on ? "mcp.featured_auto_off" : n.served ? "mcp.featured_auto_on" : "mcp.featured_auto_on_off"),
+                  );
                 }}
               />
               {tr("mcp.featured_auto")}

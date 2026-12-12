@@ -9,14 +9,18 @@ const fr = (extra: Partial<FeaturedRemote> = {}): FeaturedRemote => ({
 describe("featuredEntry", () => {
   const remote = { index: 0, url: "https://a.example/mcp", badge: { kind: "official" }, hidden: false, addable: true, hasVariables: false } as never;
   it("makes a read remote the catalog's entry with that one remote", () => {
-    expect(featuredEntry({ name: "a", version: "1", title: "A", status: "deprecated", remote })).toEqual({
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0, title: "A", status: "deprecated", official: true, remote })).toEqual({
       name: "a", version: "1", title: "A", status: "deprecated", official: true, remotes: [remote],
     });
   });
+  it("keeps the registry the backend read from: another registry is never official", () => {
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0, official: false, remote })?.official).toBe(false);
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0, remote })?.official).toBe(false);
+  });
   it("leaves out what could not be read now or is over the bounds", () => {
-    expect(featuredEntry({ name: "a", version: "1", unavailable: true })).toBeNull();
-    expect(featuredEntry({ name: "a", version: "1", overBound: true, remote })).toBeNull();
-    expect(featuredEntry({ name: "a", version: "1" })).toBeNull();
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0, unavailable: true })).toBeNull();
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0, overBound: true, remote })).toBeNull();
+    expect(featuredEntry({ name: "a", version: "1", remoteIndex: 0 })).toBeNull();
   });
 });
 

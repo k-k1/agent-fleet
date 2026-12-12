@@ -43,7 +43,15 @@ const pendingView = () =>
     changes: {
       added: [remote("b", "2")],
       removed: [remote("c", "1")],
-      changed: [{ before: remote("a", "1"), after: remote("a", "1", { tier: "warning" }), tier: true, urlMayHaveChanged: true }],
+      changed: [
+        {
+          before: remote("a", "1", { relativeTo: { name: "Acme" } }),
+          after: remote("a", "1", { tier: "warning", relativeTo: { domain: "acme-mcp.example" }, readAt: "2026-12-09T12:00:00Z" }),
+          tier: true,
+          relativeTo: true,
+          urlMayHaveChanged: true,
+        },
+      ],
     },
   });
 
@@ -88,7 +96,13 @@ describe("the admin's featured card", () => {
     expect(ch?.querySelector('[data-section="added"]')?.textContent).toContain("b");
     expect(ch?.querySelector('[data-section="removed"]')?.textContent).toContain("c");
     const kinds = Array.from(ch!.querySelectorAll('[data-section="changed"] [data-kind]')).map((e) => e.getAttribute("data-kind"));
-    expect(kinds).toEqual(["url_maybe", "tier"]);
+    expect(kinds).toEqual(["url_maybe", "tier", "relative"]);
+    // Who it is judged against, both sides named; when mcporigin read it, apart from the dates.
+    expect(ch!.querySelector('[data-kind="relative"]')?.textContent).toBe("Judged against Acme → acme-mcp.example");
+    const changedLine = ch!.querySelector('[data-section="changed"] > li')!;
+    expect(changedLine.querySelector("[data-relative]")?.textContent).toContain("acme-mcp.example");
+    expect(changedLine.querySelector("[data-read-at]")?.getAttribute("data-read-at")).toBe("2026-12-09T12:00:00Z");
+    expect(ch!.querySelector('[data-section="added"] [data-read-at]')?.textContent).toContain("not read by mcporigin");
     const apply = button("Apply this list")!;
     await act(async () => {
       apply.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -124,9 +138,41 @@ describe("the admin's featured card", () => {
     expect(sent("POST", BASE + "/apply")[1]).toEqual({ publication: "d-newer", base: "d-old" });
   });
 
+  it("says what a take-in did: fetched, failed, or nothing due", async () => {
+    replies["GET " + BASE] = () => heldView();
+    const outcomes: [object, string, boolean][] = [
+      [heldView({ takeIn: "fetched" }), "Fetched.", true],
+      [heldView({ takeIn: "failed", fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" } }), "Tried to fetch, but it failed", false],
+      [heldView({ takeIn: "not-due" }), "Nothing fetched: the copy is under an hour old", true],
+    ];
+    await card();
+    for (const [reply, said, ok] of outcomes) {
+      replies["POST " + BASE + "/fetch"] = () => reply;
+      await click(button("Check for a newer list now"));
+      const st = document.querySelector('[role="status"]')!;
+      expect(st.textContent).toContain(said);
+      expect(st.className).toBe(ok ? "muted" : "form-err");
+    }
+  });
+
+  it("words the outcomes with the catalog off: members see nothing until it is on", async () => {
+    replies["GET " + BASE] = () => ({ ...pendingView(), served: false });
+    replies["POST " + BASE + "/apply"] = () => heldView({ served: false, held: { ...heldView().held, digest: "d-new" }, publication: pendingView().publication });
+    replies["PUT " + BASE + "/auto"] = () => heldView({ served: false, autoApply: true });
+    await card();
+    await click(button("Apply this list"));
+    expect(text()).toContain("members see the list only once it is turned on");
+    expect(text()).not.toContain("Members see the new list");
+    await click(document.querySelector('.mcp-featured-acts input[type="checkbox"]') as HTMLElement);
+    expect(text()).toContain("nothing is fetched or applied until it is turned on");
+    // The applied list is counted as remotes and not called what members see.
+    expect(document.querySelector('[data-testid="mcp-featured-held"]')?.textContent).toMatch(/^1 remotes/);
+    expect(document.querySelector(".mcp-featured-facts dt")?.textContent).toBe("Applied list");
+  });
+
   it("takes a list in, switches the automatic apply, and says a failed fetch", async () => {
     replies["GET " + BASE] = () => heldView({ fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" } });
-    replies["POST " + BASE + "/fetch"] = () => heldView();
+    replies["POST " + BASE + "/fetch"] = () => heldView({ takeIn: "fetched" });
     replies["PUT " + BASE + "/auto"] = (b) => heldView({ autoApply: (b as { auto: boolean }).auto });
     await card();
     expect(document.querySelector("[data-fetch-error]")?.getAttribute("data-fetch-error")).toBe("http-503");
@@ -150,11 +196,14 @@ describe("the member's featured list", () => {
   const okRemote = { index: 0, url: "https://a.example/mcp", badge: { kind: "official", organisation: "A" }, hidden: false, addable: true, hasVariables: false };
   it("shows the held list above the search, with the catalog's rows and add", async () => {
     replies["GET api/mcp-catalog/featured"] = () => ({
-      policy: "official", policyIsDefault: false, held: true, generatedAt: "2026-12-01T00:00:00Z", leftOut: 2,
+      policy: "official", policyIsDefault: false, held: true, generatedAt: "2026-12-01T00:00:00Z", leftOut: 2, unmatched: 1,
       items: [
-        { name: "a", version: "1", title: "Alpha", status: "active", remote: okRemote },
-        { name: "b", version: "2", title: "Beta", unavailable: true },
-        { name: "c", version: "3", title: "Gamma", overBound: true },
+        {
+          name: "a", version: "1", remoteIndex: 0, title: "Alpha", status: "deprecated", official: true, remote: okRemote,
+          listed: { tier: "first-party", relativeTo: { name: "Alpha Inc" }, publishedAt: "2026-12-01T00:00:00Z", readAt: "2026-11-30T00:00:00Z" },
+        },
+        { name: "b", version: "2", remoteIndex: 0, title: "Beta", unavailable: true },
+        { name: "c", version: "3", remoteIndex: 0, title: "Gamma", overBound: true },
       ],
     });
     await act(async () => root.render(<McpCatalog info={info as never} servers={[]} onAdded={() => {}} onClose={() => {}} />));
@@ -164,7 +213,37 @@ describe("the member's featured list", () => {
     expect(f.querySelector('[data-entry="a"] .mcp-catalog-remote button')?.textContent).toMatch(/^Add/);
     expect(f.querySelector('[data-entry="b"]')?.textContent).toContain("Could not be read from the MCP Registry now");
     expect(f.querySelector('[data-entry="c"]')?.textContent).toContain("longer than the catalog shows");
-    expect(f.querySelector('[data-testid="mcp-featured-left-out"]')?.textContent).toContain("2 listed servers");
+    expect(f.querySelector('[data-testid="mcp-featured-left-out"]')?.textContent).toContain("2 listed remotes");
+    expect(f.querySelector('[data-testid="mcp-featured-unmatched"]')?.textContent).toContain("1 listed remotes are not shown");
+    // The listing is dated, apart from the badge, which is the current one.
+    const listed = f.querySelector('[data-featured="a@1#0"] [data-listed]');
+    expect(listed?.getAttribute("data-listed")).toBe("first-party");
+    expect(listed?.textContent).toContain("mcporigin listed it as Run by the brand (Alpha Inc)");
+    expect(listed?.textContent).toContain("the badge shows its status now");
+  });
+
+  it("renders every remote of one version, each its own item", async () => {
+    const second = { ...okRemote, index: 2, url: "https://a.example/alt" };
+    replies["GET api/mcp-catalog/featured"] = () => ({
+      policy: "official", policyIsDefault: false, held: true, generatedAt: "2026-12-01T00:00:00Z", leftOut: 0,
+      items: [
+        { name: "a", version: "1", remoteIndex: 0, title: "Alpha", status: "active", official: true, remote: okRemote },
+        { name: "a", version: "1", remoteIndex: 2, title: "Alpha", status: "active", official: true, remote: second },
+        { name: "a", version: "1", remoteIndex: 3, title: "Alpha", unavailable: true },
+        { name: "a", version: "1", remoteIndex: 4, title: "Alpha", unavailable: true },
+      ],
+    });
+    const errs = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(async () => root.render(<McpCatalog info={info as never} servers={[]} onAdded={() => {}} onClose={() => {}} />));
+    await settle();
+    const keys = Array.from(document.querySelectorAll("[data-featured]")).map((e) => e.getAttribute("data-featured"));
+    expect(keys).toEqual(["a@1#0", "a@1#2", "a@1#3", "a@1#4"]);
+    expect(Array.from(document.querySelectorAll('[data-testid="mcp-featured"] .mcp-catalog-url')).map((e) => e.textContent)).toEqual([
+      "https://a.example/mcp",
+      "https://a.example/alt",
+    ]);
+    expect(errs.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
+    errs.mockRestore();
   });
 
   it("shows nothing when the tenant holds no list", async () => {

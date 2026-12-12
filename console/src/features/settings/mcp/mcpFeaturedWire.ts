@@ -61,11 +61,29 @@ export interface FeaturedAdmin {
   fetch: { attemptAt: string; error?: string } | null;
   pending: boolean;
   changes?: FeaturedChanges;
+  /** On the take-in's answer only: an attempt that stored or kept the copy, one that failed, or none. */
+  takeIn?: "fetched" | "failed" | "not-due";
+}
+
+/** How mcporigin's shortlist listed a remote, dated by its publication: shown apart from the
+ *  badge, which is the current one. Given only while it describes the remote the Registry answers. */
+export interface FeaturedListed {
+  tier: FeaturedTier;
+  relativeTo?: FeaturedRemote["relativeTo"];
+  unconfirmedBy?: string;
+  warningBy?: string;
+  publishedAt: string;
+  readAt?: string;
 }
 
 export interface FeaturedItem {
   name: string;
   version: string;
+  /** With name and version, the item's identity: a list can name several remotes of one version. */
+  remoteIndex: number;
+  /** False when the deployment reads another registry than the official one. */
+  official?: boolean;
+  listed?: FeaturedListed;
   title?: string;
   description?: string;
   websiteUrl?: string;
@@ -84,6 +102,8 @@ export interface FeaturedMember {
   generatedAt?: string;
   items: FeaturedItem[] | null;
   leftOut: number;
+  /** Listed remotes not shown because the listing is not about what the Registry answers now. */
+  unmatched?: number;
 }
 
 /** A listed remote that could be read, as the catalog's entry with that one remote; null for one
@@ -98,7 +118,7 @@ export function featuredEntry(it: FeaturedItem): CatalogEntry | null {
     ...(it.websiteUrl ? { websiteUrl: it.websiteUrl } : {}),
     status: it.status ?? "active",
     ...(it.statusMessage ? { statusMessage: it.statusMessage } : {}),
-    official: true,
+    official: it.official === true,
     remotes: [it.remote],
   };
 }
@@ -116,6 +136,10 @@ export function changeKinds(c: FeaturedChange): string[] {
   if (c.position) out.push("position");
   return out;
 }
+
+/** Who a listing is relative to, in words: the organisation's name, else its domain. */
+export const relativeText = (r?: FeaturedRemote["relativeTo"]): string =>
+  r ? r.name || r.organisation || r.domain || r.registrableDomain || "" : "";
 
 export const remoteKey = (r: Pick<FeaturedRemote, "name" | "version" | "remoteIndex">): string =>
   `${r.name}@${r.version}#${r.remoteIndex}`;
