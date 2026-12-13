@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
@@ -68,9 +69,9 @@ func verifyManifestSignature(manifest, signature []byte) error {
 
 // shortlistManifest checks the decoded HTTP body's original bytes before JSON decoding
 // the shortlist. Re-encoding that JSON would hash a different file.
-func shortlistManifest(manifest, shortlist []byte) (generatedAt string, err error) {
+func shortlistManifest(manifest, shortlist []byte) (time.Time, error) {
 	var m struct {
-		GeneratedAt string `json:"generatedAt"`
+		GeneratedAt time.Time `json:"generatedAt"`
 		Files       []struct {
 			Path   string `json:"path"`
 			SHA256 string `json:"sha256"`
@@ -78,10 +79,10 @@ func shortlistManifest(manifest, shortlist []byte) (generatedAt string, err erro
 		} `json:"files"`
 	}
 	if err := decodeJSON(manifest, &m); err != nil {
-		return "", err
+		return time.Time{}, err
 	}
-	if m.GeneratedAt == "" {
-		return "", fmt.Errorf("%w: manifest generatedAt missing", ErrMalformed)
+	if m.GeneratedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: manifest generatedAt missing", ErrMalformed)
 	}
 	found := false
 	for _, entry := range m.Files {
@@ -89,17 +90,17 @@ func shortlistManifest(manifest, shortlist []byte) (generatedAt string, err erro
 			continue
 		}
 		if found {
-			return "", fmt.Errorf("%w: repeated shortlist entry in manifest", ErrMalformed)
+			return time.Time{}, fmt.Errorf("%w: repeated shortlist entry in manifest", ErrMalformed)
 		}
 		found = true
 		expected, err := hex.DecodeString(entry.SHA256)
 		actual := sha256.Sum256(shortlist)
 		if err != nil || !bytes.Equal(expected, actual[:]) || entry.Size != int64(len(shortlist)) {
-			return "", fmt.Errorf("%w: shortlist size or SHA-256 differs from manifest", ErrMalformed)
+			return time.Time{}, fmt.Errorf("%w: shortlist size or SHA-256 differs from manifest", ErrMalformed)
 		}
 	}
 	if !found {
-		return "", fmt.Errorf("%w: shortlist missing from manifest", ErrMalformed)
+		return time.Time{}, fmt.Errorf("%w: shortlist missing from manifest", ErrMalformed)
 	}
 	return m.GeneratedAt, nil
 }

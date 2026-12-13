@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestManifestSignature(t *testing.T) {
@@ -65,7 +66,8 @@ func TestShortlistManifestChecks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := fmt.Appendf(nil, `{"generatedAt":"2026-12-13T01:00:00Z","files":[%s]}`, tc.files)
 			got, err := shortlistManifest(m, tc.body)
-			if tc.wantErr && !errors.Is(err, ErrMalformed) || !tc.wantErr && (err != nil || got != "2026-12-13T01:00:00Z") {
+			expected := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
+			if tc.wantErr && !errors.Is(err, ErrMalformed) || !tc.wantErr && (err != nil || !got.Equal(expected)) {
 				t.Fatalf("got %q, %v", got, err)
 			}
 		})
@@ -100,7 +102,11 @@ func TestShortlistVerificationRetry(t *testing.T) {
 					generatedAt, shortlistPath, len(body), sha256.Sum256(body))
 			}
 			skewed := makeManifest("2026-12-13T01:00:00Z")
-			correct := makeManifest(header.Info.GeneratedAt)
+			published, err := time.Parse(time.RFC3339, header.Info.GeneratedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			correct := makeManifest(published.UTC().Format("2006-01-02T15:04:05.999999999-07:00"))
 			fs := newFakeServer(t)
 			paths := []string{shortlistPath, manifestPath, signaturePath}
 			for i, path := range paths {

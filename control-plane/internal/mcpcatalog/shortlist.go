@@ -120,7 +120,7 @@ func (c *OriginClient) readShortlist(ctx context.Context, noCache bool) (Shortli
 		return Shortlist{}, err
 	}
 	if c.verifyManifest == nil {
-		return decodeShortlist(body, "")
+		return decodeShortlist(body, time.Time{})
 	}
 	manifest, err := c.shortlistFile(ctx, "manifest.json", noCache)
 	if err != nil {
@@ -140,7 +140,7 @@ func (c *OriginClient) readShortlist(ctx context.Context, noCache bool) (Shortli
 	return decodeShortlist(body, generatedAt)
 }
 
-func decodeShortlist(body []byte, manifestTime string) (Shortlist, error) {
+func decodeShortlist(body []byte, manifestTime time.Time) (Shortlist, error) {
 	var w struct {
 		Info       wireInfo          `json:"info"`
 		Prominence *Prominence       `json:"prominence"`
@@ -149,12 +149,12 @@ func decodeShortlist(body []byte, manifestTime string) (Shortlist, error) {
 	if err := decodeJSON(body, &w); err != nil {
 		return Shortlist{}, err
 	}
-	if manifestTime != "" && manifestTime != w.Info.GeneratedAt {
-		return Shortlist{}, fmt.Errorf("%w: shortlist generatedAt differs from manifest", ErrMalformed)
-	}
 	info, err := validInfo(w.Info)
 	if err != nil {
 		return Shortlist{}, err
+	}
+	if !manifestTime.IsZero() && !manifestTime.Equal(info.GeneratedAt) {
+		return Shortlist{}, fmt.Errorf("%w: shortlist generatedAt differs from manifest", ErrMalformed)
 	}
 	if w.Prominence == nil {
 		return Shortlist{}, fmt.Errorf("%w: prominence missing", ErrMalformed)

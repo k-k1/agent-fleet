@@ -113,9 +113,9 @@ type MCPFeaturedStore interface {
 	// GetMCPShortlistFetch reads the deployment's copy; found is false before any attempt.
 	GetMCPShortlistFetch(ctx context.Context) (f MCPShortlistFetch, found bool, err error)
 	// RecordMCPShortlistFetch records a validated publication fetched by the attempt started at
-	// attemptAt. The copy moves to it when it is newer or when its verification replaces
-	// an unverified copy. The attempt's result replaces the recorded one only when no
-	// later-started attempt is recorded.
+	// attemptAt. The copy moves to it when it is newer or when it replaces an unverified
+	// copy of the same generation. The attempt's result replaces the recorded one only
+	// when no later-started attempt is recorded.
 	RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64, verified bool) (MCPShortlistOutcome, error)
 	// RecordMCPShortlistFetchFailure records the failure code of an attempt started at
 	// attemptAt, unless a later-started attempt is recorded. The copy stays.
@@ -224,6 +224,9 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 	var out MCPShortlistOutcome
 	result := ""
 	switch {
+	case f.Digest != "" && generatedAt < f.GeneratedAt:
+		out = MCPShortlistOlder
+		result = MCPShortlistNotNewerCode
 	case f.Digest == "" || generatedAt > f.GeneratedAt || (verified && f.VerifiedDigest != f.Digest):
 		out = MCPShortlistStored
 		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt = body, digest, generatedAt, attemptAt
@@ -231,9 +234,6 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 		if verified {
 			f.VerifiedDigest = digest
 		}
-	case generatedAt < f.GeneratedAt:
-		out = MCPShortlistOlder
-		result = MCPShortlistNotNewerCode
 	case digest == f.Digest:
 		out = MCPShortlistSame
 		if attemptAt >= f.AttemptAt {

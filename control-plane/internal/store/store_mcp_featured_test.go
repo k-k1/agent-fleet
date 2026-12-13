@@ -181,6 +181,19 @@ func checkMCPShortlistFetch(t *testing.T, st *SQL) {
 	if f := get(); f.AttemptAt != 100 || f.LastError != "http-503" || f.Digest != "d2" {
 		t.Fatalf("after code: %+v", f)
 	}
+	if out, err := st.RecordMCPShortlistFetch(ctx, `{"v":1}`, "d1", 100, 110, true); err != nil || out != MCPShortlistOlder {
+		t.Fatalf("older verified publication: %v %v", out, err)
+	}
+	if f := get(); f.Digest != "d2" || f.GeneratedAt != 200 || f.FetchedAt != 60 || f.AttemptAt != 110 ||
+		f.LastError != MCPShortlistNotNewerCode || f.CanApply(true) {
+		t.Fatalf("older verified publication displaced the current copy: %+v", f)
+	}
+	if out, err := st.RecordMCPShortlistFetch(ctx, `{"v":"signed"}`, "d3", 200, 120, true); err != nil || out != MCPShortlistStored {
+		t.Fatalf("verified publication of the same generation: %v %v", out, err)
+	}
+	if f := get(); f.Digest != "d3" || f.GeneratedAt != 200 || f.FetchedAt != 120 || f.AttemptAt != 120 || !f.CanApply(true) {
+		t.Fatalf("verified publication did not replace the unsigned copy: %+v", f)
+	}
 }
 
 // notCodes are failures that must never be recorded: an error's text, a URL, markup, too long.
