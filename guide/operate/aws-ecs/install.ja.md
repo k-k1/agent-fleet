@@ -310,19 +310,19 @@ Console の URL を開き、`SuperAdminEmails` に書いたアカウントでサ
 2. スタックをデプロイし、Control Plane を起動します（このページの上の手順）。
 3. **ワークスペースを 1 つ起動します。** Control Plane がリソースにタグを書きます。誰も使っていなくても、構築した日に起動してください。
 4. AWS がタグのキーを見つけるのを待ちます（最大 24 時間）。
-5. コスト配分タグを有効にします。**通常は Control Plane が自動で行います**（下を参照）。
+5. コスト配分タグを有効にします。単独のアカウントか管理アカウントに置いた場合は、**通常は Control Plane が自動で行います**。AWS Organizations のメンバーアカウントに置いた場合は、**管理アカウントで手作業で有効にします**（下を参照）。
 
 | 要点 | 中身 |
 |---|---|
 | タグが付いていた日の分だけ | Control Plane がタグを書く前の日の費用は、誰の分かを後から分けられません。有効化は有効にした時点から数えるので、最初にタグが付いてから有効にするまで（待つ間も含む）の分は、バックフィルしたときだけ分けられます（下を参照）。 |
 | キーごとにアカウントで 1 回 | 有効にするのはタグのキーだけで、値の区別はありません。テナントやメンバーが増えても、追加の作業は不要です。 |
-| 支払いアカウントだけ | AWS Organizations では、管理（支払い）アカウントだけが有効にできます。 |
+| 支払いアカウントだけ | AWS Organizations では、管理（支払い）アカウントだけがコスト配分タグを参照し、有効にできます。メンバーアカウントのデプロイメントからはできません。そこで `ce:ListCostAllocationTags` を呼ぶと `Linked account doesn't have access to cost allocation tags` が返ります。 |
 | キーの検出 | AWS がまだ実際のリソースで見ていないキーは `ValidationException: Tag keys not found` で拒否されます。 |
 | `af-workspace` の除外 | このキーは有効にしないでください。値がメンバーのメールアドレスから作られるので、有効にすると請求データ（CUR、Cost Explorer、請求書の CSV）にそのアドレスが載ります。Control Plane が費用の突き合わせに使うのは、ランダムな ID の `af-membership` です。 |
 
 Control Plane は、AWS が各キーを見つけるまで、ポーリングのたびにタグの有効化をやり直します。`af-workspace` は飛ばし、人がオフにしたタグには触りません。
 
-手で有効にするのは、`CpTaskRole` から `CostAllocationTagActivation` の文を外したときか、Console が有効にできなかったと伝えてきたときだけです。
+手で有効にするのは、デプロイメントが AWS Organizations のメンバーアカウントにあるとき、`CpTaskRole` から `CostAllocationTagActivation` の文を外したとき、または Console が有効にできなかったと伝えてきたときです。Organizations では、次のコマンドは管理アカウントで実行します。
 
 ```bash
 aws ce update-cost-allocation-tags-status --region us-east-1 \
@@ -330,6 +330,8 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
     {"TagKey":"af-tenant","Status":"Active"},{"TagKey":"af-role","Status":"Active"},
     {"TagKey":"af-pool","Status":"Active"},{"TagKey":"af-slot-size","Status":"Active"}]'
 ```
+
+**Bedrock の提供ルートには、もう 1 組のタグが必要です。** [提供ルート](options.ja.md#提供ルートを使う)の呼び出しは、`af-membership` と `af-tenant` をセッションタグに持つルートロールのセッションに請求されます。管理アカウントの Billing and Cost Management のコンソールでは、これは上のリソースのタグとは別の、タイプが **IAM プリンシパル**のコスト配分タグです。AWS がキーを表示するのは、タグ付きの Bedrock の呼び出しがあったあとで、最大 24 時間かかります。呼び出しを 1 回行い、待ってから、コスト配分タグのページをこのタイプで絞り込んで、2 つのキーを有効にします。有効化は遡及しません（[AWS: IAM principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)）。
 
 AWS が何を見つけたかは `list-cost-allocation-tags` でわかります。`Inactive` で載っているキーはすぐ `Active` にでき、載っていないキーは、まだどのリソースにも書かれていません。待つのは、そのキーが初めて現れるときだけです。
 
