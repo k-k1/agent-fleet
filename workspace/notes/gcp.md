@@ -46,11 +46,14 @@ af-gcloud-exec --profile <name> --project <id> -- <command> [args...]
   (SDK 587.0.0 reads the file once), and a program that reads `GOOGLE_OAUTH_ACCESS_TOKEN` once, so a
   long `terraform apply` still fails when its first token ends (#1879). A `kubectl` watch depends on
   the plugin being run again and the connection re-made (not measured). Split such work.
-- If the renewal fails (the login is gone, revoked or needs reauthentication, a permission or the
-  network), the run says so on stderr, keeps trying until the token ends, and then stops the command
-  (SIGTERM, SIGKILL after 30 s): exit 3 when a login is needed, 1 otherwise. When the run could ask the
-  Console at its start it asks again; with `--login`, `--no-login` or no Console, the message carries the
-  terminal command instead (give it to the user as-is). Never rerun in a loop meanwhile.
+- If renewal fails, the wrapper reports the reason on stderr and retries until the token ends. It
+  asks for a new login only when the renewal error requires one. If the Console can handle the
+  request, the wrapper asks there. With `--login`, `--no-login` or no Console, it gives a terminal
+  command for the user to run as-is. Never rerun in a loop meanwhile.
+- At token expiry, if the wrapper stops the command (SIGTERM, then SIGKILL after 30 s), it exits
+  with status 3 for a login requirement or status 1 for another renewal failure, such as a
+  permission or network error. If the command exits before the wrapper acts on the renewal
+  failure, the command's own exit status stands and the wrapper can still print the renewal reason.
 - Killing `af-gcloud-exec` sends SIGTERM to the command it started (ignorable); programs that command
   started are not reached, and the token file stays until a later run sweeps it.
 - The first run installs the pinned Google Cloud SDK (`workspace-agent install-gcloud`, which
@@ -129,12 +132,21 @@ log in from a terminal (`af-gcloud-exec --profile … --project … --login -- t
 
 ## When it stops
 
+`af-gcloud-exec` passes through the wrapped command's own exit status, including 3. Use the
+wrapper's login diagnostic on stderr to tell whether the profile needs a login. If status 3 comes
+without that diagnostic, inspect the wrapped command's error output.
+
+When a renewal diagnostic appears, check the exit status and the wrapped command's error output
+before deciding whether to rerun. If the command succeeded, resolve any login requirement before
+the next run.
+
 | What you see | Meaning | What to do |
 |---|---|---|
-| exit 3, "… the login was requested in the Agent Fleet Console and is waiting for the member to finish it there" | The profile has no login yet, it expired, or Google asks for reauthentication; the request is in the Console. Exit 3 is only ever a login. | Tell the user a Google Cloud login is waiting in the Console (the toast, or Settings > Google Cloud). Rerun once they say it is done; do not loop on reruns meanwhile. |
-| exit 3, "the token of profile … has ended and could not be renewed, so the command was stopped: …" | The command outlived its token and a login is needed. | If the message gives a terminal command, hand that exact command to the user; if it says the request is in the Console, as the first row. Rerun once the user says it is done. |
-| exit 3, "… cancelled in the Agent Fleet Console" | The user cancelled the request. New runs do not file another for about a minute. | Ask the user whether they want the login; do not rerun at once. |
-| exit 3, "Google Cloud login required … log in from a terminal with: af-gcloud-exec --profile … --project … --login -- true" | A login is needed and the Console could not be asked (outside a workspace, or `--no-login`). | You cannot log in for the user. Give them that exact command to run in their own terminal (in Claude Code: `!` at the prompt). It prints a Google sign-in URL; they sign in in their browser and paste the code back into **that** terminal. Rerun once they say it is done. |
+| Before startup, exit 3 and "… the login was requested in the Agent Fleet Console and is waiting for the member to finish it there" | The profile has no login yet, it expired, or Google asks for reauthentication. The request is in the Console. | Tell the user a Google Cloud login is waiting in the Console (the toast, or Settings > Google Cloud). Rerun once they say it is done. |
+| "… cancelled in the Agent Fleet Console", including during renewal | The user cancelled the request. New runs do not file another for about a minute. | Ask the user whether they want the login and wait for their answer. |
+| "the token of profile … has ended and could not be renewed, so the command was stopped: …" with a reason that calls for a new login | The token expired and the profile needs a new login. | Give the user the terminal command in the message, or tell them to finish the login in the Console if it says the request is there. |
+| The same renewal message with another reason, such as permission denied or a network error | The token expired and renewal failed for the reason shown. | Report the renewal error. |
+| Before startup, exit 3 and "Google Cloud login required … log in from a terminal with: af-gcloud-exec --profile … --project … --login -- true" | A login is needed and the Console could not be asked (outside a workspace, or `--no-login`). | You cannot log in for the user. Give them that exact command to run in their own terminal (in Claude Code: `!` at the prompt). It prints a Google sign-in URL; they sign in in their browser and paste the code back into **that** terminal. Rerun once they say it is done. |
 | exit 1, "is for project X, not Y; --project must be the profile's project" | Wrong profile for this project. | Recheck `--list`. Ask the user; do not switch `--project` to match. |
 | exit 1, "no Google Cloud profile …" / "not exported: …" | The name is not one of the user's exported profiles. | Report it; the user adds or fixes the profile in Settings > Google Cloud. |
 | exit 1, "holds a … credential …, not a user login" | Something other than a user login is stored for that account in the Agent's store. | Report it to the user; do not try to fix the store. |
