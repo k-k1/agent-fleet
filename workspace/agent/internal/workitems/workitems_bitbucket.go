@@ -81,7 +81,7 @@ func parseBitbucketWorkItemQuery(q string) (bitbucketWorkItemQuery, error) {
 // (refreshBitbucketAndRetry): the access token lives ~2h and a rail that fetches every 5
 // minutes crosses that boundary several times a day, so "re-connect Bitbucket" would be
 // the normal message rather than the exceptional one.
-func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string) ([]workItemOut, error) {
+func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string, listLimited *bool) ([]workItemOut, error) {
 	q, err := parseBitbucketWorkItemQuery(query)
 	if err != nil {
 		return nil, err
@@ -90,13 +90,18 @@ func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string) ([]workIte
 	if err != nil {
 		return nil, err
 	}
-	rows, scopes, err := bitbucketFetchPullRequests(auth, q, queryID)
-	err = gitx.RefreshBitbucketAndRetry(s, err, func(a string) error {
+	var rows []workItemOut
+	var scopes string
+	list := func(a string) error {
 		var e error
 		auth = a
-		rows, scopes, e = bitbucketFetchPullRequests(a, q, queryID)
+		// Both the initial auth and the 401 retry can rotate the refresh token.
+		client := bitbucketListClient(bitbucketConnKey(s), listLimited)
+		rows, scopes, e = bitbucketFetchPullRequests(client, a, q, queryID)
 		return e
-	})
+	}
+	err = list(auth)
+	err = gitx.RefreshBitbucketAndRetry(s, err, list)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +120,7 @@ func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string) ([]workIte
 // One call, not N. Walking the member's repositories to fake a cross-workspace search
 // would turn a saved query into an unbounded fan-out and quietly break the budget
 // workItemFetchQueries × workItemFetchPerQuery exists to bound (ADR 0061 decision 17).
-func bitbucketFetchPullRequests(auth string, q bitbucketWorkItemQuery, queryID string) ([]workItemOut, string, error) {
+func bitbucketFetchPullRequests(client *http.Client, auth string, q bitbucketWorkItemQuery, queryID string) ([]workItemOut, string, error) {
 	filter := q.Filter
 	endpoint := BitbucketAPIBase + "/2.0/repositories/" + url.PathEscape(q.Workspace) + "/" + url.PathEscape(q.Repo) + "/pullrequests"
 	if q.Repo == "" || strings.Contains(filter, bbMeToken) {
@@ -145,7 +150,7 @@ func bitbucketFetchPullRequests(auth string, q bitbucketWorkItemQuery, queryID s
 	if filter != "" {
 		params.Set("q", filter)
 	}
-	body, status, hdr, err := gitx.BitbucketGetStatusHeader(bitbucketListClient(), auth, endpoint+"?"+params.Encode())
+	body, status, hdr, err := gitx.BitbucketGetStatusHeader(client, auth, endpoint+"?"+params.Encode())
 	if err != nil {
 		return nil, "", fmt.Errorf("could not reach %s", BitbucketAPIBase)
 	}

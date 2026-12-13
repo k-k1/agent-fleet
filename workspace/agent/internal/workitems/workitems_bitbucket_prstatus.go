@@ -34,10 +34,11 @@ import (
 //     first, except that a pull request whose last attempt failed or stayed provisional goes behind
 //     those never tried, oldest attempt first (otherwise a persistent 500 on the newest ten starves
 //     the rest).
-//   - A 429 or X-RateLimit-NearLimit: true on any list or read of the refresh ends the reading (a
-//     read notices it when the headers arrive); nothing is retried. The shared deadline keeps a
-//     stuck read from costing the list the Control Plane is waiting for, and the reads reuse the
-//     list's Authorization so no token refresh can add to the wait.
+//   - A 429 or X-RateLimit-NearLimit: true stops additional status reads in that refresh and
+//     skips enrichment in overlapping refreshes of the same connection that are still listing.
+//     Status reads notice the limit when the headers arrive and never retry. The shared deadline
+//     keeps a stuck read from costing the list the Control Plane is waiting for, and status reads
+//     reuse the list's Authorization so no token refresh can add to the wait.
 //   - A row shows its status only when both halves were read. A failed half leaves the row "not
 //     read": no CI mark, no conflict mark, never green.
 
@@ -76,11 +77,29 @@ var bitbucketStatusCache = struct {
 	seq uint64
 }{m: map[string]bitbucketStatusEntry{}}
 
-// bitbucketRateLimitedAt is when any Bitbucket list or status read last saw a 429 or a near-limit
-// header (UnixNano). A refresh that started at or before it reads no statuses.
-var bitbucketRateLimitedAt atomic.Int64
+var bitbucketRateLimits = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
 
-func bitbucketNoteRateLimit() { bitbucketRateLimitedAt.Store(time.Now().UnixNano()) }
+func bitbucketNoteRateLimit(conn string) {
+	bitbucketRateLimits.Lock()
+	defer bitbucketRateLimits.Unlock()
+	now := time.Now()
+	// A note older than the status window cannot affect any refresh that can still read.
+	for key, last := range bitbucketRateLimits.last {
+		if now.Sub(last) >= bitbucketStatusWindow {
+			delete(bitbucketRateLimits.last, key)
+		}
+	}
+	bitbucketRateLimits.last[conn] = now
+}
+
+func bitbucketRateLimitedSince(conn string, started time.Time) bool {
+	bitbucketRateLimits.Lock()
+	defer bitbucketRateLimits.Unlock()
+	return !bitbucketRateLimits.last[conn].Before(started)
+}
 
 // bitbucketNextRefresh numbers a refresh when it starts, so cache writes are ordered by start.
 func bitbucketNextRefresh() uint64 {
@@ -135,7 +154,7 @@ type bbGroup struct {
 }
 
 // bitbucketEnrichItems fills Checks and Mergeable on the open Bitbucket pull requests among items.
-func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Time, seq uint64) {
+func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Time, seq uint64, listLimited bool) {
 	groups := map[string]*bbGroup{}
 	order := []*bbGroup{}
 	conn := ""
@@ -204,8 +223,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		}
 	}
 	deadline := started.Add(bitbucketStatusWindow)
-	limited := bitbucketRateLimitedAt.Load() >= started.UnixNano()
-	if len(jobs) > 0 && !limited && time.Now().Before(deadline) {
+	if len(jobs) > 0 && !listLimited && time.Now().Before(deadline) && !bitbucketRateLimitedSince(conn, started) {
 		sort.SliceStable(jobs, func(a, b int) bool {
 			x, y := jobs[a], jobs[b]
 			if x.unsettled != y.unsettled {
@@ -222,7 +240,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		if len(jobs) > bitbucketStatusBudget {
 			jobs = jobs[:bitbucketStatusBudget]
 		}
-		bitbucketReadAll(jobs, deadline)
+		bitbucketReadAll(jobs, deadline, conn)
 	}
 
 	bitbucketStatusCache.Lock()
@@ -268,10 +286,15 @@ func bitbucketStoreGroup(g *bbGroup, seq uint64) {
 	bitbucketStatusCache.m[g.cacheKey] = e
 }
 
-func bitbucketReadAll(jobs []*bbGroup, deadline time.Time) {
+type bitbucketReadStop struct {
+	atomic.Bool
+	conn string
+}
+
+func bitbucketReadAll(jobs []*bbGroup, deadline time.Time, conn string) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	var stop atomic.Bool
+	stop := bitbucketReadStop{conn: conn}
 	ch := make(chan *bbGroup)
 	var wg sync.WaitGroup
 	for w := 0; w < bitbucketStatusConcurrency; w++ {
@@ -294,7 +317,7 @@ func bitbucketReadAll(jobs []*bbGroup, deadline time.Time) {
 }
 
 // bitbucketReadGroup reads the stale halves of one pull request. Each worker owns its group.
-func bitbucketReadGroup(ctx context.Context, g *bbGroup, stop *atomic.Bool) {
+func bitbucketReadGroup(ctx context.Context, g *bbGroup, stop *bitbucketReadStop) {
 	g.unsettled = false
 	if g.needCheck {
 		if body, ok := bitbucketGetOnce(ctx, g, g.prBase+"/statuses?pagelen=50&fields=values.state,next", stop); ok {
@@ -372,10 +395,9 @@ func parseBitbucketStatusesPage(body []byte) (c workItemChecksOut, final, ok boo
 }
 
 // bitbucketGetOnce is one GET with no retry: gitx.BitbucketGetStatusHeader retries a 429 after a
-// back-off, which is the opposite of stopping. It raises stop (and the refresh-wide note) on a 429
-// or a near-limit header as soon as the headers arrive, before the body, and reports ok only for a
-// complete 200.
-func bitbucketGetOnce(ctx context.Context, g *bbGroup, u string, stop *atomic.Bool) ([]byte, bool) {
+// back-off, which is the opposite of stopping. It raises stop and records the connection's rate
+// limit as soon as the headers arrive, before the body, and reports ok only for a complete 200.
+func bitbucketGetOnce(ctx context.Context, g *bbGroup, u string, stop *bitbucketReadStop) ([]byte, bool) {
 	if stop.Load() || ctx.Err() != nil {
 		return nil, false
 	}
@@ -391,9 +413,9 @@ func bitbucketGetOnce(ctx context.Context, g *bbGroup, u string, stop *atomic.Bo
 		return nil, false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests || strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-RateLimit-NearLimit")), "true") {
+	if bitbucketRateLimitResponse(resp) {
 		stop.Store(true)
-		bitbucketNoteRateLimit()
+		bitbucketNoteRateLimit(stop.conn)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, false
@@ -408,23 +430,33 @@ func bitbucketGetOnce(ctx context.Context, g *bbGroup, u string, stop *atomic.Bo
 // bitbucketListClient is the list's HTTP client with a tap on every response: the helper behind it
 // retries a 429, and only the last attempt's status would otherwise be visible, so a 429 followed
 // by a 200 would leave no trace for the status reads.
-func bitbucketListClient() *http.Client {
+func bitbucketListClient(conn string, listLimited *bool) *http.Client {
 	c := *workItemHTTPClient
 	base := c.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	c.Transport = rateLimitTap{base}
+	c.Transport = rateLimitTap{base, conn, listLimited}
 	return &c
 }
 
-type rateLimitTap struct{ http.RoundTripper }
+type rateLimitTap struct {
+	http.RoundTripper
+	conn string
+	// A refresh lists serially. Its own warning survives OAuth token rotation between lists.
+	listLimited *bool
+}
 
 func (t rateLimitTap) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(r)
-	if err == nil && (resp.StatusCode == http.StatusTooManyRequests ||
-		strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-RateLimit-NearLimit")), "true")) {
-		bitbucketNoteRateLimit()
+	if err == nil && bitbucketRateLimitResponse(resp) {
+		*t.listLimited = true
+		bitbucketNoteRateLimit(t.conn)
 	}
 	return resp, err
+}
+
+func bitbucketRateLimitResponse(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusTooManyRequests ||
+		strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-RateLimit-NearLimit")), "true")
 }
