@@ -656,14 +656,14 @@ func TestSamplerReopensALaunchItClosedOnATransientState(t *testing.T) {
 		t.Fatalf("boosted secs = %d, want 1500", secs)
 	}
 
-	// A launch the CP itself stopped (closed at the stop, after its last sighting) is not taken
-	// back: a workspace running after that is a new launch.
-	if _, _, err := st.EndOpenLaunch(ctx, ws.MembershipID, l.StartedAt+1600); err != nil {
-		t.Fatal(err)
-	}
+	// An explicit CP stop can share its Unix second with the last running sighting.
+	mgr.closeLaunch(ctx, ws.MembershipID, l.StartedAt+1500)
 	mgr.tickUsageHistory(ctx, ws, rt, "running", time.Unix(l.StartedAt+1700, 0))
-	if again, _, _ := st.OpenLaunch(ctx, ws.MembershipID); again.ID == id || again.Override != "adopted" {
-		t.Fatalf("a CP stop was taken back: %+v", again)
+	if again, open, err := st.OpenLaunch(ctx, ws.MembershipID); err != nil || !open || again.ID == id || again.Override != "adopted" {
+		t.Fatalf("running after a same-second CP stop = %+v, open=%v, err=%v, want a new adopted launch", again, open, err)
+	}
+	if secs, err := st.OverrideRunningSecs(ctx, ws.MembershipID, "boost", l.StartedAt, l.StartedAt+1700); err != nil || secs != 1500 {
+		t.Fatalf("boosted secs after adoption = %d, err=%v, want 1500", secs, err)
 	}
 	if _, ok, _ := st.ReopenLaunch(ctx, ws.MembershipID, time.Now().Unix()+1e6, 0); ok {
 		t.Fatal("reopened while another launch is open")
