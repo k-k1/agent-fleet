@@ -211,16 +211,51 @@ func worktreeCreatorPath(dir string) string {
 	return filepath.Join(filepath.Dir(id), worktreeCreatorFile)
 }
 
-// publishNew writes body to a temp file beside p and hard-links it to p, which fails when p
-// exists: the marker appears complete or not at all, never empty or half written, and a racing
-// writer cannot be overwritten. exists reports that p was already there.
-// linkFn is os.Link; a test swaps it to stand in for a filesystem without hard links.
-var linkFn = os.Link
+var renameWorktreeCreator = os.Rename // Test seam at the point the marker becomes visible.
 
-func publishNew(p, body string) (exists bool, err error) {
+func publishWorktreeCreator(p, body string) error {
+	// Keep the lock file until Git removes the worktree's metadata. Unlinking it after
+	// a write would let newcomers lock a different inode from writers already waiting.
+	lockPath := p + ".lock"
+	lock, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if st, err := lock.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return fmt.Errorf("worktree creator lock is not a regular file: %s", lockPath)
+	}
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("lock worktree creator %s: %w", p, err)
+	}
+
+	// Both initial publication and upgrading a placeholder need the same writer lock.
+	// A damaged marker still counts as existing and must retain its unreadable state.
+	switch _, err := os.Lstat(p); {
+	case err == nil:
+		if body == worktreeCreatorNone {
+			return nil
+		}
+		if cur, ok := readCreatorFile(p); !ok || cur != worktreeCreatorNone {
+			return nil
+		}
+	case !os.IsNotExist(err):
+		return err
+	}
+
+	// A same-directory rename publishes the whole marker at once, including on filesystems
+	// without hard links. Readers can stay lock-free.
 	tmp, err := os.CreateTemp(filepath.Dir(p), worktreeCreatorFile+".tmp-*")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err = tmp.WriteString(body + "\n"); err == nil {
@@ -230,39 +265,9 @@ func publishNew(p, body string) (exists bool, err error) {
 		err = cerr
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err = linkFn(tmp.Name(), p); err != nil {
-		if os.IsExist(err) {
-			return true, nil
-		}
-		// A filesystem without hard links: create the final path exclusively and write it in
-		// place, as the marker always was. A crash in between reads as unreadable, never as a name.
-		return publishExclusive(p, body)
-	}
-	return false, nil
-}
-
-func publishExclusive(p, body string) (exists bool, err error) {
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return os.IsExist(err), ignoreExist(err)
-	}
-	_, err = f.WriteString(body + "\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(p)
-	}
-	return false, err
-}
-
-func ignoreExist(err error) error {
-	if os.IsExist(err) {
-		return nil
-	}
-	return err
+	return renameWorktreeCreator(tmp.Name(), p)
 }
 
 // RecordWorktreeCreated marks the linked worktree at dir as created by a launch with no owning
@@ -272,8 +277,7 @@ func RecordWorktreeCreated(dir string) error {
 	if p == "" {
 		return fmt.Errorf("no worktree metadata for %s", dir)
 	}
-	_, err := publishNew(p, worktreeCreatorNone)
-	return err
+	return publishWorktreeCreator(p, worktreeCreatorNone)
 }
 
 // WriteWorktreeCreator records the session whose launch created the linked worktree at dir.
@@ -285,27 +289,7 @@ func WriteWorktreeCreator(dir, session string) error {
 	if p == "" || session == "" || session == worktreeCreatorNone {
 		return fmt.Errorf("no worktree metadata for %s", dir)
 	}
-	exists, err := publishNew(p, session)
-	if err != nil || !exists {
-		return err
-	}
-	if cur, ok := readCreatorFile(p); !ok || cur != worktreeCreatorNone {
-		return nil
-	}
-	// rename replaces the placeholder in one step; only the launch that made the copy calls this.
-	tmp, err := os.CreateTemp(filepath.Dir(p), worktreeCreatorFile+".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(session + "\n")
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
+	return publishWorktreeCreator(p, session)
 }
 
 // readCreatorFile returns the trimmed marker body; ok is false when it cannot be read, is empty,
