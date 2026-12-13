@@ -247,6 +247,10 @@ func agentMemSpacesProject(dir string) *agentMemProject {
 	if spacex.FolderOf(dir) == "" {
 		return nil
 	}
+	return agentMemSharedSpacesProject()
+}
+
+func agentMemSharedSpacesProject() *agentMemProject {
 	return &agentMemProject{ID: agentMemSpacesProjectID, VCS: projcfg.VCSNone, Display: agentMemSpacesProjectDisplay}
 }
 

@@ -15,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // bundleRemote is the normalised form project.json records ("host/owner/repo").
@@ -461,6 +464,75 @@ func TestBundleImportRealExportBetweenWorkspaces(t *testing.T) {
 	b.apply(b.req(id, pv, aID, "carried", "second"))
 	if names := bundleAFNames(t, b.local.ID); strings.Join(names, ",") != "carried,second" {
 		t.Fatalf("store = %v", names)
+	}
+}
+
+func TestBundleImportSpacesWithoutSessionHistory(t *testing.T) {
+	agentMemTestEnv(t)
+	srcSpace, err := spacex.Create("Source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "codex-source", Dir: srcSpace.Dir, Kind: "codex"})
+	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	caller := agentMemCallerT(t, "codex-source")
+	if _, err := agentMemSave(caller, agentMemSaveReq{
+		Name: "shared-rule", Description: "a shared space rule", Type: "project",
+		Body: "shared body", Scope: agentMemScopeProject,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	src, err := memoryExportBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "af-memory.bundle")
+	if err := memoryCopyFile(src, bundle); err != nil {
+		t.Fatal(err)
+	}
+
+	memoryTestEnv(t)
+	pid := agentMemSpacesProjectID
+	prepared, err := memoryImportPrepare(bundle, "af-memory.bundle", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv, err := agentMemBundlePreviewFor(prepared.ImportID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bundleScopeOf(pv, pid)
+	if sc == nil || sc.Target == nil || sc.Target.ID != pid || sc.Match != "id" {
+		t.Fatalf("Spaces scope = %+v", sc)
+	}
+	item := bundleItemOf(sc, "shared-rule")
+	if item == nil || item.Status != bundleStatusNew || item.SourceHash == "" {
+		t.Fatalf("preview item = %+v", item)
+	}
+
+	if metas := session.ListMetas(); len(metas) != 0 {
+		t.Fatalf("destination already has sessions: %v", metas)
+	}
+	req := agentMemBundleReq{ImportID: prepared.ImportID, Items: []agentMemBundleReqItem{
+		{Scope: pid, Target: pid, Name: item.Name, SourceHash: item.SourceHash},
+	}}
+	applied, err := agentMemBundleApply(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := bundleResultOf(applied, pid, item.Name); res.Result != "imported" || res.Commit == "" {
+		t.Fatalf("apply item = %+v", res)
+	}
+
+	dstSpace, err := spacex.Create("Destination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "claude-destination", Dir: dstSpace.Dir, Kind: "claude"})
+	caller = agentMemCallerT(t, "claude-destination")
+	got, err := agentMemRead(caller, agentMemScopeProject, item.Name)
+	if err != nil || got.Body != "shared body" {
+		t.Fatalf("restored memory = %+v, %v", got, err)
 	}
 }
 

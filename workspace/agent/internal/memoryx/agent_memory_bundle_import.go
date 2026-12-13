@@ -16,9 +16,10 @@ package memoryx
 //   - created / updated: the time of the import;
 //   - pins and use counts: the member pins here again.
 //
-// Source projects are mapped to local ones by id (the same repository identity) or, when the id
-// differs, by the one live local project with the same normalised remote. A project with no
-// local match, or two, is listed and not imported. A memory that already exists here is never
+// Source projects are mapped to local ones by id (the same repository identity or the shared
+// Spaces project) or, when the id differs, by the one live local project with the same
+// normalised remote. A project with no local match, or two, is listed and not imported.
+// A memory that already exists here is never
 // replaced (`exists` when the text differs, `unchanged` when it does not); a memory forgotten
 // here, now or in the past, is never brought back. The preview and the apply run the same
 // evaluation, and the apply repeats it under the store locks per request.
@@ -279,8 +280,12 @@ func agentMemBundleSourceInfo(raw []byte, id string) *agentMemProject {
 	return p
 }
 
-// agentMemBundleTarget maps a source project to a live local one.
+// agentMemBundleTarget maps a source project to its local destination.
 func agentMemBundleTarget(src *agentMemProject, live map[string]*agentMemProject, complete bool) (t *agentMemProject, match, reason string) {
+	if src.ID == agentMemSpacesProjectID {
+		// The shared scope has a fixed identity and needs no working copy or session to restore.
+		return agentMemSharedSpacesProject(), "id", ""
+	}
 	if p := live[src.ID]; p != nil {
 		return p, "id", ""
 	}
