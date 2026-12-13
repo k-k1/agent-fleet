@@ -382,8 +382,12 @@ func TestRepoCacheRetriesFailedGitFacts(t *testing.T) {
 			t.Fatalf("expected live status after a failed mapping, got %+v", s)
 		}
 		restore()
-		c.inspect(d, f.global)
 		before := count()
+		c.inspect(d, f.global)
+		if count() == before {
+			t.Fatal("status was cached during the failed mapping lookup")
+		}
+		before = count()
 		c.inspect(d, f.global)
 		if n := count() - before; n != 0 {
 			t.Errorf("warm status after a failed mapping started %d Git processes, want 0", n)
