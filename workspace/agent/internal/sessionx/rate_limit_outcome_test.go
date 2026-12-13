@@ -8,6 +8,7 @@ package sessionx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -505,11 +506,66 @@ func TestRateLimitKindRecordIsANewStop(t *testing.T) {
 	}
 }
 
-// claude answers RecordedSince (claude.TranscriptTouched, tested in its own package).
-func TestClaudeHasRecordedSince(t *testing.T) {
-	tr, ok := usageLimitTraits(rlMeta())
-	if !ok || tr.RecordedSince == nil {
-		t.Fatal("claude has no RecordedSince")
+func TestRateLimitClaudeCountsOnlyMainTranscriptRecords(t *testing.T) {
+	f := newRateLimitFixture(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	f.outcome = outcomeSkipped
+	m := rlMeta()
+	now := time.Now()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_skipped")
+	st := stateOf(t, m.Name)
+	path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "proj", session.UUID(m.Dir, m.Name)+".jsonl")
+	record := func(typ string, at time.Time, sidechain bool) string {
+		return fmt.Sprintf("{\"type\":%q,\"timestamp\":%q,\"isSidechain\":%t}\n", typ, at.Format(time.RFC3339Nano), sidechain)
+	}
+	oldMain := record("assistant", due.Add(-2*time.Hour), false)
+	sidechain := record("assistant", now, true)
+	writeFile(t, path, oldMain+sidechain)
+	if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingNotLanded {
+		t.Errorf("an inline subagent record changed the verdict to %v, want unlanded", got)
+	}
+	newMain := record("user", due.Add(time.Minute), false)
+	writeFile(t, path, oldMain+newMain+sidechain)
+	if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingOver {
+		t.Errorf("a new main turn behind a sidechain record gave verdict %v, want over", got)
+	}
+}
+
+func TestRateLimitAgyCountsOnlyNewUserSteps(t *testing.T) {
+	f := newRateLimitFixture(t)
+	m, _, add := agyIdentityFixture(t, "agy_limit_outcome")
+	f.outcome = outcomeSkipped
+	now := time.Now()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_skipped")
+	add([][2]int{{0, 14}, {1, 15}}, 1)
+	st := stateOf(t, m.Name)
+	mark, ok := liveStateTraits(m.Kind).TurnMark(m)
+	if !ok {
+		t.Fatal("could not read the baseline step")
+	}
+	st.OpenedMark = mark
+
+	add([][2]int{{2, 15}}, 2) // The previous run's late model step and executor row.
+	if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingNotLanded {
+		t.Errorf("a DB write without a new user step changed the verdict to %v, want unlanded", got)
+	}
+
+	add([][2]int{{3, 14}}, -1) // A prompt typed into the pane with no start hook or executor end.
+	if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingOver {
+		t.Errorf("a new user step gave verdict %v, want over", got)
+	}
+	f.outcome = outcomePending
+	rateLimitFollowUp(m, st, now, false)
+	if len(f.deleted) != 0 || stateOf(t, m.Name).Held != st.ScheduleID {
+		t.Fatalf("an unfinished user step released the pending booking: deleted=%v", f.deleted)
+	}
+
+	f.outcome = outcomeSkipped
+	st.OpenedMark = "" // A legacy episode or one opened before the DB could be read.
+	if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingNotLanded {
+		t.Errorf("a DB write with no baseline changed the verdict to %v, want unlanded", got)
 	}
 }
 

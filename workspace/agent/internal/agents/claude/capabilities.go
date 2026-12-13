@@ -138,7 +138,8 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 			return !lt.wrapped && lt.cleanEnd.After(at)
 		},
 		RecordedSince: func(m session.Meta, at time.Time) bool {
-			newest, ok := TranscriptTouched(session.UUID(m.Dir, m.Name))
+			// A subagent can keep writing after the main turn has hit its limit.
+			newest, ok := transcriptTouched(session.UUID(m.Dir, m.Name), false)
 			return ok && newest.After(at)
 		},
 	}

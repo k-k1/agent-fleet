@@ -484,12 +484,16 @@ func TranscriptFresh(at time.Time) bool { return at.After(time.Now().Add(-subage
 // excludes it because it decides termination: older claude wrote subagent turns inline into the
 // main transcript, and that is unmistakable evidence of a run in progress.
 func TranscriptTouched(sid string) (time.Time, bool) {
+	return transcriptTouched(sid, true)
+}
+
+func transcriptTouched(sid string, includeSidechains bool) (time.Time, bool) {
 	if sid == "" {
 		return time.Time{}, false
 	}
 	var newest time.Time
 	for _, p := range jsonlPaths(sid) {
-		if at, ok := lastRealRecordAt(p); ok && at.After(newest) {
+		if at, ok := lastRealRecordAt(p, includeSidechains); ok && at.After(newest) {
 			newest = at
 		}
 	}
@@ -503,22 +507,26 @@ func TranscriptTouched(sid string) (time.Time, bool) {
 const transcriptTailWindow = 512 << 10
 
 // lastRealRecordAt returns the timestamp of the last user/assistant record in p.
-func lastRealRecordAt(p string) (time.Time, bool) {
-	line, ok := lastLineWhere(p, func(l []byte) bool { _, ok := realRecordAt(l); return ok })
+func lastRealRecordAt(p string, includeSidechains bool) (time.Time, bool) {
+	line, ok := lastLineWhere(p, func(l []byte) bool { _, ok := realRecordAt(l, includeSidechains); return ok })
 	if !ok {
 		return time.Time{}, false
 	}
-	return realRecordAt(line)
+	return realRecordAt(line, includeSidechains)
 }
 
 // realRecordAt parses one transcript line and returns its timestamp when the line is a
 // real turn record (not bookkeeping, not an untimed line).
-func realRecordAt(line []byte) (time.Time, bool) {
+func realRecordAt(line []byte, includeSidechains bool) (time.Time, bool) {
 	var r struct {
-		Type      string `json:"type"`
-		Timestamp string `json:"timestamp"`
+		Type        string `json:"type"`
+		Timestamp   string `json:"timestamp"`
+		IsSidechain bool   `json:"isSidechain"`
 	}
 	if json.Unmarshal(line, &r) != nil {
+		return time.Time{}, false
+	}
+	if r.IsSidechain && !includeSidechains {
 		return time.Time{}, false
 	}
 	if r.Type != "user" && r.Type != "assistant" {
