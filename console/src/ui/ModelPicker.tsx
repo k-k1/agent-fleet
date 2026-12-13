@@ -59,33 +59,24 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
 
   if (!options) return null;
   if (kind !== "claude") {
-    // A live catalog takes a moment to arrive (the Agent asks the CLI or its daemon), and
-    // until it does the picker can only offer "default" — which is exactly what it shows when
-    // the account really has nothing. Saying "loading" for that moment is the difference
-    // between a picker worth waiting for and one that looks broken; it is also what keeps the
-    // note below from flashing on every open (useModelCatalogSettled).
-    // Judged by the real ids, not the row count: a route filter (and a kind with no default model)
-    // leaves no empty entry, so one real model is not "only the default".
+    // Wait for the catalog and any route refetches before describing the empty menu.
     const loading = !settled || awaiting;
-    const onlyDefault = !loading && !(dynamicOptions ?? []).some(([v]) => v);
-    // What emptied it. "hidden" / "route" are what the Agent reported (agent_models.go's
-    // emptyReason) and are facts about this workspace's own settings; "unreachable" is this
-    // side's own — the request never landed, which is the ordinary state for the first
-    // seconds after a workspace starts. Only "catalog_empty" keeps the old wording, because
-    // only there can the Console not tell not-signed-in from provider-unreachable from a plan
-    // with the default alone (Copilot Free). Pointing at the connection and the plan for any
-    // of the other three sent people to check something that was never wrong.
-    const reason = onlyDefault ? modelCatalogReason(kind) : "";
+    const noConcreteModels = !loading && !dynamicOptions?.some(([id]) => id);
+    // A route that requires its own model rejects the default entry. The Agent's empty
+    // reason describes the entire catalog, which may include models for other routes.
+    const reason = noConcreteModels ? modelCatalogReason(kind) : "";
     const note =
-      reason === "hidden"
-        ? "ui.model_none_hidden"
-        : reason === "route"
-          ? "ui.model_none_route"
-          : reason === "unreachable"
-            ? "ui.model_unreachable"
-            : requiresConcreteModel(kind)
-              ? "ui.model_none_concrete"
-              : "ui.model_default_only";
+      filter && !filter("")
+        ? "ui.model_none_selected_route"
+        : reason === "hidden"
+          ? "ui.model_none_hidden"
+          : reason === "route"
+            ? "ui.model_none_route"
+            : reason === "unreachable"
+              ? "ui.model_unreachable"
+              : requiresConcreteModel(kind)
+                ? "ui.model_none_concrete"
+                : "ui.model_default_only";
     return (
       <div className="model-picker-dynamic">
         <ModelCombo kind={kind} options={dynamicOptions ?? []} value={model} onChange={onChange} />
@@ -95,7 +86,7 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
             <Icon name="loading" spin /> {tr("ui.model_loading")}
           </span>
         )}
-        {onlyDefault && <span className="ui-field-hint">{tr(note)}</span>}
+        {noConcreteModels && <span className="ui-field-hint">{tr(note)}</span>}
       </div>
     );
   }

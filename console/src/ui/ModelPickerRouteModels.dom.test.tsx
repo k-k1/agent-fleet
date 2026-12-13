@@ -91,14 +91,33 @@ describe("a route menu that arrives after the picker's first fetch", () => {
     expect(rowLabels()).toEqual([BEDROCK]);
   });
 
-  it("stops asking after the schedule", async () => {
+  it("stops asking after the schedule and explains the empty route", async () => {
     await mount(onBedrock);
+    expect(hints()).not.toContain(t("ui.model_none_selected_route"));
     await advance(total);
     // The first fetch, then one per step of the schedule.
     expect(api.mock.calls.length).toBe(1 + ROUTE_MODELS_RETRY_MS.length);
     await advance(total);
     expect(api.mock.calls.length).toBe(1 + ROUTE_MODELS_RETRY_MS.length);
     expect(hints()).not.toContain(t("ui.model_loading"));
+    expect(hints()).toEqual([t("ui.model_none_selected_route")]);
+    await openList();
+    expect(rowLabels()).toEqual([]);
+  });
+
+  it("explains the selected route when the Agent reports that all models are hidden", async () => {
+    answer = () => ({ models: [], reason: "hidden" });
+    await mount(onBedrock);
+    await advance(total);
+    expect(hints()).toEqual([t("ui.model_none_selected_route")]);
+  });
+
+  it("offers the default when no route is chosen and the catalog is empty", async () => {
+    answer = () => rows();
+    await mount(noRoute);
+    expect(hints()).toEqual([t("ui.model_default_only")]);
+    await openList();
+    expect(rowLabels()).toEqual([t("ui.default")]);
   });
 
   it("keeps the list it holds when a refetch does not bring the route's ids", async () => {
