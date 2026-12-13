@@ -34,8 +34,8 @@ export function runStopScope(run: RunRow, repos: Repo[]): { node: RepoTreeNode; 
 /** The run's own worktree for the delete plan; null when it runs in a base clone, its copy is
  *  unknown, or the run did not create it (see createdWorktree for how that is decided). A member's
  *  worktree a run was later pointed at is not the run's to delete. The dialog archives every
- *  session in the copy, so the row also protects manual sessions and runs that share the same
- *  creation second. */
+ *  session in the copy, so the row protects manual sessions and other runs when the timestamps
+ *  tie or cannot be compared. */
 export function runWorktreeNode(run: RunRow, repos: Repo[], sessions: Session[]): RepoTreeNode | null {
   const wt = createdWorktree(run, repos, sessions);
   if (!wt) return null;
@@ -44,8 +44,11 @@ export function runWorktreeNode(run: RunRow, repos: Repo[], sessions: Session[])
   const rootSecond = creationSecond(byName.get(run.root.name));
   const hasProtectedSession = sessionsInFolder(sessions, folder).some((s) => {
     const root = runRootName(s, byName);
+    if (!root) return true;
+    if (root === run.root.name) return false;
     // A name-based tie-break can widen the offer to another run despite the recorded creator.
-    return !root || (root !== run.root.name && creationSecond(s) === rootSecond);
+    const second = creationSecond(s);
+    return Number.isNaN(rootSecond) || Number.isNaN(second) || second === rootSecond;
   });
   return hasProtectedSession || leavesRunSessions(folder, sessions) ? null : wt;
 }
