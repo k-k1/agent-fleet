@@ -161,7 +161,7 @@ func codexEntries() ownEntries {
 		}
 		return out
 	}
-	if table := codexRootInlineMCP(b); table != nil {
+	if table, _ := codexRootMCP(b); table != nil {
 		entries := table.Children()
 		for entries.Next() {
 			key := entries.Node().Key()
@@ -171,7 +171,7 @@ func codexEntries() ownEntries {
 		}
 	}
 	lines := strings.Split(string(b), "\n")
-	inString := tomlLinesInMultilineString(lines)
+	inString := tomlLinesInMultilineValue(lines, false)
 	inServers, rootTable := false, true
 	for i, line := range lines {
 		if inString[i] {
@@ -206,47 +206,71 @@ func codexEntries() ownEntries {
 	return out
 }
 
-// codexRootInlineMCP returns the root mcp_servers inline table even if a different
-// expression is broken. The streaming parser keeps nested values out of the root scan.
-func codexRootInlineMCP(src []byte) *unstable.Node {
-	var parser unstable.Parser
-	var inString []bool
+// codexRootMCP returns why appending MCP tables would conflict with a root assignment
+// and its inline table, if available for recovering server names.
+func codexRootMCP(src []byte) (*unstable.Node, string) {
+	parser := unstable.Parser{KeepComments: true}
+	var inValue []bool
 	line := 0
 	for remaining := src; len(remaining) > 0; {
 		parser.Reset(remaining)
+		pending := remaining
 		for parser.NextExpression() {
 			expr := parser.Expression()
-			if expr.Kind != unstable.KeyValue {
-				return nil // Root assignments end at the first table header.
+			switch expr.Kind {
+			case unstable.Table, unstable.ArrayTable:
+				return nil, "" // Root assignments end at the first table header.
+			case unstable.KeyValue:
+				if isCodexRootMCPKey(expr) {
+					if value := expr.Value(); value.Kind == unstable.InlineTable {
+						return value, "an inline table"
+					}
+					return nil, "a non-table value"
+				}
 			}
-			key := expr.Key()
-			key.Next()
-			if string(key.Node().Data) == "mcp_servers" && !key.Next() && expr.Value().Kind == unstable.InlineTable {
-				return expr.Value()
-			}
+			_, pending, _ = bytes.Cut(remaining[expr.Raw.Offset+expr.Raw.Length:], []byte("\n"))
 		}
 		parseErr, ok := parser.Error().(*unstable.ParserError)
 		if !ok {
-			return nil
+			return nil, ""
 		}
-		if inString == nil {
-			inString = tomlLinesInMultilineString(strings.Split(string(src), "\n"))
+		if firstLine, _, _ := bytes.Cut(bytes.TrimLeft(pending, " \t\r\n"), []byte("\n")); isBrokenCodexRootMCP(firstLine) {
+			return nil, "an invalid assignment"
 		}
-		// An error inside a multiline string can leave literal config text ahead.
-		// Resume only once we reach a line that can begin a new expression.
+		if inValue == nil {
+			inValue = tomlLinesInMultilineValue(strings.Split(string(src), "\n"), true)
+		}
+		// An error can land inside a multiline value. Resume at the next root expression.
 		offset := parser.Range(parseErr.Highlight).Offset
 		line += bytes.Count(remaining[:offset], []byte("\n"))
 		remaining = remaining[offset:]
 		for {
 			_, remaining, ok = bytes.Cut(remaining, []byte("\n"))
 			if !ok {
-				return nil
+				return nil, ""
 			}
 			line++
-			if !inString[line] {
+			if !inValue[line] {
 				break
 			}
 		}
 	}
-	return nil
+	return nil, ""
+}
+
+func isCodexRootMCPKey(expr *unstable.Node) bool {
+	key := expr.Key()
+	return key.Next() && string(key.Node().Data) == "mcp_servers" && !key.Next()
+}
+
+// isBrokenCodexRootMCP parses the key with a stand-in value so a malformed value
+// cannot hide the assignment. TOML keys and the equals sign fit on one line.
+func isBrokenCodexRootMCP(line []byte) bool {
+	key, _, ok := bytes.Cut(line, []byte("="))
+	if !ok {
+		return false
+	}
+	var parser unstable.Parser
+	parser.Reset([]byte(string(key) + "=0"))
+	return parser.NextExpression() && parser.Expression().Kind == unstable.KeyValue && isCodexRootMCPKey(parser.Expression())
 }

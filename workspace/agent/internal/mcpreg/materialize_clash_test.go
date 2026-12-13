@@ -251,6 +251,31 @@ func TestMaterializeCodexPreservesRootInlineMCP(t *testing.T) {
 	}
 }
 
+func TestMaterializeCodexPreservesInvalidRootMCP(t *testing.T) {
+	for _, tc := range []struct{ name, src, reason string }{
+		{"unfinished inline table", `mcp_servers = { aws = { command = "/bin/echo" }`, "invalid assignment"},
+		{"unfinished multiline value", "model = \"example\" # comment\n\n# MCP\n\"mcp_servers\" = {\n  aws = {},\n", "invalid assignment"},
+		{"quoted key after unrelated error", "broken = \n\t\"mcp_\\u0073ervers\" =\n", "invalid assignment"},
+		{"scalar", "mcp_servers = \"example\"\n", "non-table value"},
+		{"array", "'mcp_servers' = [\n  { command = \"/bin/echo\" },\n]\n", "non-table value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempCLIHomes(t)
+			connectAWS(t)
+			path := codexConfigPath()
+			writeFile(t, path, tc.src)
+
+			res := Materialize(session.KindCodex)
+			if !strings.Contains(res.Err, "mcp_servers") || !strings.Contains(res.Err, tc.reason) || res.Changed || len(res.Written) != 0 {
+				t.Fatalf("Materialize = %+v, want a refused write for %s", res, tc.reason)
+			}
+			if got := readFile(t, path); got != tc.src {
+				t.Fatalf("the member's config changed:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestBrokenCodexIgnoresUnrelatedAssignments(t *testing.T) {
 	withTempCLIHomes(t)
 	writeFile(t, codexConfigPath(), `description = """
@@ -260,8 +285,13 @@ mcp_servers = { aws = {} }
 aws = {}
 """
 profile = {
+  broken = @,
   mcp_servers = { aws = {} }
 }
+x = [
+  { mcp_servers = "example" },
+]
+"mcp_servers.extra" = "example"
 [other]
 mcp_servers = { aws = {} }
 mcp_servers.aws.command = "mine"
