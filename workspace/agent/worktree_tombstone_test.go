@@ -222,6 +222,61 @@ func worktreeDeletedWithEntry(t *testing.T, e tombstoneEnv) string {
 	return arcs[0].ID
 }
 
+func TestWorktreeRestoreRetriesCreatorWriteOnlyOnItsOwnCopy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		replace bool
+		creator string
+	}{
+		{name: "same copy", creator: "aiaaaa1"},
+		{name: "replacement copy", replace: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e := tombstoneSetup(t)
+			if err := gitx.WriteWorktreeCreator(e.wt, "aiaaaa1"); err != nil {
+				t.Fatal(err)
+			}
+			id := worktreeDeletedWithEntry(t, e)
+			path := "/cleanup/archives/" + id + "/restore"
+
+			write := writeRestoredWorktreeCreator
+			t.Cleanup(func() { writeRestoredWorktreeCreator = write })
+			writeRestoredWorktreeCreator = func(dir, _ string) error {
+				data, err := os.ReadFile(filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id)))
+				var record worktreeRestoreRecord
+				if err != nil || json.Unmarshal(data, &record) != nil || record.CreatorRetryID == "" ||
+					record.CreatorRetryID != gitx.WorkingCopyID(dir) {
+					t.Error("creator write started without a saved working copy ID")
+				}
+				return os.ErrPermission
+			}
+			if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+				t.Fatalf("restore code = %q, want restore_incomplete", code)
+			}
+			writeRestoredWorktreeCreator = write
+			if !gitx.IsGitRepo(e.wt) || gitx.ReadWorktreeCreator(e.wt) != "" {
+				t.Fatal("the first restore did not leave a working copy without its creator record")
+			}
+			if m, ok := session.ReadMeta("aiaaaa1"); !ok || !m.Archived {
+				t.Fatalf("the creator session should still be shelved: %+v", m)
+			}
+
+			if test.replace {
+				// The same path and branch can belong to a different working copy.
+				gitAt(t, e.parent, "worktree", "remove", "--force", e.wt)
+				gitAt(t, e.parent, "worktree", "add", e.wt, "wt-x")
+			}
+			do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+			if got := gitx.ReadWorktreeCreator(e.wt); got != test.creator {
+				t.Fatalf("creator after retry = %q, want %q", got, test.creator)
+			}
+			if m, ok := session.ReadMeta("aiaaaa1"); !ok || m.Archived {
+				t.Fatalf("the retry did not restore the session: %+v", m)
+			}
+		})
+	}
+}
+
 // A purge that stops before the archive is gone keeps the restore's progress, so restoring the
 // entry again does not take off the shelf a session the member shelved after the first restore.
 func TestWorktreePurgeStoppedPartWayKeepsRestoreProgress(t *testing.T) {

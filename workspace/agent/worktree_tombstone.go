@@ -79,14 +79,16 @@ var worktreeRestoreChecked func()
 // Since: one shelved at or after it may be the member's own later shelf action, and stays. The
 // restore is not complete until no unread name is left. Ref is the
 // tombstone's pin, unique per delete: a record a purge failed to remove can never stand in for
-// a later entry that reuses the id.
+// a later entry that reuses the id. CreatorRetryID ties an unfinished creator write to the
+// recreated working copy.
 type worktreeRestoreRecord struct {
-	ID       string            `json:"id"`
-	Ref      string            `json:"ref"`
-	Shelved  map[string]string `json:"shelved"`
-	Unread   []string          `json:"unread,omitempty"`
-	Since    string            `json:"since,omitempty"`
-	Complete bool              `json:"complete,omitempty"`
+	ID             string            `json:"id"`
+	Ref            string            `json:"ref"`
+	Shelved        map[string]string `json:"shelved"`
+	Unread         []string          `json:"unread,omitempty"`
+	Since          string            `json:"since,omitempty"`
+	Complete       bool              `json:"complete,omitempty"`
+	CreatorRetryID string            `json:"creatorRetryId,omitempty"`
 }
 
 func worktreeRestoreRecordName(id string) string { return id + ".worktree-restore" }
@@ -96,10 +98,12 @@ func worktreeRestoreRecordName(id string) string { return id + ".worktree-restor
 // production.
 var worktreeRestoreScanned, worktreeRestoreRecreated, worktreeBeforeRestoreComplete func()
 
+var writeRestoredWorktreeCreator = gitx.RestoreWorktreeCreator // Test seam for a marker write failure.
+
 // restoreDeletedWorktree puts a deleted worktree back from its tombstone, then takes the
 // sessions its delete shelved off the shelf. A folder already back (recreated since) is left
-// as it is, and only the sessions are restored. trash, id and archive name the entry t came
-// from; its progress record lives there. The caller holds the entry's restore mark
+// as it is, unless a previous attempt recorded an unfinished creator write for that copy.
+// The progress record lives next to the archive. The caller holds the entry's restore mark
 // (markRestoring), which keeps a purge out until this returns.
 func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gitx.WorktreeTombstone) error {
 	if _, ok := gitx.ResolveRepoDir(t.Name); !ok || !gitx.IsReposEntryPath(t.Path, t.Name) {
@@ -124,7 +128,14 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 		if err != nil {
 			return
 		}
-		if err = recreateFromTombstone(dir, t); err != nil || record.Complete {
+		var recreated bool
+		if recreated, err = recreateFromTombstone(dir, t); err != nil {
+			return
+		}
+		if err = restoreTombstoneCreator(trash, dir, t.Creator, recreated, &record); err != nil {
+			return
+		}
+		if record.Complete {
 			return
 		}
 		if worktreeRestoreRecreated != nil {
@@ -149,10 +160,50 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 				worktreeBeforeRestoreComplete()
 			}
 			record.Complete = true
+			record.CreatorRetryID = ""
 			err = writeRestoreRecord(trash, worktreeRestoreRecordName(id), record)
 		})
 	})
 	return err
+}
+
+func restoreTombstoneCreator(trash *os.Root, dir, creator string, recreated bool, record *worktreeRestoreRecord) error {
+	if creator == "" || (!recreated && record.CreatorRetryID == "") {
+		return nil
+	}
+	copyID := gitx.WorkingCopyID(dir)
+	if !recreated && copyID == "" {
+		return fmt.Errorf("%w: could not identify the working copy for creator restore", errRestoreStopped)
+	}
+	saveRetry := func(copyID string) error {
+		record.CreatorRetryID = copyID
+		var err error
+		sessionx.WithCleanupLock(func() {
+			err = writeRestoreRecord(trash, worktreeRestoreRecordName(record.ID), record)
+		})
+		return err
+	}
+	var retryErr error
+	if recreated {
+		// Journal the copy before publishing its creator so an interrupted write is retryable.
+		// If the journal write fails, publishing the creator can still finish the restore.
+		if copyID == "" {
+			retryErr = errors.New("the working copy could not be identified for retry")
+		} else {
+			retryErr = saveRetry(copyID)
+		}
+	}
+	if recreated || copyID == record.CreatorRetryID {
+		if err := writeRestoredWorktreeCreator(dir, creator); err != nil {
+			failed := fmt.Errorf("%w: the working copy is back but its creator record could not be written: %w", errRestoreStopped, err)
+			return errors.Join(failed, retryErr)
+		}
+	}
+	// A completed restore skips the shelf step, where an unfinished restore clears the retry.
+	if record.Complete && record.CreatorRetryID != "" {
+		return saveRetry("")
+	}
+	return nil
 }
 
 // loadWorktreeRestoreRecord reads the progress an earlier attempt left, or records the shelf
@@ -274,35 +325,32 @@ func restoreShelvedRevisions(dir string, names []string, revisions map[string]st
 	return nil
 }
 
-func recreateFromTombstone(dir string, t gitx.WorktreeTombstone) error {
+func recreateFromTombstone(dir string, t gitx.WorktreeTombstone) (recreated bool, err error) {
 	if gitx.DeleteTouches(dir, t.Parent) {
-		return &restoreConflict{gitx.ErrCodeDeleteInProgress(), "a delete of this working copy or of its base clone is still in progress; try again in a moment"}
+		return false, &restoreConflict{gitx.ErrCodeDeleteInProgress(), "a delete of this working copy or of its base clone is still in progress; try again in a moment"}
 	}
 	if _, err := os.Lstat(dir); err == nil {
 		if gitx.IsGitRepo(dir) {
-			return nil // recreated since; nothing to put back
+			return false, nil
 		}
-		return &restoreConflict{errCodeRecreatePathExists, "something that is not a working copy sits at " + t.Name}
+		return false, &restoreConflict{errCodeRecreatePathExists, "something that is not a working copy sits at " + t.Name}
 	}
 	if !gitx.IsRepositoryHome(t.Parent) {
-		return &restoreConflict{errCodeRecreateParentMissing, "the working copy " + filepath.Base(t.Parent) + " this worktree came from is gone"}
+		return false, &restoreConflict{errCodeRecreateParentMissing, "the working copy " + filepath.Base(t.Parent) + " this worktree came from is gone"}
 	}
 	cands := gitx.ResolveRecreate(t.Parent, t.Name, nil, nil, &t)
 	if len(cands) == 0 || cands[0].Source != gitx.RecreateDeleted {
-		return &restoreConflict{errCodeRecreateStale, "the commit this worktree was on is no longer in the repository"}
+		return false, &restoreConflict{errCodeRecreateStale, "the commit this worktree was on is no longer in the repository"}
 	}
 	c := cands[0]
 	switch {
 	case c.InUse != "":
-		return &restoreConflict{errCodeBranchInUse, fmt.Sprintf("branch %q is checked out in %s; recreate it from the archive on a new branch", c.Branch, c.InUse)}
+		return false, &restoreConflict{errCodeBranchInUse, fmt.Sprintf("branch %q is checked out in %s; recreate it from the archive on a new branch", c.Branch, c.InUse)}
 	case c.NeedsNewBranch():
-		return &restoreConflict{errCodeRecreateNeedsNewBranch, "the branch has moved since the delete, or there was none; recreate it from the archive on a new branch"}
+		return false, &restoreConflict{errCodeRecreateNeedsNewBranch, "the branch has moved since the delete, or there was none; recreate it from the archive on a new branch"}
 	}
 	if err := gitx.RecreateWorktreeAt(t.Parent, dir, c, ""); err != nil {
-		return &restoreConflict{errCodeRecreateFailed, err.Error()}
+		return false, &restoreConflict{errCodeRecreateFailed, err.Error()}
 	}
-	if err := gitx.RestoreWorktreeCreator(dir, t.Creator); err != nil {
-		return &restoreConflict{errCodeRecreateFailed, "the working copy is back but its creator record could not be written: " + err.Error()}
-	}
-	return nil
+	return true, nil
 }
