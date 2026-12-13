@@ -510,10 +510,6 @@ func TestBundleImportSpacesWithoutSessionHistory(t *testing.T) {
 		t.Fatalf("preview item = %+v", item)
 	}
 
-	dstSpace, err := spacex.Create("Destination")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if metas := session.ListMetas(); len(metas) != 0 {
 		t.Fatalf("destination already has sessions: %v", metas)
 	}
@@ -528,6 +524,10 @@ func TestBundleImportSpacesWithoutSessionHistory(t *testing.T) {
 		t.Fatalf("apply item = %+v", res)
 	}
 
+	dstSpace, err := spacex.Create("Destination")
+	if err != nil {
+		t.Fatal(err)
+	}
 	session.WriteMeta(session.Meta{Name: "claude-destination", Dir: dstSpace.Dir, Kind: "claude"})
 	caller = agentMemCallerT(t, "claude-destination")
 	got, err := agentMemRead(caller, agentMemScopeProject, item.Name)
