@@ -55,7 +55,10 @@ const (
 	EntryCommitted EntryState = "committed"
 	// EntrySent is held by the runtime behind a turn this driver did not start (muse's
 	// host-side queue, disposition "queued"). Shown without actions.
-	EntrySent EntryState = "sent"
+	EntrySent     EntryState = "sent"
+	EntrySteering EntryState = "steering"
+	// EntryUnconfirmed is a steer whose receipt is unknown. It cannot drain automatically.
+	EntryUnconfirmed EntryState = "unconfirmed"
 )
 
 // QueueItem is one queued or discarded input on the wire (messages payload queuedItems and
@@ -66,6 +69,7 @@ type QueueItem struct {
 	Attachments []string   `json:"attachments,omitempty"`
 	Origin      Origin     `json:"origin"`
 	State       EntryState `json:"state,omitempty"` // empty inside a Discard and a removal
+	SteerTurnID string     `json:"steerTurnId,omitempty"`
 }
 
 // Discard reasons.
@@ -177,6 +181,7 @@ type TurnQueue struct {
 	now    func() time.Time
 
 	queue       []TurnInput
+	steering    string // one queue entry reserved for a native steer
 	head        *Taken
 	stopPending bool
 	// pendingFirst: the pending stop came from a first stop only. It was aimed at the head as
@@ -260,7 +265,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 // order to the queue rather than to how long a guard lasts.
 func (q *TurnQueue) adoptHeld() {
 	for _, hp := range loadHeld(q.name) {
-		if hp.Unconfirmed == nil {
+		if hp.Unconfirmed == nil && !hp.steering {
 			q.acceptRestored(restoredInput(hp))
 		}
 	}
@@ -355,7 +360,7 @@ func (q *TurnQueue) Episode() bool { return q.episode }
 // an entry is already taken (one at a time). On LedgerAtTake, a resend is recorded and dropped
 // here, as the drivers did before.
 func (q *TurnQueue) Take() *Taken {
-	if q.head != nil {
+	if q.head != nil || q.steering != "" {
 		return nil
 	}
 	if len(q.queue) > 0 && QueuedTurnGate != nil && !QueuedTurnGate(q.name) {
@@ -546,7 +551,7 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 			stopped = &in
 		}
 		out.Head = q.stopHead(false)
-		if out.Head == HeadNone && !busy && len(q.queue) > 0 {
+		if out.Head == HeadNone && !busy && len(q.queue) > 0 && q.queue[0].ClientMessageID != q.steering {
 			in := q.queue[0]
 			stopped = &in
 			q.queue = q.queue[1:]
@@ -568,8 +573,15 @@ func (q *TurnQueue) Interrupt(opts InterruptOpts, busy bool) InterruptOutcome {
 		items = append(items, h.In)
 	}
 	out.Head = q.stopHead(true)
-	items = append(items, q.queue...)
-	q.queue = nil
+	var reserved []TurnInput
+	for _, in := range q.queue {
+		if in.ClientMessageID == q.steering {
+			reserved = []TurnInput{in}
+		} else {
+			items = append(items, in)
+		}
+	}
+	q.queue = reserved
 	q.episode = false
 	if len(items) > 0 {
 		out.Result.Discard = q.keepDiscard(reason, items)
@@ -643,6 +655,9 @@ func (q *TurnQueue) stopHead(second bool) HeadAction {
 // ErrAlreadyStarted once it is committed, or ErrNotQueued. Every queued copy of id goes (a
 // LedgerAtTake resend can sit in the queue twice).
 func (q *TurnQueue) Remove(id string) (QueueItem, error) {
+	if id != "" && id == q.steering {
+		return QueueItem{}, ErrAlreadyStarted
+	}
 	if h := q.head; h != nil && h.ID() == id {
 		if h.phase != phaseTaken {
 			return QueueItem{}, ErrAlreadyStarted
@@ -727,7 +742,11 @@ func (q *TurnQueue) Items() []QueueItem {
 		}
 	}
 	for _, in := range q.queue {
-		out = append(out, itemOf(in, EntryQueued))
+		state := EntryQueued
+		if in.ClientMessageID == q.steering {
+			state = EntrySteering
+		}
+		out = append(out, itemOf(in, state))
 	}
 	return out
 }

@@ -95,6 +95,8 @@ export interface Turn {
   // (decision 4). Anything else can be removed but never put in the draft, where a send would
   // pass a peer's envelope off as the member's words.
   queueRestorable?: boolean;
+  queueSteerTurnId?: string;
+  queueSteerState?: "steering" | "unconfirmed";
   source?: string; // user turn origin: "operator" = fleet-operator injected (docs/log/30 ②), else own input
   // peerFrom: the SESSION that sent a source==="peer" turn, when the Agent could name it.
   // Empty for AF's own peer sends, whose envelope already names the sender in the body; it is
@@ -180,6 +182,8 @@ export interface Group {
   queueId?: string; // the one queue entry this block shows (Turn.queueId); never folded
   queueActionable?: boolean;
   queueRestorable?: boolean;
+  queueSteerTurnId?: string;
+  queueSteerState?: "steering" | "unconfirmed";
   source?: string; // user group origin: "operator" = fleet-operator injected (docs/log/30 ②)
   peerFrom?: string; // sender of a source==="peer" group when the Agent named it (Turn.peerFrom)
 }

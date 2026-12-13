@@ -117,7 +117,7 @@ export function useMirrorState({
   // Queue entries with a remove request in flight, so a double click sends one request.
   const queueOpsRef = useRef<Set<string>>(new Set());
   const queueShown = useMemo(() => queueEntries(queuedItems, queuedPrompts), [queuedItems, queuedPrompts]);
-  const queuedCount = queueShown.length;
+  const queuedCount = queueShown.filter(({ item }) => item?.state !== "steering" && item?.state !== "unconfirmed").length;
   const discardView = useMemo(() => visibleDiscards(discards, discardNotices), [discards, discardNotices]);
   const [alive, setAlive] = useState(!!sessionMeta?.alive); // live session ⇒ composer usable
   // The working dir was removed (repo/worktree deleted): the transcript survives

@@ -550,11 +550,30 @@ function TranscriptTurnImpl({
           </span>
         ) : turn.queued ? (
           <>
-            <span className="mt-pending mt-queued" title={tr("mirror.queued_title")}>
-              <Icon name="history" /> {tr("mirror.queued")}
-            </span>
+            {turn.queueSteerState === "unconfirmed" ? (
+              <span className="mt-pending mt-unconfirmed" title={tr("mirror.queued_steer_unconfirmed")} role="status">
+                <Icon name="warning" /> {tr("mirror.delivery_unconfirmed")}
+              </span>
+            ) : turn.queueSteerState === "steering" ? (
+              <span className="mt-pending" role="status">
+                <Icon name="loading" spin /> {tr("mirror.queued_steer_sending")}
+              </span>
+            ) : (
+              <span className="mt-pending mt-queued" title={tr("mirror.queued_title")}>
+                <Icon name="history" /> {tr("mirror.queued")}
+              </span>
+            )}
             {isUser && turn.queueId && turn.queueActionable && caps.queue && (
               <span className="mt-queue-acts">
+                {turn.queueSteerTurnId && caps.queue.steer && (
+                  <button
+                    type="button"
+                    className="ghost mt-queue-act mt-queue-steer"
+                    onClick={() => caps.queue!.steer!(turn.queueId!, turn.queueSteerTurnId!)}
+                  >
+                    {tr("mirror.queued_steer")}
+                  </button>
+                )}
                 {turn.queueRestorable && (
                   <button
                     type="button"

@@ -33,14 +33,15 @@ type mockCodexServer struct {
 	wmu    sync.Mutex
 	mu     sync.Mutex
 
-	calls         []mockRPC
-	turns         []string
-	clientIDs     []string
-	activeTurn    string
-	nextTurn      int
-	autoComplete  bool
-	failNextSteer bool
-	failNextStart json.RawMessage // when set, turn/start answers with this JSON-RPC error instead of starting a turn
+	calls          []mockRPC
+	turns          []string
+	clientIDs      []string
+	activeTurn     string
+	nextTurn       int
+	autoComplete   bool
+	failNextSteer  bool
+	steerReplyGate <-chan struct{}
+	failNextStart  json.RawMessage // when set, turn/start answers with this JSON-RPC error instead of starting a turn
 	// holdInterrupt answers turn/interrupt without completing the turn, so a test can read the
 	// queue while the pump is still parked in the interrupted turn — after the completion the
 	// pump may already have taken what the interrupt left, and an empty queue proves nothing.
@@ -184,7 +185,11 @@ func (m *mockCodexServer) serve(conn *websocket.Conn) {
 			m.mu.Lock()
 			fail := m.failNextSteer
 			m.failNextSteer = false
+			gate := m.steerReplyGate
 			m.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			if fail {
 				m.write(map[string]any{"id": json.RawMessage(msg.ID), "error": map[string]any{"code": -32600, "message": "turn ended"}})
 			} else {

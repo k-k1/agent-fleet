@@ -179,6 +179,8 @@ func (c *appClient) writeJSON(v any) error {
 	return c.conn.WriteJSON(v)
 }
 
+var errWriterClosed = errors.New("writer connection is closed")
+
 // call sends a request and waits for its response. timeout 0 = no deadline (even turn/start
 // answers immediately, since a turn's completion arrives as a notification, so it is normally
 // short).
@@ -186,7 +188,7 @@ func (c *appClient) call(method string, params any, timeout time.Duration) (json
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil, errors.New("writer connection is closed")
+		return nil, errWriterClosed
 	}
 	c.nextID++
 	id := c.nextID
