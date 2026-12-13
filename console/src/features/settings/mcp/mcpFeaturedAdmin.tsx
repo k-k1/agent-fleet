@@ -4,11 +4,12 @@
 // the publication and the held list the change set was computed from; the first list is always an
 // admin's apply. Taking a list in asks the Control Plane to fetch now, which it does only when its
 // copy is over an hour old; it never applies anything.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
+import { Icon } from "../../../ui/Icon.tsx";
 import { isOk } from "../api.ts";
 import type { Reply } from "../api.ts";
 import { applyFeatured, getFeaturedAdmin, putFeaturedAuto, takeInFeatured } from "./mcpFeaturedApi.ts";
@@ -34,11 +35,27 @@ const CHANGE: Record<string, MsgKey> = {
   position: "mcp.featured_change_position",
 };
 
-const TAKE_IN: Record<string, MsgKey> = {
-  fetched: "mcp.featured_taken_in_fetched",
-  failed: "mcp.featured_taken_in_failed",
-  "not-due": "mcp.featured_taken_in_not_due",
-};
+const FETCH_POLL_MS = 3000;
+
+function takeInText(tr: T, v: FeaturedAdmin): string | null {
+  switch (v.takeIn) {
+    case "fetching":
+      return null;
+    case "fetched":
+      return tr("mcp.featured_taken_in_fetched");
+    case "failed":
+      return tr("mcp.featured_taken_in_failed");
+    case "fresh":
+      return tr("mcp.featured_taken_in_fresh");
+    case "wait": {
+      const until = Date.parse(v.nextTakeInAt ?? "");
+      if (!Number.isFinite(until)) return tr("mcp.featured_taken_in_skipped");
+      return tr("mcp.featured_taken_in_wait", { n: Math.max(1, Math.ceil((until - Date.now()) / 60_000)) });
+    }
+    default:
+      return tr("mcp.featured_taken_in_skipped");
+  }
+}
 
 const when = (v?: string) => (v ? fmtDateTime(v, DATETIME_FULL) : "");
 const tierText = (tr: T, r: FeaturedRemote) => (TIER[r.tier] ? tr(TIER[r.tier]) : r.tier);
@@ -99,57 +116,94 @@ export function FeaturedCard({ slug }: { slug: string }) {
   const [view, setView] = useState<FeaturedAdmin | null>(null);
   const [err, setErr] = useState("");
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"fetch" | "apply" | "auto" | null>(null);
   // Set synchronously: two clicks can arrive before the busy render disables the buttons.
   const inFlight = useRef(false);
+  // A poll issued before an action cannot replace that action's answer.
+  const actionVersion = useRef(0);
 
-  const read = async (live: () => boolean = () => true) => {
+  const read = useCallback(async (live: () => boolean = () => true, signal?: AbortSignal) => {
     try {
-      const r = await getFeaturedAdmin(slug);
+      const r = await getFeaturedAdmin(slug, signal);
       if (!live()) return;
       if (isOk(r) && r && typeof r === "object" && "tenant" in r) {
         setView(r);
         setErr("");
+        return r;
       } else setErr(tr("mcp.featured_load_failed", { msg: errText((r as { error?: never } | null)?.error) }));
     } catch (e) {
       if (live()) setErr(tr("mcp.featured_load_failed", { msg: errText(e instanceof Error ? e.message : String(e)) }));
     }
-  };
+  }, [slug, tr]);
 
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
     setView(null);
     setSaid(null);
-    void read(() => live);
-    return () => {
-      live = false;
-    };
+    void read(() => !controller.signal.aborted, controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
 
+  const watchingFetch = view?.fetching === true;
+  const attemptAt = view?.fetch?.attemptAt;
+  useEffect(() => {
+    if (!watchingFetch) return;
+    const controller = new AbortController();
+    const poll = async () => {
+      if (!inFlight.current) {
+        const version = actionVersion.current;
+        const live = () => !controller.signal.aborted && actionVersion.current === version;
+        const next = await read(live, controller.signal);
+        if (live() && next && !next.fetching) {
+          if (next.fetch && next.fetch.attemptAt !== attemptAt) {
+            const ok = !next.fetch.error;
+            setSaid({ ok, text: tr(ok ? "mcp.featured_taken_in_fetched" : "mcp.featured_taken_in_failed") });
+          }
+          return;
+        }
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, FETCH_POLL_MS);
+    };
+    let timer = window.setTimeout(poll, FETCH_POLL_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [watchingFetch, attemptAt, read, tr]);
+
   // One action at a time; its answer is the new view. A refusal says why and reads the view again,
   // so a moved list shows its new change set rather than the one the admin reviewed.
-  const act = async (run: () => Promise<Reply<FeaturedAdmin> | null>, ok: (v: FeaturedAdmin) => MsgKey) => {
+  const act = async (
+    kind: NonNullable<typeof action>,
+    run: () => Promise<Reply<FeaturedAdmin> | null>,
+    message: (v: FeaturedAdmin) => string | null,
+  ) => {
     if (inFlight.current) return;
     inFlight.current = true;
-    setBusy(true);
+    actionVersion.current += 1;
+    setAction(kind);
     setSaid(null);
     try {
       const r = await run().catch((e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } }));
       if (isOk(r) && r && typeof r === "object" && "tenant" in r) {
         setView(r);
-        setSaid({ ok: r.takeIn !== "failed", text: tr(ok(r)) });
+        setErr("");
+        const text = message(r);
+        if (text) setSaid({ ok: r.takeIn !== "failed", text });
       } else {
         setSaid({ ok: false, text: tr("mcp.featured_failed", { msg: errText((r as { error?: never } | null)?.error) }) });
         await read();
       }
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      setAction(null);
     }
   };
 
   const v = view;
+  const busy = action !== null;
+  const fetching = watchingFetch || action === "fetch";
   const changes = v?.pending ? v.changes : undefined;
   const added = changes?.added ?? [];
   const removed = changes?.removed ?? [];
@@ -236,8 +290,9 @@ export function FeaturedCard({ slug }: { slug: string }) {
                 onClick={() =>
                   v.publication &&
                   void act(
+                    "apply",
                     () => applyFeatured(slug, v.publication!.digest, v.held?.digest ?? ""),
-                    (n) => (n.served ? "mcp.featured_applied" : n.featuredOff ? "mcp.featured_applied_switch_off" : "mcp.featured_applied_off"),
+                    (n) => tr(n.served ? "mcp.featured_applied" : n.featuredOff ? "mcp.featured_applied_switch_off" : "mcp.featured_applied_off"),
                   )
                 }
               >
@@ -247,9 +302,19 @@ export function FeaturedCard({ slug }: { slug: string }) {
           )}
           {!v.pending && v.held && <p className="muted">{tr("mcp.featured_up_to_date")}</p>}
           <div className="mcp-featured-acts">
-            <button type="button" className="ghost" disabled={busy || !v.served} onClick={() => void act(() => takeInFeatured(slug), (n) => TAKE_IN[n.takeIn ?? "not-due"] ?? "mcp.featured_taken_in_not_due")}>
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy || fetching || !v.served}
+              onClick={() => void act("fetch", () => takeInFeatured(slug), (n) => takeInText(tr, n))}
+            >
               {tr("mcp.featured_take_in")}
             </button>
+            {fetching && (
+              <span className="muted" role="status">
+                <Icon name="loading" spin /> {tr("mcp.featured_fetching")}
+              </span>
+            )}
             <label className="mcp-check">
               <input
                 type="checkbox"
@@ -258,8 +323,9 @@ export function FeaturedCard({ slug }: { slug: string }) {
                 onChange={(e) => {
                   const on = e.target.checked;
                   void act(
+                    "auto",
                     () => putFeaturedAuto(slug, on),
-                    (n) =>
+                    (n) => tr(
                       !on
                         ? "mcp.featured_auto_off"
                         : n.served
@@ -267,6 +333,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
                           : n.featuredOff
                             ? "mcp.featured_auto_on_switch_off"
                             : "mcp.featured_auto_on_off",
+                    ),
                   );
                 }}
               />

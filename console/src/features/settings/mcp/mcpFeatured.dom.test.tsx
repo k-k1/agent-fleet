@@ -67,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   host.remove();
   setLocale("ja");
 });
@@ -138,12 +139,15 @@ describe("the admin's featured card", () => {
     expect(sent("POST", BASE + "/apply")[1]).toEqual({ publication: "d-newer", base: "d-old" });
   });
 
-  it("says what a take-in did: fetched, failed, or nothing due", async () => {
+  it("distinguishes a fresh copy and a cooldown from the outcomes of a fetch", async () => {
     replies["GET " + BASE] = () => heldView();
+    const retryAt = new Date(Date.now() + 7.5 * 60_000).toISOString();
     const outcomes: [object, string, boolean][] = [
       [heldView({ takeIn: "fetched" }), "Fetched.", true],
       [heldView({ takeIn: "failed", fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" } }), "Tried to fetch, but it failed", false],
-      [heldView({ takeIn: "not-due" }), "Nothing fetched: the copy is under an hour old", true],
+      [heldView({ takeIn: "fresh" }), "The current copy was confirmed within the past hour.", true],
+      [heldView({ takeIn: "wait", nextTakeInAt: retryAt }), "Try again in about 8 min.", true],
+      [heldView(), "No fetch started.", true],
     ];
     await card();
     for (const [reply, said, ok] of outcomes) {
@@ -153,6 +157,75 @@ describe("the admin's featured card", () => {
       expect(st.textContent).toContain(said);
       expect(st.className).toBe(ok ? "muted" : "form-err");
     }
+  });
+
+  it("polls a first fetch until the publication arrives, then stops", async () => {
+    vi.useFakeTimers();
+    const fetching = heldView({ held: null, publication: null, fetch: null, fetching: true });
+    let response = fetching;
+    replies["GET " + BASE] = () => response;
+    await card();
+    expect(text()).toContain("Fetching…");
+    expect(document.querySelector(".codicon-loading")).toBeTruthy();
+    expect(button("Check for a newer list now")?.disabled).toBe(true);
+
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(sent("GET", BASE)).toHaveLength(2);
+    expect(text()).toContain("Fetching…");
+    response = pendingView();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(text()).not.toContain("Fetching…");
+    expect(text()).toContain("Fetched. The latest publication is shown above.");
+    expect(document.querySelector('[data-testid="mcp-featured-changes"]')).not.toBeNull();
+    expect(button("Check for a newer list now")?.disabled).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(9000));
+    expect(sent("GET", BASE)).toHaveLength(3);
+  });
+
+  it("shows progress for a take-in request and follows an in-progress reply to failure", async () => {
+    vi.useFakeTimers();
+    replies["GET " + BASE] = () => heldView({ held: null, publication: null, fetch: null });
+    let finish!: (reply: unknown) => void;
+    replies["POST " + BASE + "/fetch"] = () => new Promise((resolve) => { finish = resolve; });
+    await card();
+    await click(button("Check for a newer list now"));
+    expect(text()).toContain("Fetching…");
+    await act(async () => finish(heldView({ held: null, publication: null, fetch: null, takeIn: "fetching", fetching: true })));
+    expect(text()).toContain("Fetching…");
+
+    replies["GET " + BASE] = () => ({ error: { message: "temporarily unavailable" } });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(text()).toContain("Could not read the featured list");
+    expect(text()).toContain("Fetching…");
+    replies["GET " + BASE] = () => heldView({
+      held: null, publication: null, fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" },
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(text()).not.toContain("Fetching…");
+    expect(text()).not.toContain("Could not read the featured list");
+    expect(text()).toContain("Tried to fetch, but it failed");
+    expect(document.querySelector("[data-fetch-error]")?.getAttribute("data-fetch-error")).toBe("http-503");
+  });
+
+  it("keeps polling without letting a stale read undo an automatic apply change", async () => {
+    vi.useFakeTimers();
+    replies["GET " + BASE] = () => heldView({ fetching: true });
+    await card();
+
+    let finish!: (reply: unknown) => void;
+    replies["GET " + BASE] = () => new Promise((resolve) => { finish = resolve; });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    const auto = document.querySelector('.mcp-featured-acts input[type="checkbox"]') as HTMLInputElement;
+    replies["PUT " + BASE + "/auto"] = () => heldView({ autoApply: true, fetching: true });
+    await click(auto);
+    await act(async () => finish(heldView({ fetching: true })));
+    expect(auto.checked).toBe(true);
+
+    replies["GET " + BASE] = () => heldView({ autoApply: true, fetch: { attemptAt: "2026-12-11T00:00:00Z" } });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(sent("GET", BASE)).toHaveLength(3);
+    expect(text()).not.toContain("Fetching…");
+    expect(auto.checked).toBe(true);
   });
 
   it("words the outcomes with the catalog off: members see nothing until it is on", async () => {

@@ -84,21 +84,25 @@ type featuredAdminWire struct {
 	Publication *featuredPublicationWire `json:"publication"`
 	// Fetch is the latest attempt: when it started and its failure code ("" for a success).
 	Fetch *featuredFetchWire `json:"fetch"`
+	// Fetching includes a fetch started by another Control Plane.
+	Fetching bool `json:"fetching,omitempty"`
+	// NextTakeInAt is set while the lease or a freshly confirmed copy prevents another take-in.
+	NextTakeInAt *time.Time `json:"nextTakeInAt,omitempty"`
 	// Pending is set when the publication is newer than the list held (or nothing is held):
 	// Changes is then the change set an apply makes, computed now.
 	Pending bool                        `json:"pending"`
 	Changes *mcpcatalog.FeaturedChanges `json:"changes,omitempty"`
 	// TakeIn is set on the take-in's answer only: what the call did (takeIn* below).
-	TakeIn string `json:"takeIn,omitempty"`
+	TakeIn        string `json:"takeIn,omitempty"`
+	takeInBlocked string
 }
 
-// The take-in's outcomes: an upstream attempt that stored or kept the copy, one that failed
-// (recorded as Fetch.Error), or none, because the copy is under an hour old or a fetch started
-// within the deployment-wide gap (or ran on this Control Plane, which the call waited for).
 const (
-	takeInFetched = "fetched"
-	takeInFailed  = "failed"
-	takeInNotDue  = "not-due"
+	takeInFetched  = "fetched"
+	takeInFailed   = "failed"
+	takeInFetching = "fetching"
+	takeInWait     = "wait"
+	takeInFresh    = "fresh"
 )
 
 // featuredHeldWire is the list held. GeneratedAt is when mcporigin made the publication,
@@ -149,12 +153,37 @@ func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdm
 		out.Held = &featuredHeldWire{Digest: h.Digest, GeneratedAt: held.GeneratedAt, SpecVersion: h.SpecVersion,
 			ProminenceList: h.ProminenceList, AppliedAt: ms(h.AppliedAt), AppliedBy: h.AppliedBy, Remotes: held.Remotes}
 	}
+	var lease, dbNow time.Time
+	if a.f != nil {
+		out.Fetching = a.f.localFetch()
+		// Read the lease before the attempt so a completed fetch cannot look pending just
+		// because its outcome was written between the two reads.
+		lease, dbNow, err = a.f.st.CPLeaseWindow(ctx, featuredLease)
+		if err != nil {
+			return out, err
+		}
+	}
 	c, found, err := st.GetMCPShortlistFetch(ctx)
 	if err != nil {
 		return out, err
 	}
 	if found && c.AttemptAt > 0 {
 		out.Fetch = &featuredFetchWire{AttemptAt: ms(c.AttemptAt), Error: c.LastError}
+	}
+	if a.f != nil {
+		out.Fetching = out.Fetching || leaseFetchInProgress(lease, dbNow, c.AttemptAt)
+		if !lease.IsZero() {
+			out.NextTakeInAt, out.takeInBlocked = &lease, takeInWait
+		}
+		if fresh := freshUntil(c); a.f.now().Before(fresh) {
+			if fresh.After(lease) {
+				out.NextTakeInAt = &fresh
+			}
+			out.takeInBlocked = takeInFresh
+		}
+		if out.Fetching {
+			out.takeInBlocked = takeInFetching
+		}
 	}
 	if !found || c.Digest == "" {
 		return out, nil
@@ -209,7 +238,7 @@ func (a featuredAPI) takeIn(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case !fetched:
-		out.TakeIn = takeInNotDue
+		out.TakeIn = out.takeInBlocked
 	case out.Fetch != nil && out.Fetch.Error != "":
 		out.TakeIn = takeInFailed
 	default:

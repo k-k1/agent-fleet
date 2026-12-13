@@ -70,6 +70,37 @@ func TestCPLeaseRelease(t *testing.T) {
 	}
 }
 
+func TestCPLeaseWindow(t *testing.T) {
+	ctx := t.Context()
+	for name, st := range homeOpStores(t) {
+		t.Run(name, func(t *testing.T) {
+			missing := func() {
+				t.Helper()
+				expiry, now, err := st.CPLeaseWindow(ctx, "featured")
+				if err != nil || !expiry.IsZero() || !now.IsZero() {
+					t.Fatalf("no live lease: expiry = %v, now = %v, err = %v", expiry, now, err)
+				}
+			}
+			missing()
+			expiry, err := st.AcquireCPLeaseUntil(ctx, "featured", "cp-a", time.Minute)
+			if err != nil || expiry.IsZero() {
+				t.Fatalf("acquire: expiry = %v, err = %v", expiry, err)
+			}
+			held, now, err := st.CPLeaseWindow(ctx, "featured")
+			if err != nil || !held.Equal(expiry) || now.Before(expiry.Add(-time.Minute)) || !now.Before(expiry) {
+				t.Fatalf("live lease: expiry = %v (want %v), now = %v, err = %v", held, expiry, now, err)
+			}
+			if err := st.ReleaseCPLease(ctx, "featured", "cp-a"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.AcquireCPLeaseUntil(ctx, "featured", "cp-b", 0); err != nil {
+				t.Fatal(err)
+			}
+			missing()
+		})
+	}
+}
+
 // Every bump returns a value no other bump returned, on both dialects.
 func TestCPCounterBumpsOnce(t *testing.T) {
 	ctx := context.Background()
