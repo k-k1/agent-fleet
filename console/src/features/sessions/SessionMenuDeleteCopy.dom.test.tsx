@@ -161,6 +161,29 @@ describe("session menu working-copy deletion", () => {
     expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
   });
 
+  it("requires each row to be selected in a legacy plan with a nested worktree", async () => {
+    const resident = session("sresident", legacyCopy, { createdAt: "2026-11-19T10:01:00Z" });
+    useReposStore.setState({ repos: [base, legacyCopy, child] });
+    useSessionsStore.setState({ sessions: [legacySession, resident, session("schild", child, { originSession: resident.name })] });
+    await render(legacySession);
+    await act(async () => entry()!.click());
+    expect(folders()).toEqual([legacyCopy.name, child.name]);
+    const rows = [...document.querySelectorAll<HTMLInputElement>(".wcdel-head input")];
+    expect(rows.map((row) => row.checked)).toEqual([false, false]);
+    expect(submit().disabled).toBe(true);
+    await act(async () => rows[0].click());
+    expect(rows[1].checked).toBe(false);
+    await confirm();
+    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+  });
+
+  it("shows when the legacy checkout has no branch", async () => {
+    useReposStore.setState({ repos: [base, { ...legacyCopy, branch: "" }] });
+    await render(legacySession);
+    await act(async () => entry()!.click());
+    expect(document.querySelector(".wcdel-branch")?.textContent).toBe(t("rwt.detached_head"));
+  });
+
   it("leaves the equal-time checkout preselected when the session created it", async () => {
     useReposStore.setState({
       repos: [base, { ...legacyCopy, createdBy: source.name }],
@@ -198,6 +221,7 @@ describe("session menu working-copy deletion", () => {
   it.each([
     ["checkout is replaced", { workingCopyId: "replacement" }],
     ["branch changes", { branch: "temp/renamed" }],
+    ["path changes", { path: "/repos/moved/app@parent" }],
   ])("refuses the selected legacy checkout when its %s after the dialog opens", async (_label, over) => {
     useReposStore.setState({ repos: [base, legacyCopy] });
     useSessionsStore.setState({ sessions: [legacySession] });

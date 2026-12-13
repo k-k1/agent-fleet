@@ -176,7 +176,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const refs = useRefIndex(!!query);
   // Legacy rows from the same second cannot establish lineage. They can still
   // open a plan for the current checkout if the member selects it by hand.
-  const legacyCheckout = open && copy?.worktree && !copy.createdBy && !copy.createdByState &&
+  const legacyCheckout = open && copy?.worktree === true && !copy.createdBy && !copy.createdByState &&
     Date.parse(copy.createdAt || "") === Date.parse(s.createdAt || "") && matchesWorktreePathAndId(s, copy);
   // Use the same filtered node as the working copy's own menu, including the
   // descendants and detached copies its deletion plan can reach.

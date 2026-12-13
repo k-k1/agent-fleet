@@ -109,9 +109,10 @@ describe("作業コピー削除モーダル", () => {
   it.each([
     ["branch", { branch: "temp/renamed" }],
     ["parent", { parent: "another-base" }],
+    ["path", { path: "/repos/moved/app@a" }],
   ])("requires review again when the planned %s changes before branch cleanup", async (_field, change) => {
     const base = repo("app", { worktree: false, workingCopyId: "base" });
-    const copy = repo("app@a", { workingCopyId: "copy" });
+    const copy = repo("app@a", { workingCopyId: "copy", path: "/repos/app@a" });
     useReposStore.setState({ repos: [base, copy], loaded: true });
     await render(node(copy), []);
     await click(optBoxes()[0]); // local branch

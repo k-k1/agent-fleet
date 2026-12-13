@@ -56,6 +56,7 @@ function copyIsCurrent(repo: Repo, { checkBranch = false, allowMissing = false }
   const { loaded, repos } = useReposStore.getState();
   const current = repos.find((r) => r.name === repo.name);
   if (!current) return allowMissing || (!loaded && !repo.workingCopyId);
+  // Both paths come from the repo inventory, whose paths are joined from the repos root and entry name.
   return !!current.worktree === !!repo.worktree &&
     (!repo.workingCopyId || current.workingCopyId === repo.workingCopyId) &&
     (!repo.createdAt || current.createdAt === repo.createdAt) &&
