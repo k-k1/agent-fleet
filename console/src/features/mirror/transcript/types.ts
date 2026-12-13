@@ -68,6 +68,8 @@ export interface Part {
   // kind=tool: a shell tool's whole command, sent only when `info` (its first line, cut) is not
   // all of it.
   command?: string;
+  codexExecId?: string;
+  noShell?: boolean;
 }
 
 export interface Turn {

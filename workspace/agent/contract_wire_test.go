@@ -127,7 +127,7 @@ func agentContractFamilies() []contractFamily {
 			binding: cloudRunRowBinding,
 			tsPath:  "../../console/src/features/cloudruns/cloudRunsModel.ts",
 			tsName:  "CloudRun",
-			tsKeys: keySet("id", "provider", "session", "startedAt", "endedAt", "profile", "account", "role", "region", "source",
+			tsKeys: keySet("id", "provider", "session", "startedAt", "codexExecId", "endedAt", "profile", "account", "role", "region", "source",
 				"program", "service", "operation", "approvedOutsideConsole", "refused", "signIn", "target", "identityFromSettings",
 				"exit", "project", "principal", "impersonates"),
 			tsOnly: map[string]string{},
@@ -372,7 +372,7 @@ func agentContractFamilies() []contractFamily {
 			tsName:  "Part",
 			tsKeys: keySet("kind", "text", "tool", "info", "cause", "output", "prompt",
 				"agentType", "status", "model", "file", "edits", "verb", "questions",
-				"answer", "declined", "plan", "qid", "files", "caption", "stderr", "command"),
+				"answer", "declined", "plan", "qid", "files", "caption", "stderr", "command", "codexExecId", "noShell"),
 			tsOnly: map[string]string{
 				"stderr": "[gap] the Console's Part declares it but transcript.Part never emits it. Whether the Console actually reads it has not been investigated.",
 			},
@@ -416,7 +416,7 @@ var transcriptPartBinding = map[string]string{
 	"Output": "output", "Prompt": "prompt", "AgentType": "agentType", "Status": "status",
 	"Model": "model", "Questions": "questions", "Answer": "answer", "Declined": "declined",
 	"Plan": "plan", "File": "file", "Edits": "edits", "Verb": "verb", "Files": "files",
-	"Caption": "caption", "QID": "qid", "Command": "command",
+	"Caption": "caption", "QID": "qid", "Command": "command", "CodexExecID": "codexExecId", "NoShell": "noShell",
 }
 
 var transcriptTurnBinding = map[string]string{
@@ -505,7 +505,7 @@ var confirmTargetBinding = map[string]string{
 }
 
 var cloudRunRowBinding = map[string]string{
-	"ID": "id", "Provider": "provider", "Session": "session", "StartedAt": "startedAt", "EndedAt": "endedAt",
+	"ID": "id", "Provider": "provider", "Session": "session", "StartedAt": "startedAt", "CodexExecID": "codexExecId", "EndedAt": "endedAt",
 	"Profile": "profile", "Account": "account", "Role": "role", "Region": "region", "Source": "source",
 	"Program": "program", "Service": "service", "Operation": "operation", "ApprovedOutsideConsole": "approvedOutsideConsole",
 	"Refused": "refused", "SignIn": "signIn", "Target": "target", "IdentityFromSettings": "identityFromSettings",

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -181,8 +182,10 @@ func (p *rolloutParser) feed(ln []byte) {
 	// The bulk of a rollout is event_msg/item_completed mirroring tool results (measured:
 	// 75 MB of a 147 MB file), and decoding those cost 1.4 s of a 3.9 s parse.
 	outer, kind, peeked := peekKinds(ln)
-	if peeked && outer == "event_msg" && !eventMsgUsed(kind) {
-		return
+	if peeked && outer == "event_msg" {
+		if !eventMsgUsed(kind) || (kind == "item_completed" && otherCompletedItem(ln)) {
+			return
+		}
 	}
 	var ev struct {
 		Type      string          `json:"type"`
@@ -280,6 +283,8 @@ func (p *rolloutParser) feed(ln []byte) {
 		p.attachOutput(ev.Payload)
 	case "event_msg":
 		switch payloadKind() {
+		case "item_completed":
+			p.noteNestedExec(ev.Payload, ev.Timestamp, i)
 		case "task_started":
 			// task_started opens the turn every following item belongs to (measured: it
 			// precedes the user prompt's response_item), so the anchor is set here and
@@ -328,6 +333,34 @@ func (p *rolloutParser) feed(ln []byte) {
 			}
 		}
 	}
+}
+
+// Paginated rollouts persist completed CommandExecution items independently of
+// the model's exec and wait calls, including commands computed inside a cell.
+func (p *rolloutParser) noteNestedExec(payload json.RawMessage, ts string, idx int) {
+	var completed struct {
+		TurnID string `json:"turn_id"`
+		Item   struct {
+			Type    string   `json:"type"`
+			ID      string   `json:"id"`
+			Source  string   `json:"source"`
+			Command []string `json:"command"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(payload, &completed) != nil || completed.Item.Type != "CommandExecution" ||
+		completed.Item.Source != "unified_exec_startup" || len(completed.Item.Command) == 0 {
+		return
+	}
+	id := cloudruns.CodexExecID(completed.Item.ID)
+	if id == "" {
+		return
+	}
+	part := execCommandPart(strings.Join(completed.Item.Command, " "))
+	part.CodexExecID = id
+	p.turns = append(p.turns, transcript.Turn{
+		Role: "assistant", Parts: []transcript.Part{part}, Idx: idx, TS: ts,
+		AnchorID: completed.TurnID, Cwd: p.cwd, Branch: p.branch, Model: p.model, Effort: p.effort,
+	})
 }
 
 // attachOutput folds a function_call_output / custom_tool_call_output onto the turn of
@@ -492,10 +525,23 @@ func cloneTurns(prefix, local []transcript.Turn) []transcript.Turn {
 // payload type. Everything else is skipped without being decoded — see feed.
 func eventMsgUsed(kind string) bool {
 	switch kind {
-	case "task_started", "task_complete", "turn_aborted", "token_count", "context_compacted":
+	case "task_started", "task_complete", "turn_aborted", "token_count", "context_compacted", "item_completed":
 		return true
 	}
 	return false
+}
+
+// Most item completions duplicate the response stream and can have large bodies.
+// If Codex's usual field order is absent, let the JSON decoder check the type.
+func otherCompletedItem(ln []byte) bool {
+	head := ln[:min(len(ln), 512)]
+	const marker = `,"item":{"type":"`
+	_, item, ok := bytes.Cut(head, []byte(marker))
+	if !ok {
+		return false
+	}
+	kind, ok := quotedValue(item)
+	return ok && kind != "CommandExecution"
 }
 
 // peekKinds reads a rollout line's own type and its payload's type WITHOUT decoding the
@@ -658,7 +704,10 @@ func parseResponseItem(payload json.RawMessage, ts string, idx int, cwd, branch 
 			name = "tool"
 		}
 		var parts []transcript.Part
-		if isExecScript(ct.Input) {
+		noShell := name == "exec" && execScriptPrintsLiteral(ct.Input)
+		if noShell {
+			parts = []transcript.Part{{Kind: "tool", Tool: name, Info: transcript.Clip(ct.Input), NoShell: true}}
+		} else if isExecScript(ct.Input) {
 			parts = execScriptParts(ct.Input)
 		} else {
 			parts = patchParts(name, ct.Input)
@@ -1355,12 +1404,18 @@ func execCommandPart(cmd string) transcript.Part {
 var jsExecToken = regexp.MustCompile(`//[^\r\n]*|(?s:/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` +
 	"`[^`\\\\]*(?:\\\\.[^`\\\\]*)*`" + `)|[a-zA-Z_$][a-zA-Z0-9_$]*|[^\s]`)
 
-// execScriptCommand recovers one static inline shell call. The whole cell has one timestamp
-// and one output, so several calls or a computed command leave the cell opaque.
-func execScriptCommand(input string) (cmd string, shellCall bool) {
-	if !strings.Contains(input, "exec_command") {
-		return "", false
+// Match the entire cell so a literal in an argument or in a comment cannot hide an
+// indirect tool call. A template literal could execute code in an interpolation.
+func execScriptPrintsLiteral(input string) bool {
+	code := execScriptTokens(input)
+	if len(code) == 5 && code[4] == ";" {
+		code = code[:4]
 	}
+	return len(code) == 4 && code[0] == "text" && code[1] == "(" && code[3] == ")" &&
+		(strings.HasPrefix(code[2], `"`) || strings.HasPrefix(code[2], "'"))
+}
+
+func execScriptTokens(input string) []string {
 	tokens := jsExecToken.FindAllString(input, -1)
 	code := tokens[:0]
 	for _, token := range tokens {
@@ -1368,6 +1423,16 @@ func execScriptCommand(input string) (cmd string, shellCall bool) {
 			code = append(code, token)
 		}
 	}
+	return code
+}
+
+// execScriptCommand recovers one static inline shell call. The whole cell has one timestamp
+// and one output, so several calls or a computed command leave the cell opaque.
+func execScriptCommand(input string) (cmd string, shellCall bool) {
+	if !strings.Contains(input, "exec_command") {
+		return "", false
+	}
+	code := execScriptTokens(input)
 	for i := 0; i+3 < len(code); i++ {
 		if code[i] != "tools" || code[i+1] != "." || code[i+2] != "exec_command" || code[i+3] != "(" {
 			continue

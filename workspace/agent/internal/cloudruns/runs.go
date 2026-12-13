@@ -14,6 +14,7 @@ package cloudruns
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -58,6 +59,8 @@ type Row struct {
 	// Session is the session the run reported, when its name is a valid one.
 	Session   string `json:"session,omitempty"`
 	StartedAt string `json:"startedAt"`
+	// CodexExecID correlates an AWS run with the nested shell that launched it.
+	CodexExecID string `json:"codexExecId,omitempty"`
 	// EndedAt is set for a refused run, and for a run whose wrapper supervised the command
 	// (af-gcloud-exec), together with Exit. An af-aws-exec run that started has no end here: the
 	// wrapper becomes the command, so nothing is left to see how it ended.
@@ -102,6 +105,8 @@ var (
 	roleRe    = regexp.MustCompile(`^[A-Za-z0-9+=,.@_-]{1,64}$`)
 	regionRe  = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	fileRe    = regexp.MustCompile(`^[0-9]{19}-[0-9a-f]{8}\.json$`)
+	// Code Mode generates an exec-prefixed UUID for each nested tool invocation.
+	codexExecRe = regexp.MustCompile(`^exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	// projectRe admits a project id, the domain-scoped form ("example.com:p") included.
 	projectRe = regexp.MustCompile(`^[a-z0-9.:-]{1,64}$`)
 	emailRe   = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}$`)
@@ -113,6 +118,16 @@ func keep(v string, re *regexp.Regexp) string {
 		return v
 	}
 	return ""
+}
+
+// CodexExecID hashes a nested call ID so the spool does not retain the environment
+// value. The agent controls the shell environment, so this is only a display hint.
+func CodexExecID(id string) string {
+	if !codexExecRe.MatchString(id) {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(digest[:])
 }
 
 // Identity is what the wrapper resolved the run to.
@@ -148,6 +163,15 @@ func dirFor(sessionName string) string {
 // gcloud, the command words the pinned CLI knows are kept. A failure to write is not the run's
 // failure: the row is visibility, and the command still runs.
 func Begin(provider, sessionName, profile string, argv []string) *Run {
+	return begin(provider, sessionName, profile, argv, "")
+}
+
+// BeginAWS records a wrapper invocation with the ID supplied by its own shell.
+func BeginAWS(sessionName, profile string, argv []string, codexCallID string) *Run {
+	return begin("aws", sessionName, profile, argv, CodexExecID(codexCallID))
+}
+
+func begin(provider, sessionName, profile string, argv []string, codexExecID string) *Run {
 	t := now()
 	row := Row{Provider: provider, StartedAt: t.UTC().Format(time.RFC3339Nano), Profile: keep(profile, profileRe)}
 	if session.ValidName(sessionName) {
@@ -158,6 +182,9 @@ func Begin(provider, sessionName, profile string, argv []string) *Run {
 	_, _ = rand.Read(b[:])
 	row.ID = fmt.Sprintf("%019d-%s", t.UnixNano(), hex.EncodeToString(b[:]))
 	dir := dirFor(sessionName)
+	if dir != workspacePath() {
+		row.CodexExecID = codexExecID
+	}
 	r := &Run{path: filepath.Join(dir, row.ID+".json"), row: row}
 	if err := os.MkdirAll(dir, 0o700); err == nil {
 		withLock(dir, func() {

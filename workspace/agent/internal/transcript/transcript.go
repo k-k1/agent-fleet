@@ -26,7 +26,12 @@ type Part struct {
 	// Command is kind=tool only: a shell tool's whole command (CapOutput-bounded), sent when
 	// Info, its first line cut to 80 runes, does not hold all of it. Without it the mirror
 	// cannot say what a `bash -c '…'` or a heredoc actually ran.
-	Command   string     `json:"command,omitempty"`
+	Command string `json:"command,omitempty"`
+	// CodexExecID marks a Code Mode shell observed in Codex's runtime. The mirror
+	// can attach runs that recorded the same ID, even when the shell finished later.
+	CodexExecID string `json:"codexExecId,omitempty"`
+	// NoShell marks a Code Mode cell that only prints a literal.
+	NoShell   bool       `json:"noShell,omitempty"`
 	Prompt    string     `json:"prompt,omitempty"`    // kind=delegation: full instruction sent to the child
 	AgentType string     `json:"agentType,omitempty"` // kind=delegation: Explore/general-purpose/task name
 	Status    string     `json:"status,omitempty"`    // kind=delegation: requested/running/completed/failed

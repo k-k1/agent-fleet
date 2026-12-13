@@ -174,7 +174,7 @@ func runAWSExec(args []string) {
 
 	// Every run that names a command leaves a row in its session's mirror (ADR 0126), refused
 	// runs included; --list and --help leave none.
-	run := cloudruns.Begin("aws", os.Getenv("AF_SESSION_NAME"), o.Profile, o.Argv)
+	run := cloudruns.BeginAWS(os.Getenv("AF_SESSION_NAME"), o.Profile, o.Argv, os.Getenv("CODEX_TOOL_CALL_ID"))
 	if o.Profile == "" || len(o.Argv) == 0 {
 		run.Refuse(cloudruns.RefusedUsage)
 		awsExec.FailUsage()
