@@ -325,6 +325,16 @@ func TestFeaturedFetchGapIsDeploymentWide(t *testing.T) {
 	if n := rg.src.calls.Load(); n != 1 {
 		t.Fatalf("%d upstream calls", n)
 	}
+	// The successful attempt leaves both gates active. Freshness lasts longer than the lease.
+	w := rg.serve(b, http.MethodPost, "/api/admin/tenants/acme/mcp-catalog-featured/fetch", "")
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	v := decode[featuredAdminWire](t, w)
+	if v.TakeIn != takeInFresh || v.Fetching || v.Fetch == nil || v.NextTakeInAt == nil ||
+		!v.NextTakeInAt.Equal(v.Fetch.AttemptAt.Add(featuredTakeInFresh)) {
+		t.Fatalf("fresh view during the lease: %+v", v)
+	}
 }
 
 func TestFeaturedAdminApply(t *testing.T) {

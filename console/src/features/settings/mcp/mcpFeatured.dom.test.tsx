@@ -36,7 +36,7 @@ const heldView = (extra: object = {}) => ({
   fetch: { attemptAt: "2026-12-01T01:00:00Z" },
   ...extra,
 });
-const pendingView = () =>
+const pendingView = (extra: object = {}) =>
   heldView({
     pending: true,
     publication: { digest: "d-new", generatedAt: "2026-12-10T00:00:00Z", fetchedAt: "2026-12-10T01:00:00Z" },
@@ -53,6 +53,7 @@ const pendingView = () =>
         },
       ],
     },
+    ...extra,
   });
 
 let root: Root, host: HTMLDivElement;
@@ -172,6 +173,9 @@ describe("the admin's featured card", () => {
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(sent("GET", BASE)).toHaveLength(2);
     expect(text()).toContain("Fetching…");
+    response = pendingView({ fetching: true });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(text()).toContain("Fetching…");
     response = pendingView();
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(text()).not.toContain("Fetching…");
@@ -179,7 +183,7 @@ describe("the admin's featured card", () => {
     expect(document.querySelector('[data-testid="mcp-featured-changes"]')).not.toBeNull();
     expect(button("Check for a newer list now")?.disabled).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(9000));
-    expect(sent("GET", BASE)).toHaveLength(3);
+    expect(sent("GET", BASE)).toHaveLength(4);
   });
 
   it("shows progress for a take-in request and follows an in-progress reply to failure", async () => {

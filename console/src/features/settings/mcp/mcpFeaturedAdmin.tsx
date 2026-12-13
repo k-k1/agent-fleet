@@ -4,7 +4,7 @@
 // the publication and the held list the change set was computed from; the first list is always an
 // admin's apply. Taking a list in asks the Control Plane to fetch now, which it does only when its
 // copy is over an hour old; it never applies anything.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
@@ -146,9 +146,12 @@ export function FeaturedCard({ slug }: { slug: string }) {
   }, [slug]);
 
   const watchingFetch = view?.fetching === true;
-  const attemptAt = view?.fetch?.attemptAt;
+  const currentAttempt = useEffectEvent(() => view?.fetch?.attemptAt);
   useEffect(() => {
     if (!watchingFetch) return;
+    // The result can be recorded before the local flight clears, so compare against the
+    // attempt we saw when polling began.
+    const attemptAt = currentAttempt();
     const controller = new AbortController();
     const poll = async () => {
       if (!inFlight.current) {
@@ -170,7 +173,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [watchingFetch, attemptAt, read, tr]);
+  }, [watchingFetch, read, tr]);
 
   // One action at a time; its answer is the new view. A refusal says why and reads the view again,
   // so a moved list shows its new change set rather than the one the admin reviewed.
