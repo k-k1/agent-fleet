@@ -222,7 +222,7 @@ Google Cloud の VM の上で直接動くワークスペースでは、gcloud �
 | メッセージ | 原因 | 対処方法 |
 |---|---|---|
 | 終了コード 3、`the login was requested in the Agent Fleet Console and is waiting …` | 未ログインか、Google が保存済みのログインを拒否したため、待機を終了しました。 | トーストか設定からログインし、もう一度実行します。 |
-| 終了コード 3、`the token of profile … has ended and could not be renewed, so the command was stopped: …` に続く理由が再ログインを求めている | 実行中にトークンが切れ、ログインし直しが必要です。 | メッセージにターミナルのコマンドがあればそれを実行し、なければ Console でログインします。 |
+| 終了コード 3、`the token of profile … has ended and could not be renewed, so the command was stopped: …`（理由に再ログインの案内がある場合） | 実行中にトークンが切れ、ログインし直しが必要です。 | メッセージにターミナルのコマンドがあればそれを実行し、なければ Console でログインします。 |
 | 終了コード 3、`the login request was cancelled in the Agent Fleet Console` | 依頼を取り消しました。 | ログインするなら設定から行います。 |
 | 終了コード 3、`Google Cloud login required … log in from a terminal with:` | Console に頼めませんでした（`--no-login`、ワークスペースの外）。 | 表示されたコマンドを自分のターミナルで実行します。 |
 | `is for project X, not Y; --project must be the profile's project` | このプロジェクトには違うプロファイルです。 | `--list` で選び直します。 |
