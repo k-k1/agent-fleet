@@ -38,12 +38,12 @@ af-gcloud-exec --version
 
 | コード | 意味 |
 |---|---|
-| コマンドの終了コード | 実行したコマンドの終了コードをそのまま返します。 |
+| コマンドの終了コード | コマンドが自分で終了した場合は、3 を含め、その終了コードをそのまま返します。 |
 | 1 | その他の拒否や失敗を示します。たとえば、プロジェクトの不一致やトークンの発行失敗です。 |
 | 2 | 使用方法に誤りがあります。 |
 | 3 | ログインが完了していません。`--no-login` の指定、Console でのタイムアウト、待機中の Ctrl-C、実行中のトークン失効による再ログインが該当します。 |
 
-終了コード 3 は、いつもログインのことです。権限や API、ネットワークの問題は終了コード 1 です。
+終了コードが 3 の場合は、`af-gcloud-exec` が標準エラーにログインに関するメッセージを出したか確認してください。そのようなメッセージがなければ、実行したコマンド自身のエラー出力を確認します。ラッパーが権限や API、ネットワークの問題でトークンを発行できなかった場合は、終了コード 1 を返します。
 
 ## 出力
 
@@ -222,7 +222,7 @@ Google Cloud の VM の上で直接動くワークスペースでは、gcloud �
 | メッセージ | 原因 | 対処方法 |
 |---|---|---|
 | 終了コード 3、`the login was requested in the Agent Fleet Console and is waiting …` | 未ログインか、Google が保存済みのログインを拒否したため、待機を終了しました。 | トーストか設定からログインし、もう一度実行します。 |
-| 終了コード 3、`the token of profile … has ended and could not be renewed, so the command was stopped: …` | 実行中にトークンが切れ、ログインし直しが必要です。 | メッセージにターミナルのコマンドがあればそれを実行し、なければ Console でログインします。 |
+| 終了コード 3、`the token of profile … has ended and could not be renewed, so the command was stopped: …` に続く理由が再ログインを求めている | 実行中にトークンが切れ、ログインし直しが必要です。 | メッセージにターミナルのコマンドがあればそれを実行し、なければ Console でログインします。 |
 | 終了コード 3、`the login request was cancelled in the Agent Fleet Console` | 依頼を取り消しました。 | ログインするなら設定から行います。 |
 | 終了コード 3、`Google Cloud login required … log in from a terminal with:` | Console に頼めませんでした（`--no-login`、ワークスペースの外）。 | 表示されたコマンドを自分のターミナルで実行します。 |
 | `is for project X, not Y; --project must be the profile's project` | このプロジェクトには違うプロファイルです。 | `--list` で選び直します。 |

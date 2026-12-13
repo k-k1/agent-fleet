@@ -152,12 +152,13 @@ af-gcloud-exec --profile staging --project acme-shop-staging -- gcloud run servi
 
 ### コマンドが終了コード 3 で終わる
 
-終了コード 3 は常にログインに関するエラーです。メッセージで原因を判別します。
+終了コード 3 がログインの問題を示すのは、`af-gcloud-exec` が下の表のようなログインに関するメッセージを出力した場合です。そのようなメッセージがなければ、3 は実行したコマンド自身の終了コードです。コマンド側のエラー出力を確認してください。
 
 | メッセージ | 対処方法 |
 |---|---|
 | `the login was requested in the Agent Fleet Console and is waiting …` | トーストまたは設定からログインし、コマンドを再実行します。 |
 | `the login request was cancelled in the Agent Fleet Console` | 依頼が取り消されています。ログインする場合は設定から実行します。 |
+| `the token of profile … has ended and could not be renewed, so the command was stopped: …` に続く理由が再ログインを求めている | 表示されたターミナル用コマンドで再ログインします。コマンドが表示されない場合は、Console から再ログインします。 |
 | `Google Cloud login required … log in from a terminal with:` | Console へ依頼できない環境（`--no-login` またはワークスペース外）です。表示されたコマンドを自身のターミナルで実行します。 |
 
 ### 「is for project X, not Y」と出る
