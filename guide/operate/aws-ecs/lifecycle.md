@@ -157,7 +157,9 @@ The race with `--up` is bounded, not excluded, because RDS has no compare-and-st
 
 ### Rebuild from the record in CloudShell
 
-Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`. It reads one thing from the capture, and only for the answers it saved itself (not a directory brought with `AF_INSTALL_PARAMS_DIR`): the NAT gateway's Elastic IP. When the capture names a `NatEipAllocationId` that is still allocated and not attached to anything, the installer hands it to `00-network`, so the rebuild egresses from the same address and no second one is allocated; it says so in its output. With no capture, or with an address that was released or is in use, it builds with a new address and says that instead. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown:
+Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`. It reads one thing from the capture, and only for the answers it saved itself (not a directory brought with `AF_INSTALL_PARAMS_DIR`): the NAT gateway's Elastic IP. When the capture names a `NatEipAllocationId` that is still allocated and not attached to anything, the installer hands it to `00-network`, so the rebuild egresses from the same address and no second one is allocated; it says so in its output. With no capture, or with an address that was released or is in use, it builds with a new address and says that instead. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown.
+
+This example uses the installer's default CloudShell profile and directories.
 
 ```bash
 export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
@@ -165,7 +167,11 @@ export PATH=~/agent-fleet-ecs/bin:$PATH   # crane, fetched by the first build; i
 ~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
 ```
 
-The capture is read from `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` (the stack name is part of the directory name unless it is the default `af-ecs-ingress`). Add `--yes` to build. If the home directory was reclaimed after the teardown, the capture is gone with it: start from a new build.
+The capture is read from `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` (the stack name is part of the directory name unless it is the default `af-ecs-ingress`).
+
+Reuse any overrides from the teardown. Pass the same `AF_PROFILE` value to `--profile` and use the AWS config and credentials files that profile used. If you set `AF_INSTALL_HOME`, use that directory for the bundle path and the `bin` entry in `PATH`, and for the `aws` files shown above when using the default profile. If you set `AF_DEPLOY_STATE_DIR`, export the same value so `standup.sh` reads the capture from that root.
+
+Add `--yes` to build. If the home directory was reclaimed after the teardown, the capture is gone with it: start from a new build.
 
 ## Related
 

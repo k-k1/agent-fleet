@@ -949,14 +949,15 @@ echo "== 12b: the same on a real terminal: the client secret is not echoed, the 
 # A file as AF_TTY cannot tell `read -s` from `read`: only a pseudo-terminal echoes what is typed.
 S3="$W/aws-state3"; mkdir -p "$S3"
 cat > "$W/pty.py" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, sys, termios, time
 answers = sys.argv[1].split("|"); cmd = sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(cmd[0], cmd)
-out = b""; pending = b""; deadline = time.time() + 60
-while time.time() < deadline:
-    r, _, _ = select.select([fd], [], [], 0.5)
+out = b""; pending = b""; deadline = time.monotonic() + 60
+waiting_for_echo = False
+while time.monotonic() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.01 if waiting_for_echo else 0.5)
     if r:
         try:
             chunk = os.read(fd, 4096)
@@ -965,11 +966,16 @@ while time.time() < deadline:
         if not chunk:
             break
         out += chunk; pending += chunk
-        if pending.rstrip(b" ").endswith(b":") and answers:
-            # The prompt is printed before `read -s` switches the echo off: typing at once would be echoed.
-            time.sleep(0.2)
+    prompt = pending.rstrip(b" ")
+    if prompt.endswith(b":") and answers:
+        # The secret prompt is printed before `read -s` switches echo off. No more output is
+        # expected until the answer, so poll the terminal mode as well as the PTY output.
+        waiting_for_echo = prompt.endswith(b"the IdP client secret (not shown):") and bool(
+            termios.tcgetattr(fd)[3] & termios.ECHO
+        )
+        if not waiting_for_echo:
             os.write(fd, answers.pop(0).encode() + b"\n"); pending = b""
-if time.time() >= deadline:
+if time.monotonic() >= deadline:
     os.kill(pid, 9); os.waitpid(pid, 0)
     sys.stdout.buffer.write(out + b"\n[pty.py: timed out waiting for the child]\n")
     sys.exit(124)
