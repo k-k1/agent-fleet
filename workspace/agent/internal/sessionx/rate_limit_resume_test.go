@@ -230,16 +230,19 @@ func TestRateLimitNotificationsAreOnceAndDeliveryBased(t *testing.T) {
 		t.Fatalf("notices after re-sweep = %+v, want still 1", got)
 	}
 
-	// A mere booking, a different prompt, or a manual firing must not claim "resumed".
-	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePromptFor("en"), TurnSourceScheduleManual, now)
-	notifyRateLimitResumeDelivered(m.Name, "unrelated scheduled prompt", TurnSourceSchedule, now)
+	id := stateOf(t, m.Name).ScheduleID
+	prompt := rateLimitResumePromptFor("en")
+	notifyRateLimitResumeDelivered(m.Name, prompt, TurnSourceScheduleManual, id, now)
+	notifyRateLimitResumeDelivered(m.Name, "unrelated scheduled prompt", TurnSourceSchedule, id, now)
+	notifyRateLimitResumeDelivered(m.Name, prompt, TurnSourceSchedule, "", now)
+	notifyRateLimitResumeDelivered(m.Name, prompt, TurnSourceSchedule, "sch_other", now)
 	if got = notice.List(); len(got) != 1 {
 		t.Fatalf("a resume notice appeared without delivery: %+v", got)
 	}
 
 	deliveredAt := f.resetAt.Add(time.Minute)
-	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePromptFor("en"), TurnSourceSchedule, deliveredAt)
-	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePromptFor("en"), TurnSourceSchedule, deliveredAt.Add(time.Second))
+	notifyRateLimitResumeDelivered(m.Name, prompt, TurnSourceSchedule, id, deliveredAt)
+	notifyRateLimitResumeDelivered(m.Name, prompt, TurnSourceSchedule, id, deliveredAt.Add(time.Second))
 	got = notice.List()
 	if len(got) != 2 || got[1].Kind != rateLimitNoticeResumed {
 		t.Fatalf("notices after delivery = %+v, want reached + resumed", got)
@@ -694,7 +697,8 @@ func TestRateLimitResumeNoticeCoversCodexManaged(t *testing.T) {
 	session.WriteMeta(m)
 	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow) // 1 notice: reached
 
-	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePrompt(), TurnSourceSchedule, now.Add(time.Hour))
+	id := stateOf(t, m.Name).ScheduleID
+	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePrompt(), TurnSourceSchedule, id, now.Add(time.Hour))
 	got := notice.List()
 	if len(got) != 2 {
 		t.Fatalf("notices = %+v, want reached + resumed", got)
@@ -703,7 +707,7 @@ func TestRateLimitResumeNoticeCoversCodexManaged(t *testing.T) {
 		t.Fatalf("second notice = %+v, want a resumed one for a codex session", got[1])
 	}
 	// A redelivery of the same schedule adds no second resumed notice.
-	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePrompt(), TurnSourceSchedule, now.Add(time.Hour))
+	notifyRateLimitResumeDelivered(m.Name, rateLimitResumePrompt(), TurnSourceSchedule, id, now.Add(time.Hour))
 	if got = notice.List(); len(got) != 2 {
 		t.Errorf("notices after a redelivery = %d, want 2", len(got))
 	}
@@ -879,7 +883,7 @@ func TestRateLimitResumePromptsMatchTheCP(t *testing.T) {
 	if err != nil {
 		t.Skipf("control-plane source not beside the agent: %v", err)
 	}
-	for _, p := range append([]string{rateLimitResumePromptFor("ja"), rateLimitResumePromptFor("en")}, legacyRateLimitResumePrompts...) {
+	for _, p := range append([]string{rateLimitResumePromptFor("ja"), rateLimitResumePromptFor("en")}, rateLimitResumeBodies...) {
 		if !cpSourceHasPrompt(string(src), p) {
 			t.Errorf("control-plane/internal/schedlimit/schedlimit.go lacks the prompt %q", p)
 		}

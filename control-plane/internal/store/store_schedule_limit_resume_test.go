@@ -95,13 +95,22 @@ func TestLimitResumeKindForLegacyWrites(t *testing.T) {
 		sc := limitResumeTestSchedule("legacy", time.Now().UTC().Add(time.Hour))
 		// The previous writer omits managed_kind even when the new schema is already live.
 		if _, err := st.db.ExecContext(ctx, `INSERT INTO schedule
-			(id, membership_id, tenant_id, spec_kind, spec, created_at, updated_at, approval_pending)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 1)`, sc.ID, sc.MembershipID, sc.TenantID, sc.SpecKind, sc.Spec, sc.CreatedAt, sc.UpdatedAt); err != nil {
+			(id, membership_id, tenant_id, spec_kind, spec, created_at, updated_at, next_run, enabled, approval_pending)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`, sc.ID, sc.MembershipID, sc.TenantID, sc.SpecKind, sc.Spec, sc.CreatedAt, sc.UpdatedAt, sc.NextRun); err != nil {
 			t.Fatal(err)
 		}
 		got, ok, err := st.GetSchedule(ctx, sc.ID)
 		if err != nil || !ok || got.ManagedKind != ScheduleKindLegacy || !got.ApprovalPending {
 			t.Fatalf("older insert: row=%+v exists=%v err=%v", got, ok, err)
+		}
+		ordinary := sc
+		ordinary.ID, ordinary.ManagedKind, ordinary.ApprovalPending = "ordinary-held", "", true
+		if err := st.CreateSchedule(ctx, ordinary); err != nil {
+			t.Fatal(err)
+		}
+		held, err := st.ListHeldLegacyOnceSchedules(ctx)
+		if err != nil || len(held) != 1 || held[0].ID != got.ID {
+			t.Fatalf("reconciliation candidates: rows=%+v err=%v", held, err)
 		}
 		if released, err := st.ReleaseHeldLimitResume(ctx, got.ID, got.MembershipID, got.Generation, sc.NextRun, NowTS()); err != nil || !released {
 			t.Fatalf("release: released=%v err=%v", released, err)

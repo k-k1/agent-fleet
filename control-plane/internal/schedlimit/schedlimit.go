@@ -1,6 +1,6 @@
 // Package schedlimit holds what the CP knows about the Agent's usage-limit auto-resume booking
-// (ADR 0021, note 2026-11-26): the fixed prompts, the exact shape of such a row, and the one-off
-// release of rows #4631 held before the exemption existed.
+// (ADR 0021): the fixed prompts, the exact shape of such a row, and recovery of held bookings
+// from Control Planes that predate the dedicated route.
 //
 // Why a booking is exempt from the approval hold: the schedule token is shared by every process of
 // the workspace, so the CP cannot tell the Agent from a session or the Fleet Operator, and holds
@@ -26,10 +26,10 @@ const MaxAhead = 8 * 24 * time.Hour
 
 // Prompts are the fixed nudges. They are copies of the Agent's wording
 // (workspace/agent/internal/sessionx/rate_limit_resume.go): the Agent recognises its own resume by
-// the exact text, and a test there reads this file to keep the two in step. Index 0 and 1 are the
-// current ja and en wording, which opens with the notice line so the session can tell the nudge
-// from its user typing (the line carries no instruction). The rest are what earlier builds
-// booked, with no notice line; only the release matcher accepts them.
+// the exact text, and a test there reads this file to keep the two in step. Index 0 and 1 are
+// previous CP bookings with a notice prefix. Index 2 and 3 are the same text without the prefix
+// so Agents from before the notice was introduced can still recognise it. The last two are
+// earlier Agent wordings.
 var Prompts = [...]string{
 	"[agent-fleet:notice kind=limit-resume reply=none] " +
 		"利用上限がリセットされました。上限で中断した作業を、止まったところから続けてください。" +
@@ -61,15 +61,28 @@ var Prompts = [...]string{
 		"どこで止まったか分からない場合は、新しい作業を始めずにその旨を伝えてください。",
 }
 
-// currentPrompts is how many leading entries of Prompts a new booking may use.
-const currentPrompts = 2
+const prefixedPrompts = 2
 
-// PromptFor is the fixed prompt for a locale; anything but "en" is Japanese, as the Agent's is.
+// PromptFor uses the unprefixed wording even at rest, since a rolled-back CP can fire a new
+// booking. The current Agent restores the notice prefix when it matches the booking to its episode.
 func PromptFor(locale string) string {
 	if locale == "en" {
-		return Prompts[1]
+		return Prompts[3]
 	}
-	return Prompts[0]
+	return Prompts[2]
+}
+
+// DeliveryPrompt converts stored prefixed bookings for Agents that predate notice prefixes.
+func DeliveryPrompt(s store.Schedule, prompt string) string {
+	if IsBooking(s) {
+		switch strings.TrimSpace(prompt) {
+		case Prompts[0]:
+			return Prompts[2]
+		case Prompts[1]:
+			return Prompts[3]
+		}
+	}
+	return prompt
 }
 
 // Label is the row's display label.
@@ -108,51 +121,43 @@ func hasBookingShape(s store.Schedule) bool {
 	return IsShape(s) && (s.SpecLabel == Label("ja", s.ReuseTarget) || s.SpecLabel == Label("en", s.ReuseTarget))
 }
 
-// oneOffName is the marker under which the release pass is recorded as done.
-const oneOffName = "limit-resume-release-5212"
+// HeldStore is the part of the schedule store needed to recover old bookings.
+type HeldStore interface {
+	ListHeldLegacyOnceSchedules(context.Context) ([]store.Schedule, error)
+	ReleaseHeldLimitResume(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error)
+	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
+}
 
-// legacyBooking reports whether a held row is what an earlier Agent's generic POST left behind:
-// the fixed shape, an Agent-written label for that very session, never shown in sessions, never
-// fired or adopted a session, and a time from its creation up to the window after it. A row a
-// member renamed, or anything else that cannot be shown to have that origin, stays held.
-func legacyBooking(s store.Schedule, boundary string) bool {
-	// DeliverTo is empty: an earlier Agent never sent it, so an explicit "operator" is someone else's row.
-	// Only the wordings an earlier Agent sent (no notice line), and only rows created and last edited
-	// strictly before the pass was claimed (timestamps are whole seconds, so the same second does not count): what any CP writes through the generic route afterwards is not a candidate.
-	if s.ManagedKind != store.ScheduleKindLegacy || !hasBookingShape(s) || !slices.Contains(Prompts[currentPrompts:], strings.TrimSpace(s.Prompt)) || s.CreatedAt >= boundary || s.UpdatedAt >= boundary || s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
-		return false
+// legacyBookingTime matches untouched rows from old writers. New generic writes explicitly have
+// no managed kind. A matching row from an old writer is indistinguishable from its fixed booking.
+func legacyBookingTime(s store.Schedule, now time.Time) (time.Time, bool) {
+	if !hasBookingShape(s) || !slices.Contains(Prompts[prefixedPrompts:], strings.TrimSpace(s.Prompt)) ||
+		s.UpdatedAt != s.CreatedAt || !s.Enabled || s.NextRun != s.Spec || s.ManualFirePending || s.HeldByRemoval ||
+		s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
+		return time.Time{}, false
 	}
 	created, cerr := time.Parse(time.RFC3339, s.CreatedAt)
 	at, aerr := time.Parse(time.RFC3339, s.Spec)
-	// An Agent books a moment ahead of the creation, never before it.
-	return cerr == nil && aerr == nil && !at.Before(created) && !at.After(created.Add(MaxAhead))
+	return at, cerr == nil && aerr == nil && !created.After(now) && !at.Before(created) && !at.After(created.Add(MaxAhead))
 }
 
-// ReleaseHeld is the one-off for rows #4631 held before the exemption existed, run once per
-// database (the claim row records it, so a held row written afterwards is never swept in). A row
-// matching legacyBooking is approved when its time is still ahead and deleted when it is past (a
-// past once-schedule cannot be approved and would only linger as a "do not approve" card). Both
-// writes are conditional on the version read, so an edit or approval made meanwhile — an older CP
-// may still be serving during a rolling update — leaves the row alone. Everything else stays held.
-func ReleaseHeld(ctx context.Context, st store.ScheduleStore, now time.Time) (released, removed int, err error) {
-	// Claim first, atomically: of several CPs starting on one database exactly one runs the pass, and
-	// it reads its candidates only after the claim, so a row written by the generic route once the
-	// pass has begun elsewhere is never a candidate. A pass that fails half-way is not retried: the
-	// rows it did not reach stay held, which is where they started.
-	boundary := now.UTC().Format(time.RFC3339)
-	if claimed, cerr := st.ClaimOneOff(ctx, oneOffName, boundary); cerr != nil || !claimed {
-		return 0, 0, cerr
-	}
-	rows, err := st.ListApprovalPendingSchedules(ctx)
+// ReleaseHeld reconciles on every scheduler tick because older CPs can keep writing held
+// bookings after startup. A booking still inside the scheduler's retry window keeps its
+// original slot. Expired bookings are removed. Both writes check the version read so any
+// concurrent edit, approval or second reconciler leaves the newer row alone.
+func ReleaseHeld(ctx context.Context, st HeldStore, now time.Time, grace time.Duration) (released, removed int, err error) {
+	rows, err := st.ListHeldLegacyOnceSchedules(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
+	expired := now.Add(-grace)
+	updatedAt := now.UTC().Format(time.RFC3339)
 	for _, s := range rows {
-		if !legacyBooking(s, boundary) {
+		at, candidate := legacyBookingTime(s, now)
+		if !candidate {
 			continue
 		}
-		at, _ := time.Parse(time.RFC3339, s.Spec)
-		if !at.After(now) {
+		if !at.After(expired) {
 			ok, derr := st.DeleteHeldSchedule(ctx, s.ID, s.MembershipID, s.Generation)
 			if derr != nil {
 				return released, removed, derr
@@ -162,11 +167,7 @@ func ReleaseHeld(ctx context.Context, st store.ScheduleStore, now time.Time) (re
 			}
 			continue
 		}
-		next := ""
-		if s.Enabled {
-			next = at.UTC().Format(time.RFC3339)
-		}
-		ok, aerr := st.ReleaseHeldLimitResume(ctx, s.ID, s.MembershipID, s.Generation, next, store.NowTS())
+		ok, aerr := st.ReleaseHeldLimitResume(ctx, s.ID, s.MembershipID, s.Generation, s.NextRun, updatedAt)
 		if aerr != nil {
 			return released, removed, aerr
 		}
@@ -175,7 +176,7 @@ func ReleaseHeld(ctx context.Context, st store.ScheduleStore, now time.Time) (re
 		}
 	}
 	if released+removed > 0 {
-		log.Printf("schedules: released %d and removed %d held usage-limit resume(s) (#5212)", released, removed)
+		log.Printf("schedules: released %d and removed %d held usage-limit resume(s)", released, removed)
 	}
 	return released, removed, nil
 }

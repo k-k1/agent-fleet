@@ -328,7 +328,7 @@ func main() {
 	if err := mgr.backfill(ctx); err != nil {
 		log.Printf("backfill warning: %v", err)
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC()); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), scheduleRetryWindow); err != nil {
 		log.Printf("WARNING: release held usage-limit resumes: %v", err)
 	}
 
@@ -609,8 +609,7 @@ func main() {
 
 	// Scheduled execution (docs/log/38 + ADR0021): a CP-resident scheduler watches the
 	// wall clock and drives due schedules (cron/interval/once). ON by default with a
-	// 1m tick (opt-out): the tick is a single indexed due-query and is a no-op while no
-	// schedule exists, so the sane default is "a schedule you create actually fires."
+	// 1m tick (opt-out), so a schedule runs unless unattended delivery is disabled.
 	// Set AF_SCHEDULER_INTERVAL=0 to hard-disable it (no timed wakes at all) on a
 	// deployment where unattended workspace wakes are unwanted (cost/policy). A firing
 	// schedule wakes a stopped workspace and injects a session unattended; the P2 wake
