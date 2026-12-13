@@ -302,3 +302,24 @@ func TestProvidedRecordAlwaysHasACallID(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
+
+// The launch dialog's allowance is the CP's check answer for a provided route, and nothing for a
+// refused or a member-paid route.
+func TestProvidedAllowance(t *testing.T) {
+	e, cp := newProvEnv(t)
+	cp.usable.Reset = "2027-01-01T00:00:00Z"
+	a, ok := e.g.Allowance(RouteBedrockDeployment)
+	if !ok || a.RemainingMicro != 5_000_000 || a.Reset != "2027-01-01T00:00:00Z" || len(a.Models) != 1 || a.Models[0] != provModel {
+		t.Fatalf("allowance = %+v %v", a, ok)
+	}
+	if _, ok := e.g.Allowance(RouteBedrock); ok {
+		t.Fatal("the member's own route has no allowance")
+	}
+	cp.mu.Lock()
+	cp.checkRef = &refusal{http.StatusServiceUnavailable, "route_budget_exhausted", "used up"}
+	cp.mu.Unlock()
+	e.advance(checkFresh)
+	if _, ok := e.g.Allowance(RouteBedrockDeployment); ok {
+		t.Fatal("an allowance for a refused route")
+	}
+}

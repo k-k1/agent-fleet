@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 268
+# count: 272
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -56,6 +56,10 @@ kindCatalog.kinds[].kind string
 kindCatalog.kinds[].managedDefault bool
 kindCatalog.kinds[].managedOnly bool
 kindCatalog.kinds[].mcpClient string
+kindCatalog.kinds[].providedRoutes[].models [string]
+kindCatalog.kinds[].providedRoutes[].remainingMicro number
+kindCatalog.kinds[].providedRoutes[].reset string
+kindCatalog.kinds[].providedRoutes[].route string
 kindCatalog.kinds[].routes [string],omitempty
 kindCatalog.kinds[].usableRoutes [string],omitempty
 notice.Event.createdAt string

@@ -118,6 +118,11 @@ describe("defaultRouteUsable", () => {
 });
 
 describe("quickLaunchRoute", () => {
+  it("opens the dialog for a provided route, which needs a model of its own", () => {
+    const k = claude(["bedrock-deployment"], ["bedrock-deployment"]);
+    expect(quickLaunchRoute("claude", live(k), { route: "bedrock-deployment" })).toBe("dialog");
+  });
+
   const l = live(claude(["anthropic-api", "anthropic-subscription", "bedrock"], ["anthropic-api", "bedrock"]), {
     kind: "codex",
     fixedRoutes: ["chatgpt-subscription", "openai-api"],

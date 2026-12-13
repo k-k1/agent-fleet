@@ -578,6 +578,8 @@ export const sessions = {
   "launch.bedrock_model_hint": "必須です。このリージョンでアカウントが使えるモデル ID か、システム推論プロファイルの ID を Bedrock の表記どおりに入れます（例: us.anthropic.claude-opus-4-6-v1、anthropic.claude-sonnet-4-5-20250929-v1:0）。セッションはサブエージェントも含めてすべての呼び出しにこの 1 つのモデルを使い、ほかのモデルへは切り替えません。",
   "launch.bedrock_model_invalid": "Bedrock 上の Anthropic のモデル ID ではありません。anthropic.… か <スコープ>.anthropic.…（スコープ: us、eu、apac、jp、au、us-gov、global）で入れてください。opus のような別名、claude-… の ID、ARN は使えません。",
   "launch.bedrock_model_needed": "Amazon Bedrock のモデル（amazon-bedrock/…）を選んでください。この経路の opencode はそれしか使えません。",
+  "launch.provided_model_hint": "この経路は AF の運用側が用意して費用も払います。使えるのは一覧のモデルだけで、セッションはすべての呼び出しにこの 1 つを使います。",
+  "launch.provided_remaining": "今月の予算の残りは ≈{amount}（定価での見積もり）。{reset} にリセットされます。",
   "launch.copilot_free_model": "Copilot のプランは Free で、使えるのは Auto のみです。このモデルで起動したセッションは「Model is not available」で失敗します。モデルを「デフォルト」にしてください（トラブルシューティング › エージェント を参照）。",
   "launch.field.permissions": "権限確認",
   "launch.mode_normal": "通常",

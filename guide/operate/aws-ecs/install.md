@@ -310,19 +310,19 @@ Optional. If you want it, start on the day you build: spend can be split only fo
 2. Deploy the stacks and start the Control Plane (the steps above on this page).
 3. **Start one workspace.** The Control Plane writes the tags onto resources. Start it on the day you build, even if nobody uses it yet.
 4. Wait for AWS to discover the tag keys (up to 24 hours).
-5. Activate the cost allocation tags. **Normally the Control Plane does this for you** (see below).
+5. Activate the cost allocation tags. In a standalone account or the management account, **the Control Plane normally does this for you**. In a member account of AWS Organizations, **the management account activates them by hand** (see below).
 
 | Point | Details |
 |---|---|
 | Only tagged days | Spend from days before the Control Plane wrote the tags can never be attributed to anyone. Activation counts from the moment it is made; the days between the first tag and activation, the wait included, come back only with a backfill (below). |
 | Once per key per account | Activation is keyed on the tag key alone, with no value dimension. New tenants and members need nothing. |
-| Payer account only | Under AWS Organizations only the management (payer) account can activate. |
+| Payer account only | Under AWS Organizations only the management (payer) account can see or activate cost allocation tags. A deployment in a member account cannot: `ce:ListCostAllocationTags` there answers `Linked account doesn't have access to cost allocation tags`. |
 | Tag key discovery | A key AWS has never seen on a real resource is refused with `ValidationException: Tag keys not found`. |
 | Exclude `af-workspace` | Do not activate this key. Its value is derived from the member's email address, and activating it copies that into the billing data (CUR, Cost Explorer, invoice CSVs). The Control Plane joins on `af-membership`, an opaque random id. |
 
 The Control Plane retries activation on every poller tick until AWS has discovered each key. It skips `af-workspace` and leaves alone any tag a person switched off.
 
-Activate by hand only if you removed the `CostAllocationTagActivation` statement from `CpTaskRole`, or if the Console reports it could not.
+Activate by hand if the deployment is in a member account of AWS Organizations, if you removed the `CostAllocationTagActivation` statement from `CpTaskRole`, or if the Console reports it could not. Under Organizations, run these in the management account.
 
 ```bash
 aws ce update-cost-allocation-tags-status --region us-east-1 \
@@ -330,6 +330,8 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
     {"TagKey":"af-tenant","Status":"Active"},{"TagKey":"af-role","Status":"Active"},
     {"TagKey":"af-pool","Status":"Active"},{"TagKey":"af-slot-size","Status":"Active"}]'
 ```
+
+**Provided Bedrock routes need a second pair of tags.** A call on a [provided route](options.md#use-provided-routes) is billed to a session of the route role that carries `af-membership` and `af-tenant` as session tags. In the management account's Billing and Cost Management console these are cost allocation tags of the type **IAM principal**, separate from the resource tags above. AWS shows a key only after a tagged Bedrock call, which can take up to 24 hours, so make one call, wait, then filter the Cost allocation tags page by that type and activate both keys. Activation is not retroactive ([AWS: IAM principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)).
 
 `list-cost-allocation-tags` shows what AWS has found. A key listed as `Inactive` can be made `Active` at once; a key missing from the list is one nothing has written yet. The wait applies only the first time a key appears.
 
