@@ -917,7 +917,7 @@ func (h *threadHandle) resumePump() {
 func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) {
 	defer lease.Release()
 	in := t.In
-	agents.MarkTurnStartRun(h.slotSid, in)
+	agents.MarkTurnStartingRun(h.slotSid, in)
 	h.clearLastError() // a new turn starting means the previous turn's synthetic error is done
 	h.mu.Lock()
 	h.turnStartedAt = time.Now()
@@ -993,6 +993,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	// a stop that found it committed left the delivery to us.
 	stop := h.tq().Received(t) && tr.Turn.ID != ""
 	h.mu.Unlock()
+	if tr.Turn.ID != "" {
+		status.ConfirmTurnStart(h.slotSid, in.ClientMessageID)
+	}
 	if stop {
 		h.setState(agents.TurnInterrupting)
 		if _, err := cl.call("turn/interrupt", map[string]any{"threadId": tid, "turnId": tr.Turn.ID}, 15*time.Second); err != nil {
@@ -1473,13 +1476,12 @@ func dispatchNotification(msg rpcMsg) {
 		if h := handleByTid(p.ThreadID); h != nil {
 			h.mu.Lock()
 			h.turnID = p.Turn.ID
-			// The pump's own turn already named its input in runTurn; only a turn no pump
-			// started (taken over across an Agent restart) starts here without one.
+			// The pump named its input before the RPC. The event confirms it actually started.
 			head := h.tq().Head()
 			pumped := h.turnEnd != nil
 			h.mu.Unlock()
 			if pumped && head != nil {
-				agents.MarkTurnStartRun(h.slotSid, head.In)
+				status.ConfirmTurnStart(h.slotSid, head.In.ClientMessageID)
 			} else {
 				agents.MarkTurnStart(h.slotSid)
 			}

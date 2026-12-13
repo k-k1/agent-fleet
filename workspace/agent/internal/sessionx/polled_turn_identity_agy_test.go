@@ -45,6 +45,12 @@ func TestTurnIdentityLargePreviousTailInventsNoNewInput(t *testing.T) {
 
 func agyIdentityFixture(t *testing.T, name string) (session.Meta, string, func(steps [][2]int, endIdx int)) {
 	t.Helper()
+	m, sid, add := agyIdentityFixtureWithExecutorStatus(t, name)
+	return m, sid, func(steps [][2]int, endIdx int) { add(steps, endIdx, 4) }
+}
+
+func agyIdentityFixtureWithExecutorStatus(t *testing.T, name string) (session.Meta, string, func(steps [][2]int, endIdx, executorStatus int)) {
+	t.Helper()
 	withTempHome(t)
 	m := session.Meta{Name: name, Kind: session.KindAgy, Dir: t.TempDir(), CreatedAt: time.Now().Format(time.RFC3339)}
 	session.WriteMeta(m)
@@ -75,7 +81,7 @@ func agyIdentityFixture(t *testing.T, name string) (session.Meta, string, func(s
 	}
 	n := 0
 	// add appends steps (idx, type) and one executor row ending at endIdx.
-	add := func(steps [][2]int, endIdx int) {
+	add := func(steps [][2]int, endIdx, executorStatus int) {
 		t.Helper()
 		for _, s := range steps {
 			if _, err := db.Exec(`INSERT INTO steps VALUES (?,?,3,x'78')`, s[0], s[1]); err != nil {
@@ -84,7 +90,7 @@ func agyIdentityFixture(t *testing.T, name string) (session.Meta, string, func(s
 		}
 		if endIdx >= 0 {
 			n++
-			if _, err := db.Exec(`INSERT INTO executor_metadata VALUES (?,?)`, n, []byte{0x08, 4, 0x10, 1, 0x18, byte(endIdx)}); err != nil {
+			if _, err := db.Exec(`INSERT INTO executor_metadata VALUES (?,?)`, n, []byte{0x08, byte(executorStatus), 0x10, 1, 0x18, byte(endIdx)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -318,6 +324,15 @@ func TestWireSessionAgyQuotaErrorStepWithBannerReadsLimited(t *testing.T) {
 	add([][2]int{{0, 14}, {1, 15}}, 1)
 	markSessionWorkingFrom(m.Name, captureTurnMark(m.Name))
 	add([][2]int{{2, 14}, {3, 17}}, 3)
+	setAgyQuotaErrorPayload(t, m, 3)
+	agyFakePane(t, agyQuotaFrame)
+	if got := wireSession(m, true).State; got != agents.StateLimited {
+		t.Fatalf("state %q, want %q", got, agents.StateLimited)
+	}
+}
+
+func setAgyQuotaErrorPayload(t *testing.T, m session.Meta, idx int) {
+	t.Helper()
 	dbPath := filepath.Join(paths.GeminiHome(), "antigravity-cli", "conversations", "conv-"+m.Name+".db")
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -327,12 +342,8 @@ func TestWireSessionAgyQuotaErrorStepWithBannerReadsLimited(t *testing.T) {
 	message := "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 1h39m46s."
 	details := append(binary.AppendUvarint([]byte{0x12}, uint64(len(message))), message...)
 	payload := append(binary.AppendUvarint([]byte{0x1a}, uint64(len(details))), details...)
-	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=3`, payload); err != nil {
+	if _, err := db.Exec(`UPDATE steps SET step_payload=? WHERE idx=?`, payload, idx); err != nil {
 		t.Fatal(err)
-	}
-	agyFakePane(t, agyQuotaFrame)
-	if got := wireSession(m, true).State; got != agents.StateLimited {
-		t.Fatalf("state %q, want %q", got, agents.StateLimited)
 	}
 }
 

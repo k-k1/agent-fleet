@@ -778,7 +778,7 @@ func (h *streamHandle) landLocked(t *agents.Taken, st agents.TurnState) agents.T
 // released once the child has the input; a turn can run for hours and must not hold a move off.
 func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) (agents.TurnState, string) {
 	defer lease.Release()
-	agents.MarkTurnStartRun(h.slotSid, t.In)
+	agents.MarkTurnStartingRun(h.slotSid, t.In)
 	h.setState(agents.TurnStarting)
 	if h.beforeCommit != nil {
 		h.beforeCommit()
@@ -908,6 +908,7 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 	}
 	var out TurnOutcome
 	if got {
+		status.ConfirmTurnStart(h.slotSid, t.In.ClientMessageID)
 		out = c.tr.finish(r)
 	} else {
 		out = c.tr.abandon()

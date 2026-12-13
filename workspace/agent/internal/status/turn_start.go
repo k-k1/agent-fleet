@@ -20,9 +20,12 @@ import (
 // TurnStart is when a session's latest turn started, by this host's clock, with what told that
 // turn apart: the prompt id of the write and the input a driver marked it for.
 type TurnStart struct {
-	At       string `json:"at"`
-	PromptID string `json:"promptId,omitempty"`
-	StartKey string `json:"startKey,omitempty"`
+	At               string `json:"at"`
+	PromptID         string `json:"promptId,omitempty"`
+	StartKey         string `json:"startKey,omitempty"`
+	ConfirmedAt      string `json:"confirmedAt,omitempty"`
+	ConfirmedStartAt string `json:"confirmedStartAt,omitempty"`
+	CompletedStartAt string `json:"completedStartAt,omitempty"`
 }
 
 var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start", ".json")
@@ -35,21 +38,75 @@ var turnStarts = fstore.JSON[TurnStart](paths.AgentStateDir, "session-turn-start
 // same input (at send, and again on the CLI's own start): moving the time then would drop a
 // hand-back made in between.
 func noteTurnStart(sid string, s SessionStatus) {
+	if s.managedCompleted {
+		cur, ok := turnStarts.Read(sid)
+		if ok && cur.At != "" && cur.ConfirmedStartAt == cur.At && cur.CompletedStartAt != cur.At {
+			cur.CompletedStartAt = cur.At
+			_ = turnStarts.Write(sid, cur)
+		}
+		return
+	}
 	if s.State != "working" {
 		return
 	}
 	cur, hasCur := turnStarts.Read(sid)
 	if s.turnStart && s.startKey != "" && hasCur && s.startKey == cur.StartKey {
+		if s.startConfirmed {
+			confirmTurnStart(sid, cur)
+		}
 		return
 	}
 	if !s.turnStart {
 		prev, had := Read(sid)
 		newPrompt := s.PromptID != "" && prev.PromptID != "" && s.PromptID != prev.PromptID
 		if had && !(prev.State == "idle" && !prev.InputNotDelivered) && !newPrompt {
+			// The hook can arrive after the optimistic working write for this same turn.
+			if s.startConfirmed && hasCur && cur.StartKey == "" && prev.State == "working" {
+				confirmTurnStart(sid, cur)
+			}
 			return
 		}
 	}
-	_ = turnStarts.Write(sid, TurnStart{At: time.Now().Format(time.RFC3339Nano), PromptID: s.PromptID, StartKey: s.startKey})
+	cur.At, cur.PromptID, cur.StartKey = time.Now().Format(time.RFC3339Nano), s.PromptID, s.startKey
+	if s.startConfirmed {
+		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
+	}
+	_ = turnStarts.Write(sid, cur)
+}
+
+// ConfirmTurnStart promotes the driver's latest starting record when the runtime accepts that input.
+// A late response must match the input key, and cannot confirm a later turn.
+func ConfirmTurnStart(sid, key string) {
+	if key == "" {
+		return
+	}
+	unlock, locked := lockSid(sid)
+	defer unlock()
+	if !locked {
+		return
+	}
+	if cur, ok := turnStarts.Read(sid); ok && cur.StartKey == key {
+		confirmTurnStart(sid, cur)
+	}
+}
+
+func confirmTurnStart(sid string, cur TurnStart) {
+	if cur.ConfirmedStartAt != cur.At {
+		cur.ConfirmedAt, cur.ConfirmedStartAt = time.Now().Format(time.RFC3339Nano), cur.At
+		_ = turnStarts.Write(sid, cur)
+	}
+}
+
+// LastConfirmedTurnStart is when the CLI or driver confirmed a new turn, including after a stop.
+func LastConfirmedTurnStart(sid string) string {
+	t, _ := turnStarts.Read(sid)
+	return t.ConfirmedAt
+}
+
+// LastCompletedTurnStart is the start of the latest managed turn that completed successfully.
+func LastCompletedTurnStart(sid string) string {
+	t, _ := turnStarts.Read(sid)
+	return t.CompletedStartAt
 }
 
 // RemoveTurnStart forgets sid's turn start; deleting the session does.

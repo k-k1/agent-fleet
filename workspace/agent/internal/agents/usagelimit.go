@@ -64,6 +64,9 @@ type UsageLimitTraits struct {
 	// moved on by hand and a booked "the limit has reset, continue" prompt would land on
 	// unrelated work. false when it cannot tell. Nil = never cancelled for this reason.
 	RanTurnSince func(m session.Meta, at time.Time) bool
+	// CompletedAfterMark tests a stopped Terminal session's own record for a successful
+	// turn answering a user step after the episode's saved LiveStateTraits.TurnMark.
+	CompletedAfterMark func(m session.Meta, mark string) bool
 	// RecordedSince reports that the session's own record of its turns grew a real turn record
 	// after at: something moved it off the stop an episode opened at, even when the Agent saw
 	// neither the turn's start nor its input (a prompt typed straight into a TUI pane whose hook was

@@ -66,7 +66,7 @@ func notifyPolledTurnEnd(m session.Meta, state string) {
 	if current, _ := status.Read(sid); current.Rev != st.Rev {
 		return
 	}
-	agents.MarkTurnEnd(sid, agents.TurnCompleted)
+	agents.MarkPolledTurnCompleted(sid)
 }
 
 // turnMarkBaseline is where a kind's source stood at some instant; ok=false when it has no

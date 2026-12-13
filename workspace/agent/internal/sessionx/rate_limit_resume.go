@@ -124,7 +124,7 @@ type rateLimitState struct {
 	OpenedAt string `json:"openedAt,omitempty"`
 	// OpenedMark is where the kind's polled turn identity stood when the episode opened
 	// (LiveStateTraits.TurnMark; agy's newest step), so a turn whose start hook was lost still
-	// shows as one that ended after the stop (agentSawTurnSince).
+	// shows as one that completed after the stop (completedTurnSince).
 	OpenedMark string `json:"openedMark,omitempty"`
 	// Held is the ScheduleID the CP last answered pending or paused for past its instant
 	// (rateLimitBookingVerdict). Only that answer lets the chip outlive the clock.
@@ -184,7 +184,6 @@ type rateLimitSweep struct {
 func (s *rateLimitSweep) rateLimitTick(now time.Time) {
 	retryRateLimitScheduleCleanups()
 	pruneRefusedInMemory(time.Now())
-	pruneDeliveredInputs(time.Now())
 	metas := session.ListMetas()
 	refreshEarlyLiftEvidence(metas, now)
 	// Start with the first session skipped last time so a slow booking cannot starve others.
@@ -583,10 +582,8 @@ func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, no
 	if !episodeStale(st, now) {
 		return
 	}
-	// A stopped session still waits on its resume unless the Agent saw it work after the stop (it
-	// was worked by hand, then stopped): the resume would then wake it for work that is done. The
-	// kind's own record is not enough here: a false "moved" would delete the booking it waits on.
-	switch v, _ := s.rateLimitBookingVerdict(m, st, now, !alive && !agentSawTurnSince(m, st)); v {
+	// A stopped session still waits on its resume unless it completed work after the stop.
+	switch v, _ := s.rateLimitBookingVerdict(m, st, now, !alive && !completedTurnSince(m, st)); v {
 	case bookingDeferred:
 		return
 	case bookingHeld:
@@ -803,7 +800,7 @@ func pendingLimitResumeID(m session.Meta, now time.Time) string {
 	}
 	st, ok := RateLimitStates.Read(m.Name)
 	if !ok || st.ScheduleID == "" || st.Spend || st.Unlanded != "" || st.FiredDuringMove == st.ScheduleID ||
-		episodeStale(st, now) || agentSawTurnSince(m, st) {
+		episodeStale(st, now) || completedTurnSince(m, st) {
 		return ""
 	}
 	return st.ScheduleID

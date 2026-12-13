@@ -27,10 +27,12 @@ import (
 type SessionStatus struct {
 	// turnStart marks a write made by a driver that started a turn itself (PersistTurnStart); it is
 	// never stored.
-	turnStart bool
-	startKey  string
-	State     string `json:"state"` // "working" | "idle"
-	TS        string `json:"ts"`    // RFC3339
+	turnStart        bool
+	startKey         string
+	startConfirmed   bool
+	managedCompleted bool
+	State            string `json:"state"` // "working" | "idle"
+	TS               string `json:"ts"`    // RFC3339
 	// TurnEnd marks an idle that was written by a turn's ACTUAL end (Stop hook /
 	// MarkTurnEnd completed|failed|aborted) — as opposed to an idle written because we
 	// do NOT know what is going on: the SessionStart reset, or a managed driver that
@@ -233,9 +235,13 @@ func persistDroppingKey(sid string, s SessionStatus) string {
 	return rev
 }
 
-// PersistOpen is Persist for a write made by a hook of turn promptID (UserPromptSubmit,
-// PostToolUse, …): it opens that turn in the ledger (SessionStatus.PromptID).
+// PersistOpen is Persist for a CLI prompt hook that confirms a turn started.
 func PersistOpen(sid, state, promptID string) {
+	persistDroppingKey(sid, SessionStatus{State: state, PromptID: promptID, startConfirmed: true})
+}
+
+// PersistHeartbeat keeps the hook's prompt identity without confirming a fresh turn.
+func PersistHeartbeat(sid, state, promptID string) {
 	persistDroppingKey(sid, SessionStatus{State: state, PromptID: promptID})
 }
 
@@ -270,6 +276,16 @@ func PersistTurnEndReason(sid, state, reason string) {
 // PersistTurnEndFor is PersistTurnEndReason that also closes turn promptID in the ledger
 // (SessionStatus.PromptID). An empty promptID writes no ledger entry.
 func PersistTurnEndFor(sid, state, reason, promptID string) {
+	persistTurnEnd(sid, state, reason, promptID, false)
+}
+
+// PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
+// include inferred poll results and cancellations whose wire reason is also empty.
+func PersistManagedTurnCompleted(sid string) {
+	persistTurnEnd(sid, "idle", "", "", true)
+}
+
+func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
 	observed := ObservedTurnEnd(sid)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
 	// same second as the end it repeats must compare against that second even if the lock only
@@ -288,7 +304,10 @@ func PersistTurnEndFor(sid, state, reason, promptID string) {
 		at = sameSecondEnd(sid, now)
 	}
 	WriteCompletionKey(sid, at) // idempotent — first write wins; survives status.Remove
-	persistLocked(sid, SessionStatus{State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, PromptID: promptID})
+	persistLocked(sid, SessionStatus{
+		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, PromptID: promptID,
+		managedCompleted: managedCompleted,
+	})
 }
 
 // sameSecondEnd is the stamp for a turn end nobody observed first: now with nanoseconds, except

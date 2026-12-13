@@ -211,7 +211,11 @@ func RunSessionStatusHook(args []string) {
 		if h.promptID != "" && h.agentID == "" {
 			open = h.promptID
 		}
-		status.PersistOpen(sid, state, open)
+		if h.toolName != "" || h.agentID != "" {
+			status.PersistHeartbeat(sid, state, open)
+		} else {
+			status.PersistOpen(sid, state, open)
+		}
 	} else {
 		status.Persist(sid, state)
 	}

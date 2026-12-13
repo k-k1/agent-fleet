@@ -15,7 +15,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
@@ -54,10 +53,6 @@ const rateLimitOutcomeBudget = 5 * time.Second
 // if that resume does not land either the episode is retired again, so a stop nothing moves is
 // booked every rateLimitUnlandedTTL instead of every few minutes as on main.
 const rateLimitUnlandedTTL = rateLimitEpisodeTTL
-
-// deliveredInputsMaxAge prunes deliveredInputs: no episode compares against an input older than its
-// own opening, and none stays open this long without being retired or booked again.
-const deliveredInputsMaxAge = 8 * 24 * time.Hour
 
 // The CP read is replaceable in tests.
 var (
@@ -212,9 +207,8 @@ func episodeOpened(st rateLimitState) (time.Time, bool) {
 }
 
 // movedOffStop reports whether something moved the session off the stop its episode was opened
-// for: a turn started after the episode opened (status.LastTurnStart, written for every driver), a
-// Managed driver started a turn for an input (noteDeliveredInput), or the kind's own record grew a
-// turn (Claude's main transcript or Agy's user step, for a prompt typed straight into the pane).
+// for: the runtime confirmed a turn start after the episode opened, or the kind's own record grew
+// a turn (Claude's main transcript or Agy's user step, for a prompt typed straight into the pane).
 // Any of these records makes the limit seen now a new stop: a resume that landed and was refused
 // again, or any other input. Reading several sources lets a new stop survive a missed hook or a
 // missing driver event. rateLimitUnlandedTTL covers a turn that leaves no record.
@@ -240,62 +234,29 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
 }
 
-// agentSawTurnSince reads the evidence used to give up a booking that can still deliver. A
-// transcript entry or a user step alone is insufficient: the session can still need the resume.
-func agentSawTurnSince(m session.Meta, st rateLimitState) bool {
-	opened, ok := episodeOpened(st)
-	return ok && (agentSawTurnStartSince(m, opened) || polledTurnEndedSince(m, st))
-}
-
 func agentSawTurnStartSince(m session.Meta, opened time.Time) bool {
-	if start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(session.UUID(m.Dir, m.Name))); err == nil && !start.Before(opened) {
-		return true
-	}
-	if v, ok := deliveredInputs.Load(m.Name); ok && !v.(time.Time).Before(opened) {
-		return true
-	}
-	return false
+	start, err := time.Parse(time.RFC3339Nano, status.LastConfirmedTurnStart(session.UUID(m.Dir, m.Name)))
+	return err == nil && !start.Before(opened)
 }
 
-// polledTurnEndedSince: a polled kind (agy) has a run that answered an input given after the
-// episode opened and ended without a failure. Its start hook may be lost, so no turn start was
-// recorded; a checkpoint adds no user step, so it does not count.
-func polledTurnEndedSince(m session.Meta, st rateLimitState) bool {
-	t := liveStateTraits(m.Kind)
-	if st.OpenedMark == "" || t.EndedAfter == nil {
+// completedTurnSince is the evidence needed to give up a booking that can still deliver.
+// A started turn may have hit the limit again or been interrupted.
+func completedTurnSince(m session.Meta, st rateLimitState) bool {
+	opened, ok := episodeOpened(st)
+	if !ok {
 		return false
 	}
-	if after, known := t.EndedAfter(m, st.OpenedMark); !after || !known {
-		return false
-	}
-	return t.TurnFailure == nil || t.TurnFailure(m, st.OpenedMark) == ""
-}
-
-// deliveredInputs holds, by session, when the Agent last confirmed delivering an input to it. In
-// memory: it is the second of movedOffStop's two records, and an Agent restart only falls back to
-// the first.
-var deliveredInputs sync.Map
-
-// noteDeliveredInput records an input a Managed driver started a turn for (its Send accepted, not
-// queued behind a running turn, where it may be dropped before it starts), only for a session with
-// an open episode, which is all movedOffStop reads it for. A driver may report a turn's end without
-// its start, so the turn-start record alone can miss the input. A TUI session is not recorded here:
-// its hooks write the turn start, and its transcript answers RecordedSince.
-func noteDeliveredInput(name string, now time.Time) {
-	if _, ok := RateLimitStates.Read(name); ok {
-		deliveredInputs.Store(name, now)
-	}
-}
-
-// pruneDeliveredInputs drops records older than deliveredInputsMaxAge, so the map does not grow with
-// every session the Agent ever delivered to.
-func pruneDeliveredInputs(now time.Time) {
-	deliveredInputs.Range(func(k, v any) bool {
-		if now.Sub(v.(time.Time)) > deliveredInputsMaxAge {
-			deliveredInputs.CompareAndDelete(k, v)
+	tr, _ := usageLimitTraits(m)
+	if m.DriverKind() == session.DriverManaged {
+		start, err := time.Parse(time.RFC3339Nano, status.LastCompletedTurnStart(session.UUID(m.Dir, m.Name)))
+		if err == nil && !start.Before(opened) {
+			return true
 		}
-		return true
-	})
+	}
+	if tr.CompletedAfterMark != nil {
+		return m.DriverKind() != session.DriverManaged && st.OpenedMark != "" && tr.CompletedAfterMark(m, st.OpenedMark)
+	}
+	return tr.RanTurnSince != nil && tr.RanTurnSince(m, opened)
 }
 
 // unlandedExpired reports whether an unlanded episode has kept its stop for rateLimitUnlandedTTL.

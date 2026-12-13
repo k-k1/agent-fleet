@@ -64,9 +64,10 @@ func TestStatusReportsPendingLimitResumeID(t *testing.T) {
 		{"fired during move", func(_ *testing.T, st *rateLimitState, _ *session.Meta) {
 			st.FiredDuringMove = st.ScheduleID
 		}},
-		{"input delivered after episode opened", func(t *testing.T, _ *rateLimitState, m *session.Meta) {
-			deliveredInputs.Store(m.Name, now)
-			t.Cleanup(func() { deliveredInputs.Delete(m.Name) })
+		{"completed turn after episode opened", func(_ *testing.T, _ *rateLimitState, m *session.Meta) {
+			m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+			recordTurnStart(*m)
+			status.PersistManagedTurnCompleted(session.UUID(m.Dir, m.Name))
 		}},
 		{"archived", func(_ *testing.T, _ *rateLimitState, m *session.Meta) {
 			m.Archived = true
