@@ -369,9 +369,11 @@ func memoTidyMoveOne(tx store.MemoTxOps, q store.MemoQueue, m store.Memo, dest s
 		next.Recipe = ""
 	case m.State == store.MemoStatePending && slices.Contains(q.TidyDestinations, dest.ID):
 		next.State, next.ReleaseHash, next.ReleasedAt, next.ReleasedBy = store.MemoStatePending, memoContentHash(next), memoNow(), store.MemoReleasedByTidy
-		next = memoHoldInvalidRecipe(destQueue, next)
 	default:
 		next.State, next.ReleaseHash, next.ReleasedAt, next.ReleasedBy = store.MemoStateHeld, "", "", ""
+	}
+	if destIsQueue {
+		next = memoCheckMovedRecipe(destQueue, next)
 	}
 	rec.Hash, rec.ToState = memoContentHash(next), next.State
 	if err := tx.WriteTidyMemo(next); err != nil {
@@ -559,13 +561,13 @@ func memoTidyUndoCheck(rd store.MemoTidyReader, run store.MemoTidyRun, rec memoT
 		switch {
 		case mv.State == store.MemoStatePending && homeIsQueue && mv.ReleaseHash == memoContentHash(back):
 			back.State, back.ReleaseHash, back.ReleasedAt, back.ReleasedBy = store.MemoStatePending, mv.ReleaseHash, mv.ReleasedAt, mv.ReleasedBy
-			back = memoHoldInvalidRecipe(homeQueue, back)
 		case homeIsQueue:
 			back.State, back.ReleaseHash, back.ReleasedAt, back.ReleasedBy = store.MemoStateHeld, "", "", ""
 		default:
 			back.State, back.ReleaseHash, back.ReleasedAt, back.ReleasedBy = "", "", "", ""
 		}
 		if homeIsQueue && memoOpenState(back.State) {
+			back = memoCheckMovedRecipe(homeQueue, back)
 			var open []store.Memo
 			for _, r := range homeRows {
 				if !removed[r.ID] {

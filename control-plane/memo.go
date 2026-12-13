@@ -638,7 +638,7 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			}
 		}
 		if moved && inNext {
-			next = memoHoldInvalidRecipe(nq, next)
+			next = memoCheckMovedRecipe(nq, next)
 		}
 		if inNext && memoOpenState(next.State) && next.RefKey != "" {
 			rows, err := tx.ListMemosIn(next.Repo, next.Category)
