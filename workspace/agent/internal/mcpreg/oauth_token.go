@@ -7,6 +7,7 @@ package mcpreg
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -807,6 +808,9 @@ type OAuthStatus struct {
 	ExpiresAt   int64  `json:"expiresAt,omitempty"`
 	ConnectedAt int64  `json:"connectedAt,omitempty"`
 	StepUpScope string `json:"stepUpScope,omitempty"`
+	// GrantGeneration identifies the stored sign-in across token renewals and Agent restarts.
+	// The Console uses it to recognize a new sign-in even when ConnectedAt stays the same.
+	GrantGeneration string `json:"grantGeneration,omitempty"`
 	// PendingRegistration is the registration path of a sign-in started and not yet finished
 	// (within its 10 minutes). The Console offers a DCR retry when it is "cimd" and the member
 	// is not connected: an AS that rejects a CIMD client usually never redirects back.
@@ -844,6 +848,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 	st := OAuthStatus{ServerID: serverID, State: OAuthStateNotSignedIn}
 	g := findGrantFor(data, d)
 	if g != nil {
+		sum := sha256.Sum256([]byte(grantGeneration(g)))
+		st.GrantGeneration = hex.EncodeToString(sum[:16])
 		st.SharedWith = sharedNames(reg, d, g)
 		st.Issuer, st.Registration = g.Issuer, g.Registration
 		st.Scopes = splitScopes(g.Scope)

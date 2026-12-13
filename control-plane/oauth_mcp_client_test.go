@@ -26,7 +26,7 @@ type mcpClientAgentCall struct {
 	body                     map[string]string
 }
 
-// mcpClientAgent answers the three OAuth routes of the Agent and records every call.
+// mcpClientAgent answers the Agent's OAuth routes and records every call.
 type mcpClientAgent struct {
 	srv *httptest.Server
 	mu  sync.Mutex
@@ -35,6 +35,7 @@ type mcpClientAgent struct {
 	// startStatus/startBody and callbackStatus/callbackBody are the canned answers.
 	startStatus, callbackStatus int
 	startBody, callbackBody     string
+	statusBody                  string
 	disconnectBody              string
 	disconnectStatus            int
 }
@@ -61,6 +62,8 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 		case strings.HasSuffix(r.URL.Path, "/oauth/callback"):
 			w.WriteHeader(a.callbackStatus)
 			_, _ = w.Write([]byte(a.callbackBody))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/oauth"):
+			_, _ = w.Write([]byte(a.statusBody))
 		case r.Method == http.MethodDelete:
 			if a.disconnectStatus != 0 {
 				w.WriteHeader(a.disconnectStatus)
@@ -544,6 +547,20 @@ func TestMCPClientOAuthCallbackWithADeadAgentFails(t *testing.T) {
 	loc := mcpClientLocation(t, f.callback(t, f.alice.session, "code=c&state="+state))
 	if loc.Query().Get("reason") != "workspace_unreachable" {
 		t.Errorf("Location = %s", loc)
+	}
+}
+
+func TestMCPClientOAuthStatusRelaysGrantGeneration(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	f.alice.agent.statusBody = `{"serverId":"mcp-1","state":"connected","connectedAt":100,"grantGeneration":"generation"}`
+	mux := http.NewServeMux()
+	registerAgentRelays(mux, f.cfg)
+	r := httptest.NewRequest(http.MethodGet, "/api/mcp-servers/mcp-1/oauth", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, f.asMember(r, f.alice))
+	if w.Code != http.StatusOK || w.Body.String() != f.alice.agent.statusBody {
+		t.Fatalf("status relay = %d %s", w.Code, w.Body.String())
 	}
 }
 

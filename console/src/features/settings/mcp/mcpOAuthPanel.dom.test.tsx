@@ -913,21 +913,21 @@ describe("cross-tab completion", () => {
 
   describe("a re-sign-in begun from a connected server", () => {
     const again = async () => {
-      setStatus({ state: "connected", connectedAt: 100, registration: "cimd" });
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "first", registration: "cimd" });
       replies["POST api/mcp-servers/mcp-1/oauth/start"] = () => ({
         authorize_url: "https://as.example.com/a", issuer: "https://as.example.com", registration: "cimd",
       });
       await mount(row());
       await click(button("Sign in again"));
       toasts.length = toastKinds.length = 0;
-      setStatus({ state: "connected", connectedAt: 100, pendingRegistration: "cimd" }); // the Agent holds the attempt
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "first", pendingRegistration: "cimd" });
     };
 
-    it("keeps waiting through a focus re-read of the old grant, then says Signed in for the new one", async () => {
+    it("waits for the new grant and says Signed in even when it has the same timestamp", async () => {
       await again();
       await act(async () => void window.dispatchEvent(new Event("focus")));
       await act(async () => {});
-      setStatus({ state: "connected", connectedAt: 200 });
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "second" });
       await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
       await act(async () => {});
       expect(toasts).toEqual(["Signed in to hosted."]);
@@ -943,7 +943,7 @@ describe("cross-tab completion", () => {
 
     it("a real failure is said even though the old grant still reads connected, and the CIMD retry is offered", async () => {
       await again();
-      setStatus({ state: "connected", connectedAt: 100 }); // the callback consumed the attempt; the old grant stays
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "first" }); // the old grant stays after the callback
       await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
       await act(async () => {});
       expect(toasts[0]).toContain("refused the code");
@@ -952,7 +952,7 @@ describe("cross-tab completion", () => {
 
     it("an ok notice does not claim success while the grant is still the old one, even with nothing pending", async () => {
       await again();
-      setStatus({ state: "connected", connectedAt: 100 });
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "first" });
       await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
       await act(async () => {});
       expect(toasts).toHaveLength(0);

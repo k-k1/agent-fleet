@@ -29,6 +29,7 @@ package main
 //	           the same body with alone:true signs this server in on its own
 //	       other refusals: {error:{code,message,issuer?,registration?}} (codes: mcpreg.OAuthErr*)
 //	GET    /api/mcp-servers/{id}/oauth         Agent status (mcpreg.OAuthStatus), proxied
+//	       grantGeneration?: opaque identifier that changes with a new grant
 //	DELETE /api/mcp-servers/{id}/oauth[?grantGroup=]  {serverId, issuer, hadGrant, revoked}; 409 grant_group_changed
 //	       as for the start; without grantGroup there is no check
 //	PUT    /api/mcp-servers/{id}/oauth/client  body {issuer, clientId, clientSecret?}, proxied

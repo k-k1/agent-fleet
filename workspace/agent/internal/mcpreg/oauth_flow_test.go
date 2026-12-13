@@ -838,6 +838,55 @@ func storedGrant(t *testing.T, id string) secrets.MCPOAuthGrant {
 	return *g
 }
 
+func TestOAuthStatusGrantGeneration(t *testing.T) {
+	resetOAuthState(t)
+	now := time.Now().Truncate(time.Second)
+	oauthNow = func() time.Time { return now }
+	f := newASFake(t, map[string]any{"client_id_metadata_document_supported": true})
+	id := registerServer(t, f)
+	if st := statusOf(t, id); st.State != OAuthStateNotSignedIn || strings.Contains(statusJSON(st), `"grantGeneration"`) {
+		t.Fatal("status without a grant published a generation or was signed in")
+	}
+	signIn := func() OAuthStatus {
+		t.Helper()
+		req := startReq(nil)
+		mustStart(t, id, req)
+		if _, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+			t.Fatal(err)
+		}
+		st := statusOf(t, id)
+		wire := statusJSON(st)
+		if st.State != OAuthStateConnected || st.GrantGeneration == "" || !strings.Contains(wire, `"grantGeneration":"`+st.GrantGeneration+`"`) {
+			t.Fatal("connected status did not publish a grant generation")
+		}
+		g := storedGrant(t, id)
+		for _, secret := range []string{g.SignInID, g.AccessToken, g.RefreshToken} {
+			if secret == "" || strings.Contains(wire, secret) {
+				t.Fatal("expected a populated grant with no raw sign-in ID or tokens in status")
+			}
+		}
+		return st
+	}
+	first := signIn()
+	if tok, err := RefreshAccessToken(context.Background(), id, "at-0"); err != nil || tok != "at-1" {
+		t.Fatalf("refresh did not rotate the token: %v", err)
+	}
+	if got := statusOf(t, id).GrantGeneration; got != first.GrantGeneration {
+		t.Fatal("refresh changed the grant generation")
+	}
+	restartInMemory()
+	if got := statusOf(t, id).GrantGeneration; got != first.GrantGeneration {
+		t.Fatal("restart changed the grant generation")
+	}
+	second := signIn()
+	if first.ConnectedAt != now.Unix() || second.ConnectedAt != first.ConnectedAt {
+		t.Fatal("expected both sign-ins to finish in the same second")
+	}
+	if second.GrantGeneration == first.GrantGeneration {
+		t.Fatal("re-sign-in reused the old grant generation")
+	}
+}
+
 func TestRefreshRotatesAndPersists(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
