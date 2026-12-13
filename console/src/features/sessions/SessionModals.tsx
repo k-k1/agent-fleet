@@ -130,8 +130,9 @@ export function SessionModals() {
       )}
       {deleteCopy && (
         <DeleteCopyModal
-          key={deleteCopy.node.repo.name}
+          key={`${deleteCopy.node.repo.name}:${deleteCopy.requireSelection}`}
           node={deleteCopy.node}
+          requireSelection={deleteCopy.requireSelection}
           onClose={() => dismiss("deleteCopy")}
           onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })}
         />
