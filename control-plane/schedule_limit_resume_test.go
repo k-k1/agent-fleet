@@ -50,6 +50,42 @@ func TestLimitResumeBookingIsNotHeld(t *testing.T) {
 	}
 }
 
+func TestLimitResumeRetrySkipsADueCandidate(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	now := time.Now().UTC()
+	book := func(at time.Time) *httptest.ResponseRecorder {
+		return doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+	}
+	due := book(now.Add(-time.Minute))
+	if due.Code != http.StatusCreated {
+		t.Fatalf("create due booking: %d %s", due.Code, due.Body.String())
+	}
+	target := now.Add(time.Minute)
+	if r := book(target); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_due") {
+		t.Fatalf("retry with only a due candidate: %d %s", r.Code, r.Body.String())
+	}
+	first, ok, err := api.store.GetSchedule(ctx, decode[scheduleDTO](t, due).ID)
+	if err != nil || !ok {
+		t.Fatalf("read due booking: exists=%v err=%v", ok, err)
+	}
+	other := first
+	other.ID = "sch_other"
+	other.Spec = target.UTC().Format(time.RFC3339)
+	other.NextRun = other.Spec
+	other.CreatedAt = now.Add(time.Second).Format(time.RFC3339)
+	if err := api.store.CreateSchedule(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	r := book(target)
+	if r.Code != http.StatusOK || decode[scheduleDTO](t, r).ID != other.ID {
+		t.Fatalf("retry with a live candidate: %d %s", r.Code, r.Body.String())
+	}
+	rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("want the two original bookings: got %d err=%v", len(rows), err)
+	}
+}
+
 // Caller-chosen fields are not read, and a booking too far ahead is refused.
 func TestLimitResumeIgnoresCallerShape(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)

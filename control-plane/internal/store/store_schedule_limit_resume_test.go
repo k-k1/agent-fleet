@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -85,6 +86,95 @@ func TestBookLimitResumeSerializesResends(t *testing.T) {
 		got, ok, err := st.GetSchedule(ctx, first.ID)
 		if err != nil || !ok || got.Spec != second.Spec || got.NextRun != second.NextRun || got.Generation != 1 || got.ManagedKind != ScheduleKindLimitResume {
 			t.Fatalf("resend slot was not committed: row=%+v exists=%v err=%v", got, ok, err)
+		}
+		exact, created, err := st.BookLimitResume(ctx, second, matches)
+		if err != nil || created || !reflect.DeepEqual(exact, got) {
+			t.Fatalf("exact resend changed the booking: row=%+v created=%v err=%v", exact, created, err)
+		}
+	})
+}
+
+func TestBookLimitResumeAfterCandidateChanges(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, pg bool) {
+		if !pg {
+			t.Skip("the SQLite booking transaction already excludes concurrent writes")
+		}
+		for _, tc := range []struct {
+			name       string
+			retryIn    time.Duration
+			memberEdit bool
+			fallback   bool
+		}{
+			{name: "exact retry after fire"},
+			{name: "exact retry after fire with fallback", fallback: true},
+			{name: "exact retry after edit", memberEdit: true},
+			{name: "move after edit with fallback", retryIn: time.Minute, memberEdit: true, fallback: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				at := time.Now().UTC().Add(time.Hour)
+				first := limitResumeTestSchedule(NewID(), at)
+				retry := limitResumeTestSchedule(NewID(), at.Add(tc.retryIn))
+				other := limitResumeTestSchedule(NewID(), at)
+				outside := limitResumeTestSchedule(NewID(), at.Add(10*time.Minute))
+				// All cases share one database. Isolate the request's candidate list by target.
+				first.ReuseTarget, other.ReuseTarget, outside.ReuseTarget, retry.ReuseTarget = first.ID, first.ID, first.ID, first.ID
+				first.CreatedAt = at.Add(-time.Hour).Format(time.RFC3339)
+				other.CreatedAt = at.Add(-59 * time.Minute).Format(time.RFC3339)
+				rows := []Schedule{first, outside}
+				if tc.fallback {
+					rows = append(rows, other)
+				}
+				for _, row := range rows {
+					if err := st.CreateSchedule(ctx, row); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var wantFirst Schedule
+				booking, created, err := st.BookLimitResume(ctx, retry, func(row Schedule) bool {
+					slot, err := time.Parse(time.RFC3339, row.Spec)
+					if err != nil || slot.Sub(at.Add(tc.retryIn)).Abs() >= 5*time.Minute || row.Prompt != first.Prompt {
+						return false
+					}
+					if row.ID == first.ID {
+						// Write on another Postgres connection after the transaction reads its candidates.
+						if tc.memberEdit {
+							edited := row
+							edited.Prompt = "member edit"
+							if err := st.UpdateSchedule(ctx, edited, row.Arm()); err != nil {
+								t.Fatal(err)
+							}
+						} else if ok, err := st.RecordScheduleFire(ctx, row.ID, row.Arm(), NowTS(), "fired", "", false, NowTS()); err != nil || !ok {
+							t.Fatalf("spend first candidate: updated=%v err=%v", ok, err)
+						}
+						var ok bool
+						wantFirst, ok, err = st.GetSchedule(ctx, row.ID)
+						if err != nil || !ok {
+							t.Fatalf("read the changed candidate: exists=%v err=%v", ok, err)
+						}
+					}
+					return true
+				})
+				if tc.fallback {
+					if err != nil || created || booking.ID != other.ID || booking.NextRun != retry.NextRun {
+						t.Fatalf("want the second candidate: row=%+v created=%v err=%v", booking, created, err)
+					}
+					persisted, ok, err := st.GetSchedule(ctx, other.ID)
+					if err != nil || !ok || !reflect.DeepEqual(persisted, booking) {
+						t.Fatalf("second candidate not committed: row=%+v exists=%v err=%v", persisted, ok, err)
+					}
+				} else if !errors.Is(err, ErrLimitResumeDue) || created {
+					t.Fatalf("want a conflict: row=%+v created=%v err=%v", booking, created, err)
+				}
+				got, ok, err := st.GetSchedule(ctx, first.ID)
+				if err != nil || !ok || !reflect.DeepEqual(got, wantFirst) {
+					t.Fatalf("retry overwrote the first candidate: row=%+v exists=%v err=%v", got, ok, err)
+				}
+				if _, ok, err := st.GetSchedule(ctx, retry.ID); err != nil || ok {
+					t.Fatalf("retry inserted a new booking: exists=%v err=%v", ok, err)
+				}
+			})
 		}
 	})
 }
