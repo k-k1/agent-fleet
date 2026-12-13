@@ -97,16 +97,10 @@ func IsShape(s store.Schedule) bool {
 		s.Model == "" && s.Route == "" && s.RouteConnection == "" && (s.DeliverTo == "" || s.DeliverTo == "operator")
 }
 
-// IsBooking keeps token protections on rows the CP marked. For older writers, preserve the
-// previous shape check because their bookings share a schema with ordinary schedules.
+// IsBooking uses the recorded kind for both token protections and reuse. An older CP can edit
+// a marked row without clearing its kind, so the fixed configuration must still be present.
+// Rows written without provenance keep the previous shape check.
 func IsBooking(s store.Schedule) bool {
-	return s.ManagedKind == store.ScheduleKindLimitResume ||
-		s.ManagedKind == store.ScheduleKindLegacy && hasBookingShape(s)
-}
-
-// CanReuseBooking also checks the configuration: an older CP can edit a marked row without
-// clearing its kind. A resend must not move a row that no longer runs the fixed nudge.
-func CanReuseBooking(s store.Schedule) bool {
 	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy) && hasBookingShape(s)
 }
 

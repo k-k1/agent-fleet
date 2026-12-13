@@ -461,6 +461,7 @@ func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, e
 
 // ApproveSchedule is the member's approval of a held schedule: one conditional write, so a second
 // approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
+// Approval preserves the kind so a retry can still find a manually approved legacy booking.
 func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
 	return s.approveSchedule(ctx, id, membershipID, generation, nextRun, updatedAt, "")
 }
@@ -471,7 +472,7 @@ func (s *SQL) ReleaseHeldLimitResume(ctx context.Context, id, membershipID strin
 
 func (s *SQL) approveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt, managedKind string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, managed_kind=?, generation=generation+1,
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, managed_kind=COALESCE(NULLIF(?, ''), managed_kind), generation=generation+1,
 		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
 		nextRun, updatedAt, managedKind, nextRun, id, membershipID, generation)
