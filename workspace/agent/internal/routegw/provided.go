@@ -97,6 +97,18 @@ func (g *Gateway) Offered(route string) bool {
 	return ref == nil
 }
 
+// Allowance is agents.RouteAllowance.
+func (g *Gateway) Allowance(route string) (agents.ProvidedAllowance, bool) {
+	if !isProvided(route) {
+		return agents.ProvidedAllowance{}, false
+	}
+	u, ref := g.check(route, false)
+	if ref != nil {
+		return agents.ProvidedAllowance{}, false
+	}
+	return agents.ProvidedAllowance{Models: slices.Clone(u.Models), RemainingMicro: u.RemainingMicro, Reset: u.Reset}, true
+}
+
 // Holds is agents.RouteHolding. bedrock: a profile marked as a model route in the last Settings
 // list the CP gave (cached; no CP call). A provided route: Offered.
 func (g *Gateway) Holds(route string) bool {

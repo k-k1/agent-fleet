@@ -80,6 +80,32 @@ type RouteOffering interface {
 	Offered(route string) bool
 }
 
+// ProvidedAllowance is what the launch dialog shows of a provided route the member may use:
+// the source's model list (a call naming any other model is refused) and what is left of this
+// month's budget, the smaller of the member's and the tenant's, in micro-USD at list price.
+type ProvidedAllowance struct {
+	Models         []string
+	RemainingMicro int64
+	// Reset is when the budget month turns over, RFC3339.
+	Reset string
+}
+
+// RouteAllowance is an optional capability of the gateway: the allowance of a provided route,
+// answered from the same check as Offered. False for a route that is not provided or that the
+// Control Plane refuses now.
+type RouteAllowance interface {
+	Allowance(route string) (ProvidedAllowance, bool)
+}
+
+// GatewayAllowance asks the current gateway for route's allowance.
+func GatewayAllowance(route string) (ProvidedAllowance, bool) {
+	a, ok := CurrentRouteGateway().(RouteAllowance)
+	if !ok {
+		return ProvidedAllowance{}, false
+	}
+	return a.Allowance(route)
+}
+
 // RouteHolding is an optional capability of the gateway: whether the Workspace holds a
 // credential the gateway can serve route with now (a marked AWS profile in the last Settings
 // list for bedrock, the Control Plane's grant for a provided route), from cached state only. For

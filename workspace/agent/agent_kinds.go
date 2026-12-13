@@ -76,6 +76,9 @@ type kindEntryWire struct {
 	// so the kind snapshot does not carry them twice. The Console offers a route picker only for
 	// a kind that lists some.
 	Routes []string `json:"routes,omitempty"`
+	// ProvidedRoutes are the provided routes among Routes, with their models and what is left of
+	// the budget (ADR 0129 Q2). Live only.
+	ProvidedRoutes []kindProvidedRouteWire `json:"providedRoutes,omitempty"`
 	// FixedRoutes are the routes the kind runs on with no selection (agents.FixedRouter, ADR
 	// 0138 D2), sorted. Live only, for the same reason as Routes.
 	FixedRoutes []string `json:"fixedRoutes,omitempty"`
@@ -88,6 +91,32 @@ type kindEntryWire struct {
 	Chat *bool `json:"chat,omitempty"`
 	// InstructionsReason is instrUnsupportedOf's reason when Instructions is "no".
 	InstructionsReason string `json:"instructionsReason,omitempty"`
+}
+
+// kindProvidedRouteWire is one provided route of a kind (agents.ProvidedAllowance).
+type kindProvidedRouteWire struct {
+	Route          string   `json:"route"`
+	Models         []string `json:"models"`
+	RemainingMicro int64    `json:"remainingMicro"`
+	Reset          string   `json:"reset"`
+}
+
+// providedRoutesOf is the allowance of each provided route in routes, which the caller has
+// already filtered by gate and policy.
+func providedRoutesOf(routes []string) []kindProvidedRouteWire {
+	var out []kindProvidedRouteWire
+	for _, r := range routes {
+		a, ok := agents.GatewayAllowance(r)
+		if !ok {
+			continue
+		}
+		models := a.Models
+		if models == nil {
+			models = []string{}
+		}
+		out = append(out, kindProvidedRouteWire{Route: r, Models: models, RemainingMicro: a.RemainingMicro, Reset: a.Reset})
+	}
+	return out
 }
 
 // kindCapsWire is the boolean half of agents.Caps that endpoints already gate on.
@@ -164,6 +193,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			if hiding {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
 			}
+			e.ProvidedRoutes = providedRoutesOf(e.Routes)
 			// After the filtering: a hidden or switched-off route costs no preparation.
 			if rw, ok := sessionx.AgentOf(k).(agents.RouteWarmer); ok {
 				warmRoutes(k, rw, e.Routes)

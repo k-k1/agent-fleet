@@ -15,8 +15,20 @@ export interface LiveKindAccess {
   fixedRoutes?: string[];
   /** Allowed routes whose credential the Workspace holds now; absent when the kind cannot tell. */
   usableRoutes?: string[];
+  /** The provided routes among `routes` (ADR 0129 Q2). */
+  providedRoutes?: ProvidedRouteAccess[];
   /** The kind's assistant chat backend is offered (absent: the kind has none). */
   chat?: boolean;
+}
+
+/** What the launch dialog shows of a provided route: the only models it takes, and what is left of
+ *  this month's budget in micro-USD at list price (an estimate). */
+export interface ProvidedRouteAccess {
+  route: string;
+  models: string[];
+  remainingMicro: number;
+  /** When the budget month turns over, RFC3339. */
+  reset: string;
 }
 
 export type LiveKinds = ReadonlyMap<string, LiveKindAccess>;
@@ -122,8 +134,8 @@ export type QuickRoute = { route?: RouteSel } | "dialog";
  * is selectable and usable, and held to by the Agent when it is a fixed one. A default that
  * cannot be used now, or a kind that cannot run without a route choice, opens the launch dialog
  * instead: a quick launch never runs on a route the member did not choose. A selectable default
- * on Bedrock opens it too: the route needs a model of its own (a Bedrock id for claude, an
- * amazon-bedrock/ model for opencode), which only the dialog asks for.
+ * on Bedrock, the member's or a provided one, opens it too: the route needs a model of its own (a
+ * Bedrock id for claude, an amazon-bedrock/ model for opencode), which only the dialog asks for.
  */
 export function quickLaunchRoute(kind: string, live: LiveKinds | null, saved: RouteSel | undefined): QuickRoute {
   const k = live?.get(kind);
@@ -131,7 +143,7 @@ export function quickLaunchRoute(kind: string, live: LiveKinds | null, saved: Ro
   if (saved) {
     if (!defaultRouteUsable(k, saved)) return "dialog";
     if (!(k.routes ?? []).includes(saved.route)) return {};
-    if (saved.route === "bedrock") return "dialog";
+    if (saved.route === "bedrock" || saved.route === "bedrock-deployment") return "dialog";
     return { route: saved };
   }
   return emptyRouteOk(kind, k) ? {} : "dialog";

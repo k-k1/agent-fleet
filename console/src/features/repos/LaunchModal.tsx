@@ -37,6 +37,8 @@ import { DEFAULT_MODEL, agentLaunchDefault, useSettings, useUIPrefsLoading } fro
 import { refreshUIPrefsChecked } from "../../lib/settings/sync.ts";
 import { useEffectiveDefaults, useUIStateStore } from "../../core/store/uiState.ts";
 import { defaultKind, ownLaunch, ownLaunchProblem, tenantBudget, tenantDriver, tenantModel, tenantModelLayers, tenantSkipPerm } from "./tenantLaunchDefaults.ts";
+import { usd } from "../settings/tenant/providedRoutes.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 import { parseCap } from "../sessions/spendBudget.ts";
 import { requiresConcreteModel, useAutoConcreteModel, useModelCatalogSettled, useModelOptions } from "../../lib/agentModels.ts";
 import { EffortPicker } from "../../ui/ModelPicker.tsx";
@@ -470,6 +472,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The Bedrock model id typed per profile in this dialog; a profile not typed for yet shows the id
   // last launched with it on this browser.
   const [bedrockModels, setBedrockModels] = useState<Record<string, string>>({});
+  const [providedModels, setProvidedModels] = useState<Record<string, string>>({});
   // Driver (docs/log/27 P2/P3): a kind that supports managed defaults to managed (§9.2).
   // CLI (TUI) is an explicit user choice — it costs one TUI process' memory per session.
   // null = untouched: the driver follows the kind's default, which can change under an open dialog
@@ -697,7 +700,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that cannot launch without a route has none chosen yet.
   const routeMissing = !emptyOk && !chosenRoute;
   // An API-key or Bedrock launch does not run on the OAuth login, so its expiry is not this launch's problem.
-  const claudeLoginGone = claudeExpiredShows(kind, claudeExpired && chosenRoute !== "anthropic-api" && chosenRoute !== "bedrock");
+  const claudeLoginGone = claudeExpiredShows(kind, claudeExpired && chosenRoute !== "anthropic-api" && chosenRoute !== "bedrock" && chosenRoute !== "bedrock-deployment");
   const someNoKey = routeOptions.some((r) => !routeUsable(live, r));
   // A kind without route models of its own (claude) runs on bedrock on the one Bedrock id typed
   // beside the region (#3587); one with them (opencode: amazon-bedrock/…) picks one in the model
@@ -705,7 +708,15 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const onBedrock = chosenRoute === "bedrock" && !!bedrockPick && !agentOf(kind).routeModelPrefix?.bedrock;
   const bedrockModel = bedrockPick ? (bedrockModels[bedrockPick.id] ?? rememberedBedrockModel(bedrockPick.id)) : "";
   const bedrockModelBad = onBedrock && !bedrockModelOk(bedrockModel.trim());
-  const bedrockBlocked = (chosenRoute === "bedrock" && !regionOk(bedrockRegion)) || bedrockModelBad;
+  // A provided route takes only the models on its source's list, so it is picked from that list and
+  // never from the kind's own picker. The one remembered from the last launch, else the first.
+  const provided = live?.providedRoutes?.find((p) => p.route === chosenRoute);
+  const providedPick = provided ? (providedModels[provided.route] ?? rememberedBedrockModel(provided.route)) : "";
+  const providedModel = provided?.models.includes(providedPick) ? providedPick : (provided?.models[0] ?? "");
+  // The route runs on a model chosen here, not on the kind's picker.
+  const ownModel = onBedrock || !!provided;
+  const routeModel = provided ? providedModel : bedrockModel.trim();
+  const bedrockBlocked = (chosenRoute === "bedrock" && !regionOk(bedrockRegion)) || bedrockModelBad || (!!provided && !providedModel);
   // The models the chosen route can run (opencode on bedrock: its amazon-bedrock models only). A
   // model the route cannot run is dropped when the route changes, and such a route does not
   // launch until one of its own is picked: the Agent would refuse the kind's default.
@@ -779,7 +790,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     !savedUnusable &&
     allowedRoutes.includes(savedRoute.route) &&
     route !== savedRoute.route;
-  const modelUnoffered = fixedTier && !onBedrock && !!model && !!modelOptions && !modelOptions.some(([v]) => v === model);
+  const modelUnoffered = fixedTier && !ownModel && !!model && !!modelOptions && !modelOptions.some(([v]) => v === model);
   // Nothing may launch on a choice that is still waiting to be verified.
   const choiceSettling = (modelUnoffered && !prefsReread) || bedrockDefaultPending || defaultRoutePending;
   useEffect(() => {
@@ -1102,7 +1113,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       driver: agentOf(kind).managedDriver ? driver : "",
       // The bedrock route runs on the one Bedrock id typed here, never on the picker's alias: Claude
       // Code would map an alias to an id of its own choosing and walk a fallback ladder on a denial.
-      model: onBedrock ? bedrockModel.trim() : hasModel ? model : "",
+      model: ownModel ? routeModel : hasModel ? model : "",
       effort: hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : "",
       effortChoice: effortUsesSettings && hasEffort ? effort : undefined,
       route: chosenRoute || undefined,
@@ -1126,6 +1137,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     });
     if (r?.ok) {
       if (onBedrock && bedrockPick) rememberBedrockModel(bedrockPick.id, bedrockModel.trim());
+      else if (provided) rememberBedrockModel(provided.route, providedModel);
       // Only a registered full id of an agent whose row shows recents: a tier alias would push the
       // registered ones out of the three slots, and a live catalog never reads the list.
       else if (hasModel && !agentOf(kind).caps.liveModels && !isTierAlias(model)) rememberRecentModel(kind, model);
@@ -1167,8 +1179,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   };
   const submit = () => void start(false);
   // The launch button names what it will run with: "Start with Claude Code · Opus".
-  const modelShown = onBedrock
-    ? bedrockModel.trim()
+  const modelShown = ownModel
+    ? routeModel
     : hasModel
       ? model
         ? shortModelLabel(modelOptions?.find(([v]) => v === model)?.[1] ?? model)
@@ -1329,6 +1341,25 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           {!regionOk(bedrockRegion) && <span className="ui-field-hint ui-field-hint--warn" role="alert">{tr("launch.bedrock_region_invalid")}</span>}
         </div>
       )}
+      {provided && (
+        <div className="ui-field">
+          <FieldLabel as="span" info={tr("launch.provided_model_hint")}>{tr("launch.field.bedrock_model")}</FieldLabel>
+          <select
+            value={providedModel}
+            aria-label={tr("launch.field.bedrock_model")}
+            onChange={(e) => setProvidedModels((m) => ({ ...m, [provided.route]: e.target.value }))}
+          >
+            {provided.models.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </select>
+          <span className="ui-field-hint launch-provided-budget">
+            {tr("launch.provided_remaining", { amount: usd(provided.remainingMicro), reset: fmtDateTime(new Date(provided.reset)) })}
+          </span>
+        </div>
+      )}
       {onBedrock && (
         <div className="ui-field">
           <FieldLabel as="span" info={tr("launch.bedrock_model_hint")}>{tr("launch.field.bedrock_model")}</FieldLabel>
@@ -1360,7 +1391,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
         </span>
       )}
       <ClaudeExpiredHint kind={kind} expired={claudeLoginGone} />
-      {agentOf(kind).savedLaunchDefaults && hasModel && !onBedrock && (
+      {agentOf(kind).savedLaunchDefaults && hasModel && !ownModel && (
         <CodexSavedDefaultHint kind={kind} model={model} effort={hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : ""} />
       )}
     </>
@@ -1381,7 +1412,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       below={stripBelow}
       disabled={busy}
       model={
-        hasModel && !onBedrock && kinds.length > 0 ? (
+        hasModel && !ownModel && kinds.length > 0 ? (
           <RunModelRow
             kind={kind}
             model={model}
