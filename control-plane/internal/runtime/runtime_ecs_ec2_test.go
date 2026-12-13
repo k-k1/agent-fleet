@@ -1317,16 +1317,31 @@ func TestECSEC2StateMapping(t *testing.T) {
 
 	t.Run("no volume is none", func(t *testing.T) {
 		h := newEC2Harness(t)
-		if got := h.rt.State(ctx); got != "none" {
-			t.Fatalf("State = %q, want none", got)
+		if state, err := StateWithError(ctx, h.rt); state != "none" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want none and no error", state, err)
+		}
+		if state := h.rt.State(ctx); state != "none" {
+			t.Fatalf("State = %q, want none", state)
+		}
+	})
+
+	t.Run("failed volume read is distinguishable from no volume", func(t *testing.T) {
+		h := newEC2Harness(t)
+		readErr := errors.New("volume read failed")
+		h.ec2.describeVolumesErr = readErr
+		if state, err := StateWithError(ctx, h.rt); state != "none" || !errors.Is(err, readErr) {
+			t.Fatalf("StateWithError = %q, %v, want none and %v", state, err, readErr)
+		}
+		if state := h.rt.State(ctx); state != "none" {
+			t.Fatalf("State = %q, want legacy none fallback", state)
 		}
 	})
 
 	t.Run("detached volume is stopped", func(t *testing.T) {
 		h := newEC2Harness(t)
 		h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
-		if got := h.rt.State(ctx); got != "stopped" {
-			t.Fatalf("State = %q, want stopped", got)
+		if state, err := StateWithError(ctx, h.rt); state != "stopped" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want stopped and no error", state, err)
 		}
 	})
 
@@ -1335,8 +1350,8 @@ func TestECSEC2StateMapping(t *testing.T) {
 		h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
 		h.ec2.setTag("vol-1", EC2TagClaim, "i-pending")
 		h.ec2.setTag("vol-1", ec2TagClaimAt, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
-		if got := h.rt.State(ctx); got != "starting" {
-			t.Fatalf("State = %q, want starting", got)
+		if state, err := StateWithError(ctx, h.rt); state != "starting" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want starting and no error", state, err)
 		}
 	})
 
@@ -1386,14 +1401,29 @@ func TestECSEC2StateMapping(t *testing.T) {
 		}
 	})
 
+	t.Run("failed service read preserves the starting fallback", func(t *testing.T) {
+		h := newEC2Harness(t)
+		h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+		h.ec2.addSlot("i-hot", "ap-northeast-1a", "m7i.large", true, false)
+		h.ec2.attach("vol-1", "i-hot", time.Now())
+		readErr := errors.New("service read failed")
+		h.rt.base.ecs = failingServices{fakeECS: h.ecs, err: readErr}
+		if state, err := StateWithError(ctx, h.rt); state != "starting" || !errors.Is(err, readErr) {
+			t.Fatalf("StateWithError = %q, %v, want starting and %v", state, err, readErr)
+		}
+		if state := h.rt.State(ctx); state != "starting" {
+			t.Fatalf("State = %q, want legacy starting fallback", state)
+		}
+	})
+
 	t.Run("attached with a running task is running", func(t *testing.T) {
 		h := newEC2Harness(t)
 		h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
 		h.ec2.addSlot("i-hot", "ap-northeast-1a", "m7i.large", true, false)
 		h.ec2.attach("vol-1", "i-hot", time.Now())
 		h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}
-		if got := h.rt.State(ctx); got != "running" {
-			t.Fatalf("State = %q, want running", got)
+		if state, err := StateWithError(ctx, h.rt); state != "running" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want running and no error", state, err)
 		}
 	})
 
@@ -1404,8 +1434,8 @@ func TestECSEC2StateMapping(t *testing.T) {
 		h.ec2.addSlot("i-hot", "ap-northeast-1a", "m7i.large", true, false)
 		h.ec2.attach("vol-1", "i-hot", time.Now())
 		h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0}
-		if got := h.rt.State(ctx); got != "stopped" {
-			t.Fatalf("State = %q, want stopped", got)
+		if state, err := StateWithError(ctx, h.rt); state != "stopped" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want stopped and no error", state, err)
 		}
 	})
 }

@@ -17,6 +17,8 @@ import (
 
 // --- Runtime port ---
 
+var _ stateErrorReader = (*ecsEC2Runtime)(nil)
+
 func (e *ecsEC2Runtime) Token() string    { return e.base.Token() }
 func (e *ecsEC2Runtime) Name() string     { return e.base.Name() }
 func (e *ecsEC2Runtime) Endpoint() string { return e.base.Endpoint() }
@@ -40,6 +42,12 @@ func (e *ecsEC2Runtime) Endpoint() string { return e.base.Endpoint() }
 // AWS. Now the same tag that covers the pre-attach window covers the whole launch, and
 // it EXPIRES, so a dead launch always falls back to `stopped`.
 func (e *ecsEC2Runtime) State(ctx context.Context) string {
+	state, _ := e.StateWithError(ctx)
+	return state
+}
+
+// StateWithError lets accounting tell an unavailable observation from a confirmed stop.
+func (e *ecsEC2Runtime) StateWithError(ctx context.Context) (string, error) {
 	vol, err := e.homeVolume(ctx)
 	if err != nil {
 		// A cancelled context is the caller leaving (a Console poll aborted because the
@@ -49,19 +57,19 @@ func (e *ecsEC2Runtime) State(ctx context.Context) string {
 		if ctx.Err() == nil {
 			log.Printf("ecs-ec2 state: describe home volume for %s: %v", e.base.name, err)
 		}
-		return "none"
+		return "none", err
 	}
 	if vol == nil {
-		return "none"
+		return "none", nil
 	}
 	if e.claimLive(vol) {
-		return "starting"
+		return "starting", nil
 	}
 	if attachedInstance(vol) == "" {
 		// A Start that yielded to a dark-slot rescue left its line up; the home is off the
 		// box now and nothing is waited for.
 		e.clearDarkRescuePhase()
-		return "stopped"
+		return "stopped", nil
 	}
 	// Taken BEFORE the service is read: the diagnosis below can wait on several AWS calls,
 	// and what it finds describes this Start count, not a later one (notePlacementBlocked).
@@ -69,13 +77,13 @@ func (e *ecsEC2Runtime) State(ctx context.Context) string {
 	s, ok, err := e.base.describeService(ctx)
 	if err != nil {
 		log.Printf("ecs-ec2 state: describe service %s: %v", e.base.name, err)
-		return "starting" // attached but unknown: never report a live slot as gone
+		return "starting", err // attached but unknown: never report a live slot as gone
 	}
 	if !ok {
 		// Attached with no service and no claim: an abandoned attachment. Say stopped so
 		// Start can pick it up again (it reuses the attachment) and the sweeper can
 		// release it.
-		return "stopped"
+		return "stopped", nil
 	}
 	switch {
 	// serviceRolledOut (runtime_ecs.go): launch() re-registers a task definition
@@ -87,12 +95,12 @@ func (e *ecsEC2Runtime) State(ctx context.Context) string {
 	// in-memory flow_id (confirmed 2026-08-19 on the dev deployment).
 	case s.DesiredCount >= 1 && s.RunningCount >= 1 && serviceRolledOut(s):
 		e.clearBlockedPhase()
-		return "running"
+		return "running", nil
 	case s.DesiredCount >= 1:
 		e.notePlacementBlocked(ctx, s, gen, genErr == nil)
-		return "starting"
+		return "starting", nil
 	default:
-		return "stopped"
+		return "stopped", nil
 	}
 }
 

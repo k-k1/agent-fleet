@@ -149,7 +149,7 @@ func (u *usageSampler) sample(ctx context.Context) {
 			found[ws.ID] = true
 			rt := u.mgr.runtimeFor(ws, noSecretKeys)
 			observedAt := time.Now()
-			state := rt.State(ctx)
+			state, stateErr := runtime.StateWithError(ctx, rt)
 			if u.deadline.observe(ws, rt, state, time.Now()) {
 				overdue = append(overdue, overdueStart{rt, ws})
 				continue
@@ -157,7 +157,7 @@ func (u *usageSampler) sample(ctx context.Context) {
 			// The dead-man check rides the sweep: it is the traffic that reaches a workspace
 			// nobody has open.
 			flagged := u.mgr.checkAgentSilent(ctx, ws, rt, state)
-			if u.mgr.tickUsageHistory(ctx, ws, rt, state, observedAt) {
+			if stateErr == nil && u.mgr.tickUsageHistory(ctx, ws, rt, state, observedAt) {
 				pulls = append(pulls, usagePullJob{ws: ws, rt: rt})
 			}
 			if state != "running" {
