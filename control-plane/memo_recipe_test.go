@@ -481,6 +481,62 @@ func TestMemoRecipePatchMoveHoldsImmediately(t *testing.T) {
 	})
 }
 
+func TestMemoRecipePatchMoveRefreshesHeldReason(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		e.queueWith("app", "impl", nil)
+		e.queueWith("app", "other", map[string]any{"agentKind": "codex"})
+		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
+		moveTo := func(category string) memoDTO {
+			t.Helper()
+			rec := e.do("a", "PATCH", "/api/memos/"+m.ID, map[string]any{"category": category})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("move: %d %s", rec.Code, rec.Body.String())
+			}
+			got := decode[memoDTO](t, rec)
+			if got.Category != category || got.State != store.MemoStateHeld || got.Route != "anthropic-subscription" {
+				t.Fatalf("move response: %+v", got)
+			}
+			return got
+		}
+
+		moveTo("other")
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
+		got := moveTo("impl")
+		if got.HeldReason != nil {
+			t.Errorf("move response should omit the stale reason: %+v", got.HeldReason)
+		}
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "impl", "")
+		if got := moveTo("other"); got.HeldReason == nil || got.HeldReason.Reason != "recipe_invalid" {
+			t.Errorf("move back to an incompatible queue should report the recipe: %+v", got)
+		}
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
+		moveTo("impl")
+
+		e.holdRecipeMemo(m.ID, memoRecipeDeferredReason)
+		for _, dest := range []string{"other", "impl"} {
+			moveTo(dest)
+			assertMemoRecipeHeld(t, e.memoRow(m.ID), dest, memoRecipeDeferredReason)
+		}
+	})
+}
+
+const memoRecipeDeferredReason = `{"after":"","reason":"deferred","at":"2026-12-01T00:00:00Z"}`
+
+func (e *deliveryEnv) holdRecipeMemo(id, reason string) {
+	e.t.Helper()
+	if err := e.st.MemoTx(context.Background(), e.members["a"], func(tx store.MemoTxOps) error {
+		row, _, err := tx.GetMemo(id)
+		if err != nil {
+			return err
+		}
+		row.State, row.ReleaseHash, row.ReleasedAt, row.ReleasedBy = store.MemoStateHeld, "", "", ""
+		row.HeldReason = reason
+		return tx.WriteMemo(row)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func TestMemoRecipeBucketMoveHoldsImmediately(t *testing.T) {
 	for _, path := range []string{"rename", "merge"} {
 		t.Run(path, func(t *testing.T) {
@@ -523,6 +579,33 @@ func TestMemoRecipeBucketMoveHoldsImmediately(t *testing.T) {
 	}
 }
 
+func TestMemoRecipeBucketMergeRefreshesHeldReason(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		e.queueWith("app", "impl", nil)
+		dest := e.queueWith("app", "other", nil)
+		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
+		src := e.queueWith("app", "impl", map[string]any{"agentKind": "codex"})
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
+
+		mergeInto := func(src, dest, name string) {
+			t.Helper()
+			rec := e.do("a", "PATCH", "/api/memo-categories/"+src, map[string]any{"name": name})
+			if rec.Code != http.StatusOK || decode[memoCategoryDTO](t, rec).ID != dest {
+				t.Fatalf("merge: %d %s", rec.Code, rec.Body.String())
+			}
+		}
+		mergeInto(src, dest, "other")
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "other", "")
+
+		deferred := decode[memoDTO](t, e.recipeMemo("app", "other", "deferred", map[string]any{"route": "anthropic-subscription"}))
+		e.holdRecipeMemo(deferred.ID, memoRecipeDeferredReason)
+		codex := e.queueWith("app", "codex", map[string]any{"agentKind": "codex"})
+		mergeInto(dest, codex, "codex")
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "codex")
+		assertMemoRecipeHeld(t, e.memoRow(deferred.ID), "codex", memoRecipeDeferredReason)
+	})
+}
+
 func TestMemoRecipeTidyMoveHoldsImmediately(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		dest := e.queueWith("app", "other", map[string]any{"agentKind": "codex"})
@@ -539,6 +622,34 @@ func TestMemoRecipeTidyMoveHoldsImmediately(t *testing.T) {
 		if row := e.memoRow(m.ID); row.Category != "impl" || row.State != store.MemoStatePending || row.HeldReason != "" || row.ReleaseHash != memoContentHash(row) {
 			t.Fatalf("restored in the runnable queue: %+v", row)
 		}
+	})
+}
+
+func TestMemoRecipeTidyMoveAndUndoRefreshHeldReason(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		dest := e.queueWith("app", "other", nil)
+		e.queueWith("app", "impl", nil)
+		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
+		src := e.queueWith("app", "impl", map[string]any{"agentKind": "codex", "tidy": true, "tidyDestinations": []string{dest}})
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
+
+		out := e.tidyApply(src, store.TidyTriggerManual, []store.Memo{e.memoRow(m.ID)}, []string{dest}, move(m.ID, dest))
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "other", "")
+		if rec := e.undo(out.Run.ID); rec.Code != http.StatusOK {
+			t.Fatalf("undo: %d %s", rec.Code, rec.Body.String())
+		}
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
+
+		codex := e.queueWith("app", "codex", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "other", map[string]any{"tidy": true, "tidyDestinations": []string{codex}})
+		held := decode[memoDTO](t, e.recipeMemo("app", "other", "held", map[string]any{"route": "anthropic-subscription"}))
+		deferred := decode[memoDTO](t, e.recipeMemo("app", "other", "deferred", map[string]any{"route": "anthropic-subscription"}))
+		e.holdRecipeMemo(held.ID, "")
+		e.holdRecipeMemo(deferred.ID, memoRecipeDeferredReason)
+		e.tidyApply(dest, store.TidyTriggerManual, []store.Memo{e.memoRow(held.ID), e.memoRow(deferred.ID)}, []string{codex},
+			move(held.ID, codex), move(deferred.ID, codex))
+		assertMemoRecipeMoveHold(t, e.memoRow(held.ID), "codex")
+		assertMemoRecipeHeld(t, e.memoRow(deferred.ID), "codex", memoRecipeDeferredReason)
 	})
 }
 
@@ -563,9 +674,17 @@ func TestMemoRecipeTidyUndoMoveHoldsImmediately(t *testing.T) {
 func assertMemoRecipeMoveHold(t *testing.T, row store.Memo, category string) {
 	t.Helper()
 	m := memoToDTO(row)
-	if m.Category != category || m.State != store.MemoStateHeld || m.HeldReason == nil || m.HeldReason.Reason != "recipe_invalid" || m.HeldReason.At == "" ||
-		m.Route != "anthropic-subscription" || row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
-		t.Fatalf("move should retain the recipe and clear approval: %+v", row)
+	if m.HeldReason == nil || m.HeldReason.Reason != "recipe_invalid" || m.HeldReason.At == "" {
+		t.Fatalf("expected a recipe hold: %+v", row)
+	}
+	assertMemoRecipeHeld(t, row, category, row.HeldReason)
+}
+
+func assertMemoRecipeHeld(t *testing.T, row store.Memo, category, rawReason string) {
+	t.Helper()
+	if row.Category != category || row.State != store.MemoStateHeld || row.HeldReason != rawReason ||
+		memorecipe.Of(row).Route != "anthropic-subscription" || row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
+		t.Fatalf("expected a held recipe in %s with reason %q and no approval: %+v", category, rawReason, row)
 	}
 }
 

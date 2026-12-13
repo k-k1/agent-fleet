@@ -288,7 +288,7 @@ func memoMoveBucket(tx store.MemoTxOps, repo, from, to string, inPrev bool, next
 			next.ChainID, next.ChainSeq, next.ChainDelivery = "", 0, ""
 		}
 		if inNext {
-			next = memoHoldInvalidRecipe(nextQueue, next)
+			next = memoCheckMovedRecipe(nextQueue, next)
 		}
 		// The rows that stay or become open in a queue hold each reference once. A bucket that
 		// cannot be made so is refused whole: which of two notes to drop is the member's choice.
@@ -1114,6 +1114,8 @@ func memoRecipeCheck(r memorecipe.Recipe, queueKind string) *apiError {
 	return nil
 }
 
+const memoHeldRecipeInvalid = "recipe_invalid"
+
 // memoRecipeEffectiveProblem says why a message that carries a recipe cannot run with it under the
 // category's settings now, "" when it can or when it carries none. Held with this reason, it waits
 // for a person instead of being claimed again and again.
@@ -1123,11 +1125,11 @@ func memoRecipeEffectiveProblem(q store.MemoQueue, m store.Memo) string {
 	}
 	e := memorecipe.Effective(q, m)
 	if err := agentkinds.CheckCreateKind(e.AgentKind); err != nil {
-		return "recipe_invalid"
+		return memoHeldRecipeInvalid
 	}
 	if e.Route != "" {
 		if _, err := agentroutes.CheckCreateRoute(e.AgentKind, &agentroutes.Selection{Route: e.Route}); err != nil {
-			return "recipe_invalid"
+			return memoHeldRecipeInvalid
 		}
 	}
 	return ""
@@ -1149,13 +1151,35 @@ func memoHeldForRecipe(m store.Memo, why string) store.Memo {
 	return m
 }
 
-// memoHoldInvalidRecipe checks the message as it will stand under the destination settings.
-// Only a message that would wait for a run is put back for approval.
+// memoHoldInvalidRecipe puts a pending message whose recipe cannot run back for approval.
 func memoHoldInvalidRecipe(q store.MemoQueue, m store.Memo) store.Memo {
 	if m.State == store.MemoStatePending && m.SentAt == "" && m.SendToken == "" && m.DeliveryID == "" {
 		if why := memoRecipeEffectiveProblem(q, m); why != "" {
 			return memoHeldForRecipe(m, why)
 		}
+	}
+	return m
+}
+
+// memoCheckMovedRecipe checks the recipe under the destination's settings. A held message still
+// needs approval even when the move resolves its recipe problem.
+func memoCheckMovedRecipe(q store.MemoQueue, m store.Memo) store.Memo {
+	if m.State != store.MemoStateHeld {
+		return memoHoldInvalidRecipe(q, m)
+	}
+	if m.SentAt != "" || m.SendToken != "" || m.DeliveryID != "" {
+		return m
+	}
+	if m.HeldReason != "" {
+		reason := memoafter.ParseHeldReason(m.HeldReason)
+		if reason == nil || reason.Reason != memoHeldRecipeInvalid {
+			return m
+		}
+	}
+	if why := memoRecipeEffectiveProblem(q, m); why == "" {
+		m.HeldReason = ""
+	} else if m.HeldReason == "" {
+		m = memoHeldForRecipe(m, why)
 	}
 	return m
 }
