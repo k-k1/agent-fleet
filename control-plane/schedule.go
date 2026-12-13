@@ -1258,11 +1258,18 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	booking, created, err := a.store.BookLimitResume(r.Context(), s, func(old store.Schedule) bool {
 		if old.ApprovalPending {
 			slot, ok := schedlimit.HeldBookingTime(old, time.Now().UTC())
-			return ok && slot.Sub(at).Abs() < 5*time.Minute
+			return ok && schedlimit.SameResetWindow(slot, at)
 		}
 		ot, err := time.Parse(time.RFC3339, old.Spec)
-		return err == nil && ot.Sub(at).Abs() < 5*time.Minute && schedlimit.IsBooking(old)
+		return err == nil && schedlimit.SameResetWindow(ot, at) && schedlimit.IsBooking(old)
+	}, func(rows []store.Schedule) bool {
+		return schedlimit.AmbiguousRetry(rows, at, time.Now().UTC())
 	})
+	if errors.Is(err, store.ErrLimitResumeAmbiguous) {
+		writeAPIErr(w, &apiError{http.StatusConflict, "booking_ambiguous",
+			"legacy bookings for this reset are held until the pending schedule is identified or a member approves one"})
+		return
+	}
 	if errors.Is(err, store.ErrLimitResumeDue) {
 		writeAPIErr(w, &apiError{http.StatusConflict, "booking_due",
 			"the booking for this session is due or already fired; read it again before booking"})

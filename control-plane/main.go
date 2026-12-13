@@ -328,7 +328,7 @@ func main() {
 	if err := mgr.backfill(ctx); err != nil {
 		log.Printf("backfill warning: %v", err)
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), scheduleRetryWindow); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), scheduleRetryWindow, nil); err != nil {
 		log.Printf("WARNING: release held usage-limit resumes: %v", err)
 	}
 
@@ -635,7 +635,9 @@ func main() {
 		}
 		firer := newWakeFirer(mgr, settle, ready)
 		schedulerRunning = true // so the operator API stops warning that fires never happen
-		go newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(newMemoQueueRunner(mgr, firer)).run(context.Background())
+		sched := newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(newMemoQueueRunner(mgr, firer))
+		sched.pendingLimitResumeID = firer.pendingLimitResumeID
+		go sched.run(context.Background())
 		logSchedulerFirerNote(firer)
 		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, scheduleJitterMax)
 	}

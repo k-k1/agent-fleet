@@ -48,7 +48,7 @@ func TestBookLimitResumeSerializesResends(t *testing.T) {
 				close(read)
 				<-release
 				return matches(row)
-			})
+			}, nil)
 			firstResult <- result{booking, created, err}
 		}()
 		select {
@@ -61,7 +61,7 @@ func TestBookLimitResumeSerializesResends(t *testing.T) {
 		}
 		// Start the resend while the first writer has read the candidates but has yet to insert.
 		go func() {
-			booking, created, err := other.BookLimitResume(ctx, second, matches)
+			booking, created, err := other.BookLimitResume(ctx, second, matches, nil)
 			secondResult <- result{booking, created, err}
 		}()
 		select {
@@ -87,7 +87,7 @@ func TestBookLimitResumeSerializesResends(t *testing.T) {
 		if err != nil || !ok || got.Spec != second.Spec || got.NextRun != second.NextRun || got.Generation != 1 || got.ManagedKind != ScheduleKindLimitResume {
 			t.Fatalf("resend slot was not committed: row=%+v exists=%v err=%v", got, ok, err)
 		}
-		exact, created, err := st.BookLimitResume(ctx, second, matches)
+		exact, created, err := st.BookLimitResume(ctx, second, matches, nil)
 		if err != nil || created || !reflect.DeepEqual(exact, got) {
 			t.Fatalf("exact resend changed the booking: row=%+v created=%v err=%v", exact, created, err)
 		}
@@ -155,7 +155,7 @@ func TestBookLimitResumeAfterCandidateChanges(t *testing.T) {
 						}
 					}
 					return true
-				})
+				}, nil)
 				if tc.fallback {
 					if err != nil || created || booking.ID != other.ID || booking.NextRun != retry.NextRun {
 						t.Fatalf("want the second candidate: row=%+v created=%v err=%v", booking, created, err)
@@ -222,13 +222,55 @@ func TestBookLimitResumeReclaimsHeldVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		retry := limitResumeTestSchedule("retry", at.Add(time.Minute))
-		got, created, err := st.BookLimitResume(ctx, retry, func(s Schedule) bool { return s.ID == held.ID })
+		got, created, err := st.BookLimitResume(ctx, retry, func(s Schedule) bool { return s.ID == held.ID }, nil)
 		if err != nil || created || got.ID != held.ID || got.ManagedKind != ScheduleKindLimitResume ||
 			got.ApprovalPending || got.NextRun != retry.NextRun || got.Generation != held.Generation+1 {
 			t.Fatalf("retry did not release the held row: row=%+v created=%v err=%v", got, created, err)
 		}
 		if applied, err := st.ReleaseHeldLimitResume(ctx, held.ID, held.MembershipID, held.Generation, held.NextRun, NowTS()); err != nil || applied {
 			t.Fatalf("reconciling the stale version overwrote the retry: applied=%v err=%v", applied, err)
+		}
+	})
+}
+
+func TestRecoverLimitResumesRollsBackSelection(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+		ctx := t.Context()
+		slot := time.Now().UTC().Add(time.Hour)
+		winner := limitResumeTestSchedule("winner", slot)
+		winner.ManagedKind, winner.ApprovalPending = ScheduleKindLegacy, true
+		duplicate := winner
+		duplicate.ID = "duplicate"
+		for _, row := range []Schedule{winner, duplicate} {
+			if err := st.CreateSchedule(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recover := func(stale bool) (int, int, error) {
+			return st.RecoverLimitResumes(ctx, winner.MembershipID, winner.ReuseTarget, NowTS(), func(rows []Schedule) LimitResumeRecovery {
+				var decision LimitResumeRecovery
+				for _, row := range rows {
+					if row.ID == winner.ID {
+						decision.Release = append(decision.Release, row)
+					} else {
+						if stale {
+							row.Generation++
+						}
+						decision.Delete = append(decision.Delete, row)
+					}
+				}
+				return decision
+			})
+		}
+		if released, removed, err := recover(true); released != 0 || removed != 0 || !errors.Is(err, ErrScheduleChanged) {
+			t.Fatalf("stale selection: released=%d removed=%d err=%v", released, removed, err)
+		}
+		row, ok, err := st.GetSchedule(ctx, winner.ID)
+		if err != nil || !ok || !row.ApprovalPending || row.Generation != winner.Generation {
+			t.Fatalf("failed selection changed the winner: %+v, %v, %v", row, ok, err)
+		}
+		if released, removed, err := recover(false); released != 1 || removed != 1 || err != nil {
+			t.Fatalf("selection: released=%d removed=%d err=%v", released, removed, err)
 		}
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,33 @@ func newWakeFirer(mgr *manager, settle, readyTimeout time.Duration) *wakeFirer {
 		readyTimeout:        readyTimeout,
 		sessionReadyTimeout: scheduleSessionReadyWait,
 	}
+}
+
+// pendingLimitResumeID asks an already-running workspace for its own episode record.
+// The schedule token is shared by session processes, so a booking retry cannot supply this ID.
+func (f *wakeFirer) pendingLimitResumeID(ctx context.Context, membershipID, target string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, active, err := f.mgr.store.GetMembershipByID(ctx, membershipID); err != nil || !active {
+		return ""
+	}
+	ws, found, err := f.mgr.store.GetWorkspaceByMembership(ctx, membershipID)
+	if err != nil || !found {
+		return ""
+	}
+	rt := f.mgr.runtimeFor(ws, noSecretKeys)
+	if rt.State(ctx) != "running" {
+		return ""
+	}
+	b, code, err := f.agentReq(ctx, rt, http.MethodGet, "/sessions/"+url.PathEscape(target)+"/status?limit_resume=1", nil)
+	var reply struct {
+		Name string `json:"name"`
+		ID   string `json:"pendingLimitResumeId"`
+	}
+	if err != nil || code != http.StatusOK || json.Unmarshal(b, &reply) != nil || reply.Name != target {
+		return ""
+	}
+	return reply.ID
 }
 
 func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
