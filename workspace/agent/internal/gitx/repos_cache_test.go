@@ -290,12 +290,12 @@ func TestRepoCacheSingleFlight(t *testing.T) {
 func TestRepoCacheUncacheableConfigIsComputedLive(t *testing.T) {
 	count := gitShim(t)
 	f := newCacheFixture(t)
-	mustGit(t, f.copyDir, "config", "include.path", "extra.cfg") // an include the fingerprint cannot follow
+	mustGit(t, f.copyDir, "config", "includeIf.onbranch:main.path", "extra.cfg")
 	listCache.inspect(f.copyDir, f.global)
 	b := count()
 	listCache.inspect(f.copyDir, f.global)
 	if count() == b {
-		t.Error("a copy with a config include was served from the cache")
+		t.Error("a copy with a conditional config include was served from the cache")
 	}
 }
 
@@ -465,21 +465,128 @@ func TestUpstreamRef(t *testing.T) {
 	}
 }
 
-// Config that git reads but the fingerprint does not watch must not be cached: an include
-// file, a per-worktree config and a global [branch] section all change what git reports.
-func TestRepoCacheFollowsConfigTheFingerprintCannotWatch(t *testing.T) {
+func TestRepoCacheFollowsConditionalIncludesLive(t *testing.T) {
 	f := newCacheFixture(t)
 	d := f.copyDir
 	extra := filepath.Join(filepath.Dir(d), "extra.cfg")
 
 	mustGit(t, d, "remote", "set-url", "origin", "https://github.com/acme/one.git")
 	writeFile(t, extra, "[url \"https://gitlab.com/\"]\n\tinsteadOf = https://github.com/\n")
-	mustGit(t, d, "config", "include.path", extra)
+	mustGit(t, d, "config", "includeIf.onbranch:main.path", extra)
 	f.check(t, d, "include, first")
 	writeFile(t, extra, "[url \"https://bitbucket.org/\"]\n\tinsteadOf = https://github.com/\n")
 	f.check(t, d, "include, changed only in the included file")
 	if _, id := listCache.inspect(d, f.global); id.provider != "bitbucket" {
 		t.Fatalf("ident = %+v after the included file changed", id)
+	}
+}
+
+func TestRepoListCachesLocalConfigIncludes(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	for _, name := range []string{"copy@one", "copy@two"} {
+		wt := filepath.Join(ReposRoot(), name)
+		mustGit(t, d, "worktree", "add", "-b", name, wt)
+		WorkingCopyID(wt)
+	}
+	WorkingCopyID(d)
+	mustGit(t, d, "remote", "set-url", "origin", "https://github.com/acme/one.git")
+	mustGit(t, d, "config", "--remove-section", "branch.main")
+	mustGit(t, d, "update-ref", "refs/remotes/origin/review", "HEAD")
+	mustGit(t, d, "config", "include.path", "settings/first.cfg")
+	cfgDir := filepath.Join(d, ".git", "nested", "settings")
+	writeFile(t, filepath.Join(cfgDir, "first.cfg"), "[Include] ; local settings\n\tPath = \"../extra settings.cfg\"\n")
+	if err := os.Symlink(cfgDir, filepath.Join(d, ".git", "settings")); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(d, ".git", "nested", "extra settings.cfg")
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 3}
+
+	check := func(provider, target string, behind int, relation string) {
+		t.Helper()
+		repos := []Repo{
+			{Name: "copy", Path: d},
+			{Name: "copy@one", Path: filepath.Join(ReposRoot(), "copy@one")},
+			{Name: "copy@two", Path: filepath.Join(ReposRoot(), "copy@two")},
+		}
+		fillGitFacts(c, repos, []int{0, 1, 2}, f.global)
+		for _, r := range repos {
+			if r.Provider != provider {
+				t.Errorf("%s provider = %q, want %q", r.Name, r.Provider, provider)
+			}
+			if r.Name == "copy" {
+				if r.Behind != behind {
+					t.Errorf("parent behind = %d, want %d", r.Behind, behind)
+				}
+			} else if i := r.Integration; i == nil || i.TargetBranch != target || i.Relation != relation {
+				t.Errorf("%s integration = %+v, want target %q and relation %q", r.Name, i, target, relation)
+			}
+		}
+	}
+	checkWarm := func(provider, target string, behind int, relation string) {
+		t.Helper()
+		before := count()
+		check(provider, target, behind, relation)
+		if n := count() - before; n != 0 {
+			t.Errorf("warm list started %d Git processes, want 0", n)
+		}
+	}
+
+	before := count()
+	check("github", "main", 0, "same")
+	if count() == before {
+		t.Fatal("cold list started no Git processes")
+	}
+	checkWarm("github", "main", 0, "same")
+
+	// Git initially ignores the missing include. It contributes both an identity
+	// rewrite and the parent's tracking configuration as soon as it appears.
+	writeFile(t, extra, "[url \"https://gitlab.com/\"]\n\tinsteadOf = https://github.com/\n"+
+		"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/review\n")
+	check("gitlab", "origin/review", 0, "same")
+	checkWarm("gitlab", "origin/review", 0, "same")
+
+	writeFile(t, filepath.Join(f.other, "b.txt"), "b\n")
+	mustGit(t, f.other, "add", "b.txt")
+	mustGit(t, f.other, "commit", "-m", "advance")
+	mustGit(t, f.other, "push", "origin", "HEAD:main")
+	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", f.origin, "main:refs/remotes/origin/review")
+	check("gitlab", "origin/review", 1, "contained")
+	checkWarm("gitlab", "origin/review", 1, "contained")
+
+	writeFile(t, extra, "[url \"https://bitbucket.org/\"]\n\tinsteadOf = https://github.com/\n")
+	check("bitbucket", "main", 0, "same")
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	check("github", "main", 0, "same")
+}
+
+func TestRepoConfigFingerprintLeavesUnresolvedIncludesLive(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.cfg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loop.cfg", filepath.Join(dir, "loop.cfg")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "extensions.cfg"), "[extensions]\n\tworktreeConfig = true\n")
+	for _, tc := range []struct{ name, config string }{
+		{"inline", "[include] path = extra.cfg\n"},
+		{"cycle", "[include]\n\tpath = config\n"},
+		{"nonregular", "[include]\n\tpath = pipe.cfg\n"},
+		{"lookup error", "[include]\n\tpath = loop.cfg\n"},
+		{"worktree config", "[include]\n\tpath = extensions.cfg\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, cfg, tc.config)
+			var fp fingerprint
+			if _, _, ok := repoConfigFingerprint(&fp, dir, dir); ok {
+				t.Error("fingerprint accepted an unresolved include")
+			}
+		})
 	}
 }
 
