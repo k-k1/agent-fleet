@@ -50,15 +50,15 @@ func TestAWSRunRecordsOnlyCodexNestedExecID(t *testing.T) {
 	liveSession(t, name)
 	const id = "exec-12345678-1234-4123-8123-123456789abc"
 	t.Setenv("CODEX_TOOL_CALL_ID", id)
-	Begin("aws", name, "demo", []string{"aws", "s3", "ls", "private-argument"}).Refuse(RefusedLogin)
+	BeginAWS(name, "demo", []string{"aws", "s3", "ls", "private-argument"}, id).Refuse(RefusedLogin)
+	BeginFromSettings(name, Settings{Profile: "demo"})
 	Begin("gcp", name, "demo", nil)
-	Begin("aws", "", "demo", nil)
-	t.Setenv("CODEX_TOOL_CALL_ID", "private-environment-value")
-	Begin("aws", name, "demo", nil)
+	BeginAWS("", "demo", nil, id)
+	BeginAWS(name, "demo", nil, "private-environment-value")
 
 	rows := ForSession(name)
-	if len(rows) != 3 {
-		t.Fatalf("got %d session rows, want 3", len(rows))
+	if len(rows) != 4 {
+		t.Fatalf("got %d session rows, want 4", len(rows))
 	}
 	for _, row := range rows {
 		want := ""

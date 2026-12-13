@@ -636,6 +636,24 @@ func TestCodexExecPrintOnly(t *testing.T) {
 	}
 }
 
+func TestOtherCompletedItem(t *testing.T) {
+	for _, tc := range []struct {
+		name, item string
+		skip       bool
+	}{
+		{"MCP completion", `{"type":"McpToolCall","id":"call"}`, true},
+		{"shell completion", `{"type":"CommandExecution","id":"call"}`, false},
+		{"different field order", `{"id":"call","type":"CommandExecution"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := `{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":` + tc.item + `}}`
+			if got := otherCompletedItem([]byte(line)); got != tc.skip {
+				t.Errorf("otherCompletedItem = %t, want %t", got, tc.skip)
+			}
+		})
+	}
+}
+
 func TestCodexExecScriptImageGen(t *testing.T) {
 	// The imagegen skill's built-in call: prompt as a backtick template literal.
 	js := "const r = await tools.image_gen__imagegen({prompt: `Use case: logo\nPrimary request: red circle`});\nimage(r.image_url);"

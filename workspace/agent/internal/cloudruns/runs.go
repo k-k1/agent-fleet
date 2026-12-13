@@ -163,6 +163,15 @@ func dirFor(sessionName string) string {
 // gcloud, the command words the pinned CLI knows are kept. A failure to write is not the run's
 // failure: the row is visibility, and the command still runs.
 func Begin(provider, sessionName, profile string, argv []string) *Run {
+	return begin(provider, sessionName, profile, argv, "")
+}
+
+// BeginAWS records a wrapper invocation with the ID supplied by its own shell.
+func BeginAWS(sessionName, profile string, argv []string, codexCallID string) *Run {
+	return begin("aws", sessionName, profile, argv, CodexExecID(codexCallID))
+}
+
+func begin(provider, sessionName, profile string, argv []string, codexExecID string) *Run {
 	t := now()
 	row := Row{Provider: provider, StartedAt: t.UTC().Format(time.RFC3339Nano), Profile: keep(profile, profileRe)}
 	if session.ValidName(sessionName) {
@@ -173,8 +182,8 @@ func Begin(provider, sessionName, profile string, argv []string) *Run {
 	_, _ = rand.Read(b[:])
 	row.ID = fmt.Sprintf("%019d-%s", t.UnixNano(), hex.EncodeToString(b[:]))
 	dir := dirFor(sessionName)
-	if provider == "aws" && dir != workspacePath() {
-		row.CodexExecID = CodexExecID(os.Getenv("CODEX_TOOL_CALL_ID"))
+	if dir != workspacePath() {
+		row.CodexExecID = codexExecID
 	}
 	r := &Run{path: filepath.Join(dir, row.ID+".json"), row: row}
 	if err := os.MkdirAll(dir, 0o700); err == nil {

@@ -183,7 +183,10 @@ export interface RunPlacement {
 /** Only surface the runtime command trace when it supplies an AWS run's launch. The
  * ordinary cell trace already displays the model's call and carries its output. */
 export function hideUnlinkedCodexCommands(turns: Turn[], runs: CloudRun[]): Turn[] {
-  const ids = new Set(runs.filter((r) => r.provider === "aws").map((r) => r.codexExecId));
+  const ids = new Set<string>();
+  for (const r of runs) {
+    if (r.provider === "aws" && r.codexExecId) ids.add(r.codexExecId);
+  }
   return turns.filter((turn) => {
     const id = turn.parts?.[0]?.codexExecId;
     return !id || ids.has(id);
