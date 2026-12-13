@@ -28,18 +28,34 @@ Control Plane を停止してから `af reset` を実行します。Control Plan
 
 ## アンインストールする
 
+systemd のユーザーユニットを設定した場合は、ユニットファイルを削除する前に drop-in の場所を確認します。
+
+```bash
+systemctl --user show -p DropInPaths agent-fleet.service agent-fleet-update.service
+```
+
+表示されたパスから、[更新バージョンの固定](update.ja.md#バージョンを固定する)など、この 2 つのユニット用に作成した drop-in を特定します。インストール後に `XDG_CONFIG_HOME` を変更すると、ユニットファイルと drop-in が別のディレクトリにある場合があります。
+
+コマンドが失敗するか、探している drop-in が表示されない場合は、以前の `XDG_CONFIG_HOME` を含め、使用した各設定ディレクトリの `systemd/user/agent-fleet.service.d/` と `systemd/user/agent-fleet-update.service.d/` を確認します。`service.d/*.conf` などの共通 drop-in やシステム管理者が管理するファイルは残します。
+
 ```bash
 # 1. systemd のユーザー unit を設定したなら、先に止めて消す
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # 自動更新のタイマー
-# ガイドで作ったユニットは ~/.config に、インストーラーのユニットと drop-in は install.sh 実行時の
-# ${XDG_CONFIG_HOME:-$HOME/.config} にあります（ここでも同じ値にして実行してください）。
+# Units created by the guide live in ~/.config. The installer's unit files live in
+# ${XDG_CONFIG_HOME:-$HOME/.config} as it was when you ran install.sh (set it the same way here).
 rm -f -- ~/.config/systemd/user/agent-fleet.service
 U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 rm -f -- "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
-rm -rf -- "$U/agent-fleet.service.d" "$U/agent-fleet-update.service.d"   # これらのユニットの drop-in（中身はすべて）
-# 設定していなければ、`af start` を Ctrl-C で止めるだけ
+```
 
+特定した drop-in ファイルを削除します。systemd のユーザーマネージャーが稼働している場合は、設定を再読み込みします。
+
+```bash
+systemctl --user daemon-reload
+```
+
+```bash
 # 2. データを全部消す（残すなら飛ばす。データはプログラムとは別の場所にある）
 #    install.sh で入れたとき:
 af reset --all

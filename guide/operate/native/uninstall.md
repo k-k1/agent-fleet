@@ -28,18 +28,34 @@ Stop the Control Plane before running `af reset`. The command exits with an erro
 
 ## Uninstall
 
+If you configured systemd user units, list their drop-ins before removing the unit files.
+
+```bash
+systemctl --user show -p DropInPaths agent-fleet.service agent-fleet-update.service
+```
+
+Use the reported paths to find the drop-ins you created for these units, including the [update pin](update.md#pin-a-version). A drop-in can be in a different directory from its unit file if `XDG_CONFIG_HOME` changed after installation.
+
+If the command fails or omits a drop-in, check `systemd/user/agent-fleet.service.d/` and `systemd/user/agent-fleet-update.service.d/` under each configuration directory you used, including previous `XDG_CONFIG_HOME` locations. Keep shared drop-ins such as `service.d/*.conf` and files managed by your system administrator.
+
 ```bash
 # 1. If you set up the systemd user unit, stop and remove it first
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # auto-update timer
-# Units created by the guide live in ~/.config; the installer's units and drop-ins live in
+# Units created by the guide live in ~/.config. The installer's unit files live in
 # ${XDG_CONFIG_HOME:-$HOME/.config} as it was when you ran install.sh (set it the same way here).
 rm -f -- ~/.config/systemd/user/agent-fleet.service
 U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 rm -f -- "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
-rm -rf -- "$U/agent-fleet.service.d" "$U/agent-fleet-update.service.d"   # drop-ins of these units (everything in them)
-# otherwise just stop `af start` with Ctrl-C
+```
 
+Delete the unit-specific drop-in files you identified above, then reload the systemd user manager if it is running.
+
+```bash
+systemctl --user daemon-reload
+```
+
+```bash
 # 2. Wipe all data (skip to keep it — data is separate from the program)
 #    installed via install.sh:
 af reset --all
