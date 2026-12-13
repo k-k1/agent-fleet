@@ -513,6 +513,60 @@ func TestLimitResumeReusesBookingFromOlderControlPlane(t *testing.T) {
 	}
 }
 
+func TestLimitResumeRetryRecoversHeldBookingBeforeTick(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		drift   time.Duration
+		kind    string
+		edit    bool
+		created bool
+	}{
+		{name: "same slot", kind: store.ScheduleKindLegacy},
+		{name: "drifted slot", kind: store.ScheduleKindLegacy, drift: time.Minute},
+		{name: "generic twin", created: true},
+		{name: "edited legacy", kind: store.ScheduleKindLegacy, edit: true, created: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx, mv := newSchedAPITest(t)
+			at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+			held := legacyHeld(mv, "late-held", at, func(s *store.Schedule) {
+				s.ReuseTarget, s.SpecLabel = "s1", schedlimit.Label("ja", "s1")
+				s.ManagedKind = tc.kind
+			})
+			if err := api.store.CreateSchedule(ctx, held); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit {
+				if err := api.store.UpdateSchedule(ctx, held, held.Arm()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := at.Add(tc.drift)
+			resp := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(next), "")
+			if tc.created {
+				if resp.Code != http.StatusCreated {
+					t.Fatalf("expected a separate booking: %d %s", resp.Code, resp.Body.String())
+				}
+				if row, ok, err := api.store.GetSchedule(ctx, held.ID); err != nil || !ok || !row.ApprovalPending {
+					t.Fatalf("original lost its hold: %+v, %v", row, err)
+				}
+				return
+			}
+			if resp.Code != http.StatusOK {
+				t.Fatalf("retry did not recover the held booking: %d %s", resp.Code, resp.Body.String())
+			}
+			booking := decode[scheduleDTO](t, resp)
+			if booking.ID != held.ID || booking.ApprovalPending || booking.NextRun != next.Format(time.RFC3339) {
+				t.Fatalf("response did not return the released booking: %+v", booking)
+			}
+			rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
+			if err != nil || len(rows) != 1 || rows[0].ManagedKind != store.ScheduleKindLimitResume {
+				t.Fatalf("want one managed booking, got %+v err %v", rows, err)
+			}
+		})
+	}
+}
+
 func TestLimitResumeMemberApprovalKeepsLegacyBooking(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().UTC().Add(time.Hour)

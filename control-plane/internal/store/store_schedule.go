@@ -139,7 +139,7 @@ type ScheduleRun struct {
 type ScheduleStore interface {
 	CreateSchedule(ctx context.Context, s Schedule) error
 	// BookLimitResume serializes the lookup and write for a member's target session. matches
-	// identifies a booking the caller can reuse among the enabled, approved rows for that target.
+	// identifies an approved booking or a legacy hold the caller can reuse for that target.
 	// It runs under the booking transaction and must not call back into the store.
 	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool) (booking Schedule, created bool, err error)
 	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error

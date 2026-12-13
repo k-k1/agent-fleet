@@ -122,6 +122,27 @@ func TestLimitResumeKindForLegacyWrites(t *testing.T) {
 	})
 }
 
+func TestBookLimitResumeReclaimsHeldVersion(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+		ctx := t.Context()
+		at := time.Now().UTC().Add(time.Hour)
+		held := limitResumeTestSchedule("held", at)
+		held.ManagedKind, held.ApprovalPending = ScheduleKindLegacy, true
+		if err := st.CreateSchedule(ctx, held); err != nil {
+			t.Fatal(err)
+		}
+		retry := limitResumeTestSchedule("retry", at.Add(time.Minute))
+		got, created, err := st.BookLimitResume(ctx, retry, func(s Schedule) bool { return s.ID == held.ID })
+		if err != nil || created || got.ID != held.ID || got.ManagedKind != ScheduleKindLimitResume ||
+			got.ApprovalPending || got.NextRun != retry.NextRun || got.Generation != held.Generation+1 {
+			t.Fatalf("retry did not release the held row: row=%+v created=%v err=%v", got, created, err)
+		}
+		if applied, err := st.ReleaseHeldLimitResume(ctx, held.ID, held.MembershipID, held.Generation, held.NextRun, NowTS()); err != nil || applied {
+			t.Fatalf("reconciling the stale version overwrote the retry: applied=%v err=%v", applied, err)
+		}
+	})
+}
+
 func TestMoveLimitResumeTimeRefusesSpentBooking(t *testing.T) {
 	dialects(t, func(t *testing.T, st *SQL, _ bool) {
 		ctx := t.Context()

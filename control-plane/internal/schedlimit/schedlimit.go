@@ -128,10 +128,11 @@ type HeldStore interface {
 	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
 }
 
-// legacyBookingTime matches untouched rows from old writers. New generic writes explicitly have
+// HeldBookingTime matches untouched rows from old writers. New generic writes explicitly have
 // no managed kind. A matching row from an old writer is indistinguishable from its fixed booking.
-func legacyBookingTime(s store.Schedule, now time.Time) (time.Time, bool) {
-	if !hasBookingShape(s) || !slices.Contains(Prompts[prefixedPrompts:], strings.TrimSpace(s.Prompt)) ||
+func HeldBookingTime(s store.Schedule, now time.Time) (time.Time, bool) {
+	if !s.ApprovalPending || s.ManagedKind != store.ScheduleKindLegacy || s.Generation != 0 ||
+		!hasBookingShape(s) || !slices.Contains(Prompts[prefixedPrompts:], strings.TrimSpace(s.Prompt)) ||
 		s.UpdatedAt != s.CreatedAt || !s.Enabled || s.NextRun != s.Spec || s.ManualFirePending || s.HeldByRemoval ||
 		s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
 		return time.Time{}, false
@@ -153,7 +154,7 @@ func ReleaseHeld(ctx context.Context, st HeldStore, now time.Time, grace time.Du
 	expired := now.Add(-grace)
 	updatedAt := now.UTC().Format(time.RFC3339)
 	for _, s := range rows {
-		at, candidate := legacyBookingTime(s, now)
+		at, candidate := HeldBookingTime(s, now)
 		if !candidate {
 			continue
 		}

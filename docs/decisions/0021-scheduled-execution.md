@@ -228,8 +228,9 @@ and a token cannot run-now or resume such a row, so it fires once at its time.
 **Rolling updates (#5217).** The CP checks held bookings at startup and on scheduler ticks, including rows written
 by an older CP during rollout. Eligible rows have legacy provenance, an untouched version, the fixed resume shape and
 label, a prompt an older Agent would book, and a slot within eight days of creation. The CP arms them at the original
-slot or removes them once the scheduler's retry window has elapsed. Both writes check the row's generation. Current
-generic writes carry distinct provenance and remain held for member approval.
+slot or removes them once the scheduler's retry window has elapsed. A dedicated retry of an eligible held booking
+whose slot is still ahead reuses its ID and releases it in the booking transaction. These writes check the row's
+generation. Current generic writes carry distinct provenance and remain held for member approval.
 
 The CP stores the unprefixed wording for new bookings and sends it for previously prefixed bookings too, so an Agent
 rolled back to before notice prefixes can still recognise a resume. The current Agent matches the scheduled input's ID
