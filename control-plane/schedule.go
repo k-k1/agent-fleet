@@ -510,8 +510,14 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		}
 		sch.NextRun = next
 	}
-	if a.holdTokenWrites && viaScheduleToken(r) && (before.GateKind != sch.GateKind || before.GateSpec != sch.GateSpec || scheduleRunShapeChanged(before, sch)) {
-		sch.ApprovalPending = true
+	if before.GateKind != sch.GateKind || before.GateSpec != sch.GateSpec || scheduleRunShapeChanged(before, sch) {
+		// A generic edit may move a booking or repurpose it, but cannot turn a schedule into one.
+		if !schedlimit.IsBooking(before) || !schedlimit.IsBooking(sch) {
+			sch.ManagedKind = ""
+		}
+		if a.holdTokenWrites && viaScheduleToken(r) {
+			sch.ApprovalPending = true
+		}
 	}
 	sch.UpdatedAt = store.NowTS()
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
