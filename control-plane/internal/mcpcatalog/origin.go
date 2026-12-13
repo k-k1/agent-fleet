@@ -205,7 +205,10 @@ func (e *OriginEntry) Verdict(index int) *Verdict {
 }
 
 // OriginClient reads mcporigin's feed.
-type OriginClient struct{ f *fetcher }
+type OriginClient struct {
+	f              *fetcher
+	verifyManifest func(manifest, signature []byte) error
+}
 
 // NewOriginClient returns a client for base (DefaultOriginURL when empty) on the public-only
 // HTTP client.
@@ -217,7 +220,11 @@ func NewOriginClient(base string) (*OriginClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &OriginClient{f: f}, nil
+	c := &OriginClient{f: f}
+	if ShortlistVerificationRequired() {
+		c.verifyManifest = verifyManifestSignature
+	}
+	return c, nil
 }
 
 // wire shapes

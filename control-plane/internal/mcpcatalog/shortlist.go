@@ -24,6 +24,7 @@ type Shortlist struct {
 	Info       OriginInfo
 	Prominence Prominence
 	Servers    []ShortlistServer
+	Verified   bool
 }
 
 // Prominence names the ranking the shortlist was selected with. It orders and selects; it
@@ -79,23 +80,81 @@ type ProminenceListing struct {
 	Top    int    `json:"top"`
 }
 
-// Shortlist fetches and validates /v0/shortlist.json. A 404 is ErrShortlistUnavailable; a
-// publication that fails validation is ErrMalformed, and nothing of it is returned.
+// Shortlist fetches and validates /v0/shortlist.json, verifying the signed manifest
+// unless the deployment opted out.
 func (c *OriginClient) Shortlist(ctx context.Context) (Shortlist, error) {
+	s, err := c.readShortlist(ctx, false)
+	if c.verifyManifest == nil {
+		if errors.Is(err, ErrNotFound) {
+			err = fmt.Errorf("%w: %v", ErrShortlistUnavailable, err)
+		}
+		return s, err
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
+		// The CDN may have served files from different publications. A retry must read
+		// all three again, without using any part of the first attempt.
+		s, err = c.readShortlist(ctx, true)
+	}
+	if err != nil {
+		return Shortlist{}, fmt.Errorf("%w: %v", ErrShortlistUnverified, err)
+	}
+	s.Verified = true
+	return s, nil
+}
+
+func (c *OriginClient) shortlistFile(ctx context.Context, name string, noCache bool) ([]byte, error) {
+	u, err := c.f.endpoint(nil, "v0", name)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.f.getBytes(ctx, u, noCache)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return body, nil
+}
+
+func (c *OriginClient) readShortlist(ctx context.Context, noCache bool) (Shortlist, error) {
+	body, err := c.shortlistFile(ctx, "shortlist.json", noCache)
+	if err != nil {
+		return Shortlist{}, err
+	}
+	if c.verifyManifest == nil {
+		return decodeShortlist(body, time.Time{})
+	}
+	manifest, err := c.shortlistFile(ctx, "manifest.json", noCache)
+	if err != nil {
+		return Shortlist{}, err
+	}
+	signature, err := c.shortlistFile(ctx, "manifest.json.sigstore.json", noCache)
+	if err != nil {
+		return Shortlist{}, err
+	}
+	if err := c.verifyManifest(manifest, signature); err != nil {
+		return Shortlist{}, fmt.Errorf("manifest signature: %w", err)
+	}
+	generatedAt, err := shortlistManifest(manifest, body)
+	if err != nil {
+		return Shortlist{}, err
+	}
+	return decodeShortlist(body, generatedAt)
+}
+
+func decodeShortlist(body []byte, manifestTime time.Time) (Shortlist, error) {
 	var w struct {
 		Info       wireInfo          `json:"info"`
 		Prominence *Prominence       `json:"prominence"`
 		Servers    []ShortlistServer `json:"servers"`
 	}
-	if err := c.f.get(ctx, nil, &w, "v0", "shortlist.json"); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Shortlist{}, fmt.Errorf("%w: %v", ErrShortlistUnavailable, err)
-		}
+	if err := decodeJSON(body, &w); err != nil {
 		return Shortlist{}, err
 	}
 	info, err := validInfo(w.Info)
 	if err != nil {
 		return Shortlist{}, err
+	}
+	if !manifestTime.IsZero() && !manifestTime.Equal(info.GeneratedAt) {
+		return Shortlist{}, fmt.Errorf("%w: shortlist generatedAt differs from manifest", ErrMalformed)
 	}
 	if w.Prominence == nil {
 		return Shortlist{}, fmt.Errorf("%w: prominence missing", ErrMalformed)

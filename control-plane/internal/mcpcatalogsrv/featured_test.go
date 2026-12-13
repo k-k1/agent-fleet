@@ -108,12 +108,13 @@ func featuredServers() map[string]mcpcatalog.RegistryServer {
 type featuredRig struct {
 	// catalogOn is passed to RegisterFeatured: with a nil service, false is the catalog off and
 	// true the featured list alone off.
-	catalogOn bool
-	t         *testing.T
-	cp        *fakeCP
-	cat       *fakeCatalog
-	src       *fakeShortlist
-	f         *Featured
+	catalogOn       bool
+	requireVerified bool
+	t               *testing.T
+	cp              *fakeCP
+	cat             *fakeCatalog
+	src             *fakeShortlist
+	f               *Featured
 	// clock is the rig's time; the Featured's own goroutines (the read-ahead) read it, so it is
 	// set through setClock.
 	mu    sync.Mutex
@@ -166,7 +167,7 @@ func (rg *featuredRig) head() store.MCPFeaturedHead {
 
 func (rg *featuredRig) serve(f *Featured, method, target, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	RegisterFeatured(mux, rg.cp, f, rg.catalogOn)
+	registerFeatured(mux, rg.cp, f, rg.catalogOn, rg.requireVerified)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return w
@@ -258,7 +259,7 @@ func TestFeaturedFetchDue(t *testing.T) {
 		{"failure 59m ago", store.MCPShortlistFetch{AttemptAt: now.Add(-59 * time.Minute).UnixMilli(), LastError: "timeout"}, true, false},
 		{"failure 1h ago", store.MCPShortlistFetch{AttemptAt: now.Add(-time.Hour).UnixMilli(), LastError: "timeout"}, true, true},
 	} {
-		if got := fetchDue(tc.c, tc.found, now); got != tc.due {
+		if got := fetchDue(tc.c, tc.found, now, false); got != tc.due {
 			t.Errorf("%s: due %v", tc.name, got)
 		}
 	}
@@ -705,7 +706,7 @@ type movingCopy struct {
 	t *testing.T
 }
 
-func (m movingCopy) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto bool, head store.MCPFeaturedHead,
+func (m movingCopy) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto, requireVerified bool, head store.MCPFeaturedHead,
 	rows []store.MCPFeaturedRemoteRow, audit store.AuditLog) error {
 	l, err := mcpcatalog.FeaturedFrom(shortlistAt(pub2))
 	if err != nil {
@@ -716,10 +717,10 @@ func (m movingCopy) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base s
 		m.t.Fatal(err)
 	}
 	d, _ := l.Digest()
-	if _, err := m.SQL.RecordMCPShortlistFetch(ctx, body, d, pub2.UnixMilli(), pub2.UnixMilli()); err != nil {
+	if _, err := m.SQL.RecordMCPShortlistFetch(ctx, body, d, pub2.UnixMilli(), pub2.UnixMilli(), false); err != nil {
 		m.t.Fatal(err)
 	}
-	return m.SQL.ApplyTenantMCPFeatured(ctx, tenantID, base, auto, head, rows, audit)
+	return m.SQL.ApplyTenantMCPFeatured(ctx, tenantID, base, auto, requireVerified, head, rows, audit)
 }
 
 // TestFeaturedApplyRefusedWhenTheCopyMovesMeanwhile: the publication the admin reviewed is
@@ -756,7 +757,7 @@ func TestFeaturedOlderPublicationIsNotAConfirmation(t *testing.T) {
 	if c.Digest != stored.Digest || c.LastError != store.MCPShortlistNotNewerCode || c.AttemptAt != rg.now().UnixMilli() {
 		t.Fatalf("after an older publication: %+v", c)
 	}
-	if lastGood(c) != stored.FetchedAt || !fetchDue(c, true, rg.now().Add(featuredRetryAfter)) {
+	if lastGood(c) != stored.FetchedAt || !fetchDue(c, true, rg.now().Add(featuredRetryAfter), false) {
 		t.Fatalf("older counted as confirming: lastGood %d", lastGood(c))
 	}
 	if fetched, _ := rg.f.TakeIn(context.Background()); !fetched {

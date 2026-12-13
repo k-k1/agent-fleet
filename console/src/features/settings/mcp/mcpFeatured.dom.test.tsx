@@ -145,7 +145,7 @@ describe("the admin's featured card", () => {
     const retryAt = new Date(Date.now() + 7.5 * 60_000).toISOString();
     const outcomes: [object, string, boolean][] = [
       [heldView({ takeIn: "fetched" }), "Fetched.", true],
-      [heldView({ takeIn: "failed", fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" } }), "Tried to fetch, but it failed", false],
+      [heldView({ takeIn: "failed", fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" } }), "The fetch failed", false],
       [heldView({ takeIn: "fresh" }), "The current copy was confirmed within the past hour.", true],
       [heldView({ takeIn: "wait", nextTakeInAt: retryAt }), "Try again in about 8 min.", true],
       [heldView(), "No fetch started.", true],
@@ -202,13 +202,14 @@ describe("the admin's featured card", () => {
     expect(text()).toContain("Could not read the featured list");
     expect(text()).toContain("Fetching…");
     replies["GET " + BASE] = () => heldView({
-      held: null, publication: null, fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "http-503" },
+      held: null, publication: null, fetch: { attemptAt: "2026-12-11T00:00:00Z", error: "unverified" },
     });
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(text()).not.toContain("Fetching…");
     expect(text()).not.toContain("Could not read the featured list");
-    expect(text()).toContain("Tried to fetch, but it failed");
-    expect(document.querySelector("[data-fetch-error]")?.getAttribute("data-fetch-error")).toBe("http-503");
+    expect(text()).toContain("The fetch failed");
+    expect(text()).toContain("No publication available to apply.");
+    expect(document.querySelector("[data-fetch-error]")?.getAttribute("data-fetch-error")).toBe("unverified");
   });
 
   it("keeps polling without letting a stale read undo an automatic apply change", async () => {

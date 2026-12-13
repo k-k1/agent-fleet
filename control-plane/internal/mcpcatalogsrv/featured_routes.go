@@ -32,7 +32,11 @@ const featuredViewDeadline = 30 * time.Second
 // the featured list alone off: the member's route and a take-in answer mcp_catalog_off or
 // mcp_catalog_featured_off, and an admin still reads and applies what is held.
 func RegisterFeatured(mux *http.ServeMux, cp CP, f *Featured, catalogOn bool) {
-	a := featuredAPI{cp: cp, f: f, catalogOn: catalogOn}
+	registerFeatured(mux, cp, f, catalogOn, mcpcatalog.ShortlistVerificationRequired())
+}
+
+func registerFeatured(mux *http.ServeMux, cp CP, f *Featured, catalogOn, requireVerified bool) {
+	a := featuredAPI{cp: cp, f: f, catalogOn: catalogOn, requireVerified: requireVerified}
 	mux.HandleFunc("GET /api/mcp-catalog/featured", a.member)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-catalog-featured", a.get)
 	mux.HandleFunc("POST /api/admin/tenants/{slug}/mcp-catalog-featured/fetch", a.takeIn)
@@ -45,7 +49,8 @@ type featuredAPI struct {
 	f  *Featured
 	// catalogOn tells which switch made f nil: false is the catalog off (AF_MCP_CATALOG), true
 	// the featured list alone (AF_MCP_CATALOG_FEATURED).
-	catalogOn bool
+	catalogOn       bool
+	requireVerified bool
 }
 
 // off answers a route that needs the featured service while it is nil, naming the switch that
@@ -175,7 +180,7 @@ func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdm
 		if !lease.IsZero() {
 			out.NextTakeInAt, out.takeInBlocked = &lease, takeInWait
 		}
-		if fresh := freshUntil(c); a.f.now().Before(fresh) {
+		if fresh := freshUntil(c, a.requireVerified); a.f.now().Before(fresh) {
 			if fresh.After(lease) {
 				out.NextTakeInAt = &fresh
 			}
@@ -185,7 +190,7 @@ func (a featuredAPI) adminView(ctx context.Context, t store.Tenant) (featuredAdm
 			out.takeInBlocked = takeInFetching
 		}
 	}
-	if !found || c.Digest == "" {
+	if !found || !c.CanApply(a.requireVerified) {
 		return out, nil
 	}
 	pub, err := featuredFromBody(c.Body, c.Digest)
@@ -276,8 +281,8 @@ func (a featuredAPI) apply(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	if !found || c.Digest == "" {
-		writeAPIErr(w, &APIError{http.StatusConflict, codeFeaturedNone, "no featured list has been fetched yet"})
+	if !found || !c.CanApply(a.requireVerified) {
+		writeAPIErr(w, &APIError{http.StatusConflict, codeFeaturedNone, "no featured list is available to apply"})
 		return
 	}
 	if c.Digest != body.Publication {
@@ -295,7 +300,7 @@ func (a featuredAPI) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The store applies only over body.Base, so the audit row's "from" is that list.
-	err = st.ApplyTenantMCPFeatured(r.Context(), t.ID, body.Base, false, head, rows,
+	err = st.ApplyTenantMCPFeatured(r.Context(), t.ID, body.Base, false, a.requireVerified, head, rows,
 		featuredApplyAudit(t.ID, t.Slug, "user", ident.ID, store.MCPFeaturedHead{Digest: body.Base}, head, len(rows)))
 	switch {
 	case err == nil:

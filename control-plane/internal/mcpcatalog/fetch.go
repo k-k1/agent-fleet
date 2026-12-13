@@ -140,38 +140,53 @@ func (f *fetcher) get(ctx context.Context, query url.Values, v any, segments ...
 
 // getJSON fetches u and decodes a 200 body into v.
 func (f *fetcher) getJSON(ctx context.Context, u *url.URL, v any) error {
+	body, err := f.getBytes(ctx, u, false)
+	if err != nil {
+		return err
+	}
+	return decodeJSON(body, v)
+}
+
+func (f *fetcher) getBytes(ctx context.Context, u *url.URL, noCache bool) ([]byte, error) {
 	if u.Scheme != f.base.Scheme || u.Host != f.base.Host {
 		// endpoint never builds such a URL; this keeps a future caller from passing one.
-		return fmt.Errorf("mcpcatalog: refusing to fetch outside %s", f.base.Host)
+		return nil, fmt.Errorf("mcpcatalog: refusing to fetch outside %s", f.base.Host)
 	}
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	if noCache {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
 	resp, err := f.hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK:
 	case resp.StatusCode == http.StatusNotFound:
-		return ErrNotFound
+		return nil, ErrNotFound
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return ErrRedirect
+		return nil, ErrRedirect
 	default:
-		return &StatusError{Code: resp.StatusCode}
+		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, f.maxBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if int64(len(body)) > f.maxBytes {
-		return ErrTooLarge
+		return nil, ErrTooLarge
 	}
+	return body, nil
+}
+
+func decodeJSON(body []byte, v any) error {
 	if err := json.Unmarshal(body, v); err != nil {
 		return fmt.Errorf("%w: %v", ErrMalformed, err)
 	}

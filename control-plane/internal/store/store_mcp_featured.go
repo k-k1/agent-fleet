@@ -14,22 +14,30 @@ const MCPShortlistSource = "mcporigin"
 // the newest publication that passed validation, and how the latest attempt went. Body is the
 // JSON of the featured list it offers (mcpcatalog.FeaturedList), Digest its digest, GeneratedAt
 // its publication time and FetchedAt the attempt that stored it; all four are empty or zero
-// before the first success. AttemptAt and LastError are the latest attempt by its start time,
-// LastError "" when it succeeded, else a failure code (MCPFailureCode). Times are Unix
-// milliseconds.
+// before the first success. VerifiedDigest binds verification to the copy, including across
+// writes by a Control Plane that does not know this column. AttemptAt and LastError are the
+// latest attempt by its start time, LastError "" when it succeeded, else a failure code
+// (MCPFailureCode). Times are Unix milliseconds.
 type MCPShortlistFetch struct {
-	Body, Digest string
-	GeneratedAt  int64
-	FetchedAt    int64
-	AttemptAt    int64
-	LastError    string
+	Body, Digest   string
+	GeneratedAt    int64
+	FetchedAt      int64
+	AttemptAt      int64
+	LastError      string
+	VerifiedDigest string
+}
+
+// CanApply gates both the change set and the transactional apply. After a failed verified
+// attempt the tenant keeps its applied list until a fetch confirms a publication again.
+func (f MCPShortlistFetch) CanApply(requireVerified bool) bool {
+	return f.Digest != "" && (!requireVerified || (f.VerifiedDigest == f.Digest && f.LastError == ""))
 }
 
 // MCPShortlistOutcome is what became of a fetched publication.
 type MCPShortlistOutcome int
 
 const (
-	// MCPShortlistStored: newer than the copy, which it now is.
+	// MCPShortlistStored: replaces the copy with a newer or newly verified publication.
 	MCPShortlistStored MCPShortlistOutcome = iota
 	// MCPShortlistSame: the copy's own publication again (same time, same digest).
 	MCPShortlistSame
@@ -105,10 +113,10 @@ type MCPFeaturedStore interface {
 	// GetMCPShortlistFetch reads the deployment's copy; found is false before any attempt.
 	GetMCPShortlistFetch(ctx context.Context) (f MCPShortlistFetch, found bool, err error)
 	// RecordMCPShortlistFetch records a validated publication fetched by the attempt started at
-	// attemptAt. The copy moves to it when it is newer than the copy, whatever order attempts
-	// finish in. The attempt's result (success, or the conflict) replaces the recorded one only
+	// attemptAt. The copy moves to it when it is newer or when it replaces an unverified
+	// copy of the same generation. The attempt's result replaces the recorded one only
 	// when no later-started attempt is recorded.
-	RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64) (MCPShortlistOutcome, error)
+	RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64, verified bool) (MCPShortlistOutcome, error)
 	// RecordMCPShortlistFetchFailure records the failure code of an attempt started at
 	// attemptAt, unless a later-started attempt is recorded. The copy stays.
 	RecordMCPShortlistFetchFailure(ctx context.Context, attemptAt int64, code string) error
@@ -118,13 +126,14 @@ type MCPFeaturedStore interface {
 	GetTenantMCPFeatured(ctx context.Context, tenantID string) (MCPFeaturedHead, []MCPFeaturedRemoteRow, error)
 	// ApplyTenantMCPFeatured replaces the tenant's list in one step with head's publication
 	// and rows, only while the deployment's copy is still that publication (head.Digest, read
-	// and held locked until the commit), the list the tenant holds has digest base ("" = none
-	// held), and the publication is newer than the held one. An automatic apply (auto) also needs the tenant to
-	// hold a list and still have the automatic apply on, read under the same lock; its AppliedBy
+	// and held locked until the commit) and passes the verification requirement, the list the tenant
+	// holds has digest base ("" = none held), and the publication is newer than the held one. An
+	// automatic apply (auto) also needs the tenant to hold a list and still have the automatic apply
+	// on, read under the same lock; its AppliedBy
 	// is MCPFeaturedAuto, and a manual one names an identity. Otherwise nothing changes and the
 	// error says why. AutoApply and the automatic apply's failure in head are not written; a
 	// successful apply clears that failure. audit is written in the same transaction.
-	ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto bool, head MCPFeaturedHead, rows []MCPFeaturedRemoteRow, audit AuditLog) error
+	ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto, requireVerified bool, head MCPFeaturedHead, rows []MCPFeaturedRemoteRow, audit AuditLog) error
 	// SetTenantMCPFeaturedAuto turns the automatic apply on or off for the tenant, with the
 	// audit row audit builds from the value it replaced, in one transaction, and returns that
 	// value.
@@ -164,11 +173,17 @@ var mcpFailureCodeRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // MCPFailureCode reports whether code may be recorded as a failure.
 func MCPFailureCode(code string) bool { return len(code) <= 64 && mcpFailureCodeRe.MatchString(code) }
 
-func (s *SQL) GetMCPShortlistFetch(ctx context.Context) (MCPShortlistFetch, bool, error) {
+const mcpShortlistCols = `body, digest, generated_at, fetched_at, attempt_at, last_error, verified_digest`
+
+func scanMCPShortlist(row scanner) (MCPShortlistFetch, error) {
 	var f MCPShortlistFetch
-	err := s.db.QueryRowContext(ctx,
-		`SELECT body, digest, generated_at, fetched_at, attempt_at, last_error FROM mcp_shortlist_fetch WHERE id=?`,
-		MCPShortlistSource).Scan(&f.Body, &f.Digest, &f.GeneratedAt, &f.FetchedAt, &f.AttemptAt, &f.LastError)
+	err := row.Scan(&f.Body, &f.Digest, &f.GeneratedAt, &f.FetchedAt, &f.AttemptAt, &f.LastError, &f.VerifiedDigest)
+	return f, err
+}
+
+func (s *SQL) GetMCPShortlistFetch(ctx context.Context) (MCPShortlistFetch, bool, error) {
+	f, err := scanMCPShortlist(s.db.QueryRowContext(ctx,
+		`SELECT `+mcpShortlistCols+` FROM mcp_shortlist_fetch WHERE id=?`, MCPShortlistSource))
 	if errors.Is(err, sql.ErrNoRows) {
 		return MCPShortlistFetch{}, false, nil
 	}
@@ -191,17 +206,16 @@ func (s *SQL) lockMCPShortlistFetch(ctx context.Context) (*sqlTx, MCPShortlistFe
 	if s.dialect == "postgres" {
 		lock = " FOR UPDATE"
 	}
-	var f MCPShortlistFetch
-	if err := tx.QueryRowContext(ctx,
-		`SELECT body, digest, generated_at, fetched_at, attempt_at, last_error FROM mcp_shortlist_fetch WHERE id=?`+lock,
-		MCPShortlistSource).Scan(&f.Body, &f.Digest, &f.GeneratedAt, &f.FetchedAt, &f.AttemptAt, &f.LastError); err != nil {
+	f, err := scanMCPShortlist(tx.QueryRowContext(ctx,
+		`SELECT `+mcpShortlistCols+` FROM mcp_shortlist_fetch WHERE id=?`+lock, MCPShortlistSource))
+	if err != nil {
 		tx.Rollback()
 		return nil, MCPShortlistFetch{}, err
 	}
 	return tx, f, nil
 }
 
-func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64) (MCPShortlistOutcome, error) {
+func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, generatedAt, attemptAt int64, verified bool) (MCPShortlistOutcome, error) {
 	tx, f, err := s.lockMCPShortlistFetch(ctx)
 	if err != nil {
 		return 0, err
@@ -210,14 +224,24 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 	var out MCPShortlistOutcome
 	result := ""
 	switch {
-	case f.Digest == "" || generatedAt > f.GeneratedAt:
-		out = MCPShortlistStored
-		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt = body, digest, generatedAt, attemptAt
-	case generatedAt < f.GeneratedAt:
+	case f.Digest != "" && generatedAt < f.GeneratedAt:
 		out = MCPShortlistOlder
 		result = MCPShortlistNotNewerCode
+	case f.Digest == "" || generatedAt > f.GeneratedAt || (verified && f.VerifiedDigest != f.Digest):
+		out = MCPShortlistStored
+		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt = body, digest, generatedAt, attemptAt
+		f.VerifiedDigest = ""
+		if verified {
+			f.VerifiedDigest = digest
+		}
 	case digest == f.Digest:
 		out = MCPShortlistSame
+		if attemptAt >= f.AttemptAt {
+			f.VerifiedDigest = ""
+			if verified {
+				f.VerifiedDigest = digest
+			}
+		}
 	default:
 		out = MCPShortlistConflict
 		result = MCPShortlistConflictCode
@@ -226,8 +250,8 @@ func (s *SQL) RecordMCPShortlistFetch(ctx context.Context, body, digest string, 
 		f.AttemptAt, f.LastError = attemptAt, result
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE mcp_shortlist_fetch SET body=?, digest=?, generated_at=?, fetched_at=?, attempt_at=?, last_error=? WHERE id=?`,
-		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt, f.AttemptAt, f.LastError, MCPShortlistSource); err != nil {
+		`UPDATE mcp_shortlist_fetch SET body=?, digest=?, generated_at=?, fetched_at=?, attempt_at=?, last_error=?, verified_digest=? WHERE id=?`,
+		f.Body, f.Digest, f.GeneratedAt, f.FetchedAt, f.AttemptAt, f.LastError, f.VerifiedDigest, MCPShortlistSource); err != nil {
 		return 0, err
 	}
 	return out, tx.Commit()
@@ -307,7 +331,7 @@ func (s *SQL) GetTenantMCPFeatured(ctx context.Context, tenantID string) (MCPFea
 	return h, out, tx.Commit()
 }
 
-func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto bool, head MCPFeaturedHead, rows []MCPFeaturedRemoteRow, audit AuditLog) error {
+func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string, auto, requireVerified bool, head MCPFeaturedHead, rows []MCPFeaturedRemoteRow, audit AuditLog) error {
 	if head.Digest == "" {
 		return errors.New("store: a featured list without a digest")
 	}
@@ -351,13 +375,14 @@ func (s *SQL) ApplyTenantMCPFeatured(ctx context.Context, tenantID, base string,
 	if s.dialect == "postgres" {
 		lock = " FOR SHARE"
 	}
-	var copyDigest string
-	switch err := tx.QueryRowContext(ctx, `SELECT digest FROM mcp_shortlist_fetch WHERE id=?`+lock, MCPShortlistSource).Scan(&copyDigest); {
+	var copy MCPShortlistFetch
+	switch err := tx.QueryRowContext(ctx, `SELECT digest, last_error, verified_digest FROM mcp_shortlist_fetch WHERE id=?`+lock,
+		MCPShortlistSource).Scan(&copy.Digest, &copy.LastError, &copy.VerifiedDigest); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return err
 	}
-	if copyDigest != head.Digest {
+	if copy.Digest != head.Digest || !copy.CanApply(requireVerified) {
 		return ErrMCPFeaturedPublicationMoved
 	}
 	if _, err := tx.ExecContext(ctx,

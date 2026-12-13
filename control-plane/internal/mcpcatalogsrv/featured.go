@@ -39,7 +39,7 @@ const (
 	// a slow step never leaves the next without time: taking the lease, the upstream read, and
 	// recording its outcome.
 	featuredLeaseBudget  = 10 * time.Second
-	featuredFetchBudget  = time.Minute
+	featuredFetchBudget  = 65 * time.Second
 	featuredRecordBudget = 10 * time.Second
 	// featuredAutoActor is the audit row's actor of an automatic apply.
 	featuredAutoActor = "mcp-catalog-featured"
@@ -69,7 +69,8 @@ type Featured struct {
 	now      func() time.Time
 	versions *versionCache
 	// fetchBudget is featuredFetchBudget; tests shorten it.
-	fetchBudget time.Duration
+	fetchBudget     time.Duration
+	requireVerified bool
 
 	// life is the service's lifetime: every upstream read and the writes that record it derive
 	// from it, never from a caller, so an admin or member who leaves cancels nothing, and
@@ -120,7 +121,9 @@ func NewFeatured(st store.Store, cat Catalog) *Featured {
 	if cat == nil || !ok {
 		return nil
 	}
-	return newFeatured(st, src, cat.Version, time.Now)
+	f := newFeatured(st, src, cat.Version, time.Now)
+	f.requireVerified = mcpcatalog.ShortlistVerificationRequired()
+	return f
 }
 
 func newFeatured(st featuredStore, src shortlistSource,
@@ -196,7 +199,7 @@ func (f *Featured) tick(ctx context.Context) {
 		log.Printf("mcp catalog featured: %v", err)
 		return
 	}
-	if fetchDue(c, found, f.now()) {
+	if fetchDue(c, found, f.now(), f.requireVerified) {
 		if _, err := f.fetch(ctx, true); err != nil {
 			log.Printf("mcp catalog featured: fetch: %v", err)
 		}
@@ -209,13 +212,16 @@ func (f *Featured) tick(ctx context.Context) {
 
 // fetchDue: no attempt yet, a success older than featuredFetchEvery, or a failure older than
 // featuredRetryAfter.
-func fetchDue(c store.MCPShortlistFetch, found bool, now time.Time) bool {
+func fetchDue(c store.MCPShortlistFetch, found bool, now time.Time, requireVerified bool) bool {
 	if !found || c.AttemptAt == 0 {
 		return true
 	}
 	wait := featuredFetchEvery
 	if c.LastError != "" {
 		wait = featuredRetryAfter
+	} else if requireVerified && c.Digest != "" && !c.CanApply(true) {
+		// A copy from before verification was enabled cannot satisfy a scheduled read.
+		return true
 	}
 	return now.Sub(time.UnixMilli(c.AttemptAt)) >= wait
 }
@@ -232,8 +238,8 @@ func lastGood(c store.MCPShortlistFetch) int64 {
 }
 
 // freshUntil is when a take-in may check a confirmed copy again.
-func freshUntil(c store.MCPShortlistFetch) time.Time {
-	if c.Digest == "" {
+func freshUntil(c store.MCPShortlistFetch, requireVerified bool) time.Time {
+	if !c.CanApply(requireVerified) {
 		return time.Time{}
 	}
 	return time.UnixMilli(lastGood(c)).UTC().Add(featuredTakeInFresh)
@@ -264,7 +270,7 @@ func (f *Featured) TakeIn(ctx context.Context) (fetched bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if f.now().Before(freshUntil(c)) {
+	if f.now().Before(freshUntil(c, f.requireVerified)) {
 		return false, nil
 	}
 	return f.fetch(ctx, false)
@@ -317,7 +323,7 @@ func (f *Featured) fetch(ctx context.Context, waitForFlight bool) (fetched bool,
 	// Record the lease's start so another Control Plane can match the attempt using the same clock.
 	attemptAt := expires.Add(-featuredFetchGap).UnixMilli()
 	rctx, rcancel := context.WithTimeout(base, f.fetchBudget)
-	l, body, digest, ferr := f.read(rctx, f.now())
+	l, body, digest, verified, ferr := f.read(rctx, f.now())
 	rcancel()
 	wctx, wcancel := context.WithTimeout(base, featuredRecordBudget)
 	defer wcancel()
@@ -326,7 +332,7 @@ func (f *Featured) fetch(ctx context.Context, waitForFlight bool) (fetched bool,
 		log.Printf("mcp catalog featured: shortlist: %s", code)
 		return true, f.st.RecordMCPShortlistFetchFailure(wctx, attemptAt, code)
 	}
-	out, err := f.st.RecordMCPShortlistFetch(wctx, body, digest, l.GeneratedAt.UnixMilli(), attemptAt)
+	out, err := f.st.RecordMCPShortlistFetch(wctx, body, digest, l.GeneratedAt.UnixMilli(), attemptAt, verified)
 	if err != nil {
 		return true, err
 	}
@@ -341,34 +347,37 @@ func (f *Featured) fetch(ctx context.Context, waitForFlight bool) (fetched bool,
 }
 
 // read fetches and checks one publication, returning it as the copy keeps it.
-func (f *Featured) read(ctx context.Context, attempt time.Time) (mcpcatalog.FeaturedList, string, string, error) {
+func (f *Featured) read(ctx context.Context, attempt time.Time) (mcpcatalog.FeaturedList, string, string, bool, error) {
 	s, err := f.src.Shortlist(ctx)
 	if err != nil {
-		return mcpcatalog.FeaturedList{}, "", "", err
+		return mcpcatalog.FeaturedList{}, "", "", false, err
+	}
+	if f.requireVerified && !s.Verified {
+		return mcpcatalog.FeaturedList{}, "", "", false, mcpcatalog.ErrShortlistUnverified
 	}
 	// Only the clock is checked here: the copy orders publications itself (RecordMCPShortlistFetch).
 	if err := s.CheckNewer(time.Time{}, attempt); err != nil {
-		return mcpcatalog.FeaturedList{}, "", "", err
+		return mcpcatalog.FeaturedList{}, "", "", false, err
 	}
 	l, err := mcpcatalog.FeaturedFrom(s)
 	if err != nil {
-		return mcpcatalog.FeaturedList{}, "", "", err
+		return mcpcatalog.FeaturedList{}, "", "", false, err
 	}
 	body, err := featuredBody(l)
 	if err != nil {
-		return mcpcatalog.FeaturedList{}, "", "", fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
+		return mcpcatalog.FeaturedList{}, "", "", false, fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
 	}
 	digest, err := l.Digest()
 	if err != nil {
-		return mcpcatalog.FeaturedList{}, "", "", fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
+		return mcpcatalog.FeaturedList{}, "", "", false, fmt.Errorf("%w: %v", mcpcatalog.ErrMalformed, err)
 	}
-	return l, body, digest, nil
+	return l, body, digest, s.Verified, nil
 }
 
 // copyList is the deployment's copy as a list, found false before the first stored fetch.
 func (f *Featured) copyList(ctx context.Context) (store.MCPShortlistFetch, mcpcatalog.FeaturedList, bool, error) {
 	c, found, err := f.st.GetMCPShortlistFetch(ctx)
-	if err != nil || !found || c.Digest == "" {
+	if err != nil || !found || !c.CanApply(f.requireVerified) {
 		return c, mcpcatalog.FeaturedList{}, false, err
 	}
 	l, err := featuredFromBody(c.Body, c.Digest)
@@ -417,7 +426,7 @@ func (f *Featured) autoApplyTenant(ctx context.Context, tenantID string, l mcpca
 	at := f.now()
 	head, rows, err := featuredForStore(l, store.MCPFeaturedAuto, at)
 	if err == nil {
-		err = f.st.ApplyTenantMCPFeatured(ctx, tenantID, h.Digest, true, head, rows,
+		err = f.st.ApplyTenantMCPFeatured(ctx, tenantID, h.Digest, true, f.requireVerified, head, rows,
 			featuredApplyAudit(tenantID, tenantID, "system", featuredAutoActor, h, head, len(rows)))
 	}
 	switch {
