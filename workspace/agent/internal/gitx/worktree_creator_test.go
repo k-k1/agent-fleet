@@ -91,20 +91,28 @@ func TestWorktreeCreatorPlaceholderUnreadableAndTombstone(t *testing.T) {
 	}
 	// A record that cannot be read is told apart from none: an empty file stands for a torn write,
 	// a directory in its place for an I/O error.
+	assertUnreadable := func() {
+		t.Helper()
+		if err := RecordWorktreeCreated(wt); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteWorktreeCreator(wt, "sess-b"); err != nil {
+			t.Fatal(err)
+		}
+		if creator, state := ReadWorktreeCreatorState(wt); creator != "" || state != CreatorStateUnreadable {
+			t.Fatalf("existing unreadable marker = %q,%q after writes", creator, state)
+		}
+	}
 	p := worktreeCreatorPath(wt)
 	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, st := ReadWorktreeCreatorState(wt); st != CreatorStateUnreadable {
-		t.Fatalf("empty marker state = %q", st)
-	}
+	assertUnreadable()
 	_ = os.Remove(p)
 	if err := os.Mkdir(p, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, st := ReadWorktreeCreatorState(wt); st != CreatorStateUnreadable {
-		t.Fatalf("unreadable marker state = %q", st)
-	}
+	assertUnreadable()
 	_ = os.Remove(p)
 	// No temp files are left behind by the writes.
 	if m, _ := filepath.Glob(p + ".tmp-*"); len(m) != 0 {
@@ -136,10 +144,13 @@ func TestWorktreeCreatorPlaceholderUnreadableAndTombstone(t *testing.T) {
 	}
 }
 
-func TestWorktreeCreatorPublishesAtomically(t *testing.T) {
+func TestWorktreeCreatorPublishesAtomicallyWithoutHardLinks(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	prevLink := linkWorktreeCreator
+	linkWorktreeCreator = func(_, _ string) error { return syscall.EOPNOTSUPP }
+	t.Cleanup(func() { linkWorktreeCreator = prevLink })
 	for _, tc := range []struct {
 		name       string
 		priorState string
@@ -223,6 +234,25 @@ func TestWorktreeCreatorPublishesAtomically(t *testing.T) {
 				t.Fatalf("temp files after publish: %v, err=%v", tmp, err)
 			}
 		})
+	}
+}
+
+func TestWorktreeCreatorInitialLinkPreservesEarlierPublication(t *testing.T) {
+	p := filepath.Join(t.TempDir(), worktreeCreatorFile)
+	prevLink := linkWorktreeCreator
+	linkWorktreeCreator = func(from, to string) error {
+		// Model a legacy writer that publishes after the new writer checked the path.
+		if err := os.WriteFile(to, []byte("first\n"), 0o600); err != nil {
+			return err
+		}
+		return os.Link(from, to)
+	}
+	t.Cleanup(func() { linkWorktreeCreator = prevLink })
+	if err := publishWorktreeCreator(p, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readCreatorFile(p); !ok || got != "first" {
+		t.Fatalf("creator = %q, readable=%v, want first", got, ok)
 	}
 }
 

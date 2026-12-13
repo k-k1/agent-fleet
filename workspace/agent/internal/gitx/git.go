@@ -211,7 +211,11 @@ func worktreeCreatorPath(dir string) string {
 	return filepath.Join(filepath.Dir(id), worktreeCreatorFile)
 }
 
-var renameWorktreeCreator = os.Rename // Test seam at the point the marker becomes visible.
+// Test seams for the two publication paths.
+var (
+	linkWorktreeCreator   = os.Link
+	renameWorktreeCreator = os.Rename
+)
 
 func publishWorktreeCreator(p, body string) error {
 	// Keep the lock file until Git removes the worktree's metadata. Unlinking it after
@@ -239,20 +243,17 @@ func publishWorktreeCreator(p, body string) error {
 
 	// Both initial publication and upgrading a placeholder need the same writer lock.
 	// A damaged marker still counts as existing and must retain its unreadable state.
-	switch _, err := os.Lstat(p); {
-	case err == nil:
-		if body == worktreeCreatorNone {
+	_, statErr := os.Lstat(p)
+	newMarker := os.IsNotExist(statErr)
+	if !newMarker {
+		if statErr != nil {
+			return statErr
+		}
+		if !canUpgradeWorktreeCreator(p, body) {
 			return nil
 		}
-		if cur, ok := readCreatorFile(p); !ok || cur != worktreeCreatorNone {
-			return nil
-		}
-	case !os.IsNotExist(err):
-		return err
 	}
 
-	// A same-directory rename publishes the whole marker at once, including on filesystems
-	// without hard links. Readers can stay lock-free.
 	tmp, err := os.CreateTemp(filepath.Dir(p), worktreeCreatorFile+".tmp-*")
 	if err != nil {
 		return err
@@ -267,7 +268,33 @@ func publishWorktreeCreator(p, body string) error {
 	if err != nil {
 		return err
 	}
+	if newMarker {
+		// Where hard links are available, even a writer unaware of the lock cannot be
+		// overwritten by an initial publication.
+		err := linkWorktreeCreator(tmp.Name(), p)
+		switch {
+		case err == nil:
+			return nil
+		case os.IsExist(err):
+			if !canUpgradeWorktreeCreator(p, body) {
+				return nil
+			}
+		case errors.Is(err, syscall.EOPNOTSUPP), errors.Is(err, syscall.ENOTSUP),
+			errors.Is(err, syscall.EPERM), errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.EMLINK):
+			// A locked rename publishes the complete marker without a hard link.
+		default:
+			return err
+		}
+	}
 	return renameWorktreeCreator(tmp.Name(), p)
+}
+
+func canUpgradeWorktreeCreator(p, body string) bool {
+	if body == worktreeCreatorNone {
+		return false
+	}
+	cur, ok := readCreatorFile(p)
+	return ok && cur == worktreeCreatorNone
 }
 
 // RecordWorktreeCreated marks the linked worktree at dir as created by a launch with no owning
