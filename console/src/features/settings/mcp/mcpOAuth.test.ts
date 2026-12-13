@@ -92,6 +92,13 @@ describe("safeAuthorizeUrl", () => {
 });
 
 describe("normalizeStatus", () => {
+  it("keeps a nonempty grant generation as an opaque string", () => {
+    expect(normalizeStatus({ state: "connected", grantGeneration: "first-grant" }, "a").grantGeneration).toBe("first-grant");
+    for (const bad of [undefined, null, "", 1]) {
+      expect(normalizeStatus({ state: "connected", grantGeneration: bad }, "a").grantGeneration).toBeUndefined();
+    }
+  });
+
   it("reads an unknown state as not signed in and drops bad fields", () => {
     const s = normalizeStatus({ state: "weird", registration: "magic", scopes: ["a", 3], expiresAt: "soon" }, "mcp-1");
     expect(s.state).toBe("not_signed_in");
@@ -135,11 +142,22 @@ describe("signInFinished", () => {
     expect(signInFinished(null, undefined)).toBe(false);
   });
   it("a re-sign-in needs another grant, whatever the old one carried", () => {
-    expect(signInFinished(c(100), 100)).toBe(false);
-    expect(signInFinished(c(200), 100)).toBe(true);
-    expect(signInFinished(c(200, "cimd"), 100)).toBe(false);
-    // An old grant with no connectedAt starts from 0; a new one always has a time.
-    expect(signInFinished(c(undefined), 0)).toBe(false);
-    expect(signInFinished(c(200), 0)).toBe(true);
+    expect(signInFinished(c(100), c(100))).toBe(false);
+    expect(signInFinished(c(200), c(100))).toBe(true);
+    expect(signInFinished(c(200, "cimd"), c(100))).toBe(false);
+    expect(signInFinished(c(), c())).toBe(false);
+    expect(signInFinished(c(200), c())).toBe(true);
+  });
+  it("distinguishes same-second grants and prefers generations when both are present", () => {
+    const first = { ...c(100), grantGeneration: "first" };
+    const second = { ...c(100), grantGeneration: "second" };
+    expect(signInFinished(first, first)).toBe(false);
+    expect(signInFinished(second, first)).toBe(true);
+    expect(signInFinished({ ...second, pendingRegistration: "cimd" }, first)).toBe(false);
+    expect(signInFinished({ ...first, connectedAt: 200 }, first)).toBe(false);
+    expect(signInFinished(c(100), first)).toBe(false);
+    expect(signInFinished(c(200), first)).toBe(true);
+    expect(signInFinished(second, c(100))).toBe(false);
+    expect(signInFinished(second, c(50))).toBe(true);
   });
 });

@@ -138,9 +138,8 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
 
   const serversRef = useRef(servers);
   serversRef.current = servers;
-  // Started sign-ins: until when they are awaited, and the grant (its connectedAt) the server had
-  // when it was started, to tell a finished sign-in from the old grant still being there.
-  const pending = useRef(new Map<string, { until: number; was?: number }>());
+  // Keep the starting status so later reads can distinguish a new grant from the old one.
+  const pending = useRef(new Map<string, { until: number; was?: OAuthStatus }>());
   const statusesRef = useRef<Record<string, OAuthStatus>>({});
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
@@ -161,10 +160,7 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
 
   const markPending = useCallback(
     (id: string) => {
-      // The grant a re-sign-in starts from; none when the server was not connected (then a connected
-      // status is itself the proof of the new grant).
-      const st = statusesRef.current[id];
-      pending.current.set(id, { until: Date.now() + PENDING_MS, was: st?.state === "connected" ? (st.connectedAt ?? 0) : undefined });
+      pending.current.set(id, { until: Date.now() + PENDING_MS, was: statusesRef.current[id] });
     },
     [],
   );

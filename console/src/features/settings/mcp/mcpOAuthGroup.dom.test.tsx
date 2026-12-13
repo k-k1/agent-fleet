@@ -16,8 +16,9 @@ interface Fake {
   hold: Record<string, Promise<void>>;
   // The next start answers client_id_needed; a PUT of the client waits for this promise.
   startNeedsClient: boolean;
-  // The grant's connectedAt, a sign-in the Agent still holds, and ids whose status read throws.
+  // The stored grant, a sign-in the Agent still holds, and ids whose status read throws.
   connectedAt: number;
+  grantGeneration?: string;
   pendingReg: boolean;
   throwFor: string[];
   // The last refusal per server id, and the answer of a connection test.
@@ -57,6 +58,7 @@ const statusOf = (id: string) => {
     stepUpScope: covered ? asked : "s:new",
     scopes: fake.scopes ?? ["s:a"],
     connectedAt: fake.connectedAt,
+    grantGeneration: fake.grantGeneration,
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
     issuer: "https://as.example.com",
     grantGroup: group,
@@ -638,15 +640,16 @@ describe("round 3", () => {
     fake.servers = [def("a")];
     fake.granted = true;
     fake.covers = ["a"];
+    fake.grantGeneration = "first";
     // The harness stands in for the tab: it holds the board and records the notices.
     let board!: ReturnType<typeof useOAuthBoardState>;
-    const noticed: number[] = [];
+    const finished: boolean[] = [];
     function Harness() {
       board = useOAuthBoardState(fake.servers.map(wire) as never, true);
       return null;
     }
     await mount(<Harness />);
-    board.onNotice((_n, all) => noticed.push(all.a?.connectedAt ?? -1));
+    board.onNotice((_notice, _statuses, done) => finished.push(done));
     await act(async () => board.markPending("a"));
     // A re-sign-in is under way: the Agent reports the old grant and the held sign-in. Focusing the
     // Console reads it and must not end the wait.
@@ -654,10 +657,13 @@ describe("round 3", () => {
     await returnToTab();
     // It finishes: a new grant, nothing held. The notice is acted on and judged by the new grant.
     fake.pendingReg = false;
-    fake.connectedAt = 2;
+    fake.grantGeneration = "second";
     await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
     await settle();
-    expect(noticed).toEqual([2]);
+    expect(finished).toEqual([true]);
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(finished).toEqual([true]);
   });
 
   it("a status read that throws is that server's own error; the others still arrive", async () => {

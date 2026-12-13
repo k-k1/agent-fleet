@@ -45,6 +45,7 @@ export interface OAuthStatus {
   scopes?: string[];
   expiresAt?: number; // unix seconds; 0/absent = the server did not say
   connectedAt?: number;
+  grantGeneration?: string;
   stepUpScope?: string;
   // The grant was not made for this server as it is now (ADR 0146 decision 4): a shared sign-in it
   // joined later, another URL, or scopes the sign-in did not ask for. The missing scopes, if any,
@@ -64,16 +65,16 @@ export interface OAuthStatus {
   pendingRegistration?: OAuthRegistration;
 }
 
-// signInFinished: the status shows a sign-in that has ended, as opposed to the grant it started from.
-// A re-sign-in begun from a connected server reads "connected" the whole time (the old grant stays
-// until the new one is stored), so "connected" alone proves nothing: the grant must be another one
-// (`was` is the connectedAt it started with, 0 for a connected grant that carries none; undefined when
-// it started from no grant) and the Agent must no longer hold the started sign-in. A new grant always
-// has a connectedAt, so a missing one on either side reads as 0 and still differs. (It is a time in
-// seconds, not a generation: a second consent finished within the same second as the first would not
-// be told apart, which a person cannot produce.)
-export function signInFinished(st: Pick<OAuthStatus, "state" | "pendingRegistration" | "connectedAt"> | null | undefined, was?: number): boolean {
-  return st?.state === "connected" && !st.pendingRegistration && (was === undefined || (st.connectedAt ?? 0) !== was);
+type SignInStatus = Pick<OAuthStatus, "state" | "pendingRegistration" | "connectedAt" | "grantGeneration">;
+
+// The old grant stays connected while a re-sign-in runs. Once the Agent stops holding the attempt,
+// compare the generation with the starting grant, falling back to timestamps for older Agents.
+export function signInFinished(st: SignInStatus | null | undefined, was?: SignInStatus | null): boolean {
+  if (st?.state !== "connected" || st.pendingRegistration) return false;
+  if (was?.state !== "connected") return true;
+  return st.grantGeneration && was.grantGeneration
+    ? st.grantGeneration !== was.grantGeneration
+    : (st.connectedAt ?? 0) !== (was.connectedAt ?? 0);
 }
 
 export const asRegistration = (v: unknown): OAuthRegistration | undefined =>
@@ -91,6 +92,7 @@ export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
     scopes: Array.isArray(raw?.scopes) ? (raw.scopes as unknown[]).filter((x): x is string => typeof x === "string") : undefined,
     expiresAt: typeof raw?.expiresAt === "number" ? raw.expiresAt : undefined,
     connectedAt: typeof raw?.connectedAt === "number" ? raw.connectedAt : undefined,
+    grantGeneration: typeof raw?.grantGeneration === "string" && raw.grantGeneration !== "" ? raw.grantGeneration : undefined,
     stepUpScope: typeof raw?.stepUpScope === "string" ? raw.stepUpScope : undefined,
     setChange: raw?.setChange === true,
     sharedWith: Array.isArray(raw?.sharedWith)
