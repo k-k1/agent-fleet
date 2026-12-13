@@ -561,6 +561,56 @@ func TestRepoListCachesLocalConfigIncludes(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("github", "main", 0, "same")
+
+	absolute := filepath.Join(t.TempDir(), "shared.cfg")
+	mustGit(t, d, "config", "include.path", absolute)
+	writeFile(t, absolute, "[url \"https://gitlab.com/\"]\n\tinsteadOf = https://github.com/\n"+
+		"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/review\n")
+	check("gitlab", "origin/review", 1, "contained")
+	checkWarm("gitlab", "origin/review", 1, "contained")
+	writeFile(t, absolute, "[url \"https://bitbucket.org/\"]\n\tinsteadOf = https://github.com/\n"+
+		"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+	check("bitbucket", "origin/main", 0, "same")
+
+	mustGit(t, d, "checkout", "--detach")
+	check("bitbucket", "(detached)", 0, "same")
+	checkWarm("bitbucket", "(detached)", 0, "same")
+}
+
+func TestRepoCacheComputesLocalIncludesWithLegacyRemotesLive(t *testing.T) {
+	for _, tc := range []struct{ name, initial, changed string }{
+		{"branches", "https://gitlab.com/acme/one.git\n", "https://bitbucket.org/acme/one.git\n"},
+		{"remotes", "URL: https://gitlab.com/acme/one.git\n", "URL: https://bitbucket.org/acme/one.git\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			mustGit(t, d, "remote", "remove", "origin")
+			mustGit(t, d, "config", "include.path", "extra.cfg")
+			writeFile(t, filepath.Join(d, ".git", "extra.cfg"), "[user]\n\tname = Local Fixture\n")
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 1), max: 1}
+
+			c.inspect(d, f.global)
+			before := count()
+			if _, id := c.inspect(d, f.global); id.provider != "" || count() != before {
+				t.Fatalf("warm list with no remote: provider = %q, Git processes = %d", id.provider, count()-before)
+			}
+			path := filepath.Join(d, ".git", tc.name, "origin")
+			writeFile(t, path, tc.initial)
+			if _, id := c.inspect(d, f.global); id.provider != "gitlab" {
+				t.Fatalf("provider after creating legacy remote = %q, want gitlab", id.provider)
+			}
+			before = count()
+			if _, id := c.inspect(d, f.global); id.provider != "gitlab" || count() == before {
+				t.Fatalf("warm list with legacy remote: provider = %q, Git processes = %d", id.provider, count()-before)
+			}
+			writeFile(t, path, tc.changed)
+			if _, id := c.inspect(d, f.global); id.provider != "bitbucket" {
+				t.Fatalf("provider after editing legacy remote = %q, want bitbucket", id.provider)
+			}
+		})
+	}
 }
 
 func TestRepoConfigFingerprintLeavesUnresolvedIncludesLive(t *testing.T) {
@@ -573,12 +623,20 @@ func TestRepoConfigFingerprintLeavesUnresolvedIncludesLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "extensions.cfg"), "[extensions]\n\tworktreeConfig = true\n")
+	writeFile(t, filepath.Join(dir, "nested.cfg"), "[includeIf \"onbranch:main\"]\n\tpath = extra.cfg\n")
 	for _, tc := range []struct{ name, config string }{
 		{"inline", "[include] path = extra.cfg\n"},
 		{"cycle", "[include]\n\tpath = config\n"},
 		{"nonregular", "[include]\n\tpath = pipe.cfg\n"},
 		{"lookup error", "[include]\n\tpath = loop.cfg\n"},
 		{"worktree config", "[include]\n\tpath = extensions.cfg\n"},
+		{"home expansion", "[include]\n\tpath = ~/extra.cfg\n"},
+		{"prefix expansion", "[include]\n\tpath = %(prefix)/extra.cfg\n"},
+		{"path qualifier", "[include]\n\tpath = :(optional)extra.cfg\n"},
+		{"conditional in nested file", "[include]\n\tpath = nested.cfg\n"},
+		{"continuation", "[include]\n\tpath = extra\\\n.cfg\n"},
+		{"NUL", "[include]\n\tpath = extra\x00.cfg\n"},
+		{"too many files", "[include]\n" + strings.Repeat("\tpath = missing.cfg\n", maxRepoConfigFiles)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFile(t, cfg, tc.config)
@@ -587,6 +645,11 @@ func TestRepoConfigFingerprintLeavesUnresolvedIncludesLive(t *testing.T) {
 				t.Error("fingerprint accepted an unresolved include")
 			}
 		})
+	}
+	writeFile(t, cfg, "[include]\n\tpath = extra.cfg\n")
+	writeFile(t, filepath.Join(dir, "remotes"), "regular file\n")
+	if _, _, ok := repoConfigFingerprint(&fingerprint{}, dir, dir); ok {
+		t.Error("fingerprint accepted a legacy remote directory replaced by a file")
 	}
 }
 
