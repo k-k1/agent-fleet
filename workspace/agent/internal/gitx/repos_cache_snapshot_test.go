@@ -116,7 +116,7 @@ func TestSnapshotIdentNotCachedAcrossAnEdit(t *testing.T) {
 }
 
 // The global config here is one the fingerprint can follow (insteadOf, no [branch]), so the
-// integration slot is cacheable and only the snapshotCurrent guard keeps a result computed
+// integration slot is cacheable and only the configCurrent guard keeps a result computed
 // from the old snapshot out of it.
 func TestSnapshotIntegrationNotCachedAcrossAnEdit(t *testing.T) {
 	home := isolateGlobalConfig(t)
@@ -129,8 +129,8 @@ func TestSnapshotIntegrationNotCachedAcrossAnEdit(t *testing.T) {
 		c := newTestCache()
 		g := globalConfigPaths()
 		defer g.done()
-		if !g.simple || g.statusEnv == nil {
-			t.Fatalf("setup: simple=%v snapshot=%v, want a cacheable config with a snapshot", g.simple, g.statusEnv != nil)
+		if !g.followable || g.statusEnv == nil {
+			t.Fatalf("setup: followable=%v snapshot=%v, want a cacheable config with a snapshot", g.followable, g.statusEnv != nil)
 		}
 		if edit {
 			writeFile(t, cfg, "[user]\n\tname = x\n")

@@ -95,15 +95,18 @@ func (f *fingerprint) add(path string) {
 	f.record(path, sigOf(path))
 }
 
+func (f *fingerprint) watchRegular(path string) bool {
+	fi, err := os.Stat(path)
+	if (err != nil && !errors.Is(err, fs.ErrNotExist)) || (fi != nil && !fi.Mode().IsRegular()) {
+		return false
+	}
+	f.record(path, fileSig{fi: fi})
+	return true
+}
+
 func (f *fingerprint) record(path string, sig fileSig) {
 	f.paths = append(f.paths, path)
 	f.sigs = append(f.sigs, sig)
-}
-
-// addPath records a path without a signature: the path itself is what is compared. For a
-// directory whose own mtime moves with every file created inside it (a common git dir).
-func (f *fingerprint) addPath(path string) {
-	f.record(path, fileSig{})
 }
 
 func (a fingerprint) equal(b fingerprint) bool {
@@ -118,21 +121,18 @@ func (a fingerprint) equal(b fingerprint) bool {
 	return true
 }
 
-// gitGlobals is the git configuration outside the repository. simple=false means something
-// there (an include, a [branch] section, environment-injected config) can change what a
-// repository reports in a way the fingerprint does not follow, so no copy is cached.
+// gitGlobals holds the shared config fingerprint for one listing. When the global
+// config can supply tracking settings, Git must resolve the upstream in each copy.
 type gitGlobals struct {
-	paths  []string
-	simple bool
+	fp           fingerprint
+	followable   bool
+	needsMapping bool
 	// statusEnv points the poll's `git status` at a local snapshot of the global config
 	// (global_snapshot.go); nil means git reads the real files.
 	statusEnv []string
 	// releaseSnapshot gives the snapshot back; call it through done once every git that
 	// used statusEnv has exited.
 	releaseSnapshot func()
-	// readSigs are the signatures of paths taken just before they were read for the
-	// snapshot. A status run through the snapshot is cached only while they still hold.
-	readSigs []fileSig
 }
 
 // done releases what globalConfigPaths took. Safe to call on any gitGlobals.
@@ -142,15 +142,11 @@ func (g gitGlobals) done() {
 	}
 }
 
-// snapshotCurrent reports whether the global config still is what statusEnv's snapshot was
-// made from. Without it, an edit landing between this request's read and its status run
-// would cache the old config's answer under the new config's fingerprint.
-func (g gitGlobals) snapshotCurrent() bool {
-	if g.statusEnv == nil {
-		return true
-	}
-	for i, p := range g.paths {
-		if !sigOf(p).equal(g.readSigs[i]) {
+// configCurrent checks that Git ran with the config whose include graph we read.
+func (g gitGlobals) configCurrent() bool {
+	for i, p := range g.fp.paths {
+		fi, err := os.Stat(p)
+		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || !(fileSig{fi: fi}).equal(g.fp.sigs[i]) {
 			return false
 		}
 	}
@@ -161,50 +157,53 @@ func (g gitGlobals) snapshotCurrent() bool {
 // on the result after its last git has run. url.<base>.insteadOf
 // there rewrites `remote get-url`, so their signatures are part of every fingerprint.
 func globalConfigPaths() gitGlobals {
-	g := gitGlobals{simple: os.Getenv("GIT_CONFIG_COUNT") == "" && os.Getenv("GIT_CONFIG_PARAMETERS") == "" &&
-		os.Getenv("GIT_CONFIG_SYSTEM") == "" && os.Getenv("GIT_CONFIG_NOSYSTEM") == ""}
-	if v := os.Getenv("GIT_CONFIG_GLOBAL"); v != "" {
-		g.paths = []string{"/etc/gitconfig", v}
+	g := gitGlobals{followable: true}
+	remaining := maxGitConfigFiles
+	read := func(path string) []byte {
+		if !filepath.IsAbs(path) {
+			g.followable = false // Relative overrides resolve in each git process's cwd.
+			return nil
+		}
+		body, included, ok := walkGitConfig(&g.fp, path, true, 0, &remaining)
+		g.followable = g.followable && ok
+		lower := strings.ToLower(body)
+		g.needsMapping = g.needsMapping || included || strings.Contains(lower, "[branch") || strings.Contains(lower, "[remote")
+		return []byte(body)
+	}
+	system, set := os.LookupEnv("GIT_CONFIG_SYSTEM")
+	if !set {
+		system = "/etc/gitconfig"
+	}
+	nosystem := os.Getenv("GIT_CONFIG_NOSYSTEM")
+	if system != "" && nosystem == "" {
+		read(system)
+	}
+	if path, set := os.LookupEnv("GIT_CONFIG_GLOBAL"); set {
+		if path != "" {
+			read(path)
+		}
 	} else {
-		home := homeDir()
-		xdg := os.Getenv("XDG_CONFIG_HOME")
-		if xdg == "" {
-			xdg = filepath.Join(home, ".config")
+		homePath := homeDir()
+		if !filepath.IsAbs(homePath) {
+			return gitGlobals{}
 		}
-		g.paths = []string{"/etc/gitconfig", filepath.Join(home, ".gitconfig"), filepath.Join(xdg, "git", "config")}
-	}
-	read := map[string][]byte{}
-	g.readSigs = make([]fileSig, len(g.paths))
-	for i, p := range g.paths {
-		g.readSigs[i] = sigOf(p) // taken before the read: an edit in between reads as a change
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
+		xdgDir := os.Getenv("XDG_CONFIG_HOME")
+		if xdgDir == "" {
+			xdgDir = homePath + "/.config"
 		}
-		read[p] = b
-		if !configFollowable(string(b), true) {
-			g.simple = false
-		}
-	}
-	// Set at all, even to "", means the user chose the global config: leave it to git.
-	if _, set := os.LookupEnv("GIT_CONFIG_GLOBAL"); !set {
-		xdg, home := read[g.paths[2]], read[g.paths[1]]
-		if snapshotAllowed(xdg, home) {
+		xdg, home := read(xdgDir+"/git/config"), read(homePath+"/.gitconfig")
+		if g.followable && snapshotAllowed(xdg, home) {
 			g.statusEnv, g.releaseSnapshot = listGlobalSnapshot.env(xdg, home)
 		}
 	}
+	// These overrides can suppress or inject config outside the file graph above.
+	g.followable = g.followable && nosystem == "" && os.Getenv("GIT_CONFIG_COUNT") == "" && os.Getenv("GIT_CONFIG_PARAMETERS") == ""
 	return g
 }
 
-// configFollowable reports whether the fingerprint can follow what this config text says.
-// An include pulls in files it does not watch; a global [branch] or [remote] section would name an
-// upstream or fetch refspec the repo config does not; refstorage changes where refs live.
-func configFollowable(text string, global bool) bool {
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "[include") || strings.Contains(lower, "refstorage") || strings.Contains(lower, "worktreeconfig") {
-		return false
-	}
-	return !global || !(strings.Contains(lower, "[branch") || strings.Contains(lower, "[remote"))
+func (g gitGlobals) addTo(fp *fingerprint) {
+	fp.paths = append(fp.paths, g.fp.paths...)
+	fp.sigs = append(fp.sigs, g.fp.sigs...)
 }
 
 // gitLocation resolves where a working copy keeps its git data. gitDir holds HEAD and the
@@ -216,62 +215,67 @@ func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	if fi.IsDir() {
-		return marker, marker, true
-	}
-	body, err := os.ReadFile(marker)
-	if err != nil {
-		return "", "", false
-	}
-	gitDir = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(body)), "gitdir:"))
-	if gitDir == "" {
-		return "", "", false
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(dir, gitDir)
-	}
-	gitDir = filepath.Clean(gitDir)
-	commonDir = gitDir
-	if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		c := strings.TrimSpace(string(b))
-		if c != "" {
-			if !filepath.IsAbs(c) {
-				c = filepath.Join(gitDir, c)
-			}
-			commonDir = filepath.Clean(c)
+	gitDir = marker
+	if !fi.IsDir() {
+		if gitDir, ok = gitfileDir(dir); !ok {
+			return "", "", false
 		}
 	}
-	return gitDir, commonDir, true
+	common := filepath.Join(gitDir, "commondir")
+	if _, err := os.Lstat(common); errors.Is(err, fs.ErrNotExist) {
+		return gitDir, gitDir, true
+	} else if err != nil {
+		return "", "", false
+	}
+	body, ok := readSmallRegular(common, smallFileMax)
+	target := strings.TrimRight(string(body), "\r\n")
+	if !ok || target == "" || strings.ContainsRune(target, 0) {
+		return "", "", false
+	}
+	commonDir, ok = physicalFrom(gitDir, target)
+	return gitDir, commonDir, ok
 }
 
 // upstreamRef names the ref file a branch's ahead/behind is measured against, from the
 // repository config text. "" means "no upstream" (nothing to watch). ok=false means the
 // mapping cannot be inferred from the config text.
 func upstreamRef(config, branch string) (ref string, ok bool) {
-	if !configFollowable(config, false) {
+	lower := strings.ToLower(config)
+	if strings.Contains(lower, "[include") || unsupportedConfigLayout(lower) {
 		return "", false
 	}
 	var section, sub, remote, merge string
 	fetchOK := true
-	for _, raw := range strings.Split(config, "\n") {
+	for _, raw := range strings.Split(strings.TrimPrefix(config, "\ufeff"), "\n") {
 		line := strings.TrimSpace(raw)
+		if strings.HasSuffix(line, `\`) || strings.ContainsRune(line, 0) {
+			return "", false
+		}
 		if strings.HasPrefix(line, "[") {
-			section, sub = parseSectionHeader(line)
+			header := configHeader.FindStringSubmatch(line)
+			if header == nil || strings.Contains(header[1], ".") || strings.Contains(header[2], `\`) {
+				return "", false
+			}
+			section, sub = strings.ToLower(header[1]), header[2]
 			continue
 		}
-		k, v, found := strings.Cut(line, "=")
-		if !found {
-			continue
-		}
-		k, v = strings.ToLower(strings.TrimSpace(k)), strings.Trim(strings.TrimSpace(v), `"`)
+		k, rawValue, _ := strings.Cut(line, "=")
+		k = strings.ToLower(strings.TrimSpace(k))
 		switch {
 		case section == "branch" && sub == branch && k == "remote":
-			remote = v
+			if remote, ok = simpleConfigValue(rawValue); !ok {
+				return "", false
+			}
 		case section == "branch" && sub == branch && k == "merge":
-			merge = v
+			if merge != "" { // Git uses the first merge entry for ahead/behind.
+				return "", false
+			}
+			if merge, ok = simpleConfigValue(rawValue); !ok {
+				return "", false
+			}
 		case section == "remote" && k == "fetch":
 			// Only the default mapping puts refs/heads/x of remote r at refs/remotes/r/x.
-			if v != "+refs/heads/*:refs/remotes/"+sub+"/*" {
+			if v, ok := simpleConfigValue(rawValue); !ok || v != "+refs/heads/*:refs/remotes/"+sub+"/*" {
 				fetchOK = false
 			}
 		}
@@ -288,33 +292,29 @@ func upstreamRef(config, branch string) (ref string, ok bool) {
 	return "refs/remotes/" + remote + "/" + strings.TrimPrefix(merge, "refs/heads/"), true
 }
 
-// parseSectionHeader splits `[branch "x"]` into ("branch", "x"). The section name is
-// case-insensitive in git, the subsection is not.
-func parseSectionHeader(line string) (section, sub string) {
-	line = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
-	name, rest, _ := strings.Cut(line, " ")
-	return strings.ToLower(strings.TrimSpace(name)), strings.Trim(strings.TrimSpace(rest), `"`)
-}
-
 // refsFingerprint covers everything `git status --branch` reads from the repository's
 // metadata. ok=false when the copy cannot be fingerprinted precisely. Integration can
 // pass a nil entry for the parent to look up its entry only if it needs the Git mapping.
 func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals) (fp fingerprint, ok bool) {
+	if !global.followable || !usesRepositoryGitPaths() {
+		return fp, false
+	}
 	gitDir, commonDir, found := gitLocation(dir)
-	if !found || !global.simple {
+	if !found {
 		return fp, false
 	}
 	fp.add(filepath.Join(dir, ".git"))
+	fp.add(filepath.Join(gitDir, "commondir"))
 	head := filepath.Join(gitDir, "HEAD")
 	fp.add(head)
-	fp.add(filepath.Join(gitDir, "index"))
-	fp.add(filepath.Join(gitDir, "config.worktree"))
-	fp.add(filepath.Join(commonDir, "packed-refs"))
-	for _, g := range global.paths {
-		fp.add(g)
+	if !fp.watchRegular(filepath.Join(gitDir, "index")) ||
+		!fp.watchRegular(filepath.Join(gitDir, "config.worktree")) ||
+		!fp.watchRegular(filepath.Join(commonDir, "packed-refs")) {
+		return fp, false
 	}
-	headBody, err := os.ReadFile(head)
-	if err != nil {
+	global.addTo(&fp)
+	headBody, ok := readSmallRegular(head, smallFileMax)
+	if !ok {
 		return fp, false
 	}
 	cfg, included, ok := repoConfigFingerprint(&fp, gitDir, commonDir)
@@ -322,28 +322,35 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 		return fp, false
 	}
 	refName, symbolic := strings.CutPrefix(strings.TrimSpace(string(headBody)), "ref: ")
-	if !symbolic { // detached: HEAD itself carries the commit
-		return fp, true
+	if !symbolic {
+		return fp, isFullSHA(strings.TrimSpace(string(headBody)))
+	}
+	branch, isBranch := strings.CutPrefix(refName, "refs/heads/")
+	if !isBranch || branch == "" || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") {
+		return fp, false
 	}
 	refPath := filepath.Join(commonDir, filepath.FromSlash(refName))
-	fp.add(refPath)
-	if branch, isBranch := strings.CutPrefix(refName, "refs/heads/"); isBranch {
-		if included {
-			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, true)
-		}
-		up, good := upstreamRef(cfg, branch)
-		if !good {
-			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, false)
-		}
-		if up != "" {
-			fp.add(filepath.Join(commonDir, filepath.FromSlash(up)))
-		}
+	if !fp.watchRegular(refPath) {
+		return fp, false
+	}
+	if included || global.needsMapping {
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, true)
+	}
+	up, good := upstreamRef(cfg, branch)
+	if !good {
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, false)
+	}
+	if up != "" {
+		return fp, fp.watchRegular(filepath.Join(commonDir, filepath.FromSlash(up)))
 	}
 	return fp, true
 }
 
 func usesRepositoryGitPaths() bool {
-	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE"} {
+	for _, key := range []string{
+		"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+	} {
 		if _, set := os.LookupEnv(key); set {
 			return false
 		}
@@ -354,7 +361,7 @@ func usesRepositoryGitPaths() bool {
 // mappedRefsFingerprint asks Git to resolve upstreams when includes or fetch refspecs
 // make the local config insufficient. Moving only the destination ref reuses the mapping.
 func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string, allowNoUpstream bool) (fingerprint, bool) {
-	if !usesRepositoryGitPaths() || !directOrPackedRef(refPath) {
+	if !directOrPackedRef(refPath) {
 		return fp, false
 	}
 	if e == nil {
@@ -366,13 +373,13 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 		release := c.gitSlot()
 		out, err := runEnv(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
 		release()
-		if err != nil || !global.snapshotCurrent() {
+		if err != nil || !global.configCurrent() {
 			return fp, false
 		}
 		up, found := strings.CutPrefix(out, refName+"\x00")
 		e.mappedUpstream.set(fp, upstreamMapping{
 			ref:   up,
-			known: found && (up == "" || strings.HasPrefix(up, "refs/remotes/")),
+			known: found && (up == "" || strings.HasPrefix(up, "refs/remotes/") || strings.HasPrefix(up, "refs/heads/")),
 		})
 	}
 	mapping := e.mappedUpstream.val
@@ -384,10 +391,12 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	}
 	// The named ref can be absent and created by a later fetch. A symbolic ref could
 	// move without that file changing, so keep those comparisons live.
-	fp.mappedUpstream = mapping.ref
-	path := filepath.Join(commonDir, filepath.FromSlash(fp.mappedUpstream))
-	fp.add(path)
-	return fp, directOrPackedRef(path)
+	if strings.HasPrefix(mapping.ref, "refs/remotes/") {
+		fp.mappedUpstream = mapping.ref
+	}
+	path := filepath.Join(commonDir, filepath.FromSlash(mapping.ref))
+	ok := fp.watchRegular(path) && directOrPackedRef(path)
+	return fp, ok
 }
 
 func directOrPackedRef(path string) bool {
@@ -405,47 +414,21 @@ func directOrPackedRef(path string) bool {
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
 // createdAt), the repository config, the commondir file, config.worktree and the global configs.
 func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
+	if !global.followable || !usesRepositoryGitPaths() {
+		return fp, false
+	}
 	gitDir, commonDir, found := gitLocation(dir)
-	if !found || !global.simple {
+	if !found {
 		return fp, false
 	}
 	fp.add(filepath.Join(dir, ".git"))
-	// A commondir that names the git dir itself is a plain copy, and one that names another
-	// repository is a worktree: rewriting it in place moves neither .git (a directory) nor the config.
 	fp.add(filepath.Join(gitDir, "commondir"))
-	// ...and where it resolves to: the path it names can run through a link that is re-pointed
-	// without the file changing. Only the resolved path is compared, not its mtime, which moves
-	// whenever a ref is written there and would rerun git for every worktree. One that cannot be
-	// resolved is not remembered.
-	if body, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax); ok {
-		resolved, ok := physicalFrom(gitDir, strings.TrimRight(string(body), "\r\n"))
-		if !ok {
-			return fp, false
-		}
-		fp.addPath(resolved)
-	} else if _, err := os.Lstat(filepath.Join(gitDir, "commondir")); err == nil || !errors.Is(err, fs.ErrNotExist) {
-		return fp, false // present but unreadable, or not even lookable
+	// Parent discovery checks this file in the physical common directory. A pipe or
+	// an unresolvable link there makes it decline the parent, even with the extension disabled.
+	if !fp.watchRegular(filepath.Join(commonDir, "config.worktree")) {
+		return fp, false
 	}
-	// The parent check runs git in the main copy, which reads its config.worktree and is refused
-	// on anything but a regular file; a pipe planted there changes the answer without touching any
-	// other file listed here. The check follows the physical common dir, which can differ from
-	// the lexical one above when the git dir is reached through a link. A file whose state cannot
-	// be told (a self-looping link) is not remembered: its signature would read as "missing".
-	watched := []string{filepath.Join(commonDir, "config.worktree")}
-	if _, physical, linked := linkedGitDirs(dir); linked {
-		if p := filepath.Join(physical, "config.worktree"); p != watched[0] {
-			watched = append(watched, p)
-		}
-	}
-	for _, p := range watched {
-		fp.add(p)
-		if _, err := os.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fp, false
-		}
-	}
-	for _, g := range global.paths {
-		fp.add(g)
-	}
+	global.addTo(&fp)
 	_, _, ok = repoConfigFingerprint(&fp, gitDir, commonDir)
 	return fp, ok
 }
@@ -560,7 +543,7 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 		release := c.gitSlot()
 		id, complete := computeIdent(dir, global.statusEnv)
 		release()
-		if identOK && complete && global.snapshotCurrent() {
+		if identOK && complete && global.configCurrent() {
 			e.ident.set(identFP, id)
 		} else {
 			e.ident = slot[repoIdent]{val: id}
@@ -574,7 +557,7 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 			st.OnRemote, err = headOnRemoteEnv(dir, global.statusEnv)
 		}
 		release()
-		if statusOK && err == nil && global.snapshotCurrent() {
+		if statusOK && err == nil && global.configCurrent() {
 			e.status.set(statusFP, st)
 		} else {
 			e.status = slot[RepoStatus]{val: st}
@@ -728,7 +711,7 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 	// When we asked Git for the mapping, only remember comparisons against that upstream.
 	confirmed := parFP.mappedUpstream == "" ||
 		(r.TargetUpstream && "refs/remotes/"+r.TargetBranch == parFP.mappedUpstream)
-	if ok && confirmed && r.Relation != "unknown" && global.snapshotCurrent() {
+	if ok && confirmed && r.Relation != "unknown" && global.configCurrent() {
 		e.integ.set(fp, r)
 		e.integKey = key
 	} else {

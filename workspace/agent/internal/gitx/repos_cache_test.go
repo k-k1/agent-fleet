@@ -197,6 +197,7 @@ func TestRepoCacheInvalidatesOnGitChanges(t *testing.T) {
 	}
 	// A global insteadOf rewrites what `remote get-url` reports.
 	writeFile(t, filepath.Join(os.Getenv("HOME"), ".gitconfig"), "[url \"https://gitlab.com/\"]\n\tinsteadOf = https://github.com/\n")
+	f.global = globalConfigPaths()
 	f.check(t, d, "global insteadOf")
 	if _, id := listCache.inspect(d, f.global); id.provider != "gitlab" {
 		t.Fatalf("provider = %q after a global insteadOf, want gitlab", id.provider)
@@ -456,6 +457,8 @@ func TestUpstreamRef(t *testing.T) {
 		{"custom refspec", strings.Replace(cfg, "refs/remotes/origin/*", "refs/remotes/o/*", 1), "main", "", false},
 		{"other-case branch", strings.Replace(cfg, `branch "main"`, `branch "Main"`, 1), "main", "", true},
 		{"reftable", cfg + "[extensions]\n\trefStorage = reftable\n", "main", "", false},
+		{"leading BOM", "\ufeff[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n", "main", "refs/remotes/origin/main", true},
+		{"inline comments", "[branch \"main\"] # comment\n\tremote = \"origin\" # remote\n\tmerge = refs/heads/main ; head\n", "main", "refs/remotes/origin/main", true},
 	}
 	for _, c := range cases {
 		got, ok := upstreamRef(c.cfg, c.branch)
@@ -630,13 +633,13 @@ func TestRepoConfigFingerprintLeavesUnresolvedIncludesLive(t *testing.T) {
 		{"nonregular", "[include]\n\tpath = pipe.cfg\n"},
 		{"lookup error", "[include]\n\tpath = loop.cfg\n"},
 		{"worktree config", "[include]\n\tpath = extensions.cfg\n"},
-		{"home expansion", "[include]\n\tpath = ~/extra.cfg\n"},
+		{"named home expansion", "[include]\n\tpath = ~somebody/extra.cfg\n"},
 		{"prefix expansion", "[include]\n\tpath = %(prefix)/extra.cfg\n"},
 		{"path qualifier", "[include]\n\tpath = :(optional)extra.cfg\n"},
 		{"conditional in nested file", "[include]\n\tpath = nested.cfg\n"},
 		{"continuation", "[include]\n\tpath = extra\\\n.cfg\n"},
 		{"NUL", "[include]\n\tpath = extra\x00.cfg\n"},
-		{"too many files", "[include]\n" + strings.Repeat("\tpath = missing.cfg\n", maxRepoConfigFiles)},
+		{"too many files", "[include]\n" + strings.Repeat("\tpath = missing.cfg\n", maxGitConfigFiles)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFile(t, cfg, tc.config)
