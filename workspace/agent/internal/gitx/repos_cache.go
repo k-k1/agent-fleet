@@ -36,7 +36,7 @@ import (
 //
 // A fingerprint is taken BEFORE git runs and stored with the result, so a change that lands
 // while git is running makes the next call recompute instead of pinning an old answer.
-// Anything the fingerprint cannot model (config includes, a non-default fetch refspec, the
+// Anything the fingerprint cannot model (config includes, an unresolved upstream, the
 // reftable ref backend) makes the copy uncacheable: it is computed live every time. When in
 // doubt, answer "recompute".
 const (
@@ -85,8 +85,9 @@ func (a fileSig) equal(b fileSig) bool {
 // fingerprint is the list of files (paths) and their signatures. Paths are part of it: the
 // current branch or its upstream changing names the file to watch differently.
 type fingerprint struct {
-	paths []string
-	sigs  []fileSig
+	paths          []string
+	sigs           []fileSig
+	mappedUpstream string // when Git supplied the upstream path, integration must confirm it
 }
 
 func (f *fingerprint) add(path string) {
@@ -241,7 +242,7 @@ func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
 
 // upstreamRef names the ref file a branch's ahead/behind is measured against, from the
 // repository config text. "" means "no upstream" (nothing to watch). ok=false means the
-// config uses something the fingerprint cannot follow.
+// mapping cannot be inferred from the config text.
 func upstreamRef(config, branch string) (ref string, ok bool) {
 	if !configFollowable(config, false) {
 		return "", false
@@ -292,8 +293,9 @@ func parseSectionHeader(line string) (section, sub string) {
 }
 
 // refsFingerprint covers everything `git status --branch` reads from the repository's
-// metadata. ok=false when the copy cannot be fingerprinted precisely.
-func refsFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
+// metadata. ok=false when the copy cannot be fingerprinted precisely. Integration can
+// pass a nil entry for the parent to look up its entry only if it needs the Git mapping.
+func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	gitDir, commonDir, found := gitLocation(dir)
 	if !found || !global.simple {
 		return fp, false
@@ -319,22 +321,75 @@ func refsFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	}
 	refName, symbolic := strings.CutPrefix(strings.TrimSpace(string(headBody)), "ref: ")
 	if !symbolic { // detached: HEAD itself carries the commit
-		if _, up := upstreamRef(string(cfg), ""); !up {
-			return fp, false
-		}
-		return fp, true
+		return fp, configFollowable(string(cfg), false)
 	}
-	fp.add(filepath.Join(commonDir, filepath.FromSlash(refName)))
+	refPath := filepath.Join(commonDir, filepath.FromSlash(refName))
+	fp.add(refPath)
 	if branch, isBranch := strings.CutPrefix(refName, "refs/heads/"); isBranch {
 		up, good := upstreamRef(string(cfg), branch)
 		if !good {
-			return fp, false
+			if !configFollowable(string(cfg), false) {
+				return fp, false
+			}
+			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath)
 		}
 		if up != "" {
 			fp.add(filepath.Join(commonDir, filepath.FromSlash(up)))
 		}
 	}
 	return fp, true
+}
+
+// mappedRefsFingerprint asks Git to apply its fetch refspec rules. The mapping is
+// reusable when the inputs still match, even if only the destination ref has moved.
+func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string) (fingerprint, bool) {
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE"} {
+		if _, set := os.LookupEnv(key); set {
+			return fp, false
+		}
+	}
+	if !directOrPackedRef(refPath) {
+		return fp, false
+	}
+	if e == nil {
+		e = c.entry(dir)
+	}
+	e.mappingMu.Lock()
+	defer e.mappingMu.Unlock()
+	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
+		release := c.gitSlot()
+		out, err := runEnv(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
+		release()
+		if err != nil || !global.snapshotCurrent() {
+			return fp, false
+		}
+		up, found := strings.CutPrefix(out, refName+"\x00")
+		if !found || !strings.HasPrefix(up, "refs/remotes/") {
+			up = ""
+		}
+		e.mappedUpstream.set(fp, up)
+	}
+	if e.mappedUpstream.val == "" {
+		return fp, false
+	}
+	// The named ref can be absent and created by a later fetch. A symbolic ref could
+	// move without that file changing, so keep those comparisons live.
+	fp.mappedUpstream = e.mappedUpstream.val
+	path := filepath.Join(commonDir, filepath.FromSlash(fp.mappedUpstream))
+	fp.add(path)
+	return fp, directOrPackedRef(path)
+}
+
+func directOrPackedRef(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if !fi.Mode().IsRegular() {
+		return false
+	}
+	body, ok := readSmallRegular(path, 128)
+	return ok && isFullSHA(strings.TrimSpace(string(body)))
 }
 
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
@@ -425,6 +480,9 @@ type copyEntry struct {
 	status   slot[RepoStatus]
 	integ    slot[RepoIntegration]
 	integKey string // parent dir + target label the integration slot was computed for
+	// Integration also consults the parent's mapping while holding its own e.mu.
+	mappingMu      sync.Mutex
+	mappedUpstream slot[string]
 }
 
 type repoCache struct {
@@ -496,12 +554,12 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 			e.ident = slot[repoIdent]{val: id}
 		}
 	}
-	statusFP, statusOK := refsFingerprint(dir, global)
+	statusFP, statusOK := c.refsFingerprint(e, dir, global)
 	if !statusOK || !e.status.fresh(statusFP, maxStatusAge) {
 		release := c.gitSlot()
 		st, err := gitStatusEnv(dir, global.statusEnv)
-		if err == nil && e.ident.val.worktree {
-			st.OnRemote = headOnRemoteEnv(dir, global.statusEnv)
+		if err == nil && e.ident.val.worktree && !st.Unborn {
+			st.OnRemote, err = headOnRemoteEnv(dir, global.statusEnv)
 		}
 		release()
 		if statusOK && err == nil && global.snapshotCurrent() {
@@ -638,8 +696,8 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 	defer e.mu.Unlock()
 
 	var fp fingerprint
-	wtFP, wtOK := refsFingerprint(dir, global)
-	parFP, parOK := refsFingerprint(parentDir, global)
+	wtFP, wtOK := c.refsFingerprint(e, dir, global)
+	parFP, parOK := c.refsFingerprint(nil, parentDir, global)
 	ok := wtOK && parOK
 	if ok {
 		fp = fingerprint{
@@ -654,7 +712,11 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 	release := c.gitSlot()
 	r, _ := worktreeIntegration(parentDir, dir, targetBranch, global.statusEnv)
 	release()
-	if ok && r.Relation != "unknown" && global.snapshotCurrent() { // unknown is also what a failed git run reports
+	// Failure to resolve an upstream can look like a valid parent-HEAD comparison.
+	// When we asked Git for the mapping, only remember comparisons against that upstream.
+	confirmed := parFP.mappedUpstream == "" ||
+		(r.TargetUpstream && "refs/remotes/"+r.TargetBranch == parFP.mappedUpstream)
+	if ok && confirmed && r.Relation != "unknown" && global.snapshotCurrent() {
 		e.integ.set(fp, r)
 		e.integKey = key
 	} else {

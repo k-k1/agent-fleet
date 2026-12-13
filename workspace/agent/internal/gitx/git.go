@@ -555,11 +555,14 @@ type RepoStatus struct {
 // upstream, one tracking a local branch (branch.<b>.remote = "."), and a detached HEAD all
 // read 0. Any error answers false: this is the evidence that deleting the copy loses no
 // commit, so when in doubt it is absent.
-func HeadOnRemote(dir string) bool { return headOnRemoteEnv(dir, nil) }
+func HeadOnRemote(dir string) bool {
+	onRemote, _ := headOnRemoteEnv(dir, nil)
+	return onRemote
+}
 
-func headOnRemoteEnv(dir string, env []string) bool {
+func headOnRemoteEnv(dir string, env []string) (bool, error) {
 	out, err := runEnv(dir, env, "for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/remotes/")
-	return err == nil && strings.TrimSpace(out) != ""
+	return err == nil && strings.TrimSpace(out) != "", err
 }
 
 // GitStatus parses `git status --porcelain=v2 --branch` into a RepoStatus.

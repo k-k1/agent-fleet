@@ -36,6 +36,28 @@ func gitShim(t *testing.T) (count func() int) {
 	}
 }
 
+// failGitMatching rejects a command before it reaches the Git shim or the real Git.
+func failGitMatching(t *testing.T, pattern string) (restore func()) {
+	t.Helper()
+	path := os.Getenv("PATH")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	const script = `#!/bin/sh
+case "$*" in $AF_TEST_GIT_FAIL_GLOB) exit 1;; esac
+exec "$AF_TEST_NEXT_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AF_TEST_GIT_FAIL_GLOB", pattern)
+	t.Setenv("AF_TEST_NEXT_GIT", git)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+	return func() { t.Setenv("PATH", path) }
+}
+
 func mustGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir,
@@ -275,6 +297,136 @@ func TestRepoCacheUncacheableConfigIsComputedLive(t *testing.T) {
 	if count() == b {
 		t.Error("a copy with a config include was served from the cache")
 	}
+}
+
+func TestRepoListCachesCustomFetchRefspec(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	WorkingCopyID(d)
+	WorkingCopyID(wt)
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+	setFetch := func(dst string) {
+		mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/"+dst)
+	}
+	check := func(behind int, target string, upstream bool, relation string) {
+		t.Helper()
+		repos := []Repo{{Name: "copy", Path: d}, {Name: "copy@wt", Path: wt}}
+		fillGitFacts(c, repos, []int{0, 1}, f.global)
+		if repos[0].Behind != behind {
+			t.Errorf("behind = %d, want %d", repos[0].Behind, behind)
+		}
+		i := repos[1].Integration
+		if i == nil || i.TargetBranch != target || i.TargetUpstream != upstream || i.Relation != relation {
+			t.Errorf("integration = %+v, want %s, upstream=%t, %s", i, target, upstream, relation)
+		}
+	}
+	setFetch("origin/main")
+	before := count()
+	check(0, "origin/main", true, "same")
+	if cold := count(); cold == before {
+		t.Fatal("cold list started no git")
+	}
+	before = count()
+	check(0, "origin/main", true, "same")
+	if n := count() - before; n != 0 {
+		t.Errorf("warm list started %d git processes, want 0", n)
+	}
+	// This refspec cannot map branch.main.merge. The status stays live, but Git
+	// need only look for the mapping once while the config is unchanged.
+	mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	c.inspect(d, f.global)
+	before = count()
+	c.inspect(d, f.global)
+	if n := count() - before; n != 1 {
+		t.Errorf("warm status with no mapped upstream started %d Git processes, want 1", n)
+	}
+
+	// Keep origin/main in place. Only the new mapping and then its destination change.
+	setFetch("mirror/tracked")
+	check(0, "main", false, "same")
+	writeFile(t, filepath.Join(f.other, "b.txt"), "b\n")
+	mustGit(t, f.other, "add", "b.txt")
+	mustGit(t, f.other, "commit", "-m", "advance")
+	mustGit(t, f.other, "push", "origin", "HEAD:main")
+	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "main:refs/remotes/mirror/tracked")
+	check(1, "mirror/tracked", true, "contained")
+	before = count()
+	check(1, "mirror/tracked", true, "contained")
+	if n := count() - before; n != 0 {
+		t.Errorf("warm remapped list started %d git processes, want 0", n)
+	}
+
+	// A symbolic destination can move without its own file changing.
+	mustGit(t, d, "symbolic-ref", "refs/remotes/mirror/tracked", "refs/remotes/mirror/target")
+	mustGit(t, d, "update-ref", "refs/remotes/mirror/target", "HEAD")
+	f.check(t, d, "symbolic upstream at HEAD")
+	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "main:refs/remotes/mirror/target")
+	f.check(t, d, "only the symbolic upstream's target moved")
+}
+
+func TestRepoCacheRetriesFailedGitFacts(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+
+	t.Run("fetch mapping", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*for-each-ref*%(upstream)*")
+		if s, _ := c.inspect(d, f.global); s.Branch != "main" {
+			t.Fatalf("expected live status after a failed mapping, got %+v", s)
+		}
+		restore()
+		before := count()
+		c.inspect(d, f.global)
+		if count() == before {
+			t.Fatal("status was cached during the failed mapping lookup")
+		}
+		before = count()
+		c.inspect(d, f.global)
+		if n := count() - before; n != 0 {
+			t.Errorf("warm status after a failed mapping started %d Git processes, want 0", n)
+		}
+	})
+	t.Run("integration target", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*rev-parse*--symbolic-full-name*")
+		if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.TargetBranch != "main" || i.Relation != "same" {
+			t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+		}
+		restore()
+		if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" || i.Relation != "same" {
+			t.Errorf("integration did not recover on the next call: %+v", i)
+		}
+	})
+	t.Run("remote reachability", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*for-each-ref*--contains=HEAD*")
+		if s, id := c.inspect(wt, f.global); !id.worktree || s.OnRemote {
+			t.Fatalf("expected a linked worktree with unconfirmed reachability, got %+v, %+v", s, id)
+		}
+		restore()
+		if s, _ := c.inspect(wt, f.global); !s.OnRemote {
+			t.Errorf("remote reachability did not recover on the next call: %+v", s)
+		}
+	})
+	t.Run("unborn worktree", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		mustGit(t, wt, "symbolic-ref", "HEAD", "refs/heads/temp/unborn")
+		if s, id := c.inspect(wt, f.global); !id.worktree || !s.Unborn || s.OnRemote {
+			t.Fatalf("expected an unborn worktree with no remote commit, got %+v, %+v", s, id)
+		}
+		before := count()
+		c.inspect(wt, f.global)
+		if n := count() - before; n != 0 {
+			t.Errorf("warm status for an unborn worktree started %d Git processes, want 0", n)
+		}
+	})
 }
 
 func TestRepoCacheIsBounded(t *testing.T) {
