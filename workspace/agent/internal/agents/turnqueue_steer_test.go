@@ -80,3 +80,50 @@ func TestRequeuedDeclineDoesNotMarkNextSteer(t *testing.T) {
 		t.Fatalf("restart during the next attempt = %+v", got)
 	}
 }
+
+func TestDeclineIsRecoverableInLiveQueueWhenTokenCannotBeWritten(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	q.Accept(peer("selected"))
+	if _, err := q.ReserveSteer("selected", func(TurnInput) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	path := heldFile(q.name, "selected")
+	parked := path + unconfirmedSteerExt
+	if err := os.Chmod(parked, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(parked, os.O_WRONLY, 0)
+	if err == nil {
+		f.Close()
+		t.Skip("the file mode is not enforced for this user")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.FinishSteer("selected", false, true); !errors.Is(err, ErrQueuedReportDeclined) {
+		t.Fatalf("finish declined steer = %v", err)
+	}
+	sameIDs(t, "live queue", q.Items())
+	if got := q.ParkedSteers(); len(got) != 1 || got[0].State != EntryDeclined {
+		t.Fatalf("live parked reports = %+v, want decline", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fresh := NewTurnQueue(q.name, nil, LedgerAtAccept)
+	fresh.adoptHeld()
+	sameIDs(t, "queue after restart", fresh.Items())
+	if got := fresh.ParkedSteers(); len(got) != 1 || got[0].State != EntryUnconfirmed {
+		t.Fatalf("parked reports after restart = %+v, want unconfirmed", got)
+	}
+	if err := fresh.RequeueDeclinedSteer("selected"); !errors.Is(err, ErrNotQueued) {
+		t.Fatalf("requeue unconfirmed report = %v", err)
+	}
+	if err := q.RequeueDeclinedSteer("selected"); err != nil {
+		t.Fatal(err)
+	}
+	sameIDs(t, "recovered live queue", q.Items(), "selected")
+}

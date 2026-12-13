@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -82,6 +83,7 @@ func handleDeclinedReportRequeue(w http.ResponseWriter, d agents.Driver, meta se
 	case errors.Is(err, agents.ErrAlreadyStarted):
 		httpx.WriteErr(w, http.StatusConflict, "already_started", err.Error())
 	case err != nil:
+		log.Printf("codex managed: requeue declined report %q in %s: %v", req.ID, meta.Name, err)
 		httpx.WriteErr(w, http.StatusConflict, "queued_report_requeue_failed", "the declined report could not return to the queue")
 	default:
 		notePersonAct(meta.Name)
