@@ -302,8 +302,11 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 
 	sc = fresh(func(s *store.Schedule) { s.Enabled, s.NextRun = true, future })
 	later := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
-	if ok, err := st.MoveScheduleTime(ctx, sc.ID, mid, sc.Generation, sc.Spec, sc.NextRun, later, later, now, now); !ok || err != nil {
-		t.Fatalf("move: %v %v", ok, err)
+	moved := sc
+	moved.ID, moved.Spec, moved.NextRun = "sch_new", later, later
+	got, created, err := st.BookLimitResume(ctx, moved, func(s store.Schedule) bool { return s.ID == sc.ID })
+	if err != nil || created || got.ID != sc.ID || got.NextRun != later {
+		t.Fatalf("move: id=%q next_run=%q created=%v err=%v", got.ID, got.NextRun, created, err)
 	}
 	check("a moved time", sc.ID, true)
 
