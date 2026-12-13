@@ -141,6 +141,7 @@ type ScheduleStore interface {
 	// BookLimitResume serializes the lookup and write for a member's target session. matches
 	// identifies an approved booking or a legacy hold the caller can reuse for that target.
 	// It runs under the booking transaction and must not call back into the store.
+	// If all matching bookings become unusable, BookLimitResume returns ErrLimitResumeDue.
 	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool) (booking Schedule, created bool, err error)
 	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
