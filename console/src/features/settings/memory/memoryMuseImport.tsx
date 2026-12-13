@@ -146,8 +146,11 @@ export function MuseImportPanel({ reload, onChanged, onClose }: { reload: number
     personal: tr("mem.mi_scope_personal"),
   };
   const scopeLabel = (s: MuseScope) => scopeNames[s] ?? s;
-  const sourceLabel = (s: MuseImportSource) =>
-    `${scopeLabel(s.scope)}: ${s.target === "user" ? tr("mem.mi_to_user") : (s.project?.display ?? s.dir)} (${s.count})${s.reason ? " — " + reasonLabel(s.reason) : ""}`;
+  const sourceLabel = (s: MuseImportSource) => {
+    const project = s.project?.id === "spaces" ? `${s.project.display} — ${s.dir}` : (s.project?.display ?? s.dir);
+    const label = s.target === "user" ? tr("mem.mi_to_user") : project;
+    return `${scopeLabel(s.scope)}: ${label} (${s.count})${s.reason ? " — " + reasonLabel(s.reason) : ""}`;
+  };
 
   const statusLabel: Record<MuseImportStatus, string> = {
     new: tr("mem.mi_status_new"),

@@ -7,14 +7,13 @@ package memoryx
 //
 // muse has three stores (measured on muse 1.4.4, ADR 0108 note of 2026-10-12):
 //
-//   - project: <working copy>/.agents/memory, into that working copy's AF project. It is inside the
-//     repository and a team may commit it, so every item says whether git tracks it.
+//   - project: <working copy>/.agents/memory, into its AF project. Inside repositories a team may
+//     commit it, so every item says whether git tracks it. Marked spaces share one AF project.
 //   - personal_project: ~/.local/share/muse/memory/projects/<slug>-<16 hex>, into the AF project of
 //     the working copy that directory belongs to. <slug> is the absolute cwd with its separators
 //     turned into "-" and the hex is the FNV-1a 64 hash of that absolute path (measured: the
 //     probe's directory name matched it), so the mapping runs forward from each working copy under
-//     ~/repos. A directory no hash matches is matched by its slug and is "ambiguous" when two
-//     different projects fit.
+//     ~/repos and each marked space. When no hash matches, only repositories can match by slug.
 //   - personal: ~/.local/share/muse/memory/personal. It would land in AF's user scope, which every
 //     project reads, so it is read only when the caller asks for that explicitly (into=user).
 //
@@ -44,6 +43,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projcfg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 const (
@@ -52,6 +52,8 @@ const (
 	agentMemMuseSourcePrefix = "muse:"
 	// agentMemMuseSubdir is muse's project-scope store, relative to a working copy.
 	agentMemMuseSubdir = ".agents/memory"
+	// A repository source uses one path component, so the prefix keeps same-named sources distinct.
+	museSpaceDirPrefix = "spaces/"
 
 	museScopeProject         = "project"
 	museScopePersonalProject = "personal_project"
@@ -114,8 +116,8 @@ func museIndexHasFacts(root *os.File) bool {
 
 // agentMemMuseSource is one muse directory that has notes.
 type agentMemMuseSource struct {
-	// Scope is project | personal_project | personal. Dir is the working copy's name (project) or
-	// muse's own directory name (personal_project); the personal scope has none.
+	// Scope is project | personal_project | personal. Dir is the working copy's name or
+	// spaces/<folder> (project), Muse's directory name (personal_project), or empty (personal).
 	Scope string `json:"scope"`
 	Dir   string `json:"dir"`
 	Count int    `json:"count"`
@@ -209,11 +211,19 @@ func agentMemMuseOpenWC(dir string) (*os.File, bool) {
 	return museOpenUnder(gitx.ReposRoot(), dir)
 }
 
-// agentMemMuseOpen opens <repos>/<dir>/.agents/memory the same way. The caller reads every file
-// relative to mem, and runs the project mapping and git through wc, so nothing is swapped between
-// a check and a use. Both handles are the caller's to close.
+// agentMemMuseOpen pins a repository or a marked space and opens its .agents/memory without
+// following symlinks. Both handles are the caller's to close.
 func agentMemMuseOpen(dir string) (mem, wc *os.File, ok bool) {
-	wc, ok = agentMemMuseOpenWC(dir)
+	if folder, space := strings.CutPrefix(dir, museSpaceDirPrefix); space {
+		root, err := os.OpenFile(spacex.Root(), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return nil, nil, false
+		}
+		wc, ok = agentMemOpenImportSpace(root, folder)
+		root.Close()
+	} else {
+		wc, ok = agentMemMuseOpenWC(dir)
+	}
 	if !ok {
 		return nil, nil, false
 	}
@@ -354,6 +364,9 @@ func agentMemMuseTracked(wc *os.File, files []string) map[string]bool {
 // agentMemMuseProject maps the opened working copy to its AF project; reason says why it has
 // none. The directory name only labels it: git answers about the descriptor's own directory.
 func agentMemMuseProject(dir string, wc *os.File) (*agentMemProject, string) {
+	if strings.HasPrefix(dir, museSpaceDirPrefix) {
+		return agentMemSharedSpacesProject(), ""
+	}
 	p := agentMemProjectWith(filepath.Join(gitx.ReposRoot(), dir), agentMemMuseFdPath(wc),
 		func(args ...string) (string, error) {
 			out, err := agentMemMuseGit(wc, args...).Output()
@@ -387,19 +400,14 @@ func museSlugNorm(s string) string {
 	return strings.Trim(string(b), "-")
 }
 
-// agentMemMuseMapDir maps a personal_project directory to the AF project of the working copy under
-// ~/repos it belongs to. The hash names the working copy exactly; failing that, the slug is
-// compared with every working copy's path (the cwd may have been a subdirectory, or the
-// directory moved), and two different projects fitting is "ambiguous".
+// agentMemMuseMapDir matches a personal_project directory by its working directory hash.
+// Only repositories fall back to a slug prefix, which can also match siblings of a space.
 func agentMemMuseMapDir(dir string) (*agentMemProject, string) {
 	slug, sum := dir, ""
 	if m := museHashSuffixRe.FindStringSubmatch(dir); m != nil {
 		slug, sum = m[1], m[2]
 	}
-	ents, err := os.ReadDir(gitx.ReposRoot())
-	if err != nil {
-		return nil, claudeImportNoProject
-	}
+	ents, _ := os.ReadDir(gitx.ReposRoot())
 	roots := []string{gitx.ReposRoot()}
 	if r, err := filepath.EvalSymlinks(gitx.ReposRoot()); err == nil && r != roots[0] {
 		roots = append(roots, r)
@@ -410,26 +418,41 @@ func agentMemMuseMapDir(dir string) (*agentMemProject, string) {
 		if !d.IsDir() || !agentMemMuseDirOK(d.Name()) {
 			continue
 		}
-		hit := false
+		hit, fallback := false, false
 		for _, r := range roots {
 			p := filepath.Join(r, d.Name())
 			if sum != "" && museFnv(p) == sum {
 				hit = true
 			}
 			if w := museSlugNorm(p); w == want || strings.HasPrefix(want, w+"-") {
-				near = append(near, d.Name())
-				break
+				fallback = true
 			}
 		}
 		if hit {
 			exact = append(exact, d.Name())
 		}
+		if fallback {
+			near = append(near, d.Name())
+		}
+	}
+	spaceMatch := false
+	if sum != "" {
+		agentMemEachImportSpace(func(_ string, paths []string) {
+			for _, path := range paths {
+				if museFnv(path) == sum {
+					spaceMatch = true
+				}
+			}
+		})
 	}
 	pick := exact
-	if len(pick) == 0 {
+	if len(pick) == 0 && !spaceMatch {
 		pick = near
 	}
 	seen := map[string]*agentMemProject{}
+	if spaceMatch {
+		seen[agentMemSpacesProjectID] = agentMemSharedSpacesProject()
+	}
 	for _, name := range pick {
 		wc, ok := agentMemMuseOpenWC(name)
 		if !ok {
@@ -455,22 +478,24 @@ func agentMemMuseMapDir(dir string) (*agentMemProject, string) {
 // agentMemMuseList returns the muse directories that hold notes.
 func agentMemMuseList() agentMemMuseSources {
 	out := agentMemMuseSources{Sources: []agentMemMuseSource{}}
-	if ents, err := os.ReadDir(gitx.ReposRoot()); err == nil {
-		for _, d := range ents {
-			mem, wc, ok := agentMemMuseOpen(d.Name())
-			if !ok {
-				continue
-			}
-			files, _ := agentMemMuseFiles(mem)
-			mem.Close()
-			if len(files) == 0 || !agentMemMuseDirOK(d.Name()) {
-				wc.Close()
-				if len(files) > 0 {
-					out.Withheld++
-				}
-				continue
-			}
-			s := agentMemMuseSource{Scope: museScopeProject, Dir: d.Name(), Count: len(files)}
+	addProjectSource := func(dir string, safe bool) {
+		mem, wc, ok := agentMemMuseOpen(dir)
+		if !ok {
+			return
+		}
+		defer wc.Close()
+		files, _ := agentMemMuseFiles(mem)
+		mem.Close()
+		if len(files) == 0 {
+			return
+		}
+		if !safe {
+			out.Withheld++
+			return
+		}
+		s := agentMemMuseSource{Scope: museScopeProject, Dir: dir, Count: len(files)}
+		s.Project, s.Reason = agentMemMuseProject(dir, wc)
+		if !strings.HasPrefix(dir, museSpaceDirPrefix) {
 			listed := map[string]bool{}
 			for _, f := range files {
 				listed[f] = true
@@ -480,11 +505,17 @@ func agentMemMuseList() agentMemMuseSources {
 					s.Shared++
 				}
 			}
-			s.Project, s.Reason = agentMemMuseProject(d.Name(), wc)
-			wc.Close()
-			out.Sources = append(out.Sources, s)
+		}
+		out.Sources = append(out.Sources, s)
+	}
+	if ents, err := os.ReadDir(gitx.ReposRoot()); err == nil {
+		for _, d := range ents {
+			addProjectSource(d.Name(), agentMemMuseDirOK(d.Name()))
 		}
 	}
+	agentMemEachImportSpace(func(folder string, _ []string) {
+		addProjectSource(museSpaceDirPrefix+folder, true)
+	})
 	if pd, ok := museStoreOpen("projects"); ok {
 		ents, _ := pd.ReadDir(-1)
 		pd.Close()
@@ -540,7 +571,8 @@ func agentMemMuseBuild(scope, dir, into string) (*agentMemMusePreview, error) {
 	// The name is never echoed: a directory name can be a token, and the list withholds those.
 	switch scope {
 	case museScopeProject, "":
-		if !agentMemMuseDirOK(dir) {
+		name, _ := strings.CutPrefix(dir, museSpaceDirPrefix)
+		if !agentMemMuseDirOK(name) {
 			return nil, memoryErrf(http.StatusBadRequest, errCodeMemoryBadRequest, "dir is not a working copy name")
 		}
 		pv.Scope = museScopeProject
@@ -588,8 +620,12 @@ func agentMemMuseBuild(scope, dir, into string) (*agentMemMusePreview, error) {
 		}
 		rel = "projects/" + pv.Project.ID
 		if pv.Scope == museScopeProject {
+			origin := agentMemMuseSourcePrefix + "project/"
+			if pv.Project.ID == agentMemSpacesProjectID {
+				origin += dir + "/"
+			}
 			src = func(f string) agentMemImportSrc {
-				return agentMemImportSrc{Source: agentMemMuseSourcePrefix + "project/" + agentMemMuseSubdir + "/" + f,
+				return agentMemImportSrc{Source: origin + agentMemMuseSubdir + "/" + f,
 					Muse: true, Shared: tracked[f]}
 			}
 		} else {
@@ -606,7 +642,7 @@ func agentMemMuseBuild(scope, dir, into string) (*agentMemMusePreview, error) {
 	}
 	files, trunc := agentMemMuseFiles(mem)
 	pv.Truncate = trunc
-	if pv.Scope == museScopeProject {
+	if pv.Scope == museScopeProject && pv.Project.ID != agentMemSpacesProjectID {
 		tracked = agentMemMuseTracked(wc, files)
 	}
 	gone, err := agentMemMuseForgottenHashes(rel)

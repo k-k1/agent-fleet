@@ -65,11 +65,11 @@ Usage:
 <slug> is a name from import-sources. The import needs "Agent Fleet memory" turned on in
 Settings > Agent memory; a file the secret scan flags is listed and skipped, never imported.
 
-muse-import reads one of muse's three stores. project (the default): <working copy>/.agents/memory
-into that working copy's AF project; <name> is the working copy's directory name. A file git
-tracks there may be shared with teammates; it is marked "shared" in the preview.
-personal_project: muse's own directory for a working copy (~/.local/share/muse/memory/projects),
-<name> as listed by muse-import-sources, into that working copy's AF project.
+muse-import reads one of muse's three stores. project (the default): .agents/memory in a working
+directory. Use the working copy's name or spaces/<folder>, as listed by muse-import-sources.
+Git-tracked files are marked "shared" in the preview. personal_project: muse's own directory for
+a working directory (~/.local/share/muse/memory/projects), as listed by muse-import-sources.
+Both stores go into the matching repository's project or the shared Spaces project.
 personal: muse's notes for all projects, into AF's USER scope, which every project reads; it is
 never imported unless you pass --into-user. A note needs no frontmatter: its name is the file
 name ("a/b.md" becomes "a--b"), its description the first non-empty line, and it has no type.

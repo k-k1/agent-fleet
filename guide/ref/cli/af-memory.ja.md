@@ -137,8 +137,8 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 | 保存先 | 読むところ | `--dir` に渡すもの | 取り込み先 |
 |---|---|---|---|
-| `project` | チェックアウト内の `.agents/memory` | チェックアウトのディレクトリ名 | チェックアウトに対応するプロジェクト |
-| `personal_project` | `~/.local/share/muse/memory/projects` 内のチェックアウト別フォルダ | `muse-import-sources` が表示する名前 | チェックアウトに対応するプロジェクト |
+| `project` | 作業ディレクトリ内の `.agents/memory` | チェックアウトのディレクトリ名か `spaces/<folder>` | リポジトリのプロジェクトか、スペース共通の **Spaces** プロジェクト |
+| `personal_project` | `~/.local/share/muse/memory/projects` 内の作業ディレクトリ別フォルダ | `muse-import-sources` が表示する名前 | 対応するリポジトリのプロジェクトか、スペース共通の **Spaces** プロジェクト |
 | `personal` | `~/.local/share/muse/memory/personal` | なし | ユーザー全体のメモリ |
 
 - 状態は `import` と同じで、ほかに `diverged`（Agent Fleet 側に独自のバージョンがあり、取り込みません）があります。

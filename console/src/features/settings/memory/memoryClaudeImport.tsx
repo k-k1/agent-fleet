@@ -127,8 +127,10 @@ export function ClaudeImportPanel({ reload, onChanged, onClose }: { reload: numb
   const step: WizardStep = busy ? "apply" : result ? "result" : preview ? "confirm" : slug ? "preview" : "source";
 
   const importable = (s: ClaudeImportSource) => !!s.project;
-  const sourceLabel = (s: ClaudeImportSource) =>
-    `${s.project?.display ?? s.slug} (${s.count})${s.reason ? " — " + reasonLabel(s.reason) : ""}`;
+  const sourceLabel = (s: ClaudeImportSource) => {
+    const label = s.project?.id === "spaces" ? `${s.project.display} — ${s.slug}` : (s.project?.display ?? s.slug);
+    return `${label} (${s.count})${s.reason ? " — " + reasonLabel(s.reason) : ""}`;
+  };
 
   const statusLabel: Record<ClaudeImportStatus, string> = {
     new: tr("mem.ci_status_new"),

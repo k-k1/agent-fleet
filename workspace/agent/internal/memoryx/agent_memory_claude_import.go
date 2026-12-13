@@ -66,8 +66,7 @@ var claudeImportSlugRe = regexp.MustCompile(`^[0-9A-Za-z-]{1,255}$`)
 type agentMemImportSource struct {
 	Slug  string `json:"slug"`
 	Count int    `json:"count"`
-	// Project is where the files would go; nil when Reason says why not (no_project: no working
-	// copy under ~/repos has this slug; ambiguous: two projects do).
+	// Project is where the files would go; nil when Reason says why no project matches uniquely.
 	Project *agentMemProject `json:"project,omitempty"`
 	Reason  string           `json:"reason,omitempty"`
 }
@@ -118,17 +117,21 @@ type agentMemImportPreview struct {
 	byName   map[string]*agentMemImportItem
 }
 
-// agentMemImportProjects maps every claude slug a working copy under ~/repos could have to its
-// project. A worktree and its main clone give one project id, so they agree; a slug that two
-// different ids claim is recorded as ambiguous.
+// agentMemImportProjects maps Claude slugs from repositories and marked spaces to projects.
+// A slug that two different project IDs claim is recorded as ambiguous.
 func agentMemImportProjects() (map[string]*agentMemProject, map[string]bool) {
 	byKey := map[string]*agentMemProject{}
 	ambiguous := map[string]bool{}
 	blocked := map[string]bool{}
-	ents, err := os.ReadDir(gitx.ReposRoot())
-	if err != nil {
-		return byKey, ambiguous
+	add := func(path string, p *agentMemProject) {
+		key := claude.ProjectKey(path)
+		if prev := byKey[key]; prev != nil && prev.ID != p.ID {
+			ambiguous[key] = true
+			return
+		}
+		byKey[key] = p
 	}
+	ents, _ := os.ReadDir(gitx.ReposRoot())
 	// Each working copy costs a few git calls (~55 ms); a few at a time keeps a long ~/repos
 	// under a second without a burst of processes on the shared host.
 	type found struct {
@@ -161,14 +164,15 @@ func agentMemImportProjects() (map[string]*agentMemProject, map[string]bool) {
 		if !agentMemCleanText(p.Root + "\n" + p.Display + "\n" + p.ID) {
 			blocked[p.ID] = true
 		}
-		for _, k := range []string{claude.ProjectKey(r.dir), claude.ProjectKey(p.Root)} {
-			if prev, ok := byKey[k]; ok && prev.ID != p.ID {
-				ambiguous[k] = true
-				continue
-			}
-			byKey[k] = p
-		}
+		add(r.dir, p)
+		add(p.Root, p)
 	}
+	spaces := agentMemSharedSpacesProject()
+	agentMemEachImportSpace(func(_ string, paths []string) {
+		for _, path := range paths {
+			add(path, spaces)
+		}
+	})
 	for k, p := range byKey {
 		if blocked[p.ID] {
 			delete(byKey, k)
@@ -566,6 +570,13 @@ func agentMemImportEvaluateSrc(mem *os.File, file string, src agentMemImportSrc,
 			} else {
 				it.Status, it.Reason = museImportDiverged, "af_changed"
 			}
+		case rel == "projects/"+agentMemSpacesProjectID && le.Source != src.Source:
+			// Every space shares this destination, so a note cannot replace a same-named memory
+			// from another source. An identical copy needs no update.
+			if le.SourceHash != it.SourceHash {
+				return invalid("other_source")
+			}
+			it.Status = claudeImportUnchanged
 		case le.SourceHash == it.SourceHash && agentMemImportLegacyShortened(le, desc, body) && agentMemImportStateFor(rel, stem) == agentMemImportIntact:
 			// Imported when long descriptions were cut. Claude's file is what was imported and AF
 			// has not touched the copy since, so the full text replaces the cut one.

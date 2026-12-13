@@ -48,7 +48,7 @@ To stop part-way, press **"Cancel"**. It is disabled while an apply is running.
 Brings the memory the workspace's Claude Code kept for a project into Agent Fleet memory, once.
 
 1. Press **"Start"** on Import from Claude Code.
-2. Pick a Claude project. It is imported into the project of the matching working copy under `~/repos`.
+2. Pick a Claude project. It is imported into the matching repository project or into the shared **Spaces** project for a space.
 3. Read the preview and press **"Import {n} memories"**.
 
 | Preview status | On import |
@@ -62,7 +62,8 @@ Brings the memory the workspace's Claude Code kept for a project into Agent Flee
 
 - **Importing needs the Agent Fleet memory switch on.** The preview works while it is off.
 - Nothing is cut. A regular text file whose name, description (up to 2,000 characters) and body (up to 200 KiB) are within the limits is imported.
-- A project with no matching working copy under `~/repos`, or with two, is listed but cannot be imported.
+- A source with no matching repository or space, or one that matches multiple Agent Fleet projects, is listed with the reason it cannot be imported.
+- In **Spaces**, a Claude file can update a memory of the same name if it came from that file. A memory from another source is skipped.
 - Imported memories are recorded with the author unknown and show as imported in the memory list.
 
 Turning the switch on imports Claude Code's memory by itself. This screen is for importing by hand on top of that.
@@ -75,8 +76,8 @@ muse has three stores, and each is listed.
 
 | Store | Imported into |
 |---|---|
-| project notes (the working copy's `.agents/memory`) | That working copy's project |
-| personal project notes (muse's own folder per working copy) | The project of the matching working copy under `~/repos` |
+| project notes (the working copy's `.agents/memory`) | The repository's project or the shared **Spaces** project |
+| personal project notes (muse's own folder per working copy) | The matching repository's project or the shared **Spaces** project |
 | personal notes | Your user-wide memory. **Every project's sessions read it**. |
 
 - **Personal notes are not read until you tick the box.** Only with "Import these into my user-wide memory. Every project's sessions will read them."
@@ -199,10 +200,10 @@ Every subcommand and option is in [af-memory](../../ref/cli/af-memory.md).
 The Agent Fleet memory switch is off. Turn on "Let sessions use Agent Fleet memory" in **⚙ Settings → Agent memory → Settings**.
 The bundle import and the write-back work while it is off.
 
-### "no working copy under ~/repos" is shown
+### "no matching repository or space" is shown
 
-The repository is not cloned in the workspace. Clone it under `~/repos` and preview again.
-"more than one working copy matches" means there are two or more clones of the same repository.
+For a repository source, clone the repository under `~/repos` and preview again. For a space source, check that the original space still appears in Sessions → Spaces.
+"more than one working copy matches" means the source matches more than one Agent Fleet project.
 
 ### The import is refused as possible secrets
 
