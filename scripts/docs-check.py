@@ -22,7 +22,7 @@ The checks:
   polite     Japanese guide prose uses です・ます, and polite list items end in 。
   frozen     no link from a living shelf into docs/log/ (the frozen archive)
   ref        ref/ tables agree with the source of truth in code, and the ✓ marks match the
-             translation
+             translation; deployment decisions cover the required configuration inputs
   image      the workspace contents page (ref/workspace-image) matches workspace/Dockerfile
   settings   every personal settings tab in ref/settings points at a page under user/
   features   member rows of the feature catalogue point at a task page on the user/ shelf
@@ -1207,6 +1207,97 @@ def table_first_column(path: str) -> set[str]:
         if cell:
             out.add(cell)
     return out
+
+
+COMPOSE_ENV_EXAMPLE = "deploy/compose/.env.example"
+ECS_CFN_DIR = "deploy/aws/ecs/cfn"
+GKE_VARIABLES = "deploy/gcp/gke/variables.tf"
+
+# Exceptions are scoped to one source file and one knob.
+DEPLOY_DECISION_ALLOWLIST = {
+    COMPOSE_ENV_EXAMPLE: {
+        "DOCKER_GID",  # Read from the Docker host.
+        "CP_ADDR",  # Preset loopback address for the bundled proxy.
+        "WS_MEMORY",  # Preset workspace sizing.
+        "AF_TRUSTED_PROXY_HOPS",  # Derived from the proxy topology.
+        "AF_COOKIE_SECRET",  # Generated session signing material.
+    },
+    # GKE infrastructure placement and naming are covered in operate/kubernetes/prepare.md.
+    GKE_VARIABLES: {"project_id", "region", "node_zones", "name_prefix"},
+}
+
+
+def compose_baseline_variables(body: str) -> set[str]:
+    """The active assignments make up the install baseline, including preset values."""
+    return set(re.findall(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=", body))
+
+
+def required_cfn_parameters(body: str) -> set[str]:
+    """Read the Parameters block in the ECS templates' block-mapping format."""
+    section = re.search(r"(?ms)^Parameters:[^\n]*\n(.*?)(?=^[^ \t#\n]|\Z)", body)
+    if not section:
+        return set()
+    fields = re.split(r"(?m)^  ([A-Za-z][A-Za-z0-9]*):", section[1])
+    return {
+        name for name, definition in zip(fields[1::2], fields[2::2])
+        if not re.search(r"(?m)^    Default[ \t]*:", definition)
+    }
+
+
+def required_gke_variables(body: str) -> set[str]:
+    """Read defaults at variable-block depth in the terraform fmt layout."""
+    variables = re.findall(
+        r'(?m)^variable[ \t]+"([^"\n]+)"[ \t]*\{(?:[ \t]*\n([\s\S]*?)^}|([^\n]*)\})',
+        body,
+    )
+    return {
+        name for name, block, inline in variables
+        if not re.search(r"(?m)^  default[ \t]*=", block)
+        and not re.match(r"[ \t]*default[ \t]*=", inline)
+    }
+
+
+def check_deploy_decisions(f: Findings) -> None:
+    """Check required knobs in the corresponding target column of both decision tables."""
+    cfn_dir = os.path.join(ROOT, ECS_CFN_DIR)
+    cfn_paths = sorted(
+        name for name in os.listdir(cfn_dir) if name.endswith(".yaml")
+    ) if os.path.isdir(cfn_dir) else []
+    if not cfn_paths:
+        f.error(f"{ECS_CFN_DIR}: no CloudFormation templates found for the deployment decisions check")
+    sources = [
+        (COMPOSE_ENV_EXAMPLE, 0, compose_baseline_variables),
+        *((f"{ECS_CFN_DIR}/{name}", 1, required_cfn_parameters) for name in cfn_paths),
+        (GKE_VARIABLES, 2, required_gke_variables),
+    ]
+    required_inputs = []
+    for source, column, required in sources:
+        try:
+            knobs = required(read(os.path.join(ROOT, source)))
+        except OSError as e:
+            f.error(f"{source}: cannot read deployment decision inputs ({e.strerror})")
+            continue
+        required_inputs.append((source, column, knobs - DEPLOY_DECISION_ALLOWLIST.get(source, set())))
+
+    for name in ("deploy-decisions.md", "deploy-decisions.ja.md"):
+        path = os.path.join(GUIDE, "ref", name)
+        if not os.path.isfile(path):
+            f.error(f"guide/ref/{name}: deployment decision table is missing")
+            continue
+        columns: list[set[str]] = [set(), set(), set()]
+        for line in style_source(read(path)).splitlines():
+            cells = table_cells(line)
+            if len(cells) == 4 and re.fullmatch(r"D-\d+", cells[0]):
+                for column, cell in zip(columns, cells[1:]):
+                    column.update(span[1:-1] for span in INLINE_RE.findall(cell))
+        for source, column, knobs in required_inputs:
+            missing = sorted(knobs - columns[column])
+            if missing:
+                f.error(
+                    f"guide/ref/{name}: required inputs from {source} are missing from the table -> "
+                    + ", ".join(missing)
+                    + " (add them to a decision row or DEPLOY_DECISION_ALLOWLIST)"
+                )
 
 
 SETTING_TAB_KEY_RE = re.compile(r"(?:set|tenant)\.tab_[a-z0-9_]+")
@@ -2920,6 +3011,7 @@ def main() -> int:
     if run("ref"):
         check_ref(f)
         check_ref_parity(f)
+        check_deploy_decisions(f)
     if run("mcp"):
         check_mcp(f)
     if run("image"):

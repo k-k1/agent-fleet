@@ -49,9 +49,9 @@ Docker Compose and `ec2-single` use the same `.env` variables. For `ec2-single`,
 | ID | Docker Compose | ECS | Kubernetes (GKE) |
 |---|---|---|---|
 | D-01 | Set `PUBLIC_DOMAIN` and `PUBLIC_BASE_URL`. Manage A and AAAA records with any DNS provider. Set `Fqdn` and `HostedZoneName` on the ec2-single stack. | Set `Fqdn` and `HostedZoneId` on `30-ingress` (Route 53 in the same account). | Set Terraform's `fqdn` and `dns_zone` (Cloud DNS in the same project), and `PUBLIC_DOMAIN` and `PUBLIC_BASE_URL` in `cp.env`. |
-| D-02 | Configure the `Caddyfile`. The standard procedure exposes ports 80 and 443. | ACM issues the certificate using DNS validation. No certificate source selection is required. | Certificate Manager issues the certificate. No certificate source selection is required. |
+| D-02 | Use `COMPOSE_PROFILES` to enable bundled Caddy and configure the `Caddyfile`. The standard procedure exposes ports 80 and 443. | ACM issues the certificate using DNS validation. No certificate source selection is required. | Certificate Manager issues the certificate. No certificate source selection is required. |
 | D-03 | Set `AUTH`. | Set `AuthMode` to `oauth`, the only supported value. | Set `AUTH` in `cp.env`. |
-| D-04 | Set `GOOGLE_OAUTH_*`, `AF_OIDC_*`, `AF_GITHUB_*`, and `GITHUB_OAUTH_*` as applicable. | Set `GoogleClientId`, `Oidc*` (at most one OIDC IdP), and `Github*` as applicable. Store client secrets in SSM (`/af-cp/…`). | Set client IDs in `cp.env` and client secrets in the Secret `af-cp-secrets`. |
+| D-04 | Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` for Google. Set `AF_OIDC_*`, `AF_GITHUB_*`, and `GITHUB_OAUTH_*` as applicable. | Set `GoogleClientId`, `Oidc*` (at most one OIDC IdP), and `Github*` as applicable. Store client secrets in SSM (`/af-cp/…`). | Set client IDs in `cp.env` and client secrets in the Secret `af-cp-secrets`. |
 | D-05 | Set `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS`, or `AF_OAUTH_ALLOWED_EMAILS_FILE` as applicable. | Set `AllowedEmails` and `AllowedDomains` as applicable. | Set `AF_OAUTH_ALLOWED_*` in `cp.env`. |
 | D-06 | Set `SUPER_ADMIN_EMAILS`. | Set `SuperAdminEmails`. | Set `SUPER_ADMIN_EMAILS` in `cp.env`. |
 | D-07 | Set `AF_PROVISION`. | Set `AfProvision` (default: `invite`). | Add `AF_PROVISION` to `cp.env`. The supplied file omits it, which defaults to `auto`. |

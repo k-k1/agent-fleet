@@ -49,9 +49,9 @@ Docker Compose と `ec2-single` では同じ `.env` 変数を使用します。`
 | 番号 | Docker Compose | ECS | Kubernetes（GKE） |
 |---|---|---|---|
 | D-01 | `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。A、AAAA レコードは任意の DNS で管理できます。ec2-single スタックには `Fqdn` と `HostedZoneName` を設定します。 | `30-ingress` の `Fqdn` と `HostedZoneId` を設定します（同じアカウントの Route 53）。 | Terraform の `fqdn` と `dns_zone`（同じプロジェクトの Cloud DNS）、`cp.env` の `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。 |
-| D-02 | `Caddyfile` を設定します。標準手順ではポート 80 と 443 を外部からアクセス可能にします。 | ACM が DNS 検証で発行します。発行元の選択は不要です。 | Certificate Manager が発行します。発行元の選択は不要です。 |
+| D-02 | `COMPOSE_PROFILES` で同梱の Caddy を有効にし、`Caddyfile` を設定します。標準手順ではポート 80 と 443 を外部からアクセス可能にします。 | ACM が DNS 検証で発行します。発行元の選択は不要です。 | Certificate Manager が発行します。発行元の選択は不要です。 |
 | D-03 | `AUTH` を設定します。 | `AuthMode` は `oauth` のみ対応しています。 | `cp.env` の `AUTH` を設定します。 |
-| D-04 | 必要に応じて `GOOGLE_OAUTH_*`、`AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` を設定します。 | 必要に応じて `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*` を設定します。クライアントシークレットは SSM（`/af-cp/…`）に格納します。 | ID は `cp.env`、クライアントシークレットは Secret `af-cp-secrets` に設定します。 |
+| D-04 | Google には `GOOGLE_OAUTH_CLIENT_ID` と `GOOGLE_OAUTH_CLIENT_SECRET` を設定します。必要に応じて `AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` を設定します。 | 必要に応じて `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*` を設定します。クライアントシークレットは SSM（`/af-cp/…`）に格納します。 | ID は `cp.env`、クライアントシークレットは Secret `af-cp-secrets` に設定します。 |
 | D-05 | 必要に応じて `AF_OAUTH_ALLOWED_EMAILS`、`AF_OAUTH_ALLOWED_DOMAINS`、`AF_OAUTH_ALLOWED_EMAILS_FILE` を設定します。 | 必要に応じて `AllowedEmails` と `AllowedDomains` を設定します。 | `cp.env` の `AF_OAUTH_ALLOWED_*` を設定します。 |
 | D-06 | `SUPER_ADMIN_EMAILS` を設定します。 | `SuperAdminEmails` を設定します。 | `cp.env` の `SUPER_ADMIN_EMAILS` を設定します。 |
 | D-07 | `AF_PROVISION` を設定します。 | `AfProvision` を設定します（デフォルトは `invite`）。 | `cp.env` に `AF_PROVISION` を追加します。同梱のファイルには含まれず、そのままの場合は `auto` が適用されます。 |
