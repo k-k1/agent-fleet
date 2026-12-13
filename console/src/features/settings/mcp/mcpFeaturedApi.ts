@@ -6,8 +6,8 @@ import type { FeaturedAdmin, FeaturedMember } from "./mcpFeaturedWire.ts";
 
 const enc = encodeURIComponent;
 
-export const getFeaturedAdmin = (slug: string): Promise<Reply<FeaturedAdmin> | null> =>
-  api(`api/admin/tenants/${enc(slug)}/mcp-catalog-featured`);
+export const getFeaturedAdmin = (slug: string, signal?: AbortSignal): Promise<Reply<FeaturedAdmin> | null> =>
+  api(`api/admin/tenants/${enc(slug)}/mcp-catalog-featured`, { signal });
 
 /** Asks for mcporigin's latest list now; the Control Plane fetches only when its copy is over an
  *  hour old, and never applies anything. */

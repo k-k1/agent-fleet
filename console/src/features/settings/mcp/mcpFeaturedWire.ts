@@ -62,10 +62,12 @@ export interface FeaturedAdmin {
   autoErrorAt?: string;
   publication: { digest: string; generatedAt: string; fetchedAt: string } | null;
   fetch: { attemptAt: string; error?: string } | null;
+  fetching?: boolean;
+  nextTakeInAt?: string;
   pending: boolean;
   changes?: FeaturedChanges;
   /** On the take-in's answer only: an attempt that stored or kept the copy, one that failed, or none. */
-  takeIn?: "fetched" | "failed" | "not-due";
+  takeIn?: "fetched" | "failed" | "fetching" | "wait" | "fresh";
 }
 
 /** How mcporigin's shortlist listed a remote, dated by its publication: shown apart from the

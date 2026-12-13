@@ -77,7 +77,7 @@ func TestFeaturedShutdownCancelsWorkInFlight(t *testing.T) {
 
 	// Nothing new starts upstream, and Run returns at once.
 	calls := rg.src.calls.Load()
-	if fetched, _ := rg.f.fetch(context.Background()); fetched || rg.src.calls.Load() != calls {
+	if fetched, _ := rg.f.fetch(context.Background(), false); fetched || rg.src.calls.Load() != calls {
 		t.Fatal("a fetch started after Shutdown")
 	}
 	if rd := rg.f.versions.get(context.Background(), "io.example/b", "1.0.0"); !rd.failed {
@@ -110,7 +110,7 @@ func (b *blockingStore) GetMCPShortlistFetch(ctx context.Context) (store.MCPShor
 // returns only after Run has; the caller's own context still ends Run as before.
 func TestFeaturedShutdownCancelsTheTick(t *testing.T) {
 	rg := newFeaturedRig(t)
-	bs := &blockingStore{anyLease: anyLease{rg.cp.st}, entered: make(chan struct{}, 1)}
+	bs := &blockingStore{anyLease: anyLease{rg.cp.st, rg.now}, entered: make(chan struct{}, 1)}
 	f := newFeatured(bs, rg.src, rg.cat.Version, rg.now)
 	ran := make(chan struct{})
 	go func() { f.Run(context.Background()); close(ran) }()
@@ -126,7 +126,7 @@ func TestFeaturedShutdownCancelsTheTick(t *testing.T) {
 	}
 
 	// The caller's cancellation, without Shutdown.
-	bs2 := &blockingStore{anyLease: anyLease{rg.cp.st}, entered: make(chan struct{}, 1)}
+	bs2 := &blockingStore{anyLease: anyLease{rg.cp.st, rg.now}, entered: make(chan struct{}, 1)}
 	f2 := newFeatured(bs2, rg.src, rg.cat.Version, rg.now)
 	ctx, cancel := context.WithCancel(context.Background())
 	ran2 := make(chan struct{})

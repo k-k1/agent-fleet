@@ -51,7 +51,8 @@ const (
 // featuredStore is what the featured list needs of the store.
 type featuredStore interface {
 	store.MCPFeaturedStore
-	AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+	AcquireCPLeaseUntil(ctx context.Context, name, holder string, ttl time.Duration) (time.Time, error)
+	CPLeaseWindow(ctx context.Context, name string) (expires, now time.Time, err error)
 }
 
 // shortlistSource reads mcporigin's shortlist (*mcpcatalog.OriginClient in production).
@@ -79,7 +80,7 @@ type Featured struct {
 
 	mu sync.Mutex
 	// flight is closed when the fetch running on this Control Plane ends; nil when none runs.
-	// A second caller waits on it instead of fetching again.
+	// The background tick waits on it before applying the copy. Admins can watch the view.
 	flight chan struct{}
 }
 
@@ -196,7 +197,7 @@ func (f *Featured) tick(ctx context.Context) {
 		return
 	}
 	if fetchDue(c, found, f.now()) {
-		if _, err := f.fetch(ctx); err != nil {
+		if _, err := f.fetch(ctx, true); err != nil {
 			log.Printf("mcp catalog featured: fetch: %v", err)
 		}
 	}
@@ -230,34 +231,61 @@ func lastGood(c store.MCPShortlistFetch) int64 {
 	return c.FetchedAt
 }
 
+// freshUntil is when a take-in may check a confirmed copy again.
+func freshUntil(c store.MCPShortlistFetch) time.Time {
+	if c.Digest == "" {
+		return time.Time{}
+	}
+	return time.UnixMilli(lastGood(c)).UTC().Add(featuredTakeInFresh)
+}
+
+// localFetch reports whether this Control Plane is trying to fetch, including while it takes the lease.
+func (f *Featured) localFetch() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.flight != nil
+}
+
+// leaseFetchInProgress infers progress until the attempt is recorded or its budgets have elapsed.
+// The lease remains held for longer to enforce the fetch gap, even if its holder stopped.
+func leaseFetchInProgress(expires, now time.Time, attemptAt int64) bool {
+	if expires.IsZero() {
+		return false
+	}
+	start := expires.Add(-featuredFetchGap)
+	return attemptAt < start.UnixMilli() && now.Before(start.Add(featuredLeaseBudget+featuredFetchBudget+featuredRecordBudget))
+}
+
 // TakeIn is an admin's take-in: it fetches only when the copy was last confirmed longer ago
 // than featuredTakeInFresh, and then only within the deployment-wide gap (fetch). It never
 // applies anything. fetched says whether an upstream fetch ran.
 func (f *Featured) TakeIn(ctx context.Context) (fetched bool, err error) {
-	c, found, err := f.st.GetMCPShortlistFetch(ctx)
+	c, _, err := f.st.GetMCPShortlistFetch(ctx)
 	if err != nil {
 		return false, err
 	}
-	if found && c.Digest != "" && f.now().Sub(time.UnixMilli(lastGood(c))) < featuredTakeInFresh {
+	if f.now().Before(freshUntil(c)) {
 		return false, nil
 	}
-	return f.fetch(ctx)
+	return f.fetch(ctx, false)
 }
 
-// fetch makes one upstream attempt unless another runs on this Control Plane (then it waits for
-// that one) or one started deployment-wide within featuredFetchGap. The attempt validates the
+// fetch makes one upstream attempt unless another runs on this Control Plane or one started
+// deployment-wide within featuredFetchGap. The attempt validates the
 // publication, refuses one dated ahead of the clock, and refuses a list storage could not keep
 // before anything is stored; any failure is recorded as a code (mcpcatalog.FailureKind), never
 // as the error's text, and keeps the copy. A newer copy is read ahead into the version cache.
 // fetched says whether this call ran an upstream attempt; err is about recording it, not about
 // the publication.
-func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
+func (f *Featured) fetch(ctx context.Context, waitForFlight bool) (fetched bool, err error) {
 	f.mu.Lock()
 	if ch := f.flight; ch != nil {
 		f.mu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
+		if waitForFlight {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+			}
 		}
 		return false, nil
 	}
@@ -281,23 +309,24 @@ func (f *Featured) fetch(ctx context.Context) (fetched bool, err error) {
 	// that the others wait on, nor leave its outcome unrecorded; a shutdown cancels it.
 	base := f.life
 	lctx, lcancel := context.WithTimeout(base, featuredLeaseBudget)
-	ok, err := f.st.AcquireCPLease(lctx, featuredLease, store.NewID(), featuredFetchGap)
+	expires, err := f.st.AcquireCPLeaseUntil(lctx, featuredLease, store.NewID(), featuredFetchGap)
 	lcancel()
-	if err != nil || !ok {
+	if err != nil || expires.IsZero() {
 		return false, err
 	}
-	attempt := f.now()
+	// Record the lease's start so another Control Plane can match the attempt using the same clock.
+	attemptAt := expires.Add(-featuredFetchGap).UnixMilli()
 	rctx, rcancel := context.WithTimeout(base, f.fetchBudget)
-	l, body, digest, ferr := f.read(rctx, attempt)
+	l, body, digest, ferr := f.read(rctx, f.now())
 	rcancel()
 	wctx, wcancel := context.WithTimeout(base, featuredRecordBudget)
 	defer wcancel()
 	if ferr != nil {
 		code := mcpcatalog.FailureKind(ferr)
 		log.Printf("mcp catalog featured: shortlist: %s", code)
-		return true, f.st.RecordMCPShortlistFetchFailure(wctx, attempt.UnixMilli(), code)
+		return true, f.st.RecordMCPShortlistFetchFailure(wctx, attemptAt, code)
 	}
-	out, err := f.st.RecordMCPShortlistFetch(wctx, body, digest, l.GeneratedAt.UnixMilli(), attempt.UnixMilli())
+	out, err := f.st.RecordMCPShortlistFetch(wctx, body, digest, l.GeneratedAt.UnixMilli(), attemptAt)
 	if err != nil {
 		return true, err
 	}

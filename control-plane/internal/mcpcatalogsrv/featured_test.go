@@ -23,15 +23,19 @@ import (
 // fakeShortlist answers Shortlist with list or err, counting the calls. hold, when set, blocks
 // each call until it is closed.
 type fakeShortlist struct {
-	mu    sync.Mutex
-	list  mcpcatalog.Shortlist
-	err   error
-	calls atomic.Int32
-	hold  chan struct{}
+	mu      sync.Mutex
+	list    mcpcatalog.Shortlist
+	err     error
+	calls   atomic.Int32
+	hold    chan struct{}
+	started chan struct{}
 }
 
 func (s *fakeShortlist) Shortlist(ctx context.Context) (mcpcatalog.Shortlist, error) {
 	s.calls.Add(1)
+	if s.started != nil {
+		s.started <- struct{}{}
+	}
 	if s.hold != nil {
 		select {
 		case <-s.hold:
@@ -52,10 +56,13 @@ func (s *fakeShortlist) set(l mcpcatalog.Shortlist, err error) {
 
 // anyLease grants every lease, so a test fetches as often as it asks; the gap is tested with
 // the store's own lease.
-type anyLease struct{ *store.SQL }
+type anyLease struct {
+	*store.SQL
+	now func() time.Time
+}
 
-func (anyLease) AcquireCPLease(context.Context, string, string, time.Duration) (bool, error) {
-	return true, nil
+func (a anyLease) AcquireCPLeaseUntil(_ context.Context, _, _ string, ttl time.Duration) (time.Time, error) {
+	return a.now().Add(ttl), nil
 }
 
 // shortlistAt is a publication of generatedAt listing notion (Official, remote 0) and own
@@ -128,13 +135,13 @@ func (rg *featuredRig) setClock(t time.Time) {
 func newFeaturedRig(t *testing.T) *featuredRig {
 	rg := &featuredRig{t: t, cp: newFakeCP(t), cat: &fakeCatalog{servers: featuredServers()},
 		src: &fakeShortlist{list: shortlistAt(pub1)}, clock: pub1.Add(time.Hour)}
-	rg.f = newFeatured(anyLease{rg.cp.st}, rg.src, rg.cat.Version, rg.now)
+	rg.f = newFeatured(anyLease{rg.cp.st, rg.now}, rg.src, rg.cat.Version, rg.now)
 	return rg
 }
 
 func (rg *featuredRig) fetch() {
 	rg.t.Helper()
-	if _, err := rg.f.fetch(context.Background()); err != nil {
+	if _, err := rg.f.fetch(context.Background(), false); err != nil {
 		rg.t.Fatal(err)
 	}
 }
@@ -306,17 +313,27 @@ func TestFeaturedFetchGapIsDeploymentWide(t *testing.T) {
 	rg := newFeaturedRig(t)
 	a := newFeatured(rg.cp.st, rg.src, rg.cat.Version, rg.now)
 	b := newFeatured(rg.cp.st, rg.src, rg.cat.Version, rg.now)
-	if fetched, err := a.fetch(context.Background()); err != nil || !fetched {
+	if fetched, err := a.fetch(context.Background(), false); err != nil || !fetched {
 		t.Fatalf("a: %v %v", fetched, err)
 	}
-	if fetched, err := b.fetch(context.Background()); err != nil || fetched {
+	if fetched, err := b.fetch(context.Background(), false); err != nil || fetched {
 		t.Fatalf("b within the gap: %v %v", fetched, err)
 	}
-	if fetched, _ := a.fetch(context.Background()); fetched {
+	if fetched, _ := a.fetch(context.Background(), false); fetched {
 		t.Fatal("a again within the gap")
 	}
 	if n := rg.src.calls.Load(); n != 1 {
 		t.Fatalf("%d upstream calls", n)
+	}
+	// The successful attempt leaves both gates active. Freshness lasts longer than the lease.
+	w := rg.serve(b, http.MethodPost, "/api/admin/tenants/acme/mcp-catalog-featured/fetch", "")
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	v := decode[featuredAdminWire](t, w)
+	if v.TakeIn != takeInFresh || v.Fetching || v.Fetch == nil || v.NextTakeInAt == nil ||
+		!v.NextTakeInAt.Equal(v.Fetch.AttemptAt.Add(featuredTakeInFresh)) {
+		t.Fatalf("fresh view during the lease: %+v", v)
 	}
 }
 
@@ -1174,11 +1191,96 @@ func TestFeaturedTakeInSaysWhatItDid(t *testing.T) {
 	if got := takeIn(); got != takeInFetched {
 		t.Fatalf("stored: %q", got)
 	}
-	if got := takeIn(); got != takeInNotDue {
+	if got := takeIn(); got != takeInFresh {
 		t.Fatalf("fresh copy: %q", got)
 	}
 	// The plain view carries no outcome.
-	if v := rg.view(); v.TakeIn != "" {
-		t.Fatalf("view: %q", v.TakeIn)
+	if v := rg.view(); v.TakeIn != "" || v.Fetching || v.NextTakeInAt == nil || !v.NextTakeInAt.Equal(rg.now().Add(featuredTakeInFresh)) {
+		t.Fatalf("fresh view: %+v", v)
+	}
+}
+
+func TestFeaturedAdminTracksFetchAcrossControlPlanes(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.setClock(time.Now())
+	rg.src.set(mcpcatalog.Shortlist{}, &mcpcatalog.StatusError{Code: 503})
+	rg.src.hold = make(chan struct{})
+	rg.src.started = make(chan struct{}, 1)
+	release := sync.OnceFunc(func() { close(rg.src.hold) })
+	var handlers sync.WaitGroup
+	defer func() {
+		release()
+		handlers.Wait()
+	}()
+
+	rg.f = newFeatured(rg.cp.st, rg.src, rg.cat.Version, rg.now)
+	other := newFeatured(rg.cp.st, rg.src, rg.cat.Version, rg.now)
+	target := "/api/admin/tenants/acme/mcp-catalog-featured"
+	done := make(chan *httptest.ResponseRecorder, 1)
+	handlers.Go(func() { done <- rg.serve(rg.f, http.MethodPost, target+"/fetch", "") })
+	select {
+	case <-rg.src.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first fetch never started")
+	}
+
+	var retryAt time.Time
+	for _, f := range []*Featured{rg.f, other} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			path, outcome := target, ""
+			if method == http.MethodPost {
+				path, outcome = target+"/fetch", takeInFetching
+			}
+			response := make(chan *httptest.ResponseRecorder, 1)
+			handlers.Go(func() { response <- rg.serve(f, method, path, "") })
+			select {
+			case w := <-response:
+				if w.Code != http.StatusOK {
+					t.Fatal(w.Body.String())
+				}
+				v := decode[featuredAdminWire](t, w)
+				if !v.Fetching || v.NextTakeInAt == nil || v.TakeIn != outcome || v.Fetch != nil || v.Publication != nil {
+					t.Fatalf("%s during the first fetch: %+v", method, v)
+				}
+				retryAt = *v.NextTakeInAt
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s waited for the in-progress fetch", method)
+			}
+		}
+	}
+	release()
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || decode[featuredAdminWire](t, w).TakeIn != takeInFailed {
+			t.Fatalf("first take-in: %d %s", w.Code, w.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first fetch did not finish")
+	}
+	w := rg.serve(other, http.MethodPost, target+"/fetch", "")
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	v := decode[featuredAdminWire](t, w)
+	if v.Fetching || v.NextTakeInAt == nil || !v.NextTakeInAt.Equal(retryAt) ||
+		v.TakeIn != takeInWait || v.Fetch == nil || v.Fetch.Error != "http-503" {
+		t.Fatalf("cooldown after the recorded failure: %+v", v)
+	}
+	if got := rg.src.calls.Load(); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1", got)
+	}
+}
+
+func TestFeaturedAdminStopsShowingProgressForAbandonedLease(t *testing.T) {
+	rg := newFeaturedRig(t)
+	rg.f = newFeatured(rg.cp.st, rg.src, rg.cat.Version, rg.now)
+	// A shorter TTL represents a lease taken two minutes ago, without advancing the DB clock.
+	until, err := rg.cp.st.AcquireCPLeaseUntil(t.Context(), featuredLease, "stopped-cp", featuredFetchGap-2*time.Minute)
+	if err != nil || until.IsZero() {
+		t.Fatalf("take abandoned lease: %v, %v", until, err)
+	}
+	v := rg.view()
+	if v.Fetching || v.Fetch != nil || v.NextTakeInAt == nil || !v.NextTakeInAt.Equal(until) {
+		t.Fatalf("abandoned lease: %+v", v)
 	}
 }

@@ -15,6 +15,12 @@ type CPLeaseStore interface {
 	// AcquireCPLease takes name for holder for ttl, when it is free, expired, or already
 	// holder's. false, with nothing written, while another holder's lease is live.
 	AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+	// AcquireCPLeaseUntil is AcquireCPLease with the expiry from the database clock.
+	// A zero time means another holder's lease is live.
+	AcquireCPLeaseUntil(ctx context.Context, name, holder string, ttl time.Duration) (time.Time, error)
+	// CPLeaseWindow reads the expiry and the database's current time for a live lease.
+	// Both times are zero when no lease is live.
+	CPLeaseWindow(ctx context.Context, name string) (expires, now time.Time, err error)
 	// RenewCPLease extends holder's lease by ttl from now, only while it is still live: a
 	// holder whose lease expired has to acquire it again, and loses to whoever took it.
 	RenewCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
@@ -38,15 +44,35 @@ func (s *SQL) dbNowMs() string {
 // AcquireCPLease is one statement, so two CPs racing for an expired lease cannot both win:
 // the conflict's WHERE decides, and the loser's upsert writes nothing.
 func (s *SQL) AcquireCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+	expires, err := s.AcquireCPLeaseUntil(ctx, name, holder, ttl)
+	return !expires.IsZero(), err
+}
+
+func (s *SQL) AcquireCPLeaseUntil(ctx context.Context, name, holder string, ttl time.Duration) (time.Time, error) {
 	q := strings.ReplaceAll(`INSERT INTO cp_lease (name, holder, expires_ms) VALUES(?, ?, NOW + ?)
 		ON CONFLICT(name) DO UPDATE SET holder=excluded.holder, expires_ms=excluded.expires_ms
-		WHERE cp_lease.holder=excluded.holder OR cp_lease.expires_ms <= NOW`, "NOW", s.dbNowMs())
-	res, err := s.db.ExecContext(ctx, q, name, holder, ttl.Milliseconds())
-	if err != nil {
-		return false, err
+		WHERE cp_lease.holder=excluded.holder OR cp_lease.expires_ms <= NOW RETURNING expires_ms`, "NOW", s.dbNowMs())
+	var expires int64
+	err := s.db.QueryRowContext(ctx, q, name, holder, ttl.Milliseconds()).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(expires).UTC(), nil
+}
+
+func (s *SQL) CPLeaseWindow(ctx context.Context, name string) (expires, now time.Time, err error) {
+	var until, at int64
+	err = s.db.QueryRowContext(ctx, `SELECT expires_ms, `+s.dbNowMs()+` FROM cp_lease WHERE name=?`, name).Scan(&until, &at)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && until <= at) {
+		return time.Time{}, time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return time.UnixMilli(until).UTC(), time.UnixMilli(at).UTC(), nil
 }
 
 func (s *SQL) RenewCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
