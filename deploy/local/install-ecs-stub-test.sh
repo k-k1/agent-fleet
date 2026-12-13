@@ -948,9 +948,14 @@ hasnt "--yes"
 echo "== 12b: the same on a real terminal: the client secret is not echoed, the master key is shown =="
 # A file as AF_TTY cannot tell `read -s` from `read`: only a pseudo-terminal echoes what is typed.
 S3="$W/aws-state3"; mkdir -p "$S3"
+PTY_SECRET=pty-typed-secret
 cat > "$W/pty.py" <<'PY'
 import os, pty, select, sys, termios, time
 answers = sys.argv[1].split("|"); cmd = sys.argv[2:]
+secret = None
+if cmd[0] == "--secret":
+    secret = cmd[1]
+    cmd = cmd[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(cmd[0], cmd)
@@ -970,9 +975,7 @@ while time.monotonic() < deadline:
     if prompt.endswith(b":") and answers:
         # The secret prompt is printed before `read -s` switches echo off. No more output is
         # expected until the answer, so poll the terminal mode as well as the PTY output.
-        waiting_for_echo = prompt.endswith(b"the IdP client secret (not shown):") and bool(
-            termios.tcgetattr(fd)[3] & termios.ECHO
-        )
+        waiting_for_echo = answers[0] == secret and bool(termios.tcgetattr(fd)[3] & termios.ECHO)
         if not waiting_for_echo:
             os.write(fd, answers.pop(0).encode() + b"\n"); pending = b""
 if time.monotonic() >= deadline:
@@ -985,11 +988,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
 PY
 : > "$LOG"
 # shellcheck disable=SC2016 # $1 is the inner shell's
-python3 -I "$W/pty.py" "||afy|afy.example.test||a@example.test|||gid.pty|||pty-typed-secret|n" \
+python3 -I "$W/pty.py" "||afy|afy.example.test||a@example.test|||gid.pty|||$PTY_SECRET|n" --secret "$PTY_SECRET" \
   env -i "${run_env[@]}" STUB_STATE="$S3" AF_TTY=/dev/tty bash -c 'cat "$1" | bash' _ "$INSTALL" > "$W/out.pty" 2>&1 \
   || { cat "$W/out.pty"; fail "the run on a pseudo-terminal failed"; }
-grep -qF '"Value":"pty-typed-secret"' "$S3/ssm_af-cp_google-client-secret" || { cat "$W/out.pty"; fail "the typed client secret was not stored"; }
-! grep -q pty-typed-secret "$W/out.pty" || fail "the client secret was echoed on the terminal"
+grep -qF "\"Value\":\"$PTY_SECRET\"" "$S3/ssm_af-cp_google-client-secret" || { cat "$W/out.pty"; fail "the typed client secret was not stored"; }
+! grep -qF "$PTY_SECRET" "$W/out.pty" || fail "the client secret was echoed on the terminal"
 mk="$(sed -n 's/.*"Value":"\([0-9a-f]*\)".*/\1/p' "$S3/ssm_af-cp_master-key")"
 grep -q "$mk" "$W/out.pty" || fail "the master key was not shown on the terminal"
 # The typed prefix on its prompt's line: the terminal echoes what is typed (proof it is one).

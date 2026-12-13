@@ -169,7 +169,7 @@ export PATH=~/agent-fleet-ecs/bin:$PATH   # crane, fetched by the first build; i
 
 The capture is read from `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` (the stack name is part of the directory name unless it is the default `af-ecs-ingress`).
 
-Reuse any overrides from the teardown. Pass the same `AF_PROFILE` value to `--profile` and use the AWS config and credentials files that profile used. If you set `AF_INSTALL_HOME`, use that directory for the bundle path and the `bin` entry in `PATH`, and for the `aws` files shown above when using the default profile. If you set `AF_DEPLOY_STATE_DIR`, export the same value so `standup.sh` reads the capture from that root.
+Reuse any overrides from the teardown. If you selected a profile with `AF_PROFILE` or `AWS_PROFILE`, pass the same profile to `--profile` and use the AWS config and credentials files from the teardown. `AF_PROFILE` takes precedence when both are set. If you set `AF_INSTALL_HOME`, use that directory for the bundle path and the `bin` entry in `PATH`, and for the `aws` files shown above when using the default profile. If you set `AF_DEPLOY_STATE_DIR`, export the same value so `standup.sh` reads the capture from that root.
 
 Add `--yes` to build. If the home directory was reclaimed after the teardown, the capture is gone with it: start from a new build.
 
