@@ -55,10 +55,10 @@ func materializeCodex(defs []ServerDef, prev []string) (written, removed []strin
 	case !os.IsNotExist(rerr):
 		return nil, nil, false, rerr
 	}
-	// TOML seals an inline table and all of its descendants. Appending any MCP
-	// table would make the config unreadable, even if the server name is new.
-	if len(defs) > 0 && codexRootInlineMCP(b) != nil {
-		return nil, nil, false, fmt.Errorf("%s defines mcp_servers as an inline table, leaving it alone", path)
+	if len(defs) > 0 {
+		if _, conflict := codexRootMCP(b); conflict != "" {
+			return nil, nil, false, fmt.Errorf("%s has %s for root mcp_servers, leaving it alone", path, conflict)
+		}
 	}
 
 	// Names to strip = the ones af is retiring, PLUS the ones it is about to write.
@@ -100,14 +100,14 @@ var (
 	tomlArgsRE    = regexp.MustCompile(`^\s*args\s*=\s*\[\s*("(?:[^"\\]|\\.)*")`)
 )
 
-// tomlLinesInMultilineString marks the lines that BEGIN inside a `"""` or `”'` string, where
-// a header-looking or `command = …` line is data. Without it a user's value could be read as
-// a table boundary, and the next server's table dropped along with it.
-func tomlLinesInMultilineString(lines []string) []bool {
+// tomlLinesInMultilineValue marks lines that start inside a multiline string, and optionally
+// inside arrays or inline tables. These lines cannot begin a top-level expression.
+func tomlLinesInMultilineValue(lines []string, containers bool) []bool {
 	out := make([]bool, len(lines))
 	delim := "" // the open multi-line delimiter, or "" outside one
+	depth := 0
 	for n, line := range lines {
-		out[n] = delim != ""
+		out[n] = delim != "" || depth > 0
 		for i := 0; i < len(line); {
 			if delim != "" {
 				if delim == `"""` && line[i] == '\\' {
@@ -135,6 +135,12 @@ func tomlLinesInMultilineString(lines []string) []bool {
 					i++
 				}
 				i++
+			case containers && (c == '[' || c == '{'):
+				depth++
+				i++
+			case containers && depth > 0 && (c == ']' || c == '}'):
+				depth--
+				i++
 			default:
 				i++
 			}
@@ -151,7 +157,7 @@ func codexLegacyAF(src string, keep map[string]bool) bool {
 	in := false
 	var command, first string
 	lines := strings.Split(src, "\n")
-	inString := tomlLinesInMultilineString(lines)
+	inString := tomlLinesInMultilineValue(lines, false)
 	for i, line := range lines {
 		if inString[i] {
 			continue // text inside a multi-line string is a value, not a table or key
@@ -201,7 +207,7 @@ func stripCodexServers(src string, drop func(name string) bool) string {
 	var out []string
 	skipping := false
 	lines := strings.Split(src, "\n")
-	inString := tomlLinesInMultilineString(lines)
+	inString := tomlLinesInMultilineValue(lines, false)
 	for i, line := range lines {
 		if m := tomlHeaderRE.FindStringSubmatch(line); m != nil && !inString[i] {
 			skipping = drop(mcpServerTableName(m[1]))
