@@ -50,12 +50,14 @@ type Runtime interface {
 	Name() string                     // container / display name
 }
 
+type stateErrorReader interface {
+	StateWithError(context.Context) (string, error)
+}
+
 // StateWithError reads the state once. Adapters that can distinguish a failed probe
 // return an error alongside the same fallback state that State would report.
 func StateWithError(ctx context.Context, rt Runtime) (string, error) {
-	if reader, ok := rt.(interface {
-		StateWithError(context.Context) (string, error)
-	}); ok {
+	if reader, ok := rt.(stateErrorReader); ok {
 		return reader.StateWithError(ctx)
 	}
 	return rt.State(ctx), nil

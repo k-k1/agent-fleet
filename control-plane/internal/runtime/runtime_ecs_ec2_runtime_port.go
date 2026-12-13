@@ -17,6 +17,8 @@ import (
 
 // --- Runtime port ---
 
+var _ stateErrorReader = (*ecsEC2Runtime)(nil)
+
 func (e *ecsEC2Runtime) Token() string    { return e.base.Token() }
 func (e *ecsEC2Runtime) Name() string     { return e.base.Name() }
 func (e *ecsEC2Runtime) Endpoint() string { return e.base.Endpoint() }

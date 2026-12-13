@@ -547,6 +547,9 @@ func TestUsageHistorySamplerDistinguishesFailedStateFromAbsence(t *testing.T) {
 
 			newUsageSampler(mgr, 5*time.Minute).sample(ctx)
 			if tt.err != nil {
+				if launch, open, err := st.OpenLaunch(ctx, ws.MembershipID); err != nil || !open || launch.ID != l.ID {
+					t.Fatalf("failed read changed the open launch: %+v, open=%v, err=%v", launch, open, err)
+				}
 				// The member stops before the sampler can observe the workspace running again.
 				if err := mgr.stopRecorded(ctx, ws, probe, false); err != nil {
 					t.Fatal(err)
@@ -562,6 +565,10 @@ func TestUsageHistorySamplerDistinguishesFailedStateFromAbsence(t *testing.T) {
 				}
 			} else if got.StoppedAt != lastSeen {
 				t.Fatalf("confirmed absence stopped at %d, want last sighting %d", got.StoppedAt, lastSeen)
+			}
+			secs := usageDaysOf(t, st, ws.MembershipID)["t3.large/boost"].RunningSecs
+			if want := got.StoppedAt - l.StartedAt; int64(secs) != want {
+				t.Fatalf("running seconds = %d, want %d", secs, want)
 			}
 		})
 	}
