@@ -210,3 +210,55 @@ func TestSteerQueuedReportBlocksQuestionAndOtherPeerInput(t *testing.T) {
 		t.Fatalf("blocked actions made %d steer calls", got)
 	}
 }
+
+func TestQueuedInputPreservesInterruptingState(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	defer func() {
+		m.complete("interrupted")
+		waitPumpDone(t, h)
+	}()
+	m.mu.Lock()
+	m.holdInterrupt = true
+	m.mu.Unlock()
+	if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := h.SendQueued(memberInput("after interrupt", "af_after")); !queued || err != nil {
+		t.Fatalf("queue while interrupting = %v, %v", queued, err)
+	}
+	snap, _ := h.Snapshot()
+	if snap.TurnState != agents.TurnInterrupting {
+		t.Fatalf("state after queueing = %v, want interrupting", snap.TurnState)
+	}
+	if ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1"); ok || !errors.Is(err, agents.ErrQueuedSteerUnavailable) {
+		t.Fatalf("steer during interrupt = %v, %v", ok, err)
+	}
+	if got := sentTurns(m); !reflect.DeepEqual(got, []string{"long"}) {
+		t.Fatalf("turns while interrupting = %v", got)
+	}
+}
+
+func TestNewInputPreservesPendingDecision(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	defer func() {
+		m.complete("completed")
+		waitPumpDone(t, h)
+	}()
+	m.ask()
+	waitCodexState(t, h, agents.TurnWaitingInteraction)
+	before, _ := h.Snapshot()
+
+	if queued, err := h.SendQueued(memberInput("during decision", "af_during")); queued || !errors.Is(err, agents.ErrQuestionPending) {
+		t.Fatalf("queue during decision = %v, %v", queued, err)
+	}
+	after, _ := h.Snapshot()
+	if after.TurnState != agents.TurnWaitingInteraction || before.Interaction == nil ||
+		!reflect.DeepEqual(after.Interaction, before.Interaction) {
+		t.Fatalf("state or question changed after input: %v, %+v", after.TurnState, after.Interaction)
+	}
+	if got := h.queuedPrompts(); !reflect.DeepEqual(got, []string{reports[0].Prompt, reports[1].Prompt}) {
+		t.Fatalf("queue after refused input = %v", got)
+	}
+}

@@ -74,7 +74,7 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		log.Printf("codex managed: settle queued steer in %s: %v", h.name, finishErr)
 	}
 	switch {
-	case err == nil:
+	case err == nil && finishErr == nil:
 		return true, nil
 	case refused && finishErr == nil:
 		return false, nil

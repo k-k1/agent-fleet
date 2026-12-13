@@ -13,6 +13,7 @@ import { MirrorView } from "./MirrorView.tsx";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { t } from "../../lib/i18n/index.ts";
 import type { Session } from "../../types/session.ts";
 import { sendEchoKey, sweptDiscards, updateSendEchoes } from "./parts/sendEcho.ts";
 import { useSendQueueStore } from "./sendQueue/store.ts";
@@ -678,15 +679,61 @@ describe("delivering a queued child report", () => {
     expect(toasts().some((text) => /Codex accepted|Codex が実行中/.test(text))).toBe(true);
   });
 
-  it("hides delivery while a decision is pending or no turn was offered", async () => {
+  it.each([
+    ["a question", { pendingQuestions: [QUESTION] }],
+    ["a plan", { pendingPlan: "Review this plan" }],
+    ["a permission prompt", { pendingPermission: "Read a file" }],
+    ["a managed approval", { pendingApproval: { id: "a1", request: { summary: "Read a file" } } }],
+  ])("hides delivery during %s and restores it when the decision clears", async (_name, decision) => {
     const [first, second] = reports();
-    messages.pendingQuestions = [QUESTION];
     messages.queuedItems = [first, { ...second, steerTurnId: undefined }];
     await mount();
+    expect($$(".mt-queue-steer")).toHaveLength(1);
+    messages = { ...messages, ...decision };
+    await repoll();
     expect($$(".mt-queue-steer")).toHaveLength(0);
-    delete messages.pendingQuestions;
+    expect($(".mirror-turn.user")?.textContent).toContain("report from child-a");
+    messages = { status: "working", messages: [], queuedItems: messages.queuedItems };
     await repoll();
     expect($$(".mt-queue-steer")).toHaveLength(1);
+  });
+
+  it("reports a definite refusal and leaves the report queued", async () => {
+    messages.queuedItems = [reports()[0]];
+    turn = async () => ({ status: 200, body: { accepted: false } });
+    await mount();
+    await click($(".mt-queue-steer"));
+    expect(toasts()).toContain(t("mirror.queued_steer_refused"));
+    expect($(".mt-queue-steer")).toBeTruthy();
+    expect($(".mt-unconfirmed")).toBeNull();
+  });
+
+  it("reports a lost response and shows the parked report after the next poll", async () => {
+    const [first] = reports();
+    messages.queuedItems = [first];
+    turn = async () => {
+      messages.queuedItems = [{ ...first, state: "unconfirmed", steerTurnId: undefined }];
+      throw new TypeError("fetch failed");
+    };
+    await mount();
+    await click($(".mt-queue-steer"));
+    expect(toasts()).toContain(t("mirror.queued_steer_unconfirmed"));
+    await until(() => !!$(".mt-unconfirmed"), "unconfirmed report");
+    expect($(".mt-queue-steer")).toBeNull();
+    expect($(".mt-queue-remove")).toBeTruthy();
+    expect(turnBodies).toHaveLength(1);
+  });
+
+  it("uses the stale queue message when the report has gone", async () => {
+    messages.queuedItems = [reports()[0]];
+    turn = async () => {
+      messages.queuedItems = [];
+      return { status: 404, body: { error: { code: "not_queued", message: "no such queued input" } } };
+    };
+    await mount();
+    await click($(".mt-queue-steer"));
+    expect(toasts()).toContain(t("mirror.queued_gone"));
+    await until(() => !$(".mt-queue-steer"), "stale report removed");
   });
 
   it("shows an ambiguous delivery without offering to send it again", async () => {
