@@ -28,7 +28,7 @@ func TestStatusReportsPendingLimitResumeID(t *testing.T) {
 	now := time.Now().UTC()
 	state := rateLimitState{At: now.Add(-time.Hour).Format(time.RFC3339), ResumeAt: now.Add(-time.Minute).Format(time.RFC3339), ScheduleID: "sch_pending"}
 	m := limitedMeta(t, "rlstatus", state)
-	read := func(query string) string {
+	read := func(t *testing.T, query string) string {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/sessions/"+m.Name+"/status"+query, nil)
 		req.SetPathValue("name", m.Name)
@@ -42,18 +42,53 @@ func TestStatusReportsPendingLimitResumeID(t *testing.T) {
 		}
 		return out.ID
 	}
-	if got := read("?limit_resume=1"); got != state.ScheduleID {
+	if got := read(t, "?limit_resume=1"); got != state.ScheduleID {
 		t.Fatalf("pending ID = %q, want %q", got, state.ScheduleID)
 	}
-	if got := read(""); got != "" {
+	if got := read(t, ""); got != "" {
 		t.Fatalf("ordinary status read reported pending ID %q", got)
 	}
-	state.ResumeAt = now.Add(-time.Hour).Format(time.RFC3339)
-	if err := RateLimitStates.Write(m.Name, state); err != nil {
-		t.Fatal(err)
-	}
-	if got := read("?limit_resume=1"); got != "" {
-		t.Fatalf("expired episode reported pending ID %q", got)
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *rateLimitState, *session.Meta)
+	}{
+		{"expired", func(_ *testing.T, st *rateLimitState, _ *session.Meta) {
+			st.ResumeAt = now.Add(-time.Hour).Format(time.RFC3339)
+		}},
+		{"spend limit", func(_ *testing.T, st *rateLimitState, _ *session.Meta) {
+			st.Spend = true
+		}},
+		{"resume did not land", func(_ *testing.T, st *rateLimitState, _ *session.Meta) {
+			st.Unlanded = now.Format(time.RFC3339)
+		}},
+		{"fired during move", func(_ *testing.T, st *rateLimitState, _ *session.Meta) {
+			st.FiredDuringMove = st.ScheduleID
+		}},
+		{"input delivered after episode opened", func(t *testing.T, _ *rateLimitState, m *session.Meta) {
+			deliveredInputs.Store(m.Name, now)
+			t.Cleanup(func() { deliveredInputs.Delete(m.Name) })
+		}},
+		{"archived", func(_ *testing.T, _ *rateLimitState, m *session.Meta) {
+			m.Archived = true
+		}},
+		{"retired", func(_ *testing.T, _ *rateLimitState, m *session.Meta) {
+			m.RetiredAt = now.Format(time.RFC3339)
+		}},
+		{"moving", func(_ *testing.T, _ *rateLimitState, m *session.Meta) {
+			m.Moving = "destination"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changedState, changedMeta := state, m
+			tc.change(t, &changedState, &changedMeta)
+			session.WriteMeta(changedMeta)
+			if err := RateLimitStates.Write(m.Name, changedState); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, "?limit_resume=1"); got != "" {
+				t.Fatalf("status reported pending ID %q", got)
+			}
+		})
 	}
 }
 

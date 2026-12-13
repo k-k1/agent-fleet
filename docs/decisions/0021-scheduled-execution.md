@@ -242,6 +242,10 @@ can choose one to approve and remove the others. If the slot has passed, the mem
 chosen booking to a future time before approval. An ambiguous booking retry cannot select a hold
 or arm a new booking for that window.
 
+During a rollout, an older CP may still process a booking retry or member edit using the previous
+rules. Apply the recovery guarantee once all CP instances that handle scheduling and booking
+writes run the new version.
+
 The CP stores the unprefixed wording for new bookings and sends it for previously prefixed bookings too, so an Agent
 rolled back to before notice prefixes can still recognise a resume. The current Agent matches the scheduled input's ID
 to its pending booking, adds `[agent-fleet:notice kind=limit-resume reply=none]` to the session input and uses the same

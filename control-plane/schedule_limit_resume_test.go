@@ -551,6 +551,15 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 	if err != nil || len(rows) != 2 || !rows[0].ApprovalPending || !rows[1].ApprovalPending || len(firer.fired) != 0 {
 		t.Fatalf("unreported rows changed or fired: rows=%+v fired=%v err=%v", rows, firer.fired, err)
 	}
+	otherWindow := limitResumeBody(slot.Add(2 * time.Hour))
+	booked := doTokenJSON(api.createLimitResume, mv, "POST", otherWindow, "")
+	if booked.Code != http.StatusCreated {
+		t.Fatalf("could not book another window: %d %s", booked.Code, booked.Body.String())
+	}
+	resend := doTokenJSON(api.createLimitResume, mv, "POST", otherWindow, "")
+	if resend.Code != http.StatusOK || decode[scheduleDTO](t, resend).ID != decode[scheduleDTO](t, booked).ID {
+		t.Fatalf("could not reuse the booking for the other window: %d %s", resend.Code, resend.Body.String())
+	}
 	if err := api.store.DeleteSchedule(ctx, second.ID, mv.MembershipID); err != nil {
 		t.Fatal(err)
 	}
