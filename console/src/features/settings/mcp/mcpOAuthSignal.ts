@@ -1,8 +1,7 @@
-// How the tab that finished an MCP sign-in tells the tab that started it. The authorization
-// server's redirect lands in the new tab (ADR 0119), so the Console tab the member came from
-// learns of the outcome only through this signal. The payload is a server id and an outcome
-// code from our own closed sets: never a code, a state, a token or any other received text,
-// because BroadcastChannel and localStorage are readable by every script of the origin.
+// How the authorization tab announces the result of an MCP sign-in (ADR 0119). A success
+// prompts every Console tab with a pending sign-in for that server to verify the new grant
+// and refresh its status. Every script on the origin can read BroadcastChannel and localStorage,
+// so the payload contains only a server id and an outcome code from our closed set.
 import { tMaybe } from "../../../lib/i18n/index.ts";
 import type { t } from "../../../lib/i18n/index.ts";
 import { RETURN_REASONS } from "./mcpOAuth.ts";
@@ -46,7 +45,7 @@ export function announceSignInDone(done: SignInDone): void {
   }
 }
 
-// onSignInDone listens in the tab that started a sign-in; it returns the unsubscribe.
+// onSignInDone subscribes this Console tab to sign-in notices and returns the unsubscribe.
 export function onSignInDone(cb: (d: SignInDone) => void): () => void {
   let ch: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== "undefined") {

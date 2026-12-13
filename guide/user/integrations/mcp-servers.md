@@ -145,6 +145,8 @@ When you are signed in to the server, the test also performs one call using your
 3. In that tab, sign in with your own account and approve.
 4. Close the tab once it reads "**You can close this tab**". The Console updates automatically.
 
+If you start signing in to the same server from multiple Console tabs, completing sign-in in a separate authorization tab shows the success message and refreshes the connection status in every Console tab waiting for that server.
+
 Setup is complete when the entry reads "**Connected**", displaying access token expiration (renewed automatically), granted scopes, and client identification method. Lists exceeding 12 scopes collapse into "**Scopes (N)**"; select it to view a sorted one-per-line list.
 
 | Entry state | Meaning |
