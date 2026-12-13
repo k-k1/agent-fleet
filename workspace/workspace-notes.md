@@ -265,8 +265,11 @@ directory belongs to someone else.
   about their projects goes through
   `af-gcloud-exec --profile <name> --project <id> -- <command>` (`af-gcloud-exec --list` names the
   profiles). Never run `gcloud auth login`, `gcloud config set` or anything else against the
-  Agent's gcloud store yourself, never print a token, and exit 3 means the user has to log in:
-  hand them the command it printed. Which tools the token reaches: `notes/gcp.md`.
+  Agent's gcloud store yourself, and never print a token. Use the wrapper's login diagnostic on
+  stderr to tell whether the user needs to log in. If the diagnostic says a login is waiting,
+  point them to the Console. If it prints a terminal command, give them that command. For status
+  3 without a wrapper login diagnostic, inspect the wrapped command's error output. Details:
+  `notes/gcp.md`.
 
 ## Answering questions about this Workspace
 The user guide is https://agent-fleet.org/docs/ (`user/` for people running agents, `admin/`,
