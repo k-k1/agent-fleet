@@ -498,15 +498,11 @@ func notifyRateLimitReached(m session.Meta, st rateLimitState) {
 }
 
 // notifyRateLimitResumeDelivered records a resume only after /input's delivery
-// confirmation succeeded. The schedule instant alone is insufficient: overlap/target
-// guards may skip it, and delivery may fail. The open episode + exact internal prompt +
-// scheduler source keep an ordinary scheduled or Console prompt from impersonating it.
-func notifyRateLimitResumeDelivered(name, prompt, source string, now time.Time) {
-	if injectionSource(source) != TurnSourceSchedule || !isRateLimitResumePrompt(prompt) {
-		return
-	}
-	st, ok := RateLimitStates.Read(name)
-	if !ok || st.ScheduleID == "" {
+// confirmation succeeded. A different schedule can carry the same fixed wording, so the
+// delivered ID must still match the episode's booking.
+func notifyRateLimitResumeDelivered(name, prompt, source, scheduleID string, now time.Time) {
+	st, ok := rateLimitDeliveryEpisode(name, prompt, source, scheduleID)
+	if !ok {
 		return
 	}
 	m, ok := session.ReadMeta(name)
@@ -516,9 +512,29 @@ func notifyRateLimitResumeDelivered(name, prompt, source string, now time.Time) 
 	ev := notice.New(rateLimitNoticeResumed, m.Name, m.Kind, session.Display(m))
 	ev.CreatedAt = now.UTC().Format(time.RFC3339)
 	ev.Payload["resumeAt"] = st.ResumeAt
-	if err := notice.PutOnce("rate-limit-resumed:"+st.ScheduleID, ev); err != nil {
+	if err := notice.PutOnce("rate-limit-resumed:"+scheduleID, ev); err != nil {
 		log.Printf("rate-limit: could not store the auto-resume notice for %s: %v", m.Name, err)
 	}
+}
+
+func rateLimitDeliveryEpisode(name, prompt, source, scheduleID string) (rateLimitState, bool) {
+	if scheduleID == "" || source != TurnSourceSchedule || !isRateLimitResumePrompt(prompt) {
+		return rateLimitState{}, false
+	}
+	st, ok := RateLimitStates.Read(name)
+	return st, ok && st.ScheduleID == scheduleID
+}
+
+// wrapRateLimitDelivery adds the notice at the Agent, so the CP can send wording an Agent
+// restored from before notice prefixes existed still recognises.
+func wrapRateLimitDelivery(name, prompt, source, scheduleID string) string {
+	trimmed := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(trimmed, rateLimitResumeNotice) {
+		if _, ok := rateLimitDeliveryEpisode(name, trimmed, source, scheduleID); ok {
+			return rateLimitResumeNotice + trimmed
+		}
+	}
+	return prompt
 }
 
 // rateLimitFollowUp runs for a session with an open episode whose menu is already gone:
@@ -924,27 +940,11 @@ func deleteRateLimitSchedule(id string) error {
 	return err
 }
 
-// rateLimitResumePrompt is the nudge sent when the limit lifts. It mixes in no new
-// instruction, the same policy as the resume text in docs/log/47 §3-4. Its language follows
-// the display language: with no per-conversation language, the language the user reads and
-// writes in is the best estimate.
-//
-// The "no answer yet" clause is what keeps a turn refused at its start from being dropped:
-// with nothing to continue, the "say so instead of starting something new" clause alone made
-// the agent decline the instruction it had never answered.
-func rateLimitResumePrompt() string {
-	return rateLimitResumePromptFor(uiprefs.Locale())
-}
-
-// rateLimitResumeNotice opens every resume prompt: the notice line every automatic input carries, so
-// the session can tell the nudge from its user typing. It says the text brings no instruction.
+// rateLimitResumeNotice marks the nudge as an automatic input in the session transcript.
 const rateLimitResumeNotice = "[agent-fleet:notice kind=limit-resume reply=none] "
 
-func rateLimitResumePromptFor(locale string) string {
-	return rateLimitResumeNotice + rateLimitResumeBodyFor(locale)
-}
-
-// rateLimitResumeBodyFor is the wording alone, as builds before the notice line booked it.
+// rateLimitResumeBodyFor is the wording a pre-notice Agent recognises. The "no answer yet"
+// clause keeps a request refused before it started from being dropped as unrelated work.
 func rateLimitResumeBodyFor(locale string) string {
 	if locale == "en" {
 		return "The usage limit has reset. Continue the work that was cut off, from where it stopped. " +
@@ -960,10 +960,8 @@ func rateLimitResumeBodyFor(locale string) string {
 		"それ以外でどこで止まったか分からない場合は、新しい作業を始めずにその旨を伝えてください。"
 }
 
-// legacyRateLimitResumePrompts are wordings older Agents booked. A schedule carries its prompt
-// from booking time, so a resume that spans an upgrade still arrives in the old words and must
-// still count as one - otherwise its "resumed" notice is silently dropped.
-var legacyRateLimitResumePrompts = []string{
+// rateLimitResumeBodies includes the older wording because a booking can span an upgrade.
+var rateLimitResumeBodies = []string{
 	rateLimitResumeBodyFor("en"),
 	rateLimitResumeBodyFor("ja"),
 	"The usage limit has reset. Continue the work that was cut off, from where it stopped. " +
@@ -975,12 +973,7 @@ var legacyRateLimitResumePrompts = []string{
 }
 
 func isRateLimitResumePrompt(prompt string) bool {
-	prompt = strings.TrimSpace(prompt)
-	if prompt == strings.TrimSpace(rateLimitResumePromptFor("ja")) ||
-		prompt == strings.TrimSpace(rateLimitResumePromptFor("en")) {
-		return true
-	}
-	return slices.Contains(legacyRateLimitResumePrompts, prompt)
+	return slices.Contains(rateLimitResumeBodies, strings.TrimPrefix(strings.TrimSpace(prompt), rateLimitResumeNotice))
 }
 
 func rateLimitScheduleLabel(name string) string {

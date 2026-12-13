@@ -223,13 +223,19 @@ builds the row itself: `once`, `reuse` into that session, `missing_target_policy
 no report, no gate, one of two fixed prompts picked by `locale`, and a time no more than eight days ahead. The token
 does not say which session its caller is, so "that session" can only be any session of the member's own membership.
 Every other token write, including the same shape sent to `POST /internal/schedules`, stays held; delete needed no change,
-and a token cannot run-now or resume such a row, so it fires once at its time. The resume text opens with
-`[agent-fleet:notice kind=limit-resume reply=none]`, like the other automatic inputs, and says it carries no new
-instruction. Held rows an earlier Agent left, with exactly that shape and label, never run or shown, and a time inside
-the window counted from their creation, are released at CP start by a pass that is attempted once per database (approved when still ahead, deleted
-when past, both conditional on the version read). The pass claims a marker row first and is never run again, even after a
-crash, so a row it did not reach stays held; only wordings an earlier Agent sent and rows that existed at the claim count. Anything else stays held. An older Agent keeps booking through the generic route, and a newer Agent falls back to
-it when the CP lacks the dedicated one, so in both mixes the booking is held as before.
+and a token cannot run-now or resume such a row, so it fires once at its time.
+
+**Rolling updates (#5217).** The CP checks held bookings at startup and on scheduler ticks, including rows written
+by an older CP during rollout. Eligible rows have legacy provenance, an untouched version, the fixed resume shape and
+label, a prompt an older Agent would book, and a slot within eight days of creation. The CP arms them at the original
+slot or removes them once the scheduler's retry window has elapsed. A dedicated retry of an eligible held booking
+whose slot is still ahead reuses its ID and releases it in the booking transaction. These writes check the row's
+generation. Current generic writes carry distinct provenance and remain held for member approval.
+
+The CP stores the unprefixed wording for new bookings and sends it for previously prefixed bookings too, so an Agent
+rolled back to before notice prefixes can still recognise a resume. The current Agent matches the scheduled input's ID
+to its pending booking, adds `[agent-fleet:notice kind=limit-resume reply=none]` to the session input and uses the same
+ID check before recording the resumed notice.
 
 **Note (2026-12-03, #5693):** the token face has one more read, `GET /internal/schedules/{id}/outcome`, so the Agent can
 learn whether its usage-limit resume ran and how it ended instead of guessing from the clock. A booking whose time has

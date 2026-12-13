@@ -119,9 +119,7 @@ func legacyHeld(mv store.MembershipView, id string, spec time.Time, mut func(*st
 	return s
 }
 
-// The one-off release approves legacy rows still ahead, removes legacy rows already past, and
-// leaves every other held row alone — a renamed row, another prompt or shape, a time beyond the
-// window, a row that has run — and then never runs again.
+// Reconciliation arms only untouched legacy bookings, and removes those outside the retry window.
 func TestReleaseHeldLimitResumes(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	now := time.Now().UTC()
@@ -133,6 +131,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 	future, past := now.Add(time.Hour), now.Add(-time.Hour)
 	mk("future", future, nil)
 	mk("future-en", future, func(s *store.Schedule) { s.SpecLabel = schedlimit.Label("en", "s"); s.Prompt = schedlimit.Prompts[3] })
+	mk("recently-due", now.Add(-time.Minute), nil)
 	mk("past", past, nil)
 	mk("edge", now.Add(-3*time.Hour).Add(schedlimit.MaxAhead), nil) // exactly the window after creation
 	mk("renamed", future, func(s *store.Schedule) { s.SpecLabel = "my nightly nudge" })
@@ -144,42 +143,48 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 	mk("operator", past, func(s *store.Schedule) { s.DeliverTo = "operator" })
 	mk("noticed", future, func(s *store.Schedule) { s.Prompt = schedlimit.Prompts[0] }) // the new wording is never an old Agent's
 	mk("noticed-past", past, func(s *store.Schedule) { s.Prompt = schedlimit.Prompts[1]; s.SpecLabel = schedlimit.Label("en", "s") })
-	mk("after-claim", future, func(s *store.Schedule) { s.CreatedAt = now.Add(time.Second).Format(time.RFC3339) })
-	mk("same-second", future, func(s *store.Schedule) { s.CreatedAt = now.UTC().Format(time.RFC3339) })
-	mk("edited-after", future, func(s *store.Schedule) { s.UpdatedAt = now.UTC().Format(time.RFC3339) })
+	mk("future-created", future, func(s *store.Schedule) {
+		s.CreatedAt = now.Add(time.Second).Format(time.RFC3339)
+		s.UpdatedAt = s.CreatedAt
+	})
+	mk("same-second", future, func(s *store.Schedule) {
+		s.CreatedAt = now.Format(time.RFC3339)
+		s.UpdatedAt = s.CreatedAt
+	})
+	mk("edited-at", future, func(s *store.Schedule) { s.UpdatedAt = now.Format(time.RFC3339) })
+	mk("edited-version", future, nil)
+	edited, _, _ := api.store.GetSchedule(ctx, "edited-version")
+	if err := api.store.UpdateSchedule(ctx, edited, edited.Arm()); err != nil {
+		t.Fatal(err)
+	}
 	mk("shown", future, func(s *store.Schedule) { s.ShowInSessions = true })
 	mk("ran", past, func(s *store.Schedule) { s.LastRun = "2026-11-01T00:00:00Z"; s.LastStatus = "ok" })
 	mk("adopted", future, func(s *store.Schedule) { s.ReuseSession = "other-session" })
 	mk("generic", future, func(s *store.Schedule) { s.ManagedKind = "" })
 
-	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now)
-	if err != nil || rel != 3 || rem != 1 {
+	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow)
+	if err != nil || rel != 5 || rem != 1 {
 		t.Fatalf("released %d removed %d err %v", rel, rem, err)
 	}
 	state := func(id string) (bool, bool) {
 		s, ok, _ := api.store.GetSchedule(ctx, id)
 		return ok, s.ApprovalPending
 	}
-	for _, id := range []string{"future", "future-en", "edge"} {
-		if s, ok, err := api.store.GetSchedule(ctx, id); err != nil || !ok || s.ApprovalPending || s.ManagedKind != store.ScheduleKindLimitResume {
+	for _, id := range []string{"future", "future-en", "recently-due", "edge", "same-second"} {
+		if s, ok, err := api.store.GetSchedule(ctx, id); err != nil || !ok || s.ApprovalPending || s.ManagedKind != store.ScheduleKindLimitResume || s.NextRun != s.Spec {
 			t.Errorf("%s: ok=%v pending=%v kind=%q err=%v, want marked and released", id, ok, s.ApprovalPending, s.ManagedKind, err)
 		}
 	}
 	if ok, _ := state("past"); ok {
 		t.Error("past row kept")
 	}
-	for _, id := range []string{"renamed", "past-renamed", "other-prompt", "other-mode", "beyond-window", "noticed", "noticed-past", "after-claim", "same-second", "edited-after", "before-creation", "operator", "shown", "ran", "adopted", "generic"} {
+	for _, id := range []string{"renamed", "past-renamed", "other-prompt", "other-mode", "beyond-window", "noticed", "noticed-past", "future-created", "edited-at", "edited-version", "before-creation", "operator", "shown", "ran", "adopted", "generic"} {
 		if ok, p := state(id); !ok || !p {
 			t.Errorf("%s: ok=%v pending=%v, want kept and held", id, ok, p)
 		}
 	}
-	// Once only: a held row of the same shape written afterwards is not swept in.
-	mk("later", future, nil)
-	if rel, rem, _ = schedlimit.ReleaseHeld(ctx, api.store, now); rel+rem != 0 {
-		t.Errorf("second pass changed %d/%d", rel, rem)
-	}
-	if ok, p := state("later"); !ok || !p {
-		t.Errorf("later: ok=%v pending=%v, want held", ok, p)
+	if rel, rem, err = schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow); err != nil || rel+rem != 0 {
+		t.Errorf("second pass changed %d/%d, err %v", rel, rem, err)
 	}
 }
 
@@ -226,27 +231,51 @@ func TestLimitResumeDeleteAndRebookNeedNoApproval(t *testing.T) {
 	}
 }
 
-// Each new booking opens with the notice line, the locale picks the wording, and the pick is not
-// reversed: a pair of identical or swapped prompts would still be "a prompt that starts with it".
-func TestLimitResumePromptsCarryTheNotice(t *testing.T) {
-	const notice = "[agent-fleet:notice kind=limit-resume reply=none] "
+// The pre-notice Agent compared the exact prompt. New bookings store that wording so even
+// an older CP can fire them, and previously prefixed bookings are translated on delivery.
+func TestLimitResumeDeliverySurvivesAgentRollback(t *testing.T) {
 	en, ja := schedlimit.PromptFor("en"), schedlimit.PromptFor("ja")
-	if !strings.HasPrefix(en, notice+"The usage limit has reset.") || !strings.HasPrefix(ja, notice+"利用上限がリセットされました。") {
+	if !strings.HasPrefix(en, "The usage limit has reset.") || !strings.HasPrefix(ja, "利用上限がリセットされました。") {
 		t.Fatalf("en=%q ja=%q", en, ja)
 	}
 	if schedlimit.PromptFor("") != ja || schedlimit.PromptFor("fr") != ja {
 		t.Fatal("an unknown locale is not Japanese")
 	}
 	api, ctx, mv := newSchedAPITest(t)
-	for loc, want := range map[string]string{"en": en, "ja": ja} {
-		b, _ := json.Marshal(map[string]any{"session": "s-" + loc, "resume_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "locale": loc})
+	for _, tc := range []struct {
+		locale, plain, prefixed string
+	}{
+		{"en", en, schedlimit.Prompts[1]},
+		{"ja", ja, schedlimit.Prompts[0]},
+	} {
+		slot := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+		b, _ := json.Marshal(map[string]any{"session": "s-" + tc.locale, "resume_at": slot.Format(time.RFC3339), "locale": tc.locale})
 		rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
-		var d scheduleDTO
-		_ = json.Unmarshal(rec.Body.Bytes(), &d)
-		got, _, _ := api.store.GetSchedule(ctx, d.ID)
-		if got.Prompt != want {
-			t.Errorf("%s: stored prompt %q", loc, got.Prompt)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", tc.locale, rec.Code, rec.Body.String())
 		}
+		d := decode[scheduleDTO](t, rec)
+		row, _, _ := api.store.GetSchedule(ctx, d.ID)
+		if row.Prompt != tc.plain {
+			t.Errorf("%s: stored prompt %q", tc.locale, row.Prompt)
+		}
+		check := func(want string) {
+			t.Helper()
+			var sent map[string]any
+			if err := json.Unmarshal(reuseSendBody(row, slot), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent["prompt"] != want || sent["schedule_id"] != d.ID || sent["source"] != "schedule" {
+				t.Errorf("%s: unexpected delivery %v", tc.locale, sent)
+			}
+		}
+		check(tc.plain)
+		row.Prompt = tc.prefixed
+		check(tc.plain)
+		row.ManagedKind = store.ScheduleKindLegacy
+		check(tc.plain)
+		row.ManagedKind = ""
+		check(tc.prefixed)
 	}
 }
 
@@ -359,21 +388,42 @@ func TestLimitResumeRouteThroughTheMux(t *testing.T) {
 	}
 }
 
-// Two CPs starting on one database: only the first claim runs the pass.
-func TestReleaseHeldClaimsOnce(t *testing.T) {
+func TestSchedulerRecoversLateHeldLimitResume(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	if err := api.store.CreateSchedule(ctx, legacyHeld(mv, "a", time.Now().Add(time.Hour), nil)); err != nil {
+	now := time.Now().UTC().Truncate(time.Second)
+	firer := &fakeFirer{}
+	sc := newScheduler(api.mgr.store, firer, time.Minute)
+	sc.tickAt(ctx, now)
+
+	slot := now.Add(3 * time.Minute)
+	late := legacyHeld(mv, "late", slot, func(s *store.Schedule) {
+		s.CreatedAt = now.Add(time.Minute).Format(time.RFC3339)
+		s.UpdatedAt = s.CreatedAt
+	})
+	if err := api.store.CreateSchedule(ctx, late); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := api.store.ClaimOneOff(ctx, "limit-resume-release-5212", store.NowTS()); err != nil || !ok {
-		t.Fatalf("first claim ok=%v err=%v", ok, err)
+	body, _ := json.Marshal(map[string]string{
+		"spec_kind": "once", "spec": late.Spec, "spec_label": late.SpecLabel,
+		"session_mode": "reuse", "reuse_target": late.ReuseTarget, "prompt": late.Prompt,
+		"missing_target_policy": "fail", "overlap_policy": "skip", "wake_policy": "wake",
+	})
+	rec := doTokenJSON(api.create, mv, "POST", string(body), "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create generic twin: %d %s", rec.Code, rec.Body.String())
 	}
-	// Another CP found the claim: it runs nothing, even though a candidate is there.
-	if rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now()); err != nil || rel+rem != 0 {
-		t.Fatalf("second runner released %d removed %d err %v", rel, rem, err)
+	generic := decode[scheduleDTO](t, rec)
+
+	sc.tickAt(ctx, slot.Add(time.Minute))
+	sc.tickAt(ctx, slot.Add(2*time.Minute))
+	if len(firer.fired) != 1 || firer.fired[0] != late.ID {
+		t.Fatalf("fired %v, want only the late booking, once", firer.fired)
 	}
-	if s, _, _ := api.store.GetSchedule(ctx, "a"); !s.ApprovalPending {
-		t.Fatal("a claimed pass was run again")
+	if s, ok, err := api.store.GetSchedule(ctx, late.ID); err != nil || !ok || s.ApprovalPending || s.ManagedKind != store.ScheduleKindLimitResume {
+		t.Fatalf("late booking was not released in place: %+v, %v", s, err)
+	}
+	if s, ok, err := api.store.GetSchedule(ctx, generic.ID); err != nil || !ok || !s.ApprovalPending {
+		t.Fatalf("generic booking lost approval requirement: %+v, %v", s, err)
 	}
 }
 
@@ -463,6 +513,60 @@ func TestLimitResumeReusesBookingFromOlderControlPlane(t *testing.T) {
 	}
 }
 
+func TestLimitResumeRetryRecoversHeldBookingBeforeTick(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		drift   time.Duration
+		kind    string
+		edit    bool
+		created bool
+	}{
+		{name: "same slot", kind: store.ScheduleKindLegacy},
+		{name: "drifted slot", kind: store.ScheduleKindLegacy, drift: time.Minute},
+		{name: "generic twin", created: true},
+		{name: "edited legacy", kind: store.ScheduleKindLegacy, edit: true, created: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx, mv := newSchedAPITest(t)
+			at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+			held := legacyHeld(mv, "late-held", at, func(s *store.Schedule) {
+				s.ReuseTarget, s.SpecLabel = "s1", schedlimit.Label("ja", "s1")
+				s.ManagedKind = tc.kind
+			})
+			if err := api.store.CreateSchedule(ctx, held); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit {
+				if err := api.store.UpdateSchedule(ctx, held, held.Arm()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := at.Add(tc.drift)
+			resp := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(next), "")
+			if tc.created {
+				if resp.Code != http.StatusCreated {
+					t.Fatalf("expected a separate booking: %d %s", resp.Code, resp.Body.String())
+				}
+				if row, ok, err := api.store.GetSchedule(ctx, held.ID); err != nil || !ok || !row.ApprovalPending {
+					t.Fatalf("original lost its hold: %+v, %v", row, err)
+				}
+				return
+			}
+			if resp.Code != http.StatusOK {
+				t.Fatalf("retry did not recover the held booking: %d %s", resp.Code, resp.Body.String())
+			}
+			booking := decode[scheduleDTO](t, resp)
+			if booking.ID != held.ID || booking.ApprovalPending || booking.NextRun != next.Format(time.RFC3339) {
+				t.Fatalf("response did not return the released booking: %+v", booking)
+			}
+			rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
+			if err != nil || len(rows) != 1 || rows[0].ManagedKind != store.ScheduleKindLimitResume {
+				t.Fatalf("want one managed booking, got %+v err %v", rows, err)
+			}
+		})
+	}
+}
+
 func TestLimitResumeMemberApprovalKeepsLegacyBooking(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().UTC().Add(time.Hour)
@@ -522,7 +626,7 @@ func TestReleasedRowIsFixedOnTheTokenFace(t *testing.T) {
 	if err := api.store.CreateSchedule(ctx, legacyHeld(mv, "old", time.Now().Add(time.Hour), nil)); err != nil {
 		t.Fatal(err)
 	}
-	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now()); err != nil || rel != 1 {
+	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now(), scheduleRetryWindow); err != nil || rel != 1 {
 		t.Fatalf("release %d %v", rel, err)
 	}
 	if r := doTokenJSON(api.runNow, mv, "POST", "", "old"); r.Code != http.StatusConflict {

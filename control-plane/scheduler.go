@@ -18,6 +18,7 @@ import (
 	// safe ~450KB fallback that never overrides a present system zoneinfo.
 	_ "time/tzdata"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -61,6 +62,7 @@ func (logFirer) fire(_ context.Context, sch store.Schedule, slot time.Time) (str
 
 // scheduleStore is the narrow store view the scheduler needs (docs/log/23 narrow view).
 type scheduleStore interface {
+	schedlimit.HeldStore
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]store.Schedule, error)
 	RecordScheduleFire(ctx context.Context, id string, from store.ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error)
 	HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, lastStatus, updatedAt string) (bool, error)
@@ -220,6 +222,9 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 		} else {
 			_, wakes = sc.queue.dispatch(ctx, now, 0)
 		}
+	}
+	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow); err != nil {
+		log.Printf("scheduler: release held usage-limit resumes: %v", err)
 	}
 	due, err := sc.store.ListDueSchedules(ctx, now.Format(time.RFC3339))
 	if err != nil {

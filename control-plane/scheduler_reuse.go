@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -529,7 +530,7 @@ func reuseCreateTitle(sch store.Schedule, pinned bool) string {
 // never a bogus "fired".
 func reuseSendBody(sch store.Schedule, slot time.Time) []byte {
 	body := map[string]any{
-		"prompt":    schedulePrompt(sch, slot),
+		"prompt":    schedlimit.DeliveryPrompt(sch, schedulePrompt(sch, slot)),
 		"report_to": scheduleReportToFor(sch),
 		"confirm":   true,
 		"source":    scheduleSource(sch), // mirror badge: scheduled vs manual fire

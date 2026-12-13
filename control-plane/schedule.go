@@ -1224,7 +1224,8 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at must be RFC3339"})
 		return
 	}
-	if at.After(time.Now().UTC().Add(schedlimit.MaxAhead)) {
+	now := time.Now().UTC()
+	if at.After(now.Add(schedlimit.MaxAhead)) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at is further ahead than any usage-limit window"})
 		return
 	}
@@ -1242,7 +1243,7 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, internalErr(errLimitResumeShape))
 		return
 	}
-	next, err := initialNextRun(s, time.Now().UTC())
+	next, err := initialNextRun(s, now)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", err.Error()})
 		return
@@ -1255,6 +1256,10 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	// The Agent recomputes a near or past reset as "now + 2 minutes". Recover the same id
 	// and update its slot when a lost reply is retried a few seconds later.
 	booking, created, err := a.store.BookLimitResume(r.Context(), s, func(old store.Schedule) bool {
+		if old.ApprovalPending {
+			slot, ok := schedlimit.HeldBookingTime(old, time.Now().UTC())
+			return ok && slot.Sub(at).Abs() < 5*time.Minute
+		}
 		ot, err := time.Parse(time.RFC3339, old.Spec)
 		return err == nil && ot.Sub(at).Abs() < 5*time.Minute && schedlimit.IsBooking(old)
 	})

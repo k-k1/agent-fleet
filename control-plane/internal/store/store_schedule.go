@@ -139,21 +139,17 @@ type ScheduleRun struct {
 type ScheduleStore interface {
 	CreateSchedule(ctx context.Context, s Schedule) error
 	// BookLimitResume serializes the lookup and write for a member's target session. matches
-	// identifies a booking the caller can reuse among the enabled, approved rows for that target.
+	// identifies an approved booking or a legacy hold the caller can reuse for that target.
 	// It runs under the booking transaction and must not call back into the store.
 	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool) (booking Schedule, created bool, err error)
 	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
 	ListSchedules(ctx context.Context, membershipID string) ([]Schedule, error)
-	// ListApprovalPendingSchedules returns every held schedule of every membership. It exists for
-	// the one-off release of held usage-limit resumes (#5212), which has no member in scope.
-	ListApprovalPendingSchedules(ctx context.Context) ([]Schedule, error)
+	// ListHeldLegacyOnceSchedules returns untouched once schedules held by an older CP.
+	ListHeldLegacyOnceSchedules(ctx context.Context) ([]Schedule, error)
 	// DeleteHeldSchedule deletes a schedule only while it is still the held version the caller read:
 	// same membership, approval_pending still set, same generation. false means something changed it.
 	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
-	// ClaimOneOff atomically records that a start-time pass named name has begun on this database and
-	// reports whether this caller is the one that recorded it.
-	ClaimOneOff(ctx context.Context, name, at string) (bool, error)
 	// ListDueSchedules returns enabled schedules whose next_run is non-empty and at
 	// or before nowRFC (an RFC3339 UTC cutoff; RFC3339 sorts chronologically).
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error)
@@ -367,8 +363,9 @@ func scanSchedules(rows *sql.Rows, err error) ([]Schedule, error) {
 	return out, rows.Err()
 }
 
-func (s *SQL) ListApprovalPendingSchedules(ctx context.Context) ([]Schedule, error) {
-	rows, err := s.db.QueryContext(ctx, scheduleCols+` WHERE approval_pending=1 ORDER BY created_at`)
+func (s *SQL) ListHeldLegacyOnceSchedules(ctx context.Context) ([]Schedule, error) {
+	rows, err := s.db.QueryContext(ctx, scheduleCols+`
+		WHERE enabled=1 AND next_run<>'' AND approval_pending=1 AND managed_kind=? AND spec_kind='once' AND generation=0`, ScheduleKindLegacy)
 	if err != nil {
 		return nil, err
 	}
@@ -487,15 +484,6 @@ func (s *SQL) DeleteHeldSchedule(ctx context.Context, id, membershipID string, g
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM schedule WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
 		id, membershipID, generation)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
-
-func (s *SQL) ClaimOneOff(ctx context.Context, name, at string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO cp_oneoff (name, done_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`, name, at)
 	if err != nil {
 		return false, err
 	}

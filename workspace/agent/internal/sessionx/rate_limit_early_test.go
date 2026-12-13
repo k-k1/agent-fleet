@@ -135,8 +135,14 @@ func TestRateLimitRefusedEarlyResumeIsRebooked(t *testing.T) {
 func TestRateLimitResumedNoticeFiresForTheMovedBooking(t *testing.T) {
 	f := newEarlyFixture(t)
 	f.lifted = true
+	oldID := stateOf(t, f.m.Name).ScheduleID
 	rateLimitFollowUp(f.m, stateOf(t, f.m.Name), f.now, false)
-	notifyRateLimitResumeDelivered(f.m.Name, rateLimitResumePromptFor("en"), TurnSourceSchedule, f.now.Add(3*time.Minute))
+	when := f.now.Add(3 * time.Minute)
+	notifyRateLimitResumeDelivered(f.m.Name, rateLimitResumePromptFor("en"), TurnSourceSchedule, oldID, when)
+	if got := notice.List(); len(got) != 0 {
+		t.Fatalf("superseded booking raised notices: %+v", got)
+	}
+	notifyRateLimitResumeDelivered(f.m.Name, rateLimitResumePromptFor("en"), TurnSourceSchedule, stateOf(t, f.m.Name).ScheduleID, when)
 	var n int
 	for _, ev := range notice.List() {
 		if ev.Kind == rateLimitNoticeResumed {

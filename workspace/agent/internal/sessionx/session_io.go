@@ -200,6 +200,9 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	autoPeer := false // a peer message that is an automatic reviewer's reply (planReviewerAutoReply)
+	if body.PeerFrom == "" && len(body.Keys) == 0 && len(body.Seq) == 0 {
+		body.Prompt = wrapRateLimitDelivery(name, body.Prompt, body.Source, body.ScheduleID)
+	}
 	if body.PeerFrom != "" {
 		// Non-interference with arming is enforced structurally: a request carrying both
 		// is refused. If a caller bug put a peer message on the instruction ledger, the
@@ -574,7 +577,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	// For the usage-limit auto-resume, the truth source for "resumed" is this point — where
 	// delivery was confirmed — not the scheduled time. Deduplication and matching the
 	// internal prompt are rate_limit_resume.go's job.
-	notifyRateLimitResumeDelivered(name, body.Prompt, body.Source, time.Now())
+	notifyRateLimitResumeDelivered(name, body.Prompt, body.Source, body.ScheduleID, time.Now())
 	// Each delivered instruction ADDS one ledger row (docs/log/51 Phase 2 — one instruction
 	// = one report; it appends rather than overwrites, so a queued injection does not
 	// clobber the instruction before it). Carrying report_to (operator / scheduler) is
@@ -817,7 +820,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// returned means the app-server took the turn, which is this driver's delivery proof (the
 	// user turn is already in the store). Without this the codex resume would land silently
 	// and only the TUI kinds would report one (docs/log/47 §4-12).
-	notifyRateLimitResumeDelivered(meta.Name, prompt, source, time.Now())
+	notifyRateLimitResumeDelivered(meta.Name, prompt, source, sched.ID, time.Now())
 	if !queued {
 		noteDeliveredInput(meta.Name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
 	}
