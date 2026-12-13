@@ -61,6 +61,7 @@ export function ModelPicker({ kind, model, onChange, filter }: ModelPickerProps)
   if (kind !== "claude") {
     // Wait for the catalog and any route refetches before describing the empty menu.
     const loading = !settled || awaiting;
+    // Check model IDs because the route can remove the default entry.
     const noConcreteModels = !loading && !dynamicOptions?.some(([id]) => id);
     // A route that requires its own model rejects the default entry. The Agent's empty
     // reason describes the entire catalog, which may include models for other routes.
