@@ -14,6 +14,97 @@ sys.modules[spec.name] = check
 spec.loader.exec_module(check)
 
 
+class DeployDecisionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.cfn = f"{check.ECS_CFN_DIR}/30-ingress.yaml"
+        self.en = "guide/ref/deploy-decisions.md"
+        self.ja = "guide/ref/deploy-decisions.ja.md"
+        self.table = (
+            "| ID | Docker Compose | ECS | Kubernetes (GKE) |\n"
+            "|---|---|---|---|\n"
+            "| D-01 | `PUBLIC_DOMAIN` | `Fqdn` | `fqdn` |\n"
+            "| D-10 | | | `project_id` |\n"
+        )
+        self.write(self.en, self.table)
+        self.write(self.ja, self.table)
+        self.write(check.COMPOSE_ENV_EXAMPLE, "PUBLIC_DOMAIN=console.example.com\nDOCKER_GID=999\n#OPTIONAL=\n")
+        self.write(
+            self.cfn,
+            "Parameters:\n"
+            "  Fqdn:\n    Type: String\n"
+            "  Optional:\n    Type: String\n    Default: ''\n"
+            "Resources:\n  Service:\n    Type: AWS::ECS::Service\n",
+        )
+        self.write(
+            check.GKE_VARIABLES,
+            'variable "fqdn" {\n  type = string\n}\n'
+            'variable "project_id" { type = string }\n'
+            'variable "optional_inline" { default = null }\n'
+            'variable "optional_with_comment" { // This input has a default.\n'
+            '  default = ""\n}\n'
+            'variable "optional_object" {\n  default = {\n    key = false\n  }\n}\n',
+        )
+
+    def write(self, path, body):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+
+    def errors(self):
+        findings = check.Findings()
+        with patch.object(check, "ROOT", str(self.root)), \
+             patch.object(check, "GUIDE", str(self.root / "guide")), \
+             patch.object(check, "_cache", {}):
+            check.check_deploy_decisions(findings)
+        return findings.errors
+
+    def test_existing_choices_and_exceptions_pass(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_new_input_in_each_source_requires_a_row(self):
+        new_template = f"{check.ECS_CFN_DIR}/70-new.yaml"
+        for source, addition, knob in (
+            (check.COMPOSE_ENV_EXAMPLE, "NEW_INPUT=\n", "NEW_INPUT"),
+            (new_template, "Parameters:\n  NewInput:\n    Type: String\n", "NewInput"),
+            (check.GKE_VARIABLES, 'variable "new_input" { type = string }\n', "new_input"),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_comment" { # The operator supplies this.\n  type = string\n}\n',
+                "with_comment",
+            ),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_slash_comment" { // The operator supplies this.\n  type = string\n}\n',
+                "with_slash_comment",
+            ),
+        ):
+            with self.subTest(source=source, knob=knob):
+                target = self.root / source
+                original = target.read_text() if target.exists() else None
+                self.write(source, (original or "") + addition)
+                errors = self.errors()
+                self.assertEqual(len(errors), 2)
+                self.assertTrue(all(f"{source} are missing from the table -> {knob}" in e for e in errors))
+                if original is None:
+                    target.unlink()
+                else:
+                    self.write(source, original)
+
+    def test_missing_ja_choice_is_not_covered_by_prose_or_the_wrong_column(self):
+        self.write(
+            self.ja,
+            self.table.replace("`Fqdn` | `fqdn`", "`Fqdn*` | `fqdn` `Fqdn`")
+            + "\nMentioning `Fqdn` here does not document a choice.\n"
+            + "\n<!--\n| D-02 | | `Fqdn` | |\n-->\n",
+        )
+        errors = self.errors()
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f"{self.ja}: required inputs from {self.cfn} are missing from the table -> Fqdn", errors[0])
+
+
 class GithubSlugTests(unittest.TestCase):
     """github_slug against ids GitHub actually rendered for docs/ headings."""
 
