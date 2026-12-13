@@ -29,6 +29,9 @@ The bundled Caddy is switched off: its only job is TLS for a public name, and Ta
 
 ## Serve or Funnel
 
+For deployments reached through Tailscale Serve, `AUTH=oauth` is the only supported Console sign-in mode.
+Even if you're already signed in to Tailscale, sign in to the Console with the configured OAuth provider.
+
 | | Serve | Funnel |
 |---|---|---|
 | Who can reach the Console | Devices in your tailnet (and users you share the machine with) | Anyone on the internet |

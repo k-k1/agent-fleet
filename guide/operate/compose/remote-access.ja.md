@@ -28,6 +28,9 @@ Tailscale がホストに HTTPS の名前を付け、Personal mode の Google OA
 
 ## Serve と Funnel の選び方
 
+Tailscale Serve 経由でアクセスするデプロイメントでは、Console のサインインに使えるのは `AUTH=oauth` だけです。
+Tailscale にサインイン済みでも、Console には設定した OAuth プロバイダーでサインインします。
+
 | | Serve | Funnel |
 |---|---|---|
 | Console に届く相手 | tailnet の端末（とマシンを共有したユーザー） | インターネットの誰でも |
