@@ -50,6 +50,17 @@ type Runtime interface {
 	Name() string                     // container / display name
 }
 
+// StateWithError reads the state once. Adapters that can distinguish a failed probe
+// return an error alongside the same fallback state that State would report.
+func StateWithError(ctx context.Context, rt Runtime) (string, error) {
+	if reader, ok := rt.(interface {
+		StateWithError(context.Context) (string, error)
+	}); ok {
+		return reader.StateWithError(ctx)
+	}
+	return rt.State(ctx), nil
+}
+
 // WorkspaceAlive reports whether a State() value means "there is a live container /
 // process behind this workspace right now". Anything that would destroy state under a
 // running workspace (wiping the home bind-mount) must test THIS, not `== "running"`:

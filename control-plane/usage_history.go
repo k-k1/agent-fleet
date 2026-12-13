@@ -376,11 +376,9 @@ func (m *manager) tickUsageHistory(ctx context.Context, ws store.Workspace, rt r
 	switch state {
 	case "running":
 		if !open {
-			// A stop this sampler inferred can be wrong: ecs-ec2 answers "none" when it cannot
-			// read the home volume, and "stopped" in the moment between a recorded launch and
-			// its Start. The same container is then still running, on the box and under the
-			// override its launch recorded, so that launch is reopened rather than replaced by
-			// an adopted one, which would drop its hours from the boost budget.
+			// A stop this sampler inferred can be wrong: ecs-ec2 can answer "stopped" in
+			// the moment between a recorded launch and its Start. Reopening the launch
+			// keeps its box and override, which an adopted launch would lose.
 			// An error ends this tick without adopting: an adopted launch would stay open and
 			// stop the next tick from trying again.
 			window := max(launchReopenWindow, 3*m.usageInterval)

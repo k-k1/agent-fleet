@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -509,10 +510,65 @@ func TestUsageHistoryRefusesAnInvertedRange(t *testing.T) {
 	}
 }
 
-// A stop the sampler inferred wrongly (ecs-ec2 answers "none" when one read of the home volume
-// fails) is taken back when the same container is seen running again: the launch keeps its
-// box, its override and its hours, instead of the rest of its run going to an adopted launch
-// the boost budget does not count.
+type historyStateProbe struct {
+	boxRT
+	err error
+}
+
+func (r historyStateProbe) StateWithError(ctx context.Context) (string, error) {
+	return r.State(ctx), r.err
+}
+
+func TestUsageHistorySamplerDistinguishesFailedStateFromAbsence(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{name: "failed read", err: errors.New("volume read failed")},
+		{name: "confirmed absence"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, mgr, ws, _, rt := historyFixture(t, "none")
+			probe := historyStateProbe{boxRT: rt, err: tt.err}
+			mgr.rtFactory = stubFactory{rt: probe}
+			now := time.Now().Unix()
+			l := store.Launch{
+				ID: newLaunchID(), WorkspaceID: ws.ID, MembershipID: ws.MembershipID, TenantID: ws.TenantID,
+				StartedAt: now - 900, InstanceType: rt.box.InstanceType, ClassID: rt.box.ClassID, Override: "boost",
+			}
+			if err := st.BeginLaunch(ctx, l); err != nil {
+				t.Fatal(err)
+			}
+			lastSeen := now - 600
+			if err := st.TouchLaunch(ctx, l.ID, lastSeen); err != nil {
+				t.Fatal(err)
+			}
+
+			newUsageSampler(mgr, 5*time.Minute).sample(ctx)
+			if tt.err != nil {
+				// The member stops before the sampler can observe the workspace running again.
+				if err := mgr.stopRecorded(ctx, ws, probe, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, ok, err := st.GetLaunch(ctx, l.ID)
+			if err != nil || !ok {
+				t.Fatalf("GetLaunch = %+v, %v, %v", got, ok, err)
+			}
+			if tt.err != nil {
+				if got.StoppedAt < now {
+					t.Fatalf("failed read lost running time: stopped at %d, want at least %d", got.StoppedAt, now)
+				}
+			} else if got.StoppedAt != lastSeen {
+				t.Fatalf("confirmed absence stopped at %d, want last sighting %d", got.StoppedAt, lastSeen)
+			}
+		})
+	}
+}
+
+// A stop the sampler inferred is taken back when the same container is seen running again.
+// Reopening preserves the original box, override and hours for the boost budget.
 func TestSamplerReopensALaunchItClosedOnATransientState(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, ws, _, rt := historyFixture(t, "running")

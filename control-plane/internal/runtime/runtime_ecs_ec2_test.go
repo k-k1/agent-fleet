@@ -1317,8 +1317,20 @@ func TestECSEC2StateMapping(t *testing.T) {
 
 	t.Run("no volume is none", func(t *testing.T) {
 		h := newEC2Harness(t)
-		if got := h.rt.State(ctx); got != "none" {
-			t.Fatalf("State = %q, want none", got)
+		if state, err := StateWithError(ctx, h.rt); state != "none" || err != nil {
+			t.Fatalf("StateWithError = %q, %v, want none and no error", state, err)
+		}
+	})
+
+	t.Run("failed volume read is distinguishable from no volume", func(t *testing.T) {
+		h := newEC2Harness(t)
+		readErr := errors.New("volume read failed")
+		h.ec2.describeVolumesErr = readErr
+		if state, err := StateWithError(ctx, h.rt); state != "none" || !errors.Is(err, readErr) {
+			t.Fatalf("StateWithError = %q, %v, want none and %v", state, err, readErr)
+		}
+		if state := h.rt.State(ctx); state != "none" {
+			t.Fatalf("State = %q, want legacy none fallback", state)
 		}
 	})
 
@@ -1383,6 +1395,21 @@ func TestECSEC2StateMapping(t *testing.T) {
 		}
 		if len(h.ecs.createCalls) != 1 {
 			t.Fatalf("Start did not create the missing service (createCalls=%d)", len(h.ecs.createCalls))
+		}
+	})
+
+	t.Run("failed service read preserves the starting fallback", func(t *testing.T) {
+		h := newEC2Harness(t)
+		h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+		h.ec2.addSlot("i-hot", "ap-northeast-1a", "m7i.large", true, false)
+		h.ec2.attach("vol-1", "i-hot", time.Now())
+		readErr := errors.New("service read failed")
+		h.rt.base.ecs = failingServices{fakeECS: h.ecs, err: readErr}
+		if state, err := StateWithError(ctx, h.rt); state != "starting" || !errors.Is(err, readErr) {
+			t.Fatalf("StateWithError = %q, %v, want starting and %v", state, err, readErr)
+		}
+		if state := h.rt.State(ctx); state != "starting" {
+			t.Fatalf("State = %q, want legacy starting fallback", state)
 		}
 	})
 
