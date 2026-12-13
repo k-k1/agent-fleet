@@ -512,10 +512,14 @@ func TestUsageHistoryRefusesAnInvertedRange(t *testing.T) {
 
 type historyStateProbe struct {
 	boxRT
-	err error
+	beforeAnswer func()
+	err          error
 }
 
 func (r historyStateProbe) StateWithError(ctx context.Context) (string, error) {
+	if r.beforeAnswer != nil {
+		r.beforeAnswer()
+	}
 	return r.State(ctx), r.err
 }
 
@@ -569,6 +573,57 @@ func TestUsageHistorySamplerDistinguishesFailedStateFromAbsence(t *testing.T) {
 			secs := usageDaysOf(t, st, ws.MembershipID)["t3.large/boost"].RunningSecs
 			if want := got.StoppedAt - l.StartedAt; int64(secs) != want {
 				t.Fatalf("running seconds = %d, want %d", secs, want)
+			}
+		})
+	}
+}
+
+func TestUsageHistorySamplerDiscardsStopDuringStart(t *testing.T) {
+	for _, when := range []string{"release during probe", "acquire during probe"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			st, mgr, ws, _, rt := historyFixture(t, "stopped")
+			now := time.Now()
+			launch := store.Launch{
+				ID: newLaunchID(), WorkspaceID: ws.ID, MembershipID: ws.MembershipID, TenantID: ws.TenantID,
+				StartedAt: now.Add(-2 * time.Minute).Unix(), InstanceType: rt.box.InstanceType, Override: "boost",
+			}
+			acquire := func() {
+				at := time.Now()
+				if ok, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, "start",
+					leaseTS(at), leaseTS(at.Add(time.Minute))); err != nil || !ok {
+					t.Fatalf("acquire lifecycle lease: ok=%v, err=%v", ok, err)
+				}
+			}
+			release := func() {
+				if err := st.ReleaseSessionShareOwnerLease(ctx, ws.MembershipID, "start"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if when == "release during probe" {
+				acquire()
+			}
+			if err := st.BeginLaunch(ctx, launch); err != nil {
+				t.Fatal(err)
+			}
+			probe := historyStateProbe{boxRT: rt, beforeAnswer: acquire}
+			if when == "release during probe" {
+				probe.beforeAnswer = release
+			}
+			mgr.rtFactory = stubFactory{rt: probe}
+			newUsageSampler(mgr, 5*time.Minute).sample(ctx)
+			if when == "acquire during probe" {
+				release()
+			}
+			if got, open, err := st.OpenLaunch(ctx, ws.MembershipID); err != nil || !open || got.ID != launch.ID {
+				t.Fatalf("observation during Start changed the open launch: %+v, open=%v, err=%v", got, open, err)
+			}
+			// Stop before the next running observation can reopen the launch.
+			if err := mgr.stopRecorded(ctx, ws, rt, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := usageDaysOf(t, st, ws.MembershipID)["t3.large/boost"].RunningSecs; got < 120 {
+				t.Fatalf("explicit stop counted %d running seconds, want at least 120", got)
 			}
 		})
 	}
@@ -628,9 +683,9 @@ func TestSamplerDoesNotReopenAnOldStop(t *testing.T) {
 	}
 }
 
-// The sampler reading "stopped" in the moment between a recorded launch and its Start closes
-// the launch at its start. The Start then comes up: the launch is reopened, not adopted.
-func TestSamplerReopensALaunchItClosedBeforeItsStart(t *testing.T) {
+// A launch that has not been seen running ends at its start if the runtime reports a stop.
+// If its task later appears, the launch is reopened with its original boost attribution.
+func TestSamplerReopensALaunchClosedBeforeItsFirstSighting(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, ws, _, rt := historyFixture(t, "running")
 	id, _ := mgr.beginLaunch(ctx, ws, rt, "boost")

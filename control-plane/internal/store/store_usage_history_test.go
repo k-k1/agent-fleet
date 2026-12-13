@@ -34,6 +34,117 @@ func TestUsageHistoryPostgres(t *testing.T) {
 	checkUsageHistory(t, st)
 }
 
+func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
+	url, ok := pgtest.Schema(t)
+	if !ok {
+		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
+	}
+	st, err := OpenPostgres(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, writers := range [][2]string{{"begin", "reopen"}, {"begin", "adopt"}, {"adopt", "adopt"}} {
+		t.Run(writers[0]+"-"+writers[1], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			membershipID := t.Name()
+			old := Launch{ID: membershipID + "/old", WorkspaceID: "w", MembershipID: membershipID,
+				TenantID: "t", StartedAt: 100, LastSeenAt: 200, Override: "boost"}
+			if err := st.BeginLaunch(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := st.EndOpenLaunch(ctx, membershipID, 200); err != nil || !ok {
+				t.Fatalf("close old launch at last sighting: ok=%v, err=%v", ok, err)
+			}
+
+			gate, err := st.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback()
+			if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`,
+				"af:usage-launch:"+membershipID); err != nil {
+				t.Fatal(err)
+			}
+			var gatePID int
+			if err := gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID); err != nil {
+				t.Fatal(err)
+			}
+
+			ids := [2]string{membershipID + "/a", membershipID + "/b"}
+			results := make(chan error, len(writers))
+			for i, writer := range writers {
+				go func() {
+					l := Launch{ID: ids[i], WorkspaceID: "w", MembershipID: membershipID,
+						TenantID: "t", StartedAt: 300, Override: "boost"}
+					switch writer {
+					case "begin":
+						results <- st.BeginLaunch(ctx, l)
+					case "reopen":
+						_, _, err := st.ReopenLaunch(ctx, membershipID, 300, 150)
+						results <- err
+					case "adopt":
+						l.Override = "adopted"
+						_, err := st.AdoptLaunch(ctx, l)
+						results <- err
+					}
+				}()
+			}
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				var waiting int
+				if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_stat_activity
+					WHERE ? = ANY(pg_blocking_pids(pid))`, gatePID).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting == len(writers) {
+					break
+				}
+				select {
+				case err := <-results:
+					t.Fatalf("a launch writer bypassed the membership lock: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-tick.C:
+				}
+			}
+			if err := gate.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			for range writers {
+				if err := <-results; err != nil {
+					t.Fatal(err)
+				}
+			}
+			var open int
+			if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_launch
+				WHERE membership_id=? AND stopped_at IS NULL`, membershipID).Scan(&open); err != nil || open != 1 {
+				t.Fatalf("open launches = %d, want 1, err=%v", open, err)
+			}
+			l, ok, err := st.OpenLaunch(ctx, membershipID)
+			if err != nil || !ok {
+				t.Fatalf("open launch: %+v, ok=%v, err=%v", l, ok, err)
+			}
+			if writers[0] == "begin" && l.ID != ids[0] {
+				t.Fatalf("sampler displaced the recorded launch: %+v", l)
+			}
+			if writers[0] == "adopt" {
+				var adopted int
+				if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_launch
+					WHERE membership_id=? AND override='adopted'`, membershipID).Scan(&adopted); err != nil || adopted != 1 {
+					t.Fatalf("adopted launches = %d, want 1, err=%v", adopted, err)
+				}
+			}
+		})
+	}
+}
+
 func fp(v float64) *float64 { return &v }
 func up(v uint64) *uint64   { return &v }
 
@@ -159,6 +270,14 @@ func checkUsageHistory(t *testing.T, st *SQL) {
 	b := Launch{ID: "LB", WorkspaceID: "w", MembershipID: mem.ID, TenantID: tn.ID, StartedAt: at(3, 0), InstanceType: "m7i.xlarge", Override: "boost"}
 	if err := st.BeginLaunch(ctx, b); err != nil {
 		t.Fatal(err)
+	}
+	adoption := Launch{ID: "adopt-B", WorkspaceID: b.WorkspaceID, MembershipID: b.MembershipID,
+		TenantID: b.TenantID, StartedAt: at(3, 5), Override: "adopted"}
+	if created, err := st.AdoptLaunch(ctx, adoption); err != nil || created {
+		t.Fatalf("adopt with B open: created=%v, err=%v", created, err)
+	}
+	if open, ok, err := st.OpenLaunch(ctx, mem.ID); err != nil || !ok || open.ID != b.ID {
+		t.Fatalf("adoption displaced B: %+v, open=%v, err=%v", open, ok, err)
 	}
 	_ = st.TouchLaunch(ctx, "LB", at(3, 10))
 	_ = st.FoldRunning(ctx, mem.ID)

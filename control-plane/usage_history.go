@@ -61,8 +61,8 @@ const (
 
 // launchReopenWindow is how long after a stop the sampler inferred it may still take that stop
 // back on seeing the workspace running (tickUsageHistory), or three sampling intervals when
-// that is longer. It covers the start deadline (30 minutes by default), the longest a launch
-// the sampler closed before its Start can take to be seen running.
+// that is longer. It covers the start deadline (30 minutes by default), during which a launch
+// may still come up after an ambiguous runtime reading.
 const launchReopenWindow = time.Hour
 
 // usageStopPullTimeout bounds the pull made before a Stop: a Stop never waits longer than this
@@ -360,6 +360,19 @@ func (m *manager) pullUsageAfterStart(membershipID string, rt runtime.Runtime) {
 	}
 }
 
+func (m *manager) canSampleUsageHistory(ctx context.Context, ws store.Workspace, rt runtime.Runtime, observedAt time.Time) bool {
+	if _, ok := usageHistoryRuntime(rt); !ok {
+		return false
+	}
+	// A Start may release its lease before the probe returns. Check before the probe so
+	// that an observation made while that launch was still pending is discarded.
+	active, err := m.store.SessionShareOwnerLeaseActive(ctx, ws.MembershipID, observedAt)
+	if err != nil {
+		log.Printf("usage history: lifecycle lease (ws=%s): %v", ws.ID, err)
+	}
+	return err == nil && !active
+}
+
 // tickUsageHistory is the sampler's per-workspace step for a workspace it saw `state` in at
 // observedAt. It keeps the launch record true to what the runtime says and counts running
 // seconds; it does not pull (the sweep pulls after its accounting, see pullJobs).
@@ -368,17 +381,16 @@ func (m *manager) tickUsageHistory(ctx context.Context, ws store.Workspace, rt r
 	if !ok {
 		return false
 	}
-	l, open, err := m.store.OpenLaunch(ctx, ws.MembershipID)
-	if err != nil {
-		log.Printf("usage history: open launch (ws=%s): %v", ws.ID, err)
-		return false
-	}
 	switch state {
 	case "running":
+		l, open, err := m.store.OpenLaunch(ctx, ws.MembershipID)
+		if err != nil {
+			log.Printf("usage history: open launch (ws=%s): %v", ws.ID, err)
+			return false
+		}
 		if !open {
-			// A stop this sampler inferred can be wrong: ecs-ec2 can answer "stopped" in
-			// the moment between a recorded launch and its Start. Reopening the launch
-			// keeps its box and override, which an adopted launch would lose.
+			// A runtime can report a stop while a previously recorded launch is still
+			// converging. Reopening keeps its box and override.
 			// An error ends this tick without adopting: an adopted launch would stay open and
 			// stop the next tick from trying again.
 			window := max(launchReopenWindow, 3*m.usageInterval)
@@ -401,9 +413,13 @@ func (m *manager) tickUsageHistory(ctx context.Context, ws store.Workspace, rt r
 				StartedAt: now, InstanceType: box.InstanceType, ClassID: box.ClassID, Override: usagehistory.OverrideAdopted,
 				VCPU: box.VCPU, BaselinePct: box.BurstBaselinePct,
 			}
-			if err := m.store.BeginLaunch(ctx, l); err != nil {
+			adopted, err := m.store.AdoptLaunch(ctx, l)
+			if err != nil {
 				log.Printf("usage history: adopt running launch (ws=%s): %v", ws.ID, err)
 				return false
+			}
+			if !adopted {
+				return true // a concurrent writer opened the launch, which the next tick can touch
 			}
 		}
 		// The reading says nothing about a launch begun after it (the CP stopped the one it saw
@@ -418,10 +434,11 @@ func (m *manager) tickUsageHistory(ctx context.Context, ws store.Workspace, rt r
 		m.foldRunning(ctx, ws.MembershipID)
 		return true
 	case "stopped", "none":
-		// A stop the CP did not issue (a crashed task, a host reboot). It ended where it was last
-		// seen. A launch begun after this state was read is a new one, and is left alone.
-		if open && l.StartedAt < observedAt.Unix() {
-			m.closeLaunch(ctx, ws.MembershipID, l.LastSeenAt)
+		// A crash or host reboot ends the launch where it was last seen.
+		if closed, err := m.store.InferLaunchStop(ctx, ws.MembershipID, observedAt); err != nil {
+			log.Printf("usage history: infer launch stop (ws=%s): %v", ws.ID, err)
+		} else if closed {
+			m.foldRunning(ctx, ws.MembershipID)
 		}
 	}
 	return false
