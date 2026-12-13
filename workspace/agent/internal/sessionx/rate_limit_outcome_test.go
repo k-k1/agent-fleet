@@ -6,12 +6,15 @@ package sessionx
 // clock-based behaviour (covered by the §4-13 tests, which run with the fixture's unknown answer).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -46,7 +49,8 @@ func TestFetchRateLimitOutcomeMapsTheAnswers(t *testing.T) {
 		{"405", 405, "", nil, outcomeUnknown},
 		{"500 with a not_found body", 500, `{"error":{"code":"not_found"}}`, nil, outcomeUnknown},
 		{"500 with a fired body", 500, `{"schedule_id":"sch_1","outcome":"fired"}`, nil, outcomeUnknown},
-		{"no answer", 0, "", errors.New("connection refused"), outcomeUnknown},
+		{"no answer", 0, "", errors.New("connection refused"), outcomeUnread},
+		{"body timed out", 200, `{"schedule_id":"sch_1","outcome":"fired"}`, context.DeadlineExceeded, outcomeUnread},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var path string
@@ -55,13 +59,104 @@ func TestFetchRateLimitOutcomeMapsTheAnswers(t *testing.T) {
 				path, timeout = p, to
 				return tc.code, tc.body, tc.err
 			}
-			if got := fetchRateLimitOutcome("sch_1"); got != tc.want {
+			const budget = 2 * time.Second
+			if got := fetchRateLimitOutcome("sch_1", budget); got != tc.want {
 				t.Errorf("outcome = %q, want %q", got, tc.want)
 			}
-			if path != "/internal/schedules/sch_1/outcome" || timeout != rateLimitOutcomeTimeout {
+			if path != "/internal/schedules/sch_1/outcome" || timeout != budget {
 				t.Errorf("asked %s within %s", path, timeout)
 			}
 		})
+	}
+}
+
+func TestRateLimitSweepSharesOutcomeReadBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRateLimitFixture(t)
+		setRateLimitPref(t, false)
+		now := time.Now()
+		due := now.Add(-rateLimitCleanupGrace - time.Minute)
+		episodes := make(map[string]rateLimitState)
+		for _, name := range []string{"a", "b", "c", "d", "e"} {
+			m := rlCodexMeta()
+			m.Name = name
+			id := "sch_" + name
+			if name == "e" {
+				id = ""
+			}
+			outcomeEpisode(t, m, due.Add(-time.Hour), due, id)
+			episodes[name] = stateOf(t, name)
+		}
+		var requested []string
+		var timeouts []time.Duration
+		original := outcomeGet
+		t.Cleanup(func() { outcomeGet = original })
+		readRateLimitOutcome = fetchRateLimitOutcome
+		outcomeGet = func(path string, timeout time.Duration) (int, string, error) {
+			requested = append(requested, path)
+			timeouts = append(timeouts, timeout)
+			switch path {
+			case "/internal/schedules/sch_a/outcome":
+				time.Sleep(2 * time.Second)
+				return 200, `{"schedule_id":"sch_a","outcome":"pending"}`, nil
+			case "/internal/schedules/sch_b/outcome":
+				time.Sleep(timeout)
+				return 0, "", context.DeadlineExceeded
+			case "/internal/schedules/sch_c/outcome":
+				return 200, `{"schedule_id":"sch_c","outcome":"paused"}`, nil
+			case "/internal/schedules/sch_d/outcome":
+				return 404, "404 page not found\n", nil
+			default:
+				t.Fatalf("unexpected outcome request %s", path)
+				return 0, "", nil
+			}
+		}
+		var sweep rateLimitSweep
+		sweep.rateLimitTick(now)
+		if want := []time.Duration{rateLimitOutcomeBudget, rateLimitOutcomeBudget - 2*time.Second}; !slices.Equal(timeouts, want) {
+			t.Fatalf("first sweep read timeouts = %v, want %v", timeouts, want)
+		}
+		if got := time.Since(now); got != rateLimitOutcomeBudget {
+			t.Errorf("first sweep took %s, want %s", got, rateLimitOutcomeBudget)
+		}
+		for _, name := range []string{"b", "c", "d"} {
+			if got := stateOf(t, name); got != episodes[name] {
+				t.Errorf("unread %s changed from %+v to %+v", name, episodes[name], got)
+			}
+		}
+		if _, ok := RateLimitStates.Read("e"); ok || len(f.deleted) != 0 || f.scheduled != 0 {
+			t.Errorf("unbooked episode kept=%v, cancelled=%v, booked=%d", ok, f.deleted, f.scheduled)
+		}
+
+		requested = nil
+		sweep.rateLimitTick(time.Now())
+		wantOrder := []string{"/internal/schedules/sch_c/outcome", "/internal/schedules/sch_d/outcome", "/internal/schedules/sch_a/outcome", "/internal/schedules/sch_b/outcome"}
+		if !slices.Equal(requested, wantOrder) {
+			t.Errorf("second sweep requested %v, want %v", requested, wantOrder)
+		}
+		if got := stateOf(t, "c"); got.Held != "sch_c" {
+			t.Errorf("paused booking was not held after reading it: %+v", got)
+		}
+		if _, ok := RateLimitStates.Read("d"); ok || !slices.Equal(f.deleted, []string{"sch_d"}) {
+			t.Errorf("legacy CP fallback kept episode=%v, cancelled=%v", ok, f.deleted)
+		}
+	})
+}
+
+func TestRateLimitRecoverPreservesUnreadBooking(t *testing.T) {
+	f := newRateLimitFixture(t)
+	setRateLimitPref(t, true)
+	now := time.Now()
+	f.codexResetOK, f.codexReset = true, now.Add(time.Hour)
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+	st := stateOf(t, m.Name)
+
+	var sweep rateLimitSweep // the earlier reads consumed the budget
+	sweep.rateLimitRecover(m, st, now, false, agents.LimitWindow)
+	if got := stateOf(t, m.Name); got != st || len(f.deleted) != 0 || f.scheduled != 0 || f.outcomeCalls != 0 {
+		t.Errorf("state=%+v, cancelled=%v, booked=%d, reads=%d", got, f.deleted, f.scheduled, f.outcomeCalls)
 	}
 }
 

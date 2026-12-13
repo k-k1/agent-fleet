@@ -61,7 +61,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	f := &rateLimitFixture{dismissOK: true, resetOK: true, resetSource: "banner"}
 	origDismiss, origPut := dismissRateLimitModal, putRateLimitSchedule
 	origDrop, origOutcome := dropRateLimitSchedule, readRateLimitOutcome
-	readRateLimitOutcome = func(string) bookingOutcome { f.outcomeCalls++; return f.outcome }
+	readRateLimitOutcome = func(string, time.Duration) bookingOutcome { f.outcomeCalls++; return f.outcome }
 	deliveredInputs.Range(func(k, _ any) bool { deliveredInputs.Delete(k); return true })
 	dismissRateLimitModal = func(string) bool { f.dismissed++; return f.dismissOK }
 	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
@@ -99,6 +99,27 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 		dropRateLimitSchedule, readRateLimitOutcome = origDrop, origOutcome
 	})
 	return f
+}
+
+// Isolated state-machine steps get the full budget of a fresh sweep.
+func rateLimitTick(now time.Time) {
+	new(rateLimitSweep).rateLimitTick(now)
+}
+
+func rateLimitTickSession(m session.Meta, now time.Time) {
+	(&rateLimitSweep{outcomeTimeLeft: rateLimitOutcomeBudget}).rateLimitTickSession(m, now)
+}
+
+func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
+	(&rateLimitSweep{outcomeTimeLeft: rateLimitOutcomeBudget}).rateLimitRecover(m, st, now, onMenu, kind)
+}
+
+func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive bool) {
+	(&rateLimitSweep{outcomeTimeLeft: rateLimitOutcomeBudget}).rateLimitFollowUp(m, st, now, alive)
+}
+
+func rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time, canHold bool) (bookingVerdict, bookingOutcome) {
+	return (&rateLimitSweep{outcomeTimeLeft: rateLimitOutcomeBudget}).rateLimitBookingVerdict(m, st, now, canHold)
 }
 
 // rlCodexMeta is a managed codex session — the shape §4-12 added to the watch.
