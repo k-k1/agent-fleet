@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -88,20 +91,28 @@ func TestWorktreeCreatorPlaceholderUnreadableAndTombstone(t *testing.T) {
 	}
 	// A record that cannot be read is told apart from none: an empty file stands for a torn write,
 	// a directory in its place for an I/O error.
+	assertUnreadable := func() {
+		t.Helper()
+		if err := RecordWorktreeCreated(wt); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteWorktreeCreator(wt, "sess-b"); err != nil {
+			t.Fatal(err)
+		}
+		if creator, state := ReadWorktreeCreatorState(wt); creator != "" || state != CreatorStateUnreadable {
+			t.Fatalf("existing unreadable marker = %q,%q after writes", creator, state)
+		}
+	}
 	p := worktreeCreatorPath(wt)
 	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, st := ReadWorktreeCreatorState(wt); st != CreatorStateUnreadable {
-		t.Fatalf("empty marker state = %q", st)
-	}
+	assertUnreadable()
 	_ = os.Remove(p)
 	if err := os.Mkdir(p, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, st := ReadWorktreeCreatorState(wt); st != CreatorStateUnreadable {
-		t.Fatalf("unreadable marker state = %q", st)
-	}
+	assertUnreadable()
 	_ = os.Remove(p)
 	// No temp files are left behind by the writes.
 	if m, _ := filepath.Glob(p + ".tmp-*"); len(m) != 0 {
@@ -133,33 +144,128 @@ func TestWorktreeCreatorPlaceholderUnreadableAndTombstone(t *testing.T) {
 	}
 }
 
-// A filesystem without hard links must still record the creator, as the exclusive create always did.
-func TestWorktreeCreatorWithoutHardLinks(t *testing.T) {
+func TestWorktreeCreatorPublishesAtomicallyWithoutHardLinks(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	parent := filepath.Join(home, "repos", "app")
-	gitInit(t, parent)
-	prev := linkFn
-	linkFn = func(string, string) error { return errors.New("operation not supported") }
-	t.Cleanup(func() { linkFn = prev })
-	wt, _, err := EnsureWorktreeNew(parent, "main", "feat-a", "")
+	prevLink := linkWorktreeCreator
+	linkWorktreeCreator = func(_, _ string) error { return syscall.EOPNOTSUPP }
+	t.Cleanup(func() { linkWorktreeCreator = prevLink })
+	for _, tc := range []struct {
+		name       string
+		priorState string
+	}{
+		{name: "absent"},
+		{name: "placeholder", priorState: CreatorStateNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			parent := filepath.Join(home, "repos", "app")
+			gitInit(t, parent)
+			wt := filepath.Join(home, "repos", "app@feat-a")
+			if _, err := Run(parent, "worktree", "add", "-b", "feat-a", wt); err != nil {
+				t.Fatal(err)
+			}
+			if tc.priorState == CreatorStateNone {
+				if err := RecordWorktreeCreated(wt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := worktreeCreatorPath(wt)
+			injected := errors.New("publish failed")
+			var publications atomic.Int32
+			prev := renameWorktreeCreator
+			t.Cleanup(func() { renameWorktreeCreator = prev })
+			renameWorktreeCreator = func(from, to string) error {
+				if got, st := ReadWorktreeCreatorState(wt); got != "" || st != tc.priorState {
+					t.Errorf("before rename = %q,%q, want empty creator and state %q", got, st, tc.priorState)
+				}
+				body, err := os.ReadFile(from)
+				if err != nil {
+					return err
+				}
+				if to != p || filepath.Dir(from) != filepath.Dir(p) {
+					t.Errorf("rename %q to %q did not stage beside %q", from, to, p)
+				}
+				assertWorktreeCreatorLocked(t, p)
+				switch string(body) {
+				case "failed\n":
+					return injected
+				case "sess-a\n", "sess-b\n":
+					publications.Add(1)
+				default:
+					t.Errorf("staged marker is incomplete or unexpected: %q", body)
+				}
+				return os.Rename(from, to)
+			}
+			if err := WriteWorktreeCreator(wt, "failed"); !errors.Is(err, injected) {
+				t.Fatalf("failed publish returned %v, want %v", err, injected)
+			}
+			if got, state := ReadWorktreeCreatorState(wt); got != "" || state != tc.priorState {
+				t.Fatalf("after failed publish = %q,%q, want empty creator and state %q", got, state, tc.priorState)
+			}
+			var writers sync.WaitGroup
+			start := make(chan struct{})
+			for _, creator := range []string{"sess-a", "sess-b"} {
+				writers.Go(func() {
+					<-start
+					if err := WriteWorktreeCreator(wt, creator); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			close(start)
+			writers.Wait()
+			if n := publications.Load(); n != 1 {
+				t.Fatalf("published %d markers, want one", n)
+			}
+			winner, st := ReadWorktreeCreatorState(wt)
+			if st != "" || (winner != "sess-a" && winner != "sess-b") {
+				t.Fatalf("after racing writers = %q,%q", winner, st)
+			}
+			if err := RecordWorktreeCreated(wt); err != nil {
+				t.Fatal(err)
+			}
+			if got := ReadWorktreeCreator(wt); got != winner {
+				t.Fatalf("creator = %q, want first writer %q", got, winner)
+			}
+			if tmp, err := filepath.Glob(p + ".tmp-*"); err != nil || len(tmp) != 0 {
+				t.Fatalf("temp files after publish: %v, err=%v", tmp, err)
+			}
+		})
+	}
+}
+
+func TestWorktreeCreatorInitialLinkPreservesEarlierPublication(t *testing.T) {
+	p := filepath.Join(t.TempDir(), worktreeCreatorFile)
+	prevLink := linkWorktreeCreator
+	linkWorktreeCreator = func(from, to string) error {
+		// Model a legacy writer that publishes after the new writer checked the path.
+		if err := os.WriteFile(to, []byte("first\n"), 0o600); err != nil {
+			return err
+		}
+		return os.Link(from, to)
+	}
+	t.Cleanup(func() { linkWorktreeCreator = prevLink })
+	if err := publishWorktreeCreator(p, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readCreatorFile(p); !ok || got != "first" {
+		t.Fatalf("creator = %q, readable=%v, want first", got, ok)
+	}
+}
+
+func assertWorktreeCreatorLocked(t *testing.T, marker string) {
+	t.Helper()
+	lock, err := os.OpenFile(marker+".lock", os.O_RDWR, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return
 	}
-	if _, st := ReadWorktreeCreatorState(wt); st != CreatorStateNone {
-		t.Fatalf("placeholder state = %q", st)
-	}
-	if err := WriteWorktreeCreator(wt, "sess-a"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteWorktreeCreator(wt, "sess-b"); err != nil {
-		t.Fatal(err)
-	}
-	if got := ReadWorktreeCreator(wt); got != "sess-a" {
-		t.Fatalf("creator = %q, want sess-a", got)
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("exclusive lock during rename returned %v, want EWOULDBLOCK", err)
 	}
 }
 
