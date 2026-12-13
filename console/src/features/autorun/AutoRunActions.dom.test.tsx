@@ -139,6 +139,28 @@ describe("run row menu", () => {
     expect(document.body.querySelector("[data-delete-modal]")!.getAttribute("data-delete-modal")).toBe("base@wip-a");
   });
 
+  it.each([
+    { name: "ahead", origin: "queue", originSession: undefined, offersDelete: false },
+    { name: "z-last", origin: "queue", originSession: undefined, offersDelete: false },
+    { name: "ahead", origin: "handoff", originSession: "run-a", offersDelete: false },
+    { name: "ahead", origin: "session", originSession: "run-a", offersDelete: true },
+  ] as const)("$origin session ($name) sharing the creator's second: offers delete = $offersDelete", async ({ name, origin, originSession, offersDelete }) => {
+    const createdAt = "2026-11-02T00:00:00Z";
+    const worktree = { name: "base@wip-a", worktree: true, parent: "base", createdBy: "run-a" };
+    await act(async () => {
+      useReposStore.setState({ repos: [{ name: "base" }, worktree] });
+      useSessionsStore.setState({ sessions: [
+        sess("run-a", { origin: "queue", repo: worktree.name, createdAt }),
+        sess(name, { origin, originSession, repo: worktree.name, createdAt }),
+      ] });
+    });
+    await openMenu("run-a");
+    expect([...document.body.querySelectorAll(".ui-menu .ui-menu-item")].map((el) => el.textContent?.trim())).toEqual([
+      t("autorun.stop_run"),
+      ...(offersDelete ? [t("autorun.delete_worktree")] : []),
+    ]);
+  });
+
   // The dialog would archive the member's session along with the copy.
   it("offers no worktree deletion while a member's own session is in the copy", async () => {
     await openMenu("run-a");
