@@ -51,12 +51,12 @@ func TestFeaturedStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cp.st.RecordMCPShortlistFetch(ctx, body, head.Digest, head.GeneratedAt, head.GeneratedAt); err != nil {
+	if _, err := cp.st.RecordMCPShortlistFetch(ctx, body, head.Digest, head.GeneratedAt, head.GeneratedAt, false); err != nil {
 		t.Fatal(err)
 	}
 	audit := store.AuditLog{ID: store.NewID(), TenantID: cp.tenant.ID, ActorKind: "user", ActorID: "admin1",
 		Action: "mcp.featured.apply", Target: cp.tenant.Slug, At: store.NowTS()}
-	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, head, rows, audit); err != nil {
+	if err := cp.st.ApplyTenantMCPFeatured(ctx, cp.tenant.ID, "", false, false, head, rows, audit); err != nil {
 		t.Fatal(err)
 	}
 	h, got, err := cp.st.GetTenantMCPFeatured(ctx, cp.tenant.ID)

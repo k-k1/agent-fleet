@@ -526,7 +526,7 @@ func TestMCPCatalogFeaturedRouteAuthorisation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RecordMCPShortlistFetch(ctx, string(body), digest, gen.UnixMilli(), gen.UnixMilli()); err != nil {
+	if _, err := st.RecordMCPShortlistFetch(ctx, string(body), digest, gen.UnixMilli(), gen.UnixMilli(), true); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()

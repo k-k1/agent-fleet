@@ -17,6 +17,8 @@ func FailureKind(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, ErrShortlistUnverified):
+		return "unverified"
 	case errors.Is(err, ErrShortlistUnavailable):
 		return "unavailable"
 	case errors.Is(err, ErrShortlistNotNewer):

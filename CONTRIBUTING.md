@@ -78,6 +78,11 @@ and the workflows that spend an external LLM quota, the image builds and the nig
 
 ## Commits & PRs
 
+Before cutting a release, run `go generate ./internal/mcpcatalog` from `control-plane/`
+and include any change to `internal/mcpcatalog/trusted_root.json` in the release commit.
+The generator verifies the trust root through Sigstore's public TUF repository. The Control
+Plane uses the embedded snapshot for shortlist verification.
+
 **`main` is the trunk** (and the default branch). Day-to-day changes go through
 a work branch → pull request → `main`; do not push them directly to `main`.
 Issues are optional; link the related issue in the PR when one exists. The

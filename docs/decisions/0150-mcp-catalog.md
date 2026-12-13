@@ -263,6 +263,16 @@ it follows mcporigin without waiting for a release, and an admin sees what chang
   is one SPEC defines. A malformed or older publication is rejected. A failed fetch, or a
   shortlist that is absent (mcporigin publishes none when it has no usable prominence list), is
   "unavailable", never an empty list.
+- **Authenticated before staging.** The Control Plane uses the embedded public Sigstore trust
+  root to verify `/v0/manifest.json.sigstore.json` against `/v0/manifest.json`. It requires the
+  certificate identity of mcporigin's `readings.yml` on `main`, the GitHub Actions OIDC issuer,
+  and transparency-log inclusion. The signed manifest binds the shortlist's SHA-256, byte
+  size, and publication time. If verification fails, the Control Plane tries the three files
+  again once with `Cache-Control: no-cache`. A 404 or an unsuccessful retry records
+  `unverified` and leaves no publication to apply. An older copy does not restore availability.
+  On upgrade, a copy without recorded verification must be confirmed before it can be offered.
+  `AF_MCP_CATALOG_VERIFY=off` allows unsigned shortlist fetches. Lookup responses are outside
+  the signed manifest.
 - **The change set is per remote.** Remotes are identified by name and remote index. The change set
   shows remotes added and removed, and for the others any change of version, URL, tier,
   `relativeTo` or position in the order. A URL change shows the old and the new redacted URL,
@@ -274,8 +284,8 @@ it follows mcporigin without waiting for a release, and an admin sees what chang
   in one step. If the tenant's list changed in between, the change set is computed again. A tenant
   may set it to apply automatically instead, which applies the same validated publication. The
   first list is taken in when an admin asks for it; until then a tenant has no featured entries,
-  and search still works. A failure leaves both the applied list and a pending change set as they
-  were.
+  and search still works. A failed fetch keeps the applied list. With verification enabled,
+  the change set becomes available again after a successful fetch.
 - **Kept per tenant.** Per remote: the name, version and remote index, and mcporigin's evidence for
   the badge and the change set (the redacted URL as mcporigin publishes it, `tier`, `relativeTo`
   with its name or domain, `unconfirmedBy`, the issuer's host and `readAt`, which may be absent).
