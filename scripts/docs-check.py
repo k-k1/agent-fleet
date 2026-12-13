@@ -1244,8 +1244,10 @@ def required_cfn_parameters(body: str) -> set[str]:
 
 def mask_gke_literals_and_comments(body: str) -> str:
     """Hide heredoc bodies and block comments from the line-based Terraform check."""
+    block_comment = r'/\*[\s\S]*?\*/'
     code = re.compile(
-        r'(?:#|//)[^\n]*|(?P<comment>/\*[\s\S]*?\*/)'
+        rf'^(?P<indent>[ \t]*)(?:{block_comment}[ \t]*)+'
+        rf'|(?:#|//)[^\n]*|(?P<comment>{block_comment})'
         r'|<<-?(?P<delimiter>\S+)\n[\s\S]*?^[ \t]*(?P=delimiter)[ \t]*$|["{}]',
         re.MULTILINE,
     )
@@ -1271,8 +1273,13 @@ def mask_gke_literals_and_comments(body: str) -> str:
             scopes.append("}")
         elif not scopes and token.lastgroup is not None:
             masked.append(body[kept:token.start()])
-            # A heredoc still counts as the value of the attribute that introduced it.
-            masked.append('""' if token.lastgroup == "delimiter" else " ")
+            if token.lastgroup == "delimiter":
+                # A heredoc still counts as the value of the attribute that introduced it.
+                masked.append('""')
+            else:
+                # Keep the original indentation when comments precede an attribute.
+                indent = token["indent"]
+                masked.append(" " if indent is None else indent)
             kept = pos
     masked.append(body[kept:])
     return "".join(masked)

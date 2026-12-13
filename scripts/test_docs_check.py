@@ -91,7 +91,7 @@ class DeployDecisionTests(unittest.TestCase):
                 'variable "with_heredoc" {\n'
                 '  description = <<DECISION\n'
                 '  default = "example"\n'
-                'DECISION\n'
+                '  DECISION\n'
                 '  type = string\n}\n',
                 "with_heredoc",
             ),
@@ -104,7 +104,8 @@ class DeployDecisionTests(unittest.TestCase):
             (
                 check.GKE_VARIABLES,
                 'variable "with_multiline_comment" { /*\n'
-                '  default = "example"\n}\n*/\n'
+                '  default = "example"\n}\n'
+                'variable "example_only" { type = string }\n*/\n'
                 '  type = string\n}\n',
                 "with_multiline_comment",
             ),
@@ -142,6 +143,14 @@ class DeployDecisionTests(unittest.TestCase):
             "after_heredocs (add them to a decision row or DEPLOY_DECISION_ALLOWLIST)"
             for table in (self.en, self.ja)
         ])
+
+    def test_gke_block_comments_leave_real_default_visible(self):
+        self.write(
+            check.GKE_VARIABLES,
+            'variable "optional_with_leading_comments" { /* Opening comment. */\n'
+            '  /* First. */ /* Second. */ default /* Before equals. */ = null\n}\n',
+        )
+        self.assertEqual(self.errors(), [])
 
     def test_missing_ja_choice_is_not_covered_by_prose_or_the_wrong_column(self):
         self.write(
