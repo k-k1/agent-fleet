@@ -21,10 +21,13 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 const project = { id: "app-0123456789ab", root: "/r/app", vcs: "git", display: "app" };
+const spaces = { id: "spaces", root: "", vcs: "none", display: "Spaces" };
 const sources = [
   { scope: "project", dir: "app", count: 4, shared: 1, project },
   { scope: "project", dir: "orphan", count: 1, shared: 0, reason: "no_project" },
   { scope: "personal_project", dir: "home-app-0123456789abcdef", count: 1, shared: 0, project },
+  { scope: "project", dir: "spaces/app", count: 1, shared: 0, project: spaces },
+  { scope: "project", dir: "spaces/notes", count: 1, shared: 0, project: spaces },
   { scope: "personal", dir: "", count: 2, shared: 0, target: "user" },
 ];
 const userPreview = {
@@ -110,6 +113,14 @@ describe("MuseImportPanel", () => {
     expect(opts.find((o) => o.value === "project|app")?.disabled).toBe(false);
     expect(opts.find((o) => o.value === "project|orphan")?.disabled).toBe(true);
     expect(opts.find((o) => o.value === "personal|")?.disabled).toBe(false);
+  });
+
+  it("distinguishes spaces from each other and previews the selected source", async () => {
+    await mount();
+    expect(host!.querySelector('option[value="project|spaces/app"]')?.textContent).toContain("Spaces — spaces/app");
+    expect(host!.querySelector('option[value="project|spaces/notes"]')?.textContent).toContain("Spaces — spaces/notes");
+    await pickSource("project|spaces/app");
+    expect(api.mock.calls.some(([p]) => p === "api/agents/memory/muse-import/preview?dir=spaces%2Fapp")).toBe(true);
   });
 
   it("warns about files shared through git and marks them", async () => {

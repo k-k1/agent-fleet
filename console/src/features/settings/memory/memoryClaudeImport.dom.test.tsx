@@ -22,10 +22,13 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 const project = { id: "app-0123456789ab", root: "/r/app", vcs: "git", display: "app" };
+const spaces = { id: "spaces", root: "", vcs: "none", display: "Spaces" };
 const sources = [
   { slug: "-r-app", count: 130, project },
   { slug: "-gone", count: 2, reason: "no_project" },
   { slug: "-late", count: 1, project: { id: "late-0123456789ab", root: "/r/late", vcs: "git", display: "late" } },
+  { slug: "-home-spaces-first", count: 1, project: spaces },
+  { slug: "-home-spaces-second", count: 1, project: spaces },
 ];
 const mk = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ name: `mem-${i}`, status: "new", sourceHash: `h${i}` }));
@@ -106,7 +109,13 @@ describe("ClaudeImportPanel", () => {
     expect(opts.find((o) => o.value === "-r-app")?.disabled).toBe(false);
     const gone = opts.find((o) => o.value === "-gone")!;
     expect(gone.disabled).toBe(true);
-    expect(gone.textContent).toContain("no working copy");
+    expect(gone.textContent).toContain("no matching repository or space");
+  });
+
+  it("distinguishes sources for the shared Spaces project", async () => {
+    await mount();
+    expect(host!.querySelector('option[value="-home-spaces-first"]')?.textContent).toContain("Spaces — -home-spaces-first");
+    expect(host!.querySelector('option[value="-home-spaces-second"]')?.textContent).toContain("Spaces — -home-spaces-second");
   });
 
   it("previews every status, with masked findings and both times for an update", async () => {

@@ -137,8 +137,8 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 | Store | Reads | Pass to `--dir` | Imports into |
 |---|---|---|---|
-| `project` | The checkout’s `.agents/memory` | The checkout directory’s name | The checkout’s project |
-| `personal_project` | The checkout-specific folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching checkout’s project |
+| `project` | The working directory’s `.agents/memory` | The checkout directory name or `spaces/<folder>` | The repository’s project or the shared **Spaces** project |
+| `personal_project` | The working directory’s folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching repository’s project or the shared **Spaces** project |
 | `personal` | `~/.local/share/muse/memory/personal` | Nothing | Your user-wide memory |
 
 - The statuses are those of `import`, plus `diverged` (Agent Fleet has its own version; not imported).

@@ -46,7 +46,7 @@ Claude Code keeps a memory of its own (`MEMORY.md` and the like). Flipping the s
 
 | Action | Confirmation dialog | Behavior |
 |---|---|---|
-| Turn on | **Turn on Agent Fleet memory?** → **Turn on and import** | Imports, in the background, the memory of every Claude project that matches a working copy under `~/repos`. Claude sessions started from then on run with Claude Code's own auto-memory switched off. |
+| Turn on | **Turn on Agent Fleet memory?** → **Turn on and import** | Imports, in the background, the memory of every Claude project that matches a repository or a space. Claude sessions started from then on run with Claude Code's own auto-memory switched off. |
 | Turn off | **Turn off Agent Fleet memory?** → **Turn off and write back** | Takes a snapshot of Claude's memory first, then writes back to Claude Code without overwriting anything. Claude Code's own memory stays off until that has finished. |
 
 - The dialog shows how many memories are imported or written back, and how many files are skipped because they look like secrets. While the workspace is stopped, the dialog omits the counts. Processing starts when the workspace starts.
