@@ -47,7 +47,8 @@ export function groupWithQueue(
 ) {
   const queuedLeft = [...queueShown];
   const takeQueued = (text: string, cleansInvisible = false) => {
-    const i = queuedLeft.findIndex((q) => sameQueuedPrompt(q.text, text, cleansInvisible));
+    const i = queuedLeft.findIndex((q) =>
+      q.item?.origin?.kind !== "peer" && sameQueuedPrompt(q.text, text, cleansInvisible));
     if (i < 0) return null;
     return queuedLeft.splice(i, 1)[0];
   };
@@ -80,8 +81,10 @@ export function groupWithQueue(
       ...(q.item
         ? {
             queueId: q.item.id,
-            queueActionable: actionable(q.item),
+            queueActionable: q.item.state === "unconfirmed" || actionable(q.item),
             queueRestorable: restorable(q.item),
+            queueSteerTurnId: q.item.steerTurnId,
+            queueSteerState: q.item.state === "steering" || q.item.state === "unconfirmed" ? q.item.state : undefined,
             ...injectionSource(q.item),
           }
         : {}),

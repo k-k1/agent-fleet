@@ -89,6 +89,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.branch_not_in_head":
     "This branch's commits are not in this working copy's current history. Deleting it on the remote too would leave them with nowhere to live, so bring them in first.",
   // ADR 0105: the /turn queue ops (remove / dismiss_discard / interrupt with discard_queue).
+  "err.queued_steer_unavailable": "The current turn can no longer accept this queued report.",
   "err.already_started": "It has already started, so it can't be taken back.",
   "err.not_queued": "It is no longer in the queue.",
   "err.not_managed": "Only a Managed session supports this.",

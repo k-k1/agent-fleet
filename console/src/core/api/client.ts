@@ -521,7 +521,7 @@ export function uploadFiles(
 // managed = the turn/start, turn/steer, turn/interrupt RPCs (P2/P3). Returns ok.
 // Falls back to the legacy /input body when the Agent predates /turn — the lag in
 // rebuilding the fleet really does leave a new Console talking to an old Agent.
-export type TurnOp = "start" | "steer" | "interrupt" | "remove" | "dismiss_discard";
+export type TurnOp = "start" | "steer" | "interrupt" | "remove" | "dismiss_discard" | "steer_queued_report";
 
 // --- two-stage stop (ADR 0105; wire frozen in workspace/agent/testdata/stop-queue-wire.json) ---
 
@@ -535,13 +535,14 @@ export interface TurnOrigin {
 
 /** One entry of a Managed session's queue. Only `queued` can still be removed or taken back;
  *  `committed` is on its way to the runtime and `sent` is already held by it (decision 5). */
-export type QueueState = "queued" | "committed" | "sent";
+export type QueueState = "queued" | "committed" | "sent" | "steering" | "unconfirmed";
 export interface QueueItem {
   id: string;
   text: string;
   attachments?: string[];
   origin?: TurnOrigin;
   state?: QueueState;
+  steerTurnId?: string;
 }
 
 /** A peer message waiting for the member to answer the session's question, plan or
@@ -699,7 +700,9 @@ function parseQueueItem(v: unknown): QueueItem | null {
   }
   const origin = parseOrigin(o.origin);
   if (origin) item.origin = origin;
-  if (o.state === "queued" || o.state === "committed" || o.state === "sent") item.state = o.state;
+  if (o.state === "queued" || o.state === "committed" || o.state === "sent" ||
+      o.state === "steering" || o.state === "unconfirmed") item.state = o.state;
+  if (typeof o.steerTurnId === "string" && o.steerTurnId) item.steerTurnId = o.steerTurnId;
   return item;
 }
 
@@ -750,6 +753,8 @@ export interface TurnResult {
   removed?: QueueItem;
   /** dismiss_discard: false when another tab (or a newer discard) got there first. */
   dismissed?: boolean;
+  /** steer_queued_report: Codex acknowledged the report for the selected turn. */
+  accepted?: boolean;
   /** interrupt (Terminal claude): the stopped prompt the Agent took back out of the CLI's input
    *  box, where claude puts a prompt stopped before its first reply byte (issue #3290). */
   restored?: string;
@@ -757,8 +762,9 @@ export interface TurnResult {
 export interface TurnOpts {
   /** interrupt: stop and discard everything still queued (decision 3). Managed only. */
   discardQueue?: boolean;
-  /** remove / dismiss_discard: the queue entry or discard id. */
+  /** Queue entry or discard id. */
   id?: string;
+  turnId?: string;
 }
 export async function sessionTurn(
   session: string,
@@ -784,6 +790,7 @@ export async function sessionTurn(
   } else if (opts?.id) {
     body.id = opts.id;
   }
+  if (op === "steer_queued_report") body.turn_id = opts?.turnId;
   const lost = Symbol("turn response lost");
   const transportLost: TurnResult = { ok: false, message: t("err.network"), transportLost: true };
   const r = await apiJSON(
@@ -797,6 +804,7 @@ export async function sessionTurn(
     const out: TurnResult = { ok: true };
     if (r?.stop === "first" || r?.stop === "second" || r?.stop === "discard") out.stop = r.stop;
     if (r && "discard" in r) out.discard = parseDiscard(r.discard);
+    if (op === "steer_queued_report" && typeof r?.accepted === "boolean") out.accepted = r.accepted;
     if (op === "remove") out.removed = parseQueueItem(r?.removed) ?? undefined;
     if (typeof r?.dismissed === "boolean") out.dismissed = r.dismissed;
     if (op === "interrupt" && typeof r?.restored === "string" && r.restored.trim()) out.restored = r.restored;
@@ -824,6 +832,9 @@ export const sessionInterrupt = (session: string, discardQueue = false): Promise
  *  is gone (run, removed or discarded by another tab). */
 export const sessionRemoveQueued = (session: string, id: string): Promise<TurnResult> =>
   sessionTurn(session, "remove", undefined, undefined, { id });
+
+export const sessionSteerQueuedReport = (session: string, id: string, turnId: string): Promise<TurnResult> =>
+  sessionTurn(session, "steer_queued_report", undefined, undefined, { id, turnId });
 
 /** sessionDismissDiscard tells the driver to drop a kept discard, so other tabs stop offering
  *  it at their next poll (decision 4). Idempotent. */

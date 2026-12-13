@@ -760,13 +760,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	if dup {
 		return nil // resend: the ledger makes it idempotent (§4)
 	}
-	_, err := cl.call("turn/steer", map[string]any{
-		"threadId":            tid,
-		"expectedTurnId":      turnID,
-		"input":               buildInput(in),
-		"clientUserMessageId": in.ClientMessageID,
-	}, 15*time.Second)
-	if err != nil {
+	if err := steerTurn(cl, tid, turnID, in); err != nil {
 		// The turn just ended, or similar: keep the intent (the follow-up input) as the next turn.
 		h.mu.Lock()
 		h.tq().AcceptRecorded(in)
@@ -813,7 +807,7 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.pumping = true
 	}
 	queued = h.running || h.tq().Len() > 1
-	if queued {
+	if queued && h.state != agents.TurnInterrupting && h.state != agents.TurnWaitingInteraction {
 		h.state = agents.TurnQueued
 	}
 	h.mu.Unlock()
@@ -1035,7 +1029,11 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.tq().Remove(id)
+	item, err := h.tq().Remove(id)
+	if errors.Is(err, agents.ErrNotQueued) {
+		return h.tq().RemoveUnconfirmedSteer(id)
+	}
+	return item, err
 }
 
 // DismissDiscard drops a kept discard once the member restored or dismissed it (decision 4).
@@ -1290,7 +1288,17 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 	h.mu.Lock()
 	inter := h.inter
 	modeSet := h.settings.Mode
-	td.QueuedItems = h.tq().Items()
+	q := h.tq()
+	td.QueuedItems = q.Items()
+	if turnID := h.steerableTurn(); turnID != "" {
+		for i := range td.QueuedItems {
+			item := &td.QueuedItems[i]
+			if item.State == agents.EntryQueued && h.childReport(item.Origin, item.Text) {
+				item.SteerTurnID = turnID
+			}
+		}
+	}
+	td.QueuedItems = append(td.QueuedItems, q.UnconfirmedSteers()...)
 	td.Discards = h.tq().Discards()
 	h.mu.Unlock()
 	if inter != nil {

@@ -102,7 +102,7 @@ export interface TranscriptCaps {
    * Absent → queued bubbles have no actions: a Terminal (CLI) session, whose queue lives in
    * the CLI, an Agent that sends no queue ids, and every reader who is not the owner.
    */
-  queue?: { restore: (id: string) => void; remove: (id: string) => void };
+  queue?: { restore: (id: string) => void; remove: (id: string) => void; steer?: (id: string, turnId: string) => void };
   /** Resend one local prompt whose delivery could not be confirmed. */
   resendPrompt?: (id: number) => void;
   resendBlocked?: boolean;

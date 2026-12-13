@@ -55,7 +55,7 @@ func driverOf(m session.Meta) (agents.Driver, bool) {
 
 // turnReq is the wire body of POST /sessions/{name}/turn.
 type turnReq struct {
-	Op     string `json:"op"` // "start" | "steer" | "interrupt" | "remove" | "dismiss_discard"
+	Op     string `json:"op"` // "start" | "steer" | "interrupt" | "remove" | "dismiss_discard" | "steer_queued_report"
 	Prompt string `json:"prompt"`
 	// Attachments holds absolute paths of files to attach to this turn (docs/log/27 §10).
 	// Only a managed driver interprets them (TurnInput.Attachments → API attachment); for tui
@@ -71,8 +71,10 @@ type turnReq struct {
 	// DiscardQueue is interrupt's emergency brake (ADR 0105 decision 3): stop and discard
 	// everything still cancellable, whatever the stop episode says. Managed only.
 	DiscardQueue bool `json:"discard_queue"`
-	// ID names the queue entry for remove and the kept discard for dismiss_discard.
+	// ID names the queue entry or kept discard.
 	ID string `json:"id"`
+	// TurnID pins a queued report action to the turn visible to the member.
+	TurnID string `json:"turn_id"`
 }
 
 // HandleSessionTurn (POST /sessions/{name}/turn) applies a semantic turn operation
@@ -92,9 +94,9 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Op {
-	case "start", "steer", "interrupt", "remove", "dismiss_discard":
+	case "start", "steer", "interrupt", "remove", "dismiss_discard", "steer_queued_report":
 	default:
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_op", "op must be start, steer, interrupt, remove or dismiss_discard")
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_op", "op must be start, steer, interrupt, remove, dismiss_discard or steer_queued_report")
 		return
 	}
 	// Ahead of every side effect, on both drivers: the queue envelope is written only by a
@@ -123,7 +125,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 	// The queue ops belong to the Managed drivers (ADR 0105 decision 6): on Terminal the queue
 	// lives inside the CLI and Agent Fleet can neither empty it nor list it. Refused before
 	// any tmux probe, so it reads the same whether or not the pane is up.
-	if meta.DriverKind() != session.DriverManaged && ((req.Op == "interrupt" && req.DiscardQueue) || req.Op == "remove" || req.Op == "dismiss_discard") {
+	if meta.DriverKind() != session.DriverManaged && ((req.Op == "interrupt" && req.DiscardQueue) || req.Op == "remove" || req.Op == "dismiss_discard" || req.Op == "steer_queued_report") {
 		httpx.WriteErr(w, http.StatusConflict, "not_managed",
 			"the queue is held by the CLI in a Terminal session; stop and queue editing are Managed-only")
 		return
@@ -241,6 +243,10 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotImplemented, "driver_unavailable",
 			msgDriverUnavailable)
+		return
+	}
+	if req.Op == "steer_queued_report" {
+		handleQueuedReportSteer(w, d, meta, req)
 		return
 	}
 	if req.Op == "remove" || req.Op == "dismiss_discard" {

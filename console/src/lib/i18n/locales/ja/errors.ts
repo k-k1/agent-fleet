@@ -87,6 +87,7 @@ export const errors = {
   "err.branch_not_in_head":
     "このブランチのコミットは、この作業ディレクトリの現在の履歴に入っていません。リモートまで消すとコミットの行き場が無くなるため、先に取り込んでください。",
   // ADR 0105: the /turn queue ops (remove / dismiss_discard / interrupt with discard_queue).
+  "err.queued_steer_unavailable": "実行中のターンにこのレポートを届けられませんでした。",
   "err.already_started": "すでに始まっているため、取り戻せません。",
   "err.not_queued": "もうキューにありません。",
   "err.not_managed": "この操作はマネージドのセッションでだけ使えます。",

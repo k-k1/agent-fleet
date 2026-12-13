@@ -84,6 +84,8 @@ Some agent kinds fold mid-turn messages directly into the running turn instead o
 
 Queued message bubbles offer **"Back to input"** and **"Remove"** until handoff to the agent begins. Once handoff starts, those actions disappear.
 
+In a Managed Codex session, choose **"Deliver to current turn"** on a queued child report to send that report into the running turn. The other messages keep their place in the queue. The action is unavailable while a question or approval is pending. Codex can acknowledge receipt before it processes the report. If delivery cannot be confirmed, the report stays visible so you can check the conversation. An unconfirmed report is never sent again automatically.
+
 ### Put back what was discarded
 
 Discarding the queue raises a notification reporting how many messages were dropped.

@@ -1,0 +1,212 @@
+package codex
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+func setupQueuedReports(t *testing.T, m *mockCodexServer, cl *appClient) (*threadHandle, []agents.TurnInput) {
+	t.Helper()
+	h := newCodexTestHandle(t, cl, "steer-parent")
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	registerCodexTestHandle(t, h)
+	session.WriteMeta(session.Meta{Name: h.name, Dir: h.dir, Kind: session.KindCodex, Driver: session.DriverManaged})
+	startLong(t, m, h)
+	var inputs []agents.TurnInput
+	for _, from := range []string{"child-a", "child-b"} {
+		session.WriteMeta(session.Meta{Name: from, Dir: h.dir, Origin: session.OriginSession, OriginSession: h.name})
+		in := agents.TurnInput{
+			Prompt: "[agent-fleet:peer from=" + from + " intent=answer reply=none] report",
+			Origin: agents.Origin{Kind: agents.OriginPeer, From: from}, ClientMessageID: "af_" + from,
+		}
+		queued, err := h.SendQueued(in)
+		if !queued || err != nil {
+			t.Fatalf("SendQueued = %v, %v", queued, err)
+		}
+		inputs = append(inputs, in)
+	}
+	m.mu.Lock()
+	m.autoComplete = true
+	m.mu.Unlock()
+	return h, inputs
+}
+
+func TestSteerQueuedReportSelectsOneWithoutStartingATurn(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	first, second := reports[0], reports[1]
+	stopFirst := sync.OnceFunc(func() { m.complete("completed") })
+	defer func() {
+		stopFirst()
+		waitPumpDone(t, h)
+	}()
+
+	td := agents.TranscriptData{}
+	meta, _ := session.ReadMeta(h.name)
+	managedEnrich(meta, &td)
+	if len(td.QueuedItems) != 2 || td.QueuedItems[1].SteerTurnID != "turn_1" || td.QueuedItems[1].Origin != second.Origin {
+		t.Fatalf("queued action = %+v", td.QueuedItems)
+	}
+	for _, stale := range []string{"turn_0", ""} {
+		if ok, err := h.SteerQueuedReport(second.ClientMessageID, stale); ok || !errors.Is(err, agents.ErrQueuedSteerUnavailable) {
+			t.Fatalf("stale steer = %v, %v", ok, err)
+		}
+	}
+	if ok, err := h.SteerQueuedReport(second.ClientMessageID, "turn_1"); !ok || err != nil {
+		t.Fatalf("steer = %v, %v", ok, err)
+	}
+	if ok, err := h.SteerQueuedReport(second.ClientMessageID, "turn_1"); ok || !errors.Is(err, agents.ErrNotQueued) {
+		t.Fatalf("resend = %v, %v", ok, err)
+	}
+	var sent struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"expectedTurnId"`
+		ClientID string `json:"clientUserMessageId"`
+		Input    []struct {
+			Text string `json:"text"`
+		}
+	}
+	raw, _ := m.lastCall("turn/steer")
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.ThreadID != h.tid || sent.TurnID != "turn_1" || sent.ClientID != second.ClientMessageID ||
+		len(sent.Input) != 1 || sent.Input[0].Text != second.Prompt {
+		t.Fatalf("native steer params = %s", raw)
+	}
+	if got := h.queuedPrompts(); !reflect.DeepEqual(got, []string{first.Prompt}) {
+		t.Fatalf("remaining queue = %v", got)
+	}
+	if got := sentTurns(m); !reflect.DeepEqual(got, []string{"long"}) {
+		t.Fatalf("turns before completion = %v", got)
+	}
+	stopFirst()
+	waitPumpDone(t, h)
+	if got := sentTurns(m); !reflect.DeepEqual(got, []string{"long", first.Prompt}) || m.callCount("turn/steer") != 1 {
+		t.Fatalf("final turns = %v, steer calls = %d", got, m.callCount("turn/steer"))
+	}
+}
+
+func TestSteerQueuedReportRacesWithCompletion(t *testing.T) {
+	for _, outcome := range []string{"accepted", "refused", "unconfirmed"} {
+		t.Run(outcome, func(t *testing.T) {
+			m, cl := newMockCodexServer(t)
+			h, reports := setupQueuedReports(t, m, cl)
+			second := reports[1]
+			release := make(chan struct{})
+			reply := sync.OnceFunc(func() { close(release) })
+			defer reply()
+			m.mu.Lock()
+			m.steerReplyGate = release
+			m.failNextSteer = outcome == "refused"
+			m.mu.Unlock()
+
+			type result struct {
+				accepted bool
+				err      error
+			}
+			done := make(chan result, 1)
+			go func() {
+				accepted, err := h.SteerQueuedReport(second.ClientMessageID, "turn_1")
+				done <- result{accepted, err}
+			}()
+			waitCodexCalls(t, m, "turn/steer", 1)
+			if ok, err := h.SteerQueuedReport(second.ClientMessageID, "turn_1"); ok || !errors.Is(err, agents.ErrQueuedSteerUnavailable) {
+				t.Errorf("concurrent steer = %v, %v", ok, err)
+			}
+			if _, err := h.RemoveQueued(second.ClientMessageID); !errors.Is(err, agents.ErrAlreadyStarted) {
+				t.Errorf("concurrent remove = %v", err)
+			}
+			m.complete("completed")
+			waitCodexState(t, h, agents.TurnCompleted)
+			if got := m.callCount("turn/start"); got != 1 {
+				t.Errorf("queue started before steer was settled: %d starts", got)
+			}
+
+			if outcome == "unconfirmed" {
+				h.runtimeLost()
+				cl.close()
+			}
+			reply()
+			var got result
+			select {
+			case got = <-done:
+			case <-time.After(waitBackstop):
+				t.Fatal("steer did not settle")
+			}
+			if outcome == "unconfirmed" {
+				if got.accepted || !errors.Is(got.err, agents.ErrDeliveryUnconfirmed) {
+					t.Fatalf("steer = %+v", got)
+				}
+				// A new handle using the same spool drains the report that was
+				// never steered and exposes the uncertain one without replaying it.
+				next, newClient := newMockCodexServer(t)
+				fresh := newCodexTestHandleWithoutLedgerReset(t, newClient, h.name)
+				registerCodexTestHandle(t, fresh)
+				next.mu.Lock()
+				next.autoComplete = true
+				next.mu.Unlock()
+				agents.DeliverHeld(h.name, fresh)
+				waitPumpDone(t, fresh)
+				if got := sentTurns(next); len(got) != 1 || !isAnswerEnvelope(got[0], reports[0].Origin.From) {
+					t.Fatalf("replayed turns = %v", got)
+				}
+				fresh.mu.Lock()
+				parked := fresh.tq().UnconfirmedSteers()
+				fresh.mu.Unlock()
+				if len(parked) != 1 || parked[0].ID != second.ClientMessageID || parked[0].Origin != second.Origin ||
+					parked[0].State != agents.EntryUnconfirmed {
+					t.Fatalf("unconfirmed = %+v", parked)
+				}
+				if _, err := fresh.RemoveQueued(second.ClientMessageID); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			waitPumpDone(t, h)
+			want := []string{"long", reports[0].Prompt}
+			if outcome == "refused" {
+				want = append(want, second.Prompt)
+			}
+			if got.err != nil || got.accepted != (outcome == "accepted") || !reflect.DeepEqual(sentTurns(m), want) {
+				t.Fatalf("steer = %+v, turns = %v, want %v", got, sentTurns(m), want)
+			}
+		})
+	}
+}
+
+func TestSteerQueuedReportBlocksQuestionAndOtherPeerInput(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	defer func() {
+		m.complete("completed")
+		waitPumpDone(t, h)
+	}()
+	in := reports[0]
+	h.mu.Lock()
+	h.inter = &agents.Interaction{}
+	h.mu.Unlock()
+	ok, err := h.SteerQueuedReport(in.ClientMessageID, "turn_1")
+	h.mu.Lock()
+	h.inter = nil
+	h.mu.Unlock()
+	if ok || !errors.Is(err, agents.ErrQuestionPending) {
+		t.Fatalf("pending question: %v, %v", ok, err)
+	}
+	if _, err := h.SendQueued(peerInput("[agent-fleet:peer from=other intent=answer reply=none] other", "af_other")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.SteerQueuedReport("af_other", "turn_1"); ok || !errors.Is(err, agents.ErrNotChildReport) {
+		t.Fatalf("unrelated peer: %v, %v", ok, err)
+	}
+	if got := m.callCount("turn/steer"); got != 0 {
+		t.Fatalf("blocked actions made %d steer calls", got)
+	}
+}

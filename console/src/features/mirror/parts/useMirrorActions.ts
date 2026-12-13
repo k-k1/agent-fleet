@@ -6,6 +6,7 @@ import {
   sessionTurn,
   sessionInterrupt,
   sessionRemoveQueued,
+  sessionSteerQueuedReport,
   sessionDropPendingPeer,
   sessionStopBackgroundShell,
   sessionEndWatch,
@@ -406,6 +407,23 @@ export function useMirrorActions({
     setTimeout(() => tickRef.current?.(), 250);
   };
 
+  const steerQueuedReport = async (id: string, turnId: string) => {
+    if (resendBlocked || wsDown() || queueOpsRef.current.has(id)) return;
+    queueOpsRef.current.add(id);
+    try {
+      const res = await sessionSteerQueuedReport(session, id, turnId);
+      if (res.accepted === true) toast(tr("mirror.queued_steer_accepted"));
+      else if (res.accepted === false) toast(tr("mirror.queued_steer_refused"));
+      else if (res.transportLost || deliveryUnconfirmed(res.code) || res.ok) toast(tr("mirror.queued_steer_unconfirmed"));
+      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
+      else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"));
+      else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
+    } finally {
+      queueOpsRef.current.delete(id);
+      void tickRef.current?.();
+    }
+  };
+
   // Drops one waiting peer message (#1031). Hidden at once; the next poll confirms.
   const dropPendingPeer = async (id: string) => {
     if (wsDown()) return;
@@ -520,7 +538,7 @@ export function useMirrorActions({
 
   return {
     postInput, wsDown, postKeys, newestIdx, sendPrompt, resendPrompt, resendBlocked, driveInput, sendKeys, sendSeq, sendInterrupt,
-    cancelQuestion, draftBusy, intoDraft, takeQueued, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
+    cancelQuestion, draftBusy, intoDraft, takeQueued, steerQueuedReport, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
     sendApproval, sendRespond,
   };
 }

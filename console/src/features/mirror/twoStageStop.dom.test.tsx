@@ -648,3 +648,55 @@ describe("unconfirmed chat delivery", () => {
     expect(turnBodies).toHaveLength(1);
   });
 });
+
+describe("delivering a queued child report", () => {
+  function reports() {
+    return ["child-a", "child-b"].map((from) => ({
+      id: from,
+      text: `[agent-fleet:peer from=${from} intent=answer reply=none] report from ${from}`,
+      origin: { kind: "peer", from },
+      state: "queued",
+      steerTurnId: "turn_1",
+    }));
+  }
+
+  it("targets just the selected report and distinguishes Codex acceptance from queueing", async () => {
+    const [first, second] = reports();
+    messages.queuedItems = [first, second];
+    turn = async () => {
+      messages.queuedItems = [first];
+      return { status: 200, body: { accepted: true } };
+    };
+    await mount();
+    const buttons = $$(".mt-queue-steer");
+    expect(buttons).toHaveLength(2);
+    expect($$(".mt-peer").some((p) => p.textContent?.includes("child-b"))).toBe(true);
+    await click(buttons[1]);
+    expect(turnBodies).toEqual([{ op: "steer_queued_report", id: "child-b", turn_id: "turn_1" }]);
+    await until(() => $$(".mt-queue-steer").length === 1, "remaining report");
+    expect($(".mirror-turn.user")?.textContent).toContain("report from child-a");
+    expect(toasts().some((text) => /Codex accepted|Codex が実行中/.test(text))).toBe(true);
+  });
+
+  it("hides delivery while a decision is pending or no turn was offered", async () => {
+    const [first, second] = reports();
+    messages.pendingQuestions = [QUESTION];
+    messages.queuedItems = [first, { ...second, steerTurnId: undefined }];
+    await mount();
+    expect($$(".mt-queue-steer")).toHaveLength(0);
+    delete messages.pendingQuestions;
+    await repoll();
+    expect($$(".mt-queue-steer")).toHaveLength(1);
+  });
+
+  it("shows an ambiguous delivery without offering to send it again", async () => {
+    const [first] = reports();
+    messages.status = "idle";
+    messages.queuedItems = [{ ...first, state: "unconfirmed", steerTurnId: undefined }];
+    await mount();
+    expect($(".mt-unconfirmed")).toBeTruthy();
+    expect($(".mt-queue-steer")).toBeNull();
+    expect($(".mt-queue-remove")).toBeTruthy();
+    expect($(".mirror-stop-count")).toBeNull();
+  });
+});

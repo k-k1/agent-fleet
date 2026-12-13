@@ -52,6 +52,7 @@ const heldSubdir = "held-peer"
 // An older Agent scans JSON files for ordinary delivery. The distinct extension keeps an
 // interrupted handoff out of that scan if an Agent rolls back during reconciliation.
 const unconfirmedStartExt = ".unconfirmed"
+const unconfirmedSteerExt = ".steering"
 
 var heldSeq atomic.Uint64
 
@@ -75,6 +76,7 @@ type heldPeer struct {
 	// Unconfirmed is an interrupted runtime handoff. The driver must reconcile it before
 	// delivery, even after the Agent has restarted.
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
+	steering    bool
 }
 
 func (hp heldPeer) origin() string {
@@ -292,6 +294,9 @@ func heldExists(name, id string) bool {
 	if os.IsNotExist(err) {
 		_, err = os.Stat(path + unconfirmedStartExt)
 	}
+	if os.IsNotExist(err) {
+		_, err = os.Stat(path + unconfirmedSteerExt)
+	}
 	return err == nil
 }
 
@@ -299,7 +304,9 @@ func heldExists(name, id string) bool {
 // it would otherwise be retried on every start and never deliver.
 func loadHeld(name string) []heldPeer { return loadSpool(heldSubdir, name) }
 
-func loadSpool(sub, name string) []heldPeer {
+func loadSpool(sub, name string) []heldPeer { return loadSpoolFiles(sub, name, "") }
+
+func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 	if !heldName(name) {
 		return nil
 	}
@@ -312,7 +319,9 @@ func loadSpool(sub, name string) []heldPeer {
 	for _, e := range ents {
 		n := e.Name()
 		unconfirmed := sub == heldSubdir && strings.HasSuffix(n, unconfirmedStartExt)
-		if e.IsDir() || strings.HasPrefix(n, ".") || !(strings.HasSuffix(n, ".json") || unconfirmed) {
+		steering := sub == heldSubdir && strings.HasSuffix(n, unconfirmedSteerExt)
+		if e.IsDir() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, suffix) ||
+			!(strings.HasSuffix(n, ".json") || unconfirmed || steering) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, n))
@@ -325,6 +334,7 @@ func loadSpool(sub, name string) []heldPeer {
 			os.Remove(filepath.Join(dir, n))
 			continue
 		}
+		hp.steering = steering
 		out = append(out, hp)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -350,7 +360,13 @@ func DropHeld(name, reason string) {
 		return
 	}
 	for _, hp := range loadHeld(name) {
-		if !claimHeld(name, hp.ID) {
+		claimed := false
+		if hp.steering {
+			claimed = os.Remove(heldFile(name, hp.ID)+unconfirmedSteerExt) == nil
+		} else {
+			claimed = claimHeld(name, hp.ID)
+		}
+		if !claimed {
 			continue // handed to the runtime meanwhile: it runs, and is not reported
 		}
 		if hp.origin() == OriginPeer {
@@ -422,7 +438,7 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 // turn like any failed start; the rest carry on, ahead of the caller's input.
 func DeliverHeld(name string, h ThreadHandle) {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed != nil {
+		if hp.Unconfirmed != nil || hp.steering {
 			continue
 		}
 		if err := h.Send(restoredInput(hp)); err != nil {

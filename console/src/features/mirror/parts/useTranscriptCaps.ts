@@ -62,7 +62,7 @@ export function useTranscriptCaps({
   maxSpend: number;
 }) {
   const { setLightbox, rejectedPlansRef, rejectedGen } = st;
-  const { takeQueued, resendPrompt, resendBlocked } = actions;
+  const { takeQueued, steerQueuedReport, resendPrompt, resendBlocked } = actions;
   const { openFile, openDiff, openPlan, sendPlanComments, planSendBlocked } = plan;
   const thinkingOpen = expandThinking(settings, sessionMeta?.kind);
   // Everything the transcript CALLS. These close over this render's state, so they cannot be
@@ -87,7 +87,11 @@ export function useTranscriptCaps({
     // The card of the agent whose login failed: the session's own kind, not Claude by default.
     onReauth: () => useSettingsUI.getState().openSettings("credentials", { target: sessionMeta?.kind || undefined }),
     isRejectedPlan: (p: string) => rejectedPlansRef.current.has(p.trim()),
-    queue: { restore: (id) => void takeQueued(id, true), remove: (id) => void takeQueued(id, false) },
+    queue: {
+      restore: (id) => void takeQueued(id, true),
+      remove: (id) => void takeQueued(id, false),
+      steer: (id, turnId) => void steerQueuedReport(id, turnId),
+    },
     resendPrompt: (id) => void resendPrompt(id),
   };
 
@@ -99,6 +103,7 @@ export function useTranscriptCaps({
   // whole conversation on every keystroke in the composer, whatever TranscriptTurn does. So what
   // a block READS while rendering is a dependency here, and what it CALLS goes through actsRef.
   const metaRepo = ticketRepoOf(sessionMeta);
+  const canSteerQueue = !resendBlocked && st.status === "working";
   const caps: TranscriptCaps = useMemo(
     (): TranscriptCaps => ({
       agentName,
@@ -145,7 +150,13 @@ export function useTranscriptCaps({
       // queue lives in the CLI (ADR 0105 decision 6).
       queue:
         managed && !readOnly
-          ? { restore: (id) => actsRef.current.queue!.restore(id), remove: (id) => actsRef.current.queue!.remove(id) }
+          ? {
+              restore: (id) => actsRef.current.queue!.restore(id),
+              remove: (id) => actsRef.current.queue!.remove(id),
+              steer: canSteerQueue
+                ? (id, turnId) => actsRef.current.queue!.steer!(id, turnId)
+                : undefined,
+            }
           : undefined,
       resendPrompt: readOnly ? undefined : (id) => actsRef.current.resendPrompt!(id),
       resendBlocked,
@@ -169,6 +180,7 @@ export function useTranscriptCaps({
       managed,
       readOnly,
       resendBlocked,
+      canSteerQueue,
     ],
   );
   return caps;
