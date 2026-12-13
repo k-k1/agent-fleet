@@ -173,11 +173,10 @@ func outcomeEpisode(t *testing.T, m session.Meta, at, resumeAt time.Time, id str
 	}
 }
 
-// recordTurnStart records a turn start for the session now, as a driver's working write does.
+// recordTurnStart records a runtime-confirmed turn start for the session now.
 func recordTurnStart(m session.Meta) {
 	sid := session.UUID(m.Dir, m.Name)
-	status.Persist(sid, "idle")
-	status.Persist(sid, "working")
+	status.PersistTurnStart(sid, "confirmed")
 }
 
 // A row the CP still calls pending past its instant (a CP that was down or starting) keeps the
@@ -463,51 +462,31 @@ func TestRateLimitPausedRowSurvivesTheNativeWait(t *testing.T) {
 	}
 }
 
-// An input the Agent delivered after the episode opened makes the limit now a new stop even when no
-// turn start was recorded (a driver that reported the turn's end without its start).
-func TestRateLimitDeliveredInputIsANewStop(t *testing.T) {
-	f := newRateLimitFixture(t)
-	now := time.Now()
-	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(4*time.Hour)
-	f.outcome = outcomeFired
-	m := rlCodexMeta()
-	due := now.Add(-rateLimitRebookSettle - time.Minute)
-	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
-	noteDeliveredInput(m.Name, due.Add(-time.Hour/2)) // well after the episode opened
-
-	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
-	if st := stateOf(t, m.Name); f.scheduled != 1 || st.Unlanded != "" {
-		t.Errorf("bookings=%d state=%+v, want a new stop booked", f.scheduled, st)
-	}
-}
-
-// The comparison point is the instant the episode opened, to the nanosecond: an input in the same
-// second, after it, counts. An episode written before OpenedAt existed falls back to At plus a
-// second, so a start in the stop's own second is not taken for a new one.
+// Compare confirmed starts at nanosecond resolution. For legacy episodes the stop's
+// own second cannot distinguish a later turn from the one that opened the episode.
 func TestRateLimitMovedOffStopComparesWithTheOpeningInstant(t *testing.T) {
 	newRateLimitFixture(t)
 	m := rlCodexMeta()
-	opened := time.Date(2026, 12, 4, 12, 0, 0, 200_000_000, time.UTC)
-	st := rateLimitState{At: opened.Format(time.RFC3339), OpenedAt: opened.Format(time.RFC3339Nano)}
-	if err := RateLimitStates.Write(m.Name, st); err != nil { // inputs are recorded only with an episode
+	recordTurnStart(m)
+	confirmed, err := time.Parse(time.RFC3339Nano, status.LastConfirmedTurnStart(session.UUID(m.Dir, m.Name)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	noteDeliveredInput(m.Name, opened.Add(450*time.Millisecond))
-	if !movedOffStop(m, st) {
-		t.Error("an input 450 ms after the episode opened, in the same second, was not counted")
-	}
-	noteDeliveredInput(m.Name, opened.Add(-time.Millisecond))
-	if movedOffStop(m, st) {
-		t.Error("an input before the episode opened was counted")
-	}
-	legacy := rateLimitState{At: opened.Format(time.RFC3339)}
-	noteDeliveredInput(m.Name, opened.Add(450*time.Millisecond))
-	if movedOffStop(m, legacy) {
-		t.Error("an episode without OpenedAt counted an input in its own second")
-	}
-	noteDeliveredInput(m.Name, opened.Add(time.Second))
-	if !movedOffStop(m, legacy) {
-		t.Error("an episode without OpenedAt missed an input a second later")
+	for _, tc := range []struct {
+		name  string
+		state rateLimitState
+		want  bool
+	}{
+		{"newer", rateLimitState{OpenedAt: confirmed.Add(-time.Nanosecond).Format(time.RFC3339Nano)}, true},
+		{"older", rateLimitState{OpenedAt: confirmed.Add(time.Nanosecond).Format(time.RFC3339Nano)}, false},
+		{"legacy same second", rateLimitState{At: confirmed.Format(time.RFC3339)}, false},
+		{"legacy next second", rateLimitState{At: confirmed.Add(-time.Second).Format(time.RFC3339)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := movedOffStop(m, tc.state); got != tc.want {
+				t.Errorf("movedOffStop = %v, want %v", got, tc.want)
+			}
+		})
 	}
 	// A new episode records the instant it opened.
 	f := newRateLimitFixture(t)
@@ -664,29 +643,6 @@ func TestRateLimitAgyCountsOnlyNewUserSteps(t *testing.T) {
 	}
 }
 
-// An input is recorded only for a session with an open episode, and records past
-// deliveredInputsMaxAge are pruned.
-func TestDeliveredInputsAreBounded(t *testing.T) {
-	newRateLimitFixture(t)
-	now := time.Now()
-	noteDeliveredInput("rl_noepisode", now)
-	if _, ok := deliveredInputs.Load("rl_noepisode"); ok {
-		t.Error("an input to a session with no episode was recorded")
-	}
-	m := rlCodexMeta()
-	outcomeEpisode(t, m, now.Add(-time.Hour), now, "sch_x")
-	noteDeliveredInput(m.Name, now.Add(-deliveredInputsMaxAge-time.Minute))
-	pruneDeliveredInputs(now)
-	if _, ok := deliveredInputs.Load(m.Name); ok {
-		t.Error("a record past the max age survived the prune")
-	}
-	noteDeliveredInput(m.Name, now)
-	pruneDeliveredInputs(now)
-	if _, ok := deliveredInputs.Load(m.Name); !ok {
-		t.Error("a fresh record was pruned")
-	}
-}
-
 // queuedFakeHandle is a Managed handle whose SendQueued answers queued as told.
 type queuedFakeHandle struct {
 	agents.ThreadHandle
@@ -698,24 +654,39 @@ func (h *queuedFakeHandle) SendQueued(agents.TurnInput) (bool, error) {
 	return h.queued, nil
 }
 
-// An input the managed driver only queued behind a running turn may be dropped before it starts, so
-// it does not count as moving the session off its stop; one it started does.
-func TestManagedInputCountsOnlyWhenItStarted(t *testing.T) {
+// Send can accept an input even when the pump has not reached the runtime. No form of
+// acceptance or optimistic working status makes a spent booking land.
+func TestRateLimitManagedInputNeedsRuntimeConfirmation(t *testing.T) {
 	for _, queued := range []bool{true, false} {
-		t.Run(map[bool]string{true: "queued", false: "started"}[queued], func(t *testing.T) {
+		t.Run(map[bool]string{true: "queued", false: "accepted"}[queued], func(t *testing.T) {
 			_, m := useOriginFake(t, "rl_queued")
-			newRateLimitFixture(t)
-			session.WriteMeta(m)
+			f := newRateLimitFixture(t)
+			now := time.Now()
+			f.outcome = outcomeFired
 			prev := managedDrivers[session.KindCodex]
 			managedDrivers[session.KindCodex] = queuedFakeDriver{h: &queuedFakeHandle{queued: queued}}
 			t.Cleanup(func() { managedDrivers[session.KindCodex] = prev })
-			outcomeEpisode(t, m, time.Now().Add(-time.Hour), time.Now(), "sch_x")
+			due := now.Add(-rateLimitRebookSettle - time.Minute)
+			outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_x")
 			rec := postInput(t, m.Name, `{"prompt":"go on"}`)
 			if rec.Code != 200 {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 			}
-			if _, ok := deliveredInputs.Load(m.Name); ok == queued {
-				t.Errorf("recorded=%v for queued=%v", ok, queued)
+			sid := session.UUID(m.Dir, m.Name)
+			if status.LastTurnStart(sid) == "" {
+				t.Fatal("premise: /input made no optimistic working write")
+			}
+			st := stateOf(t, m.Name)
+			if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingNotLanded {
+				t.Errorf("accepted input gave verdict %v, want unlanded", got)
+			}
+			status.PersistTurnStarting(sid, "pump")
+			if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingNotLanded {
+				t.Errorf("pump before runtime receipt gave verdict %v, want unlanded", got)
+			}
+			status.ConfirmTurnStart(sid, "pump")
+			if got, _ := rateLimitBookingVerdict(m, st, now, true); got != bookingOver {
+				t.Errorf("runtime-confirmed start gave verdict %v, want over", got)
 			}
 		})
 	}
@@ -728,21 +699,42 @@ type queuedFakeDriver struct {
 
 func (d queuedFakeDriver) Resume(session.Meta) (agents.ThreadHandle, error) { return d.h, nil }
 
-// A stopped session that was worked after its stop (and then stopped) no longer waits on its
-// resume: the pending row is deleted at the clock's time as on main, not held to wake it for done
-// work. One with nothing since the stop keeps it (TestRateLimitPendingBookingIsHeldPastItsInstant).
-func TestRateLimitStoppedSessionMovedOnDoesNotHoldARow(t *testing.T) {
-	f := newRateLimitFixture(t)
-	now := time.Now()
-	f.outcome = outcomePending
-	m := rlCodexMeta()
-	due := now.Add(-rateLimitCleanupGrace - time.Minute)
-	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
-	noteDeliveredInput(m.Name, due.Add(-time.Hour/2)) // worked by hand after the stop
+func TestRateLimitStoppedManagedSessionNeedsACompletedTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  agents.TurnState
+	}{
+		{"completed", agents.TurnCompleted},
+		{"refused", agents.TurnFailed},
+		{"interrupted", agents.TurnCancelled},
+		{"lost runtime", agents.TurnUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRateLimitFixture(t)
+			now := time.Now()
+			f.outcome = outcomePending
+			m := rlCodexMeta()
+			due := now.Add(-rateLimitCleanupGrace - time.Minute)
+			outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+			recordTurnStart(m)
+			sid := session.UUID(m.Dir, m.Name)
+			agents.MarkTurnEnd(sid, tc.end)
+			status.Remove(sid) // the stop discards the live state
+			rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+			assertPendingRateLimitBooking(t, m, f, tc.end == agents.TurnCompleted)
+		})
+	}
+}
 
-	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
-	if _, ok := RateLimitStates.Read(m.Name); ok || len(f.deleted) != 1 || f.deleted[0] != "sch_pending" {
-		t.Errorf("episode kept=%v deleted=%v, want the pending row cancelled", ok, f.deleted)
+func assertPendingRateLimitBooking(t *testing.T, m session.Meta, f *rateLimitFixture, released bool) {
+	t.Helper()
+	st, kept := RateLimitStates.Read(m.Name)
+	if released {
+		if kept || len(f.deleted) != 1 || f.deleted[0] != "sch_pending" {
+			t.Errorf("state=%+v kept=%v deleted=%v, want booking cancelled", st, kept, f.deleted)
+		}
+	} else if !kept || st.ScheduleID != "sch_pending" || st.Held != st.ScheduleID || len(f.deleted) != 0 {
+		t.Errorf("state=%+v kept=%v deleted=%v, want booking held", st, kept, f.deleted)
 	}
 }
 
@@ -765,68 +757,52 @@ func TestRateLimitStoppedSessionKeepsItsRowOnAKindRecordAlone(t *testing.T) {
 	}
 }
 
-// A polled kind's turn that ended after the stop, with no start hook recorded, releases a stopped
-// session's pending row; one that failed, or a mark with no new input, does not. The episode records
-// the kind's mark when it opens.
-func TestRateLimitStoppedSessionReleasesOnAHooklessPolledTurn(t *testing.T) {
+// The Agy SQLite state outlives the pane. A quota error can have a COMPLETED
+// executor row, and an Esc interruption can have no error step.
+func TestRateLimitStoppedAgySessionNeedsACompletedTurn(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		ended, known bool
-		failure      string
-		wantReleased bool
+		name                string
+		steps               [][2]int
+		end, executorStatus int
+		released            bool
 	}{
-		{"completed", true, true, "", true},
-		{"failed", true, true, "quota", false},
-		{"no new input", false, true, "", false},
-		{"unknown", true, false, "", false},
+		{"completed", [][2]int{{2, 14}, {3, 15}}, 3, 4, true},
+		{"quota error", [][2]int{{2, 14}, {3, 17}}, 3, 4, false},
+		{"interrupted", [][2]int{{2, 14}, {3, 15}}, 3, 2, false},
+		{"no executor end", [][2]int{{2, 14}, {3, 15}}, -1, 0, false},
+		{"user step only", [][2]int{{2, 14}}, 2, 4, false},
+		{"previous run tail", [][2]int{{2, 15}}, 2, 4, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRateLimitFixture(t)
-			now := time.Now()
-			f.outcome = outcomePending
-			var asked string
-			editLiveStateTraits(t, session.KindCodex, func(tr *agents.LiveStateTraits) {
-				tr.TurnMark = func(session.Meta) (string, bool) { return "7", true }
-				tr.EndedAfter = func(_ session.Meta, mark string) (bool, bool) { asked = mark; return tc.ended, tc.known }
-				tr.TurnFailure = func(session.Meta, string) string { return tc.failure }
+		for _, sawStart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/confirmed start=%t", tc.name, sawStart), func(t *testing.T) {
+				f := newRateLimitFixture(t)
+				m, sid, add := agyIdentityFixtureWithExecutorStatus(t, "agy_pending_resume")
+				add([][2]int{{0, 14}, {1, 17}}, 1, 4)
+				setAgyQuotaErrorPayload(t, m, 1)
+				mark, ok := liveStateTraits(m.Kind).TurnMark(m)
+				if !ok || mark != "1" {
+					t.Fatalf("premise: old quota turn mark = %q, %v", mark, ok)
+				}
+				now := time.Now()
+				due := now.Add(-rateLimitCleanupGrace - time.Minute)
+				f.outcome = outcomePending
+				outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+				st := stateOf(t, m.Name)
+				st.OpenedMark = mark
+				if err := RateLimitStates.Write(m.Name, st); err != nil {
+					t.Fatal(err)
+				}
+				if sawStart {
+					recordTurnStart(m)
+					status.Remove(sid)
+				}
+				add(tc.steps, tc.end, tc.executorStatus)
+				if tc.name == "quota error" {
+					setAgyQuotaErrorPayload(t, m, tc.end)
+				}
+				rateLimitFollowUp(m, st, now, false)
+				assertPendingRateLimitBooking(t, m, f, tc.released)
 			})
-			m := rlCodexMeta()
-			f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(time.Hour)
-			rateLimitRecover(m, rateLimitState{}, now, false, agents.LimitWindow)
-			st := stateOf(t, m.Name)
-			if st.OpenedMark != "7" || st.ScheduleID == "" {
-				t.Fatalf("premise: episode %+v, want the mark recorded and a booking", st)
-			}
-			due := now.Add(-rateLimitCleanupGrace - time.Minute)
-			st.ResumeAt = due.Format(time.RFC3339)
-			if err := RateLimitStates.Write(m.Name, st); err != nil {
-				t.Fatal(err)
-			}
-
-			rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
-			if released := len(f.deleted) == 1; released != tc.wantReleased || asked != "7" {
-				t.Errorf("deleted=%v asked=%q, want released=%v against mark 7", f.deleted, asked, tc.wantReleased)
-			}
-		})
-	}
-}
-
-// An episode opened before the mark was recorded (or by a kind whose mark could not be read) has
-// nothing to compare a polled turn with: the stopped session keeps its row.
-func TestRateLimitStoppedSessionWithoutAMarkKeepsItsRow(t *testing.T) {
-	f := newRateLimitFixture(t)
-	now := time.Now()
-	f.outcome = outcomePending
-	editLiveStateTraits(t, session.KindCodex, func(tr *agents.LiveStateTraits) {
-		tr.EndedAfter = func(session.Meta, string) (bool, bool) { return true, true }
-		tr.TurnFailure = func(session.Meta, string) string { return "" }
-	})
-	m := rlCodexMeta()
-	due := now.Add(-rateLimitCleanupGrace - time.Minute)
-	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
-
-	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
-	if _, ok := RateLimitStates.Read(m.Name); !ok || len(f.deleted) != 0 {
-		t.Errorf("episode kept=%v deleted=%v, want the pending row held", ok, f.deleted)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -442,6 +443,9 @@ func TestSendCompletesTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCodexState(t, h, agents.TurnCompleted)
+	if status.LastConfirmedTurnStart(h.slotSid) == "" || status.LastCompletedTurnStart(h.slotSid) == "" {
+		t.Fatal("the runtime accepted and completed the turn without recording the evidence")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.turns) != 1 || m.turns[0] != "hello" || m.clientIDs[0] != "af_one" {
@@ -807,6 +811,9 @@ func TestTurnStartRejectionSurfacesReason(t *testing.T) {
 	}
 	waitCodexState(t, h, agents.TurnFailed)
 
+	if status.LastTurnStart(h.slotSid) == "" || status.LastConfirmedTurnStart(h.slotSid) != "" {
+		t.Fatal("the rejected RPC should leave only an optimistic start")
+	}
 	select {
 	case tr := <-got:
 		if tr[0] != h.slotSid || tr[2] != agents.StateFailed {

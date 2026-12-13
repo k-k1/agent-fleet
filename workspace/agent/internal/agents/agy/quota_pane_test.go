@@ -314,7 +314,7 @@ func TestAtQuotaLimitDefersToANewerExecutorError(t *testing.T) {
 func TestLastRunCompletedReadsOneRow(t *testing.T) {
 	rows := [][3]any{{14, stepStatusDone, []byte("x")}, {15, stepStatusDone, []byte("x")}}
 	m, _ := staleFixture(t, "slot-onerow", rows, [][]byte{executorRow(4, 1), executorRow(2, 1)}, time.Minute)
-	if lastRunCompleted(sids.Read(session.UUID(m.Dir, m.Name))) {
+	if lastRunCompleted(m, sids.Read(session.UUID(m.Dir, m.Name)), -1) {
 		t.Fatal("an older success was mixed with a newer interrupted run")
 	}
 }

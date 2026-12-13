@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -311,21 +312,31 @@ func quotaResetAt(m session.Meta, _ bool, _ time.Time) (time.Time, string, bool)
 // neither is a run that was interrupted.
 func ranTurnSince(m session.Meta, at time.Time) bool {
 	conv := sids.Read(session.UUID(m.Dir, m.Name))
-	if conv == "" || !hasIdleFooter(capturePaneFrame(session.TmuxName(m.Name))) || newestTurnFailed(m) {
+	if conv == "" || !hasIdleFooter(capturePaneFrame(session.TmuxName(m.Name))) {
 		return false
 	}
 	if mt, ok := dbModTime(conv); !ok || !mt.After(at) {
 		return false
 	}
-	return lastRunCompleted(conv)
+	return lastRunCompleted(m, conv, -1)
+}
+
+func completedAfterMark(m session.Meta, mark string) bool {
+	idx, err := strconv.Atoi(mark)
+	if err != nil || idx < 0 {
+		return false
+	}
+	conv := sids.Read(session.UUID(m.Dir, m.Name))
+	return conv != "" && lastRunCompleted(m, conv, idx)
 }
 
 // executorCompleted is the executor_metadata field 1 of a run that ended normally (measured,
 // v1.2.14: 4 completed, 2 canceled).
 const executorCompleted = 4
 
-// lastRunCompleted: the newest executor run completed and ended at the newest step.
-func lastRunCompleted(conv string) bool {
+// lastRunCompleted checks that the newest executor run completed at the newest step. A
+// nonnegative mark also requires new input so a checkpoint cannot pass off an old run as new.
+func lastRunCompleted(m session.Meta, conv string, mark int) bool {
 	db, err := sql.Open("sqlite", "file:"+conversationDBPath(conv)+"?mode=ro&_pragma=busy_timeout(3000)")
 	if err != nil {
 		return false
@@ -337,10 +348,14 @@ func lastRunCompleted(conv string) bool {
 	// completed (field 1 = 4) with an error step last, which is a failed turn, not a successful one.
 	var data []byte
 	var last, lastType sql.NullInt64
+	var newInput bool
 	if db.QueryRow(`SELECT (SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1),
 		(SELECT idx FROM steps ORDER BY idx DESC LIMIT 1),
-		(SELECT step_type FROM steps ORDER BY idx DESC LIMIT 1)`).Scan(&data, &last, &lastType) != nil ||
-		len(data) == 0 || !last.Valid || !lastType.Valid {
+		(SELECT step_type FROM steps ORDER BY idx DESC LIMIT 1),
+		(? < 0 OR EXISTS (SELECT 1 FROM steps WHERE idx > ? AND step_type = ?))`,
+		mark, mark, stepTypeUser).Scan(&data, &last, &lastType, &newInput) != nil ||
+		!newInput || len(data) == 0 || !last.Valid || !lastType.Valid ||
+		(mark >= 0 && lastType.Int64 == stepTypeUser) {
 		return false
 	}
 	kind, found, ok := protoVarintField(data, 1)
@@ -354,5 +369,9 @@ func lastRunCompleted(conv string) bool {
 	if !found3 {
 		end = 0 // proto3 leaves a zero out of the wire (see turnEnd)
 	}
-	return int64(end) >= last.Int64 && int(lastType.Int64) != stepTypeError
+	if int64(end) < last.Int64 || int(lastType.Int64) == stepTypeError {
+		return false
+	}
+	failure, ok := hookExecutorFailure(m, conv)
+	return !ok || int64(failure.index) != last.Int64
 }

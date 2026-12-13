@@ -87,3 +87,41 @@ func TestLastTurnStartPromptChangeAndRepeatedMark(t *testing.T) {
 		t.Fatal("not removed")
 	}
 }
+
+func TestConfirmedTurnStartSurvivesAnOptimisticWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-confirmed"
+	PersistRev(sid, "working")
+	optimistic := LastTurnStart(sid)
+	PersistHeartbeat(sid, "working", "")
+	if optimistic == "" || LastConfirmedTurnStart(sid) != "" {
+		t.Fatal("the optimistic working write or heartbeat counted as a confirmed start")
+	}
+	PersistOpen(sid, "working", "prompt")
+	confirmed := LastConfirmedTurnStart(sid)
+	if confirmed == "" || LastTurnStart(sid) != optimistic {
+		t.Fatal("the hook should confirm the turn without restamping the optimistic start")
+	}
+	PersistTurnStarting(sid, "second")
+	ConfirmTurnStart(sid, "first")
+	if LastConfirmedTurnStart(sid) != confirmed {
+		t.Fatal("an optimistic start or late acknowledgement replaced the confirmed start")
+	}
+	ConfirmTurnStart(sid, "second")
+	Remove(sid)
+	if got := LastConfirmedTurnStart(sid); got == "" || got == confirmed {
+		t.Fatal("confirmation of the second turn was lost")
+	}
+}
+
+func TestLegacyTurnStartIsUnconfirmed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "ts-legacy"
+	at := time.Now().Format(time.RFC3339Nano)
+	if err := turnStarts.Write(sid, TurnStart{At: at, StartKey: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if LastTurnStart(sid) != at || LastConfirmedTurnStart(sid) != "" || LastCompletedTurnStart(sid) != "" {
+		t.Fatal("a legacy start should retain its timestamp without supplying confirmation or completion")
+	}
+}

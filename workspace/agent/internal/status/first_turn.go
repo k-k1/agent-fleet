@@ -321,6 +321,11 @@ func noteObservedFirstTurnEnd(sid, rev, at, reason string) {
 // the record may still say working from a turn whose end nobody saw (the Agent was not running),
 // so the state alone cannot tell this start from a heartbeat.
 func PersistTurnStart(sid, key string) {
+	persistDroppingKey(sid, SessionStatus{State: "working", turnStart: true, startKey: key, startConfirmed: true})
+}
+
+// PersistTurnStarting attributes the input to the driver while it waits for the runtime to accept it.
+func PersistTurnStarting(sid, key string) {
 	persistDroppingKey(sid, SessionStatus{State: "working", turnStart: true, startKey: key})
 }
 
