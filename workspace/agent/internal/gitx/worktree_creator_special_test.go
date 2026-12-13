@@ -52,6 +52,23 @@ func TestWorktreeCreatorSpecialFileDoesNotBlock(t *testing.T) {
 	}
 }
 
+func TestReadWorkingCopyIDSpecialFileDoesNotBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-fleet-working-copy-id")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() { done <- ReadWorkingCopyID(path) }()
+	select {
+	case id := <-done:
+		if id != "" {
+			t.Fatalf("working copy ID = %q, want empty", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a pipe ID blocked")
+	}
+}
+
 // A marker longer than the limit is damaged: its first 4 KiB, even when they spell a real
 // session name, must not be taken as the creator.
 func TestWorktreeCreatorOversizedMarkerIsUnreadable(t *testing.T) {

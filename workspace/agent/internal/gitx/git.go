@@ -372,8 +372,9 @@ func worktreeCreatorRaw(dir string) string {
 }
 
 func ReadWorkingCopyID(path string) string {
-	body, err := os.ReadFile(path)
-	if err != nil {
+	// Restore can read this while holding the deletion gate.
+	body, ok := readSmallRegular(path, smallFileMax)
+	if !ok {
 		return ""
 	}
 	id := strings.TrimSpace(string(body))
