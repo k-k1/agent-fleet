@@ -160,13 +160,19 @@ NAT ゲートウェイには「停止」がないので、消します。**`dele
 
 サブコマンドなしでインストーラーをもう一度実行すると、新規の構築になります。質問をするか、`~/agent-fleet-ecs/` に保存した回答を引き継ぎます。記録から読むのは NAT ゲートウェイの Elastic IP だけで、インストーラー自身が保存した回答に対してだけです（`AF_INSTALL_PARAMS_DIR` で持ち込んだディレクトリは対象外）。記録に `NatEipAllocationId` があり、そのアドレスがまだ割り当てられていて何にも付いていなければ、インストーラーはそれを `00-network` に渡します。再構築しても同じアドレスから外へ出られ、2 つめのアドレスは割り当てられません。そのことは出力にも表示します。記録がないとき、アドレスが解放されているとき、使用中のときは、新しいアドレスで構築し、その旨を表示します。撤去のあとに残った記録から再構築するには、インストーラーと同じ設定で、バンドルの `standup.sh` を実行します。リージョンと対象のスタックは、撤去したときと同じにしてください。
 
+この例では、インストーラーのデフォルトの CloudShell プロファイルとディレクトリを使います。
+
 ```bash
 export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
 export PATH=~/agent-fleet-ecs/bin:$PATH   # 最初の構築で取得した crane。ディレクトリがなければ自分で入れる
 ~/agent-fleet-ecs/agent-fleet-<version>/aws/ecs/standup.sh --profile agent-fleet-cloudshell --region <r> --stack <prefix>-ingress
 ```
 
-記録は `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` から読みます（スタック名は、デフォルトの `af-ecs-ingress` でない限りディレクトリ名に含まれます）。構築するには `--yes` を付けます。撤去のあとにホームディレクトリが回収された場合は、記録も一緒に消えているので、新規の構築から始めます。
+記録は `~/.config/agent-fleet/deploy/agent-fleet-cloudshell.<r>[.<prefix>-ingress]` から読みます（スタック名は、デフォルトの `af-ecs-ingress` でない限りディレクトリ名に含まれます）。
+
+撤去時に設定を変えた場合は、再構築でも同じ値を使ってください。`AF_PROFILE` または `AWS_PROFILE` でプロファイルを指定した場合は、同じプロファイルを `--profile` に渡し、撤去時の AWS 設定ファイルと認証情報ファイルを使います。両方を指定した場合は `AF_PROFILE` が優先されます。`AF_INSTALL_HOME` を指定した場合は、そのディレクトリをバンドルと `PATH` に追加する `bin` の基点にします。デフォルトのプロファイルを使う場合は、上の `aws` 配下のファイルも同じディレクトリを基点にします。`AF_DEPLOY_STATE_DIR` を指定した場合は、`standup.sh` が同じ場所から記録を読めるように、同じ値を `export` します。
+
+構築するには `--yes` を付けます。撤去のあとにホームディレクトリが回収された場合は、記録も一緒に消えているので、新規の構築から始めます。
 
 ## 関連
 
