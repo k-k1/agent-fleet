@@ -11,6 +11,9 @@ package sessionx
 // turns into "broken and impossible to notice".
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -19,6 +22,40 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
+
+func TestStatusReportsPendingLimitResumeID(t *testing.T) {
+	isolateAgentState(t)
+	now := time.Now().UTC()
+	state := rateLimitState{At: now.Add(-time.Hour).Format(time.RFC3339), ResumeAt: now.Add(-time.Minute).Format(time.RFC3339), ScheduleID: "sch_pending"}
+	m := limitedMeta(t, "rlstatus", state)
+	read := func(query string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/sessions/"+m.Name+"/status"+query, nil)
+		req.SetPathValue("name", m.Name)
+		w := httptest.NewRecorder()
+		HandleSessionStatus(w, req)
+		var out struct {
+			ID string `json:"pendingLimitResumeId"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		return out.ID
+	}
+	if got := read("?limit_resume=1"); got != state.ScheduleID {
+		t.Fatalf("pending ID = %q, want %q", got, state.ScheduleID)
+	}
+	if got := read(""); got != "" {
+		t.Fatalf("ordinary status read reported pending ID %q", got)
+	}
+	state.ResumeAt = now.Add(-time.Hour).Format(time.RFC3339)
+	if err := RateLimitStates.Write(m.Name, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("?limit_resume=1"); got != "" {
+		t.Fatalf("expired episode reported pending ID %q", got)
+	}
+}
 
 // atLimitProbe replaces the transcript probe and counts the calls: this is the list-polling
 // path, so the count is what lets a test confirm "no transcript read for a session without an

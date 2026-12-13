@@ -110,8 +110,9 @@ type Schedule struct {
 }
 
 const (
-	ScheduleKindLegacy      = "legacy"
-	ScheduleKindLimitResume = "limit_resume"
+	ScheduleKindLegacy          = "legacy"
+	ScheduleKindLimitResume     = "limit_resume"
+	ScheduleKindLimitResumeHeld = "limit_resume_held"
 )
 
 // ScheduleRun is one fire-attempt history row (docs/log/38 P3 get_schedule_runs).
@@ -140,14 +141,15 @@ type ScheduleStore interface {
 	CreateSchedule(ctx context.Context, s Schedule) error
 	// BookLimitResume serializes the lookup and write for a member's target session. matches
 	// identifies an approved booking or a legacy hold the caller can reuse for that target.
-	// It runs under the booking transaction and must not call back into the store.
+	// matches and ambiguous run under the booking transaction and must not call back into the store.
 	// If all matching bookings become unusable, BookLimitResume returns ErrLimitResumeDue.
-	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool) (booking Schedule, created bool, err error)
+	BookLimitResume(ctx context.Context, s Schedule, matches func(Schedule) bool, ambiguous func([]Schedule) bool) (booking Schedule, created bool, err error)
 	CreateWakeSchedule(ctx context.Context, s Schedule, maxPending int) error
 	GetSchedule(ctx context.Context, id string) (Schedule, bool, error)
 	ListSchedules(ctx context.Context, membershipID string) ([]Schedule, error)
 	// ListHeldLegacyOnceSchedules returns untouched once schedules held by an older CP.
 	ListHeldLegacyOnceSchedules(ctx context.Context) ([]Schedule, error)
+	RecoverLimitResumes(ctx context.Context, membershipID, target, updatedAt string, decide func([]Schedule) LimitResumeRecovery) (released, removed int, err error)
 	// DeleteHeldSchedule deletes a schedule only while it is still the held version the caller read:
 	// same membership, approval_pending still set, same generation. false means something changed it.
 	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
@@ -366,7 +368,9 @@ func scanSchedules(rows *sql.Rows, err error) ([]Schedule, error) {
 
 func (s *SQL) ListHeldLegacyOnceSchedules(ctx context.Context) ([]Schedule, error) {
 	rows, err := s.db.QueryContext(ctx, scheduleCols+`
-		WHERE enabled=1 AND next_run<>'' AND approval_pending=1 AND managed_kind=? AND spec_kind='once' AND generation=0`, ScheduleKindLegacy)
+		WHERE enabled=1 AND next_run<>'' AND approval_pending=1 AND spec_kind='once'
+		  AND ((managed_kind=? AND generation=0) OR (managed_kind=? AND generation=1))
+		ORDER BY membership_id, reuse_target, id`, ScheduleKindLegacy, ScheduleKindLimitResumeHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -459,21 +463,23 @@ func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, e
 
 // ApproveSchedule is the member's approval of a held schedule: one conditional write, so a second
 // approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
-// Approval preserves the kind so a retry can still find a manually approved legacy booking.
+// A member-approved ambiguous hold becomes an ordinary legacy booking again.
 func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
-	return s.approveSchedule(ctx, id, membershipID, generation, nextRun, updatedAt, "")
+	return approveSchedule(ctx, s.db, id, membershipID, generation, nextRun, updatedAt, "")
 }
 
 func (s *SQL) ReleaseHeldLimitResume(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
-	return s.approveSchedule(ctx, id, membershipID, generation, nextRun, updatedAt, ScheduleKindLimitResume)
+	return approveSchedule(ctx, s.db, id, membershipID, generation, nextRun, updatedAt, ScheduleKindLimitResume)
 }
 
-func (s *SQL) approveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt, managedKind string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, managed_kind=COALESCE(NULLIF(?, ''), managed_kind), generation=generation+1,
+func approveSchedule(ctx context.Context, q sqlExecQuery, id, membershipID string, generation int, nextRun, updatedAt, managedKind string) (bool, error) {
+	res, err := q.ExecContext(ctx,
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?,
+		   managed_kind=COALESCE(NULLIF(?, ''), CASE WHEN managed_kind=? THEN ? ELSE managed_kind END),
+		   generation=generation+1,
 		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
-		nextRun, updatedAt, managedKind, nextRun, id, membershipID, generation)
+		nextRun, updatedAt, managedKind, ScheduleKindLimitResumeHeld, ScheduleKindLegacy, nextRun, id, membershipID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -482,7 +488,11 @@ func (s *SQL) approveSchedule(ctx context.Context, id, membershipID string, gene
 }
 
 func (s *SQL) DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	return deleteHeldSchedule(ctx, s.db, id, membershipID, generation)
+}
+
+func deleteHeldSchedule(ctx context.Context, q sqlExecQuery, id, membershipID string, generation int) (bool, error) {
+	res, err := q.ExecContext(ctx,
 		`DELETE FROM schedule WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
 		id, membershipID, generation)
 	if err != nil {

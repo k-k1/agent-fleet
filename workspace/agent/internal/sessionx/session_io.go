@@ -1639,6 +1639,11 @@ func HandleSessionStatus(w http.ResponseWriter, r *http.Request) {
 	if start := status.LastTurnStart(session.UUID(meta.Dir, name)); start != "" {
 		resp["lastTurnStartAt"] = start
 	}
+	if r.URL.Query().Get("limit_resume") == "1" {
+		if id := pendingLimitResumeID(meta, time.Now()); id != "" {
+			resp["pendingLimitResumeId"] = id
+		}
+	}
 	// A pending AskUserQuestion / ExitPlanMode plan rides along (claude: the
 	// hook-captured payloads) so the operator can relay them to the user and act via
 	// /answer-question // /plan-respond without scraping the terminal.

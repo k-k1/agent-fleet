@@ -9,34 +9,47 @@ import (
 // ErrLimitResumeDue means all matching bookings were due or changed before they could be reused.
 var ErrLimitResumeDue = errors.New("store: usage-limit resume booking is due or changed")
 
-func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Schedule) bool) (Schedule, bool, error) {
+// ErrLimitResumeAmbiguous means a retry cannot choose among unresolved legacy holds.
+var ErrLimitResumeAmbiguous = errors.New("store: usage-limit resume booking needs a pending schedule ID")
+
+func (s *SQL) beginLimitResume(ctx context.Context, membershipID, target string) (*sqlTx, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if s.dialect == "sqlite" {
+		// Reserve the writer before reading, including when another CP opened the same file.
+		_, err = tx.ExecContext(ctx, `UPDATE schedule SET enabled=enabled WHERE 1=0`)
+	} else {
+		// Read Committed takes a fresh snapshot after waiting for the previous booking to commit.
+		key := "af:limit-resume:" + membershipID + ":" + target
+		_, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, key)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Schedule) bool, ambiguous func([]Schedule) bool) (Schedule, bool, error) {
+	tx, err := s.beginLimitResume(ctx, sc.MembershipID, sc.ReuseTarget)
 	if err != nil {
 		return Schedule{}, false, err
 	}
 	defer tx.Rollback()
 
-	if s.dialect == "sqlite" {
-		// Reserve the writer before reading, including when another CP opened the same file.
-		if _, err := tx.ExecContext(ctx, `UPDATE schedule SET enabled=enabled WHERE 1=0`); err != nil {
-			return Schedule{}, false, err
-		}
-	} else {
-		// Read Committed takes a fresh snapshot after waiting for the previous booking to commit.
-		key := "af:limit-resume:" + sc.MembershipID + ":" + sc.ReuseTarget
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, key); err != nil {
-			return Schedule{}, false, err
-		}
-	}
 	rows, err := scanSchedules(tx.QueryContext(ctx, scheduleCols+`
-		WHERE membership_id=? AND reuse_target=? AND enabled=1 AND (approval_pending=0 OR managed_kind=?)
-		ORDER BY approval_pending, created_at`, sc.MembershipID, sc.ReuseTarget, ScheduleKindLegacy))
+		WHERE membership_id=? AND reuse_target=?
+		  AND ((enabled=1 AND approval_pending=0) OR (managed_kind IN (?, ?, ?) AND (enabled=1 OR last_run<>'')))
+		ORDER BY approval_pending, created_at`, sc.MembershipID, sc.ReuseTarget, ScheduleKindLegacy, ScheduleKindLimitResumeHeld, ScheduleKindLimitResume))
 	if err != nil {
 		return Schedule{}, false, err
 	}
+	blocked := ambiguous != nil && ambiguous(rows)
 	matched := false
 	for _, old := range rows {
-		if !matches(old) {
+		if !old.Enabled || (blocked && old.ApprovalPending) || !matches(old) {
 			continue
 		}
 		matched = true
@@ -55,6 +68,9 @@ func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Sch
 		}
 		return old, false, tx.Commit()
 	}
+	if blocked {
+		return Schedule{}, false, ErrLimitResumeAmbiguous
+	}
 	// A lost match is a conflict even when the request could otherwise insert a booking.
 	if matched {
 		return Schedule{}, false, ErrLimitResumeDue
@@ -64,6 +80,70 @@ func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Sch
 		return Schedule{}, false, err
 	}
 	return sc, true, tx.Commit()
+}
+
+// LimitResumeRecovery applies a decision to the same held versions used to make it.
+type LimitResumeRecovery struct {
+	Hold, Release, Delete []Schedule
+}
+
+func (s *SQL) RecoverLimitResumes(ctx context.Context, membershipID, target, updatedAt string, decide func([]Schedule) LimitResumeRecovery) (released, removed int, err error) {
+	tx, err := s.beginLimitResume(ctx, membershipID, target)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE"
+	}
+	rows, err := scanSchedules(tx.QueryContext(ctx, scheduleCols+`
+		WHERE membership_id=? AND reuse_target=? AND spec_kind='once'
+		  AND managed_kind IN (?, ?, ?)
+		ORDER BY id`+lock, membershipID, target, ScheduleKindLegacy, ScheduleKindLimitResumeHeld, ScheduleKindLimitResume))
+	if err != nil {
+		return 0, 0, err
+	}
+	decision := decide(rows)
+	for _, row := range decision.Hold {
+		// A durable mark keeps a remaining row held after its sibling is edited or deleted.
+		res, err := tx.ExecContext(ctx, `UPDATE schedule SET managed_kind=?, generation=generation+1
+			WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
+			ScheduleKindLimitResumeHeld, row.ID, row.MembershipID, row.Generation)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		if n != 1 {
+			return 0, 0, ErrScheduleChanged
+		}
+	}
+	for _, row := range decision.Release {
+		ok, err := approveSchedule(ctx, tx, row.ID, row.MembershipID, row.Generation, row.NextRun, updatedAt, ScheduleKindLimitResume)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !ok {
+			return 0, 0, ErrScheduleChanged
+		}
+	}
+	for _, row := range decision.Delete {
+		ok, err := deleteHeldSchedule(ctx, tx, row.ID, row.MembershipID, row.Generation)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !ok {
+			return 0, 0, ErrScheduleChanged
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return len(decision.Release), len(decision.Delete), nil
 }
 
 func (s *SQL) readLimitResumeVersion(ctx context.Context, tx *sqlTx, old Schedule) (Schedule, error) {

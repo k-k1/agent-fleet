@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,13 +144,14 @@ func TestIsLimitResumeShapeRejectsAnyDifference(t *testing.T) {
 // legacyHeld is a row as an earlier Agent's generic POST left it: Agent-written label, fixed shape,
 // held, never fired.
 func legacyHeld(mv store.MembershipView, id string, spec time.Time, mut func(*store.Schedule)) store.Schedule {
+	created := time.Now().UTC().Add(-3 * time.Hour).Format(time.RFC3339)
 	s := store.Schedule{ID: id, MembershipID: mv.MembershipID, TenantID: mv.TenantID, SpecKind: "once",
 		Spec: spec.UTC().Format(time.RFC3339), TZ: "UTC", SessionMode: "reuse", ReuseTarget: "s",
 		SpecLabel:           schedlimit.Label("ja", "s"),
 		MissingTargetPolicy: "fail", OverlapPolicy: "skip", WakePolicy: "wake", AgentKind: "claude",
 		Prompt: schedlimit.Prompts[2], Enabled: true, ApprovalPending: true,
 		ManagedKind: store.ScheduleKindLegacy,
-		NextRun:     spec.UTC().Format(time.RFC3339), CreatedAt: time.Now().UTC().Add(-3 * time.Hour).Format(time.RFC3339), UpdatedAt: time.Now().UTC().Add(-3 * time.Hour).Format(time.RFC3339)}
+		NextRun:     spec.UTC().Format(time.RFC3339), CreatedAt: created, UpdatedAt: created}
 	if mut != nil {
 		mut(&s)
 	}
@@ -166,7 +169,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 	}
 	future, past := now.Add(time.Hour), now.Add(-time.Hour)
 	mk("future", future, nil)
-	mk("future-en", future, func(s *store.Schedule) { s.SpecLabel = schedlimit.Label("en", "s"); s.Prompt = schedlimit.Prompts[3] })
+	mk("future-en", future.Add(10*time.Minute), func(s *store.Schedule) { s.SpecLabel = schedlimit.Label("en", "s"); s.Prompt = schedlimit.Prompts[3] })
 	mk("recently-due", now.Add(-time.Minute), nil)
 	mk("past", past, nil)
 	mk("edge", now.Add(-3*time.Hour).Add(schedlimit.MaxAhead), nil) // exactly the window after creation
@@ -183,7 +186,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 		s.CreatedAt = now.Add(time.Second).Format(time.RFC3339)
 		s.UpdatedAt = s.CreatedAt
 	})
-	mk("same-second", future, func(s *store.Schedule) {
+	mk("same-second", future.Add(20*time.Minute), func(s *store.Schedule) {
 		s.CreatedAt = now.Format(time.RFC3339)
 		s.UpdatedAt = s.CreatedAt
 	})
@@ -198,7 +201,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 	mk("adopted", future, func(s *store.Schedule) { s.ReuseSession = "other-session" })
 	mk("generic", future, func(s *store.Schedule) { s.ManagedKind = "" })
 
-	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow)
+	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow, nil)
 	if err != nil || rel != 5 || rem != 1 {
 		t.Fatalf("released %d removed %d err %v", rel, rem, err)
 	}
@@ -219,7 +222,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 			t.Errorf("%s: ok=%v pending=%v, want kept and held", id, ok, p)
 		}
 	}
-	if rel, rem, err = schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow); err != nil || rel+rem != 0 {
+	if rel, rem, err = schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow, nil); err != nil || rel+rem != 0 {
 		t.Errorf("second pass changed %d/%d, err %v", rel, rem, err)
 	}
 }
@@ -463,6 +466,148 @@ func TestSchedulerRecoversLateHeldLimitResume(t *testing.T) {
 	}
 }
 
+func TestSchedulerRecoversOnlyReportedLegacyLimitResume(t *testing.T) {
+	st, ws, mgr := reaperLifecycleFixture(t)
+	ctx := t.Context()
+	mv := store.MembershipView{MembershipID: ws.MembershipID, TenantID: ws.TenantID}
+	slot := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	early := legacyHeld(mv, "early", slot, nil)
+	pending := legacyHeld(mv, "pending", slot.Add(time.Minute), nil)
+	unrelated := legacyHeld(mv, "other-window", slot.Add(time.Hour), nil)
+	for _, row := range []store.Schedule{early, pending, unrelated} {
+		if err := st.CreateSchedule(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var answer atomic.Int32
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/sessions/s/status" || r.URL.Query().Get("limit_resume") != "1" ||
+			r.Header.Get("Authorization") != "Bearer test-agent" {
+			t.Errorf("unexpected Agent request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		id := unrelated.ID
+		if answer.Load() == 1 {
+			id = pending.ID
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"name": "s", "pendingLimitResumeId": id})
+	}))
+	t.Cleanup(agent.Close)
+	mgr.rtFactory = fixedRuntimeFactory{stubRuntime{endpoint: agent.URL, token: "test-agent"}}
+	firer := &fakeFirer{}
+	sc := newScheduler(st, firer, time.Minute)
+	sc.pendingLimitResumeID = newWakeFirer(mgr, time.Minute, time.Minute).pendingLimitResumeID
+
+	sc.tickAt(ctx, slot)
+	if len(firer.fired) != 0 {
+		t.Fatalf("a report for another window caused delivery: %v", firer.fired)
+	}
+	other, ok, err := st.GetSchedule(ctx, unrelated.ID)
+	if err != nil || !ok || other.ApprovalPending || other.NextRun != unrelated.Spec {
+		t.Fatalf("unrelated booking lost its original slot: %+v, %v, %v", other, ok, err)
+	}
+	answer.Store(1)
+	sc.tickAt(ctx, slot.Add(time.Minute))
+	sc.tickAt(ctx, slot.Add(2*time.Minute))
+	if !slices.Equal(firer.fired, []string{pending.ID}) {
+		t.Fatalf("fired %v, want only the Agent's pending ID", firer.fired)
+	}
+	if _, ok, err := st.GetSchedule(ctx, early.ID); err != nil || ok {
+		t.Fatalf("duplicate still exists: %v, %v", ok, err)
+	}
+	sc.tickAt(ctx, slot.Add(time.Hour))
+	if !slices.Equal(firer.fired, []string{pending.ID, unrelated.ID}) {
+		t.Fatalf("fired %v, want the unrelated booking to fire at its own slot", firer.fired)
+	}
+}
+
+func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	slot := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	first := legacyHeld(mv, "first", slot, func(s *store.Schedule) {
+		s.ReuseTarget, s.SpecLabel = "s1", schedlimit.Label("ja", "s1")
+	})
+	second := first
+	second.ID, second.Spec = "second", slot.Add(4*time.Minute).Format(time.RFC3339)
+	second.NextRun = second.Spec
+	for _, row := range []store.Schedule{first, second} {
+		if err := api.store.CreateSchedule(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// This retry overlaps one candidate directly. It still cannot select it.
+	retry := func() *httptest.ResponseRecorder {
+		return doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(slot.Add(-time.Minute)), "")
+	}
+	if r := retry(); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
+		t.Fatalf("retry picked or created a booking: %d %s", r.Code, r.Body.String())
+	}
+	firer := &fakeFirer{}
+	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	// Use another scheduler and pass both retry windows. Neither hold should expire.
+	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot.Add(time.Hour))
+	rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
+	if err != nil || len(rows) != 2 || !rows[0].ApprovalPending || !rows[1].ApprovalPending || len(firer.fired) != 0 {
+		t.Fatalf("unreported rows changed or fired: rows=%+v fired=%v err=%v", rows, firer.fired, err)
+	}
+	if err := api.store.DeleteSchedule(ctx, second.ID, mv.MembershipID); err != nil {
+		t.Fatal(err)
+	}
+	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	if r := retry(); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
+		t.Fatalf("retry picked the remaining held row: %d %s", r.Code, r.Body.String())
+	}
+	left, ok, err := api.store.GetSchedule(ctx, first.ID)
+	if err != nil || !ok || !left.ApprovalPending || len(firer.fired) != 0 {
+		t.Fatalf("remaining row must wait for approval: %+v, %v, %v, fired=%v", left, ok, err, firer.fired)
+	}
+	body, _ := json.Marshal(map[string]int{"generation": left.Generation})
+	if r := doJSON(api.approve, mv, "POST", string(body), left.ID); r.Code != http.StatusOK {
+		t.Fatalf("member could not approve the chosen booking: %d %s", r.Code, r.Body.String())
+	}
+	if chosen, ok, err := api.store.GetSchedule(ctx, left.ID); err != nil || !ok || chosen.ManagedKind != store.ScheduleKindLegacy {
+		t.Fatalf("member approval did not restore ordinary legacy provenance: %+v, %v, %v", chosen, ok, err)
+	}
+	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	if !slices.Equal(firer.fired, []string{first.ID}) {
+		t.Fatalf("fired %v, want only the booking approved by the member", firer.fired)
+	}
+}
+
+func TestLimitResumeRetryCannotReleaseLegacyDuplicateAfterFire(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	slot := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	used := legacyHeld(mv, "used", slot, func(s *store.Schedule) {
+		s.ReuseTarget, s.SpecLabel = "s1", schedlimit.Label("ja", "s1")
+		s.ApprovalPending, s.ManagedKind = false, store.ScheduleKindLimitResume
+	})
+	if err := api.store.CreateSchedule(ctx, used); err != nil {
+		t.Fatal(err)
+	}
+	firer := &fakeFirer{}
+	sc := newScheduler(api.mgr.store, firer, time.Minute)
+	sc.tickAt(ctx, slot)
+	late := legacyHeld(mv, "late", slot.Add(time.Minute), func(s *store.Schedule) {
+		s.ReuseTarget, s.SpecLabel = used.ReuseTarget, used.SpecLabel
+	})
+	if err := api.store.CreateSchedule(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(slot.Add(time.Minute)), "")
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
+		t.Fatalf("retry released a late duplicate: %d %s", r.Code, r.Body.String())
+	}
+	sc.tickAt(ctx, slot.Add(time.Minute))
+	if !slices.Equal(firer.fired, []string{used.ID}) {
+		t.Fatalf("fired %v, want only the original booking", firer.fired)
+	}
+	row, ok, err := api.store.GetSchedule(ctx, late.ID)
+	if err != nil || !ok || !row.ApprovalPending {
+		t.Fatalf("late duplicate was not left held: %+v, %v, %v", row, ok, err)
+	}
+}
+
 // A booking whose reply was lost is sent again: the CP answers with the live row instead of a
 // second one; after an explicit delete the same instant books afresh.
 func TestLimitResumeRepeatedBookingReturnsTheLiveRow(t *testing.T) {
@@ -662,7 +807,7 @@ func TestReleasedRowIsFixedOnTheTokenFace(t *testing.T) {
 	if err := api.store.CreateSchedule(ctx, legacyHeld(mv, "old", time.Now().Add(time.Hour), nil)); err != nil {
 		t.Fatal(err)
 	}
-	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now(), scheduleRetryWindow); err != nil || rel != 1 {
+	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now(), scheduleRetryWindow, nil); err != nil || rel != 1 {
 		t.Fatalf("release %d %v", rel, err)
 	}
 	if r := doTokenJSON(api.runNow, mv, "POST", "", "old"); r.Code != http.StatusConflict {
