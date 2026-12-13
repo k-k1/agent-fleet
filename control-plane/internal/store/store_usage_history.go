@@ -83,6 +83,8 @@ type UsageHistoryStore interface {
 	// its last-seen time: a member has one container, so a new launch proves the old one is
 	// over, and it ran no longer than it was seen.
 	BeginLaunch(ctx context.Context, l Launch) error
+	// AdoptLaunch records an already running workspace only when the membership has no open launch.
+	AdoptLaunch(ctx context.Context, l Launch) (bool, error)
 	// OpenLaunch is the membership's open launch, if any.
 	OpenLaunch(ctx context.Context, membershipID string) (Launch, bool, error)
 	// TouchLaunch records that the launch was seen running at the given unix second.
@@ -90,6 +92,9 @@ type UsageHistoryStore interface {
 	// EndOpenLaunch closes the membership's open launch at `at` (clamped to between its last
 	// seen time and now is the caller's job) and reports whether one was open.
 	EndOpenLaunch(ctx context.Context, membershipID string, at int64) (Launch, bool, error)
+	// InferLaunchStop closes launches at their own last sighting if both predate the observation
+	// and no lifecycle operation holds the membership's lease.
+	InferLaunchStop(ctx context.Context, membershipID string, observedAt time.Time) (bool, error)
 	// FoldRunning adds the seconds of every launch of the membership that have not been counted
 	// yet to member_usage_daily, split at UTC midnights, and advances each launch's cursor. It
 	// can be called as often as wanted: seconds are counted once.
@@ -140,8 +145,43 @@ func scanLaunch(sc interface{ Scan(...any) error }) (Launch, error) {
 	return l, err
 }
 
+// Postgres takes a fresh statement snapshot after waiting for this lock, so the next writer
+// can see the launch its predecessor just inserted or reopened. SQLite has one connection.
+func (s *SQL) beginLaunchWrite(ctx context.Context, membershipID string) (*sqlTx, error) {
+	var opts *sql.TxOptions
+	if s.dialect == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if s.dialect == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`,
+			"af:usage-launch:"+membershipID); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	return tx, nil
+}
+
+func insertLaunch(ctx context.Context, tx *sqlTx, l Launch) error {
+	if l.LastSeenAt == 0 {
+		l.LastSeenAt = l.StartedAt
+	}
+	if l.RanThrough == 0 {
+		l.RanThrough = l.StartedAt
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_launch(`+launchCols+`) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?)`,
+		l.ID, l.WorkspaceID, l.MembershipID, l.TenantID, l.StartedAt, l.LastSeenAt, l.RanThrough,
+		l.InstanceType, l.ClassID, l.Override, l.VCPU, l.BaselinePct)
+	return err
+}
+
 func (s *SQL) BeginLaunch(ctx context.Context, l Launch) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginLaunchWrite(ctx, l.MembershipID)
 	if err != nil {
 		return err
 	}
@@ -153,19 +193,29 @@ func (s *SQL) BeginLaunch(ctx context.Context, l Launch) error {
 		 WHERE membership_id=? AND stopped_at IS NULL`, l.MembershipID); err != nil {
 		return err
 	}
-	if l.LastSeenAt == 0 {
-		l.LastSeenAt = l.StartedAt
-	}
-	if l.RanThrough == 0 {
-		l.RanThrough = l.StartedAt
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO workspace_launch(`+launchCols+`) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?)`,
-		l.ID, l.WorkspaceID, l.MembershipID, l.TenantID, l.StartedAt, l.LastSeenAt, l.RanThrough,
-		l.InstanceType, l.ClassID, l.Override, l.VCPU, l.BaselinePct); err != nil {
+	if err := insertLaunch(ctx, tx, l); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQL) AdoptLaunch(ctx context.Context, l Launch) (bool, error) {
+	tx, err := s.beginLaunchWrite(ctx, l.MembershipID)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var open bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM workspace_launch WHERE membership_id=? AND stopped_at IS NULL)`,
+		l.MembershipID).Scan(&open); err != nil || open {
+		return false, err
+	}
+	if err := insertLaunch(ctx, tx, l); err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
 }
 
 func (s *SQL) OpenLaunch(ctx context.Context, membershipID string) (Launch, bool, error) {
@@ -267,7 +317,12 @@ func (s *SQL) TenantOverrideRunningSecs(ctx context.Context, tenantID, override 
 }
 
 func (s *SQL) ReopenLaunch(ctx context.Context, membershipID string, observedAt, closedSince int64) (Launch, bool, error) {
-	l, err := scanLaunch(s.db.QueryRowContext(ctx,
+	tx, err := s.beginLaunchWrite(ctx, membershipID)
+	if err != nil {
+		return Launch{}, false, err
+	}
+	defer tx.Rollback()
+	l, err := scanLaunch(tx.QueryRowContext(ctx,
 		`UPDATE workspace_launch SET stopped_at = NULL
 		 WHERE id = (SELECT id FROM workspace_launch WHERE membership_id=? ORDER BY started_at DESC, id DESC LIMIT 1)
 		   AND stopped_at IS NOT NULL AND stopped_at = last_seen_at AND stopped_at >= ?
@@ -278,7 +333,13 @@ func (s *SQL) ReopenLaunch(ctx context.Context, membershipID string, observedAt,
 	if errors.Is(err, sql.ErrNoRows) {
 		return Launch{}, false, nil
 	}
-	return l, err == nil, err
+	if err != nil {
+		return Launch{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Launch{}, false, err
+	}
+	return l, true, nil
 }
 
 func (s *SQL) TouchLaunch(ctx context.Context, id string, at int64) error {
@@ -299,9 +360,8 @@ func (s *SQL) EndOpenLaunch(ctx context.Context, membershipID string, at int64) 
 	if at < l.StartedAt {
 		at = l.StartedAt
 	}
-	// Every open launch of the membership is closed, not only the newest: two replicas adopting the
-	// same running workspace at once can each insert one (Postgres read committed), and the older
-	// would otherwise stay open for good. Each ends no earlier than it was last seen.
+	// Older Postgres writers could leave duplicates open. Close all of them so they no longer
+	// grow the running total.
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE workspace_launch SET stopped_at = CASE WHEN last_seen_at > ? THEN last_seen_at ELSE ? END
 		 WHERE membership_id=? AND stopped_at IS NULL`, at, at, membershipID)
@@ -313,6 +373,21 @@ func (s *SQL) EndOpenLaunch(ctx context.Context, membershipID string, at int64) 
 	}
 	l.StoppedAt = at
 	return l, true, nil
+}
+
+func (s *SQL) InferLaunchStop(ctx context.Context, membershipID string, observedAt time.Time) (bool, error) {
+	// Match the observation cutoff in the UPDATE itself. A Start or a newer running sighting
+	// can land between the probe and this write.
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE workspace_launch SET stopped_at = last_seen_at
+		 WHERE membership_id=? AND stopped_at IS NULL AND started_at < ? AND last_seen_at < ?
+		   AND NOT EXISTS (SELECT 1 FROM session_share_owner_lease WHERE owner_membership_id=? AND expires_at>?)`,
+		membershipID, observedAt.Unix(), observedAt.Unix(), membershipID, ownerLeaseTS(observedAt))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // usageDayKey is the identity of a member_usage_daily row.

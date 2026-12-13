@@ -80,6 +80,7 @@ type SessionShareStore interface {
 	AcceptSessionHandoffOffer(ctx context.Context, id, recipientMembershipID, token, decidedAt, acceptedSessionName string) (bool, error)
 	ExpireSessionHandoffOffers(ctx context.Context, now string) ([]SessionHandoffOffer, error)
 	AcquireSessionShareOwnerLease(ctx context.Context, ownerMembershipID, operationID, now, leaseUntil string) (bool, error)
+	SessionShareOwnerLeaseActive(ctx context.Context, ownerMembershipID string, at time.Time) (bool, error)
 	RenewSessionShareOwnerLease(ctx context.Context, ownerMembershipID, operationID, now, leaseUntil string) (bool, error)
 	ReleaseSessionShareOwnerLease(ctx context.Context, ownerMembershipID, operationID string) error
 }
@@ -87,7 +88,11 @@ type SessionShareStore interface {
 var ErrSessionShareOwnerBusy = errors.New("session share owner has an Agent operation in progress")
 
 func ownerLeaseNowTS() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	return ownerLeaseTS(time.Now())
+}
+
+func ownerLeaseTS(at time.Time) string {
+	return at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 }
 
 func lockSessionShareOwner(ctx context.Context, q sqlExecQuery, owner string) error {
@@ -105,6 +110,14 @@ func ensureSessionShareOwnerIdle(ctx context.Context, q sqlExecQuery, owner, now
 		return ErrSessionShareOwnerBusy
 	}
 	return nil
+}
+
+func (s *SQL) SessionShareOwnerLeaseActive(ctx context.Context, owner string, at time.Time) (bool, error) {
+	err := ensureSessionShareOwnerIdle(ctx, s.db, owner, ownerLeaseTS(at))
+	if errors.Is(err, ErrSessionShareOwnerBusy) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (s *SQL) AcquireSessionShareOwnerLease(ctx context.Context, owner, operationID, now, leaseUntil string) (bool, error) {
