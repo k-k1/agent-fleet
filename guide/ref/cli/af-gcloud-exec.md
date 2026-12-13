@@ -38,12 +38,12 @@ Give only one of `--login` and `--no-login`: when both are given, the last one w
 
 | Status | Meaning |
 |---|---|
-| Command exit status | Exit status returned by the command if it ran |
+| Command exit status | The wrapped command's own exit status if it exits on its own, including 3 |
 | 1 | Any other refusal or failure (the project differs from `--project`, no token could be minted, for example) |
 | 2 | Usage error |
 | 3 | A login was needed and did not happen (`--no-login`, no login in the Console in time, Ctrl-C while waiting, or the token ended during the run and the login has to be done again) |
 
-Exit status 3 is always about a login. A permission, an API or the network ends with exit status 1.
+For exit status 3, check standard error for a login-related message from `af-gcloud-exec`. Without one, inspect the wrapped command's error output. If the wrapper fails to mint a token because of a permission, API, or network problem, it exits with status 1.
 
 ## Output
 
@@ -228,7 +228,7 @@ are under "**Recent runs**" on the "Google Cloud" tab of Settings.
 | Message | Cause | Resolution |
 |---|---|---|
 | exit status 3, `the login was requested in the Agent Fleet Console and is waiting …` | There is no login yet, or Google refused the stored one, and the run stopped waiting. | Log in from the toast or from Settings, and run it again. |
-| exit status 3, `the token of profile … has ended and could not be renewed, so the command was stopped: …` | The token ended during the run and the login has to be done again. | Run the terminal command in the message if there is one; otherwise log in in the Console. |
+| exit status 3, `the token of profile … has ended and could not be renewed, so the command was stopped: …` with a reason that calls for a new login | The token ended during the run and the login has to be done again. | Run the terminal command in the message if there is one; otherwise log in in the Console. |
 | exit status 3, `the login request was cancelled in the Agent Fleet Console` | You cancelled the request. | To log in, do it from Settings. |
 | exit status 3, `Google Cloud login required … log in from a terminal with:` | The Console could not be asked (`--no-login`, or outside a workspace). | Run the command shown in your own terminal. |
 | `is for project X, not Y; --project must be the profile's project` | That profile is for another project. | Pick again with `--list`. |

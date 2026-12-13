@@ -152,12 +152,13 @@ Options, exit statuses, and notes for `kubectl`, Terraform, `bq`, and client lib
 
 ### A command exits with status 3
 
-Exit status 3 always relates to login. Distinguish the cases by the message:
+Exit status 3 indicates a login issue when `af-gcloud-exec` prints a login-related message like those below. If there is no such message, status 3 is the wrapped command's own exit status. Check that command's error output.
 
 | Message | Resolution |
 |---|---|
 | `the login was requested in the Agent Fleet Console and is waiting …` | Log in from the toast or Settings, then re-run the command. |
 | `the login request was cancelled in the Agent Fleet Console` | The request was cancelled. Log in from Settings if needed. |
+| `the token of profile … has ended and could not be renewed, so the command was stopped: …` with a reason that calls for a new login | Run the terminal command shown in the message, or log in from the Console if no command is shown. |
 | `Google Cloud login required … log in from a terminal with:` | The Console could not be reached (`--no-login` or outside a workspace). Run the printed command in your own terminal. |
 
 ### "is for project X, not Y"
