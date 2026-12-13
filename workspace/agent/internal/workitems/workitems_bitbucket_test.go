@@ -184,7 +184,7 @@ func TestBitbucketSearchRepoQueryIsOneCall(t *testing.T) {
 	  "updated_on":"2026-08-24T07:10:55.049604+00:00",
 	  "destination":{"repository":{"full_name":"acme/web"}},
 	  "links":{"html":{"href":"https://bitbucket.org/acme/web/pull-requests/7"}}}]}`)
-	rows, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", `acme/web state="OPEN"`)
+	rows, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", `acme/web state="OPEN"`, workItemHTTPClient)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestBitbucketSearchRepoQueryIsOneCall(t *testing.T) {
 // reviewer on": Bitbucket's filtering has no currentUser().
 func TestBitbucketSearchExpandsMe(t *testing.T) {
 	st := newBBStub(t, http.StatusOK, `{"values":[]}`)
-	if _, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", `acme/web reviewers.uuid="@me"`); err != nil {
+	if _, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", `acme/web reviewers.uuid="@me"`, workItemHTTPClient); err != nil {
 		t.Fatalf("search: %v", err)
 	}
 	if len(st.paths) != 2 || st.paths[0] != "/2.0/user" {
@@ -230,7 +230,7 @@ func TestBitbucketSearchExpandsMe(t *testing.T) {
 // Bitbucket offers, and it is limited to PRs the account itself created.
 func TestBitbucketSearchWorkspaceFormUsesTheWorkspaceEndpoint(t *testing.T) {
 	st := newBBStub(t, http.StatusOK, `{"values":[]}`)
-	if _, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme"); err != nil {
+	if _, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme", workItemHTTPClient); err != nil {
 		t.Fatalf("search: %v", err)
 	}
 	if len(st.paths) != 2 {
@@ -246,7 +246,7 @@ func TestBitbucketSearchWorkspaceFormUsesTheWorkspaceEndpoint(t *testing.T) {
 // Re-pasting the token fixes nothing, so name the scope to add and who can add it.
 func TestBitbucketScopeRefusalNamesThePermission(t *testing.T) {
 	newBBStub(t, http.StatusForbidden, `{"type":"error","error":{"message":"Your credentials lack one or more required privilege scopes."}}`)
-	_, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme/web")
+	_, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme/web", workItemHTTPClient)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -261,14 +261,14 @@ func TestBitbucketScopeRefusalNamesThePermission(t *testing.T) {
 // A syntax error surfaces Bitbucket's own wording verbatim, as JQL's 400 does.
 func TestBitbucketBadFilterShowsBitbucketsOwnWords(t *testing.T) {
 	newBBStub(t, http.StatusBadRequest, `{"type":"error","error":{"message":"Invalid filter query expression: Syntax error in input at '=' (type _ANON_2) line 1 col 7"}}`)
-	_, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme/web bogus===")
+	_, err := bitbucketSearchWorkItems(bbTokenStore(), "q1", "acme/web bogus===", workItemHTTPClient)
 	if err == nil || !strings.Contains(err.Error(), "Syntax error in input") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestBitbucketNotConnected(t *testing.T) {
-	_, err := bitbucketSearchWorkItems(&secrets.Data{}, "q1", "acme/web")
+	_, err := bitbucketSearchWorkItems(&secrets.Data{}, "q1", "acme/web", workItemHTTPClient)
 	if err == nil || !strings.Contains(err.Error(), "not connected") {
 		t.Fatalf("err = %v", err)
 	}
@@ -278,10 +278,12 @@ func TestBitbucketNotConnected(t *testing.T) {
 // never fetched again.
 func TestFetchWorkItemQueryRoutesBitbucket(t *testing.T) {
 	newBBStub(t, http.StatusOK, `{"values":[]}`)
-	if _, _, err := fetchWorkItemQuery(bbTokenStore(), workItemQueryIn{ID: "q1", Provider: "bitbucket", Query: "acme/web"}); err != nil {
+	s := bbTokenStore()
+	conn := bitbucketConnKey(s)
+	if _, _, err := fetchWorkItemQuery(s, workItemQueryIn{ID: "q1", Provider: "bitbucket", Query: "acme/web"}, conn); err != nil {
 		t.Fatalf("bitbucket must be routed: %v", err)
 	}
-	if _, _, err := fetchWorkItemQuery(bbTokenStore(), workItemQueryIn{ID: "q1", Provider: "gitlab", Query: "x"}); err == nil {
+	if _, _, err := fetchWorkItemQuery(s, workItemQueryIn{ID: "q1", Provider: "gitlab", Query: "x"}, conn); err == nil {
 		t.Fatal("unknown provider must be refused")
 	}
 }

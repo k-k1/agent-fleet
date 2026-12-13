@@ -162,7 +162,7 @@ func TestBitbucketRowsCanCommentFollowGrantedScope(t *testing.T) {
 			if err := s.Save(); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := bitbucketSearchWorkItems(s, "q", "acme/web")
+			rows, err := bitbucketSearchWorkItems(s, "q", "acme/web", workItemHTTPClient)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("rows=%v err=%v", rows, err)
 			}
@@ -189,7 +189,7 @@ func TestBitbucketTokenRowsCanComment(t *testing.T) {
 		if err := s.Save(); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := bitbucketSearchWorkItems(s, "q", "acme/web")
+		rows, err := bitbucketSearchWorkItems(s, "q", "acme/web", workItemHTTPClient)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("rows=%v err=%v", rows, err)
 		}
@@ -208,7 +208,7 @@ func TestBitbucketObservedScopesArePersisted(t *testing.T) {
 		t.Fatal(err)
 	}
 	newBBScopeStub(t, "pullrequest:write")
-	if _, err := bitbucketSearchWorkItems(s, "q", "acme/web"); err != nil {
+	if _, err := bitbucketSearchWorkItems(s, "q", "acme/web", workItemHTTPClient); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := secrets.Load()
@@ -256,7 +256,7 @@ func TestBitbucketScopesNotLearnedAcrossAReconnect(t *testing.T) {
 			BitbucketAPIBase = srv.URL
 			defer func() { BitbucketAPIBase = prev }()
 
-			rows, err := bitbucketSearchWorkItems(a, "q", "acme/web")
+			rows, err := bitbucketSearchWorkItems(a, "q", "acme/web", workItemHTTPClient)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("rows=%v err=%v", rows, err)
 			}
@@ -272,7 +272,7 @@ func TestBitbucketScopesNotLearnedAcrossAReconnect(t *testing.T) {
 			}
 			// B's own next fetch, with no header, stays read-only.
 			newBBScopeStub(t, "")
-			rows, err = bitbucketSearchWorkItems(cur, "q", "acme/web")
+			rows, err = bitbucketSearchWorkItems(cur, "q", "acme/web", workItemHTTPClient)
 			if err != nil || len(rows) != 1 || rows[0].CanComment {
 				t.Errorf("B must stay read-only: rows=%+v err=%v", rows, err)
 			}
