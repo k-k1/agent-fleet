@@ -267,9 +267,9 @@ directory belongs to someone else.
   profiles). Never run `gcloud auth login`, `gcloud config set` or anything else against the
   Agent's gcloud store yourself, and never print a token. Use the wrapper's login diagnostic on
   stderr to tell whether the user needs to log in. If the diagnostic says a login is waiting,
-  point them to the Console. If it prints a terminal command, give them that command. For status
-  3 without a wrapper login diagnostic, inspect the wrapped command's error output. Details:
-  `notes/gcp.md`.
+  point them to the Console. If it asks for a terminal login, give them the command it prints.
+  For status 3 without a wrapper login diagnostic, inspect the wrapped command's error output.
+  See `notes/gcp.md` for the diagnostic messages and the tools the token reaches.
 
 ## Answering questions about this Workspace
 The user guide is https://agent-fleet.org/docs/ (`user/` for people running agents, `admin/`,

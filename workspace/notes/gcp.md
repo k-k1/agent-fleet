@@ -136,13 +136,17 @@ log in from a terminal (`af-gcloud-exec --profile … --project … --login -- t
 wrapper's login diagnostic on stderr to tell whether the profile needs a login. If status 3 comes
 without that diagnostic, inspect the wrapped command's error output.
 
+When a renewal diagnostic appears, check the exit status and the wrapped command's error output
+before deciding whether to rerun. If the command succeeded, resolve any login requirement before
+the next run.
+
 | What you see | Meaning | What to do |
 |---|---|---|
-| exit 3, "… the login was requested in the Agent Fleet Console and is waiting for the member to finish it there" | The profile has no login yet, it expired, or Google asks for reauthentication. The request is in the Console. | Tell the user a Google Cloud login is waiting in the Console (the toast, or Settings > Google Cloud). Rerun once they say it is done. |
-| "the token of profile … has ended and could not be renewed, so the command was stopped: …" with a reason that calls for a new login | The token expired and the profile needs a new login. | Give the user the terminal command in the message, or tell them to finish the login in the Console if it says the request is there. Rerun once they say it is done. |
+| Before startup, exit 3 and "… the login was requested in the Agent Fleet Console and is waiting for the member to finish it there" | The profile has no login yet, it expired, or Google asks for reauthentication. The request is in the Console. | Tell the user a Google Cloud login is waiting in the Console (the toast, or Settings > Google Cloud). Rerun once they say it is done. |
+| "… cancelled in the Agent Fleet Console", including during renewal | The user cancelled the request. New runs do not file another for about a minute. | Ask the user whether they want the login and wait for their answer. |
+| "the token of profile … has ended and could not be renewed, so the command was stopped: …" with a reason that calls for a new login | The token expired and the profile needs a new login. | Give the user the terminal command in the message, or tell them to finish the login in the Console if it says the request is there. |
 | The same renewal message with another reason, such as permission denied or a network error | The token expired and renewal failed for the reason shown. | Report the renewal error. |
-| exit 3, "… cancelled in the Agent Fleet Console" | The user cancelled the request. New runs do not file another for about a minute. | Ask the user whether they want the login; do not rerun at once. |
-| exit 3, "Google Cloud login required … log in from a terminal with: af-gcloud-exec --profile … --project … --login -- true" | A login is needed and the Console could not be asked (outside a workspace, or `--no-login`). | You cannot log in for the user. Give them that exact command to run in their own terminal (in Claude Code: `!` at the prompt). It prints a Google sign-in URL; they sign in in their browser and paste the code back into **that** terminal. Rerun once they say it is done. |
+| Before startup, exit 3 and "Google Cloud login required … log in from a terminal with: af-gcloud-exec --profile … --project … --login -- true" | A login is needed and the Console could not be asked (outside a workspace, or `--no-login`). | You cannot log in for the user. Give them that exact command to run in their own terminal (in Claude Code: `!` at the prompt). It prints a Google sign-in URL; they sign in in their browser and paste the code back into **that** terminal. Rerun once they say it is done. |
 | exit 1, "is for project X, not Y; --project must be the profile's project" | Wrong profile for this project. | Recheck `--list`. Ask the user; do not switch `--project` to match. |
 | exit 1, "no Google Cloud profile …" / "not exported: …" | The name is not one of the user's exported profiles. | Report it; the user adds or fixes the profile in Settings > Google Cloud. |
 | exit 1, "holds a … credential …, not a user login" | Something other than a user login is stored for that account in the Agent's store. | Report it to the user; do not try to fix the store. |
