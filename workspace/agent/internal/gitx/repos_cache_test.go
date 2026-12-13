@@ -36,6 +36,28 @@ func gitShim(t *testing.T) (count func() int) {
 	}
 }
 
+// failGitMatching rejects a command before it reaches the Git shim or the real Git.
+func failGitMatching(t *testing.T, pattern string) (restore func()) {
+	t.Helper()
+	path := os.Getenv("PATH")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	const script = `#!/bin/sh
+case "$*" in $AF_TEST_GIT_FAIL_GLOB) exit 1;; esac
+exec "$AF_TEST_NEXT_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AF_TEST_GIT_FAIL_GLOB", pattern)
+	t.Setenv("AF_TEST_NEXT_GIT", git)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+	return func() { t.Setenv("PATH", path) }
+}
+
 func mustGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir,
@@ -312,32 +334,6 @@ func TestRepoListCachesCustomFetchRefspec(t *testing.T) {
 	if n := count() - before; n != 0 {
 		t.Errorf("warm list started %d git processes, want 0", n)
 	}
-	t.Run("failed upstream lookup", func(t *testing.T) {
-		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
-		path := os.Getenv("PATH")
-		git, err := exec.LookPath("git")
-		if err != nil {
-			t.Fatal(err)
-		}
-		shim := t.TempDir()
-		const script = `#!/bin/sh
-case "$*" in *rev-parse*--symbolic-full-name*) exit 1;; esac
-exec "$AF_TEST_NEXT_GIT" "$@"
-`
-		if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AF_TEST_NEXT_GIT", git)
-		t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
-		if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.TargetBranch != "main" || i.Relation != "same" {
-			t.Fatalf("expected the parent HEAD fallback, got %+v", i)
-		}
-		t.Setenv("PATH", path)
-		if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" || i.Relation != "same" {
-			t.Errorf("integration did not recover on the next call: %+v", i)
-		}
-	})
-
 	// This refspec cannot map branch.main.merge. The status stays live, but Git
 	// need only look for the mapping once while the config is unchanged.
 	mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
@@ -369,6 +365,64 @@ exec "$AF_TEST_NEXT_GIT" "$@"
 	f.check(t, d, "symbolic upstream at HEAD")
 	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "main:refs/remotes/mirror/target")
 	f.check(t, d, "only the symbolic upstream's target moved")
+}
+
+func TestRepoCacheRetriesFailedGitFacts(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+
+	t.Run("fetch mapping", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*for-each-ref*%(upstream)*")
+		if s, _ := c.inspect(d, f.global); s.Branch != "main" {
+			t.Fatalf("expected live status after a failed mapping, got %+v", s)
+		}
+		restore()
+		c.inspect(d, f.global)
+		before := count()
+		c.inspect(d, f.global)
+		if n := count() - before; n != 0 {
+			t.Errorf("warm status after a failed mapping started %d Git processes, want 0", n)
+		}
+	})
+	t.Run("integration target", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*rev-parse*--symbolic-full-name*")
+		if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.TargetBranch != "main" || i.Relation != "same" {
+			t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+		}
+		restore()
+		if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" || i.Relation != "same" {
+			t.Errorf("integration did not recover on the next call: %+v", i)
+		}
+	})
+	t.Run("remote reachability", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		restore := failGitMatching(t, "*for-each-ref*--contains=HEAD*")
+		if s, id := c.inspect(wt, f.global); !id.worktree || s.OnRemote {
+			t.Fatalf("expected a linked worktree with unconfirmed reachability, got %+v, %+v", s, id)
+		}
+		restore()
+		if s, _ := c.inspect(wt, f.global); !s.OnRemote {
+			t.Errorf("remote reachability did not recover on the next call: %+v", s)
+		}
+	})
+	t.Run("unborn worktree", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		mustGit(t, wt, "symbolic-ref", "HEAD", "refs/heads/temp/unborn")
+		if s, id := c.inspect(wt, f.global); !id.worktree || !s.Unborn || s.OnRemote {
+			t.Fatalf("expected an unborn worktree with no remote commit, got %+v, %+v", s, id)
+		}
+		before := count()
+		c.inspect(wt, f.global)
+		if n := count() - before; n != 0 {
+			t.Errorf("warm status for an unborn worktree started %d Git processes, want 0", n)
+		}
+	})
 }
 
 func TestRepoCacheIsBounded(t *testing.T) {
