@@ -26,6 +26,7 @@ class DeployDecisionTests(unittest.TestCase):
             "| ID | Docker Compose | ECS | Kubernetes (GKE) |\n"
             "|---|---|---|---|\n"
             "| D-01 | `PUBLIC_DOMAIN` | `Fqdn` | `fqdn` |\n"
+            "| D-10 | | | `project_id` |\n"
         )
         self.write(self.en, self.table)
         self.write(self.ja, self.table)
@@ -42,6 +43,8 @@ class DeployDecisionTests(unittest.TestCase):
             'variable "fqdn" {\n  type = string\n}\n'
             'variable "project_id" { type = string }\n'
             'variable "optional_inline" { default = null }\n'
+            'variable "optional_with_comment" { // This input has a default.\n'
+            '  default = ""\n}\n'
             'variable "optional_object" {\n  default = {\n    key = false\n  }\n}\n',
         )
 
@@ -67,8 +70,18 @@ class DeployDecisionTests(unittest.TestCase):
             (check.COMPOSE_ENV_EXAMPLE, "NEW_INPUT=\n", "NEW_INPUT"),
             (new_template, "Parameters:\n  NewInput:\n    Type: String\n", "NewInput"),
             (check.GKE_VARIABLES, 'variable "new_input" { type = string }\n', "new_input"),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_comment" { # The operator supplies this.\n  type = string\n}\n',
+                "with_comment",
+            ),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_slash_comment" { // The operator supplies this.\n  type = string\n}\n',
+                "with_slash_comment",
+            ),
         ):
-            with self.subTest(source=source):
+            with self.subTest(source=source, knob=knob):
                 target = self.root / source
                 original = target.read_text() if target.exists() else None
                 self.write(source, (original or "") + addition)

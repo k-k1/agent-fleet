@@ -1222,8 +1222,6 @@ DEPLOY_DECISION_ALLOWLIST = {
         "AF_TRUSTED_PROXY_HOPS",  # Derived from the proxy topology.
         "AF_COOKIE_SECRET",  # Generated session signing material.
     },
-    # GKE infrastructure placement and naming are covered in operate/kubernetes/prepare.md.
-    GKE_VARIABLES: {"project_id", "region", "node_zones", "name_prefix"},
 }
 
 
@@ -1247,7 +1245,8 @@ def required_cfn_parameters(body: str) -> set[str]:
 def required_gke_variables(body: str) -> set[str]:
     """Read defaults at variable-block depth in the terraform fmt layout."""
     variables = re.findall(
-        r'(?m)^variable[ \t]+"([^"\n]+)"[ \t]*\{(?:[ \t]*\n([\s\S]*?)^}|([^\n]*)\})',
+        r'(?m)^variable[ \t]+"([^"\n]+)"[ \t]*\{'
+        r'(?:[ \t]*(?:(?:#|//)[^\n]*)?\n([\s\S]*?)^}|([^\n]*)\})',
         body,
     )
     return {
