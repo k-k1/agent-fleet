@@ -81,7 +81,7 @@ func parseBitbucketWorkItemQuery(q string) (bitbucketWorkItemQuery, error) {
 // (refreshBitbucketAndRetry): the access token lives ~2h and a rail that fetches every 5
 // minutes crosses that boundary several times a day, so "re-connect Bitbucket" would be
 // the normal message rather than the exceptional one.
-func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string, client *http.Client) ([]workItemOut, error) {
+func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string, listLimited *bool) ([]workItemOut, error) {
 	q, err := parseBitbucketWorkItemQuery(query)
 	if err != nil {
 		return nil, err
@@ -90,13 +90,18 @@ func bitbucketSearchWorkItems(s *secrets.Data, queryID, query string, client *ht
 	if err != nil {
 		return nil, err
 	}
-	rows, scopes, err := bitbucketFetchPullRequests(client, auth, q, queryID)
-	err = gitx.RefreshBitbucketAndRetry(s, err, func(a string) error {
+	var rows []workItemOut
+	var scopes string
+	list := func(a string) error {
 		var e error
 		auth = a
+		// Both the initial auth and the 401 retry can rotate the refresh token.
+		client := bitbucketListClient(bitbucketConnKey(s), listLimited)
 		rows, scopes, e = bitbucketFetchPullRequests(client, a, q, queryID)
 		return e
-	})
+	}
+	err = list(auth)
+	err = gitx.RefreshBitbucketAndRetry(s, err, list)
 	if err != nil {
 		return nil, err
 	}

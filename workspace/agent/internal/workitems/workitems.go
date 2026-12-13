@@ -183,13 +183,12 @@ func HandleWorkItemsFetch(w http.ResponseWriter, r *http.Request) {
 func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, []workItemErrOut, []workItemTruncOut) {
 	started := time.Now()
 	seq := bitbucketNextRefresh()
-	// OAuth may refresh during a list. Keep rate-limit notes on the connection that began the refresh.
-	conn := bitbucketConnKey(s)
+	listLimited := false
 	items := []workItemOut{}
 	errs := []workItemErrOut{}
 	truncs := []workItemTruncOut{}
 	for _, q := range queries {
-		rows, total, err := fetchWorkItemQuery(s, q, conn)
+		rows, total, err := fetchWorkItemQuery(s, q, &listLimited)
 		if err != nil {
 			errs = append(errs, workItemErrOut{QueryID: q.ID, Message: err.Error()})
 			continue
@@ -199,7 +198,7 @@ func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, 
 			truncs = append(truncs, workItemTruncOut{QueryID: q.ID, Total: total})
 		}
 	}
-	bitbucketEnrichItems(s, items, started, seq, conn)
+	bitbucketEnrichItems(s, items, started, seq, listLimited)
 	return items, errs, truncs
 }
 
@@ -225,7 +224,7 @@ func workItemTruncated(fetched, total, capN int) bool {
 
 // fetchWorkItemQuery resolves one saved query. total is the provider's count of matches, or 0
 // when it does not report one.
-func fetchWorkItemQuery(s *secrets.Data, q workItemQueryIn, bitbucketConn string) ([]workItemOut, int, error) {
+func fetchWorkItemQuery(s *secrets.Data, q workItemQueryIn, bitbucketListLimited *bool) ([]workItemOut, int, error) {
 	query := strings.TrimSpace(q.Query)
 	if query == "" {
 		return nil, 0, fmt.Errorf("query is empty")
@@ -248,7 +247,7 @@ func fetchWorkItemQuery(s *secrets.Data, q workItemQueryIn, bitbucketConn string
 	case "bitbucket":
 		// bitbucketAuthHeader is what decides whether we are connected: there are two paths
 		// (OAuth and an API token), and "connected" is defined nowhere else.
-		rows, err := bitbucketSearchWorkItems(s, q.ID, query, bitbucketListClient(bitbucketConn))
+		rows, err := bitbucketSearchWorkItems(s, q.ID, query, bitbucketListLimited)
 		return rows, 0, err
 	default:
 		return nil, 0, fmt.Errorf("unsupported provider: %s", q.Provider)

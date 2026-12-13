@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,54 +379,162 @@ func TestBitbucketRateLimitedPastRefreshDoesNotStopTheNextOne(t *testing.T) {
 	}
 }
 
-func TestBitbucketListRateLimitOnlyStopsItsConnection(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		sameConnection bool
+func TestBitbucketRateLimitOnlyStopsItsConnection(t *testing.T) {
+	for _, warning := range []struct {
+		name   string
+		onList bool
+		near   bool
 	}{
-		{name: "same connection", sameConnection: true},
-		{name: "different connection"},
+		{name: "list_429", onList: true},
+		{name: "status_429"},
+		{name: "status_near_limit", near: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := newBBStatusStub(t, bbListPR{id: 1, repo: "acme/old"}, bbListPR{id: 2, repo: "acme/web"})
-			oldGate, newGate := newBBListGate(), newBBListGate()
-			st.set(func() {
-				st.overrideList = func(w http.ResponseWriter, repo string, nth int) bool {
-					switch {
-					case repo == "acme/old" && nth == 1:
-						oldGate.hold()
-						w.WriteHeader(http.StatusTooManyRequests)
-						return true
-					case repo == "acme/web" && nth == 1:
-						newGate.hold()
+		for _, sameConn := range []bool{true, false} {
+			name := warning.name + "/same_connection"
+			if !sameConn {
+				name = warning.name + "/different_connection"
+			}
+			t.Run(name, func(t *testing.T) {
+				st := newBBStatusStub(t, bbListPR{id: 1, repo: "acme/old"}, bbListPR{id: 2, repo: "acme/web"})
+				oldGate, newGate := newBBListGate(), newBBListGate()
+				st.set(func() {
+					st.overrideList = func(w http.ResponseWriter, repo string, nth int) bool {
+						switch {
+						case warning.onList && repo == "acme/old" && nth == 1:
+							oldGate.hold()
+							w.WriteHeader(http.StatusTooManyRequests)
+							return true
+						case repo == "acme/web" && nth == 1:
+							newGate.hold()
+						}
+						return false
 					}
-					return false
+					st.override = func(w http.ResponseWriter, id int, kind string) bool {
+						if warning.onList || id != 1 || kind != "statuses" {
+							return false
+						}
+						oldGate.hold()
+						if warning.near {
+							w.Header().Set("X-RateLimit-NearLimit", "true")
+							_, _ = w.Write([]byte(`{"values":[{"state":"SUCCESSFUL"}]}`))
+						} else {
+							w.WriteHeader(http.StatusTooManyRequests)
+						}
+						return true
+					}
+				})
+				oldConn, newConn := bbTokenStore(), bbTokenStore()
+				if !sameConn {
+					e := newConn.Git["bitbucket.org"]
+					e.Token = "replacement"
+					newConn.Git["bitbucket.org"] = e
+				}
+
+				oldResult := oldGate.startRefresh(t, oldConn, "acme/old")
+				newResult := newGate.startRefresh(t, newConn, "acme/web")
+				oldGate.release()
+				oldRow := awaitBBRefresh(t, oldResult)["acme/old#1"]
+				oldCalls := st.snapshot()
+				if oldRow.Key == "" || oldRow.Checks.State != "" || oldRow.Mergeable != "" {
+					t.Fatalf("older refresh should list the row without status: %+v", oldRow)
+				}
+				var wantOldCalls []string
+				if !warning.onList {
+					wantOldCalls = []string{"1/statuses"}
+				}
+				if !slices.Equal(oldCalls, wantOldCalls) {
+					t.Fatalf("unexpected reads in the older refresh: %v", oldCalls)
+				}
+				st.reset()
+				newGate.release()
+				newRow := awaitBBRefresh(t, newResult)["acme/web#2"]
+				if sameConn {
+					if newRow.Key == "" || newRow.Checks.State != "" || newRow.Mergeable != "" || len(st.snapshot()) != 0 {
+						t.Fatalf("overlapping refresh of the same connection should skip status reads: row=%+v calls=%v", newRow, st.snapshot())
+					}
+				} else if newRow.Checks.State != "success" || newRow.Mergeable != "clean" || len(st.snapshot()) != 2 {
+					t.Fatalf("different connection should read both status endpoints: row=%+v calls=%v", newRow, st.snapshot())
 				}
 			})
-			oldConn, newConn := bbTokenStore(), bbTokenStore()
-			if !tc.sameConnection {
-				e := newConn.Git["bitbucket.org"]
-				e.Token = "replacement"
-				newConn.Git["bitbucket.org"] = e
-			}
+		}
+	}
+}
 
-			oldResult := oldGate.startRefresh(t, oldConn, "acme/old")
-			newResult := newGate.startRefresh(t, newConn, "acme/web")
-			oldGate.release()
-			oldRow := awaitBBRefresh(t, oldResult)["acme/old#1"]
-			if oldRow.Key == "" || oldRow.Checks.State != "" || oldRow.Mergeable != "" || len(st.snapshot()) != 0 {
-				t.Fatalf("older list should retry and skip status reads: row=%+v calls=%v", oldRow, st.snapshot())
+func bbRotatingOAuthConnection(t *testing.T) *secrets.Data {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`))
+	}))
+	t.Cleanup(bridge.Close)
+	s := &secrets.Data{
+		Bitbucket:      &secrets.BitbucketCreds{AccessToken: "initial", RefreshToken: "original", Expiry: time.Now().Add(time.Hour).Unix()},
+		GitOAuthBridge: &secrets.CPBridge{BaseURL: bridge.URL, Token: "bridge-fixture"},
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestBitbucketRateLimitAfterOAuthRetryUsesRotatedConnection(t *testing.T) {
+	olderConn := bbRotatingOAuthConnection(t)
+	st := newBBStatusStub(t, bbListPR{id: 1, repo: "acme/old"}, bbListPR{id: 2, repo: "acme/web"})
+	oldGate, newGate := newBBListGate(), newBBListGate()
+	st.set(func() {
+		st.overrideList = func(w http.ResponseWriter, repo string, nth int) bool {
+			switch {
+			case repo == "acme/old" && nth == 1:
+				w.WriteHeader(http.StatusUnauthorized)
+				return true
+			case repo == "acme/old" && nth == 2:
+				oldGate.hold()
+				w.WriteHeader(http.StatusTooManyRequests)
+				return true
+			case repo == "acme/web":
+				newGate.hold()
 			}
-			newGate.release()
-			newRow := awaitBBRefresh(t, newResult)["acme/web#2"]
-			if tc.sameConnection {
-				if newRow.Key == "" || newRow.Checks.State != "" || newRow.Mergeable != "" || len(st.snapshot()) != 0 {
-					t.Fatalf("overlapping refresh of the same connection should skip status reads: row=%+v calls=%v", newRow, st.snapshot())
-				}
-			} else if newRow.Checks.State != "success" || newRow.Mergeable != "clean" || len(st.snapshot()) != 2 {
-				t.Fatalf("different connection should read both status endpoints: row=%+v calls=%v", newRow, st.snapshot())
+			return false
+		}
+	})
+	older := oldGate.startRefresh(t, olderConn, "acme/old")
+	newerConn, err := secrets.Load()
+	if err != nil || newerConn.Bitbucket == nil || newerConn.Bitbucket.RefreshToken != "rotated" {
+		t.Fatalf("could not load the rotated credential: %v", err)
+	}
+	newer := newGate.startRefresh(t, newerConn, "acme/web")
+	oldGate.release()
+	if row := awaitBBRefresh(t, older)["acme/old#1"]; row.Key == "" || row.Mergeable != "" {
+		t.Fatalf("older refresh should list the row without status: %+v", row)
+	}
+	newGate.release()
+	if row := awaitBBRefresh(t, newer)["acme/web#2"]; row.Key == "" || row.Mergeable != "" || len(st.snapshot()) != 0 {
+		t.Fatalf("rotated connection should see the overlapping warning: row=%+v reads=%v", row, st.snapshot())
+	}
+}
+
+func TestBitbucketListWarningSurvivesOAuthRotationInItsRefresh(t *testing.T) {
+	s := bbRotatingOAuthConnection(t)
+	st := newBBStatusStub(t, web(1)...)
+	st.set(func() {
+		st.overrideList = func(w http.ResponseWriter, _ string, nth int) bool {
+			switch nth {
+			case 1:
+				w.WriteHeader(http.StatusTooManyRequests)
+			case 2:
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				return false
 			}
-		})
+			return true
+		}
+	})
+	row := bbRefresh(t, s, "acme/web")["acme/web#1"]
+	if s.Bitbucket.RefreshToken != "rotated" || row.Key == "" {
+		t.Fatalf("expected a successful list after OAuth rotation: row=%+v", row)
+	}
+	if row.Mergeable != "" || len(st.snapshot()) != 0 {
+		t.Fatalf("warning before rotation should stop reads in its own refresh: row=%+v reads=%v", row, st.snapshot())
 	}
 }
 
@@ -910,7 +1019,7 @@ func TestBitbucketReadsUseTheNewestCredentialOfDuplicateListings(t *testing.T) {
 	}
 	items := []workItemOut{rows("Bearer old"), rows("Bearer new")}
 	s := bbTokenStore()
-	bitbucketEnrichItems(s, items, time.Now(), bitbucketNextRefresh(), bitbucketConnKey(s))
+	bitbucketEnrichItems(s, items, time.Now(), bitbucketNextRefresh(), false)
 	st.mu.Lock()
 	auths := append([]string(nil), st.auths...)
 	st.mu.Unlock()

@@ -154,7 +154,7 @@ type bbGroup struct {
 }
 
 // bitbucketEnrichItems fills Checks and Mergeable on the open Bitbucket pull requests among items.
-func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Time, seq uint64, rateLimitConn string) {
+func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Time, seq uint64, listLimited bool) {
 	groups := map[string]*bbGroup{}
 	order := []*bbGroup{}
 	conn := ""
@@ -223,7 +223,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		}
 	}
 	deadline := started.Add(bitbucketStatusWindow)
-	if len(jobs) > 0 && time.Now().Before(deadline) && !bitbucketRateLimitedSince(rateLimitConn, started) {
+	if len(jobs) > 0 && !listLimited && time.Now().Before(deadline) && !bitbucketRateLimitedSince(conn, started) {
 		sort.SliceStable(jobs, func(a, b int) bool {
 			x, y := jobs[a], jobs[b]
 			if x.unsettled != y.unsettled {
@@ -240,7 +240,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		if len(jobs) > bitbucketStatusBudget {
 			jobs = jobs[:bitbucketStatusBudget]
 		}
-		bitbucketReadAll(jobs, deadline, rateLimitConn)
+		bitbucketReadAll(jobs, deadline, conn)
 	}
 
 	bitbucketStatusCache.Lock()
@@ -430,24 +430,27 @@ func bitbucketGetOnce(ctx context.Context, g *bbGroup, u string, stop *bitbucket
 // bitbucketListClient is the list's HTTP client with a tap on every response: the helper behind it
 // retries a 429, and only the last attempt's status would otherwise be visible, so a 429 followed
 // by a 200 would leave no trace for the status reads.
-func bitbucketListClient(conn string) *http.Client {
+func bitbucketListClient(conn string, listLimited *bool) *http.Client {
 	c := *workItemHTTPClient
 	base := c.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	c.Transport = rateLimitTap{base, conn}
+	c.Transport = rateLimitTap{base, conn, listLimited}
 	return &c
 }
 
 type rateLimitTap struct {
 	http.RoundTripper
 	conn string
+	// A refresh lists serially. Its own warning survives OAuth token rotation between lists.
+	listLimited *bool
 }
 
 func (t rateLimitTap) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(r)
 	if err == nil && bitbucketRateLimitResponse(resp) {
+		*t.listLimited = true
 		bitbucketNoteRateLimit(t.conn)
 	}
 	return resp, err
