@@ -666,6 +666,43 @@ describe("round 3", () => {
     expect(finished).toEqual([true]);
   });
 
+  it("refreshes both Console tabs waiting for a re-sign-in to the same server", async () => {
+    fake.servers = [def("a")];
+    fake.granted = true;
+    fake.covers = ["a"];
+    fake.grantGeneration = "first";
+    fake.scopes = ["mcp:read"];
+    await mount(
+      <>
+        <div data-testid="console-tab"><McpTab /></div>
+        <div data-testid="console-tab"><McpTab /></div>
+      </>,
+    );
+    const tabs = q('[data-testid="console-tab"]');
+    expect(tabs).toHaveLength(2);
+    for (const tab of tabs) {
+      expect(tab.textContent).toContain("Scopes: mcp:read");
+      await click(button(tab, "Sign in again"));
+    }
+    expect(starts().map(({ path }) => path)).toEqual([
+      "api/mcp-servers/a/oauth/start",
+      "api/mcp-servers/a/oauth/start",
+    ]);
+    toasts.length = toastKinds.length = 0;
+
+    fake.grantGeneration = "second";
+    fake.scopes = ["mcp:write"];
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+
+    for (const tab of tabs) {
+      expect(tab.querySelector('[data-testid="mcp-oauth-panel"]')?.getAttribute("data-state")).toBe("connected");
+      expect(tab.textContent).toContain("Scopes: mcp:write");
+    }
+    expect(toasts).toEqual(["Signed in to A.", "Signed in to A."]);
+    expect(toastKinds).toEqual(["success", "success"]);
+  });
+
   it("a status read that throws is that server's own error; the others still arrive", async () => {
     fake.throwFor = ["solo"];
     await mount();

@@ -14,7 +14,7 @@ import type { SignInDone } from "./mcpOAuthSignal.ts";
 // McpOAuthReturn handles the browser coming back from an MCP server's authorization server
 // (`/?mcp_oauth=ok|failed&server=&reason=&registration=`, written by the Control Plane's
 // callback). The sign-in normally runs in a tab of its own, so this is that tab: it says how it
-// went, tells the tab the member started from (by server id and outcome code only), and says it
+// went, notifies the waiting Console tabs (by server id and outcome code only), and says it
 // can be closed. It never navigates anywhere on the strength of the query. When the browser
 // blocked the new tab the sign-in ran in the Console tab itself (the same-tab marker), and
 // the old behaviour applies: a notice, and Settings on the MCP tab. Either way the parameters are
