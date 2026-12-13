@@ -48,7 +48,7 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, writers := range [][2]string{{"begin", "reopen"}, {"begin", "adopt"}, {"adopt", "adopt"}} {
+	for _, writers := range [][2]string{{"begin", "reopen"}, {"begin", "adopt"}, {"adopt", "adopt"}, {"reopen", "reopen"}} {
 		t.Run(writers[0]+"-"+writers[1], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -77,21 +77,26 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 			}
 
 			ids := [2]string{membershipID + "/a", membershipID + "/b"}
-			results := make(chan error, len(writers))
+			type result struct {
+				opened bool
+				err    error
+			}
+			results := make(chan result, len(writers))
 			for i, writer := range writers {
 				go func() {
 					l := Launch{ID: ids[i], WorkspaceID: "w", MembershipID: membershipID,
 						TenantID: "t", StartedAt: 300, Override: "boost"}
 					switch writer {
 					case "begin":
-						results <- st.BeginLaunch(ctx, l)
+						err := st.BeginLaunch(ctx, l)
+						results <- result{err == nil, err}
 					case "reopen":
-						_, _, err := st.ReopenLaunch(ctx, membershipID, 300, 150)
-						results <- err
+						_, reopened, err := st.ReopenLaunch(ctx, membershipID, 300, 150)
+						results <- result{reopened, err}
 					case "adopt":
 						l.Override = "adopted"
-						_, err := st.AdoptLaunch(ctx, l)
-						results <- err
+						adopted, err := st.AdoptLaunch(ctx, l)
+						results <- result{adopted, err}
 					}
 				}()
 			}
@@ -107,8 +112,8 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 					break
 				}
 				select {
-				case err := <-results:
-					t.Fatalf("a launch writer bypassed the membership lock: %v", err)
+				case got := <-results:
+					t.Fatalf("a launch writer bypassed the membership lock: %+v", got)
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				case <-tick.C:
@@ -117,9 +122,14 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 			if err := gate.Commit(); err != nil {
 				t.Fatal(err)
 			}
+			successes := 0
 			for range writers {
-				if err := <-results; err != nil {
-					t.Fatal(err)
+				got := <-results
+				if got.err != nil {
+					t.Fatal(got.err)
+				}
+				if got.opened {
+					successes++
 				}
 			}
 			var open int
@@ -133,6 +143,9 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 			}
 			if writers[0] == "begin" && l.ID != ids[0] {
 				t.Fatalf("sampler displaced the recorded launch: %+v", l)
+			}
+			if writers[0] == "reopen" && (successes != 1 || l.ID != old.ID) {
+				t.Fatalf("%d successful reopenings, open launch = %+v, want one reopening of %s", successes, l, old.ID)
 			}
 			if writers[0] == "adopt" {
 				var adopted int
@@ -338,9 +351,41 @@ func checkUsageHistory(t *testing.T, st *SQL) {
 	if got := days(mem.ID)["2026-11-10/m7i.xlarge/boost"].RunningSecs; got != 600 {
 		t.Fatalf("the gap between a vanished launch and the next start was counted: %d s", got)
 	}
+	t.Run("inferred stop", func(t *testing.T) {
+		seen := at(9, 20)
+		if err := st.TouchLaunch(ctx, c.ID, seen); err != nil {
+			t.Fatal(err)
+		}
+		infer := func(observedAt time.Time, wantClosed bool) {
+			t.Helper()
+			closed, err := st.InferLaunchStop(ctx, c.MembershipID, observedAt)
+			if err != nil || closed != wantClosed {
+				t.Fatalf("infer stop at %v: closed=%v, want %v, err=%v", observedAt, closed, wantClosed, err)
+			}
+		}
+		infer(time.Unix(seen-1, 0), false)
+		infer(time.Unix(seen, 999999999), false)
+		probe := time.Unix(at(9, 30), 250)
+		until := probe.Add(time.Minute)
+		if ok, err := st.AcquireSessionShareOwnerLease(ctx, c.MembershipID, "start",
+			ownerLeaseTS(probe.Add(-time.Second)), ownerLeaseTS(until)); err != nil || !ok {
+			t.Fatalf("acquire lease: ok=%v, err=%v", ok, err)
+		}
+		if active, err := st.SessionShareOwnerLeaseActive(ctx, c.MembershipID, probe); err != nil || !active {
+			t.Fatalf("lease at probe: active=%v, err=%v", active, err)
+		}
+		infer(probe, false)
+		if active, err := st.SessionShareOwnerLeaseActive(ctx, c.MembershipID, until); err != nil || active {
+			t.Fatalf("lease at expiry: active=%v, err=%v", active, err)
+		}
+		infer(until, true)
+		if l, ok, err := st.GetLaunch(ctx, c.ID); err != nil || !ok || l.StoppedAt != seen {
+			t.Fatalf("inferred stop: launch=%+v, ok=%v, err=%v, want stop at %d", l, ok, err, seen)
+		}
+	})
 
-	// Two replicas adopting the same running workspace at once leave two open launches. Ending
-	// the membership's launch closes both, each no earlier than it was last seen.
+	// Older writers can leave duplicate launches. Ending the membership's launch closes both,
+	// each no earlier than it was last seen.
 	for _, id := range []string{"LD1", "LD2"} {
 		if _, err := st.db.ExecContext(ctx, `INSERT INTO workspace_launch(id, workspace_id, membership_id, tenant_id, started_at, last_seen_at, ran_through, instance_type)
 			VALUES(?,?,?,?,?,?,?,?)`, id, "w", other.ID, tn.ID, at(5, 0), at(5, 10), at(5, 0), "m7i.large"); err != nil {

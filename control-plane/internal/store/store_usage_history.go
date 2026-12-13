@@ -92,8 +92,8 @@ type UsageHistoryStore interface {
 	// EndOpenLaunch closes the membership's open launch at `at` (clamped to between its last
 	// seen time and now is the caller's job) and reports whether one was open.
 	EndOpenLaunch(ctx context.Context, membershipID string, at int64) (Launch, bool, error)
-	// InferLaunchStop closes launches that predate the observation, at their own last sighting,
-	// if no lifecycle operation holds the membership's lease.
+	// InferLaunchStop closes launches at their own last sighting if both predate the observation
+	// and no lifecycle operation holds the membership's lease.
 	InferLaunchStop(ctx context.Context, membershipID string, observedAt time.Time) (bool, error)
 	// FoldRunning adds the seconds of every launch of the membership that have not been counted
 	// yet to member_usage_daily, split at UTC midnights, and advances each launch's cursor. It
@@ -376,13 +376,13 @@ func (s *SQL) EndOpenLaunch(ctx context.Context, membershipID string, at int64) 
 }
 
 func (s *SQL) InferLaunchStop(ctx context.Context, membershipID string, observedAt time.Time) (bool, error) {
-	// Match the observation cutoff in the UPDATE itself. A Start can insert a new launch
-	// between the probe and this write, even if its lifecycle lease has already been released.
+	// Match the observation cutoff in the UPDATE itself. A Start or a newer running sighting
+	// can land between the probe and this write.
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE workspace_launch SET stopped_at = last_seen_at
-		 WHERE membership_id=? AND stopped_at IS NULL AND started_at < ?
+		 WHERE membership_id=? AND stopped_at IS NULL AND started_at < ? AND last_seen_at < ?
 		   AND NOT EXISTS (SELECT 1 FROM session_share_owner_lease WHERE owner_membership_id=? AND expires_at>?)`,
-		membershipID, observedAt.Unix(), membershipID, ownerLeaseTS(observedAt))
+		membershipID, observedAt.Unix(), observedAt.Unix(), membershipID, ownerLeaseTS(observedAt))
 	if err != nil {
 		return false, err
 	}
