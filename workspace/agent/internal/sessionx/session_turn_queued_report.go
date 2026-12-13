@@ -19,7 +19,12 @@ func handleQueuedReportSteer(w http.ResponseWriter, d agents.Driver, meta sessio
 		httpx.WriteErr(w, http.StatusBadRequest, "missing_id", "id and turn_id are required to deliver a queued report")
 		return
 	}
-	if meta.Kind != session.KindCodex {
+	var steerer agents.QueuedReportSteerer
+	if live, ok := d.(agents.LiveHandles); ok {
+		h, _ := live.LiveHandle(meta)
+		steerer, _ = h.(agents.QueuedReportSteerer)
+	}
+	if steerer == nil {
 		httpx.WriteErr(w, http.StatusConflict, "queued_steer_unavailable", agents.ErrQueuedSteerUnavailable.Error())
 		return
 	}
@@ -33,15 +38,6 @@ func handleQueuedReportSteer(w http.ResponseWriter, d agents.Driver, meta sessio
 	}
 	if authBlockedFor(meta) {
 		writeBlockedErr(w, agents.StateAuth, meta.Kind)
-		return
-	}
-	var steerer agents.QueuedReportSteerer
-	if live, ok := d.(agents.LiveHandles); ok {
-		h, _ := live.LiveHandle(meta)
-		steerer, _ = h.(agents.QueuedReportSteerer)
-	}
-	if steerer == nil {
-		httpx.WriteErr(w, http.StatusConflict, "queued_steer_unavailable", agents.ErrQueuedSteerUnavailable.Error())
 		return
 	}
 	accepted, err := steerer.SteerQueuedReport(req.ID, req.TurnID)
