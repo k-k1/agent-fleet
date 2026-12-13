@@ -67,6 +67,8 @@ type restoreConflict struct{ code, msg string }
 
 func (e *restoreConflict) Error() string { return e.msg }
 
+var errCreatorCopyUnidentified = errors.New("could not identify the working copy for creator restore")
+
 // worktreeRestoreChecked is a test seam between a restore's check of the tombstone's path and the
 // steps that use it. Nil in production.
 var worktreeRestoreChecked func()
@@ -77,7 +79,7 @@ var worktreeRestoreChecked func()
 // Unread names the sessions whose meta could not be read yet, and Since is when the first attempt
 // began. An unread session that reads again comes back only when it went onto the shelf before
 // Since: one shelved at or after it may be the member's own later shelf action, and stays. The
-// restore is not complete until no unread name is left. Ref is the
+// shelf step is not complete until no unread name is left. Ref is the
 // tombstone's pin, unique per delete: a record a purge failed to remove can never stand in for
 // a later entry that reuses the id. CreatorRetryID ties an unfinished creator write to the
 // recreated working copy.
@@ -132,8 +134,14 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 		if recreated, err = recreateFromTombstone(dir, t); err != nil {
 			return
 		}
-		if err = restoreTombstoneCreator(trash, dir, t.Creator, recreated, &record); err != nil {
-			return
+		creatorErr := restoreTombstoneCreator(trash, dir, t.Creator, recreated, &record)
+		if creatorErr != nil {
+			if !errors.Is(creatorErr, errCreatorCopyUnidentified) {
+				err = creatorErr
+				return
+			}
+			// An unknown ID prevents attribution. The ordinary shelf restore can still finish.
+			defer func() { err = errors.Join(creatorErr, err) }()
 		}
 		if record.Complete {
 			return
@@ -160,7 +168,9 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 				worktreeBeforeRestoreComplete()
 			}
 			record.Complete = true
-			record.CreatorRetryID = ""
+			if creatorErr == nil {
+				record.CreatorRetryID = ""
+			}
 			err = writeRestoreRecord(trash, worktreeRestoreRecordName(id), record)
 		})
 	})
@@ -173,7 +183,7 @@ func restoreTombstoneCreator(trash *os.Root, dir, creator string, recreated bool
 	}
 	copyID := gitx.WorkingCopyID(dir)
 	if !recreated && copyID == "" {
-		return fmt.Errorf("%w: could not identify the working copy for creator restore", errRestoreStopped)
+		return fmt.Errorf("%w: %w", errRestoreStopped, errCreatorCopyUnidentified)
 	}
 	saveRetry := func(copyID string) error {
 		record.CreatorRetryID = copyID

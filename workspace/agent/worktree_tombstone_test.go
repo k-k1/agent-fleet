@@ -222,14 +222,30 @@ func worktreeDeletedWithEntry(t *testing.T, e tombstoneEnv) string {
 	return arcs[0].ID
 }
 
+func readWorktreeRestoreProgress(t *testing.T, id string) worktreeRestoreRecord {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record worktreeRestoreRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
 func TestWorktreeRestoreRetriesCreatorWriteOnlyOnItsOwnCopy(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		replace bool
-		creator string
+		name         string
+		replace      bool
+		unreadableID bool
+		creator      string
 	}{
 		{name: "same copy", creator: "aiaaaa1"},
-		{name: "replacement copy", replace: true},
+		{name: "unreadable ID", unreadableID: true, creator: "aiaaaa1"},
+		{name: "unrecorded replacement copy", replace: true},
+		{name: "replacement with creator", replace: true, creator: "other"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			e := tombstoneSetup(t)
@@ -265,6 +281,30 @@ func TestWorktreeRestoreRetriesCreatorWriteOnlyOnItsOwnCopy(t *testing.T) {
 				// The same path and branch can belong to a different working copy.
 				gitAt(t, e.parent, "worktree", "remove", "--force", e.wt)
 				gitAt(t, e.parent, "worktree", "add", e.wt, "wt-x")
+				if test.creator != "" {
+					if err := gitx.WriteWorktreeCreator(e.wt, test.creator); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if test.unreadableID {
+				gitDir := strings.TrimSpace(gitAt(t, e.wt, "rev-parse", "--absolute-git-dir"))
+				idPath := filepath.Join(gitDir, "agent-fleet-working-copy-id")
+				original, err := os.ReadFile(idPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeAt(t, idPath, "unreadable ID")
+				if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+					t.Fatalf("restore code = %q, want restore_incomplete", code)
+				}
+				if m, ok := session.ReadMeta("aiaaaa1"); !ok || m.Archived {
+					t.Fatalf("an unreadable copy ID prevented the session restore: %+v", m)
+				}
+				if got := gitx.ReadWorktreeCreator(e.wt); got != "" {
+					t.Fatalf("creator without a verified copy ID = %q, want empty", got)
+				}
+				writeAt(t, idPath, string(original))
 			}
 			do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
 			if got := gitx.ReadWorktreeCreator(e.wt); got != test.creator {
@@ -273,7 +313,91 @@ func TestWorktreeRestoreRetriesCreatorWriteOnlyOnItsOwnCopy(t *testing.T) {
 			if m, ok := session.ReadMeta("aiaaaa1"); !ok || m.Archived {
 				t.Fatalf("the retry did not restore the session: %+v", m)
 			}
+			if record := readWorktreeRestoreProgress(t, id); !record.Complete || record.CreatorRetryID != "" {
+				t.Fatalf("restore progress after retry = %+v, want complete with no creator retry", record)
+			}
 		})
+	}
+}
+
+func TestWorktreeRestoreWritesCreatorWhenProgressCannotBeSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	e := tombstoneSetup(t)
+	if err := gitx.WriteWorktreeCreator(e.wt, "aiaaaa1"); err != nil {
+		t.Fatal(err)
+	}
+	id := worktreeDeletedWithEntry(t, e)
+	store := cleanupStoreDir()
+	trash, err := os.OpenRoot(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = trash.Close() })
+	tomb := worktreeArchives(t, e.srv)[0].Worktree
+	if _, err := loadWorktreeRestoreRecord(trash, id, *tomb); err != nil {
+		t.Fatal(err)
+	}
+	worktreeRestoreChecked = func() {
+		if err := os.Chmod(store, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() {
+		worktreeRestoreChecked = nil
+		_ = os.Chmod(store, 0o700)
+	})
+	path := "/cleanup/archives/" + id + "/restore"
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	if got := gitx.ReadWorktreeCreator(e.wt); got != "aiaaaa1" {
+		t.Fatalf("creator after progress write failure = %q, want aiaaaa1", got)
+	}
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || m.Archived {
+		t.Fatalf("progress write failure prevented the session restore: %+v", m)
+	}
+	worktreeRestoreChecked = nil
+	if err := os.Chmod(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if record := readWorktreeRestoreProgress(t, id); !record.Complete || record.CreatorRetryID != "" {
+		t.Fatalf("restore progress after retry = %+v, want complete with no creator retry", record)
+	}
+}
+
+func TestWorktreeRestoreRepairsCreatorAfterCompletedRestore(t *testing.T) {
+	e := tombstoneSetup(t)
+	if err := gitx.WriteWorktreeCreator(e.wt, "aiaaaa1"); err != nil {
+		t.Fatal(err)
+	}
+	id := worktreeDeletedWithEntry(t, e)
+	path := "/cleanup/archives/" + id + "/restore"
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	do(t, e.srv, "POST", "/sessions/aiaaaa1/archive", nil, http.StatusOK, nil)
+	gitAt(t, e.parent, "worktree", "remove", "--force", e.wt)
+
+	write := writeRestoredWorktreeCreator
+	t.Cleanup(func() { writeRestoredWorktreeCreator = write })
+	writeRestoredWorktreeCreator = func(string, string) error { return os.ErrPermission }
+	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
+		t.Fatalf("restore code = %q, want restore_incomplete", code)
+	}
+	writeRestoredWorktreeCreator = write
+	if record := readWorktreeRestoreProgress(t, id); !record.Complete || record.CreatorRetryID == "" {
+		t.Fatalf("restore progress = %+v, want complete with a creator retry", record)
+	}
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	if got := gitx.ReadWorktreeCreator(e.wt); got != "aiaaaa1" {
+		t.Fatalf("creator after retry = %q, want aiaaaa1", got)
+	}
+	if record := readWorktreeRestoreProgress(t, id); !record.Complete || record.CreatorRetryID != "" {
+		t.Fatalf("restore progress after retry = %+v, want complete with no creator retry", record)
+	}
+	if m, ok := session.ReadMeta("aiaaaa1"); !ok || !m.Archived {
+		t.Fatalf("repairing the creator undid a later shelf action: %+v", m)
 	}
 }
 
