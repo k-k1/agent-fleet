@@ -3,12 +3,15 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -182,6 +185,81 @@ func TestSteerQueuedReportRacesWithCompletion(t *testing.T) {
 	}
 }
 
+func TestSteerQueuedReportAcknowledgedWithReadOnlySpool(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	selected := reports[1].ClientMessageID
+	complete := sync.OnceFunc(func() { m.complete("completed") })
+	defer func() {
+		complete()
+		waitPumpDone(t, h)
+	}()
+	gate := make(chan struct{})
+	reply := sync.OnceFunc(func() { close(gate) })
+	defer reply()
+	m.mu.Lock()
+	m.steerReplyGate = gate
+	m.mu.Unlock()
+	type result struct {
+		accepted bool
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		accepted, err := h.SteerQueuedReport(selected, "turn_1")
+		done <- result{accepted, err}
+	}()
+	waitCodexCalls(t, m, "turn/steer", 1)
+
+	// Keep the parked file readable while preventing both unlink and rename.
+	dir := filepath.Join(paths.AgentStateDir(), "held-peer", h.name)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		f.Close()
+		os.Remove(f.Name())
+		t.Skip("the directory mode is not enforced for this user")
+	}
+	reply()
+	select {
+	case got := <-done:
+		if got.accepted || !errors.Is(got.err, agents.ErrDeliveryUnconfirmed) {
+			t.Fatalf("steer = %+v, want unconfirmed delivery", got)
+		}
+	case <-time.After(waitBackstop):
+		t.Fatal("steer did not settle")
+	}
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	complete()
+	waitPumpDone(t, h)
+	if got := sentTurns(m); !reflect.DeepEqual(got, []string{"long", reports[0].Prompt}) {
+		t.Fatalf("normal delivery ran %v, want only the other report", got)
+	}
+
+	next, newClient := newMockCodexServer(t)
+	fresh := newCodexTestHandleWithoutLedgerReset(t, newClient, h.name)
+	registerCodexTestHandle(t, fresh)
+	next.mu.Lock()
+	next.autoComplete = true
+	next.mu.Unlock()
+	agents.DeliverHeld(h.name, fresh)
+	waitPumpDone(t, fresh)
+	if got := sentTurns(next); len(got) != 0 {
+		t.Fatalf("restart replayed %v", got)
+	}
+	fresh.mu.Lock()
+	parked := fresh.tq().UnconfirmedSteers()
+	fresh.mu.Unlock()
+	if len(parked) != 1 || parked[0].ID != selected || parked[0].State != agents.EntryUnconfirmed {
+		t.Fatalf("unconfirmed after restart = %+v", parked)
+	}
+}
+
 func TestSteerQueuedReportBlocksQuestionAndOtherPeerInput(t *testing.T) {
 	m, cl := newMockCodexServer(t)
 	h, reports := setupQueuedReports(t, m, cl)
@@ -208,5 +286,57 @@ func TestSteerQueuedReportBlocksQuestionAndOtherPeerInput(t *testing.T) {
 	}
 	if got := m.callCount("turn/steer"); got != 0 {
 		t.Fatalf("blocked actions made %d steer calls", got)
+	}
+}
+
+func TestQueuedInputPreservesInterruptingState(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	defer func() {
+		m.complete("interrupted")
+		waitPumpDone(t, h)
+	}()
+	m.mu.Lock()
+	m.holdInterrupt = true
+	m.mu.Unlock()
+	if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := h.SendQueued(memberInput("after interrupt", "af_after")); !queued || err != nil {
+		t.Fatalf("queue while interrupting = %v, %v", queued, err)
+	}
+	snap, _ := h.Snapshot()
+	if snap.TurnState != agents.TurnInterrupting {
+		t.Fatalf("state after queueing = %v, want interrupting", snap.TurnState)
+	}
+	if ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1"); ok || !errors.Is(err, agents.ErrQueuedSteerUnavailable) {
+		t.Fatalf("steer during interrupt = %v, %v", ok, err)
+	}
+	if got := sentTurns(m); !reflect.DeepEqual(got, []string{"long"}) {
+		t.Fatalf("turns while interrupting = %v", got)
+	}
+}
+
+func TestNewInputPreservesPendingDecision(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	defer func() {
+		m.complete("completed")
+		waitPumpDone(t, h)
+	}()
+	m.ask()
+	waitCodexState(t, h, agents.TurnWaitingInteraction)
+	before, _ := h.Snapshot()
+
+	if queued, err := h.SendQueued(memberInput("during decision", "af_during")); queued || !errors.Is(err, agents.ErrQuestionPending) {
+		t.Fatalf("queue during decision = %v, %v", queued, err)
+	}
+	after, _ := h.Snapshot()
+	if after.TurnState != agents.TurnWaitingInteraction || before.Interaction == nil ||
+		!reflect.DeepEqual(after.Interaction, before.Interaction) {
+		t.Fatalf("state or question changed after input: %v, %+v", after.TurnState, after.Interaction)
+	}
+	if got := h.queuedPrompts(); !reflect.DeepEqual(got, []string{reports[0].Prompt, reports[1].Prompt}) {
+		t.Fatalf("queue after refused input = %v", got)
 	}
 }
