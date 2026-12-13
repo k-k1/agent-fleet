@@ -42,9 +42,41 @@ func TestFinishSteerHidesAcknowledgedReportWhenDeletionFails(t *testing.T) {
 		t.Fatalf("retire acknowledged report = %v", err)
 	}
 	sameIDs(t, "live queue", q.Items(), "waiting")
-	sameIDs(t, "live unconfirmed", q.UnconfirmedSteers())
+	sameIDs(t, "live unconfirmed", q.ParkedSteers())
 	fresh := NewTurnQueue(q.name, nil, LedgerAtAccept)
 	fresh.adoptHeld()
 	sameIDs(t, "queue after restart", fresh.Items(), "waiting")
-	sameIDs(t, "unconfirmed after restart", fresh.UnconfirmedSteers())
+	sameIDs(t, "unconfirmed after restart", fresh.ParkedSteers())
+}
+
+func TestRequeuedDeclineDoesNotMarkNextSteer(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	in := peer("selected")
+	in.Attachments = []string{"report.txt"}
+	q.Accept(in)
+	eligible := func(TurnInput) bool { return true }
+	if _, err := q.ReserveSteer("selected", eligible); err != nil {
+		t.Fatal(err)
+	}
+	path := heldFile(q.name, "selected")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.FinishSteer("selected", false, true); !errors.Is(err, ErrQueuedReportDeclined) {
+		t.Fatalf("refusal with a blocked restore = %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.RequeueDeclinedSteer("selected"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := q.ReserveSteer("selected", eligible)
+	if err != nil || len(restored.Attachments) != 1 || restored.Attachments[0] != "report.txt" {
+		t.Fatalf("reserve recovered report = %+v, %v", restored, err)
+	}
+	fresh := NewTurnQueue(q.name, nil, LedgerAtAccept)
+	if got := fresh.ParkedSteers(); len(got) != 1 || got[0].State != EntryUnconfirmed {
+		t.Fatalf("restart during the next attempt = %+v", got)
+	}
 }

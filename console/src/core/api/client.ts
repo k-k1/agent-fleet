@@ -521,7 +521,7 @@ export function uploadFiles(
 // managed = the turn/start, turn/steer, turn/interrupt RPCs (P2/P3). Returns ok.
 // Falls back to the legacy /input body when the Agent predates /turn — the lag in
 // rebuilding the fleet really does leave a new Console talking to an old Agent.
-export type TurnOp = "start" | "steer" | "interrupt" | "remove" | "dismiss_discard" | "steer_queued_report";
+export type TurnOp = "start" | "steer" | "interrupt" | "remove" | "dismiss_discard" | "steer_queued_report" | "requeue_declined_report";
 
 // --- two-stage stop (ADR 0105; wire frozen in workspace/agent/testdata/stop-queue-wire.json) ---
 
@@ -535,7 +535,7 @@ export interface TurnOrigin {
 
 /** One entry of a Managed session's queue. Only `queued` can still be removed or taken back;
  *  `committed` is on its way to the runtime and `sent` is already held by it (decision 5). */
-export type QueueState = "queued" | "committed" | "sent" | "steering" | "unconfirmed";
+export type QueueState = "queued" | "committed" | "sent" | "steering" | "unconfirmed" | "declined";
 export interface QueueItem {
   id: string;
   text: string;
@@ -701,7 +701,7 @@ function parseQueueItem(v: unknown): QueueItem | null {
   const origin = parseOrigin(o.origin);
   if (origin) item.origin = origin;
   if (o.state === "queued" || o.state === "committed" || o.state === "sent" ||
-      o.state === "steering" || o.state === "unconfirmed") item.state = o.state;
+      o.state === "steering" || o.state === "unconfirmed" || o.state === "declined") item.state = o.state;
   if (typeof o.steerTurnId === "string" && o.steerTurnId) item.steerTurnId = o.steerTurnId;
   return item;
 }
@@ -835,6 +835,9 @@ export const sessionRemoveQueued = (session: string, id: string): Promise<TurnRe
 
 export const sessionSteerQueuedReport = (session: string, id: string, turnId: string): Promise<TurnResult> =>
   sessionTurn(session, "steer_queued_report", undefined, undefined, { id, turnId });
+
+export const sessionRequeueDeclinedReport = (session: string, id: string): Promise<TurnResult> =>
+  sessionTurn(session, "requeue_declined_report", undefined, undefined, { id });
 
 /** sessionDismissDiscard tells the driver to drop a kept discard, so other tabs stop offering
  *  it at their next poll (decision 4). Idempotent. */

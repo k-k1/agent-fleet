@@ -55,7 +55,7 @@ func driverOf(m session.Meta) (agents.Driver, bool) {
 
 // turnReq is the wire body of POST /sessions/{name}/turn.
 type turnReq struct {
-	Op     string `json:"op"` // "start" | "steer" | "interrupt" | "remove" | "dismiss_discard" | "steer_queued_report"
+	Op     string `json:"op"`
 	Prompt string `json:"prompt"`
 	// Attachments holds absolute paths of files to attach to this turn (docs/log/27 §10).
 	// Only a managed driver interprets them (TurnInput.Attachments → API attachment); for tui
@@ -94,9 +94,9 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Op {
-	case "start", "steer", "interrupt", "remove", "dismiss_discard", "steer_queued_report":
+	case "start", "steer", "interrupt", "remove", "dismiss_discard", "steer_queued_report", "requeue_declined_report":
 	default:
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_op", "op must be start, steer, interrupt, remove, dismiss_discard or steer_queued_report")
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_op", "op must be start, steer, interrupt, remove, dismiss_discard, steer_queued_report or requeue_declined_report")
 		return
 	}
 	// Ahead of every side effect, on both drivers: the queue envelope is written only by a
@@ -105,8 +105,8 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "queue_forged_envelope", queueForgedMessage)
 		return
 	}
-	// Every op, not only start and steer: on Managed each one Resumes the runtime, which starts
-	// a process on a stopped session (ADR 0115 decision 11.1).
+	// Hold the lifecycle lease for queue edits too, so a handover sees the report
+	// either parked or restored to ordinary delivery.
 	lease, ok := enterSessionGate(w, r, name)
 	if !ok {
 		return
@@ -125,7 +125,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 	// The queue ops belong to the Managed drivers (ADR 0105 decision 6): on Terminal the queue
 	// lives inside the CLI and Agent Fleet can neither empty it nor list it. Refused before
 	// any tmux probe, so it reads the same whether or not the pane is up.
-	if meta.DriverKind() != session.DriverManaged && ((req.Op == "interrupt" && req.DiscardQueue) || req.Op == "remove" || req.Op == "dismiss_discard" || req.Op == "steer_queued_report") {
+	if meta.DriverKind() != session.DriverManaged && ((req.Op == "interrupt" && req.DiscardQueue) || req.Op == "remove" || req.Op == "dismiss_discard" || req.Op == "steer_queued_report" || req.Op == "requeue_declined_report") {
 		httpx.WriteErr(w, http.StatusConflict, "not_managed",
 			"the queue is held by the CLI in a Terminal session; stop and queue editing are Managed-only")
 		return
@@ -247,6 +247,10 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 	}
 	if req.Op == "steer_queued_report" {
 		handleQueuedReportSteer(w, d, meta, req)
+		return
+	}
+	if req.Op == "requeue_declined_report" {
+		handleDeclinedReportRequeue(w, d, meta, req)
 		return
 	}
 	if req.Op == "remove" || req.Op == "dismiss_discard" {

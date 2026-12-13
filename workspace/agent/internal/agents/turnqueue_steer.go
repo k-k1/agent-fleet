@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -14,11 +15,37 @@ func (q *TurnQueue) Steering() bool { return q.steering != "" }
 var (
 	ErrQueuedSteerUnavailable = errors.New("the active turn can no longer accept this queued report")
 	ErrNotChildReport         = errors.New("the queued input is not a child report")
+	ErrQueuedReportDeclined   = errors.New("Codex declined the report and the report could not return to the queue")
 )
 
 // QueuedReportSteerer delivers an existing report to the exact turn named by the caller.
 type QueuedReportSteerer interface {
 	SteerQueuedReport(id, turnID string) (accepted bool, err error)
+}
+
+// DeclinedReportRequeuer restores a report after a definite refusal left it parked.
+type DeclinedReportRequeuer interface {
+	RequeueDeclinedReport(id string) error
+}
+
+// The suffix is JSON whitespace so older Agents can still read the parked token.
+// Appending it needs no directory write permission, unlike restoring the queue entry.
+const steerDeclinedSuffix = "\n\t\n"
+
+func steerWasDeclined(data []byte) bool {
+	return bytes.HasSuffix(data, []byte(steerDeclinedSuffix))
+}
+
+func markSteerDeclined(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(steerDeclinedSuffix)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 // ReserveSteer parks the durable queue token before any bytes go out. The pump and queue
@@ -42,7 +69,7 @@ func (q *TurnQueue) ReserveSteer(id string, eligible func(TurnInput) bool) (Turn
 			return TurnInput{}, ErrQueuedSteerUnavailable
 		}
 		path := heldFile(q.name, id)
-		if err := os.Rename(path, path+unconfirmedSteerExt); err != nil {
+		if err := reserveSteerFile(path); err != nil {
 			if os.IsNotExist(err) {
 				q.dropQueued(id)
 				q.maybeEndEpisode()
@@ -56,6 +83,29 @@ func (q *TurnQueue) ReserveSteer(id string, eligible func(TurnInput) bool) (Turn
 	return TurnInput{}, ErrNotQueued
 }
 
+func reserveSteerFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	// Requeuing renames the original token. Clear its old outcome before parking
+	// it again, so a crash during the next attempt leaves an unconfirmed report.
+	if steerWasDeclined(data) {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		err = f.Truncate(int64(len(data) - len(steerDeclinedSuffix)))
+		if err == nil {
+			err = f.Sync()
+		}
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	return os.Rename(path, path+unconfirmedSteerExt)
+}
+
 // FinishSteer restores a refused report in place, keeps an ambiguous handoff parked, and
 // retires an acknowledged handoff. The rest of the queue can drain in each case.
 func (q *TurnQueue) FinishSteer(id string, accepted, refused bool) error {
@@ -67,9 +117,18 @@ func (q *TurnQueue) finishSteer(id string, accepted, refused bool, remove func(s
 	parked := path + unconfirmedSteerExt
 	q.steering = ""
 	if refused {
+		// A crash before the rename finishes must leave a recoverable refusal.
+		markErr := markSteerDeclined(parked)
 		if err := os.Rename(parked, path); err != nil {
 			q.dropQueued(id)
-			return err
+			q.maybeEndEpisode()
+			if markErr != nil && !os.IsNotExist(markErr) {
+				if q.steerDeclined == nil {
+					q.steerDeclined = make(map[string]bool)
+				}
+				q.steerDeclined[id] = true
+			}
+			return errors.Join(ErrQueuedReportDeclined, err, markErr)
 		}
 		return nil
 	}
@@ -93,38 +152,78 @@ func (q *TurnQueue) finishSteer(id string, accepted, refused bool, remove func(s
 	return nil
 }
 
-// UnconfirmedSteers are preserved outside the drain path. A member can remove a report
-// after checking the transcript for the original delivery.
-func (q *TurnQueue) UnconfirmedSteers() []QueueItem {
+// ParkedSteers are preserved outside the drain path until the member acts on them.
+func (q *TurnQueue) ParkedSteers() []QueueItem {
 	var items []QueueItem
 	for _, hp := range loadSpoolFiles(heldSubdir, q.name, unconfirmedSteerExt) {
 		if hp.ID != q.steering {
-			items = append(items, itemOf(restoredInput(hp), EntryUnconfirmed))
+			state := EntryUnconfirmed
+			if hp.declined || q.steerDeclined[hp.ID] {
+				state = EntryDeclined
+			}
+			items = append(items, itemOf(restoredInput(hp), state))
 		}
 	}
 	return items
 }
 
-// RemoveUnconfirmedSteer removes a parked copy without sending it again. A path lookup
+// RemoveParkedSteer removes a parked copy without sending it again. A path lookup
 // keeps stale removal requests scoped to a single entry, even after a restart.
-func (q *TurnQueue) RemoveUnconfirmedSteer(id string) (QueueItem, error) {
-	if id == q.steering {
-		return QueueItem{}, ErrAlreadyStarted
-	}
-	path := heldFile(q.name, id) + unconfirmedSteerExt
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return QueueItem{}, ErrNotQueued
-	}
+func (q *TurnQueue) RemoveParkedSteer(id string) (QueueItem, error) {
+	path, hp, err := q.readParkedSteer(id)
 	if err != nil {
-		return QueueItem{}, err
-	}
-	var hp heldPeer
-	if err := json.Unmarshal(data, &hp); err != nil {
 		return QueueItem{}, err
 	}
 	if err := os.Remove(path); err != nil {
 		return QueueItem{}, err
 	}
+	delete(q.steerDeclined, id)
 	return itemOf(restoredInput(hp), ""), nil
+}
+
+// RequeueDeclinedSteer puts the original input back into ordinary delivery.
+func (q *TurnQueue) RequeueDeclinedSteer(id string) error {
+	parked, hp, err := q.readParkedSteer(id)
+	if err != nil {
+		return err
+	}
+	if !(hp.declined || q.steerDeclined[id]) {
+		return ErrNotQueued
+	}
+	path := heldFile(q.name, id)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return errors.New("the destination already contains a queue token")
+	}
+	if err := os.Rename(parked, path); err != nil {
+		return err
+	}
+	delete(q.steerDeclined, id)
+	q.acceptRestored(restoredInput(hp))
+	return nil
+}
+
+func (q *TurnQueue) readParkedSteer(id string) (string, heldPeer, error) {
+	if id == q.steering {
+		return "", heldPeer{}, ErrAlreadyStarted
+	}
+	path := heldFile(q.name, id) + unconfirmedSteerExt
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", heldPeer{}, ErrNotQueued
+	}
+	if err != nil {
+		return "", heldPeer{}, err
+	}
+	var hp heldPeer
+	if err := json.Unmarshal(data, &hp); err != nil {
+		return "", heldPeer{}, err
+	}
+	if hp.ID != id {
+		return "", heldPeer{}, ErrNotQueued
+	}
+	hp.declined = steerWasDeclined(data)
+	return path, hp, nil
 }

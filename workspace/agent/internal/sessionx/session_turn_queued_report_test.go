@@ -13,8 +13,17 @@ import (
 type queuedReportTestHandle struct {
 	agents.ThreadHandle
 	calls    int
+	requeues int
 	accepted bool
 	err      error
+}
+
+func (h *queuedReportTestHandle) RequeueDeclinedReport(id string) error {
+	if id != "report" {
+		return agents.ErrNotQueued
+	}
+	h.requeues++
+	return h.err
 }
 
 func (h *queuedReportTestHandle) SteerQueuedReport(id, turnID string) (bool, error) {
@@ -69,4 +78,16 @@ func TestQueuedReportTurnOperation(t *testing.T) {
 	check(body, http.StatusOK, `"accepted":false`)
 	h.err = agents.ErrDeliveryUnconfirmed
 	check(body, http.StatusBadGateway, "delivery_unconfirmed")
+	h.err = agents.ErrQueuedReportDeclined
+	check(body, http.StatusConflict, "queued_report_declined")
+
+	const recover = `{"op":"requeue_declined_report","id":"report"}`
+	check(`{"op":"requeue_declined_report"}`, http.StatusBadRequest, "missing_id")
+	check(`{"op":"requeue_declined_report","id":"stale"}`, http.StatusNotFound, "not_queued")
+	check(recover, http.StatusConflict, "queued_report_requeue_failed")
+	h.err = nil
+	check(recover, http.StatusOK, "requeue_declined_report")
+	if h.requeues != 2 {
+		t.Fatalf("manual recovery calls = %d, want 2", h.requeues)
+	}
 }

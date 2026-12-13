@@ -77,6 +77,7 @@ type heldPeer struct {
 	// delivery, even after the Agent has restarted.
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 	steering    bool
+	declined    bool
 }
 
 func (hp heldPeer) origin() string {
@@ -335,6 +336,7 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 			continue
 		}
 		hp.steering = steering
+		hp.declined = steering && steerWasDeclined(b)
 		out = append(out, hp)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
