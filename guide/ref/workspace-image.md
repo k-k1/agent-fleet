@@ -39,7 +39,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.107.0` | [MIT](https://github.com/cli/cli/blob/v2.107.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.3` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.3/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.5` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.5/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.5` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.5/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
@@ -52,7 +52,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.346` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
-| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.177.3` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.177.3/LICENSE) |
+| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.177.4` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.177.4/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.5.1` | [MIT](https://github.com/anomalyco/opencode/blob/v2.5.1/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.125` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.125/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.30` | [Vendor terms](https://antigravity.google/terms) |
