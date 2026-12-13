@@ -117,8 +117,9 @@ Importing the bundle as snapshots never writes it, so import it with this card.
 | "possible secret, skipped" | The entire file is scanned. Secret findings cannot be overridden. |
 | "cannot be imported" | Shows the reason. |
 
-- Each project in the bundle is matched to a project here. When the path differs, it is matched when exactly one project here has the same repository address.
-  A project with no match, or two, is not imported. User-wide memories are always offered.
+- Each repository project in the bundle is matched to a project here. When the path differs, it is matched when exactly one project here has the same repository address.
+  A repository project with no match, or two, is not imported. User-wide memories are always offered.
+- Memories from the shared Spaces project are offered even if you have yet to create a space or start a session there.
 - Only each memory's latest text and its agent limits come across. The bundle's history does not.
 - The revision (the next number here), the author (unknown), the dates (the time of the import), the pin and how often it was read are not carried over. The origin is recorded.
 - It works with the switch on or off, and the import is recorded in the audit log.
