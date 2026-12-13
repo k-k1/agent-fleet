@@ -155,11 +155,17 @@ var (
 func StartRateLimitWatch() {
 	go func() {
 		time.Sleep(45 * time.Second) // let tmux and the CP come up after a start
+		var sweep rateLimitSweep
 		for {
-			rateLimitTick(time.Now())
+			sweep.rateLimitTick(time.Now())
 			time.Sleep(rateLimitWatchInterval)
 		}
 	}()
+}
+
+type rateLimitSweep struct {
+	outcomeTimeLeft     time.Duration
+	firstSkippedSession string
 }
 
 // rateLimitTick is one sweep: every watched session is classified as "at its usage limit
@@ -175,17 +181,22 @@ func StartRateLimitWatch() {
 // tail. The pane is checked first because a visible menu means the session is stuck right
 // now, which is the more urgent case — and it is claude-only: no other kind draws a menu, so
 // reading a pane for them would only cost a tmux call that can never say yes.
-func rateLimitTick(now time.Time) {
+func (s *rateLimitSweep) rateLimitTick(now time.Time) {
 	retryRateLimitScheduleCleanups()
 	pruneRefusedInMemory(time.Now())
 	pruneDeliveredInputs(time.Now())
 	metas := session.ListMetas()
 	refreshEarlyLiftEvidence(metas, now)
-	for _, m := range metas {
+	// Start with the first session skipped last time so a slow booking cannot starve others.
+	start := max(0, slices.IndexFunc(metas, func(m session.Meta) bool { return m.Name == s.firstSkippedSession }))
+	s.firstSkippedSession = ""
+	s.outcomeTimeLeft = rateLimitOutcomeBudget
+	for i := range metas {
+		m := metas[(start+i)%len(metas)]
 		if !rateLimitWatched(m) {
 			continue
 		}
-		rateLimitTickSession(m, now)
+		s.rateLimitTickSession(m, now)
 	}
 }
 
@@ -220,7 +231,7 @@ func refreshEarlyLiftEvidence(metas []session.Meta, now time.Time) {
 // it (ADR 0115 decision 11.5). The lease is held for the whole step rather than just around
 // putRateLimitSchedule, so the episode file that records the booking is written before a move
 // can close input — a move that then commits finds the id there and cancels it.
-func rateLimitTickSession(m session.Meta, now time.Time) {
+func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	lease, err := lifegate.Enter(context.Background(), m.Name)
 	if err != nil {
 		return
@@ -267,16 +278,16 @@ func rateLimitTickSession(m session.Meta, now time.Time) {
 	if alive {
 		if tr, _ := usageLimitTraits(m); tr.PaneMenu != nil && tr.PaneMenu(m.Name) {
 			// Only an account window puts up a menu, and that is the kind waiting clears.
-			rateLimitRecover(m, st, now, true, agents.LimitWindow)
+			s.rateLimitRecover(m, st, now, true, agents.LimitWindow)
 			return
 		}
 		if kind, atLimit := atUsageLimit(m); atLimit {
-			rateLimitRecover(m, st, now, false, kind)
+			s.rateLimitRecover(m, st, now, false, kind)
 			return
 		}
 	}
 	if has {
-		rateLimitFollowUp(m, st, now, alive)
+		s.rateLimitFollowUp(m, st, now, alive)
 	}
 }
 
@@ -389,7 +400,7 @@ func usageLimitResetAt(m session.Meta, st rateLimitState, now time.Time) (time.T
 // rateLimitRecover handles a session stopped by its usage limit. onMenu says which form it
 // is: true = the pane is pinned on the /rate-limit-options menu, false = the transcript tail
 // is a turn cut off by the limit (no menu, and the session can accept input).
-func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
+func (s *rateLimitSweep) rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
 	heldPaused := false // a person's paused row: not deleted below, whatever the claude side wants
 	if st.Unlanded != "" {
 		if !movedOffStop(m, st) && !unlandedExpired(st, now) {
@@ -399,8 +410,10 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 	} else if episodeStale(st, now) || episodeSpent(st, now) {
 		// A spend limit opens an episode of its own that books nothing (below), so a window
 		// booking cannot be held on it.
-		v, o := rateLimitBookingVerdict(m, st, now, kind != agents.LimitSpend)
+		v, o := s.rateLimitBookingVerdict(m, st, now, kind != agents.LimitSpend)
 		switch v {
+		case bookingDeferred:
+			return
 		case bookingHeld:
 			// The CP may still fire the row, or a person holds it: the episode stays as it is.
 			st = markHeld(st)
@@ -539,7 +552,7 @@ func wrapRateLimitDelivery(name, prompt, source, scheduleID string) string {
 
 // rateLimitFollowUp runs for a session with an open episode whose menu is already gone:
 // retry a registration that failed while the menu was still up, then retire the episode.
-func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive bool) {
+func (s *rateLimitSweep) rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive bool) {
 	if st.Spend {
 		// A spend limit does not end at an instant, so arriving here is the only termination
 		// condition: on a live session the transcript tail is no longer at the limit, meaning
@@ -573,7 +586,9 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 	// A stopped session still waits on its resume unless the Agent saw it work after the stop (it
 	// was worked by hand, then stopped): the resume would then wake it for work that is done. The
 	// kind's own record is not enough here: a false "moved" would delete the booking it waits on.
-	switch v, _ := rateLimitBookingVerdict(m, st, now, !alive && !agentSawTurnSince(m, st)); v {
+	switch v, _ := s.rateLimitBookingVerdict(m, st, now, !alive && !agentSawTurnSince(m, st)); v {
+	case bookingDeferred:
+		return
 	case bookingHeld:
 		// A stopped session's resume may still wake it: the row is not deleted.
 		if st.Held != st.ScheduleID {
@@ -841,7 +856,7 @@ func episodeStale(st rateLimitState, now time.Time) bool {
 // has just fired is exactly what must be left alone until the grace is over.
 //
 // Both are now only the point at which the CP is asked: rateLimitBookingVerdict has the last word
-// (docs/log/47 §4-16), and the clock alone decides only against a CP that cannot answer.
+// (docs/log/47 §4-16), with a clock-based fallback for an older CP's response.
 func episodeSpent(st rateLimitState, now time.Time) bool {
 	if st.At == "" || st.Spend || st.ResumeAt == "" {
 		return false

@@ -23,14 +23,13 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
-// bookingOutcome is the CP's answer for one once-schedule. outcomeUnknown is everything that is not
-// an answer from a CP with the route: a CP from before it (a bare 404, its Console page), any other
-// status, an error, no answer at all. It keeps the clock-based behaviour, so an older CP sees no
-// change.
+// bookingOutcome is the CP's answer for one once-schedule. A complete but unrecognized answer
+// keeps the clock-based behaviour for older CPs. An unread answer leaves the booking alone.
 type bookingOutcome string
 
 const (
 	outcomeUnknown bookingOutcome = ""
+	outcomeUnread  bookingOutcome = "unread"
 	outcomeGone    bookingOutcome = "gone" // a JSON 404 not_found: the row is not there (deleted, or never the caller's)
 	outcomePending bookingOutcome = "pending"
 	outcomePaused  bookingOutcome = "paused"
@@ -46,10 +45,9 @@ const (
 // as it did before the CP could be asked.
 const rateLimitOutcomeHold = 2 * time.Hour
 
-// rateLimitOutcomeTimeout bounds the CP read. The sweep is serial across sessions and holds each
-// session's episode lock while it asks, so a CP that accepts the connection and never answers must
-// not cost the 20 s of a booking call for every held episode on every sweep.
-const rateLimitOutcomeTimeout = 5 * time.Second
+// rateLimitOutcomeBudget bounds all outcome reads in a sweep. Time spent probing sessions or
+// updating bookings does not consume it.
+const rateLimitOutcomeBudget = 5 * time.Second
 
 // rateLimitUnlandedTTL bounds how long an unlanded episode keeps its stop from being booked again.
 // It is the backstop for a move off the stop that no record saw: past it the stop books again, and
@@ -61,7 +59,7 @@ const rateLimitUnlandedTTL = rateLimitEpisodeTTL
 // own opening, and none stays open this long without being retired or booked again.
 const deliveredInputsMaxAge = 8 * 24 * time.Hour
 
-// The CP read and the turn check, replaceable in tests.
+// The CP read is replaceable in tests.
 var (
 	outcomeGet           = mcpx.CPScheduleGet
 	readRateLimitOutcome = fetchRateLimitOutcome
@@ -71,10 +69,10 @@ var (
 // answer, or a JSON 404 whose code is not_found, is an answer: a CP without the route answers a
 // bare 404 (or its Console page), and taking that for "gone" would retire every booking against an
 // older CP.
-func fetchRateLimitOutcome(id string) bookingOutcome {
-	code, body, err := outcomeGet("/internal/schedules/"+url.PathEscape(id)+"/outcome", rateLimitOutcomeTimeout)
+func fetchRateLimitOutcome(id string, timeout time.Duration) bookingOutcome {
+	code, body, err := outcomeGet("/internal/schedules/"+url.PathEscape(id)+"/outcome", timeout)
 	if err != nil {
-		return outcomeUnknown
+		return outcomeUnread
 	}
 	switch code {
 	case http.StatusOK:
@@ -102,6 +100,19 @@ func fetchRateLimitOutcome(id string) bookingOutcome {
 	return outcomeUnknown
 }
 
+func (s *rateLimitSweep) readOutcome(name, id string) bookingOutcome {
+	if s.outcomeTimeLeft <= 0 {
+		if s.firstSkippedSession == "" {
+			s.firstSkippedSession = name
+		}
+		return outcomeUnread
+	}
+	start := time.Now()
+	o := readRateLimitOutcome(id, s.outcomeTimeLeft)
+	s.outcomeTimeLeft -= time.Since(start)
+	return o
+}
+
 // bookingVerdict is what the sweep does with an episode once the clock says its booking should be
 // over (episodeSpent on the recover path, episodeStale on the follow-up path).
 type bookingVerdict int
@@ -120,6 +131,8 @@ const (
 	// opened, so it is at the same stop: retire the episode as "resume did not land" and do not book
 	// that stop again (retireUnlandedEpisode).
 	bookingNotLanded
+	// bookingDeferred preserves the episode without claiming the CP held the row.
+	bookingDeferred
 )
 
 // rateLimitBookingVerdict asks the CP about the episode's booking. Called only when the clock
@@ -138,13 +151,15 @@ const (
 // session moved off its stop is read from the Agent's own records instead (movedOffStop), for
 // every terminal answer alike. The outcome comes back too: a held paused row is a person's, which
 // the caller must not cancel for its own reasons either.
-func rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time, canHold bool) (bookingVerdict, bookingOutcome) {
+func (s *rateLimitSweep) rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time, canHold bool) (bookingVerdict, bookingOutcome) {
 	if st.ScheduleID == "" {
 		return bookingOver, outcomeUnknown
 	}
-	o := readRateLimitOutcome(st.ScheduleID)
+	o := s.readOutcome(m.Name, st.ScheduleID)
 	held := canHold && withinOutcomeHold(st, now)
 	switch o {
+	case outcomeUnread:
+		return bookingDeferred, o
 	case outcomePending:
 		if held {
 			return bookingHeld, o
