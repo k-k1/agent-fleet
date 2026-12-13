@@ -251,18 +251,13 @@ func memoInQueue(tx store.MemoTxOps, repo, category string) (bool, error) {
 	return ok, err
 }
 
-// memoQueueSwitch is memoInQueue plus the queue's accept-from-own-sessions switch.
-func memoQueueSwitch(tx store.MemoTxOps, repo, category string) (inQ, accept bool, err error) {
-	q, ok, err := tx.QueueOf(repo, category)
-	return ok, ok && q.AcceptOwnSessions, err
-}
-
 // memoMoveBucket moves every row of (repo, from) to category to, applying the queue rules to
-// each. inPrev and inNext are the queue membership of the bucket before and after. It is the
+// each. nextQueue is the destination's settings, or zero when it is plain. This handles the
 // rename, the merge, the category delete and the settings create or delete. Those run through the
 // Console or touch no queue from the token face, so accept is always false here: moving a bucket
 // never makes a message pending by the switch.
-func memoMoveBucket(tx store.MemoTxOps, repo, from, to string, inPrev, inNext, sameQueue bool, via memoVia) error {
+func memoMoveBucket(tx store.MemoTxOps, repo, from, to string, inPrev bool, nextQueue store.MemoQueue, sameQueue bool, via memoVia) error {
+	inNext := nextQueue.CategoryID != ""
 	rows, err := tx.ListMemosIn(repo, from)
 	if err != nil {
 		return err
@@ -291,6 +286,9 @@ func memoMoveBucket(tx store.MemoTxOps, repo, from, to string, inPrev, inNext, s
 		if !sameQueue && prev.ChainID != "" {
 			// A merge into another category ends the chain: the destination is another queue.
 			next.ChainID, next.ChainSeq, next.ChainDelivery = "", 0, ""
+		}
+		if inNext {
+			next = memoHoldInvalidRecipe(nextQueue, next)
 		}
 		// The rows that stay or become open in a queue hold each reference once. A bucket that
 		// cannot be made so is refused whole: which of two notes to drop is the member's choice.
@@ -780,7 +778,7 @@ func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID strin
 		}
 	} else {
 		q.CreatedAt = now
-		if err := memoMoveBucket(tx, c.Repo, c.Name, c.Name, false, true, false, memoViaConsole); err != nil {
+		if err := memoMoveBucket(tx, c.Repo, c.Name, c.Name, false, q, false, memoViaConsole); err != nil {
 			return store.MemoQueue{}, err
 		}
 	}
@@ -815,7 +813,7 @@ func (a memoAPI) deleteQueue(w http.ResponseWriter, r *http.Request, _ store.Ide
 		if _, isQ, err := tx.GetQueue(c.ID); err != nil || !isQ {
 			return err
 		}
-		if err := memoMoveBucket(tx, c.Repo, c.Name, c.Name, true, false, false, memoViaConsole); err != nil {
+		if err := memoMoveBucket(tx, c.Repo, c.Name, c.Name, true, store.MemoQueue{}, false, memoViaConsole); err != nil {
 			return err
 		}
 		return tx.DeleteQueue(c.ID)
@@ -1144,13 +1142,22 @@ func memoRecipeEligible(q store.MemoQueue, eligible func(store.Memo) bool) func(
 	}
 }
 
-// memoHoldForRecipe puts a pending message whose recipe cannot create a run back to held with the
-// reason, as the claim does.
-func memoHoldForRecipe(tx store.MemoTxOps, m store.Memo, why string) error {
+func memoHeldForRecipe(m store.Memo, why string) store.Memo {
 	m.State, m.ReleaseHash, m.ReleasedAt, m.ReleasedBy = store.MemoStateHeld, "", "", ""
 	raw, _ := json.Marshal(memoafter.HeldReason{Reason: why, At: store.DeliveryTS(time.Now())})
 	m.HeldReason = string(raw)
-	return tx.WriteMemo(m)
+	return m
+}
+
+// memoHoldInvalidRecipe checks the message as it will stand under the destination settings.
+// Only a message that would wait for a run is put back for approval.
+func memoHoldInvalidRecipe(q store.MemoQueue, m store.Memo) store.Memo {
+	if m.State == store.MemoStatePending && m.SentAt == "" && m.SendToken == "" && m.DeliveryID == "" {
+		if why := memoRecipeEffectiveProblem(q, m); why != "" {
+			return memoHeldForRecipe(m, why)
+		}
+	}
+	return m
 }
 
 // memoHoldInvalidRecipes holds the pending messages of rows whose recipe cannot create a run under
@@ -1160,20 +1167,17 @@ func memoHoldForRecipe(tx store.MemoTxOps, m store.Memo, why string) error {
 func memoHoldInvalidRecipes(tx store.MemoTxOps, q store.MemoQueue, rows []store.Memo) ([]store.Memo, error) {
 	out := rows
 	for i, m := range rows {
-		if m.State != store.MemoStatePending || m.SentAt != "" || m.SendToken != "" || m.DeliveryID != "" {
+		next := memoHoldInvalidRecipe(q, m)
+		if next.State == m.State {
 			continue
 		}
-		why := memoRecipeEffectiveProblem(q, m)
-		if why == "" {
-			continue
-		}
-		if err := memoHoldForRecipe(tx, m, why); err != nil {
+		if err := tx.WriteMemo(next); err != nil {
 			return nil, err
 		}
 		if &out[0] == &rows[0] {
 			out = append([]store.Memo(nil), rows...)
 		}
-		out[i].State, out[i].ReleaseHash, out[i].ReleasedAt, out[i].ReleasedBy = store.MemoStateHeld, "", "", ""
+		out[i] = next
 	}
 	return out, nil
 }

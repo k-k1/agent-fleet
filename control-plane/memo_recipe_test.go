@@ -460,28 +460,113 @@ func TestMemoRecipeOtherRecipeIsSkippedBeforeItsTextIsChecked(t *testing.T) {
 	})
 }
 
-// A recipe the run could not be created with (a route another agent does not take) holds the
-// message for a person at the claim, with a reason, instead of being claimed again and again. The
-// message is moved into a queue of another agent, which is not checked at the move.
-func TestMemoRecipeInvalidAtTheClaimHoldsTheMessage(t *testing.T) {
+func TestMemoRecipePatchMoveHoldsImmediately(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
-		e.queueWith("app", "impl", map[string]any{})
-		other := e.queueWith("app", "other", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "impl", nil)
+		other := e.queueWith("app", "other", map[string]any{"agentKind": "codex", "enabled": true, "openAfter": 2})
+		e.pending("app", "other", "valid")
 		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
-		if rec := e.do("a", "PATCH", "/api/memos/"+m.ID, map[string]any{"category": "other"}); rec.Code != http.StatusOK {
+		rec := e.do("a", "PATCH", "/api/memos/"+m.ID, map[string]any{"category": "other"})
+		if rec.Code != http.StatusOK {
 			t.Fatalf("move: %d %s", rec.Code, rec.Body.String())
 		}
-		if row := e.memoRow(m.ID); row.State != store.MemoStatePending || row.Category != "other" {
-			t.Fatalf("before the claim: %+v", row)
+		got := decode[memoDTO](t, rec)
+		if got.Category != "other" || got.State != store.MemoStateHeld || got.HeldReason == nil || got.HeldReason.Reason != "recipe_invalid" {
+			t.Fatalf("move response: %+v", got)
 		}
-		if rec := e.fire(other); rec.Code != http.StatusConflict {
-			t.Fatalf("fire: %d %s", rec.Code, rec.Body.String())
-		}
-		row := e.memoRow(m.ID)
-		if row.State != store.MemoStateHeld || !strings.Contains(row.HeldReason, "recipe_invalid") {
-			t.Fatalf("row %+v", row)
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
+		if w := e.queueWaiting(other); w == nil || w.Reason != waitBelowThreshold || w.Detail == nil || w.Detail.Waiting != 1 || w.Detail.Needed != 2 {
+			t.Fatalf("list after move, before any claim: %+v", w)
 		}
 	})
+}
+
+func TestMemoRecipeBucketMoveHoldsImmediately(t *testing.T) {
+	for _, path := range []string{"rename", "merge"} {
+		t.Run(path, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				src := e.queueWith("app", "impl", nil)
+				bad := decode[memoDTO](t, e.recipeMemo("app", "impl", "bad", map[string]any{"route": "anthropic-subscription"}))
+				good := decode[memoDTO](t, e.recipeMemo("app", "impl", "good", map[string]any{"agentKind": "claude", "route": "anthropic-subscription"}))
+				dest := src
+				if path == "merge" {
+					dest = e.queueWith("app", "other", map[string]any{"agentKind": "codex"})
+				} else {
+					// A pending row left by an older writer can already be invalid at rename time.
+					// The queue PUT would repair it before the rename could exercise that path.
+					err := e.st.MemoTx(context.Background(), e.members["a"], func(tx store.MemoTxOps) error {
+						q, _, err := tx.GetQueue(src)
+						if err != nil {
+							return err
+						}
+						q.AgentKind = "codex"
+						return tx.PutQueue(q)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				rec := e.do("a", "PATCH", "/api/memo-categories/"+src, map[string]any{"name": "other"})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+				}
+				if got := decode[memoCategoryDTO](t, rec); got.ID != dest {
+					t.Fatalf("destination: %+v, want %s", got, dest)
+				}
+				assertMemoRecipeMoveHold(t, e.memoRow(bad.ID), "other")
+				if row := e.memoRow(good.ID); row.Category != "other" || row.State != store.MemoStatePending || row.ReleaseHash != memoContentHash(row) {
+					t.Fatalf("runnable message: %+v", row)
+				}
+				e.assertPendingReleaseMatches()
+			})
+		})
+	}
+}
+
+func TestMemoRecipeTidyMoveHoldsImmediately(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		dest := e.queueWith("app", "other", map[string]any{"agentKind": "codex"})
+		src := e.queueWith("app", "impl", map[string]any{"tidy": true, "tidyDestinations": []string{dest}})
+		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
+		out := e.tidyApply(src, store.TidyTriggerManual, []store.Memo{e.memoRow(m.ID)}, []string{dest}, move(m.ID, dest))
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
+		if run := e.runs(src).Runs[0]; run.ID != out.Run.ID || run.Held != 1 || !run.Undoable {
+			t.Fatalf("move recorded in tidy history: %+v", run)
+		}
+		if rec := e.undo(out.Run.ID); rec.Code != http.StatusOK {
+			t.Fatalf("undo: %d %s", rec.Code, rec.Body.String())
+		}
+		if row := e.memoRow(m.ID); row.Category != "impl" || row.State != store.MemoStatePending || row.HeldReason != "" || row.ReleaseHash != memoContentHash(row) {
+			t.Fatalf("restored in the runnable queue: %+v", row)
+		}
+	})
+}
+
+func TestMemoRecipeTidyUndoMoveHoldsImmediately(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		dest := e.queueWith("app", "other", nil)
+		src := e.queueWith("app", "impl", map[string]any{"tidy": true, "tidyDestinations": []string{dest}})
+		m := decode[memoDTO](t, e.recipeMemo("app", "impl", "m", map[string]any{"route": "anthropic-subscription"}))
+		out := e.tidyApply(src, store.TidyTriggerManual, []store.Memo{e.memoRow(m.ID)}, []string{dest}, move(m.ID, dest))
+		if row := e.memoRow(m.ID); row.Category != "other" || row.State != store.MemoStatePending {
+			t.Fatalf("moved to a runnable queue: %+v", row)
+		}
+		e.queueWith("app", "impl", map[string]any{"agentKind": "codex"})
+		rec := e.undo(out.Run.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("undo: %d %s", rec.Code, rec.Body.String())
+		}
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
+	})
+}
+
+func assertMemoRecipeMoveHold(t *testing.T, row store.Memo, category string) {
+	t.Helper()
+	m := memoToDTO(row)
+	if m.Category != category || m.State != store.MemoStateHeld || m.HeldReason == nil || m.HeldReason.Reason != "recipe_invalid" || m.HeldReason.At == "" ||
+		m.Route != "anthropic-subscription" || row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
+		t.Fatalf("move should retain the recipe and clear approval: %+v", row)
+	}
 }
 
 // A move out of every queue by a tidy run drops the recipe, and the undo puts it back. Messages

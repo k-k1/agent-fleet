@@ -349,7 +349,7 @@ func memoTidyApplyTx(tx store.MemoTxOps, in memoTidyApplyIn, out *memoTidyApplyO
 // A held message stays held, so a move never releases one.
 func memoTidyMoveOne(tx store.MemoTxOps, q store.MemoQueue, m store.Memo, dest store.MemoCategory, runID, queueID string) (memoTidyMove, error) {
 	rec := memoTidyMove{ID: m.ID, State: m.State, PrevRun: m.TidyRunID, ReleaseHash: m.ReleaseHash, ReleasedAt: m.ReleasedAt, ReleasedBy: m.ReleasedBy, Recipe: m.Recipe}
-	_, destIsQueue, err := tx.GetQueue(dest.ID)
+	destQueue, destIsQueue, err := tx.GetQueue(dest.ID)
 	if err != nil {
 		return rec, err
 	}
@@ -369,6 +369,7 @@ func memoTidyMoveOne(tx store.MemoTxOps, q store.MemoQueue, m store.Memo, dest s
 		next.Recipe = ""
 	case m.State == store.MemoStatePending && slices.Contains(q.TidyDestinations, dest.ID):
 		next.State, next.ReleaseHash, next.ReleasedAt, next.ReleasedBy = store.MemoStatePending, memoContentHash(next), memoNow(), store.MemoReleasedByTidy
+		next = memoHoldInvalidRecipe(destQueue, next)
 	default:
 		next.State, next.ReleaseHash, next.ReleasedAt, next.ReleasedBy = store.MemoStateHeld, "", "", ""
 	}
@@ -500,6 +501,7 @@ func memoTidyUndoCheck(rd store.MemoTidyReader, run store.MemoTidyRun, rec memoT
 
 	// A moved message goes back to the end of the queue it came from.
 	var home store.MemoCategory
+	var homeQueue store.MemoQueue
 	var homeIsQueue bool
 	var homeRows []store.Memo
 	if len(rec.Moves) > 0 {
@@ -509,7 +511,7 @@ func memoTidyUndoCheck(rd store.MemoTidyReader, run store.MemoTidyRun, rec memoT
 		}
 		if ok {
 			home = c
-			_, homeIsQueue, err = rd.GetQueue(c.ID)
+			homeQueue, homeIsQueue, err = rd.GetQueue(c.ID)
 			if err != nil {
 				return plan, nil, err
 			}
@@ -550,9 +552,14 @@ func memoTidyUndoCheck(rd store.MemoTidyReader, run store.MemoTidyRun, rec memoT
 		if homeIsQueue {
 			back.Recipe = mv.Recipe
 		}
+		if mv.State == store.MemoStatePending {
+			// A reason written by this move belongs to the destination's settings.
+			back.HeldReason = ""
+		}
 		switch {
 		case mv.State == store.MemoStatePending && homeIsQueue && mv.ReleaseHash == memoContentHash(back):
 			back.State, back.ReleaseHash, back.ReleasedAt, back.ReleasedBy = store.MemoStatePending, mv.ReleaseHash, mv.ReleasedAt, mv.ReleasedBy
+			back = memoHoldInvalidRecipe(homeQueue, back)
 		case homeIsQueue:
 			back.State, back.ReleaseHash, back.ReleasedAt, back.ReleasedBy = store.MemoStateHeld, "", "", ""
 		default:

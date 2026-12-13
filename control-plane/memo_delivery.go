@@ -475,10 +475,9 @@ func memoReserveAndClaim(tx store.MemoTxOps, categoryID, only string, capacity s
 		Eligible: memoafter.EligibleIn(memoafter.TxLookup(tx, rows, clock))})
 	for _, h := range pick.Holds {
 		if h.Kind == memoHoldRecipe {
-			if err := memoHoldForRecipe(tx, h.Memo, h.Why); err != nil {
-				return none, nil, err
-			}
-		} else if err := tx.WriteMemo(h.Memo); err != nil {
+			h.Memo = memoHeldForRecipe(h.Memo, h.Why)
+		}
+		if err := tx.WriteMemo(h.Memo); err != nil {
 			return none, nil, err
 		}
 	}
