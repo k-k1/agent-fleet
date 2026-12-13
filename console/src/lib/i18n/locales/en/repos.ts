@@ -431,6 +431,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
     "\"{name}\" and the {count} working copies nested under it. Stopped sessions inside them are archived first (history and the remote are left untouched).",
   "rp.del.intro_flat":
     "{count} unrelated working copies. Stopped sessions inside them are archived first (history and the remote are left untouched).",
+  "rp.del.select_current_checkout": "The session may have started in a different checkout. Check the current folder and branch before selecting a working copy.",
   "rp.del.grade_safe": "safe",
   "rp.del.grade_review": "review",
   "rp.del.grade_blocked": "blocked",

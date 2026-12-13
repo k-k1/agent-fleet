@@ -45,6 +45,8 @@ const session = (name: string, r: Repo, over: Partial<Session> = {}): Session =>
   ...over,
 });
 const source = session("sparent", parent);
+const legacyCopy = { ...parent, createdAt: "2026-11-19T10:00:00Z" };
+const legacySession = { ...source, createdAt: "2026-11-19T19:00:00+09:00" };
 const ctx: RepoRailContext = {
   launchKinds: [],
   access: { kinds: new Map(), hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), refresh: async () => {} },
@@ -66,6 +68,7 @@ const render = async (s = source, running = true) => {
 const entry = () => [...document.querySelectorAll<HTMLButtonElement>(".sess-menu button")]
   .find((b) => b.textContent?.trim() === t("repo.delete_wc"));
 const folders = () => [...document.querySelectorAll(".wcdel-name")].map((el) => el.textContent);
+const firstCopyCheckbox = () => document.querySelector<HTMLInputElement>(".wcdel-head input")!;
 const renderRepo = async (node?: RepoTreeNode) => {
   await act(async () => root.render(
     <ToastProvider>
@@ -82,10 +85,8 @@ const openRepoDelete = async () => {
     .find((b) => b.textContent?.trim() === t("repo.delete_wc"));
   await act(async () => button!.click());
 };
-const confirm = async () => {
-  const submit = [...document.querySelectorAll<HTMLButtonElement>(".wcdel-foot-actions button")].at(-1);
-  await act(async () => submit!.click());
-};
+const submit = () => [...document.querySelectorAll<HTMLButtonElement>(".wcdel-foot-actions button")].at(-1)!;
+const confirm = async () => await act(async () => submit().click());
 
 beforeEach(() => {
   raw.mockReset().mockResolvedValue(Response.json({}));
@@ -144,13 +145,69 @@ describe("session menu working-copy deletion", () => {
     expect(entry()).toBeUndefined();
   });
 
-  it.each([false, true])("requires creator evidence for equal timestamps (recorded: %s)", async (recorded) => {
-    const createdAt = "2026-12-12T10:00:00Z";
+  it("requires a manual selection for an equal-time checkout with no creator record", async () => {
+    useReposStore.setState({ repos: [base, legacyCopy] });
+    useSessionsStore.setState({ sessions: [legacySession] });
+    await render(legacySession);
+    await act(async () => entry()!.click());
+    expect(folders()).toEqual([legacyCopy.name]);
+    expect(document.querySelector(".wcdel-branch")?.textContent).toBe(legacyCopy.branch);
+    expect(document.querySelector(".wcdel-modal")?.textContent).toContain(t("rp.del.select_current_checkout"));
+    expect(firstCopyCheckbox().checked).toBe(false);
+    expect(submit().disabled).toBe(true);
+    await act(async () => firstCopyCheckbox().click());
+    expect(submit().disabled).toBe(false);
+    await confirm();
+    expect(raw.mock.calls.map(([url]) => url)).toEqual(["api/repos/app%40parent"]);
+  });
+
+  it("leaves the equal-time checkout preselected when the session created it", async () => {
     useReposStore.setState({
-      repos: [base, { ...parent, createdAt, createdBy: recorded ? source.name : undefined }],
+      repos: [base, { ...legacyCopy, createdBy: source.name }],
     });
-    await render({ ...source, createdAt });
-    expect(!!entry()).toBe(recorded);
+    await render(legacySession);
+    await act(async () => entry()!.click());
+    expect(firstCopyCheckbox().checked).toBe(true);
+  });
+
+  it.each([
+    ["recorded creator", { createdBy: "sother" }, legacySession],
+    ["recorded failed launch", { createdByState: "none" } as const, legacySession],
+    ["unreadable creator record", { createdByState: "unreadable" } as const, legacySession],
+    ["different path", {}, { ...legacySession, dir: "/repos/other" }],
+    ["different ID", {}, { ...legacySession, workingCopyId: "old-copy" }],
+  ])("hides the equal-time shortcut with a %s", async (_label, over, s) => {
+    useReposStore.setState({ repos: [base, { ...legacyCopy, ...over }] });
+    await render(s);
+    expect(entry()).toBeUndefined();
+  });
+
+  it("does not select the legacy checkout when opting to stop its running session", async () => {
+    const live = { ...legacySession, alive: true };
+    useReposStore.setState({ repos: [base, legacyCopy] });
+    useSessionsStore.setState({ sessions: [live] });
+    await render(live);
+    await act(async () => entry()!.click());
+    expect(firstCopyCheckbox().disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLInputElement>(".wcdel-opt input")!.click());
+    expect(firstCopyCheckbox().disabled).toBe(false);
+    expect(firstCopyCheckbox().checked).toBe(false);
+    expect(submit().disabled).toBe(true);
+  });
+
+  it.each([
+    ["checkout is replaced", { workingCopyId: "replacement" }],
+    ["branch changes", { branch: "temp/renamed" }],
+  ])("refuses the selected legacy checkout when its %s after the dialog opens", async (_label, over) => {
+    useReposStore.setState({ repos: [base, legacyCopy] });
+    useSessionsStore.setState({ sessions: [legacySession] });
+    await render(legacySession);
+    await act(async () => entry()!.click());
+    await act(async () => firstCopyCheckbox().click());
+    await act(async () => useReposStore.setState({ repos: [base, { ...legacyCopy, ...over }] }));
+    await confirm();
+    expect(raw).not.toHaveBeenCalled();
+    expect(document.querySelector(".wcdel-result.is-failed")?.textContent).toContain(t("rp.del.copy_changed"));
   });
 
   it("omits a same-named replacement for a descendant with an older session", async () => {
@@ -167,9 +224,9 @@ describe("session menu working-copy deletion", () => {
     expect(folders()).toEqual([parent.name]);
   });
 
-  it("disables deletion for a locked worktree", async () => {
-    useReposStore.getState().setLocked(parent.name, true);
-    await render();
+  it.each([[parent, source], [legacyCopy, legacySession]])("disables deletion for a locked worktree", async (copy, s) => {
+    useReposStore.setState({ repos: [base, { ...copy, locked: true }] });
+    await render(s);
     expect(entry()?.disabled).toBe(true);
     expect(entry()?.title).toBe(t("repo.locked_hint"));
   });

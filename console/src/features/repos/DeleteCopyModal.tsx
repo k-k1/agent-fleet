@@ -59,7 +59,7 @@ function copyIsCurrent(repo: Repo, { checkBranch = false, allowMissing = false }
   return !!current.worktree === !!repo.worktree &&
     (!repo.workingCopyId || current.workingCopyId === repo.workingCopyId) &&
     (!repo.createdAt || current.createdAt === repo.createdAt) &&
-    (!checkBranch || (current.branch === repo.branch && current.parent === repo.parent));
+    (!checkBranch || (current.path === repo.path && current.branch === repo.branch && current.parent === repo.parent));
 }
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
@@ -83,6 +83,8 @@ interface RowResult {
 interface DeleteCopyModalProps {
   /** The right-clicked copy and the subtree the rail nests under it. */
   node?: RepoTreeNode;
+  /** The session's original checkout is uncertain. Each row needs a manual tick. */
+  requireSelection?: boolean;
   /** Unrelated copies offered together (Clear finished runs): each is planned at depth 0, none is
    *  the parent of another. Takes precedence over `node`. */
   nodes?: RepoTreeNode[];
@@ -106,7 +108,7 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, recheck, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, pending = false, keptBack, recheck, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
   const uid = useId();
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -123,7 +125,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       inventoryLoaded: loaded,
     };
   });
-  const [selected, setSelected] = useState<Set<string>>(() => defaultSelection(plans));
+  const [selected, setSelected] = useState<Set<string>>(() => requireSelection ? new Set() : defaultSelection(plans));
   const [withStop, setWithStop] = useState(false);
   const [withBranches, setWithBranches] = useState(false);
   const [withRemote, setWithRemote] = useState(false);
@@ -132,17 +134,17 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   const [scope] = useState(getFoldScopeRev);
   const scopeChanged = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev) !== scope;
   const active = useRef(true);
-  const changedBranchTargets = useRef(new Set<string>());
+  const changedTargets = useRef(new Set<string>());
   useEffect(() => {
     active.current = true;
-    const branches = plans.filter((p) => p.branch);
+    const watched = requireSelection ? plans : plans.filter((p) => p.branch);
     const unsubscribe = useReposStore.subscribe((current, previous) => {
       if (current.repos === previous.repos) return;
       // A removed row is expected after DELETE succeeds. Keep any change we
       // observed while the row still existed so its disappearance cannot clear it.
-      for (const p of branches) {
+      for (const p of watched) {
         if (!copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
-          changedBranchTargets.current.add(p.repo.name);
+          changedTargets.current.add(p.repo.name);
         }
       }
     });
@@ -150,7 +152,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       unsubscribe();
       active.current = false;
     };
-  }, [plans]);
+  }, [plans, requireSelection]);
   // A wave or an old-Agent retry can outlive the dialog. The API client routes
   // each new request with the tenant and login active when that request starts.
   const workspaceIsCurrent = () => active.current && getFoldScopeRev() === scope;
@@ -193,8 +195,9 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     });
 
   const planIsCurrent = (p: CopyPlan) => {
-    const checkBranch = withBranches && !!p.branch;
-    return (!checkBranch || !changedBranchTargets.current.has(p.repo.name)) && copyIsCurrent(p.repo, { checkBranch });
+    // An explicitly selected checkout was identified by its displayed branch.
+    const checkBranch = requireSelection || (withBranches && !!p.branch);
+    return (!checkBranch || !changedTargets.current.has(p.repo.name)) && copyIsCurrent(p.repo, { checkBranch });
   };
 
   /** Halts (stops, keeping the row) the given sessions, for an Agent that does not stop them
@@ -250,7 +253,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     if (!workspaceIsCurrent() || !withBranches || !p.branch || !p.branchIn) return "";
     const base = baseCopies.get(p.branchIn);
     const baseChanged = base ? !copyIsCurrent(base) : inventoryLoaded || useReposStore.getState().loaded;
-    if (baseChanged || changedBranchTargets.current.has(p.repo.name) ||
+    if (baseChanged || changedTargets.current.has(p.repo.name) ||
       !copyIsCurrent(p.repo, { checkBranch: true, allowMissing: true })) {
       return " " + tr("rp.del.branch_failed", { branch: p.branch, err: tr("rp.del.copy_changed") });
     }
@@ -370,6 +373,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
             : tr("rp.delete_workcopy_body", { name: plans[0].repo.name })}
         </p>
 
+        {requireSelection && <p className="wcdel-why">{tr("rp.del.select_current_checkout")}</p>}
         {pending && <p className="wcdel-why" role="status">{tr("rp.del.pending_outside")}</p>}
         {scopeChanged && <p className="wcdel-why" role="status">{tr("rp.del.workspace_changed")}</p>}
 
@@ -396,7 +400,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
                   />
                   <span className="wcdel-name">{p.repo.name}</span>
                   {p.detached && <span className="wcdel-branch" title={tr("rp.lineage_detached_hint")}>{tr("rp.lineage_detached")}</span>}
-                  {p.repo.branch && <span className="wcdel-branch">{p.repo.branch}</span>}
+                  {(p.repo.branch || requireSelection) && <span className="wcdel-branch">{p.repo.branch || tr("rwt.detached_head")}</span>}
                   <span className="wcdel-sess">
                     {p.sessions.length === 0
                       ? tr("rp.del.no_sessions")
@@ -459,7 +463,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
               disabled={busy || done}
               onChange={(e) => {
                 setWithStop(e.target.checked);
-                if (e.target.checked)
+                if (e.target.checked && !requireSelection)
                   setSelected((prev) => new Set([...prev, ...stopUnblocks(plans).map((p) => p.repo.name)]));
               }}
             />

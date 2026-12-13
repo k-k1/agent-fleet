@@ -22,7 +22,7 @@ import { getSettings, useSettings } from "../../lib/settings.ts";
 import { activeWorkingSet, autoAddToActiveWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useArchiveStoppedTarget } from "../active/archiveStoppedStore.ts";
-import { runsInWorktree, sessionArchiveScope } from "../active/archiveStopped.ts";
+import { matchesWorktreePathAndId, runsInWorktree, sessionArchiveScope } from "../active/archiveStopped.ts";
 import { projectRepoTrees, useProjectFilter } from "../project/filter.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName, remainingShort, KEEP_AWAKE_HOURS } from "../../lib/sessionview.ts";
@@ -174,9 +174,13 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const shownSchedules = useShownSchedules();
   const query = useProjectFilter((f) => open ? f.q : "");
   const refs = useRefIndex(!!query);
+  // Legacy rows from the same second cannot establish lineage. They can still
+  // open a plan for the current checkout if the member selects it by hand.
+  const legacyCheckout = open && copy?.worktree && !copy.createdBy && !copy.createdByState &&
+    Date.parse(copy.createdAt || "") === Date.parse(s.createdAt || "") && matchesWorktreePathAndId(s, copy);
   // Use the same filtered node as the working copy's own menu, including the
   // descendants and detached copies its deletion plan can reach.
-  const deleteNode = open && running && listCurrent && !dead && copy?.worktree && worktreeMatchesSession(copy, s) &&
+  const deleteNode = open && running && listCurrent && !dead && copy?.worktree && (legacyCheckout || worktreeMatchesSession(copy, s)) &&
     ((s.workingCopyId && copy.workingCopyId) || (s.dir && copy.path)) && runsInWorktree(s, copy)
     ? findRepoNode(projectRepoTrees(repos, allSessions, {
         set: wsetNow, shown: shownSchedules, terms: parseSearchQuery(query), refs,
@@ -559,7 +563,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
           item("delete-copy", () => {
             if (deleteNode.repo.locked || owner !== spacesOwner()) return;
             onClose();
-            openDeleteCopy(deleteNode);
+            openDeleteCopy(deleteNode, legacyCheckout);
           }, <Icon name="trash" />, tr("repo.delete_wc"), {
             danger: true,
             disabled: deleteNode.repo.locked,

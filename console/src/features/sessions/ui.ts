@@ -33,7 +33,7 @@ interface SessionUI {
   share: Owned<{ name: string }> | null; // share the conversation with a member
   memberHandoff: Owned<{ name: string; title: string }> | null; // hand the session off to a member
   recreateWorktree: Owned<{ dir: string }> | null; // put back the worktree folder a session lost
-  deleteCopy: Owned<{ node: RepoTreeNode }> | null;
+  deleteCopy: Owned<{ node: RepoTreeNode; requireSelection: boolean }> | null;
   ssmLogin: Owned<{ name: string }> | null; // the SSO login of an SSM session the menu duplicated
   openRename(s: Session): void;
   openBranchRename(s: Session): void;
@@ -46,7 +46,7 @@ interface SessionUI {
   openShare(name: string): void;
   openMemberHandoff(name: string, title: string): void;
   openRecreateWorktree(dir: string): void;
-  openDeleteCopy(node: RepoTreeNode): void;
+  openDeleteCopy(node: RepoTreeNode, requireSelection?: boolean): void;
   /** owner: the workspace the duplicate was made in, read before the request went out. */
   openSsmLogin(name: string, owner: string): void;
   /** Closes one of the menu's dialogs. They close on their own and never through close(): the
@@ -86,7 +86,7 @@ export const useSessionUI = create<SessionUI>((set) => ({
   openShare: (name) => set({ share: { name, owner: spacesOwner() } }),
   openMemberHandoff: (name, title) => set({ memberHandoff: { name, title, owner: spacesOwner() } }),
   openRecreateWorktree: (dir) => set({ recreateWorktree: { dir, owner: spacesOwner() } }),
-  openDeleteCopy: (node) => set({ deleteCopy: { node, owner: spacesOwner() } }),
+  openDeleteCopy: (node, requireSelection = false) => set({ deleteCopy: { node, requireSelection, owner: spacesOwner() } }),
   openSsmLogin: (name, owner) => set({ ssmLogin: { name, owner } }),
   dismiss: (which) => set({ [which]: null }),
   close: () =>

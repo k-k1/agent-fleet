@@ -57,6 +57,14 @@ const cleanPath = (p: string): string => {
   return out.join("/").replace(/\/+$/, "");
 };
 
+/** Both rows name the same current path and checkout ID. The session's checkout ID is read
+ *  from that path, so this cannot establish which checkout the session started in. */
+export function matchesWorktreePathAndId(s: Session, r: Repo): boolean {
+  const dir = s.dir || "";
+  return !!s.workingCopyId && s.workingCopyId === r.workingCopyId && !!dir && !!r.path &&
+    !dir.split("/").includes("..") && cleanPath(dir) === cleanPath(r.path);
+}
+
 /** The session runs in this worktree's checkout and nowhere else. The folder name alone proves
  *  nothing (a clone may be called "app@notes"), so the recorded place, the folder match that
  *  predates places (sessionsActedOnInFolder) and the directory must all agree. */
@@ -102,9 +110,7 @@ export function archiveStoppedWorktrees(
     // The identity is computed from the directory's spelling, so it can agree where the directory
     // itself points elsewhere (a link swapped in under a ".." spelling, #5268). It counts only for
     // a Dir that is this worktree's own path once "." and duplicate slashes are gone.
-    const sameCheckout = (s: Session) =>
-      !!s.workingCopyId && s.workingCopyId === r.workingCopyId && !!r.path && cleanPath(s.dir || "") === cleanPath(r.path) && !(s.dir || "").split("/").includes("..");
-    const mine = sessionsInFolder(sessions, r.name).filter((s) => acted.has(s.name) || sameCheckout(s)).filter((s) => runsInWorktree(s, r) && (!set || sessionInWorkingSet(set, s, byFolder)));
+    const mine = sessionsInFolder(sessions, r.name).filter((s) => acted.has(s.name) || matchesWorktreePathAndId(s, r)).filter((s) => runsInWorktree(s, r) && (!set || sessionInWorkingSet(set, s, byFolder)));
     if (mine.length === 0) continue;
     const wt: ArchiveWorktree = { folder: r.name, branch: r.branch || "", eligible: [], skipped: [] };
     for (const s of mine) {
