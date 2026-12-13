@@ -10,6 +10,7 @@ package mcpreg
 // registering one is how a hand-written entry is taken over.
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jsonc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -113,21 +115,21 @@ func readJSONObject(path string) map[string]any {
 // opencodeEntries also looks where af does not write: opencode merges both config files, and
 // 2.x keeps its servers one level down (mcp.servers.<name>).
 func opencodeEntries() ownEntries {
-	out := opencodeConfig.names()
-	edited := opencodeConfigPath()
+	out := ownEntries{}
 	for _, file := range opencodeConfigNames {
 		path := filepath.Join(paths.OpencodeConfigDir(), file)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
 		var root map[string]any
-		if b, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(jsonc.Strip(b), &root)
+		if json.Unmarshal(jsonc.Strip(b), &root) != nil {
+			continue
 		}
 		servers, _ := root[opencodeConfig.key].(map[string]any)
 		nested, _ := servers["servers"].(map[string]any)
 		for name, entry := range nested {
 			out.add(name, jsonLaunchLine(entry))
-		}
-		if path == edited {
-			continue
 		}
 		for name, entry := range servers {
 			if name != "servers" {
@@ -139,8 +141,8 @@ func opencodeEntries() ownEntries {
 }
 
 // codexEntries parses config.toml, which finds a server however it is spelled (a table, an
-// inline table, dotted keys). A file that does not parse still gives up its table headers, so a
-// half-edited entry is not replaced either.
+// inline table, dotted keys). Recover names from individual expressions if the whole file
+// fails to parse, so a half-edited config keeps its names too.
 func codexEntries() ownEntries {
 	out := ownEntries{}
 	path, err := paths.CodexConfigWritePath()
@@ -158,6 +160,15 @@ func codexEntries() ownEntries {
 			out.add(name, jsonLaunchLine(entry))
 		}
 		return out
+	}
+	if table := codexRootInlineMCP(b); table != nil {
+		entries := table.Children()
+		for entries.Next() {
+			key := entries.Node().Key()
+			key.Next()
+			name := string(key.Node().Data)
+			out[name] = [][]string{nil}
+		}
 	}
 	lines := strings.Split(string(b), "\n")
 	inString := tomlLinesInMultilineString(lines)
@@ -193,4 +204,49 @@ func codexEntries() ownEntries {
 		}
 	}
 	return out
+}
+
+// codexRootInlineMCP returns the root mcp_servers inline table even if a different
+// expression is broken. The streaming parser keeps nested values out of the root scan.
+func codexRootInlineMCP(src []byte) *unstable.Node {
+	var parser unstable.Parser
+	var inString []bool
+	line := 0
+	for remaining := src; len(remaining) > 0; {
+		parser.Reset(remaining)
+		for parser.NextExpression() {
+			expr := parser.Expression()
+			if expr.Kind != unstable.KeyValue {
+				return nil // Root assignments end at the first table header.
+			}
+			key := expr.Key()
+			key.Next()
+			if string(key.Node().Data) == "mcp_servers" && !key.Next() && expr.Value().Kind == unstable.InlineTable {
+				return expr.Value()
+			}
+		}
+		parseErr, ok := parser.Error().(*unstable.ParserError)
+		if !ok {
+			return nil
+		}
+		if inString == nil {
+			inString = tomlLinesInMultilineString(strings.Split(string(src), "\n"))
+		}
+		// An error inside a multiline string can leave literal config text ahead.
+		// Resume only once we reach a line that can begin a new expression.
+		offset := parser.Range(parseErr.Highlight).Offset
+		line += bytes.Count(remaining[:offset], []byte("\n"))
+		remaining = remaining[offset:]
+		for {
+			_, remaining, ok = bytes.Cut(remaining, []byte("\n"))
+			if !ok {
+				return nil
+			}
+			line++
+			if !inString[line] {
+				break
+			}
+		}
+	}
+	return nil
 }

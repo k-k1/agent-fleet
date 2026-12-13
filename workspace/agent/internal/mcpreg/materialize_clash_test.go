@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -176,11 +178,101 @@ func TestMaterializeSeesEverySpellingOfAName(t *testing.T) {
 	}
 }
 
+func TestMaterializeReportsClashInEditedOpenCodeJSONC(t *testing.T) {
+	withTempCLIHomes(t)
+	connectAWS(t)
+	path := opencodeConfigPath()
+	src := `{ // The member's local server.
+  "mcp": {"aws": {"type": "local", "command": ["/usr/bin/mine"],},},
+}`
+	writeFile(t, path, src)
+
+	res := Materialize(session.KindOpencode)
+	if res.Err == "" || res.Changed || len(res.Written) != 0 || !slices.Equal(res.Clashed, []string{BuiltinAWS}) {
+		t.Fatalf("Materialize = %+v", res)
+	}
+	if got := clashesNow(t)[BuiltinAWS]; !slices.Equal(got, []string{session.KindOpencode}) {
+		t.Fatalf("Clashes = %v", got)
+	}
+	if got := readFile(t, path); got != src {
+		t.Fatalf("the member's config changed:\n%s", got)
+	}
+}
+
+func TestMaterializeCodexPreservesRootInlineMCP(t *testing.T) {
+	const broken = "broken = \n"
+	const singleLine = `mcp_servers = { aws = { command = "/usr/bin/mine" }, other = { command = "other" } }
+`
+	const multiLine = `"mcp_servers" = {
+  "aws" = { command = "/usr/bin/mine" },
+  other.url = "https://other.example.test/mcp",
+}
+`
+	for _, tc := range []struct{ name, src, repaired string }{
+		{"single line before error", singleLine + broken, singleLine},
+		{"multiple lines after error", broken + multiLine, multiLine},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempCLIHomes(t)
+			connectAWS(t)
+			path := codexConfigPath()
+			writeFile(t, path, tc.src)
+			if _, err := Create(sessionDef(ServerDef{
+				Name: "wiki", Transport: TransportStdio, Command: "/usr/bin/wiki",
+			})); err != nil {
+				t.Fatal(err)
+			}
+
+			res := Materialize(session.KindCodex)
+			if res.Err == "" || res.Changed || len(res.Written) != 0 || !slices.Equal(res.Clashed, []string{BuiltinAWS}) {
+				t.Fatalf("Materialize = %+v", res)
+			}
+			if got := clashesNow(t)[BuiltinAWS]; !slices.Equal(got, []string{session.KindCodex}) {
+				t.Fatalf("Clashes = %v", got)
+			}
+			if got := codexEntries(); len(got) != 2 || len(got["other"]) != 1 {
+				t.Fatalf("recovered names = %v", got)
+			}
+			if got := readFile(t, path); got != tc.src {
+				t.Fatalf("the member's config changed:\n%s", got)
+			}
+
+			// Repairing the original syntax error must suffice to make the config readable.
+			writeFile(t, path, tc.repaired)
+			res = Materialize(session.KindCodex)
+			if res.Err == "" || res.Changed || !slices.Equal(res.Clashed, []string{BuiltinAWS}) {
+				t.Fatalf("Materialize after repair = %+v", res)
+			}
+			var root map[string]any
+			if err := toml.Unmarshal([]byte(readFile(t, path)), &root); err != nil {
+				t.Fatalf("config after repair: %v", err)
+			}
+		})
+	}
+}
+
 func TestBrokenCodexIgnoresUnrelatedAssignments(t *testing.T) {
 	withTempCLIHomes(t)
-	writeFile(t, codexConfigPath(), "description = \"\"\"\n[mcp_servers]\naws = {}\n\"\"\"\n[other]\nmcp_servers.aws.command = \"mine\"\nbroken = \n")
+	writeFile(t, codexConfigPath(), `description = """
+invalid \q escape
+mcp_servers = { aws = {} }
+[mcp_servers]
+aws = {}
+"""
+profile = {
+  mcp_servers = { aws = {} }
+}
+[other]
+mcp_servers = { aws = {} }
+mcp_servers.aws.command = "mine"
+broken =
+`)
 	if got := codexEntries(); len(got) != 0 {
 		t.Fatalf("unrelated assignments treated as servers: %v", got)
+	}
+	connectAWS(t)
+	if res := Materialize(session.KindCodex); res.Err != "" || !slices.Contains(res.Written, BuiltinAWS) {
+		t.Fatalf("Materialize with unrelated assignments = %+v", res)
 	}
 }
 

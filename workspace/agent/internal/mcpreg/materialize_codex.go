@@ -55,6 +55,11 @@ func materializeCodex(defs []ServerDef, prev []string) (written, removed []strin
 	case !os.IsNotExist(rerr):
 		return nil, nil, false, rerr
 	}
+	// TOML seals an inline table and all of its descendants. Appending any MCP
+	// table would make the config unreadable, even if the server name is new.
+	if len(defs) > 0 && codexRootInlineMCP(b) != nil {
+		return nil, nil, false, fmt.Errorf("%s defines mcp_servers as an inline table, leaving it alone", path)
+	}
 
 	// Names to strip = the ones af is retiring, PLUS the ones it is about to write.
 	// The second half is not optional: TOML rejects a duplicate table, so appending
