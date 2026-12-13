@@ -125,7 +125,7 @@ func TestMemoPickBatch(t *testing.T) {
 						t.Fatalf("stale-release hold %s is not a held, unreleased row: %+v", h.Memo.ID, h.Memo)
 					}
 				case memoHoldRecipe:
-					// The caller (memoHoldForRecipe) turns the pending row into the held one and stamps the reason.
+					// The caller turns the pending row into the held one and stamps the reason.
 					if h.Why != "recipe_invalid" || h.Memo.State != store.MemoStatePending {
 						t.Fatalf("recipe hold %s = %+v, want the pending row with reason recipe_invalid", h.Memo.ID, h)
 					}

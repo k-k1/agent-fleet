@@ -93,8 +93,8 @@ type memoDTO struct {
 	After []string `json:"after,omitempty"`
 	// AfterStatus is how each prerequisite stands, on a held or pending message of the list only.
 	AfterStatus []memoafter.Item `json:"afterStatus,omitempty"`
-	// HeldReason is set on a message the dispatcher put back to held because a prerequisite can no
-	// longer be satisfied.
+	// HeldReason explains why a message was put back to held, for example an unsatisfied
+	// prerequisite or a recipe the queue cannot run.
 	HeldReason *memoafter.HeldReason `json:"heldReason,omitempty"`
 	// NotBefore is when a message its run handed back may be claimed again (fixed-width UTC),
 	// absent for none; DeferCount how many times it was handed back since a person last released
@@ -572,7 +572,7 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if err != nil {
 			return err
 		}
-		inNext, accept, err := memoQueueSwitch(tx, next.Repo, next.Category)
+		nq, inNext, err := tx.QueueOf(next.Repo, next.Category)
 		if err != nil {
 			return err
 		}
@@ -586,10 +586,6 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if in.recipeGiven() && next.Recipe != "" {
 			if !inNext {
 				return memoTxFail(memoRecipeOutside())
-			}
-			nq, _, err := tx.QueueOf(next.Repo, next.Category)
-			if err != nil {
-				return err
 			}
 			if aerr := memoRecipeCheck(memorecipe.Of(next), nq.AgentKind); aerr != nil {
 				return memoTxFail(aerr)
@@ -616,7 +612,7 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if next.AfterIDs != cur.AfterIDs {
 			next.HeldReason = ""
 		}
-		if next, aerr = memoQueueMove(cur, next, inPrev, inNext, accept, via); aerr != nil {
+		if next, aerr = memoQueueMove(cur, next, inPrev, inNext, nq.AcceptOwnSessions, via); aerr != nil {
 			return memoTxFail(aerr)
 		}
 		if moved && !via.fromWorkspace() && inPrev && inNext && cur.State == store.MemoStatePending && next.State == store.MemoStatePending {
@@ -637,13 +633,12 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			if err != nil {
 				return err
 			}
-			nq, _, err := tx.QueueOf(next.Repo, next.Category)
-			if err != nil {
-				return err
-			}
 			if pq.CategoryID != nq.CategoryID {
 				next.ChainID, next.ChainSeq, next.ChainDelivery = "", 0, ""
 			}
+		}
+		if moved && inNext {
+			next = memoHoldInvalidRecipe(nq, next)
 		}
 		if inNext && memoOpenState(next.State) && next.RefKey != "" {
 			rows, err := tx.ListMemosIn(next.Repo, next.Category)
@@ -1041,7 +1036,7 @@ func (a memoAPI) updateCategory(via memoVia) func(http.ResponseWriter, *http.Req
 			if !found {
 				return memoTxFail(&apiError{http.StatusNotFound, "not_found", "category not found"})
 			}
-			_, curQ, err := tx.GetQueue(cur.ID)
+			curQueue, curQ, err := tx.GetQueue(cur.ID)
 			if err != nil {
 				return err
 			}
@@ -1058,9 +1053,9 @@ func (a memoAPI) updateCategory(via memoVia) func(http.ResponseWriter, *http.Req
 					if err != nil {
 						return err
 					}
-					nextQ := curQ
+					nextQueue, nextQ := curQueue, curQ
 					if hasDup {
-						if _, nextQ, err = tx.GetQueue(dup.ID); err != nil {
+						if nextQueue, nextQ, err = tx.GetQueue(dup.ID); err != nil {
 							return err
 						}
 					}
@@ -1069,7 +1064,7 @@ func (a memoAPI) updateCategory(via memoVia) func(http.ResponseWriter, *http.Req
 					}
 					// Move the memos onto the new name, then either merge into an existing
 					// same-name category or rename this row.
-					if err := memoMoveBucket(tx, cur.Repo, cur.Name, newName, curQ, nextQ, !hasDup, via); err != nil {
+					if err := memoMoveBucket(tx, cur.Repo, cur.Name, newName, curQ, nextQueue, !hasDup, via); err != nil {
 						return err
 					}
 					if !hasDup && curQ {
@@ -1122,7 +1117,7 @@ func (a memoAPI) deleteCategory(via memoVia) func(http.ResponseWriter, *http.Req
 			if curQ && via.fromWorkspace() {
 				return memoTxFail(&apiError{http.StatusConflict, errCodeMemoQueueCategory, "a queue is renamed, merged or deleted from the Console only"})
 			}
-			if err := memoMoveBucket(tx, cur.Repo, cur.Name, "", curQ, false, false, via); err != nil {
+			if err := memoMoveBucket(tx, cur.Repo, cur.Name, "", curQ, store.MemoQueue{}, false, via); err != nil {
 				return err
 			}
 			if err := tx.DeleteQueue(cur.ID); err != nil {
