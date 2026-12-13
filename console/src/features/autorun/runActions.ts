@@ -33,21 +33,27 @@ export function runStopScope(run: RunRow, repos: Repo[]): { node: RepoTreeNode; 
 
 /** The run's own worktree for the delete plan; null when it runs in a base clone, its copy is
  *  unknown, or the run did not create it (see createdWorktree for how that is decided). A member's
- *  worktree a run was later pointed at is not the run's to delete, and neither is one a member's
- *  session joined later: the dialog would archive it along. `sessions` is the list the owner is
- *  read from. */
+ *  worktree a run was later pointed at is not the run's to delete. The dialog archives every
+ *  session in the copy, so the row protects manual sessions and other runs when the timestamps
+ *  tie or cannot be compared. */
 export function runWorktreeNode(run: RunRow, repos: Repo[], sessions: Session[]): RepoTreeNode | null {
   const wt = createdWorktree(run, repos, sessions);
-  if (!wt || hasMemberSession(wt.repo.name, sessions)) return null;
-  return leavesRunSessions(wt.repo.name, sessions) ? null : wt;
+  if (!wt) return null;
+  const folder = wt.repo.name;
+  const byName = new Map(sessions.map((s) => [s.name, s]));
+  const rootSecond = creationSecond(byName.get(run.root.name));
+  const hasProtectedSession = sessionsInFolder(sessions, folder).some((s) => {
+    const root = runRootName(s, byName);
+    if (!root) return true;
+    if (root === run.root.name) return false;
+    // A name-based tie-break can widen the offer to another run despite the recorded creator.
+    const second = creationSecond(s);
+    return Number.isNaN(rootSecond) || Number.isNaN(second) || second === rootSecond;
+  });
+  return hasProtectedSession || leavesRunSessions(folder, sessions) ? null : wt;
 }
 
-/** Whether a session of no run is listed in `folder`. Another run's session may share the copy;
- *  leavesRunSessions keeps that run whole. */
-function hasMemberSession(folder: string, sessions: Session[]): boolean {
-  const byName = new Map(sessions.map((s) => [s.name, s]));
-  return sessionsInFolder(sessions, folder).some((s) => runRootName(s, byName) === "");
-}
+const creationSecond = (s: Session | undefined): number => Math.floor(Date.parse(s?.createdAt || "") / 1000);
 
 /** Worktrees the run's other sessions created for themselves (a reviewer started in a worktree of
  *  its own). Only the Agent's record counts here: the first-session guess is for the root alone. */
