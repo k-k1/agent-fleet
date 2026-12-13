@@ -277,6 +277,100 @@ func TestRepoCacheUncacheableConfigIsComputedLive(t *testing.T) {
 	}
 }
 
+func TestRepoListCachesCustomFetchRefspec(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	WorkingCopyID(d)
+	WorkingCopyID(wt)
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+	setFetch := func(dst string) {
+		mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/"+dst)
+	}
+	check := func(behind int, target string, upstream bool, relation string) {
+		t.Helper()
+		repos := []Repo{{Name: "copy", Path: d}, {Name: "copy@wt", Path: wt}}
+		fillGitFacts(c, repos, []int{0, 1}, f.global)
+		if repos[0].Behind != behind {
+			t.Errorf("behind = %d, want %d", repos[0].Behind, behind)
+		}
+		i := repos[1].Integration
+		if i == nil || i.TargetBranch != target || i.TargetUpstream != upstream || i.Relation != relation {
+			t.Errorf("integration = %+v, want %s, upstream=%t, %s", i, target, upstream, relation)
+		}
+	}
+	setFetch("origin/main")
+	before := count()
+	check(0, "origin/main", true, "same")
+	if cold := count(); cold == before {
+		t.Fatal("cold list started no git")
+	}
+	before = count()
+	check(0, "origin/main", true, "same")
+	if n := count() - before; n != 0 {
+		t.Errorf("warm list started %d git processes, want 0", n)
+	}
+	t.Run("failed upstream lookup", func(t *testing.T) {
+		c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+		path := os.Getenv("PATH")
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := t.TempDir()
+		const script = `#!/bin/sh
+case "$*" in *rev-parse*--symbolic-full-name*) exit 1;; esac
+exec "$AF_TEST_NEXT_GIT" "$@"
+`
+		if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AF_TEST_NEXT_GIT", git)
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+		if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.TargetBranch != "main" || i.Relation != "same" {
+			t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+		}
+		t.Setenv("PATH", path)
+		if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" || i.Relation != "same" {
+			t.Errorf("integration did not recover on the next call: %+v", i)
+		}
+	})
+
+	// This refspec cannot map branch.main.merge. The status stays live, but Git
+	// need only look for the mapping once while the config is unchanged.
+	mustGit(t, d, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	c.inspect(d, f.global)
+	before = count()
+	c.inspect(d, f.global)
+	if n := count() - before; n != 1 {
+		t.Errorf("warm status with no mapped upstream started %d Git processes, want 1", n)
+	}
+
+	// Keep origin/main in place. Only the new mapping and then its destination change.
+	setFetch("mirror/tracked")
+	check(0, "main", false, "same")
+	writeFile(t, filepath.Join(f.other, "b.txt"), "b\n")
+	mustGit(t, f.other, "add", "b.txt")
+	mustGit(t, f.other, "commit", "-m", "advance")
+	mustGit(t, f.other, "push", "origin", "HEAD:main")
+	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "main:refs/remotes/mirror/tracked")
+	check(1, "mirror/tracked", true, "contained")
+	before = count()
+	check(1, "mirror/tracked", true, "contained")
+	if n := count() - before; n != 0 {
+		t.Errorf("warm remapped list started %d git processes, want 0", n)
+	}
+
+	// A symbolic destination can move without its own file changing.
+	mustGit(t, d, "symbolic-ref", "refs/remotes/mirror/tracked", "refs/remotes/mirror/target")
+	mustGit(t, d, "update-ref", "refs/remotes/mirror/target", "HEAD")
+	f.check(t, d, "symbolic upstream at HEAD")
+	mustGit(t, d, "fetch", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "main:refs/remotes/mirror/target")
+	f.check(t, d, "only the symbolic upstream's target moved")
+}
+
 func TestRepoCacheIsBounded(t *testing.T) {
 	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 1)}
 	for i := 0; i < maxCacheEntries+50; i++ {
