@@ -36,23 +36,25 @@ systemctl --user show -p DropInPaths agent-fleet.service agent-fleet-update.serv
 
 Use the reported paths to find the drop-ins you created for these units, including the [update pin](update.md#pin-a-version). A drop-in can be in a different directory from its unit file if `XDG_CONFIG_HOME` changed after installation.
 
-If the command fails or omits a drop-in, check `systemd/user/agent-fleet.service.d/` and `systemd/user/agent-fleet-update.service.d/` under each configuration directory you used, including previous `XDG_CONFIG_HOME` locations. Keep shared drop-ins such as `service.d/*.conf` and files managed by your system administrator.
+If the command fails or omits a drop-in, check `systemd/user/agent-fleet.service.d/` and `systemd/user/agent-fleet-update.service.d/` under each configuration directory you used, including previous `XDG_CONFIG_HOME` locations. Keep shared drop-ins such as `systemd/user/service.d/*.conf` and files managed by your system administrator.
+
+The service guide places `agent-fleet.service` in `~/.config/systemd/user/`. To remove the installer's update unit files, run the commands below with `XDG_CONFIG_HOME` set as it was when you ran `install.sh`.
 
 ```bash
 # 1. If you set up the systemd user unit, stop and remove it first
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # auto-update timer
-# Units created by the guide live in ~/.config. The installer's unit files live in
-# ${XDG_CONFIG_HOME:-$HOME/.config} as it was when you ran install.sh (set it the same way here).
 rm -f -- ~/.config/systemd/user/agent-fleet.service
 U="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 rm -f -- "$U/agent-fleet-update.service" "$U/agent-fleet-update.timer"
 ```
 
-Delete the unit-specific drop-in files you identified above, then reload the systemd user manager if it is running.
+Delete the unit-specific drop-in files you identified above, then reload the systemd user manager if it is reachable.
 
 ```bash
-systemctl --user daemon-reload
+if systemctl --user show -p Version >/dev/null 2>&1; then
+  systemctl --user daemon-reload
+fi
 ```
 
 ```bash
