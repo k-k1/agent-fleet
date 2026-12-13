@@ -58,8 +58,8 @@ func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
 			if err := st.BeginLaunch(ctx, old); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok, err := st.EndOpenLaunch(ctx, membershipID, 200); err != nil || !ok {
-				t.Fatalf("close old launch at last sighting: ok=%v, err=%v", ok, err)
+			if closed, err := st.InferLaunchStop(ctx, membershipID, time.Unix(201, 0)); err != nil || !closed {
+				t.Fatalf("infer old launch stop: closed=%v, err=%v", closed, err)
 			}
 
 			gate, err := st.db.BeginTx(ctx, nil)
@@ -539,13 +539,12 @@ func checkOverrideRunningSecs(t *testing.T, st *SQL) {
 		t.Fatalf("the other tenant = %+v", all)
 	}
 
-	// ReopenLaunch: never while a launch is open; then only the newest, only when it was
-	// closed at its last sighting, and only within closedSince.
+	// ReopenLaunch takes back a recent inferred stop only when no launch is open.
 	if _, ok, _ := st.ReopenLaunch(ctx, mem.ID, h(100), 0); ok {
 		t.Fatal("reopened while L5 is open")
 	}
-	if _, _, err := st.EndOpenLaunch(ctx, mem.ID, h(41.5)); err != nil {
-		t.Fatal(err)
+	if closed, err := st.InferLaunchStop(ctx, mem.ID, time.Unix(h(41.55), 0)); err != nil || !closed {
+		t.Fatalf("infer L5 stop: closed=%v, err=%v", closed, err)
 	}
 	if _, ok, _ := st.ReopenLaunch(ctx, mem.ID, h(100), h(42)); ok {
 		t.Fatal("reopened a stop older than closedSince")
@@ -558,10 +557,24 @@ func checkOverrideRunningSecs(t *testing.T, st *SQL) {
 	if err != nil || !ok || l.ID != "L5" || l.StoppedAt != 0 {
 		t.Fatalf("reopen = %+v %v %v, want L5 open", l, ok, err)
 	}
-	if _, _, err := st.EndOpenLaunch(ctx, mem.ID, h(45)); err != nil {
+	var inferred int
+	if err := st.db.QueryRowContext(ctx, `SELECT stop_inferred FROM workspace_launch WHERE id=?`, l.ID).Scan(&inferred); err != nil || inferred != 0 {
+		t.Fatalf("stop_inferred after reopen = %d, err=%v, want 0", inferred, err)
+	}
+	if stopped, ok, err := st.EndOpenLaunch(ctx, mem.ID, h(41.5)); err != nil || !ok || stopped.StoppedAt != stopped.LastSeenAt {
+		t.Fatalf("explicit stop at last sighting: %+v, ok=%v, err=%v", stopped, ok, err)
+	}
+	if _, ok, err := st.ReopenLaunch(ctx, mem.ID, h(41.6), h(41)); err != nil || ok {
+		t.Fatalf("reopen after explicit stop: ok=%v, err=%v, want closed", ok, err)
+	}
+
+	// A writer without stop provenance can still insert a launch, but the default cannot reopen it.
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO workspace_launch(id, workspace_id, membership_id, tenant_id,
+		started_at, stopped_at, last_seen_at, ran_through) VALUES(?,?,?,?,?,?,?,?)`,
+		"legacy", "w-"+mem.ID, mem.ID, tn.ID, h(42), h(43), h(43), h(42)); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := st.ReopenLaunch(ctx, mem.ID, h(100), 0); ok {
-		t.Fatal("reopened a launch closed after its last sighting (a stop the CP made)")
+	if _, ok, err := st.ReopenLaunch(ctx, mem.ID, h(44), h(42)); err != nil || ok {
+		t.Fatalf("reopen without recorded provenance: ok=%v, err=%v, want closed", ok, err)
 	}
 }
