@@ -36,7 +36,7 @@ import (
 //
 // A fingerprint is taken BEFORE git runs and stored with the result, so a change that lands
 // while git is running makes the next call recompute instead of pinning an old answer.
-// Anything the fingerprint cannot model (config includes, an unresolved upstream, the
+// Anything the fingerprint cannot model (conditional includes, an unresolved upstream, the
 // reftable ref backend) makes the copy uncacheable: it is computed live every time. When in
 // doubt, answer "recompute".
 const (
@@ -79,7 +79,8 @@ func (a fileSig) equal(b fileSig) bool {
 	if a.fi == nil || b.fi == nil {
 		return a.fi == nil && b.fi == nil
 	}
-	return os.SameFile(a.fi, b.fi) && a.fi.ModTime().Equal(b.fi.ModTime()) && a.fi.Size() == b.fi.Size()
+	return os.SameFile(a.fi, b.fi) && a.fi.ModTime().Equal(b.fi.ModTime()) &&
+		a.fi.Size() == b.fi.Size() && a.fi.Mode() == b.fi.Mode()
 }
 
 // fingerprint is the list of files (paths) and their signatures. Paths are part of it: the
@@ -91,15 +92,18 @@ type fingerprint struct {
 }
 
 func (f *fingerprint) add(path string) {
+	f.record(path, sigOf(path))
+}
+
+func (f *fingerprint) record(path string, sig fileSig) {
 	f.paths = append(f.paths, path)
-	f.sigs = append(f.sigs, sigOf(path))
+	f.sigs = append(f.sigs, sig)
 }
 
 // addPath records a path without a signature: the path itself is what is compared. For a
 // directory whose own mtime moves with every file created inside it (a common git dir).
 func (f *fingerprint) addPath(path string) {
-	f.paths = append(f.paths, path)
-	f.sigs = append(f.sigs, fileSig{})
+	f.record(path, fileSig{})
 }
 
 func (a fingerprint) equal(b fingerprint) bool {
@@ -306,8 +310,6 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	fp.add(filepath.Join(gitDir, "index"))
 	fp.add(filepath.Join(gitDir, "config.worktree"))
 	fp.add(filepath.Join(commonDir, "packed-refs"))
-	cfgPath := filepath.Join(commonDir, "config")
-	fp.add(cfgPath)
 	for _, g := range global.paths {
 		fp.add(g)
 	}
@@ -315,23 +317,23 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if err != nil {
 		return fp, false
 	}
-	cfg, err := os.ReadFile(cfgPath)
-	if err != nil {
+	cfg, included, ok := repoConfigFingerprint(&fp, gitDir, commonDir)
+	if !ok {
 		return fp, false
 	}
 	refName, symbolic := strings.CutPrefix(strings.TrimSpace(string(headBody)), "ref: ")
 	if !symbolic { // detached: HEAD itself carries the commit
-		return fp, configFollowable(string(cfg), false)
+		return fp, true
 	}
 	refPath := filepath.Join(commonDir, filepath.FromSlash(refName))
 	fp.add(refPath)
 	if branch, isBranch := strings.CutPrefix(refName, "refs/heads/"); isBranch {
-		up, good := upstreamRef(string(cfg), branch)
+		if included {
+			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, true)
+		}
+		up, good := upstreamRef(cfg, branch)
 		if !good {
-			if !configFollowable(string(cfg), false) {
-				return fp, false
-			}
-			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath)
+			return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, false)
 		}
 		if up != "" {
 			fp.add(filepath.Join(commonDir, filepath.FromSlash(up)))
@@ -340,15 +342,19 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	return fp, true
 }
 
-// mappedRefsFingerprint asks Git to apply its fetch refspec rules. The mapping is
-// reusable when the inputs still match, even if only the destination ref has moved.
-func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string) (fingerprint, bool) {
+func usesRepositoryGitPaths() bool {
 	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE"} {
 		if _, set := os.LookupEnv(key); set {
-			return fp, false
+			return false
 		}
 	}
-	if !directOrPackedRef(refPath) {
+	return true
+}
+
+// mappedRefsFingerprint asks Git to resolve upstreams when includes or fetch refspecs
+// make the local config insufficient. Moving only the destination ref reuses the mapping.
+func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string, allowNoUpstream bool) (fingerprint, bool) {
+	if !usesRepositoryGitPaths() || !directOrPackedRef(refPath) {
 		return fp, false
 	}
 	if e == nil {
@@ -364,17 +370,21 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 			return fp, false
 		}
 		up, found := strings.CutPrefix(out, refName+"\x00")
-		if !found || !strings.HasPrefix(up, "refs/remotes/") {
-			up = ""
-		}
-		e.mappedUpstream.set(fp, up)
+		e.mappedUpstream.set(fp, upstreamMapping{
+			ref:   up,
+			known: found && (up == "" || strings.HasPrefix(up, "refs/remotes/")),
+		})
 	}
-	if e.mappedUpstream.val == "" {
+	mapping := e.mappedUpstream.val
+	if !mapping.known {
 		return fp, false
+	}
+	if mapping.ref == "" {
+		return fp, allowNoUpstream
 	}
 	// The named ref can be absent and created by a later fetch. A symbolic ref could
 	// move without that file changing, so keep those comparisons live.
-	fp.mappedUpstream = e.mappedUpstream.val
+	fp.mappedUpstream = mapping.ref
 	path := filepath.Join(commonDir, filepath.FromSlash(fp.mappedUpstream))
 	fp.add(path)
 	return fp, directOrPackedRef(path)
@@ -416,8 +426,6 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	} else if _, err := os.Lstat(filepath.Join(gitDir, "commondir")); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return fp, false // present but unreadable, or not even lookable
 	}
-	cfgPath := filepath.Join(commonDir, "config")
-	fp.add(cfgPath)
 	// The parent check runs git in the main copy, which reads its config.worktree and is refused
 	// on anything but a regular file; a pipe planted there changes the answer without touching any
 	// other file listed here. The check follows the physical common dir, which can differ from
@@ -438,11 +446,8 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	for _, g := range global.paths {
 		fp.add(g)
 	}
-	cfg, err := os.ReadFile(cfgPath)
-	if err != nil || !configFollowable(string(cfg), false) {
-		return fp, false
-	}
-	return fp, true
+	_, _, ok = repoConfigFingerprint(&fp, gitDir, commonDir)
+	return fp, ok
 }
 
 // repoIdent is the slow-moving part of a Repo.
@@ -482,7 +487,14 @@ type copyEntry struct {
 	integKey string // parent dir + target label the integration slot was computed for
 	// Integration also consults the parent's mapping while holding its own e.mu.
 	mappingMu      sync.Mutex
-	mappedUpstream slot[string]
+	mappedUpstream slot[upstreamMapping]
+}
+
+// upstreamMapping distinguishes a branch with no tracking ref from a missing
+// branch or an upstream whose layout we cannot follow.
+type upstreamMapping struct {
+	ref   string
+	known bool
 }
 
 type repoCache struct {
