@@ -39,7 +39,7 @@ func (h *threadHandle) steerableTurn() string {
 }
 
 // SteerQueuedReport never falls back to Steer or Send: only the selected turn can
-// accept it, and a refusal leaves it where ordinary queue delivery expects it.
+// accept it. A refusal either restores ordinary queue delivery or leaves the report parked.
 func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 	h.mu.Lock()
 	if h.inter != nil {
@@ -78,9 +78,21 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		return true, nil
 	case refused && finishErr == nil:
 		return false, nil
+	case errors.Is(finishErr, agents.ErrQueuedReportDeclined):
+		return false, agents.ErrQueuedReportDeclined
 	default:
 		return false, agents.ErrDeliveryUnconfirmed
 	}
+}
+
+func (h *threadHandle) RequeueDeclinedReport(id string) error {
+	h.mu.Lock()
+	err := h.tq().RequeueDeclinedSteer(id)
+	h.mu.Unlock()
+	if err == nil {
+		h.resumePump()
+	}
+	return err
 }
 
 func steerTurn(cl *appClient, threadID, turnID string, in agents.TurnInput) error {

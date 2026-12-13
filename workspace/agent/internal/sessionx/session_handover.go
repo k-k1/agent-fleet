@@ -200,12 +200,17 @@ func handoverStopped(in HandoverInput, kept []transcript.Turn) HandoverStopped {
 	seen := map[string]bool{}
 	for _, q := range in.QueuedItems {
 		seen[q.Text] = true
-		if q.State != agents.EntryUnconfirmed {
-			s.Queued = append(s.Queued, handoverQueuedOf(q))
-		} else {
+		switch q.State {
+		case agents.EntryUnconfirmed:
 			s.Discarded = append(s.Discarded, HandoverDiscard{
 				Reason: agents.DiscardUnconfirmed, Items: []HandoverQueued{handoverQueuedOf(q)},
 			})
+		case agents.EntryDeclined:
+			s.Discarded = append(s.Discarded, HandoverDiscard{
+				Reason: agents.DiscardDeclined, Items: []HandoverQueued{handoverQueuedOf(q)},
+			})
+		default:
+			s.Queued = append(s.Queued, handoverQueuedOf(q))
 		}
 	}
 	for _, q := range in.Queued {

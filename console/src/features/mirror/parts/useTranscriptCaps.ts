@@ -62,7 +62,7 @@ export function useTranscriptCaps({
   maxSpend: number;
 }) {
   const { setLightbox, rejectedPlansRef, rejectedGen } = st;
-  const { takeQueued, steerQueuedReport, resendPrompt, resendBlocked } = actions;
+  const { takeQueued, steerQueuedReport, requeueDeclinedReport, resendPrompt, resendBlocked } = actions;
   const { openFile, openDiff, openPlan, sendPlanComments, planSendBlocked } = plan;
   const thinkingOpen = expandThinking(settings, sessionMeta?.kind);
   // Everything the transcript CALLS. These close over this render's state, so they cannot be
@@ -91,6 +91,7 @@ export function useTranscriptCaps({
       restore: (id) => void takeQueued(id, true),
       remove: (id) => void takeQueued(id, false),
       steer: (id, turnId) => void steerQueuedReport(id, turnId),
+      requeue: (id) => void requeueDeclinedReport(id),
     },
     resendPrompt: (id) => void resendPrompt(id),
   };
@@ -153,6 +154,7 @@ export function useTranscriptCaps({
           ? {
               restore: (id) => actsRef.current.queue!.restore(id),
               remove: (id) => actsRef.current.queue!.remove(id),
+              requeue: (id) => actsRef.current.queue!.requeue!(id),
               steer: canSteerQueue
                 ? (id, turnId) => actsRef.current.queue!.steer!(id, turnId)
                 : undefined,

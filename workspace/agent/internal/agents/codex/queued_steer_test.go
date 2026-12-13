@@ -162,7 +162,7 @@ func TestSteerQueuedReportRacesWithCompletion(t *testing.T) {
 					t.Fatalf("replayed turns = %v", got)
 				}
 				fresh.mu.Lock()
-				parked := fresh.tq().UnconfirmedSteers()
+				parked := fresh.tq().ParkedSteers()
 				fresh.mu.Unlock()
 				if len(parked) != 1 || parked[0].ID != second.ClientMessageID || parked[0].Origin != second.Origin ||
 					parked[0].State != agents.EntryUnconfirmed {
@@ -185,7 +185,13 @@ func TestSteerQueuedReportRacesWithCompletion(t *testing.T) {
 	}
 }
 
-func TestSteerQueuedReportAcknowledgedWithReadOnlySpool(t *testing.T) {
+func TestSteerQueuedReportWithReadOnlySpool(t *testing.T) {
+	t.Run("acknowledged", func(t *testing.T) { testSteerWithReadOnlySpool(t, false) })
+	t.Run("declined", func(t *testing.T) { testSteerWithReadOnlySpool(t, true) })
+}
+
+func testSteerWithReadOnlySpool(t *testing.T, declined bool) {
+	t.Helper()
 	m, cl := newMockCodexServer(t)
 	h, reports := setupQueuedReports(t, m, cl)
 	selected := reports[1].ClientMessageID
@@ -199,6 +205,7 @@ func TestSteerQueuedReportAcknowledgedWithReadOnlySpool(t *testing.T) {
 	defer reply()
 	m.mu.Lock()
 	m.steerReplyGate = gate
+	m.failNextSteer = declined
 	m.mu.Unlock()
 	type result struct {
 		accepted bool
@@ -223,15 +230,26 @@ func TestSteerQueuedReportAcknowledgedWithReadOnlySpool(t *testing.T) {
 		t.Skip("the directory mode is not enforced for this user")
 	}
 	reply()
+	wantErr := agents.ErrDeliveryUnconfirmed
+	wantState := agents.EntryUnconfirmed
+	if declined {
+		wantErr = agents.ErrQueuedReportDeclined
+		wantState = agents.EntryDeclined
+	}
 	select {
 	case got := <-done:
-		if got.accepted || !errors.Is(got.err, agents.ErrDeliveryUnconfirmed) {
-			t.Fatalf("steer = %+v, want unconfirmed delivery", got)
+		if got.accepted || !errors.Is(got.err, wantErr) {
+			t.Fatalf("steer = %+v, want %v", got, wantErr)
 		}
 	case <-time.After(waitBackstop):
 		t.Fatal("steer did not settle")
 	}
 
+	if declined {
+		if err := h.RequeueDeclinedReport(selected); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("manual recovery with read-only spool = %v", err)
+		}
+	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -252,11 +270,29 @@ func TestSteerQueuedReportAcknowledgedWithReadOnlySpool(t *testing.T) {
 	if got := sentTurns(next); len(got) != 0 {
 		t.Fatalf("restart replayed %v", got)
 	}
-	fresh.mu.Lock()
-	parked := fresh.tq().UnconfirmedSteers()
-	fresh.mu.Unlock()
-	if len(parked) != 1 || parked[0].ID != selected || parked[0].State != agents.EntryUnconfirmed {
-		t.Fatalf("unconfirmed after restart = %+v", parked)
+	meta, _ := session.ReadMeta(h.name)
+	var td agents.TranscriptData
+	managedEnrich(meta, &td)
+	if parked := td.QueuedItems; len(parked) != 1 || parked[0].ID != selected ||
+		parked[0].State != wantState || parked[0].Origin != reports[1].Origin || parked[0].SteerTurnID != "" {
+		t.Fatalf("parked after restart = %+v, want %s", parked, wantState)
+	}
+	err := fresh.RequeueDeclinedReport(selected)
+	if !declined {
+		if !errors.Is(err, agents.ErrNotQueued) || next.callCount("turn/start") != 0 {
+			t.Fatalf("manual recovery of unconfirmed report = %v, starts = %d", err, next.callCount("turn/start"))
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitPumpDone(t, fresh)
+	if err := fresh.RequeueDeclinedReport(selected); !errors.Is(err, agents.ErrNotQueued) {
+		t.Fatalf("repeated manual recovery = %v", err)
+	}
+	if got := sentTurns(next); len(got) != 1 || !isAnswerEnvelope(got[0], reports[1].Origin.From) {
+		t.Fatalf("recovered turns = %v", got)
 	}
 }
 

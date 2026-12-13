@@ -73,6 +73,8 @@ export function groupWithQueue(
       return { turn, entry: q };
     });
   const queuedRows = queuedLeft.map((q, i) => {
+    const state = q.item?.state;
+    const parked = state === "unconfirmed" || state === "declined";
     const turn: Turn = {
       role: "user",
       text: q.text,
@@ -81,10 +83,10 @@ export function groupWithQueue(
       ...(q.item
         ? {
             queueId: q.item.id,
-            queueActionable: q.item.state === "unconfirmed" || actionable(q.item),
+            queueActionable: parked || actionable(q.item),
             queueRestorable: restorable(q.item),
             queueSteerTurnId: q.item.steerTurnId,
-            queueSteerState: q.item.state === "steering" || q.item.state === "unconfirmed" ? q.item.state : undefined,
+            queueSteerState: parked || state === "steering" ? state : undefined,
             ...injectionSource(q.item),
           }
         : {}),

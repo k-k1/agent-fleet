@@ -724,6 +724,42 @@ describe("delivering a queued child report", () => {
     expect(turnBodies).toHaveLength(1);
   });
 
+  it("shows a parked refusal and requeues it only on request", async () => {
+    const [first] = reports();
+    messages.queuedItems = [first];
+    turn = async () => {
+      messages.queuedItems = [{ ...first, state: "declined", steerTurnId: undefined }];
+      messages.status = "idle";
+      return { status: 409, body: { error: { code: "queued_report_declined" } } };
+    };
+    await mount();
+    await click($(".mt-queue-steer"));
+    expect(toasts()).toContain(t("mirror.queued_steer_parked"));
+    await until(() => !!$(".mt-queue-requeue"), "manual recovery");
+    expect($(".mirror-turn.user")?.textContent).toContain(t("mirror.queued_report_declined"));
+    expect($(".mt-unconfirmed")).toBeNull();
+    expect($(".mt-queue-steer")).toBeNull();
+    expect($(".mirror-stop-count")).toBeNull();
+    expect(turnBodies).toHaveLength(1);
+
+    turn = async () => ({ status: 409, body: { error: { code: "queued_report_requeue_failed" } } });
+    await click($(".mt-queue-requeue"));
+    expect(toasts()).toContain(t("mirror.queued_report_requeue_failed"));
+    expect($(".mt-queue-requeue")).toBeTruthy();
+
+    turn = async () => {
+      messages.queuedItems = [{ ...first, steerTurnId: undefined }];
+      return { status: 200, body: { op: "requeue_declined_report" } };
+    };
+    await click($(".mt-queue-requeue"));
+    expect(toasts()).toContain(t("mirror.queued_report_requeued"));
+    expect(turnBodies.slice(1)).toEqual([
+      { op: "requeue_declined_report", id: "child-a" },
+      { op: "requeue_declined_report", id: "child-a" },
+    ]);
+    await until(() => !$(".mt-queue-requeue"), "report returned to queue");
+  });
+
   it("uses the stale queue message when the report has gone", async () => {
     messages.queuedItems = [reports()[0]];
     turn = async () => {
@@ -743,6 +779,7 @@ describe("delivering a queued child report", () => {
     await mount();
     expect($(".mt-unconfirmed")).toBeTruthy();
     expect($(".mt-queue-steer")).toBeNull();
+    expect($(".mt-queue-requeue")).toBeNull();
     expect($(".mt-queue-remove")).toBeTruthy();
     expect($(".mirror-stop-count")).toBeNull();
   });

@@ -7,6 +7,7 @@ import {
   sessionInterrupt,
   sessionRemoveQueued,
   sessionSteerQueuedReport,
+  sessionRequeueDeclinedReport,
   sessionDropPendingPeer,
   sessionStopBackgroundShell,
   sessionEndWatch,
@@ -414,9 +415,26 @@ export function useMirrorActions({
       const res = await sessionSteerQueuedReport(session, id, turnId);
       if (res.accepted === true) toast(tr("mirror.queued_steer_accepted"));
       else if (res.accepted === false) toast(tr("mirror.queued_steer_refused"));
+      else if (res.code === "queued_report_declined") toast(tr("mirror.queued_steer_parked"));
       else if (res.transportLost || deliveryUnconfirmed(res.code) || res.ok) toast(tr("mirror.queued_steer_unconfirmed"));
       else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
       else if (res.code === "already_started") toast(tr("mirror.queued_steer_started"));
+      else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
+    } finally {
+      queueOpsRef.current.delete(id);
+      void tickRef.current?.();
+    }
+  };
+
+  const requeueDeclinedReport = async (id: string) => {
+    if (wsDown() || queueOpsRef.current.has(id)) return;
+    queueOpsRef.current.add(id);
+    try {
+      const res = await sessionRequeueDeclinedReport(session, id);
+      if (res.ok) toast(tr("mirror.queued_report_requeued"));
+      else if (res.code === "not_queued") toast(tr("mirror.queued_gone"));
+      else if (res.code === "already_started") toast(tr("mirror.queued_already_started"));
+      else if (res.code === "queued_report_requeue_failed") toast(tr("mirror.queued_report_requeue_failed"));
       else toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     } finally {
       queueOpsRef.current.delete(id);
@@ -538,7 +556,7 @@ export function useMirrorActions({
 
   return {
     postInput, wsDown, postKeys, newestIdx, sendPrompt, resendPrompt, resendBlocked, driveInput, sendKeys, sendSeq, sendInterrupt,
-    cancelQuestion, draftBusy, intoDraft, takeQueued, steerQueuedReport, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
+    cancelQuestion, draftBusy, intoDraft, takeQueued, steerQueuedReport, requeueDeclinedReport, dropPendingPeer, stopBackgroundShell, endWatch, restoreDiscard, closeDiscard,
     sendApproval, sendRespond,
   };
 }

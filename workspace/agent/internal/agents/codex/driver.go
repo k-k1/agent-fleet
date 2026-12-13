@@ -1031,7 +1031,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	defer h.mu.Unlock()
 	item, err := h.tq().Remove(id)
 	if errors.Is(err, agents.ErrNotQueued) {
-		return h.tq().RemoveUnconfirmedSteer(id)
+		return h.tq().RemoveParkedSteer(id)
 	}
 	return item, err
 }
@@ -1298,7 +1298,7 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 			}
 		}
 	}
-	td.QueuedItems = append(td.QueuedItems, q.UnconfirmedSteers()...)
+	td.QueuedItems = append(td.QueuedItems, q.ParkedSteers()...)
 	td.Discards = h.tq().Discards()
 	h.mu.Unlock()
 	if inter != nil {

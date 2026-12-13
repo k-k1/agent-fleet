@@ -59,6 +59,8 @@ const (
 	EntrySteering EntryState = "steering"
 	// EntryUnconfirmed is a steer whose receipt is unknown. It cannot drain automatically.
 	EntryUnconfirmed EntryState = "unconfirmed"
+	// EntryDeclined is a refused steer parked until the member restores or removes it.
+	EntryDeclined EntryState = "declined"
 )
 
 // QueueItem is one queued or discarded input on the wire (messages payload queuedItems and
@@ -82,6 +84,7 @@ const (
 	DiscardFirstStop = "first_stop"
 	// DiscardUnconfirmed is a stopped retry whose original delivery could not be determined.
 	DiscardUnconfirmed = "delivery_unconfirmed"
+	DiscardDeclined    = "delivery_declined"
 )
 
 // Discard is what one discarding stop threw away, kept so the member can take it back
@@ -180,10 +183,11 @@ type TurnQueue struct {
 	at     LedgerPoint
 	now    func() time.Time
 
-	queue       []TurnInput
-	steering    string // one queue entry reserved for a native steer
-	head        *Taken
-	stopPending bool
+	queue         []TurnInput
+	steering      string          // one queue entry reserved for a native steer
+	steerDeclined map[string]bool // refusals the spool could not persist
+	head          *Taken
+	stopPending   bool
 	// pendingFirst: the pending stop came from a first stop only. It was aimed at the head as
 	// the turn being started; if the head turns out to wait behind another turn (Hold), that
 	// stop belongs to the running turn instead and the head continues.

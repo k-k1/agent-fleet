@@ -639,17 +639,22 @@ func TestHandoverDiscardsRenderedInBothLanguages(t *testing.T) {
 	h := hoBuild(t, []transcript.Turn{hoUser("go"), hoAsst(hoText("ok"))}, func(in *HandoverInput) {
 		in.Discards = append(hoDiscards(), agents.Discard{ID: "d4", At: "2026-10-16T09:07:00Z",
 			Reason: agents.DiscardQueue, Items: []agents.QueueItem{{ID: "s", Text: "use " + tok}}})
+		in.QueuedItems = []agents.QueueItem{{ID: "report", Text: "PARKED-REPORT", State: agents.EntryDeclined}}
+		in.Queued = []string{"PARKED-REPORT"}
 	})
+	if len(h.Stopped.Queued) != 0 {
+		t.Fatalf("parked report appeared under queued inputs: %+v", h.Stopped.Queued)
+	}
 	for _, c := range []struct {
 		lang, head string
 		reasons    []string
 	}{
-		{"en", "Inputs a stop threw away", []string{"second stop, 2026-10-16T09:00:00Z", "from_the_future", "queue discarded"}},
-		{"ja", "停止で破棄された入力", []string{"2 回目の停止, 2026-10-16T09:00:00Z", "from_the_future", "キューの破棄"}},
+		{"en", "Inputs discarded or held for recovery", []string{"second stop, 2026-10-16T09:00:00Z", "from_the_future", "queue discarded", "Codex declined the report"}},
+		{"ja", "破棄された入力と復旧のために保留された入力", []string{"2 回目の停止, 2026-10-16T09:00:00Z", "from_the_future", "キューの破棄", "Codex がレポートを受け付けなかったため保留"}},
 	} {
 		md, _ := RenderHandover(h, c.lang)
 		stopped := md[strings.Index(md, "\n# "):]
-		for _, w := range append([]string{c.head, "DISCARDED-A\nsecond line", "DISCARDED-B", "DISCARDED-C", "(peer from boss)", "`/w/shot.png`"}, c.reasons...) {
+		for _, w := range append([]string{c.head, "DISCARDED-A\nsecond line", "DISCARDED-B", "DISCARDED-C", "PARKED-REPORT", "(peer from boss)", "`/w/shot.png`"}, c.reasons...) {
 			if !strings.Contains(stopped, w) {
 				t.Errorf("%s: markdown lacks %q:\n%s", c.lang, w, md)
 			}
