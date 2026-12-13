@@ -83,8 +83,32 @@ func TestBookLimitResumeSerializesResends(t *testing.T) {
 			t.Fatalf("want the ordinary schedule and one booking: rows=%+v err=%v", rows, err)
 		}
 		got, ok, err := st.GetSchedule(ctx, first.ID)
-		if err != nil || !ok || got.Spec != second.Spec || got.NextRun != second.NextRun || got.Generation != 1 {
+		if err != nil || !ok || got.Spec != second.Spec || got.NextRun != second.NextRun || got.Generation != 1 || got.ManagedKind != ScheduleKindLimitResume {
 			t.Fatalf("resend slot was not committed: row=%+v exists=%v err=%v", got, ok, err)
+		}
+	})
+}
+
+func TestLimitResumeKindForLegacyWrites(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+		ctx := t.Context()
+		sc := limitResumeTestSchedule("legacy", time.Now().UTC().Add(time.Hour))
+		// The previous writer omits managed_kind even when the new schema is already live.
+		if _, err := st.db.ExecContext(ctx, `INSERT INTO schedule
+			(id, membership_id, tenant_id, spec_kind, spec, created_at, updated_at, approval_pending)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1)`, sc.ID, sc.MembershipID, sc.TenantID, sc.SpecKind, sc.Spec, sc.CreatedAt, sc.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := st.GetSchedule(ctx, sc.ID)
+		if err != nil || !ok || got.ManagedKind != ScheduleKindLegacy || !got.ApprovalPending {
+			t.Fatalf("older insert: row=%+v exists=%v err=%v", got, ok, err)
+		}
+		if released, err := st.ReleaseHeldLimitResume(ctx, got.ID, got.MembershipID, got.Generation, sc.NextRun, NowTS()); err != nil || !released {
+			t.Fatalf("release: released=%v err=%v", released, err)
+		}
+		got, ok, err = st.GetSchedule(ctx, sc.ID)
+		if err != nil || !ok || got.ManagedKind != ScheduleKindLimitResume || got.ApprovalPending || got.NextRun != sc.NextRun {
+			t.Fatalf("released row: row=%+v exists=%v err=%v", got, ok, err)
 		}
 	})
 }

@@ -97,10 +97,20 @@ func IsShape(s store.Schedule) bool {
 		s.Model == "" && s.Route == "" && s.RouteConnection == "" && (s.DeliverTo == "" || s.DeliverTo == "operator")
 }
 
-// IsBooking is IsShape plus the Agent's own label for that very session. It is what the token face
-// treats as a usage-limit resume (no run-now, no resume): a member's own approved row that merely
-// shares the fixed prompt and policies, under a label of its own, is an ordinary schedule.
+// IsBooking keeps token protections on rows the CP marked. For older writers, preserve the
+// previous shape check because their bookings share a schema with ordinary schedules.
 func IsBooking(s store.Schedule) bool {
+	return s.ManagedKind == store.ScheduleKindLimitResume ||
+		s.ManagedKind == store.ScheduleKindLegacy && hasBookingShape(s)
+}
+
+// CanReuseBooking also checks the configuration: an older CP can edit a marked row without
+// clearing its kind. A resend must not move a row that no longer runs the fixed nudge.
+func CanReuseBooking(s store.Schedule) bool {
+	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy) && hasBookingShape(s)
+}
+
+func hasBookingShape(s store.Schedule) bool {
 	return IsShape(s) && (s.SpecLabel == Label("ja", s.ReuseTarget) || s.SpecLabel == Label("en", s.ReuseTarget))
 }
 
@@ -115,7 +125,7 @@ func legacyBooking(s store.Schedule, boundary string) bool {
 	// DeliverTo is empty: an earlier Agent never sent it, so an explicit "operator" is someone else's row.
 	// Only the wordings an earlier Agent sent (no notice line), and only rows created and last edited
 	// strictly before the pass was claimed (timestamps are whole seconds, so the same second does not count): what any CP writes through the generic route afterwards is not a candidate.
-	if !IsBooking(s) || !slices.Contains(Prompts[currentPrompts:], strings.TrimSpace(s.Prompt)) || s.CreatedAt >= boundary || s.UpdatedAt >= boundary || s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
+	if s.ManagedKind != store.ScheduleKindLegacy || !hasBookingShape(s) || !slices.Contains(Prompts[currentPrompts:], strings.TrimSpace(s.Prompt)) || s.CreatedAt >= boundary || s.UpdatedAt >= boundary || s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
 		return false
 	}
 	created, cerr := time.Parse(time.RFC3339, s.CreatedAt)
@@ -162,7 +172,7 @@ func ReleaseHeld(ctx context.Context, st store.ScheduleStore, now time.Time) (re
 		if s.Enabled {
 			next = at.UTC().Format(time.RFC3339)
 		}
-		ok, aerr := st.ApproveSchedule(ctx, s.ID, s.MembershipID, s.Generation, next, store.NowTS())
+		ok, aerr := st.ReleaseHeldLimitResume(ctx, s.ID, s.MembershipID, s.Generation, next, store.NowTS())
 		if aerr != nil {
 			return released, removed, aerr
 		}

@@ -46,6 +46,7 @@ func (s *SQL) BookLimitResume(ctx context.Context, sc Schedule, matches func(Sch
 		}
 		return old, false, tx.Commit()
 	}
+	sc.ManagedKind = ScheduleKindLimitResume
 	if _, err := insertSchedule(ctx, tx, sc, ""); err != nil {
 		return Schedule{}, false, err
 	}

@@ -85,8 +85,11 @@ type Schedule struct {
 	RearmedAfterRun bool
 	// ApprovalPending marks a schedule a session wrote through the schedule token (#4631) that
 	// the member has not approved yet. ListDueSchedules skips it, so it never fires and never
-	// wakes a stopped workspace. Only ApproveSchedule clears it.
+	// wakes a stopped workspace. Approval clears it.
 	ApprovalPending bool
+	// ManagedKind identifies schedules the CP manages. An empty kind uses ordinary handling;
+	// a legacy kind means the writer did not record the schedule's provenance.
+	ManagedKind string
 	// Generation counts the writes that change what the member approved or whether it runs: a
 	// config edit, pause/resume and an approval each bump it. A write that read the row first
 	// (PATCH) or a member who looked at a version (approve) carries the generation it saw, and
@@ -105,6 +108,11 @@ type Schedule struct {
 	GateLastEvalAt, GateLastVerdict   string
 	GateRefs                          []string
 }
+
+const (
+	ScheduleKindLegacy      = "legacy"
+	ScheduleKindLimitResume = "limit_resume"
+)
 
 // ScheduleRun is one fire-attempt history row (docs/log/38 P3 get_schedule_runs).
 // Status mirrors the schedule's last_status token; FiredAt is UTC RFC3339. Session is
@@ -173,6 +181,9 @@ type ScheduleStore interface {
 	// means the row was not pending, so a repeated approval changes nothing.
 	// ApproveSchedule only approves the version the member saw: generation must still match.
 	ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (approved bool, err error)
+	// ReleaseHeldLimitResume approves the legacy version read by the release pass and records
+	// its kind in the same write.
+	ReleaseHeldLimitResume(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (released bool, err error)
 	// HoldScheduleForRemoval / ResumeScheduleHeldByRemoval are the two halves of member
 	// removal (issue #1087): the scheduler pauses a slot that came due while the owner
 	// was inactive, and a re-invite resumes it. Both are conditional single statements —
@@ -242,7 +253,7 @@ const scheduleCols = `SELECT id, membership_id, tenant_id, owner_conv, spec_kind
 	reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy,
 	manual_fire_pending, report, stop_after_run, held_by_removal, deliver_to, silent,
 	route, route_connection, gate_kind, gate_spec, gate_fired_fingerprint, gate_fired_at,
-	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run FROM schedule`
+	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run, managed_kind FROM schedule`
 
 func scanSchedule(row scanner) (Schedule, error) {
 	var s Schedule
@@ -253,7 +264,7 @@ func scanSchedule(row scanner) (Schedule, error) {
 		&s.ReuseSession, &s.ReuseStartedAt, &s.ReuseRunCount, &s.Rotation, &s.MissingTargetPolicy,
 		&manualFire, &report, &stopAfterRun, &held, &s.DeliverTo, &silent, &s.Route, &s.RouteConnection,
 		&s.GateKind, &s.GateSpec, &s.GateFiredFingerprint, &s.GateFiredAt, &s.GateWindowStart,
-		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed)
+		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed, &s.ManagedKind)
 	s.NewBranch = newBranch != 0
 	s.Enabled = enabled != 0
 	s.ManualFirePending = manualFire != 0
@@ -316,15 +327,15 @@ func insertSchedule(ctx context.Context, q sqlExecQuery, sc Schedule, where stri
 		sc.WakePolicy, sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.LastRun, sc.LastStatus, sc.CreatedAt, sc.UpdatedAt,
 		sc.ReuseSession, sc.ReuseStartedAt, sc.ReuseRunCount, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions),
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind,
 	}
 	return q.ExecContext(ctx,
 		`INSERT INTO schedule(id, membership_id, tenant_id, owner_conv, spec_kind, spec, spec_label, tz,
 		   wake_policy, session_mode, reuse_target, agent_kind, model, repo, worktree, new_branch, prompt,
 		   overlap_policy, enabled, next_run, last_run, last_status, created_at, updated_at,
 		   reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy, report,
-		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions)
-		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`+where,
+		   stop_after_run, deliver_to, silent, route, route_connection, gate_kind, gate_spec, approval_pending, show_in_sessions, managed_kind)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`+where,
 		append(args, filterArgs...)...)
 }
 
@@ -407,14 +418,14 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm)
 		`UPDATE schedule SET owner_conv=?, spec_kind=?, spec=?, spec_label=?, tz=?, wake_policy=?,
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
-		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
+		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, managed_kind=?, generation=generation+1,
 		   manual_fire_pending=CASE WHEN ?=1 OR ?=0 OR next_run<>? THEN 0 ELSE manual_fire_pending END,
 		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND generation=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation,
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind, b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation,
 		from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
 	if err != nil {
 		return err
@@ -451,11 +462,19 @@ func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, e
 // ApproveSchedule is the member's approval of a held schedule: one conditional write, so a second
 // approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
 func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
+	return s.approveSchedule(ctx, id, membershipID, generation, nextRun, updatedAt, "")
+}
+
+func (s *SQL) ReleaseHeldLimitResume(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
+	return s.approveSchedule(ctx, id, membershipID, generation, nextRun, updatedAt, ScheduleKindLimitResume)
+}
+
+func (s *SQL) approveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt, managedKind string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1,
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, managed_kind=?, generation=generation+1,
 		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
-		nextRun, updatedAt, nextRun, id, membershipID, generation)
+		nextRun, updatedAt, managedKind, nextRun, id, membershipID, generation)
 	if err != nil {
 		return false, err
 	}

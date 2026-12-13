@@ -510,8 +510,12 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		}
 		sch.NextRun = next
 	}
-	if a.holdTokenWrites && viaScheduleToken(r) && (before.GateKind != sch.GateKind || before.GateSpec != sch.GateSpec || scheduleRunShapeChanged(before, sch)) {
-		sch.ApprovalPending = true
+	if before.GateKind != sch.GateKind || before.GateSpec != sch.GateSpec || scheduleRunShapeChanged(before, sch) {
+		// A generic execution edit replaces the fixed configuration with one the caller authored.
+		sch.ManagedKind = ""
+		if a.holdTokenWrites && viaScheduleToken(r) {
+			sch.ApprovalPending = true
+		}
 	}
 	sch.UpdatedAt = store.NowTS()
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
@@ -1250,7 +1254,7 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	// and update its slot when a lost reply is retried a few seconds later.
 	booking, created, err := a.store.BookLimitResume(r.Context(), s, func(old store.Schedule) bool {
 		ot, err := time.Parse(time.RFC3339, old.Spec)
-		return err == nil && ot.Sub(at).Abs() < 5*time.Minute && schedlimit.IsBooking(old)
+		return err == nil && ot.Sub(at).Abs() < 5*time.Minute && schedlimit.CanReuseBooking(old)
 	})
 	if errors.Is(err, store.ErrLimitResumeDue) {
 		writeAPIErr(w, &apiError{http.StatusConflict, "booking_due",
