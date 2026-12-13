@@ -199,42 +199,47 @@ func episodeOpened(st rateLimitState) (time.Time, bool) {
 // movedOffStop reports whether something moved the session off the stop its episode was opened
 // for: a turn started after the episode opened (status.LastTurnStart, written for every driver), a
 // Managed driver started a turn for an input (noteDeliveredInput), or the kind's own record grew a
-// turn (RecordedSince: claude's transcript, for a prompt typed straight into the pane). Any of them
-// makes the limit seen now a new stop: a resume that landed and was refused again, or any other
-// input. Several records, so one lost start (a missed hook, a driver that reported the end without
-// the start) does not hide a new stop; what every record misses is caught by rateLimitUnlandedTTL.
+// turn (Claude's main transcript or Agy's user step, for a prompt typed straight into the pane).
+// Any of these records makes the limit seen now a new stop: a resume that landed and was refused
+// again, or any other input. Reading several sources lets a new stop survive a missed hook or a
+// missing driver event. rateLimitUnlandedTTL covers a turn that leaves no record.
 //
 // A turn started between the episode opening and its booking firing (a person typed, the limit
 // refused it) also counts, which costs at most one extra booking: the new episode opens after it.
 func movedOffStop(m session.Meta, st rateLimitState) bool {
-	if agentSawTurnSince(m, st) {
-		return true
-	}
 	opened, ok := episodeOpened(st)
 	if !ok {
 		return false
+	}
+	if agentSawTurnStartSince(m, opened) {
+		return true
+	}
+	// Agy's DB can be written by a checkpoint or the previous executor's tail. Compare
+	// user steps with the saved index, which is also available after the Agent restarts.
+	if t := liveStateTraits(m.Kind); st.OpenedMark != "" && t.InputSeen != nil {
+		if seen, known := t.InputSeen(m, st.OpenedMark); seen && known {
+			return true
+		}
 	}
 	tr, ok := usageLimitTraits(m)
 	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
 }
 
-// agentSawTurnSince is movedOffStop without the kind's coarse record: a turn start or an input the
-// Agent itself recorded, or a polled kind's turn that ended after the stop. Releasing a stopped
-// session's pending row reads this one, because there a false "moved" deletes a booking the session
-// still waits on (agy's coarse record is the conversation DB's mtime, which a checkpoint moves),
-// while everywhere else it only books the stop again, as main does.
+// agentSawTurnSince reads the evidence used to give up a booking that can still deliver. A
+// transcript entry or a user step alone is insufficient: the session can still need the resume.
 func agentSawTurnSince(m session.Meta, st rateLimitState) bool {
 	opened, ok := episodeOpened(st)
-	if !ok {
-		return false
-	}
+	return ok && (agentSawTurnStartSince(m, opened) || polledTurnEndedSince(m, st))
+}
+
+func agentSawTurnStartSince(m session.Meta, opened time.Time) bool {
 	if start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(session.UUID(m.Dir, m.Name))); err == nil && !start.Before(opened) {
 		return true
 	}
 	if v, ok := deliveredInputs.Load(m.Name); ok && !v.(time.Time).Before(opened) {
 		return true
 	}
-	return polledTurnEndedSince(m, st)
+	return false
 }
 
 // polledTurnEndedSince: a polled kind (agy) has a run that answered an input given after the
