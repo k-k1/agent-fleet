@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -579,6 +580,59 @@ func TestCodexExecCommandLiterals(t *testing.T) {
 				t.Fatalf("execScriptCommand = %q, %t, want %q, true", got, shell, tc.command)
 			}
 		})
+	}
+}
+
+func TestCodexNestedExecMetadata(t *testing.T) {
+	// The paginated rollout writes nested runtime commands as separate items. It
+	// also keeps the ordinary cell and wait calls that own the model's output.
+	lines := [][]byte{
+		[]byte(`{"type":"response_item","timestamp":"2026-12-01T12:00:00Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"cell","input":"const cmd = ['echo', 'hello'].join(' '); await Promise.all([tools.exec_command({cmd}), tools.exec_command({cmd: 'true'})]);"}}`),
+		[]byte(`{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cell","output":"Script running with cell ID 1"}}`),
+		[]byte(`{"type":"event_msg","timestamp":"2026-12-01T12:00:02Z","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"CommandExecution","id":"exec-12345678-1234-4123-8123-123456789abc","source":"unified_exec_startup","command":["bash","-lc","echo hello"],"aggregated_output":"hello"}}}`),
+		[]byte(`{"type":"response_item","payload":{"type":"function_call","name":"wait","call_id":"wait","arguments":"{\"cell_id\":\"1\"}"}}`),
+		[]byte(`{"type":"event_msg","timestamp":"2026-12-01T12:00:03Z","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"CommandExecution","id":"exec-12345678-1234-4123-8123-123456789def","source":"unified_exec_startup","command":["bash","-lc","true"]}}}`),
+		[]byte(`{"type":"response_item","payload":{"type":"function_call_output","call_id":"wait","output":"Script completed"}}`),
+		[]byte(`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"CommandExecution","id":"exec-12345678-1234-4123-8123-123456789fed","source":"unified_exec_interaction","command":["bash","-lc","true"]}}}`),
+		[]byte(`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"CommandExecution","id":"call_direct","source":"unified_exec_startup","command":["bash","-lc","true"]}}}`),
+	}
+	turns, _ := parseRollout(lines)
+	if len(turns) != 4 {
+		t.Fatalf("want cell, two nested commands and wait, got %+v", turns)
+	}
+	for _, want := range []struct {
+		i, idx  int
+		id, cmd string
+	}{
+		{1, 2, "exec-12345678-1234-4123-8123-123456789abc", "bash -lc echo hello"},
+		{3, 4, "exec-12345678-1234-4123-8123-123456789def", "bash -lc true"},
+	} {
+		turn := turns[want.i]
+		part := turn.Parts[0]
+		if turn.Idx != want.idx || turn.AnchorID != "turn" || part.Tool != "exec_command" ||
+			part.Info != want.cmd || part.CodexExecID != cloudruns.CodexExecID(want.id) || part.Output != "" {
+			t.Errorf("runtime row %d = %+v, part %+v", want.idx, turn, part)
+		}
+	}
+	if cell, wait := turns[0].Parts[0], turns[2].Parts[0]; cell.Tool != "exec" || cell.NoShell ||
+		cell.Output != "Script running with cell ID 1" || wait.Tool != "wait" || wait.Output != "Script completed" {
+		t.Errorf("cell = %+v, wait = %+v", cell, wait)
+	}
+}
+
+func TestCodexExecPrintOnly(t *testing.T) {
+	for input, want := range map[string]bool{
+		"// @exec: {\"yield_time_ms\": 1}\ntext(\"status\");":        true,
+		`/* memo */ text('tools.exec_command({cmd:"ignored"})')`:     true,
+		`text(await tools["exec_command"]({cmd: "echo hi"}))`:        false,
+		"text(`${await tools.exec_command({cmd: 'echo hi'})}`)":      false,
+		`text("first"); await (tools["exec_command"])({cmd:"true"})`: false,
+	} {
+		line := wrapItem(t, map[string]any{"type": "custom_tool_call", "name": "exec", "input": input})
+		turns, _ := parseRollout([][]byte{line})
+		if got := turns[0].Parts[0].NoShell; got != want {
+			t.Errorf("NoShell for %q = %t, want %t", input, got, want)
+		}
 	}
 }
 

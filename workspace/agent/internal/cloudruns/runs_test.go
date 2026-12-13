@@ -44,6 +44,44 @@ func liveSession(t *testing.T, name string) {
 	t.Cleanup(func() { os.Remove(session.MetaPath(name)) })
 }
 
+func TestAWSRunRecordsOnlyCodexNestedExecID(t *testing.T) {
+	useRoot(t)
+	const name = "cr-codex"
+	liveSession(t, name)
+	const id = "exec-12345678-1234-4123-8123-123456789abc"
+	t.Setenv("CODEX_TOOL_CALL_ID", id)
+	Begin("aws", name, "demo", []string{"aws", "s3", "ls", "private-argument"}).Refuse(RefusedLogin)
+	Begin("gcp", name, "demo", nil)
+	Begin("aws", "", "demo", nil)
+	t.Setenv("CODEX_TOOL_CALL_ID", "private-environment-value")
+	Begin("aws", name, "demo", nil)
+
+	rows := ForSession(name)
+	if len(rows) != 3 {
+		t.Fatalf("got %d session rows, want 3", len(rows))
+	}
+	for _, row := range rows {
+		want := ""
+		if row.Refused == RefusedLogin {
+			want = CodexExecID(id)
+			if want == "" {
+				t.Fatal("the sample nested ID was rejected")
+			}
+		}
+		if row.CodexExecID != want {
+			t.Errorf("row %s: CodexExecID = %q, want %q", row.ID, row.CodexExecID, want)
+		}
+	}
+	data, err := json.Marshal(rows)
+	if err != nil || bytes.Contains(data, []byte("private-")) || bytes.Contains(data, []byte(id)) {
+		t.Fatalf("unexpected argv or environment in run rows: %s (%v)", data, err)
+	}
+	workspace := readRows(workspacePath(), rowFiles(workspacePath()))
+	if len(workspace) != 1 || workspace[0].CodexExecID != "" {
+		t.Fatalf("workspace rows should omit the ID: %+v", workspace)
+	}
+}
+
 func TestDescribeKeepsOnlyKnownServiceAndOperation(t *testing.T) {
 	for _, c := range []struct {
 		argv               []string

@@ -4,13 +4,15 @@ import {
   providerLabel,
   cloudRunParts,
   cloudRunSummary,
+  hideUnlinkedCodexCommands,
   parseCloudRuns,
   placeRuns,
   providerIcon,
   toolKey,
   type CloudRun,
 } from "./cloudRunsModel.ts";
-import type { Group, Part } from "../mirror/transcript/types.ts";
+import { groupTurns } from "../mirror/transcript/model.ts";
+import type { Group, Part, Turn } from "../mirror/transcript/types.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 const base: CloudRun = {
@@ -169,6 +171,46 @@ describe("placeRuns", () => {
     expect(p.onTool.get(toolKey(1, 4))?.map((r) => r.id)).toEqual(["r6"]);
     expect(p.inWork.get(1)?.map((r) => r.id)).toEqual(["r4"]);
     expect(p.loose).toEqual([]);
+  });
+  it("does not let a print-only cell mask an earlier AWS launch", () => {
+    const call = bash("af-aws-exec --profile prod-admin -- aws s3 ls");
+    const print: Part = { kind: "tool", tool: "exec", info: "// @exec:", noShell: true };
+    const p = placeRuns([groups[0], block("assistant", 1, [call, print], [1, 2])], [at(3)]);
+    expect(p.onTool.get(toolKey(1, 0))).toEqual([at(3)]);
+    expect(p.inWork.size).toBe(0);
+  });
+  it("links two runs with the same profile to their own nested commands after wait", () => {
+    const turns: Turn[] = [
+      { role: "user", idx: 0, ts: T(0), text: "Run both" },
+      { role: "assistant", idx: 1, ts: T(1), parts: [{ kind: "tool", tool: "exec", info: "// @exec:" }] },
+      { role: "assistant", idx: 2, ts: T(4), parts: [{ kind: "tool", tool: "wait", info: '{"cell_id":"1"}' }] },
+      { role: "assistant", idx: 3, ts: T(5), parts: [{ ...bash("./second.sh"), codexExecId: "exec-second" }] },
+      { role: "assistant", idx: 4, ts: T(6), parts: [{ ...bash("./first.sh"), codexExecId: "exec-first" }] },
+      { role: "assistant", idx: 5, ts: T(7), parts: [{ ...bash("ls"), codexExecId: "exec-other" }] },
+    ];
+    const first = at(2, { codexExecId: "exec-first" });
+    const second = at(3, { codexExecId: "exec-second" });
+    const runs = [first, second];
+
+    const pending = placeRuns(groupTurns(turns.slice(0, 3)), runs);
+    expect(pending.inWork.get(1)).toEqual(runs);
+
+    const visible = hideUnlinkedCodexCommands(turns, runs);
+    expect(visible.map((t) => t.idx)).toEqual([0, 1, 2, 3, 4]);
+    const p = placeRuns(groupTurns(visible), runs);
+    expect(p.onTool.get(toolKey(1, 2))).toEqual([second]);
+    expect(p.onTool.get(toolKey(1, 3))).toEqual([first]);
+    expect(p.inWork.size).toBe(0);
+    expect(p.loose).toEqual([]);
+  });
+  it("does not substitute another shell when a recorded launch is missing or doubled", () => {
+    const launch = { ...bash("./nested.sh"), codexExecId: "exec-first" };
+    const named = bash("af-aws-exec --profile prod-admin -- aws s3 ls");
+    const g = [groups[0], block("assistant", 1, [named, launch, launch], [1, 2, 3])];
+    const runs = [at(4, { codexExecId: "exec-missing" }), at(5, { codexExecId: "exec-first" })];
+    const p = placeRuns(g, runs);
+    expect(p.onTool.size).toBe(0);
+    expect(p.inWork.get(1)).toEqual(runs);
   });
   it.each([
     '"/opt/af-aws-exec" --list',

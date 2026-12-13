@@ -1,5 +1,5 @@
 import { t as tr, type MsgKey } from "../../lib/i18n/index.ts";
-import type { Group, Part } from "../mirror/transcript/types.ts";
+import type { Group, Part, Turn } from "../mirror/transcript/types.ts";
 
 /** One af-aws-exec or af-gcloud-exec run, as the Agent's run spool holds it (ADR 0126 decision 1).
  *  It names the identity the command ran as and never the command's arguments, except the SSM
@@ -11,6 +11,7 @@ export interface CloudRun {
   provider: string;
   session?: string;
   startedAt: string;
+  codexExecId?: string;
   endedAt?: string;
   profile?: string;
   account?: string;
@@ -179,6 +180,22 @@ export interface RunPlacement {
   loose: CloudRun[];
 }
 
+/** Only surface the runtime command trace when it supplies an AWS run's launch. The
+ * ordinary cell trace already displays the model's call and carries its output. */
+export function hideUnlinkedCodexCommands(turns: Turn[], runs: CloudRun[]): Turn[] {
+  const ids = new Set(runs.filter((r) => r.provider === "aws").map((r) => r.codexExecId));
+  return turns.filter((turn) => {
+    const id = turn.parts?.[0]?.codexExecId;
+    return !id || ids.has(id);
+  });
+}
+
+function appendRun<K>(placement: Map<K, CloudRun[]>, key: K, run: CloudRun) {
+  const list = placement.get(key);
+  if (list) list.push(run);
+  else placement.set(key, [run]);
+}
+
 /**
  * placeRuns attributes each run to the tool call that made it. The candidates are the calls of
  * the assistant block the run started in (no member prompt between the call and the run), made
@@ -194,12 +211,31 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
   const onTool = new Map<string, CloudRun[]>();
   const inWork = new Map<number, CloudRun[]>();
   const loose: CloudRun[] = [];
+  if (!runs.length) return { onTool, inWork, loose };
   const blocks = groups.map((g) => ({ g, start: g.ts ? Date.parse(g.ts) : NaN }));
+  const codexTools = new Map<string, string | null>();
+  for (const { g } of blocks) {
+    const idx = g.idx;
+    if (g.role !== "assistant" || typeof idx !== "number") continue;
+    g.parts.forEach((p, i) => {
+      if (p.kind === "tool" && p.codexExecId) {
+        codexTools.set(p.codexExecId, codexTools.has(p.codexExecId) ? null : toolKey(idx, i));
+      }
+    });
+  }
   for (const r of runs) {
     const at = Date.parse(r.startedAt);
     // An SSM pane's start is the member's press, not a command any call ran (ADR 0126 decision 3).
     if (r.identityFromSettings || Number.isNaN(at)) {
       loose.push(r);
+      continue;
+    }
+    const execId = r.provider === "aws" ? r.codexExecId : undefined;
+    // A nested command's completion may appear after the run started or even in
+    // a later block. Its ID is independent of the ordering of exec and wait.
+    const exactTool = execId ? codexTools.get(execId) : undefined;
+    if (exactTool) {
+      appendRun(onTool, exactTool, r);
       continue;
     }
     // The newest block started at or before the run: the run happened in it, or after it. A block
@@ -214,16 +250,21 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
       loose.push(r);
       continue;
     }
+    if (execId) {
+      appendRun(inWork, g.idx, r);
+      continue;
+    }
     let named = -1;
     let shell = -1;
     let opaque = -1;
     g.parts.forEach((p, i) => {
-      if (p.kind !== "tool") return;
+      if (p.kind !== "tool" || p.codexExecId) return;
       const ts = g.partTs?.[i];
       const ms = ts ? Date.parse(ts) : NaN;
       if (!Number.isFinite(ms) || ms > at) return;
       const cmd = commandOf(p);
       if (r.provider === "aws") {
+        if (p.noShell) return;
         if (p.tool === "exec") {
           opaque = i;
           return;
@@ -236,19 +277,14 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
     });
     const i = named >= 0 ? named : shell;
     if (opaque >= 0 && named <= opaque) {
-      const list = inWork.get(g.idx);
-      if (list) list.push(r);
-      else inWork.set(g.idx, [r]);
+      appendRun(inWork, g.idx, r);
       continue;
     }
     if (i < 0) {
       loose.push(r);
       continue;
     }
-    const k = toolKey(g.idx, i);
-    const list = onTool.get(k);
-    if (list) list.push(r);
-    else onTool.set(k, [r]);
+    appendRun(onTool, toolKey(g.idx, i), r);
   }
   return { onTool, inWork, loose };
 }

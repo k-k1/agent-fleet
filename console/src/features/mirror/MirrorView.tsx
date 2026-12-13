@@ -54,6 +54,7 @@ import { PendingPeersNotice } from "./parts/PendingPeersNotice.tsx";
 import { BackgroundShellsPanel } from "./parts/BackgroundShellsPanel.tsx";
 import { WatchesPanel } from "./parts/WatchesPanel.tsx";
 import { CloudRunGroup, cloudRunCards, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
+import { hideUnlinkedCodexCommands } from "../cloudruns/cloudRunsModel.ts";
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
 import { useDisplayed } from "../awsconfirm/useDisplayed.ts";
@@ -372,9 +373,10 @@ function MirrorViewBody({
   // The pending question card is the one actionable copy; the held transcript part of the same
   // ask is hidden (hidePendingQuestionDup). It reappears, decided, once the answer lands.
   const dedup = useMemo(() => hidePendingQuestionDup(turns, pending), [turns, pending]);
+  const visibleTurns = useMemo(() => hideUnlinkedCodexCommands(dedup.turns, cloudRuns), [dedup.turns, cloudRuns]);
   const grouped = useMemo(
-    () => groupWithQueue(dedup.turns, pendingSends, queueShown, restoredAt.map((s) => Date.parse(s)).filter(Number.isFinite)),
-    [dedup, pendingSends, queueShown, restoredAt],
+    () => groupWithQueue(visibleTurns, pendingSends, queueShown, restoredAt.map((s) => Date.parse(s)).filter(Number.isFinite)),
+    [visibleTurns, pendingSends, queueShown, restoredAt],
   );
   // useStableBlockIds, not groupTurns' own numbering: a backward page can prepend older rows of
   // the block the reader is IN, and the block must not change its name (React key / data-turn-idx)
