@@ -151,7 +151,7 @@ For Google's terms of use and app publishing instructions, see [Check Google's t
 
 ## Choose what members may add from the MCP catalog
 
-Where the deployment has the MCP catalog on, members can search the official MCP Registry and add a server from it, with [mcporigin](https://mcporigin.dev)'s verdict shown as a badge on each remote ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)). The "**MCP catalog**" card under "**Operations → MCP distribution**" sets which badges members may add:
+Where the deployment has the MCP catalog on, members can search the deployment's registry and add a server from it. Remotes from the official MCP Registry show [mcporigin](https://mcporigin.dev)'s verdict as a badge ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)). The "**MCP catalog**" card under "**Operations → MCP distribution**" sets which badges members may add:
 
 | Level | Members may add |
 |---|---|

@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.57.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.57.0) — 2026-12-13
+
+The Console can add and distribute MCP servers from the catalog, connect to GitLab and Gitea or Forgejo, and use read-only Zabbix connections. Single-EC2 installations support Graviton, and Docker Compose supports external TLS without starting bundled Caddy.
+
 ## [0.56.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.56.0) — 2026-12-09
 
 The Console can group issues, tickets and pull requests by stage and link existing sessions to them. You can connect several Grafana, CloudWatch or AWS accounts, and the CloudShell installer can pause, resume and tear down single-EC2 deployments. The Workspace now defaults to Node.js 24 LTS.

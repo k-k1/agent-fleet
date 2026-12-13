@@ -13,6 +13,31 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.57.0](0.57.0.md) — 2026-12-13
+
+**CLI pins** — Claude Code 2.1.346 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.30 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2
+
+**New / Improved**
+
+- **[MCP]** Catalog search, adding and checking servers, pinned tenant distribution and an administrator-selected featured list ([#6081](https://github.com/k-k1/agent-fleet/issues/6081))
+- **[git]** GitLab.com, self-managed GitLab, Gitea and Forgejo connections for repository lists and HTTPS Git ([#5793](https://github.com/k-k1/agent-fleet/issues/5793))
+- **[ops & monitoring]** Read-only Zabbix 5.0 and 5.2 connections for assistants and sessions ([#6132](https://github.com/k-k1/agent-fleet/issues/6132))
+- **[ec2-single]** Graviton instances, early default VPC check and hosted-zone apex support ([#6173](https://github.com/k-k1/agent-fleet/issues/6173), [#6170](https://github.com/k-k1/agent-fleet/issues/6170), [#6168](https://github.com/k-k1/agent-fleet/issues/6168))
+- **[console]** Match all terms and exclude terms in the command palette and list filters ([#6138](https://github.com/k-k1/agent-fleet/issues/6138))
+- **[sessions]** Open working-copy deletion from a session menu ([#6181](https://github.com/k-k1/agent-fleet/issues/6181))
+- **[mirror]** Expand folded long prompts in place ([#6152](https://github.com/k-k1/agent-fleet/issues/6152))
+- **[workspace]** Compose includes Go and Rust, with individual installs on ECS ([#6116](https://github.com/k-k1/agent-fleet/issues/6116), [#6186](https://github.com/k-k1/agent-fleet/issues/6186))
+- **[compose]** Bundled Caddy runs under a profile, with an installer option for external TLS ([#6193](https://github.com/k-k1/agent-fleet/issues/6193))
+
+**Fixed**
+
+- **[mirror]** Show inherited Codex fork history and preserve unconfirmed prompts for a manual resend ([#6195](https://github.com/k-k1/agent-fleet/issues/6195), [#5589](https://github.com/k-k1/agent-fleet/issues/5589), [#6150](https://github.com/k-k1/agent-fleet/issues/6150))
+- **[claude]** Later permission cards survive a denial, and Terminal prompts are answered in the terminal ([#6111](https://github.com/k-k1/agent-fleet/issues/6111), [#6114](https://github.com/k-k1/agent-fleet/issues/6114))
+- **[watches]** Retry temporary startup refusals, report abandoned wakes and enforce the outstanding wake cap ([#6079](https://github.com/k-k1/agent-fleet/issues/6079), [#6164](https://github.com/k-k1/agent-fleet/issues/6164), [#6177](https://github.com/k-k1/agent-fleet/issues/6177))
+- **[ops & monitoring]** A saved launch for one connection fails if that connection is removed ([#6139](https://github.com/k-k1/agent-fleet/issues/6139))
+- **[MCP]** Recognize more server name clashes in Codex and OpenCode configuration ([#6073](https://github.com/k-k1/agent-fleet/issues/6073))
+- **[security]** Reject public requests in dev auth and update the Go networking dependency ([#6188](https://github.com/k-k1/agent-fleet/issues/6188), [#6159](https://github.com/k-k1/agent-fleet/issues/6159))
+
 ## [0.56.0](0.56.0.md) — 2026-12-09
 
 **CLI pins** — OpenCode 2.5.0 / Codex 0.175.0 / Copilot 1.0.123 / Antigravity 1.5.27 / Kiro 3.10.0 / Muse 1.4.28-R10562.1

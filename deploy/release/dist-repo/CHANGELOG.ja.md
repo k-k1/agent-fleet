@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.57.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.57.0) — 2026-12-13
+
+Console から MCP カタログのサーバーを追加・配布し、GitLab や Gitea／Forgejo に接続し、Zabbix を読み取り専用で利用できるようになりました。単一 EC2 構成は Graviton に対応し、Docker Compose では同梱の Caddy を起動せずに外部で TLS を終端できます。
+
 ## [0.56.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.56.0) — 2026-12-09
 
 Console で Issue・チケット・プルリクエストを進み具合ごとに表示し、今あるセッションを紐づけられます。Grafana・CloudWatch・AWS は複数の接続を登録でき、CloudShell のインストーラは単体 EC2 の一時停止・再開・削除に対応します。ワークスペースの既定は Node.js 24 LTS になりました。

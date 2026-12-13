@@ -7,7 +7,7 @@ source_of_truth: "\"Add\" in Repositories in the Sessions view of the Console's 
 
 English | [日本語](clone.ja.md)
 
-Clone repositories from GitHub, Bitbucket, or the built-in Git into your workspace. Cloned repositories appear under **Repositories** in the Sessions view, where you can launch sessions from them.
+Clone repositories from GitHub, Bitbucket, GitLab, Gitea, Forgejo, or the built-in Git into your workspace. Cloned repositories appear under **Repositories** in the Sessions view, where you can launch sessions from them.
 
 Submodules and Git LFS content are fetched automatically on clone.
 
@@ -20,7 +20,7 @@ Submodules and Git LFS content are fetched automatically on clone.
 
 1. Click **Add** under **Repositories** in the Sessions view to open **Add a repository**.
 2. Set **Kind** to **Git** and **Source** to **Pick from connections**.
-3. Select a repository and branch from the **Bitbucket**, **GitHub**, or **Internal** tab.
+3. Select the tab for your service, then pick a repository and branch.
 4. Click **Clone**.
 
 The clone's progress, and then its outcome, stays under the filter box at the top of **Repositories** while you scroll the list.
@@ -29,6 +29,7 @@ The clone's progress, and then its outcome, stays under the filter box at the to
 
 - Private repositories display a 🔒 icon.
 - Tabs for unconnected services are disabled and show `Not connected (Settings → Git)`.
+- Each connected GitLab, Gitea, or Forgejo server has its own tab. Connect the server first to see its repositories.
 - The **Internal** tab lists repositories hosted in your tenant's [built-in Git](internal-git.md).
 
 ## Clone from a URL

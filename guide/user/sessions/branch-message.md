@@ -44,6 +44,10 @@ One of the following applies:
 - The message is still being sent.
 - The session's agent kind or execution method does not support branching (check the "Fork from a past message" row of the [Agents reference](../../ref/agents.md)).
 
+### Earlier messages are missing from a Codex fork
+
+The chat view loads inherited turns from the original session's history. When that history is unavailable, the fork can still show messages recorded in its own session.
+
 ## Related
 
 - [Reply to a session](reply.md): reuse an earlier prompt

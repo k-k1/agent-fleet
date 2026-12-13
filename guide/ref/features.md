@@ -126,6 +126,7 @@ Open these options from their tabs in **Settings**. See the [settings reference]
 | AWS profiles and SSM | member | AWS profiles/SSM ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
 | Google Cloud profiles | member | Google Cloud ([Use Google Cloud](../user/integrations/gcloud.md)) |
 | Integration servers and tokens | member | MCP servers (used by sessions) / Outside access → MCP tokens & apps |
+| Search the MCP catalog and add a server (where enabled) | member | MCP servers (used by sessions) → Add from the MCP catalog ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)) |
 | Connect a remote MCP client by signing in (OAuth, when the deployment enables it) — Connected apps, Recent calls | member | Outside access → MCP tokens & apps ([Connect a remote MCP client by signing in](../user/outside/oauth-client.md)) |
 | The "via MCP" badge on input sent through `/mcp` | member | input bubble in the mirror ([Drive your workspace from an external Claude](../user/outside/external-claude.md#how-an-instruction-looks-to-the-session)) |
 | Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers (used by sessions) → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
@@ -165,6 +166,7 @@ Open these features from **Tenant settings**. See the [tenant administration gui
 | Whether members may use Agent Fleet memory from outside | tenant admin | External memory access | [Allow memory use from outside](../admin/memory-outside.md) |
 | Whether members may run their memos automatically | tenant admin | Memo auto-run | [Allow memo auto-run](../admin/defaults/memo-auto-run.md) |
 | Distributing integration servers | tenant admin | MCP distribution | [Distribute an MCP server to everyone](../admin/mcp-distribute.md) |
+| MCP catalog distribution, member add policy and featured list (where enabled) | tenant admin | MCP distribution | [Distribute a server from the MCP catalog](../admin/mcp-distribute.md#distribute-a-server-from-the-mcp-catalog) |
 | Audit | tenant admin | Audit | [Read the audit log](../admin/audit.md) |
 | Running time | tenant admin | Running time | [Read running time and cloud cost](../admin/usage.md#read-running-time) |
 | Cloud cost, per member (AWS only) | tenant admin | Cloud cost | [Read running time and cloud cost](../admin/usage.md#read-cloud-cost) |

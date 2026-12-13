@@ -126,6 +126,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | AWS プロファイルと SSM | メンバー | AWS プロファイル/SSM（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
 | Google Cloud のプロファイル | メンバー | Google Cloud（[Google Cloud を使う](../user/integrations/gcloud.ja.md)） |
 | 連携サーバーとトークン | メンバー | MCP サーバー（セッションで使う） / 外部からのアクセス → MCP トークン・接続アプリ |
+| MCP カタログでサーバーを探して追加（有効な場合） | メンバー | MCP サーバー（セッションで使う） → MCP カタログから追加（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)） |
 | リモート MCP クライアントの OAuth 接続（デプロイメントで有効な場合。サインイン、接続済みアプリと最近の呼び出しの確認） | メンバー | 外部からのアクセス → MCP トークン・接続アプリ（[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md)）
 | `/mcp` 経由の入力を示す「MCP 経由」バッジ | メンバー | ミラーの入力の吹き出し（[外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md#セッションに届く指示の見え方)）
 | OAuth が必要な登録済み MCP サーバーへのサインイン（初回サインイン、再サインイン、追加権限の承認） | メンバー | MCP サーバー（セッションで使う） → 認証 → OAuth（[セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md#oauth-のサーバーにサインインする)）
@@ -165,6 +166,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | メンバーが外部から Agent Fleet のメモリを使ってよいか | テナント管理者 | 外部からのメモリ利用 | [外部からのメモリの利用を許可する](../admin/memory-outside.ja.md) |
 | メンバーが自分のメモを自動で実行してよいか | テナント管理者 | メモの自動実行 | [メモの自動実行を許可する](../admin/defaults/memo-auto-run.ja.md) |
 | 連携サーバーの配布 | テナント管理者 | MCP 配布 | [MCP サーバーを全員に配る](../admin/mcp-distribute.ja.md) |
+| MCP カタログからの配布、メンバーが追加できる範囲、おすすめリスト（有効な場合） | テナント管理者 | MCP 配布 | [MCP カタログからサーバーを配布する](../admin/mcp-distribute.ja.md#mcp-カタログからサーバーを配布する) |
 | 監査 | テナント管理者 | 監査 | [監査ログを見る](../admin/audit.ja.md) |
 | 稼働時間 | テナント管理者 | 稼働時間 | [稼働時間とクラウド費用を見る](../admin/usage.ja.md#稼働時間を見る) |
 | クラウド費用をメンバーごとに（AWS のみ）| テナント管理者 | クラウド費用 | [稼働時間とクラウド費用を見る](../admin/usage.ja.md#クラウド費用を見る) |

@@ -13,15 +13,16 @@ The examples use the Docker Compose `.env` variable names. See [Deployment decis
 
 ## TLS certificate options
 
-These options apply to Docker Compose. ECS and GKE manage certificates separately. By default, Caddy obtains a Let’s Encrypt certificate for the public domain. This requires public DNS and external access to ports 80 and 443.
+These options apply to Docker Compose. ECS and GKE manage certificates separately. Bundled Caddy can obtain a Let’s Encrypt certificate for the public domain. This requires public DNS and external access to ports 80 and 443.
 
 | Condition | Configuration |
 |---|---|
 | Public DNS | Keep `COMPOSE_PROFILES=caddy` and use the default Caddyfile with Let’s Encrypt. |
-| Internal or closed network without public DNS | Use the Caddyfile alternative with a self-signed certificate (`tls internal`). |
+| Internal or closed network without public DNS | Set `COMPOSE_PROFILES=caddy` and enable `tls internal` in the Caddyfile. |
 | Existing TLS-terminating proxy | Set `COMPOSE_PROFILES=` in `.env` and route the proxy to the Control Plane. |
 
 - With `tls internal`, browsers show a certificate warning. Plan how to distribute trust for the internal CA.
+- Keep any other profiles you use in the comma-separated list. For example, use `COMPOSE_PROFILES=caddy,egress` when bundled Caddy handles TLS and the workspace egress proxy is enabled.
 - See `deploy/compose/Caddyfile` and the [Docker Compose prerequisites](compose/install.md#prerequisites).
 
 ## Provisioning modes

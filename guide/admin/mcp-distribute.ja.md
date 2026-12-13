@@ -151,7 +151,7 @@ Google の利用条件とアプリの公開手順については、[Google Works
 
 ## メンバーが MCP カタログから追加できるものを決める
 
-デプロイメントで MCP カタログが有効なら、メンバーは公式の MCP Registry を検索してサーバーを追加できます。リモートごとに [mcporigin](https://mcporigin.dev) の判定がバッジで表示されます（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)）。「**運用 → MCP 配布**」の「**MCP カタログ**」カードで、メンバーが追加できるバッジを選びます。
+デプロイメントで MCP カタログが有効なら、メンバーはデプロイメントで設定されたレジストリを検索してサーバーを追加できます。公式の MCP Registry のリモートには [mcporigin](https://mcporigin.dev) の判定がバッジで表示されます（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)）。「**運用 → MCP 配布**」の「**MCP カタログ**」カードで、メンバーが追加できるバッジを選びます。
 
 | レベル | メンバーが追加できるもの |
 |---|---|

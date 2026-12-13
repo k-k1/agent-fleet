@@ -108,12 +108,15 @@ af start
   optional text-to-speech with VOICEVOX / Zundamon, limitations) see the
   `README.md` bundled inside the tar.
 
-### Cloning private repos (git-provider OAuth)
+### Cloning private repositories
 
-Each user connects their own GitHub / Bitbucket from the Console
-(**⚙ Settings → Git hosting**), and pasting a token works out of the box. To also light up
-the one-click **"Connect via OAuth"** buttons, register your OAuth app **in the
-Console**, under **Tenant settings → Integrations → Git provider OAuth**:
+Connect a personal GitHub, Bitbucket, GitLab, Gitea or Forgejo account under
+**Settings → Git hosting**. GitLab, Gitea and Forgejo use an HTTPS server URL and a
+personal access token. See the guide for required scopes and private certificates.
+[Connect a Git service](https://github.com/k-k1/agent-fleet/blob/main/guide/user/code/connect-git.md)
+
+To enable **Connect via OAuth** for GitHub or Bitbucket, register the app under
+**Tenant settings → Integrations → Integration OAuth apps**.
 
 | Provider | What to enter | Notes |
 |---|---|---|
@@ -165,13 +168,18 @@ the bundle, extracts it, pulls the images and then writes `.env` for you:
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh | bash
 ```
 
-It asks for the Console's DNS name, your IdP client (Google, or an OIDC provider
-such as Entra ID or Okta), the first administrator, who may sign in and the data
-directory. It generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET` (the master key is
-printed once: put it in a vault), fills `DOCKER_GID`, creates `DATA_DIR` owned by
-1000:1000, and offers to run `docker compose up -d` and wait for `/healthz`. It never
-overwrites an existing `.env`. The one thing it cannot do for you is the DNS record and
-the IdP client: have them ready (see the guide's "Prepare a Docker Compose deployment").
+It asks for the Console's DNS name, where HTTPS terminates, your IdP client
+(Google, or an OIDC provider such as Entra ID or Okta), the first administrator,
+who may sign in and the data directory. It generates `AF_MASTER_KEY` and
+`AF_COOKIE_SECRET`, fills `DOCKER_GID`, creates `DATA_DIR` owned by 1000:1000,
+and offers to run `docker compose up -d` and wait for `/healthz`. Store the master
+key in a vault when it is displayed, since it is shown only once. The installer
+preserves any existing `.env`. Prepare the DNS record and IdP client in advance
+using the guide's "Prepare a Docker Compose deployment" page.
+
+Choose bundled Caddy to let the deployment terminate HTTPS. With your own proxy
+or tunnel, choose `external` (`AF_INSTALL_TLS=external` without a terminal) and
+forward requests to `127.0.0.1:8099` on the deployment host.
 
 Without a terminal, give the answers as `AF_INSTALL_*` variables (or a file named by
 `AF_INSTALL_ANSWERS`); the list is in the header of `install-compose.sh` and in the
@@ -258,6 +266,11 @@ their own agent account.
 
 <sub>Screenshots use a demo dataset; the same views in Japanese are in
 [README.ja.md](README.ja.md).</sub>
+
+When the MCP catalog is enabled, members can find and add servers under
+**Settings → MCP servers (used by sessions)** and see mcporigin's verdict on each server's operator.
+Tenant administrators can set member add policy, feature servers and distribute
+servers to the tenant. [MCP catalog guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)
 
 ## Which agent does what
 

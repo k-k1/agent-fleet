@@ -95,6 +95,10 @@ Discarding the queue raises a notification reporting how many messages were drop
 
 Input already received by the agent cannot be recalled by stopping. Whether a mid-handoff stop halts immediately or lets the message take one initial step depends on the agent kind.
 
+### When delivery cannot be confirmed
+
+If a send shows **"Delivery unconfirmed"**, check the conversation for the prompt before pressing **"Send again"**. In a Managed Muse session, a recovered prompt may appear in a discard notice with a similar warning. Check the conversation before using **"Put back"** to prepare a resend.
+
 ### Terminal (CLI) sessions
 
 Terminal sessions follow the CLI's native behavior.
