@@ -1,0 +1,120 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestBookLimitResumeSerializesResends(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, pg bool) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		other := st
+		if !pg {
+			// Each SQLite store has just one connection. Use another store to test the file lock.
+			var path string
+			if err := st.db.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			other, err = OpenSQLite(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+		}
+		at := time.Now().UTC().Add(time.Hour)
+		first := limitResumeTestSchedule("first", at)
+		second := limitResumeTestSchedule("second", at.Add(40*time.Second))
+		ordinary := first
+		ordinary.ID, ordinary.Prompt = "ordinary", "ordinary schedule"
+		if err := st.CreateSchedule(ctx, ordinary); err != nil {
+			t.Fatal(err)
+		}
+
+		type result struct {
+			booking Schedule
+			created bool
+			err     error
+		}
+		matches := func(row Schedule) bool { return row.Prompt == first.Prompt }
+		read, release := make(chan struct{}), make(chan struct{})
+		firstResult, secondResult := make(chan result, 1), make(chan result, 1)
+		go func() {
+			booking, created, err := st.BookLimitResume(ctx, first, func(row Schedule) bool {
+				close(read)
+				<-release
+				return matches(row)
+			})
+			firstResult <- result{booking, created, err}
+		}()
+		select {
+		case <-read:
+		case got := <-firstResult:
+			t.Fatalf("first booking failed before reading the candidate: %+v", got)
+		case <-ctx.Done():
+			close(release)
+			t.Fatal(ctx.Err())
+		}
+		// Start the resend while the first writer has read the candidates but has yet to insert.
+		go func() {
+			booking, created, err := other.BookLimitResume(ctx, second, matches)
+			secondResult <- result{booking, created, err}
+		}()
+		select {
+		case got := <-secondResult:
+			close(release)
+			<-firstResult
+			t.Fatalf("resend finished before the first booking could commit: %+v", got)
+		case <-time.After(100 * time.Millisecond):
+			close(release)
+		}
+		a, b := <-firstResult, <-secondResult
+		if a.err != nil || !a.created || a.booking.ID != first.ID {
+			t.Fatalf("initial booking: %+v", a)
+		}
+		if b.err != nil || b.created || b.booking.ID != first.ID || b.booking.NextRun != second.NextRun {
+			t.Fatalf("resend did not move the first booking: %+v", b)
+		}
+		rows, err := st.ListSchedules(ctx, first.MembershipID)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("want the ordinary schedule and one booking: rows=%+v err=%v", rows, err)
+		}
+		got, ok, err := st.GetSchedule(ctx, first.ID)
+		if err != nil || !ok || got.Spec != second.Spec || got.NextRun != second.NextRun || got.Generation != 1 {
+			t.Fatalf("resend slot was not committed: row=%+v exists=%v err=%v", got, ok, err)
+		}
+	})
+}
+
+func TestMoveLimitResumeTimeRefusesSpentBooking(t *testing.T) {
+	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+		ctx := t.Context()
+		at := time.Now().UTC().Add(time.Hour)
+		old := limitResumeTestSchedule("spent", at)
+		if err := st.CreateSchedule(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		now := NowTS()
+		if ok, err := st.RecordScheduleFire(ctx, old.ID, old.Arm(), now, "fired", "", false, now); err != nil || !ok {
+			t.Fatalf("record fire: updated=%v err=%v", ok, err)
+		}
+		next := at.Add(time.Minute).Format(time.RFC3339)
+		if _, err := moveLimitResumeTime(ctx, st.db, old, next, next, now); !errors.Is(err, ErrLimitResumeDue) {
+			t.Fatalf("move from a stale read: %v", err)
+		}
+		got, ok, err := st.GetSchedule(ctx, old.ID)
+		if err != nil || !ok || got.Enabled || got.NextRun != "" {
+			t.Fatalf("the spent row came back: row=%+v exists=%v err=%v", got, ok, err)
+		}
+	})
+}
+
+func limitResumeTestSchedule(id string, at time.Time) Schedule {
+	slot, now := at.Format(time.RFC3339), NowTS()
+	return Schedule{ID: id, MembershipID: "m1", TenantID: "default",
+		SpecKind: "once", Spec: slot, NextRun: slot, Enabled: true, CreatedAt: now, UpdatedAt: now,
+		SessionMode: "reuse", ReuseTarget: "session", Prompt: "usage-limit resume"}
+}

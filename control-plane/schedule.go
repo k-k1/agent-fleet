@@ -1241,55 +1241,31 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", err.Error()})
 		return
 	}
-	// A live booking for the same session within a few minutes of this instant answers a request
-	// whose reply was lost (the Agent recomputes a near or past reset as "now + 2 minutes", so the
-	// resend can differ by seconds): hand back its id rather than a second live row the Agent could
-	// not track. A lookup that fails creates nothing.
-	rows, lerr := a.store.ListSchedules(r.Context(), mv.MembershipID)
-	if lerr != nil {
-		writeAPIErr(w, internalErr(lerr))
-		return
-	}
-	for _, old := range rows {
-		if !old.Enabled || old.ApprovalPending || old.ReuseTarget != s.ReuseTarget || !schedlimit.IsBooking(old) {
-			continue
-		}
-		if ot, oerr := time.Parse(time.RFC3339, old.Spec); oerr == nil {
-			if d := ot.Sub(at); d < 5*time.Minute && d > -5*time.Minute {
-				// The same booking, asked again or moved by a few minutes: keep its id and set its time
-				// to the one asked for, so the Agent's record of the time and the row agree.
-				if old.Spec != s.Spec {
-					// One conditional write: a booking the scheduler may already hold, or one it has fired,
-					// is neither moved nor answered as live, and no second enabled row is made for it.
-					nowTS := store.NowTS()
-					ok, uerr := a.store.MoveScheduleTime(r.Context(), old.ID, mv.MembershipID, old.Generation, old.Spec, old.NextRun, s.Spec, next, nowTS, nowTS)
-					if uerr != nil {
-						writeAPIErr(w, internalErr(uerr))
-						return
-					}
-					if !ok {
-						writeAPIErr(w, &apiError{http.StatusConflict, "booking_due",
-							"the booking for this session is due or already fired; read it again before booking"})
-						return
-					}
-					old.Spec, old.NextRun, old.UpdatedAt = s.Spec, next, nowTS
-					old.Generation++
-				}
-				writeJSON(w, http.StatusOK, withSchedulerWarning(scheduleToDTO(old)))
-				return
-			}
-		}
-	}
 	s.ID = "sch_" + store.NewID()
 	s.Enabled = true
 	s.NextRun = next
 	s.CreatedAt = store.NowTS()
 	s.UpdatedAt = s.CreatedAt
-	if err := a.store.CreateSchedule(r.Context(), s); err != nil {
+	// The Agent recomputes a near or past reset as "now + 2 minutes". Recover the same id
+	// and update its slot when a lost reply is retried a few seconds later.
+	booking, created, err := a.store.BookLimitResume(r.Context(), s, func(old store.Schedule) bool {
+		ot, err := time.Parse(time.RFC3339, old.Spec)
+		return err == nil && ot.Sub(at).Abs() < 5*time.Minute && schedlimit.IsBooking(old)
+	})
+	if errors.Is(err, store.ErrLimitResumeDue) {
+		writeAPIErr(w, &apiError{http.StatusConflict, "booking_due",
+			"the booking for this session is due or already fired; read it again before booking"})
+		return
+	}
+	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusCreated, withSchedulerWarning(scheduleToDTO(s)))
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, withSchedulerWarning(scheduleToDTO(booking)))
 }
 
 type limitResumeShapeError struct{}
