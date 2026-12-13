@@ -502,34 +502,39 @@ func TestMemoRecipePatchMoveRefreshesHeldReason(t *testing.T) {
 		moveTo("other")
 		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
 		got := moveTo("impl")
-		if row := e.memoRow(m.ID); got.HeldReason != nil || row.HeldReason != "" || row.State != store.MemoStateHeld ||
-			row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
-			t.Errorf("move to a runnable queue should clear the reason and keep it held: %+v", row)
+		if got.HeldReason != nil {
+			t.Errorf("move response should omit the stale reason: %+v", got.HeldReason)
 		}
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "impl", "")
 		if got := moveTo("other"); got.HeldReason == nil || got.HeldReason.Reason != "recipe_invalid" {
 			t.Errorf("move back to an incompatible queue should report the recipe: %+v", got)
 		}
 		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "other")
 		moveTo("impl")
 
-		unrelated := `{"after":"","reason":"deferred","at":"2026-12-01T00:00:00Z"}`
-		if err := e.st.MemoTx(context.Background(), e.members["a"], func(tx store.MemoTxOps) error {
-			row, _, err := tx.GetMemo(m.ID)
-			if err != nil {
-				return err
-			}
-			row.HeldReason = unrelated
-			return tx.WriteMemo(row)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		e.holdRecipeMemo(m.ID, memoRecipeDeferredReason)
 		for _, dest := range []string{"other", "impl"} {
 			moveTo(dest)
-			if row := e.memoRow(m.ID); row.HeldReason != unrelated {
-				t.Errorf("move to %s should preserve the unrelated hold: %+v", dest, row)
-			}
+			assertMemoRecipeHeld(t, e.memoRow(m.ID), dest, memoRecipeDeferredReason)
 		}
 	})
+}
+
+const memoRecipeDeferredReason = `{"after":"","reason":"deferred","at":"2026-12-01T00:00:00Z"}`
+
+func (e *deliveryEnv) holdRecipeMemo(id, reason string) {
+	e.t.Helper()
+	if err := e.st.MemoTx(context.Background(), e.members["a"], func(tx store.MemoTxOps) error {
+		row, _, err := tx.GetMemo(id)
+		if err != nil {
+			return err
+		}
+		row.State, row.ReleaseHash, row.ReleasedAt, row.ReleasedBy = store.MemoStateHeld, "", "", ""
+		row.HeldReason = reason
+		return tx.WriteMemo(row)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func TestMemoRecipeBucketMoveHoldsImmediately(t *testing.T) {
@@ -582,13 +587,22 @@ func TestMemoRecipeBucketMergeRefreshesHeldReason(t *testing.T) {
 		src := e.queueWith("app", "impl", map[string]any{"agentKind": "codex"})
 		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
 
-		rec := e.do("a", "PATCH", "/api/memo-categories/"+src, map[string]any{"name": "other"})
-		if rec.Code != http.StatusOK || decode[memoCategoryDTO](t, rec).ID != dest {
-			t.Fatalf("merge: %d %s", rec.Code, rec.Body.String())
+		mergeInto := func(src, dest, name string) {
+			t.Helper()
+			rec := e.do("a", "PATCH", "/api/memo-categories/"+src, map[string]any{"name": name})
+			if rec.Code != http.StatusOK || decode[memoCategoryDTO](t, rec).ID != dest {
+				t.Fatalf("merge: %d %s", rec.Code, rec.Body.String())
+			}
 		}
-		if row := e.memoRow(m.ID); row.Category != "other" || row.State != store.MemoStateHeld || row.HeldReason != "" {
-			t.Fatalf("merge into a runnable queue should clear the reason and keep it held: %+v", row)
-		}
+		mergeInto(src, dest, "other")
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "other", "")
+
+		deferred := decode[memoDTO](t, e.recipeMemo("app", "other", "deferred", map[string]any{"route": "anthropic-subscription"}))
+		e.holdRecipeMemo(deferred.ID, memoRecipeDeferredReason)
+		codex := e.queueWith("app", "codex", map[string]any{"agentKind": "codex"})
+		mergeInto(dest, codex, "codex")
+		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "codex")
+		assertMemoRecipeHeld(t, e.memoRow(deferred.ID), "codex", memoRecipeDeferredReason)
 	})
 }
 
@@ -620,13 +634,22 @@ func TestMemoRecipeTidyMoveAndUndoRefreshHeldReason(t *testing.T) {
 		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
 
 		out := e.tidyApply(src, store.TidyTriggerManual, []store.Memo{e.memoRow(m.ID)}, []string{dest}, move(m.ID, dest))
-		if row := e.memoRow(m.ID); row.Category != "other" || row.State != store.MemoStateHeld || row.HeldReason != "" {
-			t.Errorf("tidy into a runnable queue should clear the reason and keep it held: %+v", row)
-		}
+		assertMemoRecipeHeld(t, e.memoRow(m.ID), "other", "")
 		if rec := e.undo(out.Run.ID); rec.Code != http.StatusOK {
 			t.Fatalf("undo: %d %s", rec.Code, rec.Body.String())
 		}
 		assertMemoRecipeMoveHold(t, e.memoRow(m.ID), "impl")
+
+		codex := e.queueWith("app", "codex", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "other", map[string]any{"tidy": true, "tidyDestinations": []string{codex}})
+		held := decode[memoDTO](t, e.recipeMemo("app", "other", "held", map[string]any{"route": "anthropic-subscription"}))
+		deferred := decode[memoDTO](t, e.recipeMemo("app", "other", "deferred", map[string]any{"route": "anthropic-subscription"}))
+		e.holdRecipeMemo(held.ID, "")
+		e.holdRecipeMemo(deferred.ID, memoRecipeDeferredReason)
+		e.tidyApply(dest, store.TidyTriggerManual, []store.Memo{e.memoRow(held.ID), e.memoRow(deferred.ID)}, []string{codex},
+			move(held.ID, codex), move(deferred.ID, codex))
+		assertMemoRecipeMoveHold(t, e.memoRow(held.ID), "codex")
+		assertMemoRecipeHeld(t, e.memoRow(deferred.ID), "codex", memoRecipeDeferredReason)
 	})
 }
 
@@ -651,9 +674,17 @@ func TestMemoRecipeTidyUndoMoveHoldsImmediately(t *testing.T) {
 func assertMemoRecipeMoveHold(t *testing.T, row store.Memo, category string) {
 	t.Helper()
 	m := memoToDTO(row)
-	if m.Category != category || m.State != store.MemoStateHeld || m.HeldReason == nil || m.HeldReason.Reason != "recipe_invalid" || m.HeldReason.At == "" ||
-		m.Route != "anthropic-subscription" || row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
-		t.Fatalf("move should retain the recipe and clear approval: %+v", row)
+	if m.HeldReason == nil || m.HeldReason.Reason != "recipe_invalid" || m.HeldReason.At == "" {
+		t.Fatalf("expected a recipe hold: %+v", row)
+	}
+	assertMemoRecipeHeld(t, row, category, row.HeldReason)
+}
+
+func assertMemoRecipeHeld(t *testing.T, row store.Memo, category, rawReason string) {
+	t.Helper()
+	if row.Category != category || row.State != store.MemoStateHeld || row.HeldReason != rawReason ||
+		memorecipe.Of(row).Route != "anthropic-subscription" || row.ReleaseHash != "" || row.ReleasedAt != "" || row.ReleasedBy != "" {
+		t.Fatalf("expected a held recipe in %s with reason %q and no approval: %+v", category, rawReason, row)
 	}
 }
 
