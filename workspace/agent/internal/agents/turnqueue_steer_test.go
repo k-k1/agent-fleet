@@ -24,7 +24,7 @@ func TestReserveSteerDropsStaleEntry(t *testing.T) {
 	}
 }
 
-func TestRetireSteerHidesAcknowledgedReportWhenDeletionFails(t *testing.T) {
+func TestFinishSteerHidesAcknowledgedReportWhenDeletionFails(t *testing.T) {
 	q := newQ(t, LedgerAtAccept)
 	q.Accept(peer("selected"))
 	q.Accept(peer("waiting"))
@@ -32,7 +32,7 @@ func TestRetireSteerHidesAcknowledgedReportWhenDeletionFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	parked := heldFile(q.name, "selected") + unconfirmedSteerExt
-	err := retireSteer(parked, func(path string) error {
+	err := q.finishSteer("selected", true, false, func(path string) error {
 		if path != parked {
 			t.Fatalf("removed %q, want parked report %q", path, parked)
 		}
@@ -41,6 +41,8 @@ func TestRetireSteerHidesAcknowledgedReportWhenDeletionFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retire acknowledged report = %v", err)
 	}
+	sameIDs(t, "live queue", q.Items(), "waiting")
+	sameIDs(t, "live unconfirmed", q.UnconfirmedSteers())
 	fresh := NewTurnQueue(q.name, nil, LedgerAtAccept)
 	fresh.adoptHeld()
 	sameIDs(t, "queue after restart", fresh.Items(), "waiting")

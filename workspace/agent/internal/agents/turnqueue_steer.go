@@ -59,6 +59,10 @@ func (q *TurnQueue) ReserveSteer(id string, eligible func(TurnInput) bool) (Turn
 // FinishSteer restores a refused report in place, keeps an ambiguous handoff parked, and
 // retires an acknowledged handoff. The rest of the queue can drain in each case.
 func (q *TurnQueue) FinishSteer(id string, accepted, refused bool) error {
+	return q.finishSteer(id, accepted, refused, os.Remove)
+}
+
+func (q *TurnQueue) finishSteer(id string, accepted, refused bool, remove func(string) error) error {
 	path := heldFile(q.name, id)
 	parked := path + unconfirmedSteerExt
 	q.steering = ""
@@ -71,13 +75,10 @@ func (q *TurnQueue) FinishSteer(id string, accepted, refused bool) error {
 	}
 	q.dropQueued(id)
 	q.maybeEndEpisode()
-	if accepted {
-		return retireSteer(parked, os.Remove)
+	if !accepted {
+		return nil
 	}
-	return nil
-}
 
-func retireSteer(parked string, remove func(string) error) error {
 	err := remove(parked)
 	if err == nil || os.IsNotExist(err) {
 		return nil
