@@ -45,6 +45,12 @@ class DeployDecisionTests(unittest.TestCase):
             'variable "optional_inline" { default = null }\n'
             'variable "optional_with_comment" { // This input has a default.\n'
             '  default = ""\n}\n'
+            'variable "optional_with_comment_markers" {\n'
+            '  description = "Markers such as \\"/*\\" and # are literal here."\n'
+            '  default = null /* This comment comes after a real default. */\n}\n'
+            'variable "optional_with_interpolation" {\n'
+            '  description = "The interpolated marker ${"/*"} is literal here."\n'
+            '  default = null /* This comment also comes after a real default. */\n}\n'
             'variable "optional_object" {\n  default = {\n    key = false\n  }\n}\n',
         )
 
@@ -80,18 +86,71 @@ class DeployDecisionTests(unittest.TestCase):
                 'variable "with_slash_comment" { // The operator supplies this.\n  type = string\n}\n',
                 "with_slash_comment",
             ),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_heredoc" {\n'
+                '  description = <<DECISION\n'
+                '  default = "example"\n'
+                '  DECISION\n'
+                '  type = string\n}\n',
+                "with_heredoc",
+            ),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_block_comment" { /* The operator supplies this. */\n'
+                '  type = string\n}\n',
+                "with_block_comment",
+            ),
+            (
+                check.GKE_VARIABLES,
+                'variable "with_multiline_comment" { /*\n'
+                '  default = "example"\n}\n'
+                'variable "example_only" { type = string }\n*/\n'
+                '  type = string\n}\n',
+                "with_multiline_comment",
+            ),
         ):
             with self.subTest(source=source, knob=knob):
                 target = self.root / source
                 original = target.read_text() if target.exists() else None
                 self.write(source, (original or "") + addition)
                 errors = self.errors()
-                self.assertEqual(len(errors), 2)
-                self.assertTrue(all(f"{source} are missing from the table -> {knob}" in e for e in errors))
                 if original is None:
                     target.unlink()
                 else:
                     self.write(source, original)
+                self.assertEqual(len(errors), 2)
+                self.assertTrue(all(f"{source} are missing from the table -> {knob}" in e for e in errors))
+
+    def test_gke_heredoc_boundaries_leave_real_defaults_visible(self):
+        self.write(
+            check.GKE_VARIABLES,
+            'variable "optional_description" {\n'
+            '  description = <<-EXAMPLE-TEXT\n'
+            '  EXAMPLE-TEXT-more\n'
+            '}\n'
+            'variable "example_only" { type = string }\n'
+            '  EXAMPLE-TEXT\n'
+            '  default = ""\n}\n'
+            'variable "optional_default" {\n'
+            '  default = <<VALUE\n'
+            'example\n'
+            'VALUE\n}\n'
+            'variable "after_heredocs" { type = string }\n',
+        )
+        self.assertEqual(self.errors(), [
+            f"{table}: required inputs from {check.GKE_VARIABLES} are missing from the table -> "
+            "after_heredocs (add them to a decision row or DEPLOY_DECISION_ALLOWLIST)"
+            for table in (self.en, self.ja)
+        ])
+
+    def test_gke_block_comments_leave_real_default_visible(self):
+        self.write(
+            check.GKE_VARIABLES,
+            'variable "optional_with_leading_comments" { /* Opening comment. */\n'
+            '  /* First. */ /* Second. */ default /* Before equals. */ = null\n}\n',
+        )
+        self.assertEqual(self.errors(), [])
 
     def test_missing_ja_choice_is_not_covered_by_prose_or_the_wrong_column(self):
         self.write(

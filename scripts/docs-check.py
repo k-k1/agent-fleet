@@ -1242,12 +1242,55 @@ def required_cfn_parameters(body: str) -> set[str]:
     }
 
 
+def mask_gke_literals_and_comments(body: str) -> str:
+    """Hide heredoc bodies and block comments from the line-based Terraform check."""
+    block_comment = r'/\*[\s\S]*?\*/'
+    code = re.compile(
+        rf'^(?P<indent>[ \t]*)(?:{block_comment}[ \t]*)+'
+        rf'|(?:#|//)[^\n]*|(?P<comment>{block_comment})'
+        r'|<<-?(?P<delimiter>\S+)\n[\s\S]*?^[ \t]*(?P=delimiter)[ \t]*$|["{}]',
+        re.MULTILINE,
+    )
+    quoted = re.compile(r'\\.|(?:\$\$|%%)\{|[$%]\{|"')
+    masked = []
+    scopes: list[str] = []
+    pos = kept = 0
+    while True:
+        in_string = bool(scopes and scopes[-1] == '"')
+        token = (quoted if in_string else code).search(body, pos)
+        if token is None:
+            break
+        pos = token.end()
+        if scopes and token[0] == scopes[-1]:
+            scopes.pop()
+        elif in_string:
+            # Inner quotes in a template expression do not end the outer string.
+            if token[0] in ("${", "%{"):
+                scopes.append("}")
+        elif token[0] == '"':
+            scopes.append('"')
+        elif scopes and token[0] == "{":
+            scopes.append("}")
+        elif not scopes and token.lastgroup is not None:
+            masked.append(body[kept:token.start()])
+            if token.lastgroup == "delimiter":
+                # A heredoc still counts as the value of the attribute that introduced it.
+                masked.append('""')
+            else:
+                # Keep the original indentation when comments precede an attribute.
+                indent = token["indent"]
+                masked.append(" " if indent is None else indent)
+            kept = pos
+    masked.append(body[kept:])
+    return "".join(masked)
+
+
 def required_gke_variables(body: str) -> set[str]:
     """Read defaults at variable-block depth in the terraform fmt layout."""
     variables = re.findall(
         r'(?m)^variable[ \t]+"([^"\n]+)"[ \t]*\{'
         r'(?:[ \t]*(?:(?:#|//)[^\n]*)?\n([\s\S]*?)^}|([^\n]*)\})',
-        body,
+        mask_gke_literals_and_comments(body),
     )
     return {
         name for name, block, inline in variables
