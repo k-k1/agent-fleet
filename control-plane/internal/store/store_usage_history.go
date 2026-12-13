@@ -92,8 +92,8 @@ type UsageHistoryStore interface {
 	// EndOpenLaunch closes the membership's open launch at `at` (clamped to between its last
 	// seen time and now is the caller's job) and reports whether one was open.
 	EndOpenLaunch(ctx context.Context, membershipID string, at int64) (Launch, bool, error)
-	// InferLaunchStop closes launches at their own last sighting if both predate the observation
-	// and no lifecycle operation holds the membership's lease.
+	// InferLaunchStop marks launches as inferred stops at their own last sighting if both predate
+	// the observation and no lifecycle operation holds the membership's lease.
 	InferLaunchStop(ctx context.Context, membershipID string, observedAt time.Time) (bool, error)
 	// FoldRunning adds the seconds of every launch of the membership that have not been counted
 	// yet to member_usage_daily, split at UTC midnights, and advances each launch's cursor. It
@@ -101,12 +101,9 @@ type UsageHistoryStore interface {
 	FoldRunning(ctx context.Context, membershipID string) error
 	// GetLaunch reads one launch.
 	GetLaunch(ctx context.Context, id string) (Launch, bool, error)
-	// ReopenLaunch reopens the membership's newest launch, and reports whether it did, when no
-	// launch of the membership is open and the newest one was closed at its own last sighting
-	// (which is where a stop the sampler inferred closes it) at or after closedSince. The launch
-	// must also have started, and been closed, before observedAt, the moment the "running" that
-	// asks for this was read: a stop or a launch after that is something the reading cannot
-	// contradict.
+	// ReopenLaunch reopens the membership's newest launch if none is open and its stop was
+	// inferred by the sampler at or after closedSince. The launch must have started and stopped
+	// before observedAt: a running observation cannot contradict a later launch or stop.
 	ReopenLaunch(ctx context.Context, membershipID string, observedAt, closedSince int64) (Launch, bool, error)
 	// OverrideRunningSecs is how many seconds of [from, to) the membership's launches with the
 	// given override ran, each launch up to its End. It reads the launches, not the day rows, so
@@ -189,7 +186,7 @@ func (s *SQL) BeginLaunch(ctx context.Context, l Launch) error {
 	// The old launch ends where it was last seen. Its seconds up to there are folded by the
 	// caller's FoldRunning, which reads the closed row.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE workspace_launch SET stopped_at = last_seen_at
+		`UPDATE workspace_launch SET stopped_at = last_seen_at, stop_inferred = 0
 		 WHERE membership_id=? AND stopped_at IS NULL`, l.MembershipID); err != nil {
 		return err
 	}
@@ -323,9 +320,9 @@ func (s *SQL) ReopenLaunch(ctx context.Context, membershipID string, observedAt,
 	}
 	defer tx.Rollback()
 	l, err := scanLaunch(tx.QueryRowContext(ctx,
-		`UPDATE workspace_launch SET stopped_at = NULL
+		`UPDATE workspace_launch SET stopped_at = NULL, stop_inferred = 0
 		 WHERE id = (SELECT id FROM workspace_launch WHERE membership_id=? ORDER BY started_at DESC, id DESC LIMIT 1)
-		   AND stopped_at IS NOT NULL AND stopped_at = last_seen_at AND stopped_at >= ?
+		   AND stop_inferred = 1 AND stopped_at = last_seen_at AND stopped_at >= ?
 		   AND started_at < ? AND stopped_at < ?
 		   AND NOT EXISTS (SELECT 1 FROM workspace_launch o WHERE o.membership_id=? AND o.stopped_at IS NULL)
 		 RETURNING `+launchCols,
@@ -363,7 +360,8 @@ func (s *SQL) EndOpenLaunch(ctx context.Context, membershipID string, at int64) 
 	// Older Postgres writers could leave duplicates open. Close all of them so they no longer
 	// grow the running total.
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE workspace_launch SET stopped_at = CASE WHEN last_seen_at > ? THEN last_seen_at ELSE ? END
+		`UPDATE workspace_launch SET stopped_at = CASE WHEN last_seen_at > ? THEN last_seen_at ELSE ? END,
+		   stop_inferred = 0
 		 WHERE membership_id=? AND stopped_at IS NULL`, at, at, membershipID)
 	if err != nil {
 		return Launch{}, false, err
@@ -379,7 +377,7 @@ func (s *SQL) InferLaunchStop(ctx context.Context, membershipID string, observed
 	// Match the observation cutoff in the UPDATE itself. A Start or a newer running sighting
 	// can land between the probe and this write.
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE workspace_launch SET stopped_at = last_seen_at
+		`UPDATE workspace_launch SET stopped_at = last_seen_at, stop_inferred = 1
 		 WHERE membership_id=? AND stopped_at IS NULL AND started_at < ? AND last_seen_at < ?
 		   AND NOT EXISTS (SELECT 1 FROM session_share_owner_lease WHERE owner_membership_id=? AND expires_at>?)`,
 		membershipID, observedAt.Unix(), observedAt.Unix(), membershipID, ownerLeaseTS(observedAt))

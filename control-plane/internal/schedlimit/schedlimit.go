@@ -12,8 +12,6 @@
 package schedlimit
 
 import (
-	"context"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -114,24 +112,20 @@ func IsShape(s store.Schedule) bool {
 // a marked row without clearing its kind, so the fixed configuration must still be present.
 // Rows written without provenance keep the previous shape check.
 func IsBooking(s store.Schedule) bool {
-	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy) && hasBookingShape(s)
+	return (s.ManagedKind == store.ScheduleKindLimitResume || s.ManagedKind == store.ScheduleKindLegacy ||
+		s.ManagedKind == store.ScheduleKindLimitResumeHeld) && hasBookingShape(s)
 }
 
 func hasBookingShape(s store.Schedule) bool {
 	return IsShape(s) && (s.SpecLabel == Label("ja", s.ReuseTarget) || s.SpecLabel == Label("en", s.ReuseTarget))
 }
 
-// HeldStore is the part of the schedule store needed to recover old bookings.
-type HeldStore interface {
-	ListHeldLegacyOnceSchedules(context.Context) ([]store.Schedule, error)
-	ReleaseHeldLimitResume(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error)
-	DeleteHeldSchedule(ctx context.Context, id, membershipID string, generation int) (bool, error)
-}
-
-// HeldBookingTime matches untouched rows from old writers. New generic writes explicitly have
-// no managed kind. A matching row from an old writer is indistinguishable from its fixed booking.
+// HeldBookingTime matches untouched rows from old writers, including rows marked ambiguous by
+// recovery. A subsequent member edit changes the generation and takes the row out of recovery.
 func HeldBookingTime(s store.Schedule, now time.Time) (time.Time, bool) {
-	if !s.ApprovalPending || s.ManagedKind != store.ScheduleKindLegacy || s.Generation != 0 ||
+	untouched := (s.ManagedKind == store.ScheduleKindLegacy && s.Generation == 0) ||
+		(s.ManagedKind == store.ScheduleKindLimitResumeHeld && s.Generation == 1)
+	if !s.ApprovalPending || !untouched ||
 		!hasBookingShape(s) || !slices.Contains(Prompts[prefixedPrompts:], strings.TrimSpace(s.Prompt)) ||
 		s.UpdatedAt != s.CreatedAt || !s.Enabled || s.NextRun != s.Spec || s.ManualFirePending || s.HeldByRemoval ||
 		s.DeliverTo != "" || s.ShowInSessions || s.ReuseSession != "" || s.LastRun != "" || s.LastStatus != "" {
@@ -140,44 +134,4 @@ func HeldBookingTime(s store.Schedule, now time.Time) (time.Time, bool) {
 	created, cerr := time.Parse(time.RFC3339, s.CreatedAt)
 	at, aerr := time.Parse(time.RFC3339, s.Spec)
 	return at, cerr == nil && aerr == nil && !created.After(now) && !at.Before(created) && !at.After(created.Add(MaxAhead))
-}
-
-// ReleaseHeld reconciles on every scheduler tick because older CPs can keep writing held
-// bookings after startup. A booking still inside the scheduler's retry window keeps its
-// original slot. Expired bookings are removed. Both writes check the version read so any
-// concurrent edit, approval or second reconciler leaves the newer row alone.
-func ReleaseHeld(ctx context.Context, st HeldStore, now time.Time, grace time.Duration) (released, removed int, err error) {
-	rows, err := st.ListHeldLegacyOnceSchedules(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	expired := now.Add(-grace)
-	updatedAt := now.UTC().Format(time.RFC3339)
-	for _, s := range rows {
-		at, candidate := HeldBookingTime(s, now)
-		if !candidate {
-			continue
-		}
-		if !at.After(expired) {
-			ok, derr := st.DeleteHeldSchedule(ctx, s.ID, s.MembershipID, s.Generation)
-			if derr != nil {
-				return released, removed, derr
-			}
-			if ok {
-				removed++
-			}
-			continue
-		}
-		ok, aerr := st.ReleaseHeldLimitResume(ctx, s.ID, s.MembershipID, s.Generation, s.NextRun, updatedAt)
-		if aerr != nil {
-			return released, removed, aerr
-		}
-		if ok {
-			released++
-		}
-	}
-	if released+removed > 0 {
-		log.Printf("schedules: released %d and removed %d held usage-limit resume(s)", released, removed)
-	}
-	return released, removed, nil
 }

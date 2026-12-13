@@ -232,6 +232,20 @@ slot or removes them once the scheduler's retry window has elapsed. A dedicated 
 whose slot is still ahead reuses its ID and releases it in the booking transaction. These writes check the row's
 generation. Current generic writes carry distinct provenance and remain held for member approval.
 
+When two or more eligible holds for the same membership and session have overlapping reset slots
+(less than five minutes apart, the same window as a booking retry), the CP leaves them held and
+records that they need a pending ID. The scheduler asks the running Agent for the ID in its saved
+limit episode. If the reported booking is inside the automatic retry window, the CP arms that
+booking at its original slot and removes the duplicates in the same transaction. Without a match,
+the rows stay held through expiry and restarts for the member to resolve in the Console. A member
+can choose one to approve and remove the others. If the slot has passed, the member can move the
+chosen booking to a future time before approval. An ambiguous booking retry cannot select a hold
+or arm a new booking for that window.
+
+During a rollout, an older CP may still process a booking retry or member edit using the previous
+rules. Apply the recovery guarantee once all CP instances that handle scheduling and booking
+writes run the new version.
+
 The CP stores the unprefixed wording for new bookings and sends it for previously prefixed bookings too, so an Agent
 rolled back to before notice prefixes can still recognise a resume. The current Agent matches the scheduled input's ID
 to its pending booking, adds `[agent-fleet:notice kind=limit-resume reply=none]` to the session input and uses the same

@@ -780,6 +780,20 @@ func currentRateLimitEpisode(m session.Meta, now time.Time) (rateLimitState, str
 	return st, agents.StateLimited
 }
 
+// pendingLimitResumeID is the saved booking for the episode, regardless of pane liveness.
+// Recovery can still use it just after the reset, when the limit probe may already be clear.
+func pendingLimitResumeID(m session.Meta, now time.Time) string {
+	if m.Archived || isRetired(m) || m.Moving != "" || m.MovedTo != "" {
+		return ""
+	}
+	st, ok := RateLimitStates.Read(m.Name)
+	if !ok || st.ScheduleID == "" || st.Spend || st.Unlanded != "" || st.FiredDuringMove == st.ScheduleID ||
+		episodeStale(st, now) || agentSawTurnSince(m, st) {
+		return ""
+	}
+	return st.ScheduleID
+}
+
 // futureInstant passes an RFC3339 instant through only while it is still ahead of now.
 func futureInstant(iso string, now time.Time) string {
 	t, err := time.Parse(time.RFC3339, iso)

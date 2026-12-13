@@ -167,7 +167,8 @@ type scheduler struct {
 	gateStore  schedGateStore
 	gateRunner schedGateRunner
 	// queue is the message queues' work (memo_delivery.go). Unset, the tick does none.
-	queue memoQueueTick
+	queue                memoQueueTick
+	pendingLimitResumeID func(context.Context, string, string) string
 }
 
 func newScheduler(st scheduleStore, firer scheduleFirer, interval time.Duration) *scheduler {
@@ -223,7 +224,7 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 			_, wakes = sc.queue.dispatch(ctx, now, 0)
 		}
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow, sc.pendingLimitResumeID); err != nil {
 		log.Printf("scheduler: release held usage-limit resumes: %v", err)
 	}
 	due, err := sc.store.ListDueSchedules(ctx, now.Format(time.RFC3339))
