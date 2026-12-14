@@ -326,14 +326,17 @@ describe("CodexSavedDefaultHint", () => {
     expect(checks()).toEqual([]);
   });
 
-  it("sends no checked read for a location left even when its answer lands before the old effect is cleaned up", async () => {
+  // The old answer is opened from a layout effect of the next render: after its commit, before
+  // React runs the old effect's cleanup, which outside act is a later task.
+  it.each([
+    ["moves to another location", true, ["api/codex/launch-defaults?repo=new&check=1"]],
+    ["is closed", false, []],
+  ] as const)("sends no checked read for a question left when the dialog %s, before the old effect is cleaned up", async (_name, stays, want) => {
     const checks = () => api.mock.calls.map(([p]) => p).filter((p) => p.includes("check=1"));
     const g = deferred();
     gate = g.p;
     await show("", "", { repo: "old" });
     gate = null;
-    // Opened from a layout effect of the new render: after its commit, before React runs the old
-    // effect's cleanup, which outside act is a later task.
     function OpenAtCommit() {
       useLayoutEffect(() => g.open(), []);
       return null;
@@ -343,7 +346,7 @@ describe("CodexSavedDefaultHint", () => {
     try {
       root.render(
         <>
-          <CodexSavedDefaultHint kind="codex" model="" effort="" at={{ repo: "new" }} />
+          {stays && <CodexSavedDefaultHint kind="codex" model="" effort="" at={{ repo: "new" }} />}
           <OpenAtCommit />
         </>,
       );
@@ -352,7 +355,7 @@ describe("CodexSavedDefaultHint", () => {
       env.IS_REACT_ACT_ENVIRONMENT = true;
     }
     await flush();
-    expect(checks()).toEqual(["api/codex/launch-defaults?repo=new&check=1"]);
+    expect(checks()).toEqual(want);
   });
 
   it("judges the project's pin, not the saved value it overrides", async () => {

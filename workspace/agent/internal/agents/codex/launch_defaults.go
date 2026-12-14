@@ -145,7 +145,8 @@ func SavedLaunchDefaults() (model, effort string, err error) {
 }
 
 // readUserDefaults also returns when the file it read was last written, taken from the same open
-// file after reading it, so the date always covers the content.
+// file after reading it, so the date always covers the content. The date is zero when it cannot be
+// read; only the catalog verdict needs it.
 func readUserDefaults() (doc map[string]any, model, effort string, written time.Time, err error) {
 	f, err := os.Open(codexConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -159,11 +160,9 @@ func readUserDefaults() (doc map[string]any, model, effort string, written time.
 	if err != nil {
 		return nil, "", "", time.Time{}, err
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, "", "", time.Time{}, err
+	if fi, err := statConfig(f); err == nil {
+		written = fi.ModTime()
 	}
-	written = fi.ModTime()
 	if toml.Unmarshal(b, &doc) != nil {
 		return nil, "", "", time.Time{}, errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
 	}
@@ -186,6 +185,9 @@ func readUserDefaults() (doc map[string]any, model, effort string, written time.
 	}
 	return doc, model, effort, written, nil
 }
+
+// statConfig is the date lookup readUserDefaults makes on the file it read. A test hook.
+var statConfig = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
 
 // launchDefaultsBody is GET /codex/launch-defaults: what Codex's config holds for a new session
 // left on Default, so the launch dialog can name it before the launch rather than the first reply
@@ -266,7 +268,7 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		if snap, ok := FreshCatalog(r.Context()); ok {
 			// A model saved after the fetch may be one the fetch could not know yet; the user
 			// layer's file dates that save. A project's pin has no such date here: #6284.
-			if !written.After(snap.FetchedAt) {
+			if !written.IsZero() && !written.After(snap.FetchedAt) {
 				body.ModelCatalog = judgeModel(body.Model, snap)
 			}
 			body.ProjectModelCatalog = judgeModel(body.ProjectModel, snap)

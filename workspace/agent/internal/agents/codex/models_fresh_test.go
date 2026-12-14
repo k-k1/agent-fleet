@@ -308,13 +308,30 @@ func TestLaunchDefaultsCheckJudgesEachNamedModel(t *testing.T) {
 		}
 		return servesCache()
 	}
-	if body := launchAnswer(t, check); body.Model != "gpt-brand-new" || body.ModelCatalog != nil {
+	if body := launchAnswer(t, check); body.Model != "gpt-brand-new" || body.ModelCatalog != nil || body.ProjectModelCatalog == nil {
 		t.Fatalf("model read before the link moved = %+v / %s", body, verdict(body.ModelCatalog))
+	}
+	if target, err := os.Readlink(cfg); err != nil || target != older {
+		t.Fatalf("the link was not moved: %q %v", target, err)
 	}
 	catalogCommand = func(context.Context) ([]byte, error) { calls.Add(1); return servesCache() }
 	_ = os.Remove(cfg)
 	user("gpt-gone")
 	fetch(time.Now())
+
+	// A date that cannot be read costs the user layer its verdict, not the answer.
+	prevStat := statConfig
+	statConfig = func(*os.File) (os.FileInfo, error) { return nil, errors.New("EIO") }
+	for _, q := range []url.Values{{"repo": {"app"}}, check} {
+		body := launchAnswer(t, q)
+		if body.Model != "gpt-gone" || body.ModelCatalog != nil {
+			t.Fatalf("%s with no date = %+v / %s", q.Encode(), body, verdict(body.ModelCatalog))
+		}
+		if q.Get("check") == "1" && body.ProjectModelCatalog == nil {
+			t.Fatalf("project verdict lost with the user date = %+v", body)
+		}
+	}
+	statConfig = prevStat
 
 	// Only the layer that names a model gets a verdict.
 	if err := os.Remove(filepath.Join(repo, ".codex", "config.toml")); err != nil {

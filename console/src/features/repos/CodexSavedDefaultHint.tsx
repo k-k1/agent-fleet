@@ -117,9 +117,12 @@ function useAnswer<T>(key: string, ask: (early: (value: T) => boolean) => Promis
   const [held, setHeld] = useState<{ key: string; value: T } | null>(null);
   // Set at commit: an effect's cleanup runs later, so `alive` alone still says true for a question
   // the screen has already left.
-  const committed = useRef(key);
+  const committed = useRef<string | null>(key);
   useLayoutEffect(() => {
     committed.current = key;
+    return () => {
+      committed.current = null;
+    };
   }, [key]);
   useEffect(() => {
     let alive = true;
