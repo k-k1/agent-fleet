@@ -131,8 +131,11 @@ func agentMemPromoteGit(ctx context.Context, args ...string) ([]byte, error) {
 // matches the files read under the same lock; "" when there is no history. An error means git
 // could not say which.
 func agentMemPromoteHead(ctx context.Context) (string, error) {
-	if _, err := os.Stat(memoryRepoDir()); err != nil {
+	switch _, err := os.Stat(memoryRepoDir()); {
+	case errors.Is(err, os.ErrNotExist):
 		return "", nil
+	case err != nil:
+		return "", err
 	}
 	out, err := agentMemPromoteGit(ctx, "rev-parse", "--verify", "--quiet", memoryBranch+"^{commit}")
 	var ee *exec.ExitError

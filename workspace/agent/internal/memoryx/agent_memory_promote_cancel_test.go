@@ -160,12 +160,41 @@ func TestAgentMemoryPromoteHistoryReadTimedOut(t *testing.T) {
 		t.Setenv("PROMOTE_HANG", pattern)
 		t.Setenv("PROMOTE_NTH", "1")
 		t.Setenv("PROMOTE_COUNT", filepath.Join(t.TempDir(), "count"))
-		t.Setenv("PROMOTE_HUNG", filepath.Join(t.TempDir(), "hung"))
+		hung := filepath.Join(t.TempDir(), "hung")
+		t.Setenv("PROMOTE_HUNG", hung)
+		start := time.Now()
 		w := promoteGet(t, "project="+a.Project.ID)
+		// The named read is the one that hung, and its own bound ended it, not the shim's sleep.
+		if b, _ := os.ReadFile(hung); len(b) == 0 {
+			t.Errorf("git %q was never run", pattern)
+		}
+		if d := time.Since(start); d > 45*time.Second {
+			t.Errorf("%s: the read was not bounded (%s)", pattern, d)
+		}
 		want := memorypromote.RuleUnpublished + "=" + agentMemPromoteUnread
 		if got := strings.Join(promoteHeldRules(w, "release-steps"), ";"); got != want {
 			t.Errorf("%s timed out: %q, candidates %v", pattern, got, promoteNames(w))
 		}
+	}
+}
+
+// A store history that cannot be looked at is unread too, not a history that does not exist.
+func TestAgentMemoryPromoteHistoryNotReadable(t *testing.T) {
+	_, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	// A link to itself: stat fails with something other than "not there".
+	dir := memoryRepoDir()
+	if err := os.Rename(dir, dir+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	w := promoteGet(t, "project="+a.Project.ID)
+	want := memorypromote.RuleUnpublished + "=" + agentMemPromoteUnread
+	if got := strings.Join(promoteHeldRules(w, "release-steps"), ";"); got != want {
+		t.Fatalf("%q, candidates %v", got, promoteNames(w))
 	}
 }
 
@@ -206,7 +235,8 @@ func TestAgentMemoryLintRepoStopsWithItsContext(t *testing.T) {
 }
 
 // pre-commit may be a link to a script outside the hooks directory: the answer names neither the
-// script's path nor the directories above it.
+// script's path nor the directories above it, also when a link on the way is switched while the
+// hook runs.
 func TestAgentMemoryPromoteProposalScrubsALinkedHook(t *testing.T) {
 	clone, a, b := promoteRepo(t)
 	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
@@ -215,37 +245,58 @@ func TestAgentMemoryPromoteProposalScrubsALinkedHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One target outside every other scrubbed path, one under the home directory.
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(clone, ".githooks", "pre-commit")
-	for _, dir := range []string{filepath.Join(outside, "private-layout"), filepath.Join(home, "private-layout")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	hooks := filepath.Join(clone, ".githooks")
+	link := filepath.Join(hooks, "pre-commit")
+	// One target outside every other scrubbed path, one under the home directory; the link's own
+	// text absolute, then relative.
+	for _, c := range []struct {
+		dir      string
+		relative bool
+	}{
+		{filepath.Join(outside, "private-layout"), false},
+		{filepath.Join(home, "private-layout"), false},
+		{filepath.Join(outside, "private-layout-rel"), true},
+	} {
+		// The link names the script through a linked directory, as a "current" release link does;
+		// the hook switches that link to v2 while it runs.
+		echo := "echo \"refused by $real via $(readlink \"$0\")\" >&2\n"
+		want := "refused by <hook> via <hook>\nnow <hook>"
+		if c.relative {
+			// A relative link text is no local path of its own, so it is not asked for.
+			echo, want = "echo \"refused by $real\" >&2\n", "refused by <hook>\nnow <hook>"
+		}
+		script := "#!/bin/sh\nreal=$(realpath \"$0\")\n" + echo +
+			"ln -sfn v2 \"$(dirname \"$real\")/../current\"\necho \"now $(realpath \"$0\")\" >&2\nexit 1\n"
+		for _, v := range []string{"v1", "v2"} {
+			if err := os.MkdirAll(filepath.Join(c.dir, v), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(c.dir, v, "scan.sh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("v1", filepath.Join(c.dir, "current")); err != nil {
 			t.Fatal(err)
 		}
-		// The link names the script through a linked directory, as a "current" release link does, so
-		// its own text and its resolved form differ.
-		script := filepath.Join(dir, "current", "scan.sh")
-		if err := os.MkdirAll(filepath.Join(dir, "v1"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("v1", filepath.Join(dir, "current")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"refused by $(realpath \"$0\") via $(readlink \"$0\")\" >&2\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
+		target := filepath.Join(c.dir, "current", "scan.sh")
+		if c.relative {
+			if target, err = filepath.Rel(hooks, target); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(script, link); err != nil {
+		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
 		code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
-		if code != http.StatusOK || w.Scans.PreCommit.Output != "refused by <hook> via <hook>" || strings.Contains(raw, "private-layout") {
-			t.Fatalf("%s: %d %s", dir, code, raw)
+		if code != http.StatusOK || w.Scans.PreCommit.Output != want || strings.Contains(raw, "private-layout") {
+			t.Errorf("%s: %d %s", c.dir, code, raw)
 		}
 	}
 }

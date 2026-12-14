@@ -362,16 +362,20 @@ func agentMemProposeHooks(ctx context.Context, root, tmp string) (hook, shown st
 // home directory.
 func agentMemProposeScrub(s string, paths map[string]string) string {
 	// "hook" goes first: it names a file, so it must be replaced before a directory above it is.
-	for _, k := range []string{"hook", "clone", "tmp", "hooks", "root", "home"} {
+	for _, k := range []string{"hook", "hooklink", "clone", "tmp", "hooks", "root", "home"} {
 		p := paths[k]
 		if p == "" || p == "/" {
 			continue
 		}
+		label := "<" + k + ">"
+		if k == "hooklink" {
+			label = "<hook>"
+		}
 		// A hook that prints realpath "$0" shows the path with its links resolved.
 		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
-			s = strings.ReplaceAll(s, real, "<"+k+">")
+			s = strings.ReplaceAll(s, real, label)
 		}
-		s = strings.ReplaceAll(s, p, "<"+k+">")
+		s = strings.ReplaceAll(s, p, label)
 	}
 	return s
 }
@@ -512,13 +516,15 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 	hooksDir := strings.TrimSuffix(hook, "/pre-commit")
 	paths := map[string]string{"clone": clone, "tmp": tmp, "hooks": hooksDir, "root": root, "home": home}
 	// pre-commit may itself be a link to a script anywhere, which the hook's directory does not
-	// cover: `realpath "$0"` names the script, `readlink "$0"` the link's own text. An absolute text
-	// is scrubbed along with what it resolves to.
-	if target, err := os.Readlink(hook); err == nil {
-		if !filepath.IsAbs(target) {
-			target, err = filepath.EvalSymlinks(hook)
+	// cover. The script is resolved now, before the hook runs, so a link switched while it runs
+	// (a "current" release link) cannot leave the path it printed unscrubbed; the link's own
+	// target ("hooklink") is what `readlink "$0"` prints and is resolved again by the scrub.
+	if link, err := os.Readlink(hook); err == nil {
+		if !filepath.IsAbs(link) {
+			link = hooksDir + "/" + link
 		}
-		if err == nil {
+		paths["hooklink"] = link
+		if target, err := filepath.EvalSymlinks(hook); err == nil {
 			paths["hook"] = target
 		}
 	}
