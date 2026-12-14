@@ -306,6 +306,13 @@ export function composerKeys({
     if (histSearch.handleKeyDown(e)) return; // Ctrl+R opens the history search
     if (skillPicker.handleKeyDown(e)) return; // while the skill picker is open it takes ↑↓/Enter/Tab/Esc
     if (suggest.handleKeyDown(e)) return; // Tab: enter the chip row / cycle completions
+    // A Tab nothing above used would move focus to the next control — the mode toggle — and the
+    // typing that follows goes nowhere, so keep it in the input. Shift+Tab stays native: it is the
+    // keyboard's way out of the textarea.
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      return;
+    }
     // Scroll the transcript without leaving the composer: Ctrl/⌘+↑/↓ nudges, PageUp/PageDown
     // (and Ctrl/⌘+[ / ]) page, Ctrl/⌘+End snaps to the newest turn and re-arms auto-follow.
     // Checked before history recall so the modified arrows don't get swallowed by the ↑/↓
