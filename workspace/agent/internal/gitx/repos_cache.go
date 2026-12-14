@@ -241,6 +241,10 @@ func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
 	return gitDir, commonDir, ok
 }
 
+// gitBlank is the white space Git's own parsers strip. strings.TrimSpace also takes
+// Unicode spaces, which are part of a ref or remote name.
+const gitBlank = " \t\r\n\v\f"
+
 // upstreamRef names the ref file a branch's ahead/behind is measured against, from the
 // repository config text. "" means "no upstream" (nothing to watch). ok=false means the
 // mapping cannot be inferred from the config text. mapped means a fetch line of the remote
@@ -254,7 +258,7 @@ func upstreamRef(config, branch string) (ref string, mapped, ok bool) {
 	fetchOK := true
 	fetches := map[string]bool{}
 	for _, raw := range strings.Split(strings.TrimPrefix(config, "\ufeff"), "\n") {
-		line := strings.TrimSpace(raw)
+		line := strings.Trim(raw, gitBlank)
 		if strings.HasSuffix(line, `\`) || strings.ContainsRune(line, 0) {
 			return "", false, false
 		}
@@ -334,9 +338,9 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if !ok {
 		return fp, false
 	}
-	refName, symbolic := strings.CutPrefix(strings.TrimSpace(string(headBody)), "ref: ")
+	refName, symbolic := strings.CutPrefix(strings.Trim(string(headBody), gitBlank), "ref: ")
 	if !symbolic {
-		return fp, isFullSHA(strings.TrimSpace(string(headBody)))
+		return fp, isFullSHA(strings.Trim(string(headBody), gitBlank))
 	}
 	branch, isBranch := strings.CutPrefix(refName, "refs/heads/")
 	if !isBranch || branch == "" || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") {
@@ -385,7 +389,7 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
-		out, err := runEnv(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
+		out, err := refOutput(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
 		release()
 		if err != nil || !global.configCurrent() {
 			return fp, false
@@ -787,7 +791,7 @@ func targetConfirmed(r RepoIntegration, parentDir string, par fingerprint, env [
 	if par.headRef == "" {
 		return true
 	}
-	out, err := runEnv(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", par.headRef)
+	out, err := refOutput(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", par.headRef)
 	if err != nil {
 		return false
 	}

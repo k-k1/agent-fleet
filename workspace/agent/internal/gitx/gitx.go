@@ -70,6 +70,15 @@ func runEnv(dir string, env []string, args ...string) (string, error) {
 	return s, err
 }
 
+// refOutput is runEnv for output that ends in a ref name: only the final newline is
+// removed, because a name may end in a Unicode space.
+func refOutput(dir string, env []string, args ...string) (string, error) {
+	cmd := Cmd(dir, args...)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.Output()
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
 // Combined returns trimmed stdout+stderr interleaved — for handlers that
 // surface git's own message verbatim to the Console.
 func Combined(dir string, args ...string) (string, error) {

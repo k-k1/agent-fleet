@@ -710,6 +710,76 @@ func TestRepoCacheRemembersExpectedHeadComparison(t *testing.T) {
 	}
 }
 
+// Git allows a Unicode space in a ref or remote name, also as its last character, where
+// trimming it would name the neighbour that lacks it.
+func TestRepoCacheKeepsUnicodeSpacesInNames(t *testing.T) {
+	const nbsp = "\u00a0"
+	// upstream "" means the named ref does not exist: the comparison is with the parent's HEAD.
+	for _, tc := range []struct {
+		name, upstream string
+		setup          func(t *testing.T, d, other string)
+	}{
+		// An include makes the cache ask Git for the mapping instead of reading it.
+		{"mapped upstream branch", "origin/review" + nbsp, func(t *testing.T, d, other string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review", "HEAD")
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review"+nbsp, other)
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/review"+nbsp)
+			mustGit(t, d, "config", "include.path", "none.cfg")
+		}},
+		{"mapped upstream that is gone", "", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/gone"+nbsp)
+			mustGit(t, d, "config", "include.path", "none.cfg")
+		}},
+		{"upstream branch", "origin/review" + nbsp, func(t *testing.T, d, other string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review", "HEAD")
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review"+nbsp, other)
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/review"+nbsp)
+		}},
+		{"remote", "origin" + nbsp + "/main", func(t *testing.T, d, other string) {
+			mustGit(t, d, "remote", "add", "origin"+nbsp, d)
+			mustGit(t, d, "update-ref", "refs/remotes/origin"+nbsp+"/main", other)
+			mustGit(t, d, "config", "branch.main.remote", "origin"+nbsp)
+		}},
+		{"checked-out branch", "origin/topic", func(t *testing.T, d, other string) {
+			mustGit(t, d, "checkout", "-b", "main"+nbsp)
+			mustGit(t, d, "update-ref", "refs/remotes/origin/topic", other)
+			mustGit(t, d, "config", "branch.main"+nbsp+".remote", "origin")
+			mustGit(t, d, "config", "branch.main"+nbsp+".merge", "refs/heads/topic")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			other, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+				"commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, d, other)
+			WorkingCopyID(d)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			c.inspect(d, f.global)
+			i := c.integration(wt, d, "main", f.global)
+			if tc.upstream == "" {
+				if i.TargetUpstream || i.Relation != "same" {
+					t.Fatalf("integration = %+v, want the parent HEAD comparison", i)
+				}
+			} else if i.TargetBranch != tc.upstream || i.TargetUnique != 1 {
+				t.Fatalf("integration = %+v, want 1 commit behind %q", i, tc.upstream)
+			}
+			before := count()
+			c.inspect(d, f.global)
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm list started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
 // Moving the target of a symbolic ref leaves the ref file the cache would watch unchanged.
 func TestRepoCacheFollowsSymbolicRefTargets(t *testing.T) {
 	for _, tc := range []struct {
