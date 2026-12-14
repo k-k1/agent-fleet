@@ -1267,6 +1267,40 @@ describe("cross-tab completion", () => {
     }
   });
 
+  it("a failure notice whose status read fails in transport is decided by the next read", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => {
+        setStatus({ state: "not_signed_in" });
+        throw new Error("connection reset");
+      };
+      await act(async () => announce({ server: "mcp-1", outcome: "authorization_denied" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await act(async () => {});
+      expect(toasts).toHaveLength(1);
+      expect(toastKinds).toEqual(["error"]);
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a read that ends the wait after the row is gone says nothing", async () => {
+    await waiting("cimd");
+    let answer!: () => void;
+    replies["GET api/mcp-servers/mcp-1/oauth"] = () =>
+      new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "connected", registration: "cimd" })));
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    act(() => root!.unmount());
+    root = null;
+    await act(async () => answer());
+    await act(async () => {});
+    expect(toasts).toHaveLength(0);
+  });
+
   it("a confirmed failure names the server and stays an error toast", async () => {
     await waiting("cimd");
     setStatus({ state: "not_signed_in" });

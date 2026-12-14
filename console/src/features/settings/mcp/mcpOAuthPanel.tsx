@@ -118,7 +118,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // On the board the board says it, from its own reads (loadAll), and this only stops waiting.
   const endWait = useRef<(st: OAuthStatus | null) => void>(() => {});
   endWait.current = (st) => {
-    if (!awaiting.current) return;
+    if (!awaiting.current || !alive.current) return;
     awaiting.current = false;
     clearTimeout(recheck.current);
     queued.current = null;
@@ -136,7 +136,9 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       return r;
     }
     const mine = ++seq.current;
-    const r = await fetchOAuthStatus(s.id);
+    // A transport failure is a read error like any other: shown with its reload button, and the
+    // caller (a notice being checked) reads again instead of stopping.
+    const r = await fetchOAuthStatus(s.id).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     if (mine !== seq.current) return null; // a newer read is in flight
     if ("error" in r) {
       setStatusErr(errText(r.error));
