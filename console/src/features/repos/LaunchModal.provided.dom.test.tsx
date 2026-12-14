@@ -6,11 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+// The profile list, held back by the test that needs it still loading.
+const ssm = vi.hoisted(() => ({ profiles: Promise.resolve([] as unknown[]) }));
+
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   getTenant: () => "",
   getUser: () => "",
-  api: async (url: string) => (url.includes("api/ssm/profiles") ? [] : url.includes("api/me/ui-state") || url.includes("api/env/ui-prefs") ? {} : { branches: [] }),
+  api: async (url: string) => (url.includes("api/ssm/profiles") ? ssm.profiles : url.includes("api/me/ui-state") || url.includes("api/env/ui-prefs") ? {} : { branches: [] }),
   repoPromptTemplates: async () => ({ groups: [] }),
   errText: (e: { message?: string }) => e?.message ?? "",
   errDetail: (e: { message?: string }) => e?.message ?? "",
@@ -58,6 +61,7 @@ beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
   onLaunch.mockClear();
+  ssm.profiles = Promise.resolve([]);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -275,6 +279,38 @@ describe("the deployment's provided route", () => {
       expect(why()).toContain("Change it in Settings");
       await press();
       expect(onLaunch).not.toHaveBeenCalled();
+    });
+  });
+
+  it("holds a \"Default\" picked by hand while the saved Bedrock default's profiles are still loading", async () => {
+    let answer!: (profiles: unknown[]) => void;
+    ssm.profiles = new Promise((r) => (answer = r));
+    const before = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "bedrock", connection: "gone@" } } } });
+    try {
+      await render({ kind: "claude", routes: ["anthropic-subscription", "bedrock"], usableRoutes: ["anthropic-subscription", "bedrock"] }, ["claude"], false, true);
+      await select(picker(), "anthropic-subscription");
+      expect(launchBtn().disabled).toBe(false);
+      await select(picker(), "");
+      expect(launchBtn().disabled).toBe(true);
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+      // The list arrives without the saved profile.
+      await act(async () => answer([]));
+      await turns(2);
+      expect([...picker().options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(["anthropic-subscription"]);
+      expect(launchBtn().disabled).toBe(true);
+    } finally {
+      setSettings({ agentLaunchDefaults: before });
+    }
+  });
+
+  it("says to change a used-up saved default when only a fixed route is left", async () => {
+    await withSavedRoute(async () => {
+      await render({ ...usedUp, routes: [], fixedRoutes: ["anthropic-subscription"] }, ["claude"], false, true);
+      expect(launchBtn().disabled).toBe(true);
+      expect(why()).toContain("used up this month's budget");
+      expect(why()).toContain("Change it in Settings");
     });
   });
 

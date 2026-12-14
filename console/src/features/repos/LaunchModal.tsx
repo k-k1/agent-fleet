@@ -807,11 +807,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   }, [epoch, fixedTier]);
   // Pending until the profiles are in AND the route state has taken the default (the render between
   // the two would otherwise see a Bedrock id with no Bedrock route).
+  // Under a restriction a launch with no route runs on the saved default, so "Default" picked by
+  // hand waits too until the profiles say whether that one is still there.
   const bedrockDefaultPending =
     savedRoute?.route === "bedrock" &&
     allowedRoutes.includes("bedrock") &&
-    !dirty.current.has("route") &&
-    (modelRouteProfiles === null || (!savedUnusable && route !== "bedrock"));
+    ((!dirty.current.has("route") && (modelRouteProfiles === null || (!savedUnusable && route !== "bedrock"))) ||
+      (!!access.restricted && !chosenRoute && modelRouteProfiles === null));
   // The same wait for any other saved default: the effect that seeds it has not applied yet, so a
   // render committed in between (the catalogue just arrived) shows an enabled button with an empty
   // route, and a submit landing there would send no route at all. Held on the same facts the seed
@@ -1298,7 +1300,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     prefsLoading || choiceSettling
       ? tr("launch.route_loading")
       : pickedExhausted
-        ? tr("launch.route_used_up", { reset: resetAt(pickedExhausted) })
+        ? // With no route left to name, the reset time alone would not say what to do meanwhile.
+          tr("launch.route_used_up", { reset: resetAt(pickedExhausted) }) + (noRouteToName ? ` ${tr("launch.route_default_change")}` : "")
         : savedUnusable
           ? tr(noRouteToName ? "launch.route_default_change" : "launch.route_default_unusable")
           : blockingText(blockingKey || "launch.bedrock_model_needed");
