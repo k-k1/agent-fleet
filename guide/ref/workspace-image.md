@@ -39,7 +39,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.107.0` | [MIT](https://github.com/cli/cli/blob/v2.107.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.5` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.5/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.6` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.6/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.6` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.6/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
