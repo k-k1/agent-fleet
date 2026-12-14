@@ -30,7 +30,7 @@ func RemoveAllInChecked(parent *os.Root, name string, keep func() bool) error {
 		return &fs.PathError{Op: "RemoveAll", Path: name, Err: syscall.EINVAL}
 	}
 	return removeAllIn(parent, name, func(n string) error {
-		dir, err := parent.Open(".")
+		dir, err := OpenPath(parent)
 		if err != nil {
 			return err
 		}
@@ -43,14 +43,26 @@ func RemoveAllInChecked(parent *os.Root, name string, keep func() bool) error {
 	}, keep)
 }
 
-// beforeOpenDir runs before a directory is opened to be emptied; a test seam.
-var beforeOpenDir = func(name string) {}
+// OpenPath opens root's own directory as an O_PATH descriptor, for the *at calls: unlike
+// root.Open(".") it needs no read permission, which the root's descriptor does not need either
+// (a cache made 0300 after it was listed can still be emptied).
+func OpenPath(root *os.Root) (*os.File, error) {
+	return root.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY, 0)
+}
+
+// Test seams: before a directory is opened to be emptied, and the two calls whose errors decide
+// how far the walk goes.
+var (
+	beforeOpenDir = func(name string) {}
+	unlinkat      = unix.Unlinkat
+	readdirnames  = func(f *os.File, n int) ([]string, error) { return f.Readdirnames(n) }
+)
 
 func removeAllFrom(parentFd int, base string, keep func() bool) error {
 	if !keep() {
 		return ErrStopped
 	}
-	err := ignoringEINTR(func() error { return unix.Unlinkat(parentFd, base, 0) })
+	err := ignoringEINTR(func() error { return unlinkat(parentFd, base, 0) })
 	if err == nil || err == unix.ENOENT {
 		return nil
 	}
@@ -76,6 +88,9 @@ func removeAllFrom(parentFd int, base string, keep func() bool) error {
 			if err == unix.ENOENT {
 				return nil
 			}
+			if err == unix.ENOTSUP || err == unix.EOPNOTSUPP { // as Go's rootOpenDir reads them
+				err = unix.ENOTDIR
+			}
 			if err == unix.ENOTDIR {
 				return &fs.PathError{Op: "unlinkat", Path: base, Err: uErr}
 			}
@@ -89,7 +104,7 @@ func removeAllFrom(parentFd int, base string, keep func() bool) error {
 
 		for {
 			numErr := 0
-			names, readErr := file.Readdirnames(reqSize)
+			names, readErr := readdirnames(file, reqSize)
 			// Errors other than EOF stop the walk here, before the batch is used.
 			if readErr != nil && readErr != io.EOF {
 				file.Close()
@@ -130,7 +145,7 @@ func removeAllFrom(parentFd int, base string, keep func() bool) error {
 	if !keep() {
 		return ErrStopped
 	}
-	unlinkErr := ignoringEINTR(func() error { return unix.Unlinkat(parentFd, base, unix.AT_REMOVEDIR) })
+	unlinkErr := ignoringEINTR(func() error { return unlinkat(parentFd, base, unix.AT_REMOVEDIR) })
 	if unlinkErr == nil || unlinkErr == unix.ENOENT {
 		return nil
 	}

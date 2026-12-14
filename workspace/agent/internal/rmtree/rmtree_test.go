@@ -245,12 +245,12 @@ func TestRemoveAllInCheckedNeverOpensASwappedDirectory(t *testing.T) {
 	}{
 		{"link to a sibling", func(t *testing.T, at, moved string) {
 			if err := os.Symlink(filepath.Base(moved), at); err != nil {
-				t.Fatal(err)
+				t.Error(err)
 			}
 		}},
 		{"fifo", func(t *testing.T, at, _ string) {
 			if err := unix.Mkfifo(at, 0o644); err != nil {
-				t.Fatal(err)
+				t.Error(err)
 			}
 		}},
 	} {
@@ -262,13 +262,15 @@ func TestRemoveAllInCheckedNeverOpensASwappedDirectory(t *testing.T) {
 			prev := beforeOpenDir
 			t.Cleanup(func() { beforeOpenDir = prev })
 			done := false
+			// Runs on the removal's goroutine: a failed setup is reported with t.Error, not t.Fatal.
 			beforeOpenDir = func(name string) {
 				if name != "d" || done {
 					return
 				}
 				done = true
 				if err := os.Rename(filepath.Join(tree, "d"), moved); err != nil {
-					t.Fatal(err)
+					t.Error(err)
+					return
 				}
 				tc.swap(t, filepath.Join(tree, "d"), moved)
 			}
@@ -355,5 +357,85 @@ func TestRemoveAllInCheckedRefusesAnythingButAChildName(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(parent, "a", "f")); err != nil {
 		t.Fatalf("something was removed: %v", err)
+	}
+}
+
+// Each chmod of the read-only retry is asked for: a no after the first leaves the rest of the
+// tree's modes as they were.
+func TestRemoveAllInCheckedAsksBeforeEachChmod(t *testing.T) {
+	skipIfRoot(t)
+	parent := t.TempDir()
+	a := filepath.Join(parent, "tree", "a")
+	b := filepath.Join(parent, "tree", "b")
+	mustWrite(t, filepath.Join(a, "f"))
+	mustWrite(t, filepath.Join(b, "g"))
+	lockDir(t, a, 0o555)
+	lockDir(t, b, 0o555)
+	// The retry walks tree, a, b in that order: once a is opened up, the next question is b's.
+	opened := func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.Mode().Perm() != 0o555 }
+	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { return !opened(a) })
+	if !errors.Is(err, ErrStopped) {
+		t.Fatalf("err = %v, want ErrStopped", err)
+	}
+	if !opened(a) {
+		t.Fatal("the retry never ran; the test proves nothing")
+	}
+	if opened(b) {
+		t.Fatal("a directory was opened up after keep said no")
+	}
+}
+
+// The parent can lose read permission after it was opened: unlinking through it needs none.
+func TestRemoveAllInCheckedNeedsNoReadOnTheParent(t *testing.T) {
+	skipIfRoot(t)
+	parent := t.TempDir()
+	mustWrite(t, filepath.Join(parent, "d", "f"))
+	root := openParent(t, parent)
+	lockDir(t, parent, 0o300)
+	if err := RemoveAllInChecked(root, "d", func() bool { return true }); err != nil {
+		t.Fatalf("RemoveAllInChecked: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "d")); !os.IsNotExist(err) {
+		t.Fatalf("still there: %v", err)
+	}
+}
+
+// Go's walk stops where the first unlink fails with anything but EISDIR, EPERM or EACCES (EROFS
+// on a read-only mount): the directory is not opened.
+func TestRemoveAllInCheckedStopsWhereTheFirstUnlinkSaysSo(t *testing.T) {
+	parent := t.TempDir()
+	mustWrite(t, filepath.Join(parent, "d", "f"))
+	prevU, prevO := unlinkat, beforeOpenDir
+	t.Cleanup(func() { unlinkat, beforeOpenDir = prevU, prevO })
+	unlinkat = func(fd int, name string, flags int) error {
+		if name == "d" && flags == 0 {
+			return unix.EROFS
+		}
+		return prevU(fd, name, flags)
+	}
+	beforeOpenDir = func(name string) { t.Errorf("opened %s after EROFS", name) }
+	if err := RemoveAllInChecked(openParent(t, parent), "d", func() bool { return true }); !errors.Is(err, unix.EROFS) {
+		t.Fatalf("err = %v, want EROFS", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "d", "f")); err != nil {
+		t.Fatalf("removed past EROFS: %v", err)
+	}
+}
+
+// A listing that fails is not used, even for the names it did return.
+func TestRemoveAllInCheckedDropsAFailedBatch(t *testing.T) {
+	parent := t.TempDir()
+	mustWrite(t, filepath.Join(parent, "d", "f"))
+	prev := readdirnames
+	t.Cleanup(func() { readdirnames = prev })
+	readdirnames = func(f *os.File, n int) ([]string, error) {
+		names, _ := prev(f, n)
+		return names, unix.EIO
+	}
+	if err := RemoveAllInChecked(openParent(t, parent), "d", func() bool { return true }); !errors.Is(err, unix.EIO) {
+		t.Fatalf("err = %v, want EIO", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "d", "f")); err != nil {
+		t.Fatalf("a name from the failed batch was removed: %v", err)
 	}
 }

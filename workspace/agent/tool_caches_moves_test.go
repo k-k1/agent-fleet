@@ -162,3 +162,49 @@ func TestWalkSizeInFollowsNoLinkAndAnyName(t *testing.T) {
 		}
 	}
 }
+
+// walkSizeIn counts what walkSize counts, in the same order, so a budget that runs out stops
+// both at the same entry.
+func TestWalkSizeInMatchesWalkSizeUnderAnyBudget(t *testing.T) {
+	dir := t.TempDir()
+	for i, rel := range []string{"z/big", "a/1", "a/2/x", "m", "b/c/d/e", "b/f"} {
+		writeSized(t, filepath.Join(dir, rel), 10<<i)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for n := 0; n <= 14; n++ {
+		pb, ib := n, n
+		wb, wf := walkSize(dir, &pb)
+		gb, gf := walkSizeIn(root, ".", &ib)
+		if gb != wb || gf != wf || ib != pb {
+			t.Errorf("budget %d: walkSizeIn %d bytes %d files (%d left), walkSize %d %d (%d left)", n, gb, gf, ib, wb, wf, pb)
+		}
+	}
+}
+
+// A cache that loses read permission after it was listed is still emptied, as on main: the
+// removal goes through the opened directory, which needs none.
+func TestCacheMadeUnreadableAfterTheListingIsEmptied(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	real := filepath.Join(home, ".cache", "pip")
+	writeSized(t, filepath.Join(real, "http", "x"), 500)
+	writeSized(t, filepath.Join(real, "top"), 5)
+	setHook(t, &afterCacheList, func() {
+		if err := os.Chmod(real, 0o300); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Cleanup(func() { _ = os.Chmod(real, 0o755) })
+	rec := deleteRow(t, "pip")
+	got := decodeEmptied(t, rec.Code, rec.Body.Bytes())
+	if got.Files != 2 {
+		t.Fatalf("emptied %d files, want 2", got.Files)
+	}
+	_ = os.Chmod(real, 0o755)
+	if pathExists(filepath.Join(real, "http")) || pathExists(filepath.Join(real, "top")) {
+		t.Fatal("the cache was not emptied")
+	}
+}

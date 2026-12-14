@@ -31,6 +31,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/homeusage"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"golang.org/x/sys/unix"
 )
@@ -274,7 +275,7 @@ func walkSize(dir string, budget *int) (bytes int64, files int) {
 // counts what a removal through root would reach, so no path is read and no link is followed,
 // name's own included, and any name the kernel allows is walked (fs.FS refuses invalid UTF-8).
 func walkSizeIn(root *os.Root, name string, budget *int) (bytes int64, files int) {
-	dir, err := root.Open(".")
+	dir, err := rmtree.OpenPath(root)
 	if err != nil {
 		return 0, 0
 	}
@@ -307,14 +308,15 @@ func sizeAt(dirfd int, name string, budget *int, bytes *int64, files *int) {
 	}
 	d := os.NewFile(uintptr(fd), name)
 	defer d.Close()
-	for *budget > 0 {
-		names, err := d.Readdirnames(1024)
-		for _, n := range names {
-			sizeAt(fd, n, budget, bytes, files)
-		}
-		if err != nil {
+	// In name order, as filepath.WalkDir: when the budget runs out, the same entries are counted
+	// as walkSize would count.
+	names, _ := d.Readdirnames(-1)
+	sort.Strings(names)
+	for _, n := range names {
+		if *budget <= 0 {
 			return
 		}
+		sizeAt(fd, n, budget, bytes, files)
 	}
 }
 
