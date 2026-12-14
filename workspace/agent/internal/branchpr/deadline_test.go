@@ -246,3 +246,59 @@ func TestFetchSinceSharesOneHangingCredentialCall(t *testing.T) {
 		t.Fatalf("%d credential calls are waiting, want 1", n)
 	}
 }
+
+// A read that starts while an earlier credential lookup is still out does not take that lookup's
+// answer: the connection may have been removed since it read the store.
+func TestFetchSinceDoesNotTakeACredentialReadBeforeItAsked(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	release := make(chan struct{})
+	var calls atomic.Int32
+	c := newTestCache(srv.URL, "tok")
+	c.Token = func() (string, error) {
+		if calls.Add(1) == 1 {
+			<-release
+			return "old", nil // read before the disconnect
+		}
+		return "", nil
+	}
+	k := Key{Repo: "o/r", Number: 4}
+	if _, err := fetchWithin(t, c, k, 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FetchSince = %v; want the deadline", err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := fetchWithin(t, c, k, 10*time.Second)
+		result <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // the second read is waiting on the first lookup by now
+	close(release)
+	if err := <-result; !ErrNotConnected(err) || requests.Load() != 0 || calls.Load() != 2 {
+		t.Fatalf("FetchSince = %v, requests=%d, lookups=%d; want not connected from a new lookup", err, requests.Load(), calls.Load())
+	}
+}
+
+// A cached answer is not handed out either once ctx has ended while waiting for the cache.
+func TestFetchSinceEndedBeforeACachedAnswerIsTakenFails(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	k := Key{Repo: "o/r", Number: 4}
+	c.entries[k] = &entry{pr: &PR{Number: 4, State: "open"}, fetched: time.Now(), direct: time.Now(), asked: time.Now()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.mu.Lock()
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.FetchSince(ctx, []Key{k}, time.Time{})
+		result <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // FetchSince is at the lock by now
+	cancel()
+	c.mu.Unlock()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("FetchSince = %v; want the cancellation", err)
+	}
+}

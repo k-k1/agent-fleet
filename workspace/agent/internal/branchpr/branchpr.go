@@ -600,8 +600,8 @@ func (c *Cache) Fetch(ctx context.Context, keys []Key) (map[Key]*PR, error) {
 // this (ADR 0137, addendum 2026-11-19): a "no PR" cached before the delivery closed stays fresh for
 // settledTTL and would otherwise hide a PR opened just before the close.
 //
-// ctx bounds the whole call. A call that has to ask the provider and is not done when ctx ends
-// returns an error and stores nothing.
+// ctx bounds the call: once it ends the call returns an error and stores nothing. c.mu is taken
+// without it, being held only over in-memory work, never across a request or a store read.
 func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (map[Key]*PR, error) {
 	if len(keys) == 0 {
 		return map[Key]*PR{}, nil
@@ -655,8 +655,11 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	c.mu.Unlock()
 	if allFresh {
 		c.mu.Lock()
+		defer c.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		c.markWatchedLocked(keys, now)
-		c.mu.Unlock()
 		return cached, nil
 	}
 	if now.Before(hold) {
