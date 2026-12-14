@@ -94,6 +94,8 @@ Chips above the input box offer common short replies (`OK`, `go ahead`, `commit`
 
 Keyboard navigation is supported: when the input box is empty, press **Tab** to focus chips, **←→** to select, **Enter** to insert, **Ctrl (⌘)+Enter** to send, and **Esc** to return to the input box (if Enter-to-send is enabled, `Enter` and `Ctrl+Enter` swap roles).
 
+While you are typing, a **Tab** with nothing to complete does nothing, so the cursor stays in the input box.
+
 Pressing the **✨ button** ("Suggest replies with AI (from the recent conversation)") asks an AI to generate extra suggestions based on recent messages.
 
 - Nothing is sent until you select a chip.
