@@ -1,6 +1,7 @@
 {
-  "source": "models.dev, provider amazon-bedrock",
-  "fetched": "2026-12-13",
+  "source": "rates: AWS Price List API (AmazonBedrockFoundationModels, AmazonBedrock), models.dev where AWS lists none; limits and tier thresholds: models.dev amazon-bedrock",
+  "fetched": "2026-12-14",
+  "aws_published": "2026-12-12T00:04:53Z",
   "models": [
     {
       "id": "anthropic.claude-fable-5",
@@ -10,27 +11,30 @@
       "cache_write": 13.75,
       "cache_write_1h": 22,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-fable-5-1",
-      "input": 11,
-      "output": 55,
-      "cache_read": 0.275,
-      "cache_write": 13.75,
-      "cache_write_1h": 22,
+      "input": 12,
+      "output": 60,
+      "cache_read": 0.3,
+      "cache_write": 15,
+      "cache_write_1h": 24,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-fable-5-2",
-      "input": 8.8,
-      "output": 44,
-      "cache_read": 0.22,
-      "cache_write": 11,
-      "cache_write_1h": 17.6,
+      "input": 9.6,
+      "output": 48,
+      "cache_read": 0.24,
+      "cache_write": 12,
+      "cache_write_1h": 19.2,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -40,27 +44,29 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-haiku-5-5",
-      "input": 0.11,
-      "output": 0.55,
-      "cache_read": 0.011,
-      "cache_write": 0.1375,
-      "cache_write_1h": 0.22,
+      "input": 0.12,
+      "output": 0.6,
+      "cache_read": 0.012,
+      "cache_write": 0.15,
+      "cache_write_1h": 0.24,
       "tiers": [
         {
           "above_input_tokens": 100000,
-          "input": 0.55,
-          "output": 2.75,
-          "cache_read": 0.055,
-          "cache_write": 0.6875,
-          "cache_write_1h": 1.1
+          "input": 0.6,
+          "output": 3,
+          "cache_read": 0.06,
+          "cache_write": 0.75,
+          "cache_write_1h": 1.2
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-4-1-20250805-v1:0",
@@ -70,7 +76,8 @@
       "cache_write": 18.75,
       "cache_write_1h": 30,
       "context_window": 200000,
-      "max_output": 32000
+      "max_output": 32000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-4-5-20251101-v1:0",
@@ -80,7 +87,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-4-6-v1",
@@ -90,7 +98,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-4-7",
@@ -100,47 +109,52 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-4-8",
-      "input": 5.5,
-      "output": 27.5,
-      "cache_read": 0.55,
-      "cache_write": 6.875,
-      "cache_write_1h": 11,
+      "input": 6,
+      "output": 30,
+      "cache_read": 0.6,
+      "cache_write": 7.5,
+      "cache_write_1h": 12,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-5",
-      "input": 5.5,
-      "output": 27.5,
-      "cache_read": 0.55,
-      "cache_write": 6.875,
-      "cache_write_1h": 11,
+      "input": 6,
+      "output": 30,
+      "cache_read": 0.6,
+      "cache_write": 7.5,
+      "cache_write_1h": 12,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-opus-5-5",
-      "input": 4.4,
-      "output": 22,
-      "cache_read": 0.22,
-      "cache_write": 5.5,
-      "cache_write_1h": 8.8,
+      "input": 4.8,
+      "output": 24,
+      "cache_read": 0.24,
+      "cache_write": 6,
+      "cache_write_1h": 9.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-sonnet-4-5-20250929-v1:0",
-      "input": 3.3,
-      "output": 16.5,
-      "cache_read": 0.33,
-      "cache_write": 4.125,
-      "cache_write_1h": 6.6,
+      "input": 3.6,
+      "output": 18,
+      "cache_read": 0.36,
+      "cache_write": 4.5,
+      "cache_write_1h": 7.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-sonnet-4-6",
@@ -150,27 +164,30 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-sonnet-5",
-      "input": 2.2,
-      "output": 11,
-      "cache_read": 0.22,
-      "cache_write": 2.75,
-      "cache_write_1h": 4.4,
+      "input": 2.4,
+      "output": 12,
+      "cache_read": 0.24,
+      "cache_write": 3,
+      "cache_write_1h": 4.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "anthropic.claude-sonnet-5-5",
-      "input": 2.2,
-      "output": 11,
-      "cache_read": 0.11,
-      "cache_write": 2.75,
-      "cache_write_1h": 4.4,
+      "input": 2.4,
+      "output": 12,
+      "cache_read": 0.12,
+      "cache_write": 3,
+      "cache_write_1h": 4.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -180,7 +197,8 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-haiku-5-5",
@@ -200,7 +218,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-opus-4-6-v1",
@@ -210,7 +229,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-opus-4-7",
@@ -220,7 +240,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-opus-4-8",
@@ -230,7 +251,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-opus-5",
@@ -240,7 +262,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-opus-5-5",
@@ -250,7 +273,8 @@
       "cache_write": 5.5,
       "cache_write_1h": 8.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -260,7 +284,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-sonnet-4-6",
@@ -270,7 +295,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-sonnet-5",
@@ -280,7 +306,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "au.anthropic.claude-sonnet-5-5",
@@ -290,7 +317,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "ca.anthropic.claude-haiku-5-5",
@@ -310,7 +338,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "ca.anthropic.claude-sonnet-5-5",
@@ -320,7 +349,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -330,7 +360,8 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-haiku-5-5",
@@ -350,7 +381,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-4-5-20251101-v1:0",
@@ -360,7 +392,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-4-6-v1",
@@ -370,7 +403,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-4-7",
@@ -380,7 +414,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-4-8",
@@ -390,7 +425,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-5",
@@ -400,7 +436,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-opus-5-5",
@@ -410,7 +447,8 @@
       "cache_write": 5.5,
       "cache_write_1h": 8.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -420,7 +458,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-sonnet-4-6",
@@ -430,7 +469,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-sonnet-5",
@@ -440,7 +480,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "eu.anthropic.claude-sonnet-5-5",
@@ -450,7 +491,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-fable-5",
@@ -460,7 +502,8 @@
       "cache_write": 12.5,
       "cache_write_1h": 20,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-fable-5-1",
@@ -470,7 +513,8 @@
       "cache_write": 12.5,
       "cache_write_1h": 20,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-fable-5-2",
@@ -480,7 +524,8 @@
       "cache_write": 10,
       "cache_write_1h": 16,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -490,7 +535,8 @@
       "cache_write": 1.25,
       "cache_write_1h": 2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-haiku-5-5",
@@ -510,7 +556,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-4-5-20251101-v1:0",
@@ -520,7 +567,8 @@
       "cache_write": 6.25,
       "cache_write_1h": 10,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-4-6-v1",
@@ -530,7 +578,8 @@
       "cache_write": 6.25,
       "cache_write_1h": 10,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-4-7",
@@ -540,7 +589,8 @@
       "cache_write": 6.25,
       "cache_write_1h": 10,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-4-8",
@@ -550,7 +600,8 @@
       "cache_write": 6.25,
       "cache_write_1h": 10,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-5",
@@ -560,7 +611,8 @@
       "cache_write": 6.25,
       "cache_write_1h": 10,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-opus-5-5",
@@ -570,7 +622,8 @@
       "cache_write": 5,
       "cache_write_1h": 8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -580,7 +633,8 @@
       "cache_write": 3.75,
       "cache_write_1h": 6,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-sonnet-4-6",
@@ -590,7 +644,8 @@
       "cache_write": 3.75,
       "cache_write_1h": 6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-sonnet-5",
@@ -600,7 +655,8 @@
       "cache_write": 2.5,
       "cache_write_1h": 4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.anthropic.claude-sonnet-5-5",
@@ -610,7 +666,8 @@
       "cache_write": 2.5,
       "cache_write_1h": 4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-5.6-luna",
@@ -628,7 +685,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-5.6-sol",
@@ -646,7 +704,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-5.6-terra",
@@ -664,7 +723,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6-astra",
@@ -682,7 +742,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6-luna",
@@ -700,7 +761,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6-sol",
@@ -718,7 +780,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6.1-sol",
@@ -736,7 +799,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6.1-terra",
@@ -754,7 +818,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6.2-astra",
@@ -772,7 +837,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6.2-sol",
@@ -790,7 +856,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "global.openai.gpt-6.3-astra",
@@ -808,7 +875,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "in.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -818,7 +886,8 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "in.anthropic.claude-opus-5",
@@ -828,7 +897,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "in.anthropic.claude-sonnet-5",
@@ -838,7 +908,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "in.openai.gpt-5.6-luna",
@@ -856,7 +927,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "in.openai.gpt-5.6-terra",
@@ -874,7 +946,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -884,7 +957,8 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-haiku-5-5",
@@ -904,7 +978,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-opus-4-7",
@@ -914,7 +989,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-opus-4-8",
@@ -924,7 +1000,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-opus-5-5",
@@ -934,7 +1011,8 @@
       "cache_write": 5.5,
       "cache_write_1h": 8.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -944,7 +1022,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-sonnet-4-6",
@@ -954,7 +1033,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "jp.anthropic.claude-sonnet-5-5",
@@ -964,23 +1044,42 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "models.dev"
     },
     {
       "id": "openai.gpt-5.4",
       "input": 2.75,
       "output": 16.5,
       "cache_read": 0.275,
+      "tiers": [
+        {
+          "above_input_tokens": 272000,
+          "input": 5.5,
+          "output": 24.75,
+          "cache_read": 0.55
+        }
+      ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-5.5",
       "input": 5.5,
       "output": 33,
       "cache_read": 0.55,
+      "tiers": [
+        {
+          "above_input_tokens": 272000,
+          "input": 11,
+          "output": 49.5,
+          "cache_read": 1.1
+        }
+      ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-5.6-luna",
@@ -998,7 +1097,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-5.6-sol",
@@ -1016,7 +1116,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-5.6-terra",
@@ -1034,7 +1135,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6-astra",
@@ -1052,7 +1154,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6-luna",
@@ -1070,7 +1173,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6-sol",
@@ -1088,7 +1192,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6.1-sol",
@@ -1106,7 +1211,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6.1-terra",
@@ -1124,7 +1230,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6.2-astra",
@@ -1142,7 +1249,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6.2-sol",
@@ -1160,7 +1268,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-6.3-astra",
@@ -1178,63 +1287,72 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-120b",
-      "input": 0.15,
-      "output": 0.6,
+      "input": 0.23,
+      "output": 0.93,
       "context_window": 131072,
-      "max_output": 131072
+      "max_output": 131072,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-120b-1:0",
-      "input": 0.15,
-      "output": 0.6,
+      "input": 0.23,
+      "output": 0.93,
       "context_window": 131072,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-20b",
-      "input": 0.07,
-      "output": 0.3,
+      "input": 0.11,
+      "output": 0.47,
       "context_window": 131072,
-      "max_output": 131072
+      "max_output": 131072,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-20b-1:0",
-      "input": 0.07,
-      "output": 0.3,
+      "input": 0.11,
+      "output": 0.47,
       "context_window": 131072,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-safeguard-120b",
-      "input": 0.15,
-      "output": 0.6,
+      "input": 0.23,
+      "output": 0.93,
       "context_window": 128000,
-      "max_output": 16384
+      "max_output": 16384,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "openai.gpt-oss-safeguard-20b",
-      "input": 0.07,
-      "output": 0.2,
+      "input": 0.11,
+      "output": 0.31,
       "context_window": 128000,
-      "max_output": 16384
+      "max_output": 16384,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us-gov.openai.gpt-oss-120b-1:0",
       "input": 0.18,
       "output": 0.72,
       "context_window": 128000,
-      "max_output": 16384
+      "max_output": 16384,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us-gov.openai.gpt-oss-20b-1:0",
       "input": 0.084,
       "output": 0.36,
       "context_window": 128000,
-      "max_output": 16384
+      "max_output": 16384,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-fable-5",
@@ -1244,7 +1362,8 @@
       "cache_write": 13.75,
       "cache_write_1h": 22,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-fable-5-1",
@@ -1254,7 +1373,8 @@
       "cache_write": 13.75,
       "cache_write_1h": 22,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-fable-5-2",
@@ -1264,7 +1384,8 @@
       "cache_write": 11,
       "cache_write_1h": 17.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -1274,7 +1395,8 @@
       "cache_write": 1.375,
       "cache_write_1h": 2.2,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-haiku-5-5",
@@ -1294,7 +1416,8 @@
         }
       ],
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-4-1-20250805-v1:0",
@@ -1304,7 +1427,8 @@
       "cache_write": 18.75,
       "cache_write_1h": 30,
       "context_window": 200000,
-      "max_output": 32000
+      "max_output": 32000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-4-5-20251101-v1:0",
@@ -1314,7 +1438,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-4-6-v1",
@@ -1324,7 +1449,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-4-7",
@@ -1334,7 +1460,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-4-8",
@@ -1344,7 +1471,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-5",
@@ -1354,7 +1482,8 @@
       "cache_write": 6.875,
       "cache_write_1h": 11,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-opus-5-5",
@@ -1364,7 +1493,8 @@
       "cache_write": 5.5,
       "cache_write_1h": 8.8,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -1374,7 +1504,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 200000,
-      "max_output": 64000
+      "max_output": 64000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-sonnet-4-6",
@@ -1384,7 +1515,8 @@
       "cache_write": 4.125,
       "cache_write_1h": 6.6,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-sonnet-5",
@@ -1394,7 +1526,8 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.anthropic.claude-sonnet-5-5",
@@ -1404,23 +1537,42 @@
       "cache_write": 2.75,
       "cache_write_1h": 4.4,
       "context_window": 1000000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-5.4",
       "input": 2.75,
       "output": 16.5,
       "cache_read": 0.275,
+      "tiers": [
+        {
+          "above_input_tokens": 272000,
+          "input": 5.5,
+          "output": 24.75,
+          "cache_read": 0.55
+        }
+      ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-5.5",
       "input": 5.5,
       "output": 33,
       "cache_read": 0.55,
+      "tiers": [
+        {
+          "above_input_tokens": 272000,
+          "input": 11,
+          "output": 49.5,
+          "cache_read": 1.1
+        }
+      ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-5.6-luna",
@@ -1438,7 +1590,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-5.6-sol",
@@ -1456,7 +1609,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-5.6-terra",
@@ -1474,7 +1628,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6-astra",
@@ -1492,7 +1647,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6-luna",
@@ -1510,7 +1666,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6-sol",
@@ -1528,7 +1685,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6.1-sol",
@@ -1546,7 +1704,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6.1-terra",
@@ -1564,7 +1723,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6.2-astra",
@@ -1582,7 +1742,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6.2-sol",
@@ -1600,7 +1761,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     },
     {
       "id": "us.openai.gpt-6.3-astra",
@@ -1618,7 +1780,8 @@
         }
       ],
       "context_window": 1050000,
-      "max_output": 128000
+      "max_output": 128000,
+      "rate_source": "aws-price-list"
     }
   ]
 }
