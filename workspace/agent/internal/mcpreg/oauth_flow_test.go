@@ -245,6 +245,7 @@ func restartInMemory() {
 	forgetRetiredSnap()
 	pendingMu.Lock()
 	pendingAuths = map[string]*pendingAuth{}
+	exchanging = map[string]int{}
 	pendingMu.Unlock()
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
@@ -1397,6 +1398,65 @@ func TestCompleteClearsThePendingMarkerOfThatServerOnly(t *testing.T) {
 			}
 			if o, _ := OAuthStatusOf(other); o.PendingRegistration != OAuthRegCIMD {
 				t.Errorf("another server's marker = %q, want it kept", o.PendingRegistration)
+			}
+		})
+	}
+}
+
+// While a callback exchanges its code the attempt is no longer pending but has not failed: the
+// status says so until the callback returns, whether the exchange succeeded or was refused, and
+// only for the server the attempt was for.
+func TestStatusReportsTheTokenExchangeWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refuse  bool
+		wantErr string
+	}{
+		{"exchange succeeds", false, ""},
+		{"exchange refused", true, OAuthErrTokenExchange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			id := registerServer(t, f)
+			fo := newASFake(t, nil)
+			od, err := Create(ServerDef{Name: "elsewhere", Transport: TransportHTTP, URL: fo.url("/mcp"), Auth: AuthOAuth, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = Delete(od.ID) })
+			req := startReq(nil)
+			mustStart(t, id, req)
+			if st, _ := OAuthStatusOf(id); st.Exchanging || st.PendingRegistration == "" {
+				t.Fatalf("before the callback: %+v, want pending and not exchanging", st)
+			}
+			var during, other OAuthStatus
+			f.tokenReply = func(n int, _ url.Values) (int, string) {
+				during, _ = OAuthStatusOf(id)
+				other, _ = OAuthStatusOf(od.ID)
+				if tc.refuse {
+					return 400, `{"error":"invalid_grant"}`
+				}
+				return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600}`, n)
+			}
+			_, err = CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			if tc.wantErr != "" {
+				wantCode(t, err, tc.wantErr)
+			} else if err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+			if !during.Exchanging || during.PendingRegistration != "" {
+				t.Errorf("during the exchange: %+v, want exchanging and no pending marker", during)
+			}
+			if other.Exchanging {
+				t.Error("another server reads exchanging during this server's exchange")
+			}
+			st, _ := OAuthStatusOf(id)
+			if st.Exchanging {
+				t.Errorf("after the callback returned: %+v, want not exchanging", st)
+			}
+			if connected := st.State == OAuthStateConnected; connected == tc.refuse {
+				t.Errorf("after the callback returned: state = %s", st.State)
 			}
 		})
 	}

@@ -180,6 +180,10 @@ type pendingAuth struct {
 var (
 	pendingMu    sync.Mutex
 	pendingAuths = map[string]*pendingAuth{}
+	// exchanging counts, per server, the callbacks that took their pending record and have not
+	// returned yet. Between the two the attempt is neither pending nor stored, and the Console must
+	// not read that gap as a failure (OAuthStatus.Exchanging).
+	exchanging = map[string]int{}
 	// dcrMu serializes dynamic registrations so two sign-ins started together register one
 	// client, not two.
 	dcrMu sync.Mutex
@@ -205,16 +209,25 @@ func putPending(state string, p *pendingAuth) *OAuthError {
 }
 
 // takePending removes and returns the pending authorization for state: exactly once, expired
-// or not.
-func takePending(state string) (*pendingAuth, bool) {
+// or not. A live one is counted as exchanging in the same critical section, so a status read
+// never sees the attempt as neither pending nor exchanging; the caller must call done when the
+// callback has returned (its grant stored or its failure decided).
+func takePending(state string) (p *pendingAuth, done func(), ok bool) {
 	pendingMu.Lock()
 	defer pendingMu.Unlock()
-	p, ok := pendingAuths[state]
+	p, ok = pendingAuths[state]
 	delete(pendingAuths, state)
 	if !ok || oauthNow().After(p.expires) {
-		return nil, false
+		return nil, nil, false
 	}
-	return p, true
+	exchanging[p.serverID]++
+	return p, func() {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		if exchanging[p.serverID]--; exchanging[p.serverID] <= 0 {
+			delete(exchanging, p.serverID)
+		}
+	}, true
 }
 
 func validState(s string) bool {
@@ -824,10 +837,11 @@ type CompleteResult struct {
 // is consumed first, so a replayed or failed callback never gets a second try with the same
 // verifier.
 func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (CompleteResult, error) {
-	p, ok := takePending(req.State)
+	p, done, ok := takePending(req.State)
 	if !ok {
 		return CompleteResult{}, oerr(http.StatusBadRequest, OAuthErrStateUnknown, "this sign-in is unknown, expired or already used")
 	}
+	defer done()
 	releaseGate := func() {}
 	fail := func(status int, code, msg string) (CompleteResult, error) {
 		e := oerr(status, code, msg)

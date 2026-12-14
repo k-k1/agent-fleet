@@ -984,6 +984,19 @@ describe("cross-tab completion", () => {
       expect(toastKinds).toEqual(["success"]);
     });
 
+    it("a failure notice while the new grant is being exchanged says nothing; the new grant is announced", async () => {
+      await again();
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "first", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "iss_mismatch" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      setStatus({ state: "connected", connectedAt: 100, grantGeneration: "second" });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in to hosted."]);
+      expect(toastKinds).toEqual(["success"]);
+    });
+
     it("a made-up failure while the attempt is still held says nothing", async () => {
       await again();
       await act(async () => announce({ server: "mcp-1", outcome: "iss_mismatch" }));
@@ -1040,6 +1053,36 @@ describe("cross-tab completion", () => {
     await act(async () => {});
     expect(toasts).toEqual(["Signed in to hosted."]);
     expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a failure notice during the token exchange does not end the wait; the success that follows is said", async () => {
+    await waiting("cimd");
+    // The callback took the pending record and is exchanging the code (#6016).
+    setStatus({ state: "not_signed_in", exchanging: true });
+    await act(async () => announce({ server: "mcp-1", outcome: "state_expired" }));
+    await act(async () => {});
+    expect(toasts).toHaveLength(0);
+    expect(button("Retry with dynamic registration")).toBeFalsy();
+    setStatus({ state: "connected", registration: "cimd" });
+    await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a refused exchange is still said once it is over, with the DCR retry for a CIMD sign-in", async () => {
+    await waiting("cimd");
+    setStatus({ state: "not_signed_in", exchanging: true });
+    await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
+    await act(async () => {});
+    expect(toasts).toHaveLength(0);
+    setStatus({ state: "not_signed_in" }); // the exchange was refused
+    await act(async () => announce({ server: "mcp-1", outcome: "token_exchange_failed" }));
+    await act(async () => {});
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toContain("refused the code");
+    expect(toastKinds).toEqual(["error"]);
+    expect(button("Retry with dynamic registration")).toBeTruthy();
   });
 
   it("a confirmed failure names the server and stays an error toast", async () => {

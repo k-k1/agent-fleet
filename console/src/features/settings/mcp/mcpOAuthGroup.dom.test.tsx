@@ -20,6 +20,8 @@ interface Fake {
   connectedAt: number;
   grantGeneration?: string;
   pendingReg: boolean;
+  // A callback took the pending record and is exchanging the code.
+  exchanging?: boolean;
   throwFor: string[];
   // The last refusal per server id, and the answer of a connection test.
   refusals: Record<string, unknown>;
@@ -48,7 +50,8 @@ const statusOf = (id: string) => {
   // only while a sign-in from this server would cover an enabled peer.
   const lastRefusal = fake.refusals[id];
   const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
-  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, groupLabel: fake.granted ? undefined : group && fake.groupLabel, lastRefusal };
+  const exchanging = fake.exchanging || undefined;
+  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, groupLabel: fake.granted ? undefined : group && fake.groupLabel, lastRefusal, exchanging };
   const covered = fake.covers.includes(id);
   const asked = covered ? fake.stepUps[id] : undefined;
   return {
@@ -60,6 +63,7 @@ const statusOf = (id: string) => {
     connectedAt: fake.connectedAt,
     grantGeneration: fake.grantGeneration,
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
+    exchanging,
     issuer: "https://as.example.com",
     grantGroup: group,
     groupLabel: group && fake.groupLabel,
@@ -606,6 +610,43 @@ describe("round 2", () => {
     await settle();
     expect(toasts).toHaveLength(1);
     expect(toasts[0]).toMatch(/^Sign-in to Google Workspace did not finish: /);
+    expect(toastKinds).toEqual(["error"]);
+  });
+
+  it("a failure notice during the token exchange does not end the wait; the success that follows is said", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    // The callback took the pending record and is exchanging the code (#6016).
+    fake.exchanging = true;
+    await act(async () => announceSignInDone({ server: "a", outcome: "state_expired" }));
+    await settle();
+    expect(toasts).toEqual([]);
+    fake.exchanging = false;
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(toasts).toEqual(["Signed in to A, B."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a refused exchange is still said once it is over", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    fake.exchanging = true;
+    await act(async () => announceSignInDone({ server: "a", outcome: "token_exchange_failed" }));
+    await settle();
+    expect(toasts).toEqual([]);
+    fake.exchanging = false;
+    await act(async () => announceSignInDone({ server: "a", outcome: "token_exchange_failed" }));
+    await settle();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toContain("refused the code");
     expect(toastKinds).toEqual(["error"]);
   });
 

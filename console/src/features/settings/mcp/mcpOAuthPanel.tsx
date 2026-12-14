@@ -8,7 +8,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { signInFinished, stepUpRequest } from "./mcpOAuth.ts";
+import { signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
@@ -166,10 +166,11 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         return; // not finished yet: keep waiting, the focus re-read tries again
       }
       // A failure is confirmed the same way: the callback consumes the Agent's pending record
-      // when it fails, so a record still there (or an unreadable status, or a connection)
-      // means the notice is made up or belongs to an earlier attempt.
+      // and then exchanges the code, so a record still there, an exchange still running (or an
+      // unreadable status, or a connection) means the notice is made up or belongs to an earlier
+      // attempt, and the wait goes on.
       // (An old grant still reading connected is a failed re-sign-in: the started sign-in is gone.)
-      if (!st || finished || st.pendingRegistration) return;
+      if (!st || finished || signInStillOpen(st)) return;
       awaiting.current = false;
       board?.clearPending(startedFor.current || s.id);
       if (startedReg.current === "cimd") setFailedCimd(true);

@@ -815,6 +815,10 @@ type OAuthStatus struct {
 	// (within its 10 minutes). The Console offers a DCR retry when it is "cimd" and the member
 	// is not connected: an AS that rejects a CIMD client usually never redirects back.
 	PendingRegistration string `json:"pendingRegistration,omitempty"`
+	// Exchanging is true while a callback for this server has taken its pending record and not yet
+	// returned (the token exchange and the store). The attempt has not failed then, though it is
+	// no longer pending: the Console confirms a failure notice only when neither is set.
+	Exchanging bool `json:"exchanging,omitempty"`
 	// PreregisteredIssuers lists the authorization servers a client id was entered for (never
 	// the id or secret themselves).
 	PreregisteredIssuers []string `json:"preregisteredIssuers,omitempty"`
@@ -891,6 +895,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.PendingRegistration = p.registration
 		}
 	}
+	st.Exchanging = exchanging[serverID] > 0
 	pendingMu.Unlock()
 	return st, nil
 }

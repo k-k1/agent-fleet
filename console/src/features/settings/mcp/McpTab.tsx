@@ -25,7 +25,7 @@ import { GroupOAuthPanel } from "./mcpOAuthPanel.tsx";
 import { OAuthBoardContext, groupsOf, isOAuthServer, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
-import { takeReturn } from "./mcpOAuth.ts";
+import { signInStillOpen, takeReturn } from "./mcpOAuth.ts";
 import { labelByName, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
@@ -113,8 +113,9 @@ export function McpTab() {
           return;
         }
         // An old grant still reading "connected" is a failed re-sign-in, not a made-up notice: the
-        // Agent consumed the started sign-in (no pending record), which a made-up one never does.
-        if (!st || finished || st.pendingRegistration) return;
+        // Agent consumed the started sign-in and is no longer exchanging its code, which a made-up
+        // notice never causes.
+        if (!st || finished || signInStillOpen(st)) return;
         clearPending(d.server);
         toast(outcomeText(tr, d.outcome, subject), { kind: outcomeKind(d.outcome) });
       }),
