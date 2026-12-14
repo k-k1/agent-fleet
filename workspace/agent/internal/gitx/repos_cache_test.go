@@ -531,9 +531,23 @@ func TestRepoCacheRetriesAfterAMomentaryFileFault(t *testing.T) {
 			mustGit(t, d, "config", "include.path", "settings/tracking.cfg")
 			return file, "origin/main"
 		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"config behind a link away", away, func(t *testing.T, d, _ string) (string, string) {
+			config := filepath.Join(d, ".git", "config")
+			file := filepath.Join(d, ".git", "settings", "local.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(config, file); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("settings/local.cfg", config); err != nil {
+				t.Fatal(err)
+			}
+			return file, "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if os.Getuid() == 0 {
+			if tc.fault != away && os.Getuid() == 0 {
 				t.Skip("root reads a mode 000 file")
 			}
 			f := newCacheFixture(t)
@@ -579,12 +593,17 @@ func TestFingerprintLacksRef(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	listed := map[string]string{"packed-refs": "# pack-refs\n" + sha + " " + ref + "\n"}
 	unlisted := map[string]string{"packed-refs": sha + " " + ref + "2\n"}
+	nbsp := ref + "\u00a0branch"
+	spaced := map[string]string{"packed-refs": sha + " " + nbsp + "\n"}
 	for _, tc := range []struct {
 		name  string
+		ref   string // ref when empty
 		files map[string]string
 		after func(dir string) error // what happens once the fingerprint is taken
 		want  bool
 	}{
+		{name: "packed, Unicode space in the name", ref: nbsp, files: spaced},
+		{name: "only a longer name with a Unicode space", files: spaced, want: true},
 		{name: "nothing", want: true},
 		{name: "another packed ref", files: unlisted, want: true},
 		{name: "loose", files: map[string]string{loose: sha}},
@@ -615,15 +634,19 @@ func TestFingerprintLacksRef(t *testing.T) {
 				}
 				writeFile(t, p, body)
 			}
+			name := ref
+			if tc.ref != "" {
+				name = tc.ref
+			}
 			var fp fingerprint
-			fp.add(filepath.Join(dir, loose))
+			fp.add(filepath.Join(dir, filepath.FromSlash(name)))
 			fp.add(filepath.Join(dir, "packed-refs"))
 			if tc.after != nil {
 				if err := tc.after(dir); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := fp.lacksRef(dir, ref); got != tc.want {
+			if got := fp.lacksRef(dir, name); got != tc.want {
 				t.Errorf("lacksRef = %t, want %t", got, tc.want)
 			}
 		})
@@ -665,6 +688,7 @@ func TestRepoCacheRemembersExpectedHeadComparison(t *testing.T) {
 		{"no upstream", []string{"branch", "--unset-upstream"}},
 		{"local upstream", []string{"branch", "--set-upstream-to=temp/wt"}},
 		{"detached parent", []string{"checkout", "--detach"}},
+		{"remote without a fetch line", []string{"config", "--unset", "remote.origin.fetch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			count := gitShim(t)
@@ -792,7 +816,7 @@ func TestUpstreamRef(t *testing.T) {
 		{"inline comments", "[branch \"main\"] # comment\n\tremote = \"origin\" # remote\n\tmerge = refs/heads/main ; head\n", "main", "refs/remotes/origin/main", true},
 	}
 	for _, c := range cases {
-		got, ok := upstreamRef(c.cfg, c.branch)
+		got, _, ok := upstreamRef(c.cfg, c.branch)
 		if got != c.want || ok != c.ok {
 			t.Errorf("%s: upstreamRef = %q,%v want %q,%v", c.name, got, ok, c.want, c.ok)
 		}

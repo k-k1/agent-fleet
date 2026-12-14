@@ -93,7 +93,7 @@ type fingerprint struct {
 	sigs  []fileSig
 	// Neither of these is compared; integration checks Git's later answer against them.
 	headRef        string // the branch HEAD names, "" when detached
-	mappedUpstream string // the remote-tracking ref Git mapped headRef to, when it was asked
+	mappedUpstream string // the remote-tracking ref headRef maps to, when Git or the config says
 }
 
 func (f *fingerprint) add(path string) {
@@ -243,23 +243,25 @@ func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
 
 // upstreamRef names the ref file a branch's ahead/behind is measured against, from the
 // repository config text. "" means "no upstream" (nothing to watch). ok=false means the
-// mapping cannot be inferred from the config text.
-func upstreamRef(config, branch string) (ref string, ok bool) {
+// mapping cannot be inferred from the config text. mapped means a fetch line of the remote
+// says Git will name ref as the upstream too.
+func upstreamRef(config, branch string) (ref string, mapped, ok bool) {
 	lower := strings.ToLower(config)
 	if strings.Contains(lower, "[include") || unsupportedConfigLayout(lower) {
-		return "", false
+		return "", false, false
 	}
 	var section, sub, remote, merge string
 	fetchOK := true
+	fetches := map[string]bool{}
 	for _, raw := range strings.Split(strings.TrimPrefix(config, "\ufeff"), "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasSuffix(line, `\`) || strings.ContainsRune(line, 0) {
-			return "", false
+			return "", false, false
 		}
 		if strings.HasPrefix(line, "[") {
 			header := configHeader.FindStringSubmatch(line)
 			if header == nil || strings.Contains(header[1], ".") || strings.Contains(header[2], `\`) {
-				return "", false
+				return "", false, false
 			}
 			section, sub = strings.ToLower(header[1]), header[2]
 			continue
@@ -269,16 +271,17 @@ func upstreamRef(config, branch string) (ref string, ok bool) {
 		switch {
 		case section == "branch" && sub == branch && k == "remote":
 			if remote, ok = simpleConfigValue(rawValue); !ok {
-				return "", false
+				return "", false, false
 			}
 		case section == "branch" && sub == branch && k == "merge":
 			if merge != "" { // Git uses the first merge entry for ahead/behind.
-				return "", false
+				return "", false, false
 			}
 			if merge, ok = simpleConfigValue(rawValue); !ok {
-				return "", false
+				return "", false, false
 			}
 		case section == "remote" && k == "fetch":
+			fetches[sub] = true
 			// Only the default mapping puts refs/heads/x of remote r at refs/remotes/r/x.
 			if v, ok := simpleConfigValue(rawValue); !ok || v != "+refs/heads/*:refs/remotes/"+sub+"/*" {
 				fetchOK = false
@@ -286,15 +289,15 @@ func upstreamRef(config, branch string) (ref string, ok bool) {
 		}
 	}
 	if remote == "" || merge == "" {
-		return "", true
+		return "", false, true
 	}
 	if !fetchOK || !strings.HasPrefix(merge, "refs/heads/") {
-		return "", false
+		return "", false, false
 	}
 	if remote == "." {
-		return merge, true
+		return merge, false, true
 	}
-	return "refs/remotes/" + remote + "/" + strings.TrimPrefix(merge, "refs/heads/"), true
+	return "refs/remotes/" + remote + "/" + strings.TrimPrefix(merge, "refs/heads/"), fetches[remote], true
 }
 
 // refsFingerprint covers everything `git status --branch` reads from the repository's
@@ -347,9 +350,12 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if included || global.needsMapping {
 		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, true)
 	}
-	up, good := upstreamRef(cfg, branch)
+	up, mapped, good := upstreamRef(cfg, branch)
 	if !good {
 		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, false)
+	}
+	if mapped {
+		fp.mappedUpstream = up
 	}
 	if up != "" {
 		return fp, fp.watchDirectRef(filepath.Join(commonDir, filepath.FromSlash(up)))
@@ -446,8 +452,10 @@ func (f fingerprint) lacksRef(commonDir, ref string) bool {
 	}
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
-		// Git accepts any white space between the object ID and the name.
-		if slices.Contains(strings.Fields(lines.Text()), ref) {
+		// Split where Git does: one ASCII blank after the object ID. The rest is the name,
+		// which may hold Unicode spaces.
+		line := lines.Text()
+		if i := strings.IndexAny(line, " \t\r"); i >= 0 && line[i+1:] == ref {
 			return false
 		}
 	}
