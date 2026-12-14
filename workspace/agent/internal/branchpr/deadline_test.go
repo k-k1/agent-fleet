@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,9 +226,8 @@ func TestFetchSinceStopsWaitingForTheForgeConnectionAtItsDeadline(t *testing.T) 
 	}
 }
 
-// Reads that give up on a credential call that hangs share it: a store that stays locked does
-// not gather one waiting call per read.
-func TestFetchSinceSharesOneHangingCredentialCall(t *testing.T) {
+// Reads that give up on a credential call that hangs leave a bounded number of them waiting.
+func TestFetchSinceBoundsTheCredentialCallsItLeavesWaiting(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	var calls atomic.Int32
@@ -237,28 +237,27 @@ func TestFetchSinceSharesOneHangingCredentialCall(t *testing.T) {
 		<-release
 		return "tok", nil
 	}
-	for range 4 {
-		if _, err := fetchWithin(t, c, Key{Repo: "o/r", Number: 4}, 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+	for range maxWaitedCalls + 3 {
+		if _, err := fetchWithin(t, c, Key{Repo: "o/r", Number: 4}, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("FetchSince = %v; want the deadline", err)
 		}
 	}
-	if n := calls.Load(); n != 1 {
-		t.Fatalf("%d credential calls are waiting, want 1", n)
+	// A call started is counted a moment later; none past the bound ever is.
+	for end := time.Now().Add(5 * time.Second); calls.Load() < maxWaitedCalls && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if n := calls.Load(); n != maxWaitedCalls {
+		t.Fatalf("%d credential calls are waiting, want %d", n, maxWaitedCalls)
 	}
 }
 
-// A read that starts while an earlier credential lookup is still out does not take that lookup's
-// answer: the connection may have been removed since it read the store.
-func TestFetchSinceDoesNotTakeACredentialReadBeforeItAsked(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+// A read does not wait for, or take the answer of, a credential lookup an earlier read left
+// behind: the connection may have been removed or saved again since.
+func TestFetchSinceLooksTheCredentialUpItself(t *testing.T) {
 	release := make(chan struct{})
+	defer close(release)
 	var calls atomic.Int32
-	c := newTestCache(srv.URL, "tok")
+	c := newTestCache("http://unused", "tok")
 	c.Token = func() (string, error) {
 		if calls.Add(1) == 1 {
 			<-release
@@ -267,18 +266,37 @@ func TestFetchSinceDoesNotTakeACredentialReadBeforeItAsked(t *testing.T) {
 		return "", nil
 	}
 	k := Key{Repo: "o/r", Number: 4}
-	if _, err := fetchWithin(t, c, k, 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := fetchWithin(t, c, k, time.Second); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("FetchSince = %v; want the deadline", err)
 	}
-	result := make(chan error, 1)
-	go func() {
-		_, err := fetchWithin(t, c, k, 10*time.Second)
-		result <- err
-	}()
-	time.Sleep(100 * time.Millisecond) // the second read is waiting on the first lookup by now
-	close(release)
-	if err := <-result; !ErrNotConnected(err) || requests.Load() != 0 || calls.Load() != 2 {
-		t.Fatalf("FetchSince = %v, requests=%d, lookups=%d; want not connected from a new lookup", err, requests.Load(), calls.Load())
+	if _, err := fetchWithin(t, c, k, 10*time.Second); !ErrNotConnected(err) {
+		t.Fatalf("FetchSince = %v; want not connected while the first lookup is still out", err)
+	}
+}
+
+// A slot that frees as ctx ends starts nothing: a renewal must not be sent for a caller that
+// has gone.
+func TestAwaitStartsNothingOnceCtxEnded(t *testing.T) {
+	var w waited[int]
+	var started atomic.Int32
+	call := func() (int, error) { started.Add(1); return 0, nil }
+	w.once.Do(func() { w.slots = make(chan struct{}, 1) })
+	for range 200 {
+		w.slots <- struct{}{}
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan error, 1)
+		go func() {
+			_, err := w.await(ctx, call)
+			result <- err
+		}()
+		cancel()
+		<-w.slots // ready together with ctx.Done
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("await = %v; want the cancellation", err)
+		}
+	}
+	if n := started.Load(); n != 0 {
+		t.Fatalf("%d calls started after ctx ended", n)
 	}
 }
 
@@ -287,18 +305,32 @@ func TestFetchSinceEndedBeforeACachedAnswerIsTakenFails(t *testing.T) {
 	c := newTestCache("http://unused", "tok")
 	k := Key{Repo: "o/r", Number: 4}
 	c.entries[k] = &entry{pr: &PR{Number: 4, State: "open"}, fetched: time.Now(), direct: time.Now(), asked: time.Now()}
-	ctx, cancel := context.WithCancel(context.Background())
+	inner, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	ctx := &lookedAt{Context: inner, looked: make(chan struct{})}
 	c.mu.Lock()
 	result := make(chan error, 1)
 	go func() {
 		_, err := c.FetchSince(ctx, []Key{k}, time.Time{})
 		result <- err
 	}()
-	time.Sleep(100 * time.Millisecond) // FetchSince is at the lock by now
+	<-ctx.looked // past the check on entry, so only one made later can see the cancellation
 	cancel()
 	c.mu.Unlock()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("FetchSince = %v; want the cancellation", err)
 	}
+}
+
+// lookedAt is a context that says when Err was first asked.
+type lookedAt struct {
+	context.Context
+	once   sync.Once
+	looked chan struct{}
+}
+
+func (c *lookedAt) Err() error {
+	err := c.Context.Err()
+	c.once.Do(func() { close(c.looked) })
+	return err
 }

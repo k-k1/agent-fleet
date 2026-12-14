@@ -241,7 +241,7 @@ type Cache struct {
 	Label string
 
 	// creds holds the Token and Renew calls a FetchSince waits on.
-	creds flights[string]
+	creds waited[string]
 
 	mu        sync.Mutex
 	entries   map[Key]*entry
@@ -665,7 +665,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	if now.Before(hold) {
 		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
 	}
-	token, err := c.creds.await(ctx, "token", c.Token)
+	token, err := c.creds.await(ctx, c.Token)
 	if ctx.Err() != nil {
 		return nil, errTooLate(ctx)
 	}
@@ -679,7 +679,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	got, failed, _, err := c.fetch(ctx, token, keys)
 	if errors.Is(err, errUnauthorized) && c.Renew != nil {
 		rejected := token
-		nt, rerr := c.creds.await(ctx, "renew:"+rejected, func() (string, error) { return c.Renew(rejected) })
+		nt, rerr := c.creds.await(ctx, func() (string, error) { return c.Renew(rejected) })
 		if rerr == nil && nt != "" && nt != token {
 			started = time.Now()
 			got, failed, _, err = c.fetch(ctx, nt, keys)

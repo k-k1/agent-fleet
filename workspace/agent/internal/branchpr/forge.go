@@ -80,7 +80,7 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 
 type forge struct {
 	site  func() (ForgeSite, error)
-	sites flights[ForgeSite]
+	sites waited[ForgeSite]
 
 	mu sync.Mutex
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
@@ -95,7 +95,7 @@ type unmergeableSeen struct {
 
 func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 	// The connection is read from the credential store, so this wait ends with ctx too.
-	s, err := f.sites.await(ctx, "site", f.site)
+	s, err := f.sites.await(ctx, f.site)
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
