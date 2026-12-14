@@ -59,6 +59,8 @@ export function SpaceDeleteModal({
   // A named session may have no row yet (made since the last poll): the press waits for the list
   // to be read again, so it is shown, or known gone, before the next request.
   const [relisting, setRelisting] = useState(false);
+  // The names of the last refusal whose re-read failed with one of them still without a row.
+  const [unread, setUnread] = useState<readonly string[]>([]);
   const inSpace = (s: Session) => extra.has(s.name) || sessionInSpace(s, folder, dir);
   const current = all.filter(inSpace);
   // What the member read: frozen, so a press never lands on a set they did not see. When the
@@ -89,11 +91,26 @@ export function SpaceDeleteModal({
   // elsewhere, so the list read above may be short of what the Agent will settle: no press, and a
   // way to ask again, until the list names it.
   const noDir = !dir;
-  const blocked = alive.length > 0 || locked.length > 0 || changed || noDir || relisting;
+  // A later poll can bring the rows without the member reading again.
+  const missing = unread.filter((n) => !live.has(n));
+  const blocked =
+    alive.length > 0 || locked.length > 0 || changed || noDir || relisting || missing.length > 0;
   const [busy, setBusy] = useState(false);
 
   const listed = (list: typeof mine) =>
     list.map((s) => displayName(s)).join(", ");
+
+  // A read that fails keeps the old list, where a named session with no row stays unshown, so
+  // another press would only meet the same refusal. Resolves false then.
+  const relist = async (names: readonly string[]) => {
+    setRelisting(true);
+    const fresh = await useSessionsStore.getState().reread();
+    const rows = new Set(useSessionsStore.getState().sessions.map((s) => s.name));
+    const short = !fresh && names.some((n) => !rows.has(n));
+    setUnread(short ? names : []);
+    setRelisting(false);
+    return !short;
+  };
 
   const run = async () => {
     if (busy || blocked) return;
@@ -117,14 +134,16 @@ export function SpaceDeleteModal({
         const key = code ? DELETE_ERRORS[code] : undefined;
         if (code === "space_sessions_changed") {
           const named = (err as { sessions?: unknown }).sessions;
-          if (Array.isArray(named)) {
-            setExtra((prev) => new Set([...prev, ...named.filter((n): n is string => typeof n === "string")]));
-          }
-          setRelisting(true);
-          void useSessionsStore
-            .getState()
-            .refresh()
-            .finally(() => setRelisting(false));
+          const names = Array.isArray(named)
+            ? named.filter((n): n is string => typeof n === "string")
+            : [];
+          setExtra((prev) => new Set([...prev, ...names]));
+          // Said after the read: what to do next depends on whether it arrived.
+          void relist(names).then((shown) => {
+            if (spacesOwner() !== owner) return;
+            toast(tr(shown ? "pj.space_delete_changed_agent" : "pj.space_delete_unread"));
+          });
+          return;
         }
         // What could not be observed (which record, what tmux said) is the only clue when it does
         // not pass on its own, so it is shown after the wording.
@@ -173,6 +192,14 @@ export function SpaceDeleteModal({
           <p role="alert" className="ui-field-hint">
             {tr("pj.space_delete_no_dir")}{" "}
             <Button variant="ghost" small onClick={() => void useSpacesStore.getState().refresh()}>
+              {tr("pj.space_delete_reload")}
+            </Button>
+          </p>
+        )}
+        {missing.length > 0 && (
+          <p role="alert" className="ui-field-hint">
+            {tr("pj.space_delete_unread")}{" "}
+            <Button variant="ghost" small disabled={busy || relisting} onClick={() => void relist(missing)}>
               {tr("pj.space_delete_reload")}
             </Button>
           </p>

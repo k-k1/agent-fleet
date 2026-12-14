@@ -1774,6 +1774,8 @@ button.start-place-chip--gone {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* An Agent's refusal can carry a long path with nowhere to break. */
+  overflow-wrap: anywhere;
 }
 .wcdel-result.is-failed {
   color: var(--err);

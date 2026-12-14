@@ -58,6 +58,37 @@ describe("sessions store", () => {
     expect(useSessionsStore.getState().sessions[0].links).toEqual(links);
   });
 
+  // The space delete dialog tells "read again" from "delete again" by this answer.
+  it("says whether a list at least as new as the call is in the store", async () => {
+    const reread = () => useSessionsStore.getState().reread();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("sfresh01", true)] }));
+    expect(await reread()).toBe(true);
+    fetchMock.mockRejectedValueOnce(new Error("network"));
+    expect(await reread()).toBe(false);
+    fetchMock.mockResolvedValueOnce(new Response("agent unreachable", { status: 502 }));
+    expect(await reread()).toBe(false);
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: "forbidden" } }), { status: 403 }),
+    );
+    expect(await reread()).toBe(false);
+
+    // Overtaken by a later read that brought a list: the store is newer than the call.
+    let answer!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const overtaken = reread();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("sfresh02", true)] }));
+    expect(await reread()).toBe(true);
+    answer(jsonResponse({ sessions: [row("sfresh01", true)] }));
+    expect(await overtaken).toBe(true);
+
+    // Overtaken only by a local write: nothing was read, so the call brought nothing.
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const linked = reread();
+    useSessionsStore.getState().setLinks("sfresh02", []);
+    answer(jsonResponse({ sessions: [row("sfresh02", true)] }));
+    expect(await linked).toBe(false);
+  });
+
   it("keeps the last known list when a refresh fails", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("ssko6g5", false)] }));
     await useSessionsStore.getState().refresh();
