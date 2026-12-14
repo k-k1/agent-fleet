@@ -702,7 +702,11 @@ func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
 		links int
 		want  bool
 	}{{maxWatchedLinks, true}, {maxWatchedLinks + 1, false}} {
-		dir := t.TempDir()
+		// The cap counts every link on the way, so the temp directory must add none.
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		file := filepath.Join(dir, "file")
 		writeFile(t, file, "")
 		var fp fingerprint
