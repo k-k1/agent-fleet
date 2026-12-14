@@ -683,6 +683,48 @@ describe("LaunchModal branch mode", () => {
     expect(o.newBranch).toBe("");
     expect(o.useExisting).toBe(true);
   });
+
+  // The line under Codex's model picker reads the config of the place the launch will use. While a
+  // name collision is shown that place is the colliding branch, not the base.
+  it("asks about the branch the collision's retry launches", async () => {
+    onLaunch = vi.fn<Launch>(async () => ({ ok: false, conflict: "local" }));
+    const asked = () => apiMock.mock.calls.map((c) => c[0]).filter((u) => u.startsWith("api/codex/launch-defaults"));
+    await render(["codex"]);
+    await expand("Location");
+    expect(asked().at(-1)).toContain("worktree=1&ref=main");
+    expect(asked().at(-1)).not.toContain("existing");
+    const input = document.querySelector<HTMLInputElement>('input[placeholder*="temporary name"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "develop");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(byText("Start in a worktree"));
+    expect(asked().at(-1)).toContain("worktree=1&ref=develop&existing=1");
+  });
+
+  // A refusal that lands after the name was edited is about the old name: the Start button now
+  // forks the new one from the base, so the line must keep describing the base.
+  it("keeps asking about the base when a collision is about a name since changed", async () => {
+    let answerLaunch: (r: LaunchResult) => void = () => {};
+    onLaunch = vi.fn<Launch>(() => new Promise<LaunchResult>((r) => (answerLaunch = r)));
+    const asked = () => apiMock.mock.calls.map((c) => c[0]).filter((u) => u.startsWith("api/codex/launch-defaults"));
+    await render(["codex"]);
+    await expand("Location");
+    const input = document.querySelector<HTMLInputElement>('input[placeholder*="temporary name"]')!;
+    const name = (v: string) =>
+      act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setter.call(input, v);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await name("develop");
+    await click(byText("Start in a worktree"));
+    await name("fresh");
+    await act(async () => answerLaunch({ ok: false, conflict: "local" }));
+    expect(asked().at(-1)).toContain("worktree=1&ref=main");
+    expect(asked().at(-1)).not.toContain("existing");
+  });
 });
 
 // terminalDriver === false (lcpp, ADR 0093 決定 2): no Terminal (CLI) route exists, ever, so the
