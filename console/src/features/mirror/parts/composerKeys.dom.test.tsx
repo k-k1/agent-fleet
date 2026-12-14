@@ -1,18 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import { composerKeys } from "./composerInput.ts";
 
-/** A keydown through composerKeys; `taken` says which earlier handler claims the key. */
-function press(init: Record<string, unknown> = {}, taken: { skill?: boolean; suggest?: boolean } = {}) {
+type Claim = "history" | "skill" | "suggest";
+
+/** A keydown through composerKeys; `taken` lists the earlier handlers that would claim the key. */
+function press(init: Record<string, unknown> = {}, taken: Claim[] = [], draft = "ああ") {
   const preventDefault = vi.fn();
+  const asked: Claim[] = [];
+  const handler = (name: Claim) => ({
+    handleKeyDown: () => {
+      asked.push(name);
+      return taken.includes(name);
+    },
+  });
   const { onKeyDown } = composerKeys({
-    st: { draft: "ああ", histIdx: null, inputRef: { current: null } },
+    st: { draft, histIdx: null, inputRef: { current: null } },
     history: [],
     modSend: false,
     send: vi.fn(),
     queue: vi.fn(),
-    histSearch: { handleKeyDown: () => false },
-    skillPicker: { handleKeyDown: () => !!taken.skill },
-    suggest: { handleKeyDown: () => !!taken.suggest },
+    histSearch: handler("history"),
+    skillPicker: handler("skill"),
+    suggest: handler("suggest"),
     scroll: { bodyRef: { current: null } },
   } as unknown as Parameters<typeof composerKeys>[0]);
   onKeyDown({
@@ -25,12 +34,16 @@ function press(init: Record<string, unknown> = {}, taken: { skill?: boolean; sug
     preventDefault,
     ...init,
   } as never);
-  return preventDefault;
+  return { preventDefault, asked };
 }
 
 describe("composerKeys: an unused Tab", () => {
-  it("stays in the input", () => {
-    expect(press()).toHaveBeenCalledOnce();
+  it("stays in the input while there is text", () => {
+    expect(press().preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("is left to the browser with an empty input", () => {
+    expect(press({}, [], "").preventDefault).not.toHaveBeenCalled();
   });
 
   it("leaves Shift+Tab, modified Tabs and IME composition to the browser", () => {
@@ -41,12 +54,16 @@ describe("composerKeys: an unused Tab", () => {
       { altKey: true },
       { nativeEvent: { isComposing: true } },
     ]) {
-      expect(press(init)).not.toHaveBeenCalled();
+      expect(press(init).preventDefault).not.toHaveBeenCalled();
     }
   });
 
-  it("does not add to a Tab the picker or the suggestions already handled", () => {
-    expect(press({}, { skill: true })).not.toHaveBeenCalled();
-    expect(press({}, { suggest: true })).not.toHaveBeenCalled();
+  it("offers it to the history search, the picker and the suggestions first, in that order", () => {
+    expect(press().asked).toEqual(["history", "skill", "suggest"]);
+    const claimed = press({}, ["skill", "suggest"]);
+    expect(claimed.asked).toEqual(["history", "skill"]);
+    expect(claimed.preventDefault).not.toHaveBeenCalled();
+    expect(press({}, ["suggest"]).preventDefault).not.toHaveBeenCalled();
+    expect(press({}, ["history", "skill"]).asked).toEqual(["history"]);
   });
 });
