@@ -343,7 +343,7 @@ func (r agentMemLintRepo) FormerTopDirs() ([]string, error) {
 }
 
 func (r agentMemLintRepo) readRenames() (agentMemLintRenames, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	return agentMemLintReadRenames(ctx, r.gitDir, r.ref)
 }
@@ -480,7 +480,7 @@ func (r agentMemLintRepo) DirFilesBefore(commit, dir string) (int, error) {
 }
 
 func (r agentMemLintRepo) dirFilesBefore(commit, dir string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	out, err := agentMemLintGit(ctx, r.gitDir, nil, "ls-tree", "-r", "--name-only", "-z", commit+"^", "--", dir+"/")
 	if err != nil {
