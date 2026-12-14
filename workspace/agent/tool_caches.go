@@ -438,7 +438,7 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 	case err != nil: // reported below as delete_failed
 	case c.plan != nil:
 		defer root.Close()
-		beforeCachePlan()
+		beforeCacheList()
 		p := c.plan(real)
 		// The plan was read by path: empty or skipped, it may be another directory's.
 		if !cacheStillAt(root, real) {
@@ -489,12 +489,12 @@ var (
 	errCacheMoved          = errors.New("cache directory changed while it was being checked")
 )
 
-// Test seams: before a cache directory is resolved, between its check and its open, before a
-// Gradle plan is read, and before each removal.
+// Test seams: before a cache directory is resolved, between its check and its open, before the
+// opened one is read by path (size walk, Gradle plan), and before each removal.
 var (
 	beforeCacheResolve = func() {}
 	beforeCacheOpen    = func() {}
-	beforeCachePlan    = func() {}
+	beforeCacheList    = func() {}
 	beforeCacheRemove  = func() {}
 )
 
@@ -511,11 +511,8 @@ func openCacheDir(dir string, noFollow bool) (root *os.Root, real string, err er
 	}
 	beforeCacheResolve()
 	real, err = filepath.EvalSymlinks(dir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil { // Stat has just resolved dir, so something on the way changed
 		return nil, "", errCacheMoved
-	}
-	if err != nil {
-		return nil, "", err
 	}
 	// Identity before the check: whatever takes real's place after this is refused below.
 	want, err := os.Lstat(real)
@@ -566,9 +563,14 @@ func cacheStillAt(root *os.Root, real string) bool {
 // emptyOpened removes everything inside the opened cache directory and reports what it held.
 // Nothing is removed by path: real feeds the size walk and cacheStillAt.
 func emptyOpened(root *os.Root, real string) (bytes int64, files int, err error) {
+	beforeCacheList()
 	budget := toolCacheMaxEntries
 	bytes, files = walkSize(real, &budget)
 	ents, err := fs.ReadDir(root.FS(), ".")
+	// Also with nothing to remove: the size just walked may be another directory's.
+	if !cacheStillAt(root, real) {
+		return 0, 0, errCacheMoved
+	}
 	if err != nil {
 		return 0, 0, err
 	}

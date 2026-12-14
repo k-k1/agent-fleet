@@ -372,6 +372,10 @@ func TestCacheDirectoryChangedUnderTheDelete(t *testing.T) {
 			moveAway(t, real)
 			writeSized(t, real, 1)
 		}},
+		{"its parent a file before it is resolved", "pip", ".cache/pip", &beforeCacheResolve, func(t *testing.T, _, real string) {
+			moveAway(t, filepath.Dir(real))
+			writeSized(t, filepath.Dir(real), 1)
+		}},
 		{"gone before it is resolved", "pip", ".cache/pip", &beforeCacheResolve, func(t *testing.T, _, real string) { moveAway(t, real) }},
 		{"a link before a noFollow row is resolved", "maven", ".m2/repository", &beforeCacheResolve, func(t *testing.T, home, real string) {
 			moveAway(t, real)
@@ -470,7 +474,7 @@ func TestGradleDirectoryReplacedBeforeThePlan(t *testing.T) {
 			real := filepath.Join(home, ".gradle", "caches")
 			writeSized(t, filepath.Join(real, "7.6", "x"), 100)
 			wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
-			setHook(t, &beforeCachePlan, func() {
+			setHook(t, &beforeCacheList, func() {
 				if err := os.Rename(real, real+".moved"); err != nil {
 					t.Fatal(err)
 				}
@@ -483,6 +487,25 @@ func TestGradleDirectoryReplacedBeforeThePlan(t *testing.T) {
 				t.Fatal("removed from the opened directory")
 			}
 		})
+	}
+}
+
+// An opened cache with nothing to remove is checked too: the size walk may have read the
+// directory that took its place.
+func TestEmptyCacheReplacedBeforeTheSizeWalk(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	real := filepath.Join(home, ".cache", "pip")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setHook(t, &beforeCacheList, func() {
+		if err := os.Rename(real, real+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		writeSized(t, filepath.Join(real, "http", "x"), 500)
+	})
+	if code, errCode := deleteToolCache("pip"); code != http.StatusConflict || errCode != "cache_changed" {
+		t.Fatalf("delete = %d %q, want 409 cache_changed", code, errCode)
 	}
 }
 
