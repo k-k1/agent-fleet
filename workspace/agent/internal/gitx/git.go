@@ -584,7 +584,9 @@ func GitStatus(dir string) (RepoStatus, error) { return gitStatusEnv(dir, nil) }
 // gitStatusEnv is GitStatus with env added to git's environment.
 func gitStatusEnv(dir string, env []string) (RepoStatus, error) {
 	var s RepoStatus
-	out, err := runEnv(dir, env, "status", "--porcelain=v2", "--branch")
+	// Not trimmed: "# branch.head" can be the last line, and a branch name may end in a
+	// Unicode space that trimming would drop.
+	out, err := runRaw(dir, env, "status", "--porcelain=v2", "--branch")
 	if err != nil {
 		return s, err
 	}

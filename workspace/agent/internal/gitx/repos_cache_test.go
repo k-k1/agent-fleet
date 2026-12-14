@@ -473,12 +473,19 @@ func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
 // after the fingerprint was taken. restore puts the plain PATH back.
 func onUpstreamLookup(t *testing.T, script string) (restore func()) {
 	t.Helper()
+	return onGitCall(t, "*--symbolic-full-name*", script)
+}
+
+// onGitCall runs script just before each git whose arguments match the shell pattern.
+// restore puts the plain PATH back.
+func onGitCall(t *testing.T, pattern, script string) (restore func()) {
+	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim := t.TempDir()
-	body := "#!/bin/sh\ncase \"$*\" in *--symbolic-full-name*) " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
+	body := "#!/bin/sh\ncase \"$*\" in " + pattern + ") " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -573,6 +580,80 @@ func TestRepoCacheRetriesAfterAMomentaryFileFault(t *testing.T) {
 				t.Errorf("integration did not recover: %+v", i)
 			}
 		})
+	}
+}
+
+// Git reads a config include that is not there as empty. A mapping asked for during such a
+// moment says "no upstream", and must not be kept under the signatures of the healthy files.
+func TestRepoCacheForgetsAMappingReadWithoutItsInclude(t *testing.T) {
+	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
+	const back = away + `; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`
+	for _, tc := range []struct {
+		name, fault   string
+		global, stays bool // where the include is declared; whether it is still away afterwards
+	}{
+		{name: "local include still away after Git", fault: away, stays: true},
+		{name: "local include back before Git returns", fault: back},
+		{name: "global include back before Git returns", fault: back, global: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			file := filepath.Join(t.TempDir(), "tracking.cfg")
+			writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+			mustGit(t, d, "config", "--remove-section", "branch.main")
+			if tc.global {
+				writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+file+"\n")
+				f.global = globalConfigPaths()
+			} else {
+				mustGit(t, d, "config", "include.path", file)
+			}
+			other, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+				"commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AF_TEST_FILE", file)
+			c := newTestCache()
+			restore := onGitCall(t, "*for-each-ref*'%(upstream)'*", tc.fault)
+			c.inspect(d, f.global)
+			restore()
+			if tc.stays {
+				if err := os.Rename(file+".away", file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i := c.integration(wt, d, "main", f.global); i.TargetBranch != "origin/main" || i.Relation != "same" {
+				t.Fatalf("integration with the include back = %+v", i)
+			}
+			// A mapping kept as "no upstream" leaves the upstream's ref unwatched.
+			mustGit(t, d, "update-ref", "refs/remotes/origin/main", other)
+			if i := c.integration(wt, d, "main", f.global); i.TargetUnique != 1 {
+				t.Errorf("integration after the upstream moved = %+v, want 1 commit behind", i)
+			}
+		})
+	}
+}
+
+// With no upstream and a clean tree, "# branch.head" is the last line git status prints.
+func TestRepoListKeepsAUnicodeSpaceEndingTheStatusOutput(t *testing.T) {
+	const branch = "draft\u00a0"
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(ReposRoot(), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	mustGit(t, d, "checkout", "-b", branch)
+	WorkingCopyID(d)
+	WorkingCopyID(wt)
+	repos := []Repo{{Name: "copy", Path: d}, {Name: "copy@wt", Path: wt}}
+	fillGitFacts(newTestCache(), repos, []int{0, 1}, f.global)
+	if repos[0].Branch != branch || repos[0].Dirty {
+		t.Fatalf("parent = %q (dirty %t), want the clean branch %q", repos[0].Branch, repos[0].Dirty, branch)
+	}
+	if i := repos[1].Integration; i == nil || i.TargetUpstream || i.TargetBranch != branch {
+		t.Errorf("integration = %+v, want the parent HEAD comparison labelled %q", i, branch)
 	}
 }
 
