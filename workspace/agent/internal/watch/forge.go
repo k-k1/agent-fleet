@@ -2,8 +2,12 @@ package watch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,24 +22,36 @@ import (
 type Forge struct {
 	// ForgeKind is the connection kind this source serves: gitlab, or gitea (Forgejo too).
 	ForgeKind string
-	// Read answers one MR / PR of repo on the forge connected at host: from the cache when
-	// fresh, otherwise by asking and waiting. A nil PR with no error means it does not exist or
-	// the connection cannot see it. A host that is not connected as ForgeKind answers
-	// ErrForgeNotConnected.
-	Read func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error)
-	// Origin maps a repository's web URL to the kind, credential host and repository path of the
-	// forge connected there ("" when none is), the same match the session rows make.
-	Origin func(rawURL string) (kind, host, repo string)
+	// Site is the forge connected at host now: its kind and web base URL (sub-path included),
+	// "" when none is. err is a store that cannot be read just now, which is no answer.
+	Site func(host string) (kind, base string, err error)
+	// Read answers one MR / PR of repo on the forge connected at host, as long as that
+	// connection's base URL is still the one baseID names: from the cache when fresh, otherwise
+	// by asking and waiting. A nil PR with no error means it does not exist or the connection
+	// cannot see it. ErrForgeNotConnected when host is not connected as ForgeKind, ErrForgeMoved
+	// when it is, under another base URL.
+	Read func(ctx context.Context, host, baseID, repo string, number int) (*branchpr.PR, error)
 }
 
-// ErrForgeNotConnected is what Forge.Read answers for a host with no connection of the source's
-// kind.
-var ErrForgeNotConnected = fmt.Errorf("no forge of this kind is connected at that host")
+var (
+	// ErrForgeNotConnected is Forge.Read's answer for a host with no connection of its kind.
+	ErrForgeNotConnected = errors.New("no forge of this kind is connected at that host")
+	// ErrForgeMoved is Forge.Read's answer for a host connected under another base URL than the
+	// watch was made for: the same path there may be another server's repository.
+	ErrForgeMoved = errors.New("the forge at that host is connected under another base URL")
+)
 
 // NewForge is the source for kind (gitlab or gitea).
-func NewForge(kind string, read func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error),
-	origin func(string) (string, string, string)) *Forge {
-	return &Forge{ForgeKind: kind, Read: read, Origin: origin}
+func NewForge(kind string, site func(string) (string, string, error),
+	read func(ctx context.Context, host, baseID, repo string, number int) (*branchpr.PR, error)) *Forge {
+	return &Forge{ForgeKind: kind, Site: site, Read: read}
+}
+
+// ForgeBaseID names a connection's base URL in a subject: a watch made under one base URL is
+// never read under another, while a new token or CA for the same base keeps it.
+func ForgeBaseID(base string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimRight(base, "/"))))
+	return hex.EncodeToString(sum[:4])
 }
 
 // forgeTypes are bitbucketTypes: the shared cache gives the same answer shape. Neither forge's
@@ -43,7 +59,7 @@ func NewForge(kind string, read func(ctx context.Context, host, repo string, num
 var forgeTypes = bitbucketTypes
 
 // forgeMaxSubscriptions bounds a kind's live watches across the workspace's hosts. A watched open
-// MR / PR the rows do not show costs the cache's 3–4 calls every 2 minutes; gitlab.com allows
+// MR / PR the rows do not show costs the cache's 3–4 calls every 3 minutes; gitlab.com allows
 // 2,000 authenticated calls a minute, and a self-hosted server's limit is its administrator's.
 const forgeMaxSubscriptions = 20
 
@@ -75,15 +91,15 @@ func (f *Forge) label() string {
 }
 
 var (
-	// The PR page under a repository's web URL. Greedy, so the last such suffix is the PR's: a
-	// repository may itself be named "pulls" or sit in a group named "-".
-	glMRURLRE = regexp.MustCompile(`^(https://.+)/-/merge_requests/([1-9][0-9]{0,9})(?:[/?#].*)?$`)
-	gtPRURLRE = regexp.MustCompile(`^(https://.+)/pulls/([1-9][0-9]{0,9})(?:[/?#].*)?$`)
-	// host/path!N (GitLab) or host/path#N (Gitea): the subject's own form. The host may carry a
+	// host/path!N (GitLab) or host/path#N (Gitea), a ref's short form. The host may carry a
 	// port; the path is checked by validForgeRepo.
 	forgeShortRE = regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]{1,5})?)/([A-Za-z0-9._/-]+)([!#])([1-9][0-9]{0,9})$`)
 	forgeBareRE  = regexp.MustCompile(`^([!#])?([1-9][0-9]{0,9})$`)
+	forgeNumRE   = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	forgeSegRE   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	// The subject: <kind>:<host>/<path>#N:<base id>. #N for GitLab too: a subject goes into the
+	// notice header, whose character set (TokenOK, ADR 0133 §5) has no "!".
+	forgeSubjectRE = regexp.MustCompile(`^([a-z]+):([a-z0-9.-]+(?::[0-9]{1,5})?)/([a-z0-9._/-]+)#([1-9][0-9]{0,9}):([0-9a-f]{8})$`)
 )
 
 // validForgeRepo mirrors gitx.ValidForgeRepo: owner/name on Gitea, group[/subgroup…]/name (up to
@@ -105,118 +121,182 @@ func validForgeRepo(kind, repo string) bool {
 	return true
 }
 
-// subject is "<kind>:<host>/<path>#N", lower-cased so one MR / PR is one subject (both forges match
-// repository paths without case). A GitLab subject writes #N too: a subject goes into the notice
-// header, whose character set (TokenOK, ADR 0133 §5) has no "!".
-func (f *Forge) subject(host, repo string, n int) SubjectID {
-	return SubjectID(fmt.Sprintf("%s:%s/%s#%d", f.ForgeKind, strings.ToLower(host), strings.ToLower(repo), n))
+// forgeRef is one MR / PR as a watch names it.
+type forgeRef struct {
+	host, repo, baseID string
+	n                  int
 }
 
-func (f *Forge) parseSubject(id SubjectID) (host, repo string, n int, ok bool) {
-	rest, ok := strings.CutPrefix(string(id), f.ForgeKind+":")
-	if !ok {
-		return "", "", 0, false
-	}
-	m := forgeShortRE.FindStringSubmatch(rest)
-	if m == nil || m[3] != "#" || !validForgeRepo(f.ForgeKind, m[2]) {
-		return "", "", 0, false
-	}
-	n, _ = strconv.Atoi(m[4])
-	return m[1], m[2], n, n > 0
+// subject is lower-cased so one MR / PR is one subject: both forges match repository paths
+// without case.
+func (f *Forge) subject(r forgeRef) SubjectID {
+	return SubjectID(fmt.Sprintf("%s:%s/%s#%d:%s", f.ForgeKind, strings.ToLower(r.host), strings.ToLower(r.repo), r.n, r.baseID))
 }
 
-// parseRef turns a ref into the host, repository and number. defaultRepo is "<host>/<path>" of the
-// session's origin on a forge of this kind, "" when it has none.
-func (f *Forge) parseRef(ref, defaultRepo string) (host, repo string, n int, err error) {
-	ref = strings.TrimSpace(ref)
-	urlRE := gtPRURLRE
+func (f *Forge) parseSubject(id SubjectID) (forgeRef, bool) {
+	m := forgeSubjectRE.FindStringSubmatch(string(id))
+	if m == nil || m[1] != f.ForgeKind || !validForgeRepo(f.ForgeKind, m[3]) {
+		return forgeRef{}, false
+	}
+	n, _ := strconv.Atoi(m[4])
+	return forgeRef{host: m[2], repo: m[3], n: n, baseID: m[5]}, true
+}
+
+// site is the base URL host is connected at as this source's kind.
+func (f *Forge) site(host string) (string, error) {
+	kind, base, err := f.Site(host)
+	if err != nil {
+		return "", err
+	}
+	if kind != f.ForgeKind {
+		return "", &ErrRefused{fmt.Sprintf("no %s is connected at %s (Settings > Connections)", f.label(), host)}
+	}
+	return base, nil
+}
+
+// prPage splits a MR / PR page URL of this kind into the credential host, the repository and the
+// number. Only the URL's escaped path is read, after the connection's base path: a query or a
+// fragment never names the request, and an encoded slash or dot never becomes a segment.
+func (f *Forge) prPage(raw string) (r forgeRef, ok bool, err error) {
+	u, perr := url.Parse(raw)
+	if perr != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return forgeRef{}, false, nil
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	kind, base, err := f.Site(host)
+	if err != nil || kind != f.ForgeKind {
+		return forgeRef{}, false, err
+	}
+	b, perr := url.Parse(base)
+	if perr != nil {
+		return forgeRef{}, false, nil
+	}
+	p := strings.Trim(u.EscapedPath(), "/")
+	if bp := strings.Trim(b.EscapedPath(), "/"); bp != "" {
+		if p, ok = strings.CutPrefix(p, bp+"/"); !ok {
+			return forgeRef{}, false, nil
+		}
+	}
+	segs := strings.Split(p, "/")
+	var repo, num string
 	if f.ForgeKind == "gitlab" {
-		urlRE = glMRURLRE
+		// GitLab reserves "-" as a path segment: the project path ends at the first one.
+		i := 0
+		for i < len(segs) && segs[i] != "-" {
+			i++
+		}
+		if i+2 >= len(segs) || segs[i+1] != "merge_requests" {
+			return forgeRef{}, false, nil
+		}
+		repo, num = strings.Join(segs[:i], "/"), segs[i+2]
+	} else {
+		// A Gitea repository is exactly owner/name.
+		if len(segs) < 4 || segs[2] != "pulls" {
+			return forgeRef{}, false, nil
+		}
+		repo, num = segs[0]+"/"+segs[1], segs[3]
 	}
-	switch {
-	case strings.HasPrefix(ref, "https://"):
-		m := urlRE.FindStringSubmatch(ref)
-		if m == nil {
-			return "", "", 0, &ErrRefused{fmt.Sprintf("%s is not a %s %s page", ref, f.label(), f.noun())}
-		}
-		kind, h, r := f.Origin(m[1])
-		if kind != f.ForgeKind {
-			return "", "", 0, &ErrRefused{fmt.Sprintf("%s is not under the base URL of a %s connection (Settings > Connections)", m[1], f.label())}
-		}
-		host, repo = h, r
-		n, _ = strconv.Atoi(m[2])
-	case forgeBareRE.MatchString(ref):
-		m := forgeBareRE.FindStringSubmatch(ref)
-		if m[1] != "" && m[1] != f.mark() {
-			return "", "", 0, &ErrRefused{fmt.Sprintf("a %s %s is written %sN", f.label(), f.noun(), f.mark())}
-		}
-		h, r, ok := strings.Cut(defaultRepo, "/")
-		if !ok {
-			return "", "", 0, &ErrRefused{fmt.Sprintf("a bare %sN needs a working copy whose origin is on a connected %s; give the %s's URL", f.mark(), f.label(), f.noun())}
-		}
-		host, repo = h, r
-		n, _ = strconv.Atoi(m[2])
-	default:
-		m := forgeShortRE.FindStringSubmatch(strings.ToLower(ref))
-		if m == nil || m[3] != f.mark() {
-			return "", "", 0, &ErrRefused{fmt.Sprintf("give a %s %s as its URL, %sN in this session's repository, or <host>/<path>%sN", f.label(), f.noun(), f.mark(), f.mark())}
-		}
-		// Whether a forge of this kind is connected at the host is Read's answer.
-		host, repo = m[1], m[2]
-		n, _ = strconv.Atoi(m[4])
+	if !forgeNumRE.MatchString(num) || !validForgeRepo(f.ForgeKind, repo) {
+		return forgeRef{}, false, nil
 	}
-	if !validForgeRepo(f.ForgeKind, repo) || n <= 0 {
-		return "", "", 0, &ErrRefused{fmt.Sprintf("%q is not a %s repository path", repo, f.label())}
-	}
-	return strings.ToLower(host), strings.ToLower(repo), n, nil
+	n, _ := strconv.Atoi(num)
+	return forgeRef{host: host, repo: repo, n: n, baseID: ForgeBaseID(base)}, true, nil
 }
 
 // ForgePRURLKind is the kind of the connected forge whose MR / PR page ref is ("" for anything
-// else), so a page URL given with the default source reaches its own.
-func ForgePRURLKind(ref string, origin func(string) (kind, host, repo string)) string {
-	ref = strings.TrimSpace(ref)
-	if m := glMRURLRE.FindStringSubmatch(ref); m != nil {
-		if kind, _, _ := origin(m[1]); kind == "gitlab" {
-			return kind
-		}
-	}
-	if m := gtPRURLRE.FindStringSubmatch(ref); m != nil {
-		if kind, _, _ := origin(m[1]); kind == "gitea" {
+// else, and when the store cannot be read), so a page URL given with another source reaches its
+// own.
+func ForgePRURLKind(ref string, site func(string) (string, string, error)) string {
+	for _, kind := range []string{"gitlab", "gitea"} {
+		if _, ok, _ := (&Forge{ForgeKind: kind, Site: site}).prPage(strings.TrimSpace(ref)); ok {
 			return kind
 		}
 	}
 	return ""
 }
 
-func (f *Forge) read(ctx context.Context, host, repo string, n int) (*branchpr.PR, error) {
-	pr, err := f.Read(ctx, host, repo, n)
-	if err == ErrForgeNotConnected || branchpr.ErrNotConnected(err) {
-		return nil, &ErrRefused{fmt.Sprintf("no %s is connected at %s (Settings > Connections)", f.label(), host)}
+// parseRef turns a ref into what it names. defaultRepo is "<host>/<path>" of the session's
+// origin on a forge of this kind, "" when it has none.
+func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
+	ref = strings.TrimSpace(ref)
+	if strings.Contains(ref, "://") {
+		r, ok, err := f.prPage(ref)
+		if err != nil {
+			return forgeRef{}, err
+		}
+		if !ok {
+			return forgeRef{}, &ErrRefused{fmt.Sprintf("%s is not a %s %s page under the base URL of a %s connection (Settings > Connections)", ref, f.label(), f.noun(), f.label())}
+		}
+		return r, nil
+	}
+	var r forgeRef
+	if m := forgeBareRE.FindStringSubmatch(ref); m != nil {
+		if m[1] != "" && m[1] != f.mark() {
+			return forgeRef{}, &ErrRefused{fmt.Sprintf("a %s %s is written %sN", f.label(), f.noun(), f.mark())}
+		}
+		h, repo, ok := strings.Cut(defaultRepo, "/")
+		if !ok {
+			return forgeRef{}, &ErrRefused{fmt.Sprintf("a bare %sN needs a working copy whose origin is on a connected %s; give the %s's URL", f.mark(), f.label(), f.noun())}
+		}
+		r.host, r.repo = h, repo
+		r.n, _ = strconv.Atoi(m[2])
+	} else {
+		m := forgeShortRE.FindStringSubmatch(strings.ToLower(ref))
+		if m == nil || m[3] != f.mark() {
+			return forgeRef{}, &ErrRefused{fmt.Sprintf("give a %s %s as its URL, %sN in this session's repository, or <host>/<path>%sN", f.label(), f.noun(), f.mark(), f.mark())}
+		}
+		r.host, r.repo = m[1], m[2]
+		r.n, _ = strconv.Atoi(m[4])
+	}
+	if !validForgeRepo(f.ForgeKind, r.repo) {
+		return forgeRef{}, &ErrRefused{fmt.Sprintf("%q is not a %s repository path", r.repo, f.label())}
+	}
+	base, err := f.site(r.host)
+	if err != nil {
+		return forgeRef{}, err
+	}
+	r.baseID = ForgeBaseID(base)
+	return r, nil
+}
+
+func (f *Forge) read(ctx context.Context, r forgeRef) (*branchpr.PR, error) {
+	pr, err := f.Read(ctx, r.host, r.baseID, r.repo, r.n)
+	switch {
+	case errors.Is(err, ErrForgeNotConnected) || branchpr.ErrNotConnected(err):
+		return nil, &ErrRefused{fmt.Sprintf("no %s is connected at %s (Settings > Connections)", f.label(), r.host)}
+	case errors.Is(err, ErrForgeMoved):
+		return nil, &ErrRefused{fmt.Sprintf("the %s at %s is connected under another server URL than this watch was made for; it is read again once that URL is back", f.label(), r.host)}
 	}
 	return pr, err
 }
 
 func (f *Forge) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved, error) {
-	host, repo, n, err := f.parseRef(ref, defaultRepo)
+	r, err := f.parseRef(ref, defaultRepo)
 	if err != nil {
 		return Resolved{}, err
 	}
-	pr, err := f.read(ctx, host, repo, n)
+	r.host, r.repo = strings.ToLower(r.host), strings.ToLower(r.repo)
+	sub := f.subject(r)
+	if !TokenOK(string(sub)) {
+		// An IPv6 host, or a path past the notice header's 200 characters.
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an IPv6 address, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
+	}
+	pr, err := f.read(ctx, r)
 	if err != nil {
 		return Resolved{}, err
 	}
 	if pr == nil {
-		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s%s%d is not a %s your %s connection can read", host, repo, f.mark(), n, f.noun(), f.label())}
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s%s%d is not a %s your %s connection can read", r.host, r.repo, f.mark(), r.n, f.noun(), f.label())}
 	}
-	return Resolved{Subject: f.subject(host, repo, n), URL: SafeURL(pr.URL)}, nil
+	return Resolved{Subject: sub, URL: SafeURL(pr.URL)}, nil
 }
 
 func (f *Forge) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, _ []string) ([]Event, json.RawMessage, Hint, error) {
-	host, repo, n, ok := f.parseSubject(subject)
+	r, ok := f.parseSubject(subject)
 	if !ok {
 		return nil, raw, Hint{}, fmt.Errorf("not a %s subject: %s", f.ForgeKind, subject)
 	}
-	pr, err := f.read(ctx, host, repo, n)
+	pr, err := f.read(ctx, r)
 	if err != nil {
 		return nil, raw, Hint{}, err
 	}
@@ -229,6 +309,6 @@ func (f *Forge) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage
 	if f.ForgeKind == "gitlab" {
 		what = "MR"
 	}
-	events, out, hint := cachedPRPoll(f.ForgeKind, subject, fmt.Sprintf("%s %s%s%d", what, repo, f.mark(), n), "was closed without being merged", raw, pr)
+	events, out, hint := cachedPRPoll(f.ForgeKind, subject, fmt.Sprintf("%s %s%s%d", what, r.repo, f.mark(), r.n), "was closed without being merged", raw, pr)
 	return events, out, hint, nil
 }

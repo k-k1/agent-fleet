@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -20,58 +21,89 @@ import (
 )
 
 // A watch on a Gitea PR reads it through the host's row cache, under the connection's sub-path
-// and pinned CA, and stops reading once the host is connected as another kind or not at all.
+// and pinned CA. It stops reading once the host is connected as another kind, under another base
+// URL, or not at all, and drops an answer read while the connection changed.
 func TestWatchForgePRReadsThroughTheHostCache(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SECRET_KEY", "")
 	t.Cleanup(gitx.ForgeKindsChanged)
 	var asked atomic.Int32
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
-		if r.URL.Path != "/sub/api/v1/repos/own/demo/pulls/7" || r.Header.Get("Authorization") == "" {
+		if r.Header.Get("Authorization") == "" {
 			http.NotFound(w, r)
 			return
 		}
+		switch r.URL.Path {
+		case "/sub/api/v1/repos/own/demo/pulls/7":
+		case "/sub/api/v1/repos/own/demo/pulls/9":
+			entered <- struct{}{}
+			<-gate // held until the connection has changed
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		n := strings.TrimPrefix(r.URL.Path, "/sub/api/v1/repos/own/demo/pulls/")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":70,"number":7,"title":"T","state":"closed","merged":true,"head":{"ref":"f","sha":"c0ffee","repo":{"full_name":"own/demo"}}}`))
+		_, _ = w.Write([]byte(`{"id":70,"number":` + n + `,"title":"T","state":"closed","merged":true,"head":{"ref":"f","sha":"c0ffee","repo":{"full_name":"own/demo"}}}`))
 	}))
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "https://")
-	connect := func(kind string) {
+	connect := func(kind, sub, token string) {
 		t.Helper()
 		ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 		if err := secrets.Update(func(s *secrets.Data) error {
-			s.Git[host] = secrets.GitEntry{Kind: kind, BaseURL: srv.URL + "/sub", Token: "fake-pat", CAPEM: ca}
+			s.Git[host] = secrets.GitEntry{Kind: kind, BaseURL: srv.URL + sub, Token: token, CAPEM: ca}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		gitx.ForgeConnChanged(host)
 	}
+	id := watch.ForgeBaseID(srv.URL + "/sub")
 	read := watchForgePR(gitx.ForgeGitea)
-	if _, err := read(t.Context(), host, "own/demo", 7); !errors.Is(err, watch.ErrForgeNotConnected) {
+	if _, err := read(t.Context(), host, id, "own/demo", 7); !errors.Is(err, watch.ErrForgeNotConnected) {
 		t.Fatalf("nothing connected: %v", err)
 	}
-	connect(gitx.ForgeGitea)
-	pr, err := read(t.Context(), host, "own/demo", 7)
+	connect(gitx.ForgeGitea, "/sub", "fake-pat")
+	pr, err := read(t.Context(), host, id, "own/demo", 7)
 	if err != nil || pr == nil || pr.State != "merged" || pr.URL != srv.URL+"/sub/own/demo/pulls/7" {
 		t.Fatalf("read = %+v, %v", pr, err)
 	}
-	// The row cache now holds it: a second read inside its freshness asks nothing.
+	// The answer is the row cache's: the session list gets it without asking the server again.
 	n := asked.Load()
-	if _, err := read(t.Context(), host, "own/demo", 7); err != nil || asked.Load() != n {
-		t.Fatalf("second read asked again (%d -> %d), %v", n, asked.Load(), err)
+	_, fp, _, _ := gitx.ForgeIdentity(host)
+	if got := lookupForgePRs(host, fp, []branchpr.Key{{Repo: "own/demo", Number: 7}}, time.Now()); got[branchpr.Key{Repo: "own/demo", Number: 7}] == nil || asked.Load() != n {
+		t.Fatalf("row lookup = %v, asked %d -> %d; want the watch's answer from the shared cache", got, n, asked.Load())
 	}
-	if pr, err := read(t.Context(), host, "own/demo", 8); err != nil || pr != nil {
+	if pr, err := read(t.Context(), host, id, "own/demo", 8); err != nil || pr != nil {
 		t.Fatalf("missing PR = %+v, %v; want no PR", pr, err)
 	}
+	// Saved again while a read is out: its answer belongs to the credential replaced.
+	done := make(chan error, 1)
+	go func() {
+		_, err := read(context.Background(), host, id, "own/demo", 9)
+		done <- err
+	}()
+	<-entered
+	connect(gitx.ForgeGitea, "/sub", "fake-pat-2")
+	close(gate)
+	if err := <-done; !errors.Is(err, errForgeReadChanged) {
+		t.Fatalf("read across a change: %v", err)
+	}
+	// The same host under another base URL is another server's paths.
+	connect(gitx.ForgeGitea, "/other", "fake-pat")
+	if _, err := read(t.Context(), host, id, "own/demo", 7); !errors.Is(err, watch.ErrForgeMoved) {
+		t.Fatalf("moved base: %v", err)
+	}
 	// The same host saved as GitLab is not this source's any more.
-	connect(gitx.ForgeGitLab)
-	if _, err := read(t.Context(), host, "own/demo", 7); !errors.Is(err, watch.ErrForgeNotConnected) {
+	connect(gitx.ForgeGitLab, "/sub", "fake-pat")
+	if _, err := read(t.Context(), host, id, "own/demo", 7); !errors.Is(err, watch.ErrForgeNotConnected) {
 		t.Fatalf("connected as gitlab: %v", err)
 	}
-	if kind, _ := gitx.ForgeIdentity(strings.ToUpper(host)); kind != gitx.ForgeGitLab {
-		t.Fatalf("ForgeIdentity kind = %q", kind)
+	if kind, _, base, err := gitx.ForgeIdentity(strings.ToUpper(host)); kind != gitx.ForgeGitLab || base != srv.URL+"/sub" || err != nil {
+		t.Fatalf("ForgeIdentity = %q %q %v", kind, base, err)
 	}
 }
 
@@ -103,18 +135,18 @@ func TestRepoForProviderNamesForgeReposWithTheirHost(t *testing.T) {
 		}
 	}
 	// The source then reads it as the session's repository.
-	src := watch.NewForge(gitx.ForgeGitLab, func(_ context.Context, host, repo string, n int) (*branchpr.PR, error) {
+	src := watch.NewForge(gitx.ForgeGitLab, watchForgeSite, func(_ context.Context, host, _, repo string, n int) (*branchpr.PR, error) {
 		if host != "git.example" || repo != "grp/sub/proj" || n != 3 {
 			t.Errorf("read %s %s %d", host, repo, n)
 		}
 		return &branchpr.PR{Number: 3, State: "open", URL: "https://git.example/forge/grp/sub/proj/-/merge_requests/3"}, nil
-	}, gitx.ForgeRepoOf)
+	})
 	got, err := src.Resolve(t.Context(), "!3", repoForProvider(dir, gitx.ForgeGitLab))
-	if err != nil || got.Subject != "gitlab:git.example/grp/sub/proj#3" {
+	if err != nil || string(got.Subject) != "gitlab:git.example/grp/sub/proj#3:"+watch.ForgeBaseID("https://git.example/forge") {
 		t.Fatalf("resolve = %+v, %v", got, err)
 	}
 	// A page of the connected forge reaches its source from the default one.
-	if k := watch.ForgePRURLKind("https://git.example/forge/grp/sub/proj/-/merge_requests/3", gitx.ForgeRepoOf); k != gitx.ForgeGitLab {
+	if k := watch.ForgePRURLKind("https://git.example/forge/grp/sub/proj/-/merge_requests/3", watchForgeSite); k != gitx.ForgeGitLab {
 		t.Fatalf("ForgePRURLKind = %q", k)
 	}
 }
@@ -140,11 +172,12 @@ func TestWatchRoutesForgeReferencesToTheirSource(t *testing.T) {
 		}
 	}
 	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: dir})
-	read := func(_ context.Context, host, repo string, n int) (*branchpr.PR, error) {
+	read := func(_ context.Context, host, _, repo string, n int) (*branchpr.PR, error) {
 		return &branchpr.PR{Number: n, State: "open", URL: "https://" + host + "/" + repo}, nil
 	}
-	gl := watch.NewForge(gitx.ForgeGitLab, read, gitx.ForgeRepoOf)
-	gt := watch.NewForge(gitx.ForgeGitea, read, gitx.ForgeRepoOf)
+	gl := watch.NewForge(gitx.ForgeGitLab, watchForgeSite, read)
+	gt := watch.NewForge(gitx.ForgeGitea, watchForgeSite, read)
+	glID, gtID := ":"+watch.ForgeBaseID("https://git.example/forge"), ":"+watch.ForgeBaseID("https://tea.example:3443")
 	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{}, gl, gt))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
@@ -156,10 +189,10 @@ func TestWatchRoutesForgeReferencesToTheirSource(t *testing.T) {
 		return rec.Code, c.Watch, rec.Body.String()
 	}
 	for body, want := range map[string]watch.SubjectID{
-		`{"ref":"https://git.example/forge/grp/sub/proj/-/merge_requests/4","types":["pr.merged"]}`:      "gitlab:git.example/grp/sub/proj#4",
-		`{"source":"gitlab","ref":"!5","types":["pr.merged"]}`:                                           "gitlab:git.example/grp/proj#5",
-		`{"source":"forgejo","ref":"tea.example:3443/own/demo#6","types":["pr.checks.completed"]}`:       "gitea:tea.example:3443/own/demo#6",
-		`{"source":"bitbucket","ref":"https://tea.example:3443/own/demo/pulls/7","types":["pr.merged"]}`: "gitea:tea.example:3443/own/demo#7",
+		`{"ref":"https://git.example/forge/grp/sub/proj/-/merge_requests/4","types":["pr.merged"]}`:      watch.SubjectID("gitlab:git.example/grp/sub/proj#4" + glID),
+		`{"source":"gitlab","ref":"!5","types":["pr.merged"]}`:                                           watch.SubjectID("gitlab:git.example/grp/proj#5" + glID),
+		`{"source":"forgejo","ref":"tea.example:3443/own/demo#6","types":["pr.checks.completed"]}`:       watch.SubjectID("gitea:tea.example:3443/own/demo#6" + gtID),
+		`{"source":"bitbucket","ref":"https://tea.example:3443/own/demo/pulls/7","types":["pr.merged"]}`: watch.SubjectID("gitea:tea.example:3443/own/demo#7" + gtID),
 	} {
 		code, w, raw := do(body)
 		if code != 200 || w.Subject != want {
@@ -176,7 +209,7 @@ func TestWatchRoutesForgeReferencesToTheirSource(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "b", Kind: session.KindClaude, Dir: tea})
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/b/watches", strings.NewReader(`{"source":"forgejo","ref":"#8","types":["pr.merged"]}`)))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"gitea:tea.example:3443/own/demo#8"`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"gitea:tea.example:3443/own/demo#8`+gtID+`"`) {
 		t.Fatalf("forgejo #8: %d %s", rec.Code, rec.Body.String())
 	}
 	// The working copy is on GitLab, so a bare #N for Gitea has no repository to name.

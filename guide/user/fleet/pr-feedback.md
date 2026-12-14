@@ -84,13 +84,15 @@ An agent can also watch a merge request on a connected GitLab, or a pull request
 | Ref | Watches |
 |---|---|
 | The request's page URL, under the connection's server URL (sub-path included) | That merge request or pull request. The URL picks GitLab or Gitea by itself |
-| `!7` (GitLab) or `#7` (Gitea / Forgejo) | Number 7 in the session's own repository, when its origin is on that server |
-| `gitlab.example.com/group/project!7`, `gitea.example.com:3000/owner/repo#7` | Number 7 of that repository on the server connected at that host |
+| `!7` with source `gitlab`, or `#7` with source `gitea` (or `forgejo`) | Number 7 in the session's own repository, when its origin is on that server. Without the source, `#7` means a GitHub pull request |
+| `gitlab.example.com/group/project!7` with source `gitlab`, `gitea.example.com:3000/owner/repo#7` with source `gitea` | Number 7 of that repository on the server connected at that host |
 
 - The events are the same as for a GitHub pull request, except new unresolved review threads.
-- The request is read with your connection, through the same reads that show it on the session's row, about every 2 minutes.
+- The request is read with your connection, through the same reads that show it on the session's row, about every 3 minutes while it is open.
+- If the checks finish and the request is merged between two reads, only the merge is told: a merged request's checks are not read.
 - A Gitea pull request is called conflicting only after two reads at least 30 seconds apart agree, so a conflict notice can come a read later than on GitHub.
-- If the connection is removed, or saved as another kind of server, the watch is not read until the server is connected again; it ends at its expiry.
+- If the connection is removed, saved as another kind of server, or saved under another server URL on the same host, the watch is not read until the connection it was made under is back; it ends at its expiry. A new token or certificate for the same server URL keeps it.
+- A server at an IPv6 address cannot be watched, nor a repository path so long that the watch's name passes 200 characters.
 - A workspace holds at most 20 watches of each kind.
 
 ### CI runs in GitHub Actions and Bitbucket Pipelines

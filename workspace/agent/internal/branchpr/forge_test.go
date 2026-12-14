@@ -202,6 +202,31 @@ func TestForgeGitLabHeadPipelineIsTheVerdict(t *testing.T) {
 	}
 }
 
+// A blocking job that failed while others still run reads as failing early, naming it; one
+// allowed to fail does not.
+func TestForgeGitLabFailedJobInARunningPipeline(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":61,"status":"running"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"unit","status":"failed","web_url":"https://gitlab.example/j/1"},{"name":"e2e","status":"running"}]`,
+		glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":62,"status":"running"}}`,
+		glBase + "/pipelines/62/jobs?per_page=100&page=1": `[{"name":"lint","status":"failed","allow_failure":true},{"name":"e2e","status":"running"}]`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := func(n int) Key { return Key{Repo: "grp/sub/proj", Number: n} }
+	got, err := c.Fetch(t.Context(), []Key{k(5), k(6)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k(5)]; p == nil || p.Checks != "failure" || !p.ChecksPending || len(p.FailingChecks) != 1 || p.FailingChecks[0].Name != "unit" {
+		t.Fatalf("5 = %+v, want failing early with unit named", p)
+	}
+	if p := got[k(6)]; p == nil || p.Checks != "pending" || !p.ChecksPending || len(p.FailingChecks) != 0 {
+		t.Fatalf("6 = %+v, want running with no failure", p)
+	}
+}
+
 func TestForgeGitLabMergeStatusMapping(t *testing.T) {
 	for status, want := range map[string]string{
 		"mergeable": "MERGEABLE", "conflict": "CONFLICTING", "checking": "UNKNOWN", "unchecked": "UNKNOWN", "": "UNKNOWN",
@@ -669,8 +694,8 @@ func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := got[k]; p == nil || p.ReviewDecision != "REVIEW_REQUIRED" {
-		t.Fatalf("pr = %+v, want no approval on a page left unread", p)
+	if p := got[k]; p == nil || p.ReviewDecision != "REVIEW_REQUIRED" || !p.ReviewUnread {
+		t.Fatalf("pr = %+v, want no approval, and the reviews marked unread, on a page left unread", p)
 	}
 	// A server paging one review at a time leaves another's pending review out of the body: the
 	// first page is empty, and the request for changes behind it still counts.

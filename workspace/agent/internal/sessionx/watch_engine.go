@@ -96,8 +96,8 @@ func watchEngine() *watch.Engine {
 		})
 		gh.Threads = watchThreads
 		bb := &watch.Bitbucket{Read: watchBitbucketPR}
-		gl := watch.NewForge(gitx.ForgeGitLab, watchForgePR(gitx.ForgeGitLab), gitx.ForgeRepoOf)
-		gt := watch.NewForge(gitx.ForgeGitea, watchForgePR(gitx.ForgeGitea), gitx.ForgeRepoOf)
+		gl := watch.NewForge(gitx.ForgeGitLab, watchForgeSite, watchForgePR(gitx.ForgeGitLab))
+		gt := watch.NewForge(gitx.ForgeGitea, watchForgeSite, watchForgePR(gitx.ForgeGitea))
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, gl, gt, &watch.Time{}, watch.NewGitHubActions(gh),
 			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
@@ -192,16 +192,22 @@ func watchBitbucketPR(ctx context.Context, repo string, number int) (*branchpr.P
 // watchForgePR reads one MR / PR of a forge connected as kind through that host's cache of the
 // session rows (session_forge_prs.go), so a watch and the rows share one answer and one budget.
 // The cache belongs to the connection's present state: a watch read never revives one made for a
-// connection since saved again or removed.
-func watchForgePR(kind string) func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error) {
-	return func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error) {
-		k, fp := gitx.ForgeIdentity(host)
-		if k != kind {
+// connection since saved again or removed, and an answer read while the connection changed is
+// not used.
+func watchForgePR(kind string) func(ctx context.Context, host, baseID, repo string, number int) (*branchpr.PR, error) {
+	return func(ctx context.Context, host, baseID, repo string, number int) (*branchpr.PR, error) {
+		k, fp, base, err := gitx.ForgeIdentity(host)
+		switch {
+		case err != nil:
+			return nil, err
+		case k != kind:
 			return nil, watch.ErrForgeNotConnected
+		case watch.ForgeBaseID(base) != baseID:
+			return nil, watch.ErrForgeMoved
 		}
 		c := forgePRCache(host, fp)
 		if c == nil {
-			return nil, errors.New("the forge connection changed while it was read; it is asked again next time")
+			return nil, errForgeReadChanged
 		}
 		key := branchpr.Key{Repo: repo, Number: number}
 		// A read a poke brought forward must not use an entry cached before the delivery.
@@ -209,12 +215,25 @@ func watchForgePR(kind string) func(ctx context.Context, host, repo string, numb
 		if err != nil {
 			return nil, err
 		}
+		// The connection may have been saved again or removed while the call was out: its
+		// answer belongs to a credential and base no longer the host's.
+		if _, now, _, err := gitx.ForgeIdentity(host); err != nil || now != fp {
+			return nil, errForgeReadChanged
+		}
 		pr, ok := got[key]
 		if !ok {
 			return nil, errors.New("the forge did not answer for it this time")
 		}
 		return pr, nil
 	}
+}
+
+var errForgeReadChanged = errors.New("the forge connection changed while it was read; it is asked again next time")
+
+// watchForgeSite is the kind and base URL of the forge connected at host, for the watch sources.
+func watchForgeSite(host string) (kind, base string, err error) {
+	kind, _, base, err = gitx.ForgeIdentity(host)
+	return kind, base, err
 }
 
 // watchSink delivers into the owning session.
@@ -482,7 +501,7 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		src = gitx.ForgeGitea
 	}
 	if src == "github" || src == "bitbucket" {
-		if k := watch.ForgePRURLKind(req.Ref, gitx.ForgeRepoOf); k != "" {
+		if k := watch.ForgePRURLKind(req.Ref, watchForgeSite); k != "" {
 			src = k
 		}
 	}

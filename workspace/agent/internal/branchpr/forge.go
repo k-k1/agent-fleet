@@ -491,7 +491,13 @@ func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) roll
 	c := foldChecks(all, more, broke)
 	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
 	c.state, c.pending = state, state == "pending" || (state == "failure" && c.pending)
-	if state != "failure" {
+	switch {
+	case state == "pending" && len(c.failing) > 0:
+		// A job that blocks the pipeline already failed while others run: the pipeline fails
+		// unless that job is retried, so it reads as failing early, as GitHub's rollup does. A
+		// watch tells pr.checks.failing from it; the final verdict is still the pipeline's.
+		c.state = "failure"
+	case state != "failure":
 		c.failing = nil
 	}
 	if state == "" {
@@ -751,7 +757,7 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 	default:
 		pr.Mergeable = "UNKNOWN"
 	}
-	pr.ReviewDecision, pr.ChangesRequested = r.giteaReviews(repo, p.Number)
+	pr.ReviewDecision, pr.ChangesRequested, pr.ReviewUnread = r.giteaReviews(repo, p.Number)
 	if isHex(p.Head.SHA) {
 		c := r.giteaChecks(repo, p.Head.SHA)
 		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
@@ -769,7 +775,7 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 // page may come back short or empty with more after it: pages are read until they cover the
 // total at the server's page length (giteaPageLen). When that length cannot be read, the longest
 // page seen (1 while none had any) stands in for it.
-func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
+func (r *forgeRun) giteaReviews(repo string, n int) (decision string, changes, unread bool) {
 	type review struct {
 		ID        int64  `json:"id"`
 		State     string `json:"state"`
@@ -784,11 +790,11 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/pulls/" + strconv.Itoa(n) + "/reviews?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
 		if err != nil {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 		var pageRs []review
 		if json.Unmarshal(body, &pageRs) != nil {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 		rs = append(rs, pageRs...)
 		longest = max(longest, len(pageRs))
@@ -806,7 +812,7 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 			break
 		}
 		if page >= forgeStatusPages {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 	}
 	sort.SliceStable(rs, func(i, j int) bool { return rs[i].ID < rs[j].ID })
@@ -826,14 +832,14 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	approved := false
 	for _, st := range latest {
 		if st == "REQUEST_CHANGES" {
-			return "CHANGES_REQUESTED", true
+			return "CHANGES_REQUESTED", true, false
 		}
 		approved = true
 	}
 	if approved {
-		return "APPROVED", false
+		return "APPROVED", false, false
 	}
-	return "REVIEW_REQUIRED", false
+	return "REVIEW_REQUIRED", false, false
 }
 
 // giteaPageLen is the length of a page asked for forgePageLen items: the server answers at most

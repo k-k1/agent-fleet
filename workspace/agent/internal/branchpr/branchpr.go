@@ -64,6 +64,10 @@ type PR struct {
 	// merges cleanly. Both are read off the cache on each list, never stored.
 	ChangesRequested bool `json:"changesRequested,omitempty"`
 	Conflict         bool `json:"conflict,omitempty"`
+	// ReviewUnread says the reviews could not be read this time (Gitea / Forgejo), so
+	// ChangesRequested is no answer: a watch keeps what it last saw instead of taking the request
+	// as withdrawn and telling it again once it reads. Never on the wire.
+	ReviewUnread bool `json:"-"`
 	// NodeID names the PR across a repository rename: GitHub's GraphQL node ID, and on Bitbucket
 	// the destination repository's UUID with the PR's number. "" when the provider gave none.
 	NodeID string `json:"-"`

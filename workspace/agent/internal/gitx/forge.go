@@ -699,12 +699,19 @@ func forgeKindOf(hostport string) string { return forgeSiteOf(hostport).kind }
 
 // forgeSiteOf is the forge connected at hostport, zero when none.
 func forgeSiteOf(hostport string) forgeSite {
+	site, _ := forgeSiteOrErr(hostport)
+	return site
+}
+
+// forgeSiteOrErr is forgeSiteOf with the store's error: a store that cannot be read just now
+// says nothing about the connection.
+func forgeSiteOrErr(hostport string) (forgeSite, error) {
 	forgeKinds.Lock()
 	defer forgeKinds.Unlock()
 	if !forgeKinds.loaded {
 		s, err := secrets.Load()
 		if err != nil {
-			return forgeSite{} // try again next time: a store held by a writer is not "no forges"
+			return forgeSite{}, err // try again next time: a store held by a writer is not "no forges"
 		}
 		m := map[string]forgeSite{}
 		for h, e := range s.Git {
@@ -714,21 +721,22 @@ func forgeSiteOf(hostport string) forgeSite {
 		}
 		forgeKinds.m, forgeKinds.loaded = m, true
 	}
-	return forgeKinds.m[strings.ToLower(hostport)]
+	return forgeKinds.m[strings.ToLower(hostport)], nil
 }
 
 // ForgeConnected reports whether a forge connection is stored under host.
 func ForgeConnected(host string) bool { return forgeKindOf(host) != "" }
 
-// ForgeIdentity is the kind and ForgeFingerprint of the forge connected at host, read in one
-// lookup ("", "" when none is, or when the store cannot be read just now).
-func ForgeIdentity(host string) (kind, fp string) {
+// ForgeIdentity is the kind, ForgeFingerprint and web base URL (sub-path included) of the forge
+// connected at host, read in one lookup; empty when none is. err is a store that cannot be read
+// just now, which is not "not connected".
+func ForgeIdentity(host string) (kind, fp, base string, err error) {
 	host = strings.ToLower(host)
-	site := forgeSiteOf(host)
-	if site.kind == "" {
-		return "", ""
+	site, err := forgeSiteOrErr(host)
+	if err != nil || site.kind == "" {
+		return "", "", "", err
 	}
-	return site.kind, forgeIdentity(host, site.fp)
+	return site.kind, forgeIdentity(host, site.fp), site.base, nil
 }
 
 // forgeEntry loads the forge connection stored under host.

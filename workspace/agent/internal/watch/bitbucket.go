@@ -256,11 +256,17 @@ func cachedPRPoll(source string, subject SubjectID, ref, closed string, raw json
 		}
 	}
 
-	if pr.ChangesRequested && !cur.CRWas {
+	changes := pr.ChangesRequested
+	if pr.ReviewUnread {
+		// No answer about reviews this time: the request seen before still stands, so the next
+		// read that sees it is not a new one.
+		changes = cur.CRWas
+	}
+	if changes && !cur.CRWas {
 		cur.CREpisode++
 	}
-	cur.CRWas = pr.ChangesRequested
-	if pr.ChangesRequested {
+	cur.CRWas = changes
+	if changes {
 		events = append(events, ev("pr.review.changes_requested", fmt.Sprintf("%d", cur.CREpisode), fmt.Sprintf("Changes were requested on %s.", ref), nil))
 	}
 	view := bbOpenView(pr, &cur)
