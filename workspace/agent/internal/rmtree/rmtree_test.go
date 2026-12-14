@@ -4,7 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func mustWrite(t *testing.T, p string) {
@@ -194,7 +198,8 @@ func TestRemoveAllInCheckedStopsAtTheFirstNo(t *testing.T) {
 		mustWrite(t, filepath.Join(root, "sub", f))
 	}
 	asked := 0
-	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked < 2 })
+	// Asked before tree, sub and the first file, which goes; the fourth answer is no.
+	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked < 4 })
 	if !errors.Is(err, ErrStopped) {
 		t.Fatalf("err = %v, want ErrStopped", err)
 	}
@@ -216,16 +221,139 @@ func TestRemoveAllInCheckedStopsBeforeOpeningUp(t *testing.T) {
 	ro := filepath.Join(parent, "tree", "ro")
 	mustWrite(t, filepath.Join(ro, "f"))
 	lockDir(t, ro, 0o555)
-	// The first pass asks three times (f, ro, tree) and fails on f; the fourth is the retry's.
+	// The first pass asks before unlinking tree, ro and f, and before rmdir of ro and tree; f
+	// fails with EACCES. The sixth question is the retry's, before its first chmod.
 	asked := 0
-	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked <= 3 })
-	if asked != 4 {
-		t.Fatalf("keep asked %d times, want 4", asked)
+	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked <= 5 })
+	if asked != 6 {
+		t.Fatalf("keep asked %d times, want 6", asked)
 	}
 	if !errors.Is(err, ErrStopped) {
 		t.Fatalf("err = %v, want ErrStopped", err)
 	}
 	if fi, err := os.Stat(ro); err != nil || fi.Mode().Perm() != 0o555 {
 		t.Fatalf("the read-only directory was opened up: %v %v", fi.Mode().Perm(), err)
+	}
+}
+
+// A directory swapped for a link to another directory just before it is opened is not
+// emptied through the link, and one swapped for a FIFO does not hang the removal.
+func TestRemoveAllInCheckedNeverOpensASwappedDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		swap func(t *testing.T, at, moved string)
+	}{
+		{"link to a sibling", func(t *testing.T, at, moved string) {
+			if err := os.Symlink(filepath.Base(moved), at); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"fifo", func(t *testing.T, at, _ string) {
+			if err := unix.Mkfifo(at, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			tree := filepath.Join(parent, "tree")
+			mustWrite(t, filepath.Join(tree, "d", "f"))
+			moved := filepath.Join(tree, "moved")
+			prev := beforeOpenDir
+			t.Cleanup(func() { beforeOpenDir = prev })
+			done := false
+			beforeOpenDir = func(name string) {
+				if name != "d" || done {
+					return
+				}
+				done = true
+				if err := os.Rename(filepath.Join(tree, "d"), moved); err != nil {
+					t.Fatal(err)
+				}
+				tc.swap(t, filepath.Join(tree, "d"), moved)
+			}
+			// The parent is the tree itself, so "moved" is not in the listing being removed.
+			errc := make(chan error, 1)
+			go func() { errc <- RemoveAllInChecked(openParent(t, tree), "d", func() bool { return true }) }()
+			select {
+			case <-errc:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the removal hung on the swapped entry")
+			}
+			if _, err := os.Stat(filepath.Join(moved, "f")); err != nil {
+				t.Fatalf("the directory behind the swap was emptied: %v", err)
+			}
+		})
+	}
+}
+
+// After a directory's contents are gone only rmdir is tried: an entry that took its name
+// meanwhile stays.
+func TestRemoveAllInCheckedRemovesTheDirectoryOnlyAsADirectory(t *testing.T) {
+	parent := t.TempDir()
+	d := filepath.Join(parent, "d")
+	mustWrite(t, filepath.Join(d, "f"))
+	asked := 0
+	err := RemoveAllInChecked(openParent(t, parent), "d", func() bool {
+		// Before d, before f, then before d's rmdir: swap d for a file there.
+		if asked++; asked == 3 {
+			if err := os.Remove(d); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, d)
+		}
+		return true
+	})
+	if err == nil {
+		t.Fatal("a file that took the directory's name was reported removed")
+	}
+	if fi, serr := os.Lstat(d); serr != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("the file that took the directory's name was removed: %v", serr)
+	}
+}
+
+// Permission corners RemoveAllIn handles: an empty 0000 directory goes on the first pass, and a
+// 0400 one with contents goes after the retry opens it up.
+func TestRemoveAllInCheckedPermissionCornersMatchRemoveAllIn(t *testing.T) {
+	skipIfRoot(t)
+	for _, tc := range []struct {
+		name  string
+		mode  os.FileMode
+		files bool
+	}{
+		{"empty 0000", 0o000, false},
+		{"0400 with contents", 0o400, true},
+		{"0300 with contents", 0o300, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			d := filepath.Join(parent, "tree", "d")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.files {
+				mustWrite(t, filepath.Join(d, "f"))
+			}
+			lockDir(t, d, tc.mode)
+			if err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { return true }); err != nil {
+				t.Fatalf("RemoveAllInChecked: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(parent, "tree")); !os.IsNotExist(err) {
+				t.Fatalf("still there: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemoveAllInCheckedRefusesAnythingButAChildName(t *testing.T) {
+	parent := t.TempDir()
+	mustWrite(t, filepath.Join(parent, "a", "f"))
+	for _, name := range []string{"", ".", "..", "a/f"} {
+		if err := RemoveAllInChecked(openParent(t, parent), name, func() bool { return true }); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("%q: err = %v, want EINVAL", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(parent, "a", "f")); err != nil {
+		t.Fatalf("something was removed: %v", err)
 	}
 }

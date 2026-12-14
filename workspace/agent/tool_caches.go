@@ -384,7 +384,7 @@ func measureToolCaches(now time.Time) *toolCacheUsage {
 			p := c.plan(os.DirFS(dir), dir)
 			row.Skipped = p.Skipped
 			var trunc bool
-			row.Bytes, row.Files, trunc = measureGradlePlan(os.DirFS(dir), p)
+			row.Bytes, row.Files, trunc = measureGradlePlan(p, walkSize)
 			u.Truncated = u.Truncated || trunc
 		} else {
 			budget := toolCacheMaxEntries
@@ -440,7 +440,9 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 		defer root.Close()
 		beforeCacheList()
 		p := c.plan(root.FS(), real)
-		bytes, files, _ = measureGradlePlan(root.FS(), p)
+		bytes, files, _ = measureGradlePlan(p, func(d string, budget *int) (int64, int) {
+			return walkSizeIn(root, filepath.Base(d), budget)
+		})
 		afterCacheList()
 		// The plan is the opened directory's, but that directory may have been moved meanwhile.
 		if !cacheStillAt(root, real) {
@@ -589,7 +591,7 @@ func removeIn(root *os.Root, real, name string) error {
 func emptyOpened(root *os.Root, real string) (bytes int64, files int, err error) {
 	beforeCacheList()
 	budget := toolCacheMaxEntries
-	bytes, files = walkSizeFS(root.FS(), ".", &budget)
+	bytes, files = walkSizeIn(root, ".", &budget)
 	ents, err := fs.ReadDir(root.FS(), ".")
 	afterCacheList()
 	// Also with nothing to remove: what was measured is no longer the cache if it moved.
@@ -637,12 +639,12 @@ func planGradleDists(fsys fs.FS, dir string) gradlecache.Plan {
 
 func argvRunsGradle(argv []string) bool { return gradlecache.ArgvRuns(argv) }
 
-// measureGradlePlan sizes what the plan would remove, read from fsys, the directory the plan
-// listed.
-func measureGradlePlan(fsys fs.FS, p gradlecache.Plan) (bytes int64, files int, truncated bool) {
+// measureGradlePlan sizes what the plan would remove with size: walkSize for the survey,
+// walkSizeIn for the directory a DELETE opened.
+func measureGradlePlan(p gradlecache.Plan, size func(dir string, budget *int) (int64, int)) (bytes int64, files int, truncated bool) {
 	budget := toolCacheMaxEntries
 	for _, d := range p.Remove {
-		b, f := walkSizeFS(fsys, filepath.Base(d), &budget)
+		b, f := size(d, &budget)
 		bytes, files = bytes+b, files+f
 	}
 	return bytes, files, budget <= 0

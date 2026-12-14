@@ -32,6 +32,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"golang.org/x/sys/unix"
 )
 
 // handleDeleteCacheOrphans (DELETE /cleanup/cache/{feature}) deletes the unreachable
@@ -269,9 +270,52 @@ func walkSize(dir string, budget *int) (bytes int64, files int) {
 	return measureWalk(func(visit fs.WalkDirFunc) error { return filepath.WalkDir(dir, visit) }, budget)
 }
 
-// walkSizeFS is walkSize over fsys, for a directory held open (os.Root.FS) rather than named.
-func walkSizeFS(fsys fs.FS, dir string, budget *int) (bytes int64, files int) {
-	return measureWalk(func(visit fs.WalkDirFunc) error { return fs.WalkDir(fsys, dir, visit) }, budget)
+// walkSizeIn is walkSize for name inside the opened directory root ("." for root itself): it
+// counts what a removal through root would reach, so no path is read and no link is followed,
+// name's own included, and any name the kernel allows is walked (fs.FS refuses invalid UTF-8).
+func walkSizeIn(root *os.Root, name string, budget *int) (bytes int64, files int) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return 0, 0
+	}
+	defer dir.Close()
+	sizeAt(int(dir.Fd()), name, budget, &bytes, &files)
+	return bytes, files
+}
+
+func sizeAt(dirfd int, name string, budget *int, bytes *int64, files *int) {
+	if *budget <= 0 {
+		return
+	}
+	*budget--
+	var st unix.Stat_t
+	if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		*bytes += st.Size
+		*files++
+		return
+	case unix.S_IFDIR:
+	default:
+		return
+	}
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	d := os.NewFile(uintptr(fd), name)
+	defer d.Close()
+	for *budget > 0 {
+		names, err := d.Readdirnames(1024)
+		for _, n := range names {
+			sizeAt(fd, n, budget, bytes, files)
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func measureWalk(walk func(fs.WalkDirFunc) error, budget *int) (bytes int64, files int) {

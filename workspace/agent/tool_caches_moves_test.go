@@ -63,11 +63,13 @@ func TestEmptiedCountsAreTheOpenedDirectorys(t *testing.T) {
 }
 
 // The Gradle plan is the opened directory's too: a version only the swapped-in directory holds
-// is not planned, and a version only the opened one holds is removed.
+// is not planned, one only the opened directory holds is, and both are sized from the opened
+// directory (7.6 differs in size between the two).
 func TestGradlePlanIsTheOpenedDirectorys(t *testing.T) {
 	home, _ := isolateToolCaches(t)
 	real := filepath.Join(home, ".gradle", "caches")
 	writeSized(t, filepath.Join(real, "7.6", "x"), 100)
+	writeSized(t, filepath.Join(real, "7.7", "x"), 50) // only the opened directory has it
 	writeSized(t, filepath.Join(real, "8.1.1", "x"), 100)
 	wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
 	swapAround(t, real, func(t *testing.T, at string) {
@@ -76,10 +78,10 @@ func TestGradlePlanIsTheOpenedDirectorys(t *testing.T) {
 	})
 	rec := deleteRow(t, "gradle-caches")
 	got := decodeEmptied(t, rec.Code, rec.Body.Bytes())
-	if got.Bytes != 100 || got.Files != 1 {
-		t.Fatalf("emptied %d bytes in %d files, want 7.6's 100 in 1", got.Bytes, got.Files)
+	if got.Bytes != 150 || got.Files != 2 {
+		t.Fatalf("emptied %d bytes in %d files, want 7.6's and 7.7's 150 in 2", got.Bytes, got.Files)
 	}
-	if pathExists(filepath.Join(real, "7.6")) || !pathExists(filepath.Join(real, "8.1.1", "x")) {
+	if pathExists(filepath.Join(real, "7.6")) || pathExists(filepath.Join(real, "7.7")) || !pathExists(filepath.Join(real, "8.1.1", "x")) {
 		t.Fatal("the opened directory's plan was not applied as planned")
 	}
 	if !pathExists(filepath.Join(real+".other", "6.9", "x")) || !pathExists(filepath.Join(real+".other", "7.6", "x")) {
@@ -107,7 +109,8 @@ func TestCacheMovedDuringARecursiveRemovalStops(t *testing.T) {
 			}
 			unlinks := 0
 			setHook(t, &beforeCacheUnlink, func() {
-				if unlinks++; unlinks == 2 { // one file already gone: the move lands mid-removal
+				// Asked before the entry, sub and the first file, which goes: the move lands mid-removal.
+				if unlinks++; unlinks == 4 {
 					if err := os.Rename(real, moved); err != nil {
 						t.Fatal(err)
 					}
@@ -126,5 +129,36 @@ func TestCacheMovedDuringARecursiveRemovalStops(t *testing.T) {
 				t.Fatalf("%d of the 3 files not yet removed at the move stayed where it went", left)
 			}
 		})
+	}
+}
+
+// The size walk inside an opened directory counts what a removal through it reaches: no link
+// is followed, the walked name's own included, and names that are not UTF-8 are walked too.
+func TestWalkSizeInFollowsNoLinkAndAnyName(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	writeSized(t, filepath.Join(outside, "big"), 9000)
+	writeSized(t, filepath.Join(dir, "in", "f"), 10)
+	writeSized(t, filepath.Join(dir, "in", "\xff\xfe", "g"), 20)
+	mustSymlink(t, outside, filepath.Join(dir, "in", "link"))
+	mustSymlink(t, outside, filepath.Join(dir, "top-link"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, tc := range []struct {
+		name  string
+		bytes int64
+		files int
+	}{
+		{".", 30, 2},
+		{"in", 30, 2},
+		{"top-link", 0, 0},
+	} {
+		budget := toolCacheMaxEntries
+		if b, f := walkSizeIn(root, tc.name, &budget); b != tc.bytes || f != tc.files {
+			t.Errorf("%s: %d bytes in %d files, want %d in %d", tc.name, b, f, tc.bytes, tc.files)
+		}
 	}
 }
