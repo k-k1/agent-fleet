@@ -153,10 +153,6 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	if !ok {
 		return nil, raw, Hint{}, fmt.Errorf("not a bitbucket subject: %s", subject)
 	}
-	var cur bbCursor
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &cur)
-	}
 	pr, err := b.read(ctx, repo, n)
 	if err != nil {
 		return nil, raw, Hint{}, err
@@ -167,16 +163,28 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 		// above, never nil, so it never ends a watch.
 		return nil, raw, Hint{}, &ErrGone{goneBBPull}
 	}
+	events, out, hint := cachedPRPoll("bitbucket", subject, fmt.Sprintf("PR %s#%d", repo, n), "was declined or superseded", raw, pr)
+	return events, out, hint, nil
+}
+
+// cachedPRPoll turns one answer from a PR cache the session rows share (Bitbucket, GitLab,
+// Gitea / Forgejo) into the source's events, its cursor and the poll hint. These caches answer
+// with branchpr.PR and carry no id for a change request or a conflict, so the cursor counts the
+// times each condition came back. closed completes "<ref> …" for a PR closed without a merge.
+func cachedPRPoll(source string, subject SubjectID, ref, closed string, raw json.RawMessage, pr *branchpr.PR) ([]Event, json.RawMessage, Hint) {
+	var cur bbCursor
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cur)
+	}
 	at := time.Now().UTC()
 	ev := func(typ, version, summary string, data []DataItem) Event {
-		return Event{Source: "bitbucket", Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at}
+		return Event{Source: source, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at}
 	}
-	ref := fmt.Sprintf("PR %s#%d", repo, n)
-	closed := pr.State == "closed"
-	if closed && !cur.ClosedWas {
+	isClosed := pr.State == "closed"
+	if isClosed && !cur.ClosedWas {
 		cur.CloseEpisode++ // declined, reopened and declined again is a second close
 	}
-	cur.ClosedWas = closed
+	cur.ClosedWas = isClosed
 	if pr.State != "open" {
 		// A close ends the conflict: a PR reopened still in conflict is a new episode, even when
 		// the conflict was held through an unknown read just before the close.
@@ -186,11 +194,11 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	case "merged":
 		out, _ := json.Marshal(cur)
 		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged, ReadAt: pr.ObservedAt}}, nil
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged, ReadAt: pr.ObservedAt}}
 	case "closed":
 		out, _ := json.Marshal(cur)
-		return []Event{ev("pr.closed", fmt.Sprintf("closed:%d", cur.CloseEpisode), ref+" was declined or superseded.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed, ReadAt: pr.ObservedAt}}, nil
+		return []Event{ev("pr.closed", fmt.Sprintf("closed:%d", cur.CloseEpisode), ref+" "+closed+".", nil)}, out,
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed, ReadAt: pr.ObservedAt}}
 	}
 
 	var events []Event
@@ -233,7 +241,7 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 		cur.ConflictEpisode++
 	}
 	cur.ConflictWas = conflict
-	// Bitbucket does not say where the destination stood, so mergeable and ready carry the
+	// The cached PR does not say where the destination stood, so mergeable and ready carry the
 	// conflict episode: mergeable again after a conflict on the same head is news again.
 	pair := fmt.Sprintf("%s:%d", head, cur.ConflictEpisode)
 	if head != "" {
@@ -257,7 +265,7 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	}
 	view := bbOpenView(pr, &cur)
 	out, _ := json.Marshal(cur)
-	return events, out, Hint{After: bbOpenAfter, View: view}, nil
+	return events, out, Hint{After: bbOpenAfter, View: view}
 }
 
 // bbOpenView is the row's snapshot of an open PR, and records in cur what it showed. Bitbucket's

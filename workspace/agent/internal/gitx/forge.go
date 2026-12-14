@@ -720,6 +720,17 @@ func forgeSiteOf(hostport string) forgeSite {
 // ForgeConnected reports whether a forge connection is stored under host.
 func ForgeConnected(host string) bool { return forgeKindOf(host) != "" }
 
+// ForgeIdentity is the kind and ForgeFingerprint of the forge connected at host, read in one
+// lookup ("", "" when none is, or when the store cannot be read just now).
+func ForgeIdentity(host string) (kind, fp string) {
+	host = strings.ToLower(host)
+	site := forgeSiteOf(host)
+	if site.kind == "" {
+		return "", ""
+	}
+	return site.kind, forgeIdentity(host, site.fp)
+}
+
 // forgeEntry loads the forge connection stored under host.
 func forgeEntry(s *secrets.Data, host string) (secrets.GitEntry, bool) {
 	e, ok := s.Git[host]

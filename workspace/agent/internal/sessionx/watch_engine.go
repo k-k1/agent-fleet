@@ -96,7 +96,9 @@ func watchEngine() *watch.Engine {
 		})
 		gh.Threads = watchThreads
 		bb := &watch.Bitbucket{Read: watchBitbucketPR}
-		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, &watch.Time{}, watch.NewGitHubActions(gh),
+		gl := watch.NewForge(gitx.ForgeGitLab, watchForgePR(gitx.ForgeGitLab), gitx.ForgeRepoOf)
+		gt := watch.NewForge(gitx.ForgeGitea, watchForgePR(gitx.ForgeGitea), gitx.ForgeRepoOf)
+		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, gl, gt, &watch.Time{}, watch.NewGitHubActions(gh),
 			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
 		watchEngineInst.SetWaker(cpWaker{})
@@ -185,6 +187,34 @@ func watchBitbucketPR(ctx context.Context, repo string, number int) (*branchpr.P
 		return nil, errors.New("Bitbucket did not answer for the pull request this time")
 	}
 	return pr, nil
+}
+
+// watchForgePR reads one MR / PR of a forge connected as kind through that host's cache of the
+// session rows (session_forge_prs.go), so a watch and the rows share one answer and one budget.
+// The cache belongs to the connection's present state: a watch read never revives one made for a
+// connection since saved again or removed.
+func watchForgePR(kind string) func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error) {
+	return func(ctx context.Context, host, repo string, number int) (*branchpr.PR, error) {
+		k, fp := gitx.ForgeIdentity(host)
+		if k != kind {
+			return nil, watch.ErrForgeNotConnected
+		}
+		c := forgePRCache(host, fp)
+		if c == nil {
+			return nil, errors.New("the forge connection changed while it was read; it is asked again next time")
+		}
+		key := branchpr.Key{Repo: repo, Number: number}
+		// A read a poke brought forward must not use an entry cached before the delivery.
+		got, err := c.FetchSince(ctx, []branchpr.Key{key}, watch.PokedSince(ctx))
+		if err != nil {
+			return nil, err
+		}
+		pr, ok := got[key]
+		if !ok {
+			return nil, errors.New("the forge did not answer for it this time")
+		}
+		return pr, nil
+	}
 }
 
 // watchSink delivers into the owning session.
@@ -446,7 +476,19 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		src == "bitbucket" && watch.LooksLikePipelinesShortRef(req.Ref) {
 		src = watch.PipelinesKind
 	}
+	// Forgejo speaks Gitea's API and is connected as gitea. A MR / PR page of a connected forge
+	// names its source whatever the caller left the source at, as a Pipelines URL does.
+	if src == "forgejo" {
+		src = gitx.ForgeGitea
+	}
+	if src == "github" || src == "bitbucket" {
+		if k := watch.ForgePRURLKind(req.Ref, gitx.ForgeRepoOf); k != "" {
+			src = k
+		}
+	}
 	switch src {
+	case gitx.ForgeGitLab, gitx.ForgeGitea:
+		repoProvider = src
 	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
