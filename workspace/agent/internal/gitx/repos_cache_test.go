@@ -605,6 +605,8 @@ func TestRepoCacheForgetsAMappingReadWithoutItsInclude(t *testing.T) {
 			links: []string{"link.cfg>middle.cfg", "middle.cfg>real/tracking.cfg"}, declared: "link.cfg", swapped: "middle.cfg"},
 		{name: "linked directory of the include", fault: back,
 			links: []string{"settings>real"}, declared: "settings/tracking.cfg", swapped: "settings"},
+		{name: "directory of the include", fault: back, declared: "real/tracking.cfg", swapped: "real"},
+		{name: "directory further above the include", fault: back, declared: "real/tracking.cfg", swapped: "."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			count := gitShim(t)
@@ -699,8 +701,12 @@ func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
 	for _, tc := range []struct {
 		links int
 		want  bool
-	}{{4, true}, {maxWatchedLinks + 1, false}} {
-		dir := t.TempDir()
+	}{{maxWatchedLinks, true}, {maxWatchedLinks + 1, false}} {
+		// The cap counts every link on the way, so the temp directory must add none.
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		file := filepath.Join(dir, "file")
 		writeFile(t, file, "")
 		var fp fingerprint
@@ -718,27 +724,135 @@ func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
 	}
 }
 
-// The global config is re-checked before a status is kept, and that sees a file that went
-// away for the one `git status` and came back.
-func TestRepoCacheForgetsAStatusReadWithoutItsGlobalInclude(t *testing.T) {
+// A status read while an include was away says "no upstream", so 0 ahead and behind, and must
+// not be kept under the signatures of the healthy files.
+func TestRepoCacheForgetsAStatusReadWithoutItsInclude(t *testing.T) {
+	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
+	const back = away + `; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`
+	for _, tc := range []struct {
+		name, fault   string
+		global, stays bool // where the include is declared; whether it is still away afterwards
+		// link, "name>target" under the include's directory, leads from the declared path to
+		// the file; swapped is what goes away.
+		link, declared, swapped string
+	}{
+		{name: "local include still away after Git", fault: away, stays: true,
+			declared: "real/tracking.cfg", swapped: "real/tracking.cfg"},
+		{name: "local include back before Git returns", fault: back,
+			declared: "real/tracking.cfg", swapped: "real/tracking.cfg"},
+		{name: "global include back before Git returns", fault: back, global: true,
+			declared: "real/tracking.cfg", swapped: "real/tracking.cfg"},
+		{name: "link to the local include", fault: back,
+			link: "link.cfg>real/tracking.cfg", declared: "link.cfg", swapped: "link.cfg"},
+		{name: "directory of the local include", fault: back,
+			declared: "real/tracking.cfg", swapped: "real"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "real", "tracking.cfg"), "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+			if name, target, ok := strings.Cut(tc.link, ">"); ok {
+				if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declared, swapped := filepath.Join(dir, tc.declared), filepath.Join(dir, tc.swapped)
+			mustGit(t, d, "config", "--remove-section", "branch.main")
+			if tc.global {
+				writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+declared+"\n")
+				f.global = globalConfigPaths()
+			} else {
+				mustGit(t, d, "config", "include.path", declared)
+			}
+			mustGit(t, d, "update-ref", "refs/remotes/origin/main", childCommit(t, d))
+			t.Setenv("AF_TEST_FILE", swapped)
+			c := newTestCache()
+			restore := onGitCall(t, "*--porcelain=v2*", tc.fault)
+			if st, _ := c.inspect(d, f.global); st.Behind != 0 {
+				t.Fatalf("the fault did not change the status: %+v", st)
+			}
+			restore()
+			if tc.stays {
+				if err := os.Rename(swapped+".away", swapped); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.global {
+				f.global = globalConfigPaths() // the next request
+			}
+			if st, _ := c.inspect(d, f.global); st.Behind != 1 {
+				t.Errorf("status with the include back = %+v, want 1 commit behind", st)
+			}
+			before := count()
+			c.inspect(d, f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm status started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// A config with many includes behind links is unusual but readable, and its status must stay
+// cached. HEAD is detached, so no upstream mapping is looked up first.
+func TestRepoCacheKeepsAStatusBehindManyLinks(t *testing.T) {
+	count := gitShim(t)
 	f := newCacheFixture(t)
 	d := f.copyDir
-	file := filepath.Join(t.TempDir(), "tracking.cfg")
+	mustGit(t, d, "checkout", "--detach")
+	dir := t.TempDir()
+	for i := range maxGitConfigFiles - 10 {
+		target := filepath.Join(dir, fmt.Sprintf("%d.cfg", i))
+		writeFile(t, target, "")
+		for hop := range 3 {
+			link := filepath.Join(dir, fmt.Sprintf("%d.link%d", i, hop))
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			target = link
+		}
+		mustGit(t, d, "config", "--add", "include.path", target)
+	}
+	c := newTestCache()
+	c.inspect(d, f.global)
+	before := count()
+	c.inspect(d, f.global)
+	if n := count() - before; n != 0 {
+		t.Errorf("warm status started %d Git processes, want 0", n)
+	}
+}
+
+// Files are created beside the watched ones all the time. That moves a directory's change time
+// as a rename does, and must not cost the answers Git gave meanwhile.
+func TestRepoCacheKeepsAnswersWhenEntriesAppearOnTheWay(t *testing.T) {
+	f := newCacheFixture(t)
+	d := f.copyDir
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "real", "tracking.cfg")
 	writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
 	mustGit(t, d, "config", "--remove-section", "branch.main")
-	writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+file+"\n")
-	g := globalConfigPaths()
-	mustGit(t, d, "update-ref", "refs/remotes/origin/main", childCommit(t, d))
-	t.Setenv("AF_TEST_FILE", file)
+	mustGit(t, d, "config", "include.path", file)
+	t.Setenv("AF_TEST_DIR", dir)
+	onGitCall(t, "*--porcelain=v2*|*for-each-ref*'%(upstream)'*",
+		`n="$AF_TEST_DIR/real/beside.$$"; : >"$n"; : >"$AF_TEST_DIR/beside.$$"; : >"$AF_TEST_DIR/real/gone.$$"; rm "$AF_TEST_DIR/real/gone.$$"`)
 	c := newTestCache()
-	restore := onGitCall(t, "*--porcelain=v2*",
-		`mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`)
-	if st, _ := c.inspect(d, g); st.Behind != 0 {
-		t.Fatalf("the fault did not change the status: %+v", st)
+	c.inspect(d, f.global)
+	if beside, err := filepath.Glob(filepath.Join(dir, "beside.*")); err != nil || len(beside) < 2 {
+		t.Fatalf("the fault did not run for both lookups: %v (%v)", beside, err)
 	}
-	restore()
-	if st, _ := c.inspect(d, g); st.Behind != 1 {
-		t.Errorf("status with the include back = %+v, want 1 commit behind", st)
+	e := c.entry(d)
+	if !e.mappedUpstream.valid {
+		t.Error("the mapping was not kept")
+	}
+	if !e.status.valid {
+		t.Error("the status was not kept")
 	}
 }
 
