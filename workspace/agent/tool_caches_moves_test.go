@@ -167,20 +167,23 @@ func TestWalkSizeInFollowsNoLinkAndAnyName(t *testing.T) {
 // both at the same entry.
 func TestWalkSizeInMatchesWalkSizeUnderAnyBudget(t *testing.T) {
 	dir := t.TempDir()
-	for i, rel := range []string{"z/big", "a/1", "a/2/x", "m", "b/c/d/e", "b/f", "aa/hidden"} {
+	for i, rel := range []string{"z/big", "a/1", "a/2/x", "m", "b/c/d/e", "b/f", "aa/hidden", "ab/inner/q", "ab/r"} {
 		writeSized(t, filepath.Join(dir, rel), 10<<i)
 	}
-	// Unreadable, so it is listed by neither walk: each spends one more unit on the error.
-	if err := os.Chmod(filepath.Join(dir, "aa"), 0o300); err != nil {
-		t.Fatal(err)
+	// aa is unreadable, so it is listed by neither walk: each spends one more unit on the error.
+	// ab is readable but not searchable: its entries are listed but cannot be stat'ed or opened.
+	for d, mode := range map[string]os.FileMode{"aa": 0o300, "ab": 0o400} {
+		if err := os.Chmod(filepath.Join(dir, d), mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, d), 0o755) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "aa"), 0o755) })
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for n := 0; n <= 16; n++ {
+	for n := 0; n <= 22; n++ {
 		pb, ib := n, n
 		wb, wf := walkSize(dir, &pb)
 		gb, gf := walkSizeIn(root, ".", &ib)

@@ -280,31 +280,36 @@ func walkSizeIn(root *os.Root, name string, budget *int) (bytes int64, files int
 		return 0, 0
 	}
 	defer dir.Close()
-	sizeAt(int(dir.Fd()), name, budget, &bytes, &files)
+	sizeAt(int(dir.Fd()), name, false, budget, &bytes, &files)
 	return bytes, files
 }
 
-func sizeAt(dirfd int, name string, budget *int, bytes *int64, files *int) {
+// sizeAt spends the budget as walkSize spends it, so that when it runs out the same entries have
+// been counted: names in order, a directory known from its parent's listing (the type readdir
+// gives) visited even when it cannot be stat'ed, and one more unit for a directory that cannot
+// be read (filepath.WalkDir calls back a second time with the error), whose partial listing is
+// still used.
+func sizeAt(dirfd int, name string, listedDir bool, budget *int, bytes *int64, files *int) {
 	if *budget <= 0 {
 		return
 	}
 	*budget--
 	var st unix.Stat_t
-	if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
-		return
+	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if !listedDir {
+			return
+		}
+	} else {
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFREG:
+			*bytes += st.Size
+			*files++
+			return
+		case unix.S_IFDIR:
+		default:
+			return
+		}
 	}
-	switch st.Mode & unix.S_IFMT {
-	case unix.S_IFREG:
-		*bytes += st.Size
-		*files++
-		return
-	case unix.S_IFDIR:
-	default:
-		return
-	}
-	// The budget is spent as walkSize spends it, so that when it runs out the same entries have
-	// been counted: names in order, and one more unit for a directory that cannot be read
-	// (filepath.WalkDir calls back a second time with the error), whose partial listing is used.
 	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if *budget > 0 {
@@ -314,19 +319,19 @@ func sizeAt(dirfd int, name string, budget *int, bytes *int64, files *int) {
 	}
 	d := os.NewFile(uintptr(fd), name)
 	defer d.Close()
-	names, err := d.Readdirnames(-1)
+	ents, err := d.ReadDir(-1)
 	if err != nil {
 		if *budget <= 0 {
 			return
 		}
 		*budget--
 	}
-	sort.Strings(names)
-	for _, n := range names {
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	for _, e := range ents {
 		if *budget <= 0 {
 			return
 		}
-		sizeAt(fd, n, budget, bytes, files)
+		sizeAt(fd, e.Name(), e.IsDir(), budget, bytes, files)
 	}
 }
 
