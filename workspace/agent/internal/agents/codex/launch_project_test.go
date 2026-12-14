@@ -444,8 +444,8 @@ func TestLaunchDefaultsNewSpace(t *testing.T) {
 	want(t, project(t, "new_space", "1"), "", "", "")
 	gitIn(t, spacex.Root(), "init", "-q")
 	want(t, project(t, "new_space", "1"), "spaces", "", "")
-	// Another space's config is no layer of the new one.
-	writeTree(t, filepath.Join(spacex.Root(), "af-other", ".codex", "config.toml"), "model = 'sibling'\n")
+	// Another folder's config is no layer of the new one, whatever its name.
+	writeTree(t, filepath.Join(spacex.Root(), ".af-new-space", ".codex", "config.toml"), "model = 'sibling'\n")
 	want(t, project(t, "new_space", "1"), "spaces", "", "")
 	// Home has no new-space layers, and no dialog asks for them there.
 	want(t, project(t), "", "", "")
@@ -581,7 +581,7 @@ func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
 		// Git still tracks an excluded branch at the glob's ref: as old as the last pull, like
 		// any answer about a remote.
 		"excluded":          {[]string{"+refs/heads/*:refs/remotes/origin/*", "^refs/heads/main", "^refs/heads/feat"}, "older"},
-		"empty destination": {[]string{"refs/heads/feat:", "+refs/heads/*:refs/remotes/origin/*"}, "older"},
+		"empty destination": {[]string{"refs/heads/feat:", "+refs/heads/*:refs/remotes/origin/*"}, ""},
 		"short source":      {[]string{"main:refs/remotes/origin/main", "feat:refs/remotes/origin/feat"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -625,4 +625,74 @@ func TestLaunchDefaultsGuessesARemoteWithAUnicodeSpace(t *testing.T) {
 	gitIn(t, repo, "fetch", "-q", "team mirror")
 	gitIn(t, repo, "update-ref", "refs/remotes/team mirror/feat", "refs/remotes/team mirror/main")
 	want(t, project(t, "repo", "app", "worktree", "1", "existing", "1", "ref", "feat"), "other", "", "")
+}
+
+// Where the standard ref is no older than the local base, only the refspecs and the tags say what
+// the create's pull reaches.
+func TestLaunchDefaultsPullThatTheStandardRefDoesNotShow(t *testing.T) {
+	launchHome(t)
+	const cfg = ".codex/config.toml"
+	origin := launchRepo(t, "origin")
+	commitFile(t, origin, cfg, "model = 'base'\n")
+	gitIn(t, origin, "tag", "release")
+	gitIn(t, origin, "branch", "release")
+	gitIn(t, gitx.ReposRoot(), "clone", "-q", origin, "app")
+	repo := filepath.Join(gitx.ReposRoot(), "app")
+	gitIn(t, origin, "checkout", "-q", "release")
+	commitFile(t, origin, cfg, "model = 'branch'\n")
+	gitIn(t, origin, "checkout", "-q", "main")
+	commitFile(t, origin, cfg, "model = 'moved'\n")
+	specs := func(all ...string) {
+		t.Helper()
+		gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
+		for _, s := range all {
+			gitIn(t, repo, "config", "--add", "remote.origin.fetch", s)
+		}
+		gitIn(t, repo, "fetch", "-q", "origin")
+	}
+	pulled := func(base string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "new")
+		gitIn(t, repo, "worktree", "add", "-q", "--no-track", "-b", "probe", dir, base)
+		defer gitIn(t, repo, "branch", "-qD", "probe")
+		defer gitIn(t, repo, "worktree", "remove", "--force", dir)
+		gitIn(t, dir, "pull", "-q", "--ff-only", "origin", base)
+		b, err := os.ReadFile(filepath.Join(dir, cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(string(b), "'")[1]
+	}
+	wt := func(ref string) [3]string { return project(t, "repo", "app", "worktree", "1", "ref", ref) }
+
+	// The tag and the branch of one name pin different models: the pull takes the tag.
+	specs("+refs/heads/*:refs/remotes/mirror/*")
+	want(t, wt("release"), "", "", unknownProject)
+	if got := pulled("release"); got != "base" {
+		t.Fatalf("the create checks out %q for a tag and a branch of one name", got)
+	}
+
+	// A short source fetches main to mirror/, which git's tracking lookup does not say.
+	specs("main:refs/remotes/mirror/main")
+	want(t, wt("main"), "", "", unknownProject)
+	if got := pulled("main"); got != "moved" {
+		t.Fatalf("the create checks out %q", got)
+	}
+}
+
+// A branch named like the probe tracks something else, and must not be what is read.
+func TestLaunchDefaultsProbeIsNoBranchOfTheRepository(t *testing.T) {
+	launchHome(t)
+	const cfg = ".codex/config.toml"
+	origin := launchRepo(t, "origin")
+	commitFile(t, origin, cfg, "model = 'main'\n")
+	gitIn(t, origin, "checkout", "-q", "-b", "topic")
+	commitFile(t, origin, cfg, "model = 'topic'\n")
+	gitIn(t, origin, "checkout", "-q", "main")
+	gitIn(t, gitx.ReposRoot(), "clone", "-q", origin, "app")
+	repo := filepath.Join(gitx.ReposRoot(), "app")
+	gitIn(t, repo, "branch", "-q", "af-tracking-probe", "origin/main")
+	gitIn(t, repo, "config", "branch.af-tracking-probe.remote", "origin")
+	gitIn(t, repo, "config", "branch.af-tracking-probe.merge", "refs/heads/main")
+	want(t, project(t, "repo", "app", "worktree", "1", "existing", "1", "ref", "topic"), "topic", "", "")
 }

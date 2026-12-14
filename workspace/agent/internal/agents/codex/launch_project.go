@@ -296,13 +296,13 @@ func treePins(parent, subdir string, place launchPlace) (pins, bool, error) {
 	}
 	_, originErr := git("remote", "get-url", "origin")
 	hasOrigin := originErr == nil
-	commit, local, other, err := startCommit(git, place, hasOrigin)
+	commit, local, others, err := startCommit(git, place, hasOrigin)
 	if err != nil {
 		return pins{}, false, err
 	}
 	found, err := commitPins(git, commit, subdir)
-	if err == nil && other != "" {
-		if p, otherErr := commitPins(git, other, subdir); otherErr != nil || p != found {
+	for _, other := range others {
+		if p, otherErr := commitPins(git, other, subdir); err == nil && (otherErr != nil || p != found) {
 			err = errUnresolvable
 		}
 	}
@@ -392,13 +392,34 @@ func commitPins(git func(...string) (string, error), commit, subdir string) (pin
 // worktree add looks at when it guesses a remote. Git is asked through the config of a branch
 // that need not exist. "" when it takes none, or the ref does not exist.
 func trackedRef(git func(...string) (string, error), remote, branch string) string {
-	const probe = "af-tracking-probe"
+	// A name no repository configures: a merge entry of its own would be read before ours.
+	probe := "af-tracking-probe-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	out, err := git("-c", "branch."+probe+".remote="+remote, "-c", "branch."+probe+".merge=refs/heads/"+branch,
 		"rev-parse", "--symbolic-full-name", probe+"@{upstream}")
 	if err != nil {
 		return ""
 	}
 	return out
+}
+
+// fullRefspecs reports that every fetch refspec of remote names full refs on both sides. A short
+// source or a missing destination is read one way by git's tracking lookup and another by its
+// fetch, so where a pull records the tip cannot be asked.
+func fullRefspecs(git func(...string) (string, error), remote string) bool {
+	out, err := git("config", "--get-all", "remote."+remote+".fetch")
+	if err != nil {
+		return true // none configured
+	}
+	for _, spec := range strings.Split(out, "\n") {
+		if strings.HasPrefix(spec, "^") {
+			continue
+		}
+		from, to, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+		if !strings.HasPrefix(from, "refs/") || !strings.HasPrefix(to, "refs/") {
+			return false
+		}
+	}
+	return true
 }
 
 // guessRemote is the commit `git worktree add <dir> <branch>` starts at when only remotes have
@@ -431,9 +452,9 @@ func guessRemote(git func(...string) (string, error), resolve func(string) strin
 // startCommit names the commit a new worktree will start at, mirroring the create
 // (sessionx resolveWorkingCopy) without its fetch: the answer is as of the copy's last fetch.
 // local is where the worktree stays if the create's pull fails; it equals commit when there is
-// nothing to pull. other, when set, is a second commit the pull may turn out to reach: the two
-// have to agree for anything to be named.
-func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local, other string, err error) {
+// nothing to pull. others are further commits the pull may turn out to reach: all have to agree
+// with commit for anything to be named.
+func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local string, others []string, err error) {
 	resolve := func(ref string) string {
 		if ref == "" {
 			return ""
@@ -455,11 +476,11 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	}
 	ref := strings.TrimSpace(place.ref)
 	if place.existing && ref == "" {
-		return "", "", "", errUnresolvable
+		return "", "", nil, errUnresolvable
 	}
 	if place.existing {
 		if local = resolve("refs/heads/" + ref); local != "" {
-			return ahead(local, resolve(ref+"@{upstream}")), local, "", nil
+			return ahead(local, resolve(ref+"@{upstream}")), local, nil, nil
 		}
 		// `git worktree add` guesses a remote only for a name that resolves to no commit: a
 		// same-named tag wins over the remote branch.
@@ -468,9 +489,9 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 			commit = guessRemote(git, resolve, ref)
 		}
 		if commit == "" {
-			return "", "", "", errUnresolvable
+			return "", "", nil, errUnresolvable
 		}
-		return commit, commit, "", nil
+		return commit, commit, nil, nil
 	}
 	start, name := ref, ref
 	if ref == "" {
@@ -480,24 +501,31 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	local = resolve(start)
 	if local == "" {
 		if local = resolve("refs/remotes/origin/" + start); local == "" {
-			return "", "", "", errUnresolvable
+			return "", "", nil, errUnresolvable
 		}
 	}
 	// FastForwardNewWorktreeToOrigin pulls nothing without an origin, whatever refs are left.
 	if name == "" || !hasOrigin {
-		return local, local, "", nil
+		return local, local, nil, nil
 	}
 	// The pull goes to origin's tip, whatever the refspecs say. A fetch records that tip in the
 	// ref git tracks the branch with. A ref left at the standard location is older than it, or,
 	// where git tracks another or none, possibly the newer record.
+	if !fullRefspecs(git, "origin") {
+		return "", "", nil, errUnresolvable
+	}
 	standard := "refs/remotes/origin/" + name
 	tracked := trackedRef(git, "origin", name)
 	commit = ahead(local, resolve(tracked))
 	if tracked != standard {
 		left := ahead(local, resolve(standard))
 		if _, err := git("merge-base", "--is-ancestor", left, commit); err != nil {
-			other = left
+			others = append(others, left)
 		}
 	}
-	return commit, local, other, nil
+	// The pull takes a bare name for a tag before a branch, where origin has that tag too.
+	if tag := resolve("refs/tags/" + name); tag != "" {
+		others = append(others, local, ahead(local, tag))
+	}
+	return commit, local, others, nil
 }

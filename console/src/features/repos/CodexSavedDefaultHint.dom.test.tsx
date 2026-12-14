@@ -265,8 +265,8 @@ describe("CodexSavedDefaultHint", () => {
       await flush();
       expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main&branch=feature%2Fx");
       expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main&branch=feature%2Fx&check=1");
-      // An existing branch is named by ref alone.
-      await show("", "", { repo: "app", worktree: { ref: "work", existing: true, branch: "feature/x" } });
+      // An existing branch is named by ref alone, and is shown without waiting for the typed name.
+      expect((await show("", "", { repo: "app", worktree: { ref: "work", existing: true, branch: "" } })).text).toContain("gpt-5.6-luna");
       expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=work&existing=1");
     } finally {
       vi.useRealTimers();

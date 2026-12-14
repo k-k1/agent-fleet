@@ -174,7 +174,7 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const asker = askerKey();
   const rememberGen = useChangeCount(codexRememberDefaults);
   // A typed branch name is asked about once it settles, not on every key. Until then the held
-  // answer is about another folder, so nothing is shown.
+  // answer of a new-branch launch is about another folder, so nothing is shown.
   const typed = at.worktree && !at.worktree.existing ? (at.worktree.branch ?? "") : "";
   const branch = useDebounced(typed, 300, at.repo);
   const place = at.worktree ? { ...at, worktree: { ...at.worktree, branch } } : at;
@@ -197,7 +197,8 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
     if (!early(plain)) return plain;
     return (await read(placeQuery(place, true))) ?? plain;
   });
-  const saved = branch === typed ? held : null;
+  const settling = at.worktree && !at.worktree.existing && branch !== typed;
+  const saved = settling ? null : held;
   const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
   // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.
