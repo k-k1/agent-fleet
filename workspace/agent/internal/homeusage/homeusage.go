@@ -229,11 +229,22 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 	}
 	w.repos = w.resolve(cfg.Home, cfg.Repos)
 	w.afWork = w.resolve(cfg.Home, cfg.AfWork)
+	// ~/.af-work and ~/repos can be one folder (a link either way). The working copies win: they
+	// are the member's work, and af-work rows would list every copy a second time, orphans
+	// counted as reclaimable.
+	shared := w.afWork != "" && w.afWork == w.repos
+	if shared {
+		w.afWork = ""
+	}
 	// A root is matched by the path the walk meets, so a root that is itself a link (a
 	// ~/.cache moved to another disk) is keyed by its target, or named in Elsewhere.
 	// Sorted, first one wins: two roots resolving to one folder must not swap categories
 	// from one walk to the next with map order.
 	w.roots = make(map[string]Root, len(cfg.Roots))
+	// The shared folder is claimed first: .af-work or another root linked there must not take it.
+	if shared {
+		w.roots[w.repos] = Root{Cat: CatSource}
+	}
 	for _, dir := range slices.Sorted(maps.Keys(cfg.Roots)) {
 		k := w.resolve(cfg.Home, dir)
 		// A root reached by a link into the working copies or ~/.af-work (~/spaces -> a copy's

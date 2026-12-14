@@ -19,12 +19,15 @@ package main
 // (a button, not on opening the tab) and the answer is held briefly.
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -85,7 +88,8 @@ func (c toolCache) dir() string {
 }
 
 // overlapsSpaces reports whether dir is ~/spaces, inside it, or holds it, by its own spelling or
-// once links are resolved (emptyDir follows a link, and a cache variable can name any path).
+// once links are resolved (emptying follows a link, and a cache variable can name any path), or
+// holds anything ~/spaces is reached through.
 // ~/spaces is the member's own work, kept by Recreate (ADR 0142): a cache variable aimed there
 // (PIP_CACHE_DIR=~/spaces) would otherwise make the report call it reclaimable and the empty
 // button, the Gradle plan and the go-build trim delete it. The survey, the delete, the trim and
@@ -95,14 +99,76 @@ func overlapsSpaces(dir string) bool {
 		return false
 	}
 	spaces := spacex.Root()
+	// Comparing the two ends is not enough: with ~/spaces -> ~/cache/alias -> /data/spaces,
+	// emptying ~/cache removes the middle link and ~/spaces stops resolving.
+	steps := resolutionSteps(spaces)
 	for _, d := range pathSpellings(dir) {
 		for _, s := range pathSpellings(spaces) {
 			if pathWithin(d, s) || pathWithin(s, d) {
 				return true
 			}
 		}
+		for _, s := range steps {
+			// Emptying keeps d itself, so only what is strictly under it is lost.
+			if s != d && pathWithin(s, d) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// maxLinkHops is the kernel's own limit on links in one resolution.
+const maxLinkHops = 40
+
+// resolutionSteps lists every path gone through to resolve p (absolute), links and directories
+// alike, each with its parent already resolved: removing any of them breaks p. A target's ".."
+// is applied after what precedes it is resolved, so link targets are never cleaned. It stops
+// where the kernel does: nothing past a missing or non-directory element is reached.
+func resolutionSteps(p string) []string {
+	sep := string(filepath.Separator)
+	var steps []string
+	cur, hops := sep, 0
+	rest := strings.Split(p, sep)
+walk:
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			// Leaving a directory needs search permission on it; Join would drop the ".."
+			// without asking.
+			if _, err := os.Lstat(cur + sep + ".."); err != nil {
+				break walk
+			}
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, name)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			break
+		}
+		if fi.Mode()&os.ModeSymlink == 0 && !fi.IsDir() && len(rest) > 0 {
+			break // not a directory, so nothing passes through it
+		}
+		steps = append(steps, next)
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if hops++; err != nil || hops > maxLinkHops {
+			break
+		}
+		if filepath.IsAbs(target) {
+			cur = sep
+		}
+		rest = append(strings.Split(target, sep), rest...)
+	}
+	return steps
 }
 
 // pathSpellings returns p cleaned and, when it differs, p with its links resolved. A tail that
@@ -356,9 +422,29 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 	}
 	var bytes int64
 	var files int
-	var err error
-	if c.plan != nil {
-		p := c.plan(c.dir())
+	root, real, err := openCacheDir(c.dir(), c.noFollow)
+	switch {
+	case errors.Is(err, errCacheOverlapsSpaces):
+		httpx.WriteErr(w, http.StatusConflict, "cache_overlaps_spaces", c.Name+" cache directory overlaps ~/spaces, which holds your own work and is never emptied here")
+		return
+	case errors.Is(err, errCacheMoved):
+		writeCacheChanged(w, c.Name)
+		return
+	case errors.Is(err, fs.ErrNotExist):
+		err = nil // a missing cache is already empty
+	case err != nil && c.plan != nil: // the plan cannot be read, as when its own listing fails
+		httpx.WriteErr(w, http.StatusConflict, "pins_unknown", c.Name+": cannot read "+c.dir()+": "+err.Error())
+		return
+	case err != nil: // reported below as delete_failed
+	case c.plan != nil:
+		defer root.Close()
+		beforeCacheList()
+		p := c.plan(real)
+		// The plan was read by path: empty or skipped, it may be another directory's.
+		if !cacheStillAt(root, real) {
+			writeCacheChanged(w, c.Name)
+			return
+		}
 		if p.Skipped != "" {
 			httpx.WriteErr(w, http.StatusConflict, "pins_unknown", c.Name+": "+p.Skipped)
 			return
@@ -368,18 +454,27 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "cache_in_use", c.Name+" is in use by pid "+joinInts(pids))
 			return
 		}
-		bytes, files, err = emptyGradlePlan(p)
-	} else {
-		bytes, files, err = emptyDir(c.dir())
+		bytes, files, err = emptyGradlePlan(root, real, p)
+	default:
+		defer root.Close()
+		bytes, files, err = emptyOpened(root, real)
 	}
 	toolCacheUsageCache.mu.Lock()
 	toolCacheUsageCache.val = nil
 	toolCacheUsageCache.mu.Unlock()
+	if errors.Is(err, errCacheMoved) {
+		writeCacheChanged(w, c.Name)
+		return
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toolCacheEmptied{Name: c.Name, Bytes: bytes, Files: files})
+}
+
+func writeCacheChanged(w http.ResponseWriter, name string) {
+	httpx.WriteErr(w, http.StatusConflict, "cache_changed", name+" cache directory changed while it was being emptied; the rest was left alone")
 }
 
 // toolCacheEmptied is what emptying a cache took.
@@ -389,24 +484,102 @@ type toolCacheEmptied struct {
 	Files int    `json:"files"`
 }
 
-// emptyDir removes everything inside dir (following dir itself if it is a symlink) and
-// reports what it held. A missing dir is already empty.
-func emptyDir(dir string) (bytes int64, files int, err error) {
-	real, err := filepath.EvalSymlinks(dir)
-	if os.IsNotExist(err) {
-		return 0, 0, nil
-	}
+var (
+	errCacheOverlapsSpaces = errors.New("cache directory overlaps ~/spaces")
+	errCacheMoved          = errors.New("cache directory changed while it was being checked")
+)
+
+// Test seams: before a cache directory is resolved, between its check and its open, before the
+// opened one is read by path (size walk, Gradle plan), and before each removal.
+var (
+	beforeCacheResolve = func() {}
+	beforeCacheOpen    = func() {}
+	beforeCacheList    = func() {}
+	beforeCacheRemove  = func() {}
+)
+
+// openCacheDir resolves dir once, checks that resolution against ~/spaces and opens the very
+// directory it checked. Everything removed afterwards is relative to the returned root, so a
+// link repointed meanwhile is never followed. real is the resolved path. noFollow also requires
+// that directory to be dir's own last element, not a link's target (toolCache.noFollow).
+func openCacheDir(dir string, noFollow bool) (root *os.Root, real string, err error) {
+	// What was there first: once it was, its going or changing kind is errCacheMoved and never
+	// "already empty".
+	before, err := os.Stat(dir)
 	if err != nil {
-		return 0, 0, err
+		return nil, "", err
 	}
+	beforeCacheResolve()
+	real, err = filepath.EvalSymlinks(dir)
+	if err != nil { // Stat has just resolved dir, so something on the way changed
+		return nil, "", errCacheMoved
+	}
+	// Identity before the check: whatever takes real's place after this is refused below.
+	want, err := os.Lstat(real)
+	if err != nil || want.Mode()&os.ModeSymlink != 0 {
+		return nil, "", errCacheMoved
+	}
+	if !want.IsDir() {
+		if before.IsDir() {
+			return nil, "", errCacheMoved
+		}
+		return nil, "", &fs.PathError{Op: "open", Path: real, Err: syscall.ENOTDIR}
+	}
+	if noFollow {
+		if own, lerr := os.Lstat(dir); lerr != nil || !os.SameFile(want, own) {
+			return nil, "", errCacheMoved
+		}
+	}
+	if overlapsSpaces(real) {
+		return nil, "", errCacheOverlapsSpaces
+	}
+	beforeCacheOpen()
+	root, err = os.OpenRoot(real)
+	if err != nil {
+		if now, lerr := os.Lstat(real); lerr != nil || !os.SameFile(want, now) {
+			return nil, "", errCacheMoved
+		}
+		return nil, "", err
+	}
+	if got, serr := root.Stat("."); serr != nil || !os.SameFile(want, got) {
+		root.Close()
+		return nil, "", errCacheMoved
+	}
+	return root, real, nil
+}
+
+// cacheStillAt reports whether real still names the opened directory, away from ~/spaces. An
+// open directory can be moved, into ~/spaces too, and must not be emptied where it went. Asked
+// before each removal, so a move during a long one stops it at the next entry.
+func cacheStillAt(root *os.Root, real string) bool {
+	opened, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	now, err := os.Lstat(real)
+	return err == nil && os.SameFile(opened, now) && !overlapsSpaces(real)
+}
+
+// emptyOpened removes everything inside the opened cache directory and reports what it held.
+// Nothing is removed by path: real feeds the size walk and cacheStillAt.
+func emptyOpened(root *os.Root, real string) (bytes int64, files int, err error) {
+	beforeCacheList()
 	budget := toolCacheMaxEntries
 	bytes, files = walkSize(real, &budget)
-	ents, err := os.ReadDir(real)
+	ents, err := fs.ReadDir(root.FS(), ".")
+	// Also with nothing to remove: the size just walked may be another directory's.
+	if !cacheStillAt(root, real) {
+		return 0, 0, errCacheMoved
+	}
 	if err != nil {
 		return 0, 0, err
 	}
 	for _, e := range ents {
-		if rerr := removeTree(filepath.Join(real, e.Name())); rerr != nil && err == nil {
+		beforeCacheRemove()
+		if !cacheStillAt(root, real) {
+			return bytes, files, errCacheMoved
+		}
+		if rerr := rmtree.RemoveAllIn(root, e.Name()); rerr != nil && err == nil {
 			err = rerr
 		}
 	}
@@ -447,15 +620,21 @@ func measureGradlePlan(p gradlecache.Plan) (bytes int64, files int, truncated bo
 	return bytes, files, budget <= 0
 }
 
-// emptyGradlePlan removes the planned directories, re-checking each is still a real
-// directory (not swapped for a link since the plan was made).
-func emptyGradlePlan(p gradlecache.Plan) (bytes int64, files int, err error) {
+// emptyGradlePlan removes the planned directories, children of root by name, re-checking each
+// is still a real directory (not swapped for a link since the plan was made). The plan was read
+// by path, so cacheStillAt also keeps another directory's plan off root.
+func emptyGradlePlan(root *os.Root, real string, p gradlecache.Plan) (bytes int64, files int, err error) {
 	bytes, files, _ = measureGradlePlan(p)
 	for _, d := range p.Remove {
-		if fi, lerr := os.Lstat(d); lerr != nil || !fi.IsDir() {
+		beforeCacheRemove()
+		if !cacheStillAt(root, real) {
+			return 0, 0, errCacheMoved
+		}
+		name := filepath.Base(d)
+		if fi, lerr := root.Lstat(name); lerr != nil || !fi.IsDir() {
 			continue
 		}
-		if rerr := removeTree(d); rerr != nil && err == nil {
+		if rerr := rmtree.RemoveAllIn(root, name); rerr != nil && err == nil {
 			err = rerr
 		}
 	}
@@ -471,3 +650,7 @@ func goBuildCacheDir() string {
 	}
 	return ""
 }
+
+// goBuildCacheAllowed judges the directory the trimmer resolved goBuildCacheDir to: a link in
+// that path can be repointed after goBuildCacheDir's own check.
+func goBuildCacheAllowed(real string) bool { return !overlapsSpaces(real) }

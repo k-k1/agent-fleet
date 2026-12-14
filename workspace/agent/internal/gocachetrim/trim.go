@@ -69,7 +69,9 @@ func Last() *Result {
 
 // trimmer holds what a pass reads from the outside, so a test can fake it.
 type trimmer struct {
-	dir     func() string
+	dir func() string
+	// allowed judges the resolved directory, the one that is opened.
+	allowed func(real string) bool
 	free    func() (free, total uint64, ok bool)
 	enabled func() bool
 	now     func() time.Time
@@ -79,9 +81,10 @@ type trimmer struct {
 	beforeRemove func(rel string)
 }
 
-func newTrimmer(dir func() string) trimmer {
+func newTrimmer(dir func() string, allowed func(real string) bool) trimmer {
 	return trimmer{
 		dir:     dir,
+		allowed: allowed,
 		free:    homeFree,
 		enabled: uiprefs.GoCacheAutoTrim,
 		now:     time.Now,
@@ -192,7 +195,7 @@ func (g trimmer) pass() (res Result, trimmed, done bool) {
 	// with the opened descriptor, so a directory exchanged for another one (no link involved)
 	// between the check and the open is refused as well.
 	var want unix.Stat_t
-	if unix.Stat(real, &want) != nil {
+	if unix.Stat(real, &want) != nil || !g.allowed(real) {
 		return res, false, true
 	}
 	if g.beforeOpen != nil {
@@ -293,8 +296,8 @@ func (g trimmer) tick() time.Duration {
 }
 
 // Run checks free space every checkEvery until stop closes.
-func Run(dir func() string, stop <-chan struct{}) {
-	g := newTrimmer(dir)
+func Run(dir func() string, allowed func(real string) bool, stop <-chan struct{}) {
+	g := newTrimmer(dir, allowed)
 	t := time.NewTimer(checkEvery)
 	defer t.Stop()
 	for {
