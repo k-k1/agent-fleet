@@ -36,6 +36,7 @@ While the workspace is running, Agent Fleet uses the member's GitHub or Bitbucke
 ## Session routing
 
 - Agent Fleet tracks the pull request for each session's branch and links marked as "started from", "created", or "working on". Both GitHub and Bitbucket are supported.
+- A session you start from a pull request in the **Issue tracker** view is tracked from the start, even if it never switches to the pull request's branch. This includes a session started to review it, so with automatic feedback on, that session is told about the pull request too.
 - Each minute it checks up to five links per session, rotating through any remaining links. For sessions that are not archived, it checks closed PRs again about every 30 minutes so reopened PRs can be tracked again. It does not recheck merged PRs.
 - Sessions that hold a PR only for review or observation do not receive feedback for it.
 - If several sessions hold the same PR, the link priority is "started from", then "created", then "working on". The newest link wins within the same priority.

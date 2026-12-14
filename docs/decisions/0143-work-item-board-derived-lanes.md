@@ -316,11 +316,12 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
 
 ## Known limits
 
-- **A link whose kind is unknown.** A `started` link from a launch carries no URL or kind, and its
-  state is empty until the PR's branch is observed, so the Agent cannot tell a PR key from an issue
-  key of the same shape (`links.go:49-59`, `pr_feedback.go:146-176`). The board treats such a link as
-  the item it names, not as a PR, and it is not observed by number. This is no worse than the tree
-  today; #5062 records the kind.
+- **A link whose kind is unknown.** A `started` link from a launch carries no URL. Since #5062 a
+  launch from the Console records on it whether its row was a pull request or an issue, so a launch
+  from a PR is observed by number and drawn as a PR from the start. A link that records no kind is
+  still treated as the item it names until its state is read on the PR's branch: a session launched
+  before #5062, and a launch that does not come from a tracker row (a queue delivery,
+  `create_session` with a work item).
 - **Ready to merge can outlast a change the inbox row cannot see.** A row has no review decision and
   no head commit, so a review that asks for changes, or a new head whose CI is already green when the
   row is read, keeps the old verdict until the Agent next reads the PR (decision 1). So does a failing

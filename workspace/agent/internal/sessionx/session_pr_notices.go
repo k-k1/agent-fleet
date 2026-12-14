@@ -303,6 +303,14 @@ func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink, now time.Time)
 	return err == nil && !at.After(now.Add(prLinkClockSlack)) && pr.ObservedAt.Before(at)
 }
 
+// prReadBeforeLaunch is prReadBeforeLink for the branch lookup, whose answer a launch PR's link
+// must judge as its read by number does: recorded, a read from before the launch would tell a
+// merge or a failed check that predates the session. Only for the launch item: a link made from
+// the branch takes what the branch holds.
+func prReadBeforeLaunch(pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
+	return link.Role == session.LinkStarted && link.State == "" && prReadBeforeLink(pr, link, now)
+}
+
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it
 // is in the outbox (now or earlier). An outbox that cannot be written answers false: the engine
 // offers the notification again on its next tick, and the PR feedback watch keeps the state

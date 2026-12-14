@@ -111,6 +111,8 @@ func placeOfColumn(v sql.NullString) *SessionPlace {
 // ("owner/repo#45", "PROJ-12"); only non-confidential coordinates, never a body.
 type SessionLink struct {
 	Provider, Key, Role, Title, URL, At string
+	// Kind is "pull_request" or "issue" as the launch recorded it, "" for not known.
+	Kind string
 	// State is the last state seen for a pull request link ("" = none), as the Agent records it.
 	State string
 	// Facts are a PR link's merge conditions as last observed; the zero value (no ObservedAt) is
@@ -194,7 +196,7 @@ func dropNUL(v string) string {
 // every list poll, and a round trip per link would hold the transaction open that much
 // longer. A second link to the same item (differing only in case) is skipped rather than
 // allowed to hit the primary key: the list comes from the Agent, and one odd entry must not
-// fail the whole mirror write. At most 51 rows × 16 values (SessionLinksFromJSON's cap), well
+// fail the whole mirror write. At most 51 rows × 17 values (SessionLinksFromJSON's cap), well
 // under either dialect's bound-parameter limit.
 func insertSessionLinks(ctx context.Context, tx *sqlTx, workspaceID, session string, links []SessionLink) error {
 	seen := make(map[[2]string]bool, len(links))
@@ -207,14 +209,14 @@ func insertSessionLinks(ctx context.Context, tx *sqlTx, workspaceID, session str
 		}
 		seen[[2]string{provider, fold}] = true
 		if len(args) == 0 {
-			q.WriteString(`INSERT INTO session_work_link(workspace_id, session_name, ord, provider, item_key, item_fold, role, title, url, linked_at, state, checks, changes_requested, conflict, ready, observed_at) VALUES`)
+			q.WriteString(`INSERT INTO session_work_link(workspace_id, session_name, ord, provider, item_key, item_fold, role, title, url, linked_at, state, checks, changes_requested, conflict, ready, observed_at, kind) VALUES`)
 		} else {
 			q.WriteString(",")
 		}
-		q.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+		q.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 		f := l.Facts
 		args = append(args, workspaceID, session, i, provider, l.Key, fold, l.Role, l.Title, l.URL, l.At, l.State,
-			f.Checks, boolColumn(f.ChangesRequested), boolColumn(f.Conflict), boolColumn(f.Ready), f.ObservedAt)
+			f.Checks, boolColumn(f.ChangesRequested), boolColumn(f.Conflict), boolColumn(f.Ready), f.ObservedAt, l.Kind)
 	}
 	if len(args) == 0 {
 		return nil
@@ -250,7 +252,7 @@ func (s *SQL) ListSessions(ctx context.Context, workspaceID string) ([]SessionRo
 
 func (s *SQL) ListSessionLinks(ctx context.Context, workspaceID string) (map[string][]SessionLink, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT session_name, provider, item_key, role, title, url, linked_at, state, checks, changes_requested, conflict, ready, observed_at
+		`SELECT session_name, provider, item_key, role, title, url, linked_at, state, checks, changes_requested, conflict, ready, observed_at, kind
 		 FROM session_work_link WHERE workspace_id=? ORDER BY session_name, ord`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -262,7 +264,7 @@ func (s *SQL) ListSessionLinks(ctx context.Context, workspaceID string) (map[str
 		var l SessionLink
 		var changes, conflict, ready int
 		if err := rows.Scan(&name, &l.Provider, &l.Key, &l.Role, &l.Title, &l.URL, &l.At, &l.State,
-			&l.Facts.Checks, &changes, &conflict, &ready, &l.Facts.ObservedAt); err != nil {
+			&l.Facts.Checks, &changes, &conflict, &ready, &l.Facts.ObservedAt, &l.Kind); err != nil {
 			return nil, err
 		}
 		l.Facts.ChangesRequested, l.Facts.Conflict, l.Facts.Ready = changes != 0, conflict != 0, ready != 0

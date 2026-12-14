@@ -146,6 +146,12 @@ describe("prsAllMerged (#3131)", () => {
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), issue] })).toBe(true);
   });
 
+  it("does not take a launch PR never read as finished", () => {
+    const launched = (kind: string) => ({ provider: "github", key: "o/r#2", role: "started", kind }) as never;
+    expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("pull_request")] })).toBe(false);
+    expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("issue")] })).toBe(true);
+  });
+
   it("offers the tidy only while nothing is going on in the session", () => {
     const links = [pr("o/r#1", "working", "merged")];
     expect(offersMergedTidy({ links, alive: true, state: "idle" })).toBe(true);

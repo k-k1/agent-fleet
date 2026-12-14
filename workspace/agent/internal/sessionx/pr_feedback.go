@@ -9,10 +9,11 @@ package sessionx
 // Which PRs: the PR of the branch each session is on (the same cache key the session list asks,
 // so it costs no call of its own), and the PR links a session holds as started, created or
 // working, asked by number, at most prFeedbackMaxLinks of them per session a tick, in turn. A link
-// counts as a PR only by the state recorded on it or a PR URL: a GitHub issue key and a PR key look
-// the same, and a launch item carries no URL, so one started from a PR counts once its state is
-// recorded (the session reached its branch). A link recorded as merged is history and is not asked
-// about; one recorded as closed is asked again now and then, to see a reopen.
+// counts as a PR by the state recorded on it, the kind its launch recorded or a PR URL: a GitHub
+// issue key and a PR key look the same, and a launch item carries no URL, so one of unknown kind
+// counts only once its state is recorded (the session reached its branch). A link recorded as
+// merged is history and is not asked about; one recorded as closed is asked again now and then, to
+// see a reopen.
 //
 // The same reads write each held link's state and facts back (recordWatchedLinkStates), which is
 // what keeps a PR the session has left from showing open after its merge. That observation runs
@@ -168,8 +169,8 @@ func prFeedbackOwns(role string) bool {
 
 // prLinkIsPR reports whether l names a pull request rather than an issue.
 func prLinkIsPR(l session.WorkItemLink) bool {
-	if l.State != "" {
-		return true // only PR links record a state
+	if l.State != "" || l.Kind == session.ItemKindPR {
+		return true // only PR links record a state, and only a PR launch records that kind
 	}
 	u, err := url.Parse(l.URL)
 	if err != nil {
@@ -555,6 +556,9 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		role, at := session.LinkWorking, ""
 		if l, held := heldLink(session.LinksOf(m), p, k); held {
+			if prReadBeforeLaunch(pr, l, now) {
+				continue
+			}
 			role, at = l.Role, l.At
 		} else if parent, ok := metaOf[m.OriginSession]; ok && m.OriginSession != m.Name && parent.Dir == m.Dir {
 			role = session.LinkWatching // as recordBranchPRs will link it

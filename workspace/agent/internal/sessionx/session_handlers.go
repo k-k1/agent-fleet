@@ -741,6 +741,11 @@ func cleanWorkItemRef(in *session.WorkItemRef) *session.WorkItemRef {
 		Title:    clipRunes(strings.TrimSpace(in.Title), 300),
 		Type:     clipRunes(strings.TrimSpace(in.Type), 64),
 	}
+	// Only the two known spellings: a reader must not have to guess what an unknown one means.
+	switch in.Kind {
+	case session.ItemKindPR, session.ItemKindIssue:
+		out.Kind = in.Kind
+	}
 	for _, l := range in.Labels {
 		if len(out.Labels) == 30 {
 			break

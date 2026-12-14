@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
 func linkState(t *testing.T, name string, n int) string {
@@ -787,4 +789,123 @@ func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
 		}
 	}
 	t.Fatal("#5 not watched")
+}
+
+// A launch item carries no URL or state, so only its recorded kind says its key is a PR's and not
+// an issue's (#5062). The launch PR is read by number from the start, and judged against the time
+// the session was made.
+func TestPRObservationReadsALaunchItemRecordedAsAPR(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	var told []string
+	old := putPRNotice
+	putPRNotice = func(key string, e notice.Event) error { told = append(told, e.SessionName+" "+e.Kind); return nil }
+	t.Cleanup(func() { putPRNotice = old; prNoticesSent.Clear() })
+	created := f.now.Add(-time.Hour)
+	launch := func(name string, n int, kind string) {
+		session.WriteMeta(session.Meta{Name: name, Kind: session.KindClaude, Dir: t.TempDir(),
+			CreatedAt: created.In(time.FixedZone("JST", 9*3600)).Format(time.RFC3339),
+			WorkItem:  &session.WorkItemRef{Provider: "github", Key: "o/r#" + itoa(n), Kind: kind}})
+	}
+	launch("review", 1, session.ItemKindPR)
+	launch("issue", 2, session.ItemKindIssue)
+	launch("unknown", 3, "")
+	launch("late", 4, session.ItemKindPR) // merged between the launch and the first read
+	launch("done", 5, session.ItemKindPR) // merged before the launch
+	for n := 1; n <= 5; n++ {
+		f.pr(n, "h").ObservedAt = f.now
+	}
+	// An answer the cache held from before the launch is not the link's first state.
+	f.prs[branchpr.Key{Repo: "o/r", Number: 1}].ObservedAt = created.Add(-time.Minute)
+	for n, closed := range map[int]time.Time{4: created.Add(time.Minute), 5: created.Add(-time.Minute)} {
+		pr := f.prs[branchpr.Key{Repo: "o/r", Number: n}]
+		pr.State, pr.ClosedAt = "merged", closed.Format(time.RFC3339)
+	}
+	f.ticks(2)
+	asked := f.askedNumbers(1, 5)
+	if asked[1] == 0 || asked[2] != 0 || asked[3] != 0 {
+		t.Fatalf("asked %v, want #1 by number and neither the issue nor the unknown item", asked)
+	}
+	if got := linkState(t, "review", 1); got != "" {
+		t.Fatalf("link state = %q from a read sent before the launch", got)
+	}
+	f.prs[branchpr.Key{Repo: "o/r", Number: 1}].ObservedAt = f.now
+	f.tick()
+	if got := linkState(t, "review", 1); got != "open" {
+		t.Fatalf("link state = %q, want open", got)
+	}
+	if got := linkState(t, "done", 5); got != "merged" {
+		t.Fatalf("done: link state = %q, want merged", got)
+	}
+	if len(told) != 1 || told[0] != "late "+prMergedNotice {
+		t.Fatalf("told %v, want only the merge that happened after its launch", told)
+	}
+}
+
+// launchOnPR is a session launched from the row of o/r#n an hour before f.now, as the meta holds it:
+// no URL and no state.
+func (f *feedbackFixture) launchOnPR(name string, n int) {
+	f.t.Helper()
+	session.WriteMeta(session.Meta{Name: name, Kind: session.KindClaude, Dir: f.t.TempDir(),
+		CreatedAt: f.now.Add(-time.Hour).Format(time.RFC3339),
+		WorkItem:  &session.WorkItemRef{Provider: "github", Key: "o/r#" + itoa(n), Kind: session.ItemKindPR}})
+	f.alive[name], f.ready[name] = true, true
+}
+
+// A launch PR's CI failure reaches its session with the member's switch on, before the session is
+// on the branch; off, the same read only records.
+func TestPRFeedbackTellsALaunchPRsFailureOnlyWithTheSwitchOn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newFeedbackFixture(t)
+		f.on = on
+		f.launchOnPR("a", 1)
+		pr := f.pr(1, "h1")
+		failing(pr, "unit")
+		pr.ObservedAt = f.now
+		f.ticks(3)
+		m, _ := session.ReadMeta("a")
+		if m.WorkItemState != "open" || m.WorkItemFacts == nil || m.WorkItemFacts.Checks != "failure" {
+			t.Fatalf("on=%v: state %q facts %+v, want the read recorded", on, m.WorkItemState, m.WorkItemFacts)
+		}
+		if told := len(f.sent) == 1 && strings.HasPrefix(f.sent[0], "a|") && strings.Contains(f.sent[0], "CI failed"); told != on || (!on && len(f.sent) != 0) {
+			t.Fatalf("on=%v: sent %v", on, f.sent)
+		}
+	}
+}
+
+// A session launched in a copy already on the PR's branch: the branch cache's answer from before
+// the launch is no more the link's first state than the read by number's, for the list poll or for
+// the watch. Taken, the merge and the failed check it predates would be told to the new session.
+func TestALaunchPRTakesNoBranchReadFromBeforeItsLaunch(t *testing.T) {
+	f := newFeedbackFixture(t)
+	var told []string
+	old := putPRNotice
+	putPRNotice = func(key string, e notice.Event) error { told = append(told, e.Kind); return nil }
+	oe := prNoticesEngine
+	prNoticesEngine = func() *watch.Engine { return f.e }
+	t.Cleanup(func() { putPRNotice, prNoticesEngine = old, oe; prNoticesSent.Clear() })
+	f.launchOnPR("a", 1)
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	early := &branchpr.PR{Number: 1, State: "open", URL: "https://github.com/o/r/pull/1", Head: "h1",
+		NodeID: "PR_1", ObservedAt: f.now.Add(-2 * time.Hour)}
+	failing(early, "unit")
+	f.prs[bk] = early
+	rememberBranchAsk("a", "github", bk)
+	poll := func(pr *branchpr.PR) {
+		m, _ := session.ReadMeta("a")
+		recordBranchPRs([]session.Session{{Name: "a", Kind: m.Kind, Dir: m.Dir, PR: pr, Links: session.LinksOf(m)}}, f.now)
+	}
+	poll(early)
+	f.ticks(3)
+	if got := linkState(t, "a", 1); got != "" || len(f.sent) != 0 {
+		t.Fatalf("state %q sent %v from a read sent before the launch", got, f.sent)
+	}
+	merged := *early
+	merged.State, merged.ClosedAt, merged.ObservedAt = "merged", f.now.Add(-90*time.Minute).Format(time.RFC3339), f.now
+	f.prs[bk] = &merged
+	poll(&merged)
+	f.e.Tick(context.Background())
+	if got := linkState(t, "a", 1); got != "merged" || len(told) != 0 {
+		t.Fatalf("state %q told %v, want the merge from before the launch recorded as history", got, told)
+	}
 }
