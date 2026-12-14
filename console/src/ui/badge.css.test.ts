@@ -178,6 +178,34 @@ describe("feature cards on .ui-card (#4785)", () => {
       else expect(r, cls).not.toContain("--card-bg");
     }
   });
+  // ui.css comes after a sheet imported through a component, so a state rule that only ties with
+  // .ui-card (one class) would silently lose its border or fill there.
+  it("paints the cards' states with more than one class, whatever the import order", () => {
+    const paints = /(^|;)\s*(border(-(top|right|bottom|left))?(-(color|style|width))?|border-radius|background(-color)?)\s*:/;
+    // Classes a card carries for a state; `--x` modifiers are matched without being listed.
+    const states: Record<string, string[]> = {
+      "ovw-card": ["ovw-wcard", "ovw-card-hover", "ovw-card-lineage"],
+      "gal-card": ["gal-new"],
+      "member-card": ["attn"],
+    };
+    let checked = 0;
+    for (const [sheet, cls] of cards) {
+      const own = new RegExp(`\\.(${[cls, ...(states[cls] ?? [])].join("|")})(?!\\w|-(?!-))`);
+      for (const [, selectors, body] of strip(read(sheet)).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!paints.test(body!.trim())) continue;
+        for (const selector of selectors!.split(",").map((s) => s.trim())) {
+          // :where() adds no specificity; :not()/:is() count their argument.
+          const counted = selector.replace(/:where\([^()]*\)/g, "").replace(/:(not|is)\(/g, "(");
+          const subject = counted.split(/[\s>+~]+/).pop()!;
+          if (!own.test(subject)) continue;
+          checked++;
+          const classes = counted.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g) ?? [];
+          expect(classes.length, `${sheet}: ${selector}`).toBeGreaterThan(1);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10);
+  });
   it("every call site also carries ui-card", () => {
     for (const [, cls, , file, n] of cards) {
       // A call site is the class opening a string literal, alone or after other classes.
@@ -186,7 +214,8 @@ describe("feature cards on .ui-card (#4785)", () => {
       expect(sites.length, file).toBe(n);
       // SessionCard builds its class through stateClass(), so the primitive is the literal before it.
       if (file.endsWith("SessionCard.tsx")) expect(src).toMatch(/"ui-card " \+\s*stateClass\("ovw-card"/);
-      else for (const s of sites) expect(s, file).toContain("ui-card ");
+      // Whole class names: "ui-card-x" or "x-ui-card" would not get the primitive's rule.
+      else for (const s of sites) expect(s.slice(1).split(" "), file).toContain("ui-card");
     }
   });
 });
