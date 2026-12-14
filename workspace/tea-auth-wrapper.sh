@@ -15,7 +15,10 @@
 #   prints it in the error.
 # - `--debug` / `--vvv` print the login, token included.
 # - `api` with a full URL checks only its host, so an http:// URL or another path on that host
-#   would still get the token.
+#   would still get the token; with --repo, the OWNER/NAME it names is put into the endpoint
+#   unescaped, which can turn it into such a URL.
+# - `--` ends the flags of one command level only (urfave/cli hands the rest to the subcommand to
+#   parse again), so a call with one is left alone rather than guessed at.
 #
 # - A private CA reaches tea as SSL_CERT_FILE: the system roots plus the connection's pinned CA.
 # - The member's own setup wins and is left untouched: GITEA_TOKEN or GITEA_INSTANCE_URL in the
@@ -41,7 +44,7 @@ fi
 
 # Words are the non-flag arguments; --remote names a git remote, --repo a local path or an
 # OWNER/NAME slug, --login one of the member's own logins. urfave/cli takes -f VAL, -f=VAL and
-# the long names with one dash or two; `--` ends the flags.
+# the long names with one dash or two.
 words=()
 repo=""
 remote=""
@@ -52,7 +55,7 @@ for a in "$@"; do
     remote) remote="$a"; want=""; continue ;;
   esac
   case "$a" in
-    --) break ;;
+    --) exec "$real" "$@" ;;
     -r | --repo | -repo) want=repo ;;
     -r=* | --repo=* | -repo=*) repo="${a#*=}" ;;
     -R | --remote | -remote) want=remote ;;
@@ -67,6 +70,7 @@ done
 case "${words[0]:-}" in
   login | logins | logout | clone | C) exec "$real" "$@" ;;
   api)
+    [ -z "$repo" ] || exec "$real" "$@"
     for a in "$@"; do
       case "$a" in *://*) exec "$real" "$@" ;; esac
     done

@@ -1,17 +1,21 @@
 package gitx
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -117,9 +121,15 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 
 // forgeCLITarget is the credential host (a key of conns) of the connected forge of kind the
 // command is about. A repository the flags name decides alone: on a host that is not such a
-// forge it names no target, so the token of another server never follows it. Otherwise the
-// repository's origin decides, else the one connected forge its other remotes are on, else,
-// with no remote on any connected forge, the only connection of that kind.
+// forge it names no target, so the token of another server never follows it. Otherwise:
+//   - glab: the repository's origin, else the one connected forge its other remotes are on.
+//     glab then works only with the remotes on that host (GITLAB_HOST), so another remote never
+//     receives the token.
+//   - tea: the one connected forge all its remotes on connected forges agree on. tea picks its
+//     remote by an order of its own (a configured default, the tracked remote of main, master
+//     or trunk, upstream, origin), so remotes on two servers leave it undecided.
+//
+// With no remote on a connected forge, the only connection of that kind is used.
 func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secrets.GitEntry) (string, bool) {
 	lookup := func(hostport string) (forgeSite, error) {
 		e, ok := conns[strings.ToLower(hostport)]
@@ -138,16 +148,20 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 	}
 	switch cli {
 	case "glab":
-		// glab's -R takes a URL, an SSH remote, or [HOST/]GROUP/.../NAME. Its first segment is a
-		// host only when glab's config lists it, and the config glab runs on here lists the
-		// target alone: any other first segment is a group on the default host, which is the
-		// target found below.
+		// glab's -R takes a URL, an SSH remote, or [HOST/]GROUP/.../NAME. In the last form glab
+		// reads the first segment as a host when it is gitlab.com, the default host or a host
+		// of its config (glrepo matchFullNameHost); the config here lists the target alone, so
+		// any other first segment is a group on the target found below. A host-qualified name
+		// is not stripped of a sub-path by glab, so only its host is matched.
 		if strings.Contains(repo, "://") || strings.HasPrefix(repo, "git@") {
 			return match(repo)
 		}
 		if first, _, ok := strings.Cut(repo, "/"); ok {
-			if _, connected := conns[strings.ToLower(first)]; connected {
-				return match("https://" + repo)
+			if e, connected := conns[strings.ToLower(first)]; connected {
+				return strings.ToLower(first), e.Kind == kind
+			}
+			if strings.EqualFold(first, "gitlab.com") {
+				return "", false
 			}
 		}
 	case "tea":
@@ -165,8 +179,10 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		}
 	}
 	remotes := gitRemoteURLs(dir)
-	if h, ok := match(remotes["origin"]); h != "" {
-		return h, ok
+	if cli == "glab" {
+		if h, ok := match(remotes["origin"]); h != "" {
+			return h, ok
+		}
 	}
 	onForge := map[string]bool{}
 	for _, u := range remotes {
@@ -192,39 +208,39 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 	return host, host != ""
 }
 
-// gitRemoteURLs is every remote of the repository at dir, by name; empty outside one.
+// gitRemoteURLs is the fetch URL of every remote of the repository at dir, by name, as git
+// resolves it (url.<base>.insteadOf applied, which `git config` would not do); empty outside a
+// repository.
 func gitRemoteURLs(dir string) map[string]string {
 	m := map[string]string{}
-	out, err := Run(dir, "config", "--get-regexp", `^remote\..*\.url$`)
+	out, err := Run(dir, "remote", "-v")
 	if err != nil {
 		return m
 	}
 	for _, line := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			continue
-		}
-		name := strings.TrimSuffix(strings.TrimPrefix(k, "remote."), ".url")
-		if _, seen := m[name]; !seen {
-			m[name] = v
+		f := strings.Fields(line)
+		if len(f) == 3 && f[2] == "(fetch)" {
+			m[f[0]] = f[1]
 		}
 	}
 	return m
 }
 
 // forgeCLIHasOwnLogin reports a login of the member's own in any configuration file the CLI
-// could read (`glab auth login`, `tea login add`). Every candidate counts, not only the one the
-// CLI picks: a miss puts the workspace's token next to the member's login, so when in doubt
-// this answers true.
+// could read (`glab auth login`, `tea login add`), or one that cannot be read as YAML. Every
+// candidate counts, not only the one the CLI picks: a miss puts the workspace's token next to
+// the member's login, so when in doubt this answers true.
 func forgeCLIHasOwnLogin(cli string) bool {
 	home := os.Getenv("HOME")
 	cfg := os.Getenv("XDG_CONFIG_HOME")
 	if cfg == "" {
 		cfg = filepath.Join(home, ".config")
 	}
+	var files []string
+	has := glabConfigHasCredential
 	switch cli {
 	case "glab":
-		files := []string{filepath.Join(home, ".config", "glab-cli", "config.yml"), filepath.Join(cfg, "glab-cli", "config.yml")}
+		files = []string{filepath.Join(home, ".config", "glab-cli", "config.yml"), filepath.Join(cfg, "glab-cli", "config.yml")}
 		if d := os.Getenv("GLAB_CONFIG_DIR"); d != "" {
 			files = append(files, filepath.Join(d, "config.yml"))
 		}
@@ -235,44 +251,47 @@ func forgeCLIHasOwnLogin(cli string) bool {
 		for _, d := range filepath.SplitList(dirs) {
 			files = append(files, filepath.Join(d, "glab-cli", "config.yml"))
 		}
-		for _, f := range files {
-			if glabConfigHasCredential(f) {
-				return true
-			}
-		}
 	case "tea":
-		return teaConfigHasLogin(filepath.Join(cfg, "tea", "config.yml")) ||
-			teaConfigHasLogin(filepath.Join(home, ".tea", "tea.yml"))
+		files = []string{filepath.Join(cfg, "tea", "config.yml"), filepath.Join(home, ".tea", "tea.yml")}
+		has = teaConfigHasLogin
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if os.IsNotExist(err) {
+			continue
+		}
+		var doc any
+		if err != nil || yaml.Unmarshal(b, &doc) != nil || has(doc) {
+			return true
+		}
 	}
 	return false
 }
 
-// glabCredentialKeys are the keys under which glab keeps a credential of the member's.
-var glabCredentialKeys = map[string]bool{"token": true, "job_token": true, "oauth2_refresh_token": true}
+// glabCredentialKeys are the keys under which glab keeps a credential: a value, or a mapping such
+// as {valueFromCommand: …} that produces one.
+var glabCredentialKeys = map[string]bool{"token": true, "job_token": true, "oauth2_refresh_token": true, "oauth2_access_token": true}
 
-// glabConfigHasCredential reports a credential anywhere in a glab config: a non-empty token, job
-// token or OAuth refresh token, or a token kept in the keyring. A line scan rather than a YAML
-// parse (this module has no YAML dependency), so it reads any indentation, both quoting styles
-// and one-line flow mappings.
-func glabConfigHasCredential(path string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sc.Text()), "- "))
-		for _, kv := range strings.Split(strings.Trim(t, "{}"), ",") {
-			k, v, ok := strings.Cut(kv, ":")
-			if !ok {
-				continue
-			}
-			k = strings.Trim(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(k), "{")), `"'`)
-			v = yamlScalar(v)
+// glabConfigHasCredential reports a credential anywhere in a parsed glab config: a credential key
+// with a non-empty value, a token kept in the keyring, or a command that produces a value.
+func glabConfigHasCredential(doc any) bool {
+	switch v := doc.(type) {
+	case map[string]any:
+		for k, x := range v {
 			switch {
-			case glabCredentialKeys[k] && v != "":
+			case glabCredentialKeys[k] && yamlSet(x):
 				return true
-			case k == "use_keyring" && strings.EqualFold(v, "true"):
+			case k == "use_keyring" && (x == true || strings.EqualFold(fmt.Sprint(x), "true")):
+				return true
+			case k == "valueFromCommand":
+				return true
+			case glabConfigHasCredential(x):
+				return true
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if glabConfigHasCredential(x) {
 				return true
 			}
 		}
@@ -280,43 +299,30 @@ func glabConfigHasCredential(path string) bool {
 	return false
 }
 
-// teaConfigHasLogin reports any login in a tea config. tea always prefers its environment login
-// to the ones in its config, so with one there the member's own setup is used instead.
-func teaConfigHasLogin(path string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
+// teaConfigHasLogin reports any login in a parsed tea config. tea always prefers its environment
+// login to the ones in its config, so with one there the member's own setup is used instead.
+func teaConfigHasLogin(doc any) bool {
+	m, ok := doc.(map[string]any)
+	if !ok {
+		return doc != nil // a config that is not a mapping cannot be told apart from a login
+	}
+	logins, present := m["logins"]
+	if !present || logins == nil {
 		return false
 	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		t := sc.Text()
-		for _, key := range []string{"url:", "token:"} {
-			if i := strings.Index(t, key); i >= 0 && yamlScalar(t[i+len(key):]) != "" {
-				return true
-			}
-		}
-	}
-	return false
+	l, ok := logins.([]any)
+	return !ok || len(l) > 0
 }
 
-// yamlScalar is a plain or quoted YAML value with a comment, a following flow-mapping entry and
-// the closing brace cut off; "" for a null.
-func yamlScalar(v string) string {
-	v = strings.TrimSpace(v)
-	if !strings.HasPrefix(v, `"`) && !strings.HasPrefix(v, "'") {
-		if i := strings.Index(" "+v, " #"); i >= 0 {
-			v = v[:i]
-		}
-		if i := strings.IndexAny(v, ",}"); i >= 0 {
-			v = v[:i]
-		}
+// yamlSet reports a YAML value that holds something: not null, not an empty string.
+func yamlSet(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(x) != ""
 	}
-	v = strings.Trim(strings.TrimSpace(v), `"'`)
-	switch v {
-	case "null", "Null", "NULL", "~", "!!null":
-		return ""
-	}
-	return v
+	return true
 }
 
 // forgeCABundle writes the system roots followed by the connection's pinned CA, for the CLI's
@@ -338,23 +344,34 @@ func forgeCABundle(host, caPEM string) (string, error) {
 	return f, writeIfChanged(f, buf.Bytes())
 }
 
+// glabBasePathRe is a sub-path glab can be given as part of its API host: glab joins that host
+// into the API URL as text, so an escape or a reserved character there would reach the server as
+// something else (an encoded `?` as a query) and carry the token to another path.
+var glabBasePathRe = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
+
 // glabConfigDir is the configuration directory glab runs on for host: a config.yml whose hosts
 // list that one host, so glab trusts its environment token for it alone. A GitLab under a
 // sub-path also gets its API host there, which glab has no variable for: GITLAB_HOST with a path
 // reaches the API but no longer matches the repository's remote. The file holds no credential;
-// the token stays in the environment.
+// the token stays in the environment. One directory per base URL, so a command started while the
+// connection moves to another path never pairs one base's token with the other's config.
 func glabConfigDir(host, base string) (string, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
+	sub := strings.Trim(u.EscapedPath(), "/")
+	if u.RawQuery != "" || u.Fragment != "" || !glabBasePathRe.MatchString(sub) || strings.Contains("/"+sub+"/", "/../") || strings.Contains("/"+sub+"/", "/./") {
+		return "", fmt.Errorf("glab cannot be given the base path %q", u.EscapedPath())
+	}
 	want := "hosts:\n  " + strconv.Quote(host) + ":\n    api_protocol: https\n"
-	// glab strips the sub-path from the decoded path, so the API host carries it decoded too.
-	if sub := strings.Trim(u.Path, "/"); sub != "" {
+	if sub != "" {
 		want += "    api_host: " + strconv.Quote(host+"/"+sub) + "\n"
 	}
 	want += "check_update: false\n"
-	dir := filepath.Join(paths.AgentStateDir(), "forge-glab", strings.NewReplacer(":", "_", "[", "", "]", "").Replace(host))
+	sum := sha256.Sum256([]byte(base))
+	name := strings.NewReplacer(":", "_", "[", "", "]", "").Replace(host) + "-" + hex.EncodeToString(sum[:4])
+	dir := filepath.Join(paths.AgentStateDir(), "forge-glab", name)
 	// glab adds keys of its own as it runs; the file is put back whenever it differs, which also
 	// drops any host glab may have added.
 	return dir, writeIfChanged(filepath.Join(dir, "config.yml"), []byte(want))

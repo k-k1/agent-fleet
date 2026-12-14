@@ -16,7 +16,7 @@ Each call reads your saved connection, so a token you replace in Settings applie
 Connect the server in **⚙ Settings → "Git hosting"** ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). The CLIs use the same connection git uses to clone and push, including a server under a sub-path and a [certificate you trusted](../code/connect-git.md#a-server-with-its-own-certificate).
 
 - `glab` uses a **GitLab** connection, `tea` a **Gitea / Forgejo** connection.
-- The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's `origin`, or its other remotes when `origin` is not on a connected server. Outside such a repository, the CLI uses your only connected server of its kind. With two or more, run it inside a repository or name one.
+- The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's remotes. glab uses `origin` first; tea needs its remotes on connected servers to be on one server, so with remotes on two, name one with `--remote`. Outside such a repository, the CLI uses your only connected server of its kind. With two or more, run it inside a repository or name one.
 - The token never goes to another server. A command about a repository on a server you have not connected runs without it.
 
 ## Ask an agent
@@ -60,7 +60,7 @@ When you set a CLI up yourself, it uses your setup instead of the connection, fo
 | `glab` | Any login in glab's configuration (`glab auth login` for any server), or a variable that sets glab's server, API, TLS or token, such as `GITLAB_TOKEN`, `GITLAB_HOST`, `GITLAB_REPO`, `GITLAB_API_HOST` or `GLAB_CONFIG_DIR` |
 | `tea` | Any login in tea's configuration (`tea login add`), `--login`, or `GITEA_TOKEN` or `GITEA_INSTANCE_URL` set |
 
-`glab auth`, `glab config`, `tea login` and `tea logout` always run as they are. To go back to the connection, remove your login (`glab auth logout`, `tea logout`).
+`glab auth`, `glab config`, `glab alias`, `tea login` and `tea logout` always run as they are. To go back to the connection, remove your login (`glab auth logout`, `tea logout`).
 
 ## Commands that run without the connection
 
@@ -68,14 +68,15 @@ Some commands would send the token past the connected server or write it where i
 
 | Command | Why |
 |---|---|
-| `glab api` with a full URL or `--hostname` | The token would go wherever the URL points |
-| `tea api` with a full URL | An `http://` URL or another path on the host would get the token |
+| `glab api` with a full URL, `--hostname` or `--placeholder` | The token would go wherever the URL points |
+| `tea api` with a full URL or `--repo` | An `http://` URL or another path on the host would get the token |
 | `tea clone`, `tea pr checkout`, `tea pr clean`, `tea pr create --agit` | tea hands the token to git on its command line |
 | `tea` with `--debug` | The debug output prints the token |
+| Any `glab` or `tea` command with `--` | Which command the arguments after it belong to cannot be told safely |
 
 For these, use git directly (the connection authenticates git), give `glab api` / `tea api` a path such as `projects/:id` instead of a URL, or set the CLI up yourself.
 
-While glab uses the connection, it runs on a configuration of its own that names only the connected server, so your glab aliases and settings do not apply to that call.
+While glab uses the connection, it runs on a configuration of its own that names only the connected server, so your glab aliases and settings do not apply to that call. A connection whose URL path has characters other than letters, digits and `. _ ~ / -` cannot be given to glab that way, so glab runs without it.
 
 ## Troubleshooting
 

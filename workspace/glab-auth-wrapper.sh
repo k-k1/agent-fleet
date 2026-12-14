@@ -10,8 +10,10 @@
 # - glab sends an environment token only to its default host and the hosts its config lists, so
 #   it runs here on GLAB_CONFIG_DIR, a config of forge-cred's that lists the one server (with its
 #   API host when it is under a sub-path) and no credential, and GITLAB_HOST names that server.
-# - `glab api` takes a full URL or --hostname and then sends the token wherever they point, so
-#   such a call runs without it.
+# - `glab api` takes a full URL, --hostname or a --placeholder value that can expand into one,
+#   and then sends the token wherever they point, so such a call runs without it.
+# - `--` is left alone: which command it ends the flags of is cobra's to decide, and a word after
+#   it the scan below cannot place could be any of the cases above.
 # - A private CA reaches glab as SSL_CERT_FILE: the system roots plus the connection's pinned CA.
 # - The member's own setup wins and is left untouched: any variable that changes which server
 #   glab talks to, how, or with what credential, and any login in their glab config (forge-cred
@@ -39,7 +41,7 @@ for v in GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN GITLAB_HOST GITLAB_URI GL_
 done
 
 # The first non-flag word is the command; -R / --repo names the repository it is about. The
-# spellings are pflag's: -R VAL, -RVAL, -R=VAL, --repo VAL, --repo=VAL; `--` ends the flags.
+# spellings are pflag's: -R VAL, -RVAL, -R=VAL, --repo VAL, --repo=VAL.
 sub=""
 repo=""
 want=""
@@ -47,18 +49,18 @@ api_target=""
 for a in "$@"; do
   if [ -n "$want" ]; then repo="$a"; want=""; continue; fi
   case "$a" in
-    --) break ;;
+    --) exec "$real" "$@" ;;
     -R | --repo) want=1 ;;
     --repo=*) repo="${a#--repo=}" ;;
     -R=*) repo="${a#-R=}" ;;
     -R?*) repo="${a#-R}" ;;
-    --hostname | --hostname=*) api_target=1 ;;
+    --hostname | --hostname=* | --placeholder | --placeholder=*) api_target=1 ;;
     -*) ;;
     *) [ -n "$sub" ] || sub="$a" ;;
   esac
 done
 case "$sub" in
-  auth | config) exec "$real" "$@" ;;
+  auth | config | alias) exec "$real" "$@" ;;
   api)
     for a in "$@"; do
       case "$a" in *://*) api_target=1 ;; esac

@@ -182,28 +182,36 @@ GitLab の接続（`glab`、gitlab-org/cli）と Gitea / Forgejo の接続（`te
 を読まないので、ラッパーは `workspace-agent forge-cred <glab|tea>`（`internal/gitx/forge_cli.go`）に
 コマンドの対象サーバーを尋ね、答えを exec する 1 回分のプロセスの環境に入れる:
 
-- **どのサーバーか**: コマンドが指定したリポジトリ（glab の `-R`、tea の `--remote`、またはローカル
-  パスの `--repo`。このとき `--remote` はそのディレクトリの remote）、なければディレクトリの `origin`、
-  それもなければほかの remote がある接続済みの forge（1 つに決まるときだけ）。照合はセッション行の
+- **どのサーバーか**: コマンドが指定したリポジトリ（glab の `-R`。`HOST/…` 形式は glab がパス全体を
+  プロジェクトとして扱うのでホストだけ照合する。tea の `--remote`、またはローカルパスの `--repo`。この
+  とき `--remote` はそのディレクトリの remote）、なければ `git remote -v` が解決したディレクトリの
+  remote。glab は `origin` を優先し、tea は接続済み forge 上の remote が 1 つにそろうときだけ使う
+  （tea は独自の順序で remote を選ぶため）。照合はセッション行の
   チップと同じ規則（`forgeOriginMatchIn`）で、30 秒を上限に 1 回読んだストアのスナップショットに対して
   行う。接続済みの forge に remote がなければ、CLI の種類の接続が 1 つだけのときそれを使い、2 つ以上なら
   使わない。接続でないホストのリポジトリを指定したコマンドには何も渡さない。
 - **glab**: `GITLAB_TOKEN`、`GITLAB_HOST=<host[:port]>`、そして常に `GLAB_CONFIG_DIR`。後者は
   `AgentStateDir/forge-glab/<host>` にある、そのホストだけを記したトークンなしの `config.yml`（サブパスの
   ときは glab に変数のない `api_host: <host>/<path>` も）。glab は環境変数のトークンを既定ホストと設定に
-  記されたすべてのホストへ送るので、利用者自身の設定（既定で gitlab.com を記す）を使わせない。完全な URL
-  か `--hostname` を付けた `glab api` は自分でトークン付きのリクエストを組み立てるため、ラッパーは
-  触らない。glab のサーバー、API、TLS、資格情報を動かす変数があるときも同じ。
+  記されたすべてのホストへ送るので、利用者自身の設定（既定で gitlab.com を記す）を使わせない。
+  ディレクトリはベース URL ごとに分け、接続のパスが変わっても一方のトークンと他方の設定が組み合わない
+  ようにする。`[A-Za-z0-9._~/-]` 以外を含むベースパスは拒否する（glab は文字列として URL に連結する
+  ため、`%3F` がクエリになる）。完全な URL、`--hostname`、`--placeholder`（値が完全な URL に展開され
+  うる）を付けた `glab api` は自分でトークン付きのリクエストを組み立てるため、ラッパーは触らない。
+  `glab alias`、`--` を含む呼び出し、glab のサーバー、API、TLS、資格情報を動かす変数があるときも同じ。
 - **tea**: 環境変数ログイン `GITEA_INSTANCE_URL=<ベース URL>` と `GITEA_TOKEN`。tea はその URL にだけ
   送る。`GITEA_INSTANCE_INSECURE` は消す。触らないもの: `clone`、`pulls checkout`、`pulls clean`、
   `pulls create --agit`（git バックエンドがトークンを git の argv に `-c http.extraHeader=…` で渡し、
   git が失敗するとその argv を表示する）、ログインを表示する `--debug` / `--vvv`、ホストしか確かめない
-  完全な URL 付きの `api`。
+  完全な URL 付きの `api` と、OWNER/NAME をエスケープせずにエンドポイントへ入れる `--repo` 付きの
+  `api`、それに `--` を含む呼び出し（urfave/cli は 1 階層分のフラグをそこで終え、残りを子コマンドが
+  解析し直す）。
 - **固定した CA**: `SSL_CERT_FILE` に `AgentStateDir/forge-ca/<host>.bundle.pem`（システムのルートと
   接続の証明書を連結したもの。Go はこのファイルで信頼リスト全体を置き換えるため）。
 - **利用者自身の設定が優先**: 明示の変数や tea の `--login` があればヘルパーを呼ばない。glab が読み得る
-  いずれかの設定に資格情報（トークン、ジョブトークン、OAuth のリフレッシュトークン、キーリング）がある、
-  または tea の設定にログインがあれば、ホストを問わず forge-cred は何も返さない。glab は初回に既定の
+  いずれかの設定に資格情報（トークン、ジョブトークン、OAuth のトークン、`valueFromCommand`、キーリング）
+  がある、または tea の設定にログインがあれば、ホストを問わず forge-cred は何も返さない。設定は YAML と
+  して読み、読めないファイルはログインありとみなす。glab は初回に既定の
   設定ファイルを書くので、ファイルの有無では判断しない。`glab auth` / `glab config` と
   `tea login` / `logout` はそのまま実行する。
 - **扱わないもの**: 接続先のサーバー自身が返す別ホストへのリダイレクトやページ送りの `Link` には、

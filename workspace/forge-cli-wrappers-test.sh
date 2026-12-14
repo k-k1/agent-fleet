@@ -115,7 +115,8 @@ for e in GITLAB_TOKEN=mine GITLAB_ACCESS_TOKEN=mine OAUTH_TOKEN=mine GITLAB_HOST
 done
 for args in "auth login" "config set editor vim" "--version" "version" \
   "api https://other.example/api/v4/user" "api --hostname other.example user" \
-  "api --hostname=other.example user" "api projects --paginate -X GET http://git.example/x"; do
+  "api --hostname=other.example user" "api projects --paginate -X GET http://git.example/x" \
+  "api :u --placeholder u=https://other.example/x" "api :u --placeholder=u=https:x" "alias list"; do
   reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
   # shellcheck disable=SC2086 # split on purpose
   run glab -- $args
@@ -133,11 +134,14 @@ reset; printf 'host=git.example\ntoken=\n' >"$T/agent.out"
 run glab -- mr list
 expect glab-empty GITLAB_HOST '<unset>'
 
-# 5b. `--` ends the flags: a -R after it is an argument, not the repository.
-reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
-run glab -- api -- -R other.example/g/p
-asked glab-dashdash 'forge-cred|glab|'
-expect glab-dashdash GITLAB_TOKEN fake-gl-tok
+# 5b. A `--` anywhere is left alone: which level's flags it ends is not this wrapper's to guess.
+for args in "api -- https://other.example/x" "-- api https://other.example/x" "mr -- list"; do
+  reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
+  # shellcheck disable=SC2086 # split on purpose
+  run glab -- $args
+  [ ! -f "$T/agent.calls" ] || fail "glab $args: forge-cred asked"
+  expect "glab $args" GITLAB_TOKEN '<unset>'
+done
 reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
 run glab -- api projects/1
 expect glab-api-path GITLAB_TOKEN fake-gl-tok
@@ -176,9 +180,16 @@ asked tea-flags2 'forge-cred|tea|--repo|own/demo|--remote|up|'
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- pr list -R=up -r=/work/demo
 asked tea-flags3 'forge-cred|tea|--repo|/work/demo|--remote|up|'
+for args in "-- api https://other.example/x" "pr -- checkout 3" "api /x -- --remote y" "pr list -- --debug"; do
+  reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+  # shellcheck disable=SC2086 # split on purpose
+  run tea -- $args
+  [ ! -f "$T/agent.calls" ] || fail "tea $args: forge-cred asked"
+  expect "tea $args" GITEA_TOKEN '<unset>'
+done
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
-run tea -- api /repos/own/demo -- --remote x
-asked tea-dashdash 'forge-cred|tea|'
+run tea -- api /repos/own/demo
+expect tea-api-path GITEA_TOKEN fake-gt-tok
 
 # 9. The member's own setup and tea login: nothing asked, nothing injected.
 for e in GITEA_TOKEN=mine GITEA_INSTANCE_URL=https://mine.example; do
@@ -189,7 +200,8 @@ done
 for args in "pr list --login mine" "pr list -l mine" "pr list --login=mine" "pr list -l=mine" "login add" "logins list" "logout x" "--version" \
   "clone own/demo" "C own/demo" "pr checkout 3" "pulls co 3" "pr clean" "pr create --agit --title t" \
   "pr list --debug" "pr list -vvv" "--vvv pr list" \
-  "api https://tea.example/tea/api/v1/user" "api http://tea.example/api/v1/user"; do
+  "api https://tea.example/tea/api/v1/user" "api http://tea.example/api/v1/user" \
+  "api /repos/{owner}/{repo} --repo http:/x" "api -r=o/r /repos/{owner}/{repo}"; do
   reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
   # shellcheck disable=SC2086 # split on purpose
   run tea -- $args

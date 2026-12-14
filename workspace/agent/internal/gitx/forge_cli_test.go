@@ -126,14 +126,19 @@ func TestForgeCredNamesTheServerOfTheRepository(t *testing.T) {
 			t.Errorf("%s: %v, want nothing", name, got)
 		}
 	}
-	// A repository flag with a connected host wins over the working copy's origin.
-	for _, r := range []string{"sub.example:8443/forge/grp/proj", "https://sub.example:8443/forge/grp/proj/-/merge_requests"} {
+	// A repository flag with a connected host wins over the working copy's origin. glab keeps
+	// a host-qualified name's whole path as the project, so only the host is matched there.
+	for _, r := range []string{"sub.example:8443/grp/proj", "SUB.example:8443/forge/grp/proj", "https://sub.example:8443/forge/grp/proj/-/merge_requests"} {
 		if got := forgeCred(t, root, "glab", "--repo", r); got["host"] != "sub.example:8443" {
 			t.Errorf("glab -R %s: %v", r, got)
 		}
 	}
-	// A first segment glab's config does not list is a group on the default host: the target.
-	for _, r := range []string{"gitlab.com/o/r", "my.group/sub/proj", "grp/proj"} {
+	// glab reads gitlab.com as a host whatever its config says: not connected, no token.
+	if got := forgeCred(t, root, "glab", "--repo", "gitlab.com/o/r"); len(got) != 0 {
+		t.Errorf("glab -R gitlab.com/o/r: %v, want nothing", got)
+	}
+	// Any other first segment glab's config does not list is a group on the default host.
+	for _, r := range []string{"my.group/sub/proj", "other.example:22/grp/proj", "grp/proj"} {
 		if got := forgeCred(t, root, "glab", "--repo", r); got["host"] != "git.example" {
 			t.Errorf("glab -R %s: %v, want the origin's server", r, got)
 		}
@@ -166,7 +171,8 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// Without an origin on a connected forge, the other remotes decide before any fallback.
+// tea picks its remote by an order of its own, so its remotes on connected forges must agree;
+// glab works with the remotes on GITLAB_HOST only, so its origin decides first.
 func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	conns := threeForges()
 	conns["tea2.example"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: "https://tea2.example", Token: "fake-gt2"}
@@ -176,15 +182,36 @@ func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	if got := forgeCred(t, r, "tea"); got["host"] != "tea2.example" {
 		t.Fatalf("upstream on one gitea: %v", got)
 	}
-	git(t, r, "remote", "add", "mirror", "https://tea.example/tea/own/demo.git")
-	if got := forgeCred(t, r, "tea"); len(got) != 0 {
-		t.Fatalf("remotes on two giteas: %v, want nothing", got)
+	both := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, both, "remote", "add", "upstream", "https://tea2.example/own/demo.git")
+	if got := forgeCred(t, both, "tea"); len(got) != 0 {
+		t.Fatalf("tea with remotes on two giteas: %v, want nothing", got)
+	}
+	if got := forgeCred(t, both, "tea", "--remote", "upstream"); got["host"] != "tea2.example" {
+		t.Fatalf("tea --remote upstream: %v", got)
 	}
 	// A remote on a connected forge of the other kind is not "no remote on a forge".
 	g := cliRepoAt(t, "https://github.com/o/r.git")
 	git(t, g, "remote", "add", "upstream", "https://git.example/grp/proj.git")
 	if got := forgeCred(t, g, "tea"); len(got) != 0 {
 		t.Fatalf("tea with a GitLab upstream: %v, want nothing", got)
+	}
+	gl := cliRepoAt(t, "https://git.example/grp/proj.git")
+	git(t, gl, "remote", "add", "upstream", "https://sub.example:8443/forge/grp/proj.git")
+	if got := forgeCred(t, gl, "glab"); got["host"] != "git.example" {
+		t.Fatalf("glab with origin and upstream on two gitlabs: %v, want the origin's", got)
+	}
+	// The fetch URL is the one the CLIs read, not a push URL elsewhere.
+	pushElsewhere := cliRepoAt(t, "https://tea2.example/own/demo.git")
+	git(t, pushElsewhere, "config", "remote.origin.pushurl", "https://tea.example/tea/own/demo.git")
+	if got := forgeCred(t, pushElsewhere, "tea"); got["host"] != "tea2.example" {
+		t.Fatalf("origin with a push URL on another gitea: %v", got)
+	}
+	// Remotes are read as git resolves them, url.<base>.insteadOf included.
+	short := cliRepoAt(t, "tt:own/demo.git")
+	git(t, short, "config", "url.https://tea2.example/.insteadOf", "tt:")
+	if got := forgeCred(t, short, "tea"); got["host"] != "tea2.example" {
+		t.Fatalf("insteadOf origin: %v", got)
 	}
 }
 
@@ -211,7 +238,7 @@ func TestForgeCredFallsBackToTheOnlyServerOfItsKind(t *testing.T) {
 }
 
 // A login the member made with the CLI itself, for any server, is their setup: nothing is
-// injected next to it.
+// injected next to it. A config that cannot be read as YAML counts as one.
 func TestForgeCredLeavesTheMembersOwnLoginAlone(t *testing.T) {
 	forgeCLIWorld(t, threeForges())
 	root := cliRepoAt(t, "https://git.example/grp/proj.git")
@@ -226,27 +253,34 @@ func TestForgeCredLeavesTheMembersOwnLoginAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	defaults, err := os.ReadFile(filepath.Join("testdata", "glab-default-config.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	legacy := filepath.Join(home, ".config", "glab-cli", "config.yml")
 	xdg := filepath.Join(t.TempDir(), "xdg")
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	glabFiles := []string{legacy, filepath.Join(xdg, "glab-cli", "config.yml"), filepath.Join(os.Getenv("XDG_CONFIG_DIRS"), "glab-cli", "config.yml")}
-	// glab writes its defaults on the first run (four-space indents): no login in them.
 	noLogin := []string{
-		"git_protocol: ssh\nhosts:\n    gitlab.com:\n        api_protocol: https\n        token: \n        use_keyring: false\n",
-		"hosts:\n  gitlab.com:\n    token: # none yet\n    job_token: null\n    oauth2_refresh_token: ~\n",
+		string(defaults), // what glab writes on its first run, empty token keys and all
+		"hosts:\n  gitlab.com:\n    token: # none yet\n    job_token: null\n    oauth2_refresh_token: ~\n    use_keyring: false\n",
+		"hosts: {gitlab.com: {token: \"\", api_protocol: https}}\n",
 	}
 	login := []string{
 		"hosts:\n    gitlab.com:\n        token: glpat-other\n",
-		"hosts:\n  \"gitlab.example\":\n    token: \"glpat-q\"  # mine\n",
+		"hosts:\n  \"gitlab.example\":\n    \"token\": \"glpat-q\"  # mine\n",
 		"hosts:\n  ci.example:\n    job_token: x\n",
 		"hosts:\n  gitlab.com:\n    use_keyring: true\n",
-		"hosts: {gitlab.com: {api_protocol: https, token: glpat-flow}}\n",
+		"hosts: {gitlab.com: {token: glpat-flow}}\n",
+		"hosts:\n  gitlab.com:\n    token:\n      valueFromCommand: token-helper\n",
+		"hosts:\n  gitlab.com:\n    custom_headers:\n      - name: Authorization\n        valueFromCommand: token-helper\n",
+		"hosts: [unclosed\n",
 	}
 	for _, f := range glabFiles {
 		for _, c := range noLogin {
 			write(f, c)
 			if got := forgeCred(t, root, "glab"); got["host"] != "git.example" {
-				t.Errorf("%s with %q: %v, want injection", f, c, got)
+				t.Errorf("%s with %.60q: %v, want injection", f, c, got)
 			}
 		}
 		for _, c := range login {
@@ -259,13 +293,16 @@ func TestForgeCredLeavesTheMembersOwnLoginAlone(t *testing.T) {
 	}
 	teaFiles := []string{filepath.Join(xdg, "tea", "config.yml"), filepath.Join(home, ".tea", "tea.yml")}
 	for _, f := range teaFiles {
-		write(f, "logins: []\npreferences:\n  editor: false\n")
-		if got := forgeCred(t, tea, "tea"); got["host"] != "tea.example" {
-			t.Errorf("%s without logins: %v", f, got)
+		for _, c := range []string{"logins: []\npreferences:\n  editor: false\n", "# url: https://old.example\nlogins: []\n", ""} {
+			write(f, c)
+			if got := forgeCred(t, tea, "tea"); got["host"] != "tea.example" {
+				t.Errorf("%s with %q: %v, want injection", f, c, got)
+			}
 		}
 		for _, c := range []string{
 			"logins:\n  - name: other\n    url: https://other.example\n",
-			"logins:\n  - {name: mine, url: \"https://tea.example/tea\", token: x}\n",
+			"logins:\n  - {\"name\": \"mine\", \"url\": \"https://tea.example/tea\", \"token\": \"x\"}\n",
+			"logins: [unclosed\n",
 		} {
 			write(f, c)
 			if got := forgeCred(t, tea, "tea"); len(got) != 0 {
@@ -276,7 +313,8 @@ func TestForgeCredLeavesTheMembersOwnLoginAlone(t *testing.T) {
 	}
 }
 
-// glab's config is put back whenever glab has changed it, and follows the base.
+// glab's config is put back whenever glab has changed it, is kept apart per base URL, and is
+// refused for a base path glab would read as something else.
 func TestGlabConfigDirIsPutBack(t *testing.T) {
 	forgeCLIWorld(t, nil)
 	dir, err := glabConfigDir("sub.example:8443", "https://sub.example:8443/forge")
@@ -294,11 +332,17 @@ func TestGlabConfigDirIsPutBack(t *testing.T) {
 	if b, _ := os.ReadFile(p); string(b) != string(want) {
 		t.Fatalf("a host glab added survived: %q", b)
 	}
-	if _, err := glabConfigDir("sub.example:8443", "https://sub.example:8443/a%20b"); err != nil {
-		t.Fatal(err)
+	other, err := glabConfigDir("sub.example:8443", "https://sub.example:8443/new-forge")
+	if err != nil || other == dir {
+		t.Fatalf("another base shares the directory: %q %v", other, err)
 	}
-	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `api_host: "sub.example:8443/a b"`) {
-		t.Fatalf("moved base not written decoded: %q", b)
+	if b, _ := os.ReadFile(filepath.Join(other, "config.yml")); !strings.Contains(string(b), `api_host: "sub.example:8443/new-forge"`) {
+		t.Fatalf("new base: %q", b)
+	}
+	for _, base := range []string{"https://sub.example:8443/forge%3Fv", "https://sub.example:8443/a%20b", "https://sub.example:8443/f%23x", "https://sub.example:8443/forge?x=1", "https://sub.example:8443/a/../b"} {
+		if d, err := glabConfigDir("sub.example:8443", base); err == nil {
+			t.Errorf("%s: %q, want refused", base, d)
+		}
 	}
 	// An IPv6 literal is one quoted key and one directory.
 	dir, err = glabConfigDir("[::1]:8443", "https://[::1]:8443")

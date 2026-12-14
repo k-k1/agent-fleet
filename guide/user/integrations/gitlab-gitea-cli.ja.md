@@ -16,7 +16,7 @@ GitLab、Gitea、Forgejo のサーバーを接続しておくと、エージェ�
 **⚙ 設定 →「Git ホスティング」** でサーバーを接続します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。git がクローンと push に使う接続をそのまま使います。サブパスで公開されたサーバーや、[信頼した証明書](../code/connect-git.ja.md#独自の証明書を使うサーバー)にも対応します。
 
 - `glab` は **GitLab**の接続を、`tea` は **Gitea / Forgejo**の接続を使います。
-- コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの `origin`、`origin` が接続先のサーバーにないときはほかの remote です。そうしたリポジトリの外では、その種類で接続している唯一のサーバーを使います。2 つ以上あるときは、リポジトリの中で実行するか、リポジトリを指定します。
+- コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの remote です。glab は `origin` を優先します。tea は接続先のサーバーにある remote が 1 つのサーバーにそろっている必要があり、2 つのサーバーにまたがるときは `--remote` で指定します。そうしたリポジトリの外では、その種類で接続している唯一のサーバーを使います。2 つ以上あるときは、リポジトリの中で実行するか、リポジトリを指定します。
 - トークンがほかのサーバーに送られることはありません。接続していないサーバーのリポジトリについてのコマンドは、トークンなしで実行されます。
 
 ## エージェントに頼む
@@ -60,7 +60,7 @@ CLI を自分で設定したときは、どのサーバーに対しても接続�
 | `glab` | glab の設定にログインがある（どのサーバーでも `glab auth login` した）、または glab のサーバー、API、TLS、トークンを決める変数（`GITLAB_TOKEN`、`GITLAB_HOST`、`GITLAB_REPO`、`GITLAB_API_HOST`、`GLAB_CONFIG_DIR` など）を設定した |
 | `tea` | tea の設定にログインがある（`tea login add` した）、`--login` を付けた、または `GITEA_TOKEN`、`GITEA_INSTANCE_URL` を設定した |
 
-`glab auth`、`glab config`、`tea login`、`tea logout` は常にそのまま実行されます。接続を使う状態に戻すには、自分のログインを削除します（`glab auth logout`、`tea logout`）。
+`glab auth`、`glab config`、`glab alias`、`tea login`、`tea logout` は常にそのまま実行されます。接続を使う状態に戻すには、自分のログインを削除します（`glab auth logout`、`tea logout`）。
 
 ## 接続を使わずに実行されるコマンド
 
@@ -68,14 +68,15 @@ CLI を自分で設定したときは、どのサーバーに対しても接続�
 
 | コマンド | 理由 |
 |---|---|
-| 完全な URL か `--hostname` を付けた `glab api` | URL の指す先にトークンが送られるため |
-| 完全な URL を付けた `tea api` | `http://` の URL や同じホストの別のパスにもトークンが付くため |
+| 完全な URL、`--hostname`、`--placeholder` を付けた `glab api` | URL の指す先にトークンが送られるため |
+| 完全な URL か `--repo` を付けた `tea api` | `http://` の URL や同じホストの別のパスにもトークンが付くため |
 | `tea clone`、`tea pr checkout`、`tea pr clean`、`tea pr create --agit` | tea が git のコマンドライン引数でトークンを渡すため |
 | `--debug` を付けた `tea` | デバッグ出力にトークンが表示されるため |
+| `--` を含む `glab` と `tea` のコマンド | その後ろの引数がどのコマンドのものかを安全に判断できないため |
 
 これらの操作には git を直接使う（git は接続で認証されます）、`glab api` / `tea api` には URL ではなく `projects/:id` のようなパスを渡す、または CLI を自分で設定します。
 
-glab が接続を使うときは、接続先のサーバーだけを記した専用の設定で動くため、その呼び出しには自分の glab のエイリアスや設定は適用されません。
+glab が接続を使うときは、接続先のサーバーだけを記した専用の設定で動くため、その呼び出しには自分の glab のエイリアスや設定は適用されません。URL のパスに英数字と `. _ ~ / -` 以外の文字を含む接続は glab にこの形で渡せないため、glab は接続を使わずに動きます。
 
 ## トラブルシューティング
 
