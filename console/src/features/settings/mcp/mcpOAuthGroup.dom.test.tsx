@@ -20,8 +20,8 @@ interface Fake {
   connectedAt: number;
   grantGeneration?: string;
   pendingReg: boolean;
-  // A callback took the pending record and is exchanging the code.
-  exchanging?: boolean;
+  // The servers whose callback took the pending record and is exchanging the code.
+  exchanging?: string[];
   throwFor: string[];
   // The last refusal per server id, and the answer of a connection test.
   refusals: Record<string, unknown>;
@@ -50,7 +50,7 @@ const statusOf = (id: string) => {
   // only while a sign-in from this server would cover an enabled peer.
   const lastRefusal = fake.refusals[id];
   const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
-  const exchanging = fake.exchanging || undefined;
+  const exchanging = fake.exchanging?.includes(id) || undefined;
   if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, groupLabel: fake.granted ? undefined : group && fake.groupLabel, lastRefusal, exchanging };
   const covered = fake.covers.includes(id);
   const asked = covered ? fake.stepUps[id] : undefined;
@@ -138,6 +138,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () =
 const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
 const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
 const { useOAuthBoardState } = await import("./mcpOAuthBoard.tsx");
+const { EXCHANGE_RECHECK_MS } = await import("./mcpOAuth.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { setLocale } = await import("../../../lib/i18n/index.ts");
@@ -619,11 +620,11 @@ describe("round 2", () => {
     await click(button(groupPanel(), "Sign in"));
     toasts.length = toastKinds.length = 0;
     // The callback took the pending record and is exchanging the code (#6016).
-    fake.exchanging = true;
+    fake.exchanging = ["a"];
     await act(async () => announceSignInDone({ server: "a", outcome: "state_expired" }));
     await settle();
     expect(toasts).toEqual([]);
-    fake.exchanging = false;
+    fake.exchanging = [];
     fake.granted = true;
     fake.covers = ["a", "b"];
     await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
@@ -638,16 +639,80 @@ describe("round 2", () => {
     await mount();
     await click(button(groupPanel(), "Sign in"));
     toasts.length = toastKinds.length = 0;
-    fake.exchanging = true;
+    fake.exchanging = ["a"];
     await act(async () => announceSignInDone({ server: "a", outcome: "token_exchange_failed" }));
     await settle();
     expect(toasts).toEqual([]);
-    fake.exchanging = false;
+    fake.exchanging = [];
     await act(async () => announceSignInDone({ server: "a", outcome: "token_exchange_failed" }));
     await settle();
     expect(toasts).toHaveLength(1);
     expect(toasts[0]).toContain("refused the code");
     expect(toastKinds).toEqual(["error"]);
+  });
+
+  it("a failure notice met during the exchange is decided once the exchange is over, with no notice after it", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    vi.useFakeTimers();
+    try {
+      // The Control Plane gave up on the callback while the Agent was still exchanging the code.
+      fake.exchanging = ["a"];
+      await act(async () => announceSignInDone({ server: "a", outcome: "workspace_unreachable" }));
+      await settle();
+      expect(toasts).toEqual([]);
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await settle();
+      expect(toasts).toEqual([]); // still exchanging: read again later
+      fake.exchanging = []; // and it was refused
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await settle();
+      expect(toasts).toHaveLength(1);
+      expect(toastKinds).toEqual(["error"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failure notice read after the exchange stored the grant says Signed in, once", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    // A stray failure notice arrived during the exchange; by the time it is read, the grant is stored.
+    // The real notice comes right behind it, before the stray one's read is answered.
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    let release!: () => void;
+    fake.hold = { a: new Promise<void>((r) => (release = r)) };
+    await act(async () => announceSignInDone({ server: "a", outcome: "state_expired" }));
+    await settle();
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    await act(async () => release());
+    await settle();
+    expect(toasts).toEqual(["Signed in to A, B."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("the exchange of the server the sign-in started from keeps the wait after the representative changed", async () => {
+    fake.servers = [def("a"), def("b"), def("c")];
+    await mount();
+    await click(button(groupPanel(), "Sign in")); // started through a
+    await click(button(rowOf("A"), "Disable")); // b is the representative now
+    toasts.length = toastKinds.length = 0;
+    fake.exchanging = ["a"]; // only a's callback is exchanging
+    await act(async () => announceSignInDone({ server: "a", outcome: "state_expired" }));
+    await settle();
+    expect(toasts).toEqual([]);
+    fake.exchanging = [];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(toasts).toEqual(["Signed in to A, B, C."]);
   });
 
   it("when every enabled member is uncovered the panel shows the state only and the rows carry the fix", async () => {

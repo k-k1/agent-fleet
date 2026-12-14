@@ -8,7 +8,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
+import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
@@ -83,8 +83,14 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // keeps the DCR retry on offer even though the Agent has already consumed its pending record.
   const startedReg = useRef<OAuthRegistration | undefined>(undefined);
   const [failedCimd, setFailedCimd] = useState(false);
-  // A completion notice is being checked against the status; repeats meanwhile are dropped.
+  // A completion notice is being checked against the status. The latest notice that arrives meanwhile
+  // is kept and checked after it: it may be the real outcome behind a stray failure notice.
   const checking = useRef(false);
+  const queued = useRef<SignInDone | null>(null);
+  // The pending read again of a failure notice met during an exchange, and the check it runs: the
+  // newest effect's, since the effect is set up again whenever what it closes over changes.
+  const recheck = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const checkRef = useRef<(d: SignInDone, tries: number) => void>(() => {});
 
   const boardLoad = board?.load;
   const boardLoadAll = board?.loadAll;
@@ -96,6 +102,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     alive.current = true;
     return () => {
       alive.current = false;
+      clearTimeout(recheck.current);
     };
   }, []);
   // The server a sign-in was started for. The panel may move to another member of the group (or
@@ -158,13 +165,14 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       // Named only when the notice is about this hook's own server; the board path names it on the tab.
       const subject = d.server === s.id ? signInSubject(tr, s.label || s.name, st) : undefined;
       if (finished) {
+        // Whatever the notice said: the status shows the new grant, and a stray failure notice read
+        // after the exchange ended is the last one this wait acts on.
         awaiting.current = false;
         board?.clearPending(startedFor.current || s.id);
+        if (!quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
+        return;
       }
-      if (d.outcome === "ok") {
-        if (finished && !quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
-        return; // not finished yet: keep waiting, the focus re-read tries again
-      }
+      if (d.outcome === "ok") return; // not finished yet: keep waiting, the focus re-read tries again
       // A failure is confirmed the same way: the callback consumes the Agent's pending record
       // and then exchanges the code, so a record still there, an exchange still running (or an
       // unreadable status, or a connection) means the notice is made up or belongs to an earlier
@@ -190,16 +198,39 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         }
       });
     }
-    const off = onSignInDone((d) => {
-      if (!mine(d.server) || !awaiting.current || checking.current) return;
+    const check = (d: SignInDone, tries: number) => {
+      if (checking.current) {
+        queued.current = d;
+        return;
+      }
       checking.current = true;
       void (async () => {
+        let again = false;
         try {
-          confirm(d, await reload());
+          const st = await reload();
+          if (!alive.current) return;
+          confirm(d, st);
+          // A failure notice read while the Agent exchanges a code is not decided yet: the outcome
+          // may never be told again (the Control Plane can give up on the callback before the Agent
+          // has), so the status is read again once the exchange is over.
+          again = awaiting.current && d.outcome !== "ok" && st?.exchanging === true && tries > 0;
         } finally {
           checking.current = false;
         }
+        const next = queued.current;
+        queued.current = null;
+        if (next && awaiting.current) check(next, EXCHANGE_RECHECKS);
+        if (again) {
+          clearTimeout(recheck.current);
+          recheck.current = setTimeout(() => {
+            if (alive.current && awaiting.current) checkRef.current(d, tries - 1);
+          }, EXCHANGE_RECHECK_MS);
+        }
       })();
+    };
+    checkRef.current = check;
+    const off = onSignInDone((d) => {
+      if (mine(d.server) && awaiting.current) check(d, EXCHANGE_RECHECKS);
     });
     const wake = () => {
       if (awaiting.current && document.visibilityState !== "hidden") void reload();

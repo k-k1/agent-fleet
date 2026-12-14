@@ -246,6 +246,7 @@ func restartInMemory() {
 	pendingMu.Lock()
 	pendingAuths = map[string]*pendingAuth{}
 	exchanging = map[string]int{}
+	attemptMoves = map[string]uint64{}
 	pendingMu.Unlock()
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
@@ -1457,6 +1458,59 @@ func TestStatusReportsTheTokenExchangeWindow(t *testing.T) {
 			}
 			if connected := st.State == OAuthStateConnected; connected == tc.refuse {
 				t.Errorf("after the callback returned: state = %s", st.State)
+			}
+		})
+	}
+}
+
+// A status read that loaded the store before an exchange finished and looks at what is in flight
+// after it must not answer the old grant with nothing in flight: that pair reads as a failed attempt.
+func TestStatusReadAcrossTheEndOfAnExchangeReadsAsExchanging(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connected before=%v", connected), func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			var id, was string
+			if connected {
+				id = signedIn(t, f)
+				st, _ := OAuthStatusOf(id)
+				was = st.GrantGeneration
+			} else {
+				id = registerServer(t, f)
+			}
+			req := startReq(nil)
+			mustStart(t, id, req)
+			// A read starts during the exchange and stops right after it loaded the store; the callback
+			// then stores the grant and returns before the read goes on.
+			loaded, resume := make(chan struct{}), make(chan struct{})
+			got := make(chan OAuthStatus, 1)
+			f.tokenReply = func(n int, _ url.Values) (int, string) {
+				var once sync.Once
+				grantLoadedHook = func() {
+					once.Do(func() {
+						close(loaded)
+						<-resume
+					})
+				}
+				go func() {
+					st, _ := OAuthStatusOf(id)
+					got <- st
+				}()
+				<-loaded
+				return 200, fmt.Sprintf(`{"access_token":"at-x%d","token_type":"Bearer","expires_in":3600}`, n)
+			}
+			t.Cleanup(func() { grantLoadedHook = nil })
+			if _, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+			close(resume)
+			if st := <-got; st.GrantGeneration != was || st.Exchanging != true {
+				t.Errorf("read across the end of the exchange: generation changed %v, exchanging %v; want the old grant read as exchanging",
+					st.GrantGeneration != was, st.Exchanging)
+			}
+			grantLoadedHook = nil
+			if st, _ := OAuthStatusOf(id); st.Exchanging || st.State != OAuthStateConnected {
+				t.Errorf("the next read: %+v, want connected and not exchanging", st)
 			}
 		})
 	}

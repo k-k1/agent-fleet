@@ -845,6 +845,7 @@ type OAuthStatus struct {
 
 // OAuthStatusOf reads the status of serverID.
 func OAuthStatusOf(serverID string) (OAuthStatus, error) {
+	mark := attemptMark(serverID)
 	data, reg, d, err := grantLoad(serverID)
 	if err != nil {
 		return OAuthStatus{}, err
@@ -895,7 +896,10 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.PendingRegistration = p.registration
 		}
 	}
-	st.Exchanging = exchanging[serverID] > 0
+	// A callback that took its record or returned while the store was read leaves this answer
+	// between two states (the old grant and nothing in flight): it reads as still exchanging, and
+	// the next read is consistent.
+	st.Exchanging = exchanging[serverID] > 0 || attemptMoves[serverID] != mark
 	pendingMu.Unlock()
 	return st, nil
 }

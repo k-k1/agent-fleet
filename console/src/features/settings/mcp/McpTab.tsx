@@ -108,14 +108,17 @@ export function McpTab() {
         // The name comes from this tab's own server list, never from the notice.
         const own = reg?.servers.find((x) => x.id === d.server);
         const subject = own ? signInSubject(tr, own.label || own.name, st, labelByName(reg?.servers ?? [])) : undefined;
-        if (d.outcome === "ok") {
-          if (finished) toast(outcomeText(tr, "ok", subject), { kind: "success" });
+        // Whatever the notice said: the status read after it shows the new grant (a stray failure
+        // notice read after the exchange ended), and the board tells the end once.
+        if (finished) {
+          toast(outcomeText(tr, "ok", subject), { kind: "success" });
           return;
         }
+        if (d.outcome === "ok") return;
         // An old grant still reading "connected" is a failed re-sign-in, not a made-up notice: the
         // Agent consumed the started sign-in and is no longer exchanging its code, which a made-up
         // notice never causes.
-        if (!st || finished || signInStillOpen(st)) return;
+        if (!st || signInStillOpen(st)) return;
         clearPending(d.server);
         toast(outcomeText(tr, d.outcome, subject), { kind: outcomeKind(d.outcome) });
       }),

@@ -39,6 +39,7 @@ import { ServerForm } from "./mcpServerForm.tsx";
 import { McpAdminForm } from "./mcpAdmin.tsx";
 import { McpOAuthReturn } from "./McpOAuthReturn.tsx";
 import { emptyForm, emptyTenantForm, bodyOf, bodyOfTenant } from "./mcpWire.ts";
+import { EXCHANGE_RECHECK_MS } from "./mcpOAuth.ts";
 import type { Form, McpServer, ProbeResult, TenantForm } from "./mcpWire.ts";
 import { useSettingsUI } from "../store.ts";
 import { setLocale } from "../../../lib/i18n/index.ts";
@@ -1083,6 +1084,56 @@ describe("cross-tab completion", () => {
     expect(toasts[0]).toContain("refused the code");
     expect(toastKinds).toEqual(["error"]);
     expect(button("Retry with dynamic registration")).toBeTruthy();
+  });
+
+  it("an ok that arrives while a failure notice is still being read is checked after it", async () => {
+    await waiting("cimd");
+    // The failure notice's read is answered "exchanging", but only after the real ok arrived.
+    let answer!: () => void;
+    replies["GET api/mcp-servers/mcp-1/oauth"] = () =>
+      new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "not_signed_in", exchanging: true })));
+    await act(async () => announce({ server: "mcp-1", outcome: "state_expired" }));
+    setStatus({ state: "connected", registration: "cimd" });
+    await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+    await act(async () => answer());
+    await act(async () => {});
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
+  });
+
+  it("a failure notice read after the exchange stored the grant says Signed in, once", async () => {
+    await waiting("cimd");
+    setStatus({ state: "connected", registration: "cimd" });
+    await act(async () => announce({ server: "mcp-1", outcome: "state_expired" }));
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to hosted."]);
+    expect(toastKinds).toEqual(["success"]);
+    await act(async () => announce({ server: "mcp-1", outcome: "ok" })); // the real notice
+    await act(async () => {});
+    expect(toasts).toEqual(["Signed in to hosted."]);
+  });
+
+  it("a failure notice met during the exchange is decided once the exchange is over, with no notice after it", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      // The Control Plane gave up on the callback while the Agent was still exchanging the code.
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "workspace_unreachable" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      expect(toasts).toHaveLength(0); // still exchanging: read again later
+      setStatus({ state: "not_signed_in" }); // and it was refused
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await act(async () => {});
+      expect(toasts).toHaveLength(1);
+      expect(toastKinds).toEqual(["error"]);
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a confirmed failure names the server and stays an error toast", async () => {

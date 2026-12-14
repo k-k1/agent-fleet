@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { errText } from "../../../core/api/client.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { fetchOAuthStatus } from "./mcpOAuthApi.ts";
-import { signInFinished } from "./mcpOAuth.ts";
+import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished } from "./mcpOAuth.ts";
 import type { OAuthStatus } from "./mcpOAuth.ts";
 import { onSignInDone } from "./mcpOAuthSignal.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
@@ -139,7 +139,8 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   const serversRef = useRef(servers);
   serversRef.current = servers;
   // Keep the starting status so later reads can distinguish a new grant from the old one.
-  const pending = useRef(new Map<string, { until: number; was?: OAuthStatus }>());
+  // told: the end of this sign-in was handed to the listeners once already.
+  const pending = useRef(new Map<string, { until: number; was?: OAuthStatus; told?: boolean }>());
   const statusesRef = useRef<Record<string, OAuthStatus>>({});
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
@@ -191,15 +192,40 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     };
     // A notice is a hint, never proof: acted on only for a sign-in this tab started (anyone can open
     // a made-up return URL), and the answer is the status read after it.
+    let listening = true;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const settle = (d: SignInNotice, entry: { was?: OAuthStatus; told?: boolean }, tries: number) =>
+      void loadAll().then((all) => {
+        if (!listening) return;
+        const st = all[d.server];
+        const finished = signInFinished(st, entry.was);
+        // A failure notice read while the Agent exchanges a code is not decided yet: the outcome may
+        // never be told again (the Control Plane can give up on the callback before the Agent has),
+        // so the statuses are read again once the exchange is over, while this sign-in is still the
+        // one awaited.
+        if (!finished && d.outcome !== "ok" && st?.exchanging && tries > 0) {
+          const t = setTimeout(() => {
+            timers.delete(t);
+            if (pending.current.get(d.server) === entry) settle(d, entry, tries - 1);
+          }, EXCHANGE_RECHECK_MS);
+          timers.add(t);
+          return;
+        }
+        // The end is told once, by whichever notice saw it first.
+        if (finished && entry.told) return;
+        if (finished) entry.told = true;
+        listeners.current.forEach((cb) => cb(d, all, finished));
+      });
     const off = onSignInDone((d) => {
       if (!isPending(d.server)) return;
       // loadAll drops a finished sign-in from `pending`, so the grant it started from is read first.
-      const was = pending.current.get(d.server)?.was;
-      void loadAll().then((all) => listeners.current.forEach((cb) => cb(d, all, signInFinished(all[d.server], was))));
+      settle(d, pending.current.get(d.server)!, EXCHANGE_RECHECKS);
     });
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     return () => {
+      listening = false;
+      timers.forEach(clearTimeout);
       off();
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);

@@ -184,6 +184,10 @@ var (
 	// returned yet. Between the two the attempt is neither pending nor stored, and the Console must
 	// not read that gap as a failure (OAuthStatus.Exchanging).
 	exchanging = map[string]int{}
+	// attemptMoves counts, per server, every time a callback takes a pending record or returns. A
+	// status read compares it across its read of the store (attemptMark), so it never pairs the grant
+	// from before an exchange with the "nothing in flight" from after it.
+	attemptMoves = map[string]uint64{}
 	// dcrMu serializes dynamic registrations so two sign-ins started together register one
 	// client, not two.
 	dcrMu sync.Mutex
@@ -221,13 +225,22 @@ func takePending(state string) (p *pendingAuth, done func(), ok bool) {
 		return nil, nil, false
 	}
 	exchanging[p.serverID]++
+	attemptMoves[p.serverID]++
 	return p, func() {
 		pendingMu.Lock()
 		defer pendingMu.Unlock()
+		attemptMoves[p.serverID]++
 		if exchanging[p.serverID]--; exchanging[p.serverID] <= 0 {
 			delete(exchanging, p.serverID)
 		}
 	}, true
+}
+
+// attemptMark is serverID's count of callback moves (attemptMoves).
+func attemptMark(serverID string) uint64 {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	return attemptMoves[serverID]
 }
 
 func validState(s string) bool {

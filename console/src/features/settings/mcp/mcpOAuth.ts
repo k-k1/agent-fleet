@@ -84,6 +84,12 @@ export function signInFinished(st: SignInStatus | null | undefined, was?: SignIn
 // exchanging its code. A failure notice is confirmed only when it does not, since a notice is a hint
 // that anyone can forge or that an earlier abandoned attempt can send late. Older Agents never say
 // "exchanging", and the exchange window then still reads as a failure.
+// A failure notice read while the Agent is exchanging the code is read again this often, this many
+// times: the Agent's exchange is bounded by its token requests (15 s each, at most two) and the
+// Control Plane's pin check.
+export const EXCHANGE_RECHECK_MS = 2000;
+export const EXCHANGE_RECHECKS = 30;
+
 export const signInStillOpen = (st: Pick<OAuthStatus, "pendingRegistration" | "exchanging">): boolean =>
   !!st.pendingRegistration || st.exchanging === true;
 
