@@ -184,17 +184,30 @@ describe("the deployment's provided route", () => {
     expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
   });
 
-  it.each(["", "anthropic-subscription"])("waits for a choice when the saved default is used up, then launches on %j", async (choice) => {
+  const routeValues = () => [...selectWith("bedrock-deployment").options].map((o) => o.value);
+
+  it("waits for a named route when the saved default is used up, and sends it", async () => {
     await withSavedRoute(async () => {
       await render(usedUp);
       expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
       expect(launchBtn().disabled).toBe(true);
       await press();
       expect(onLaunch).not.toHaveBeenCalled();
-      await select(selectWith("bedrock-deployment"), choice);
-      expect(selectWith("bedrock-deployment").value).toBe(choice);
+      // No "Default" here: it sends no route, and the Agent would put the saved one back.
+      expect(routeValues()).not.toContain("");
+      await select(selectWith("bedrock-deployment"), "anthropic-subscription");
       await press();
-      expect(onLaunch.mock.calls[0]?.[0].route).toBe(choice || undefined);
+      expect(onLaunch.mock.calls[0]?.[0].route).toBe("anthropic-subscription");
+    });
+  });
+
+  it("holds a \"Default\" picked before the saved default ran out", async () => {
+    await withSavedRoute(async () => {
+      await render(claude);
+      await select(selectWith("bedrock-deployment"), "");
+      await render(usedUp);
+      expect(launchBtn().disabled).toBe(true);
+      expect(routeValues()).not.toContain("");
     });
   });
 

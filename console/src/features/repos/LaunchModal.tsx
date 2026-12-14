@@ -473,9 +473,6 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The explicit model route (ADR 0128). "" = the kind's default resolution, which is what a
   // launch has always used and sends no field. Reset on a kind switch: a route belongs to one kind.
   const [route, setRoute] = useState("");
-  // Choosing "Default" over a used-up saved default leaves `route` as it was (""), so the pick
-  // itself has to re-render.
-  const [, setRoutePicks] = useState(0);
   // The bedrock route's profile and region override ("" = the profile's own region).
   const [bedrockProfile, setBedrockProfile] = useState("");
   const [bedrockRegion, setBedrockRegion] = useState("");
@@ -709,9 +706,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const exhausted = exhaustedRoutes(live).filter((p) => !routeOptions.includes(p.route));
   // The route the launch sends: one the dialog offers and whose credential is held, else none.
   const chosenRoute = routeOptions.includes(route) && routeUsable(live, route) ? route : "";
-  // The member's pick, or their saved default while they have picked nothing, when it is used up:
-  // the launch waits for them to choose rather than falling back to another payer unasked.
-  const wantedRoute = route || (dirty.current.has("route") ? "" : (savedRoute?.route ?? ""));
+  // The member's pick, or with none their saved default, when it is used up: the launch waits for
+  // them to name a route rather than falling back to another payer unasked. "Default" is no such
+  // choice over a used-up saved default: it sends no route, and under a restriction the Agent
+  // fills the saved one back in (sessionx applyDefaultRoute) and refuses.
+  const wantedRoute = route || (savedRoute?.route ?? "");
+  const savedUsedUp = exhausted.some((p) => p.route === savedRoute?.route);
   const pickedExhausted = exhausted.find((p) => p.route === wantedRoute);
   // A kind that cannot launch without a route has none chosen yet.
   const routeMissing = !emptyOk && !chosenRoute;
@@ -1305,14 +1305,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                 onChange={(e) => {
                   mark("route");
                   setRoute(e.target.value);
-                  setRoutePicks((n) => n + 1);
                   setPolicyErr(null);
                   // What was dropped for the old route no longer applies; a new drop sets it again.
                   setModelNotice("");
                 }}
               >
                 {emptyOk ? (
-                  <option value="">{tr("launch.route_default")}</option>
+                  !savedUsedUp && <option value="">{tr("launch.route_default")}</option>
                 ) : (
                   <option value="" disabled>
                     {tr("launch.route_choose")}
