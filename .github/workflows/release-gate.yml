@@ -101,8 +101,9 @@ jobs:
           # redistributors carry forward
           tar xzf "agent-fleet-$VERSION.tar.gz" "agent-fleet-$VERSION/NOTICE" -O \
             | grep -q "github.com/k-k1/agent-fleet-dist"
-          # release-ecr.sh is bundled with the execute bit set (P3 §35.7.3-5)
+          # release-ecr.sh (P3 §35.7.3-5) and compose update.sh are bundled with the execute bit set
           tar tvzf "agent-fleet-$VERSION.tar.gz" | grep -E "^-rwx.* agent-fleet-$VERSION/aws/ecs/release-ecr\.sh$"
+          tar tvzf "agent-fleet-$VERSION.tar.gz" | grep -E "^-rwx.* agent-fleet-$VERSION/update\.sh$"
           tar xzf "agent-fleet-$VERSION.tar.gz" "agent-fleet-$VERSION/.env.example" -O | grep -q "^VERSION=$VERSION$"
           # no key material (gitignored) slipped into the bundle
           ! tar tzf "agent-fleet-$VERSION.tar.gz" | grep -E '(-key|\.pem)$'
