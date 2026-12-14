@@ -173,9 +173,10 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const tick = useFocusTick();
   const asker = askerKey();
   const rememberGen = useChangeCount(codexRememberDefaults);
-  // Waits for a typed branch name to settle: re-reading on every key would blank the line while
-  // it is typed.
-  const branch = useDebounced(at.worktree?.branch ?? "", 300, at.repo);
+  // A typed branch name is asked about once it settles, not on every key. Until then the held
+  // answer is about another folder, so nothing is shown.
+  const typed = at.worktree && !at.worktree.existing ? (at.worktree.branch ?? "") : "";
+  const branch = useDebounced(typed, 300, at.repo);
   const place = at.worktree ? { ...at, worktree: { ...at.worktree, branch } } : at;
   const query = placeQuery(place);
   // Back at an earlier location the files may have changed, so its held answer is not current.
@@ -185,7 +186,7 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   // land shows nothing.
   const read = (q: string): Promise<SavedLaunchDefaults | null> =>
     api(`api/${kind}/launch-defaults${q}`).then((d: unknown) => parseSaved(d), () => null);
-  const saved = useAnswer<SavedLaunchDefaults | null>(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async (early) => {
+  const held = useAnswer<SavedLaunchDefaults | null>(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async (early) => {
     if (!(await waitPrefsSaved())) return null;
     const plain = await read(query);
     if (!plain || plain.unknown || !(plain.model || plain.projectModel)) return plain;
@@ -196,6 +197,7 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
     if (!early(plain)) return plain;
     return (await read(placeQuery(place, true))) ?? plain;
   });
+  const saved = branch === typed ? held : null;
   const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
   // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.

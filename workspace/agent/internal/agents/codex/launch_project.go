@@ -28,10 +28,6 @@ const (
 	unknownProject = "project"
 )
 
-// newSpaceName stands for the folder a new space will get: it must not exist, so only the layers
-// above it are read.
-const newSpaceName = ".af-new-space"
-
 // A project config is repository content: a link to a device or a huge file must not reach the
 // reader.
 const maxProjectConfig = 1 << 20
@@ -127,9 +123,13 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 		}
 		found, trustDirs, err = filePins(dir)
 	case place.newSpace:
-		// The space itself will be empty, but ~/spaces or home above it can be a repository
-		// with a .codex of its own.
-		found, trustDirs, err = filePins(filepath.Join(resolvedSpacesRoot(), newSpaceName))
+		// The space will be empty, so its layers are those above it: from ~/spaces up to the
+		// repository holding it, and none when no repository does.
+		root := resolvedSpacesRoot()
+		if _, ok := repoRoot(root); !ok {
+			return pins{}, false, ""
+		}
+		found, trustDirs, err = filePins(root)
 	default:
 		// Home's only layer is the user config itself.
 		return pins{}, false, ""
@@ -202,15 +202,9 @@ func filePins(launch string) (pins, []string, error) {
 	if real, err := filepath.EvalSymlinks(launch); err == nil {
 		launch = real
 	}
-	root := launch
-	for d := launch; ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			root = d
-			break
-		}
-		if filepath.Dir(d) == d {
-			break
-		}
+	root, ok := repoRoot(launch)
+	if !ok {
+		root = launch
 	}
 	home := paths.CodexHome()
 	if real, err := filepath.EvalSymlinks(home); err == nil {
@@ -231,6 +225,18 @@ func filePins(launch string) (pins, []string, error) {
 		}
 		if d == root {
 			return found, []string{launch, root}, nil
+		}
+	}
+}
+
+// repoRoot is the first directory from dir upwards that holds .git.
+func repoRoot(dir string) (string, bool) {
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			return d, true
+		}
+		if filepath.Dir(d) == d {
+			return "", false
 		}
 	}
 }
@@ -290,11 +296,16 @@ func treePins(parent, subdir string, place launchPlace) (pins, bool, error) {
 	}
 	_, originErr := git("remote", "get-url", "origin")
 	hasOrigin := originErr == nil
-	commit, local, err := startCommit(git, place, hasOrigin)
+	commit, local, other, err := startCommit(git, place, hasOrigin)
 	if err != nil {
 		return pins{}, false, err
 	}
 	found, err := commitPins(git, commit, subdir)
+	if err == nil && other != "" {
+		if p, otherErr := commitPins(git, other, subdir); otherErr != nil || p != found {
+			err = errUnresolvable
+		}
+	}
 	if err != nil || local == commit {
 		return found, false, err
 	}
@@ -377,46 +388,17 @@ func commitPins(git func(...string) (string, error), commit, subdir string) (pin
 	return found, nil
 }
 
-// trackingRef is the ref a fetch of remote stores branch in, by remote.<remote>.fetch as git
-// reads it (measured, git 2.47: worktree add takes the refspec's ref, never one left at the
-// standard location). "" when no refspec fetches the branch: a ref at
-// refs/remotes/<remote>/<branch> is then never updated and says nothing about the remote's tip.
-func trackingRef(git func(...string) (string, error), remote, branch string) string {
-	out, err := git("config", "--get-all", "remote."+remote+".fetch")
+// trackedRef is the ref git itself takes for branch of remote under the fetch refspecs: what
+// worktree add looks at when it guesses a remote. Git is asked through the config of a branch
+// that need not exist. "" when it takes none, or the ref does not exist.
+func trackedRef(git func(...string) (string, error), remote, branch string) string {
+	const probe = "af-tracking-probe"
+	out, err := git("-c", "branch."+probe+".remote="+remote, "-c", "branch."+probe+".merge=refs/heads/"+branch,
+		"rev-parse", "--symbolic-full-name", probe+"@{upstream}")
 	if err != nil {
 		return ""
 	}
-	src := "refs/heads/" + branch
-	specs := strings.Split(out, "\n")
-	for _, spec := range specs {
-		if excluded, negative := strings.CutPrefix(spec, "^"); negative {
-			if _, hit := matchRefPattern(excluded, src); hit {
-				return ""
-			}
-		}
-	}
-	for _, spec := range specs {
-		from, to, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
-		if !ok || to == "" {
-			continue
-		}
-		if part, hit := matchRefPattern(from, src); hit {
-			return strings.Replace(to, "*", part, 1)
-		}
-	}
-	return ""
-}
-
-// matchRefPattern matches ref against one side of a refspec, returning what its "*" stands for.
-func matchRefPattern(pattern, ref string) (string, bool) {
-	prefix, suffix, glob := strings.Cut(pattern, "*")
-	if !glob {
-		return "", pattern == ref
-	}
-	if len(ref) < len(prefix)+len(suffix) || !strings.HasPrefix(ref, prefix) || !strings.HasSuffix(ref, suffix) {
-		return "", false
-	}
-	return ref[len(prefix) : len(ref)-len(suffix)], true
+	return out
 }
 
 // guessRemote is the commit `git worktree add <dir> <branch>` starts at when only remotes have
@@ -429,8 +411,9 @@ func guessRemote(git func(...string) (string, error), resolve func(string) strin
 		return ""
 	}
 	var found []string
-	for _, name := range strings.Fields(names) {
-		commit := resolve(trackingRef(git, name, branch))
+	// One name a line: a remote's name may hold a Unicode space.
+	for _, name := range strings.Split(names, "\n") {
+		commit := resolve(trackedRef(git, name, branch))
 		if commit == "" {
 			continue
 		}
@@ -448,8 +431,9 @@ func guessRemote(git func(...string) (string, error), resolve func(string) strin
 // startCommit names the commit a new worktree will start at, mirroring the create
 // (sessionx resolveWorkingCopy) without its fetch: the answer is as of the copy's last fetch.
 // local is where the worktree stays if the create's pull fails; it equals commit when there is
-// nothing to pull.
-func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local string, err error) {
+// nothing to pull. other, when set, is a second commit the pull may turn out to reach: the two
+// have to agree for anything to be named.
+func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local, other string, err error) {
 	resolve := func(ref string) string {
 		if ref == "" {
 			return ""
@@ -471,11 +455,11 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	}
 	ref := strings.TrimSpace(place.ref)
 	if place.existing && ref == "" {
-		return "", "", errUnresolvable
+		return "", "", "", errUnresolvable
 	}
 	if place.existing {
 		if local = resolve("refs/heads/" + ref); local != "" {
-			return ahead(local, resolve(ref+"@{upstream}")), local, nil
+			return ahead(local, resolve(ref+"@{upstream}")), local, "", nil
 		}
 		// `git worktree add` guesses a remote only for a name that resolves to no commit: a
 		// same-named tag wins over the remote branch.
@@ -484,9 +468,9 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 			commit = guessRemote(git, resolve, ref)
 		}
 		if commit == "" {
-			return "", "", errUnresolvable
+			return "", "", "", errUnresolvable
 		}
-		return commit, commit, nil
+		return commit, commit, "", nil
 	}
 	start, name := ref, ref
 	if ref == "" {
@@ -496,13 +480,24 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	local = resolve(start)
 	if local == "" {
 		if local = resolve("refs/remotes/origin/" + start); local == "" {
-			return "", "", errUnresolvable
+			return "", "", "", errUnresolvable
 		}
 	}
 	// FastForwardNewWorktreeToOrigin pulls nothing without an origin, whatever refs are left.
 	if name == "" || !hasOrigin {
-		return local, local, nil
+		return local, local, "", nil
 	}
-	// The pull goes to origin's tip, which a fetch records wherever the refspec says.
-	return ahead(local, resolve(trackingRef(git, "origin", name))), local, nil
+	// The pull goes to origin's tip, whatever the refspecs say. A fetch records that tip in the
+	// ref git tracks the branch with. A ref left at the standard location is older than it, or,
+	// where git tracks another or none, possibly the newer record.
+	standard := "refs/remotes/origin/" + name
+	tracked := trackedRef(git, "origin", name)
+	commit = ahead(local, resolve(tracked))
+	if tracked != standard {
+		left := ahead(local, resolve(standard))
+		if _, err := git("merge-base", "--is-ancestor", left, commit); err != nil {
+			other = left
+		}
+	}
+	return commit, local, other, nil
 }

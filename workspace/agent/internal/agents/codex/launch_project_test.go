@@ -444,6 +444,9 @@ func TestLaunchDefaultsNewSpace(t *testing.T) {
 	want(t, project(t, "new_space", "1"), "", "", "")
 	gitIn(t, spacex.Root(), "init", "-q")
 	want(t, project(t, "new_space", "1"), "spaces", "", "")
+	// Another space's config is no layer of the new one.
+	writeTree(t, filepath.Join(spacex.Root(), "af-other", ".codex", "config.toml"), "model = 'sibling'\n")
+	want(t, project(t, "new_space", "1"), "spaces", "", "")
 	// Home has no new-space layers, and no dialog asks for them there.
 	want(t, project(t), "", "", "")
 
@@ -490,61 +493,136 @@ func TestLaunchDefaultsTrustOfTheNewWorktreeFolder(t *testing.T) {
 	want(t, wt("branch", "y"), "root", "", "")
 }
 
-// With a custom fetch refspec, a ref left at the standard location is not the remote's tip: git
-// records the branch where the refspec says, or nowhere.
+// With a custom fetch refspec, a ref left at the standard location may be old or may be the only
+// record of origin's tip: what is named has to be what the create's own commands check out.
 func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
 	launchHome(t)
 	const cfg = ".codex/config.toml"
 	origin := launchRepo(t, "origin")
-	commitFile(t, origin, cfg, "model = 'base'\n")
-	gitIn(t, origin, "branch", "feat")
+	push := func(model string) {
+		commitFile(t, origin, cfg, "model = '"+model+"'\n")
+		gitIn(t, origin, "branch", "-f", "feat")
+	}
+	push("base")
 	gitIn(t, gitx.ReposRoot(), "clone", "-q", origin, "app")
 	repo := filepath.Join(gitx.ReposRoot(), "app")
-	// The clone's refs/remotes/origin/* now age: origin moves, fetched into mirror/ only.
-	gitIn(t, repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*")
-	commitFile(t, origin, cfg, "model = 'mapped'\n")
-	gitIn(t, origin, "checkout", "-q", "feat")
-	commitFile(t, origin, cfg, "model = 'mapped-feat'\n")
-	gitIn(t, origin, "checkout", "-q", "main")
+	gitIn(t, repo, "remote", "add", "fork", origin)
+	push("older")
 	gitIn(t, repo, "fetch", "-q", "origin")
-	// Make the leftovers differ from the local base, so reading one would show.
-	gitIn(t, repo, "checkout", "-q", "-b", "stale")
-	commitFile(t, repo, cfg, "model = 'leftover'\n")
-	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-	gitIn(t, repo, "update-ref", "refs/remotes/origin/feat", "HEAD")
-	gitIn(t, repo, "checkout", "-q", "main")
+	push("forked")
+	gitIn(t, repo, "fetch", "-q", "fork")
+	// From here the standard refs of origin age.
+	gitIn(t, repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*")
+	push("mapped")
+	gitIn(t, repo, "fetch", "-q", "origin")
 
 	wt := func(kv ...string) [3]string {
 		return project(t, append([]string{"repo", "app", "worktree", "1"}, kv...)...)
 	}
-	feat := func() [3]string { return wt("existing", "1", "ref", "feat") }
-	want(t, wt("ref", "main"), "mapped", "", "")
-	want(t, feat(), "mapped-feat", "", "")
-	// Against the command the create runs.
-	added := filepath.Join(t.TempDir(), "added")
-	gitIn(t, repo, "worktree", "add", "-q", added, "feat")
-	if b, err := os.ReadFile(filepath.Join(added, cfg)); err != nil || string(b) != "model = 'mapped-feat'\n" {
-		t.Fatalf("git worktree add checked out %q, %v", b, err)
+	read := func(dir string) string {
+		b, err := os.ReadFile(filepath.Join(dir, cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(string(b), "'")[1]
 	}
-	gitIn(t, repo, "worktree", "remove", added)
-	gitIn(t, repo, "branch", "-qD", "feat")
+	try := func(args ...string) error {
+		return exec.Command("git", append([]string{"-C", repo}, args...)...).Run()
+	}
+	// forked and checkedOut are the create's commands for a new and an existing branch.
+	forked := func() string {
+		dir := filepath.Join(t.TempDir(), "new")
+		gitIn(t, repo, "worktree", "add", "-q", "--no-track", "-b", "probe", dir, "main")
+		defer gitIn(t, repo, "branch", "-qD", "probe")
+		defer gitIn(t, repo, "worktree", "remove", "--force", dir)
+		// The pull moves refs a later case must find as they were.
+		refs, err := exec.Command("git", "-C", repo, "for-each-ref", "--format=update %(refname) %(objectname)", "refs/remotes").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			var restore strings.Builder
+			for _, line := range strings.SplitAfter(string(refs), "\n") {
+				// origin/HEAD is a link to a ref restored by its own line.
+				if !strings.Contains(line, "/HEAD ") {
+					restore.WriteString(line)
+				}
+			}
+			cmd := exec.Command("git", "-C", repo, "update-ref", "--stdin")
+			cmd.Stdin = strings.NewReader(restore.String())
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("restore refs: %v: %s", err, out)
+			}
+		}()
+		gitIn(t, dir, "pull", "-q", "--ff-only", "origin", "main")
+		return read(dir)
+	}
+	checkedOut := func() string {
+		dir := filepath.Join(t.TempDir(), "existing")
+		if try("worktree", "add", "-q", dir, "feat") != nil {
+			return ""
+		}
+		defer gitIn(t, repo, "branch", "-qD", "feat")
+		defer gitIn(t, repo, "worktree", "remove", "--force", dir)
+		return read(dir)
+	}
+	feat := func() [3]string { return wt("existing", "1", "ref", "feat") }
+	gitIn(t, repo, "config", "checkout.defaultRemote", "origin")
 
-	// Refspecs that leave a branch out: the leftover says nothing, and the add finds no branch.
-	for name, specs := range map[string][]string{
-		"other branch only": {"+refs/heads/other:refs/remotes/origin/other"},
-		"excluded":          {"+refs/heads/*:refs/remotes/mirror/*", "^refs/heads/main", "^refs/heads/feat"},
+	for name, c := range map[string]struct {
+		specs []string
+		// newModel is what the preview says for a new branch from main; "" = it cannot tell.
+		newModel string
+	}{
+		"mapped elsewhere":  {[]string{"+refs/heads/*:refs/remotes/mirror/*"}, "mapped"},
+		"one branch mapped": {[]string{"+refs/heads/main:refs/remotes/mirror/main"}, "mapped"},
+		// The leftover is past the local base and nothing says whether origin moved on.
+		"other branch only": {[]string{"+refs/heads/other:refs/remotes/origin/other"}, ""},
+		// Git still tracks an excluded branch at the glob's ref: as old as the last pull, like
+		// any answer about a remote.
+		"excluded":          {[]string{"+refs/heads/*:refs/remotes/origin/*", "^refs/heads/main", "^refs/heads/feat"}, "older"},
+		"empty destination": {[]string{"refs/heads/feat:", "+refs/heads/*:refs/remotes/origin/*"}, "older"},
+		"short source":      {[]string{"main:refs/remotes/origin/main", "feat:refs/remotes/origin/feat"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
-			for _, s := range specs {
+			for _, s := range c.specs {
 				gitIn(t, repo, "config", "--add", "remote.origin.fetch", s)
 			}
-			want(t, wt("ref", "main"), "base", "", "")
-			want(t, feat(), "", "", unknownProject)
+			got, actual := wt("ref", "main"), forked()
+			if c.newModel == "" {
+				want(t, got, "", "", unknownProject)
+			} else if got[0] != c.newModel || got[2] != "" {
+				t.Fatalf("new branch: preview %q, want %q (the create checks out %q)", got, c.newModel, actual)
+			}
+			// An existing branch: what worktree add takes, or "cannot tell" where it fails.
+			actual = checkedOut()
+			t.Logf("new %q, existing %q, worktree add %q", got, feat(), actual)
+			if actual == "" {
+				want(t, feat(), "", "", unknownProject)
+			} else {
+				want(t, feat(), actual, "", "")
+			}
 		})
 	}
-	// A refspec naming one branch maps it like a glob does.
+
+	// A leftover older than the recorded tip says nothing, and one behind the local base is never
+	// reached.
 	gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
-	gitIn(t, repo, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/remotes/mirror/main")
-	want(t, wt("ref", "main"), "mapped", "", "")
+	gitIn(t, repo, "config", "--add", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "main~0")
+	want(t, wt("ref", "main"), "base", "", "")
+}
+
+// A remote name may hold a Unicode space, which is not a separator.
+func TestLaunchDefaultsGuessesARemoteWithAUnicodeSpace(t *testing.T) {
+	launchHome(t)
+	other := launchRepo(t, "other")
+	commitFile(t, other, ".codex/config.toml", "model = 'other'\n")
+	repo := launchRepo(t, "app")
+	commitFile(t, repo, ".codex/config.toml", "model = 'main'\n")
+	gitIn(t, repo, "remote", "add", "team mirror", other)
+	gitIn(t, repo, "fetch", "-q", "team mirror")
+	gitIn(t, repo, "update-ref", "refs/remotes/team mirror/feat", "refs/remotes/team mirror/main")
+	want(t, project(t, "repo", "app", "worktree", "1", "existing", "1", "ref", "feat"), "other", "", "")
 }

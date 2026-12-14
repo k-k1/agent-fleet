@@ -255,8 +255,10 @@ describe("CodexSavedDefaultHint", () => {
       const at = (branch: string) => ({ repo: "app", worktree: { ref: "main", existing: false, branch } });
       await show("", "", at(""));
       expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main");
+      expect(read().text).toContain("gpt-5.6-luna");
       api.mockClear();
-      await show("", "", at("feature/"));
+      // The shown answer is about the old name's folder from the first key on.
+      expect((await show("", "", at("feature/"))).text).toBe("");
       await show("", "", at("feature/x"));
       expect(api).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTime(300));
