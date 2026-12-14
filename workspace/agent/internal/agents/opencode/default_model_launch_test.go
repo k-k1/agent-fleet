@@ -30,6 +30,7 @@ type fakeDirServe struct {
 	swapAfter   int32  // /api/info reports a new pid once /api/plugin has answered this many times (0: never)
 	swapInfo    int32  // /api/info reports a new pid after this many answers (0: never)
 	infos       atomic.Int32
+	hangInfo    int32  // /api/info stops answering after this many answers (0: never)
 	infoBody    string // overrides /api/info when set
 	calls       atomic.Int32
 	providerRan atomic.Int32
@@ -64,7 +65,14 @@ func (f *fakeDirServe) handler() http.Handler {
 				return
 			}
 			pid := 1000
-			if n := f.infos.Add(1); (f.swapAfter > 0 && f.calls.Load() >= f.swapAfter) || (f.swapInfo > 0 && n > f.swapInfo) {
+			n := f.infos.Add(1)
+			if f.hangInfo > 0 && n > f.hangInfo {
+				select { // released by the caller giving up; the timer keeps a lost bound from hanging the run
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+				}
+			}
+			if (f.swapAfter > 0 && f.calls.Load() >= f.swapAfter) || (f.swapInfo > 0 && n > f.swapInfo) {
 				pid = 2000
 			}
 			_, _ = w.Write([]byte(`{"version":"2.4.0","pid":` + mustJSON(pid) + `}`))
@@ -563,6 +571,17 @@ func TestDefaultModelLaunchCheck(t *testing.T) {
 		t.Setenv(serveAddrEnv, "http://127.0.0.1:1")
 		if check() {
 			t.Error("the check held with no serve to ask")
+		}
+	})
+	// The connection stays open and the answer never comes.
+	t.Run("stops answering", func(t *testing.T) {
+		old := serveCheckBudget
+		serveCheckBudget = 100 * time.Millisecond
+		t.Cleanup(func() { serveCheckBudget = old })
+		check := resolve(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault, hangInfo: 2})
+		begin := time.Now()
+		if check() || time.Since(begin) > 2*time.Second {
+			t.Errorf("the check held or waited %v on a serve that stopped answering", time.Since(begin))
 		}
 	})
 	t.Run("no record, no check", func(t *testing.T) {

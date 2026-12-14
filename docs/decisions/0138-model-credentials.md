@@ -311,8 +311,9 @@ not see muse or cursor at all.
   - The record is read before the session connects, so after a Managed create, fork or recreate has started (and before
     its meta is published) `/api/info` is read once more (`agents.LaunchCheck`, #5037). Unless the pid is the one the
     record was read from, the record is dropped to `{}`; under a restriction nothing then proves the route, so the
-    launch is refused as `route_required` and the started session is stopped. A catalog reloaded inside one serve
-    process keeps the pid and is not seen (#6301).
+    launch is refused as `route_required` and the started session is stopped. The policy is read again at that point
+    too, so a route forbidden while the session started is refused. A catalog reloaded inside one serve process keeps
+    the pid and is not seen (#6301).
   - Everything else records `{}`: several providers, a key or another endpoint on the opencode provider, a paid, unpriced
     or missing default, no running serve, an answer for another directory, and the assistant chat (it has no directory).
   - Follow-ups: #4228 (per-call bindings for opencode's session rows) and #6301.

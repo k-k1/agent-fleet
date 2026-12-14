@@ -63,8 +63,8 @@ const defaultModelBudget = 450 * time.Millisecond
 
 // serveCheckBudget bounds the pid read after the session started. It is not the launch's
 // observation budget: the create has already waited for the serve, and an unanswered read drops
-// the record.
-const serveCheckBudget = 2 * time.Second
+// the record. A variable for tests.
+var serveCheckBudget = 2 * time.Second
 
 // settlePoll is the gap between two reads of /api/plugin while a cold directory loads.
 const settlePoll = 20 * time.Millisecond

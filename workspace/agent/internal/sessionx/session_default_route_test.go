@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -450,30 +451,36 @@ func TestRestrictedDefaultModelFollowOns(t *testing.T) {
 	})
 }
 
-// startedDriver is a Managed launch that succeeds, and says that it has.
+// startedDriver is a Managed launch that succeeds, and says which session it started.
 type startedDriver struct {
 	agents.Driver
-	started *bool
+	started *string
 }
 
-func (d startedDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
-	*d.started = true
+func (d startedDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
+	*d.started = m.Name
 	return nil, nil
 }
 
 // A record read from a serve that is no longer the one the session started on is dropped before
 // the meta is published, on a create, a fork and a recreate; under a restriction nothing is left
-// that proves the route, so the launch is refused and the started session stopped (#5037).
+// that proves the route, so the launch is refused and the started session stopped (#5037). A
+// policy that drops the route while the record is confirmed refuses the same way.
 func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 	for _, via := range []string{"create", "fork", "recreate"} {
 		for _, tc := range []struct {
 			name              string
 			restricted, holds bool
+			drops             bool // the policy drops Zen while the record is confirmed
+			status            int  // the refusal, 0 for a launch that is published
+			code              string
 		}{
-			{"unrestricted, same serve", false, true},
-			{"unrestricted, serve replaced", false, false},
-			{"restricted, same serve", true, true},
-			{"restricted, serve replaced", true, false},
+			{name: "unrestricted, same serve", holds: true},
+			{name: "unrestricted, serve replaced"},
+			{name: "restricted, same serve", restricted: true, holds: true},
+			{name: "restricted, serve replaced", restricted: true, status: http.StatusConflict, code: routes.CodePolicyRequired},
+			{name: "restricted, Zen dropped during the check", restricted: true, holds: true, drops: true,
+				status: http.StatusForbidden, code: routes.CodePolicyForbidden},
 		} {
 			t.Run(via+"/"+tc.name, func(t *testing.T) {
 				p := newCreateProbe(t)
@@ -482,11 +489,20 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 				} else {
 					usePolicy(t, routepolicy.Policy{Revision: 1})
 				}
-				started, asked, early := false, 0, false
+				started, asked, early, published := "", 0, false, false
 				var dropped []string
 				def := freeLaunch
 				swapDefaultAgent(t, defaultPerCallAgent{def: &def, dirs: &[]string{}, holds: true, dropped: &dropped,
-					check: func() bool { asked++; early = early || !started; return tc.holds }})
+					check: func() bool {
+						asked++
+						early = early || started == ""
+						_, ok := session.ReadMeta(started)
+						published = published || ok
+						if tc.drops {
+							usePolicy(t, routepolicy.Policy{Revision: 9, Restricted: true, Allowed: []string{routes.RouteOpenAIAPI}})
+						}
+						return tc.holds
+					}})
 				prev := managedDrivers[session.KindOpencode]
 				managedDrivers[session.KindOpencode] = startedDriver{started: &started}
 				t.Cleanup(func() { managedDrivers[session.KindOpencode] = prev })
@@ -515,14 +531,14 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 						made = append(made, m)
 					}
 				}
-				if asked != 1 || early {
-					t.Errorf("the record was checked %d times (before the start: %v), want once after it", asked, early)
+				if asked != 1 || early || published {
+					t.Errorf("the record was checked %d times (before the start: %v, after the publish: %v), want once between them", asked, early, published)
 				}
-				if tc.restricted && !tc.holds {
-					if rec.Code != http.StatusConflict || routeCode(t, rec.Body.String()) != routes.CodePolicyRequired {
-						t.Fatalf("%d %s, want route_required", rec.Code, rec.Body)
+				if tc.status != 0 {
+					if rec.Code != tc.status || routeCode(t, rec.Body.String()) != tc.code {
+						t.Fatalf("%d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 					}
-					if len(made) != 0 || len(dropped) == 0 || dropped[len(dropped)-1] == src.Name {
+					if len(made) != 0 || !slices.Contains(dropped, started) {
 						t.Errorf("published %v, dropped %v, want the started session stopped and unpublished", made, dropped)
 					}
 					if via == "recreate" {

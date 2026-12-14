@@ -67,21 +67,32 @@ func judgedOr(judged *routes.Launch, check agents.LaunchCheck, m session.Meta) (
 	return launchRouteOf(m)
 }
 
-// confirmLaunchRecord runs after m's Managed session has started and before m is published. A
-// check that no longer holds drops the record to "cannot tell": it was read from something the
-// session did not start on. Under a restriction that leaves nothing that proves the route, so the
-// launch is refused (the caller stops the session).
+// confirmLaunchRecord runs after m's Managed session has started and before m is published or
+// sent anything. A check that no longer holds drops the record to "cannot tell": it was read from
+// something the session is not known to have started on, and under a restriction that leaves
+// nothing that proves the route. The policy is read again either way, since it can have changed
+// while the session started. A refusal means the caller stops the session. nil check: nothing to
+// confirm.
 func confirmLaunchRecord(m *session.Meta, check agents.LaunchCheck) *agents.RouteRefusal {
-	if check == nil || check() {
+	if check == nil {
 		return nil
 	}
-	log.Printf("launch route: %s started on another %s server than its record was read from; recorded as unresolved", m.Name, m.Kind)
-	m.LaunchRoute = &routes.Launch{}
+	held := check()
+	if !held {
+		log.Printf("launch route: %s: could not confirm that the %s server its record was read from is the one it started on; recorded as unresolved", m.Name, m.Kind)
+		m.LaunchRoute = &routes.Launch{}
+	}
 	if ref := policyGate(); ref != nil {
 		return ref
 	}
-	if p, restricted := restrictingPolicy(); restricted {
-		return requiredRefusal(m.Kind, p, "the server its default model was proven on was replaced while it started; try again")
+	p, restricted := restrictingPolicy()
+	switch {
+	case !restricted:
+		return nil
+	case !held:
+		return requiredRefusal(m.Kind, p, "the server its default model was proven on could not be confirmed after it started; try again")
+	case !p.Allows(m.LaunchRoute.Route):
+		return forbiddenRefusal(m.Kind, m.LaunchRoute.Route, p)
 	}
 	return nil
 }
