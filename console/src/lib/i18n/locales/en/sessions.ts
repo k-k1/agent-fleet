@@ -1151,6 +1151,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.route_no_key_hint": "A route marked “no credential yet” can be chosen once its key or login is added in",
   "launch.route_loading": "Loading your saved settings…",
   "launch.route_default_unusable": "Your default route cannot be used now. Choose a route for this launch.",
+  "launch.route_default_change": "Your default route cannot be used now, and there is no other route to choose here. Change it in Settings › Agents.",
   "launch.route_required_hint": "Choose a route for this launch: this agent does not start without one.",
   "launch.policy.route_forbidden": "That model route is not available to you. Choose another one.",
   "launch.policy.route_required": "Choose a model route for this agent, or set a default route in Settings › Agents.",

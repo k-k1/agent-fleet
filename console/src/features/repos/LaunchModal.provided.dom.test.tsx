@@ -6,11 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+// The profile list, held back by the test that needs it still loading.
+const ssm = vi.hoisted(() => ({ profiles: Promise.resolve([] as unknown[]) }));
+
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   getTenant: () => "",
   getUser: () => "",
-  api: async (url: string) => (url.includes("api/ssm/profiles") ? [] : url.includes("api/me/ui-state") || url.includes("api/env/ui-prefs") ? {} : { branches: [] }),
+  api: async (url: string) => (url.includes("api/ssm/profiles") ? ssm.profiles : url.includes("api/me/ui-state") || url.includes("api/env/ui-prefs") ? {} : { branches: [] }),
   repoPromptTemplates: async () => ({ groups: [] }),
   errText: (e: { message?: string }) => e?.message ?? "",
   errDetail: (e: { message?: string }) => e?.message ?? "",
@@ -58,6 +61,7 @@ beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
   onLaunch.mockClear();
+  ssm.profiles = Promise.resolve([]);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -69,12 +73,12 @@ afterEach(() => {
   host.remove();
 });
 
-const render = async (k: LiveKindAccess = claude, kinds: string[] = ["claude"], claudeExpired = false) => {
+const render = async (k: LiveKindAccess = claude, kinds: string[] = ["claude"], claudeExpired = false, restricted = false) => {
   await act(async () =>
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <LaunchModal repo="app" branch="main" kinds={kinds} claudeExpired={claudeExpired} access={{ kinds: new Map([["claude", k], ["codex", { kind: "codex", fixedRoutes: ["codex-login"] }]]), noRoute: false, allOff: false }} onClose={() => {}} onLaunch={onLaunch} />
+          <LaunchModal repo="app" branch="main" kinds={kinds} claudeExpired={claudeExpired} access={{ kinds: new Map([["claude", k], ["codex", { kind: "codex", fixedRoutes: ["codex-login"] }]]), noRoute: false, allOff: false, restricted }} onClose={() => {}} onLaunch={onLaunch} />
         </ConfirmProvider>
       </ToastProvider>,
     ),
@@ -225,6 +229,96 @@ describe("the deployment's provided route", () => {
       await render(usedUp);
       expect(launchBtn().disabled).toBe(true);
       expect(routeValues()).not.toContain("");
+    });
+  });
+
+  // A saved default whose key is gone, with no restriction and under one (sessionx applyDefaultRoute
+  // fills it in and refuses the create only under one).
+  const keyGone: LiveKindAccess = { kind: "claude", routes: ["anthropic-subscription", "anthropic-api"], usableRoutes: ["anthropic-subscription"] };
+  const withSavedApiKey = async (run: () => Promise<void>) => {
+    const before = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "anthropic-api" } } } });
+    try {
+      await run();
+    } finally {
+      setSettings({ agentLaunchDefaults: before });
+    }
+  };
+  const why = () => document.querySelector(".run-strip-why")?.textContent;
+  // The strip is closed until its route chip is pressed; the picker is then the one with the routes.
+  const picker = () => selectWith("anthropic-subscription");
+
+  it("keeps \"Default\" over an unusable saved default with no restriction", async () => {
+    await withSavedApiKey(async () => {
+      await render(keyGone);
+      expect([...picker().options].map((o) => o.value)).toContain("");
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
+    });
+  });
+
+  it("offers no \"Default\" over an unusable saved default under a restriction, and sends the named route", async () => {
+    await withSavedApiKey(async () => {
+      await render(keyGone, ["claude"], false, true);
+      expect([...picker().options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(["anthropic-subscription"]);
+      expect(picker().value).toBe("");
+      expect(launchBtn().disabled).toBe(true);
+      expect(why()).toContain("Choose a route for this launch");
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+      await select(picker(), "anthropic-subscription");
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].route).toBe("anthropic-subscription");
+    });
+  });
+
+  it("points to Settings when the restriction leaves no route to name", async () => {
+    await withSavedApiKey(async () => {
+      await render({ ...keyGone, usableRoutes: [] }, ["claude"], false, true);
+      expect(launchBtn().disabled).toBe(true);
+      expect(why()).toContain("Change it in Settings");
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+    });
+  });
+
+  it("holds a \"Default\" picked by hand while the saved Bedrock default's profiles are still loading", async () => {
+    let answer!: (profiles: unknown[]) => void;
+    ssm.profiles = new Promise((r) => (answer = r));
+    const before = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "bedrock", connection: "gone@" } } } });
+    try {
+      await render({ kind: "claude", routes: ["anthropic-subscription", "bedrock"], usableRoutes: ["anthropic-subscription", "bedrock"] }, ["claude"], false, true);
+      await select(picker(), "anthropic-subscription");
+      expect(launchBtn().disabled).toBe(false);
+      await select(picker(), "");
+      expect(launchBtn().disabled).toBe(true);
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+      // The list arrives without the saved profile.
+      await act(async () => answer([]));
+      await turns(2);
+      expect([...picker().options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(["anthropic-subscription"]);
+      expect(launchBtn().disabled).toBe(true);
+    } finally {
+      setSettings({ agentLaunchDefaults: before });
+    }
+  });
+
+  it("says to change a used-up saved default when only a fixed route is left", async () => {
+    await withSavedRoute(async () => {
+      await render({ ...usedUp, routes: [], fixedRoutes: ["anthropic-subscription"] }, ["claude"], false, true);
+      expect(launchBtn().disabled).toBe(true);
+      expect(why()).toContain("used up this month's budget");
+      expect(why()).toContain("Change it in Settings");
+    });
+  });
+
+  it("keeps \"Default\" under a restriction while the saved default is usable", async () => {
+    await withSavedApiKey(async () => {
+      await render({ ...keyGone, usableRoutes: ["anthropic-subscription", "anthropic-api"] }, ["claude"], false, true);
+      expect([...picker().options].map((o) => o.value)).toContain("");
+      expect(launchBtn().disabled).toBe(false);
     });
   });
 

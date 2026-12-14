@@ -165,6 +165,8 @@ export interface LaunchAccess {
   kinds: LiveKinds | null;
   /** No harness has a route the policy allows. */
   noRoute: boolean;
+  /** The policy restricts routes (MemberCatalog.restricted). */
+  restricted?: boolean;
   /** The member's own switches turned off every harness the policy allows. */
   allOff: boolean;
   /** Asks the Agent again (after the reset, or a launch the policy refused). */
@@ -717,8 +719,15 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // and refuses, so "Default" is not offered over a used-up saved default either.
   const savedUsedUp = exhausted.find((p) => p.route === savedRoute?.route);
   const pickedExhausted = exhausted.find((p) => p.route === route) ?? (chosenRoute ? undefined : savedUsedUp);
+  // Under a restriction the Agent fills the saved default in for a launch with no route and
+  // refuses the create when it cannot be used (sessionx applyDefaultRoute), so "Default" is not
+  // offered over such a default and the launch waits for a named route.
+  const defaultRefused = !!access.restricted && savedUnusable;
+  const emptyOffered = emptyOk && !defaultRefused;
+  // ... and with no route left to name, only changing the saved default helps.
+  const noRouteToName = defaultRefused && !routeOptions.some((r) => routeUsable(live, r));
   // A kind that cannot launch without a route has none chosen yet.
-  const routeMissing = !emptyOk && !chosenRoute;
+  const routeMissing = !emptyOffered && !chosenRoute;
   // An API-key or Bedrock launch does not run on the OAuth login, so its expiry is not this launch's problem.
   const claudeLoginGone = claudeExpiredShows(kind, claudeExpired && !pickedExhausted && chosenRoute !== "anthropic-api" && chosenRoute !== "bedrock" && chosenRoute !== "bedrock-deployment");
   const someNoKey = routeOptions.some((r) => !routeUsable(live, r));
@@ -798,11 +807,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   }, [epoch, fixedTier]);
   // Pending until the profiles are in AND the route state has taken the default (the render between
   // the two would otherwise see a Bedrock id with no Bedrock route).
+  // Under a restriction a launch with no route runs on the saved default, so "Default" picked by
+  // hand waits too until the profiles say whether that one is still there.
   const bedrockDefaultPending =
     savedRoute?.route === "bedrock" &&
     allowedRoutes.includes("bedrock") &&
-    !dirty.current.has("route") &&
-    (modelRouteProfiles === null || (!savedUnusable && route !== "bedrock"));
+    ((!dirty.current.has("route") && (modelRouteProfiles === null || (!savedUnusable && route !== "bedrock"))) ||
+      (!!access.restricted && !chosenRoute && modelRouteProfiles === null));
   // The same wait for any other saved default: the effect that seeds it has not applied yet, so a
   // render committed in between (the catalogue just arrived) shows an enabled button with an empty
   // route, and a submit landing there would send no route at all. Held on the same facts the seed
@@ -1269,7 +1280,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       : pickedExhausted
         ? "launch.route_used_up"
       : routeMissing
-        ? "launch.route_required_hint"
+        ? noRouteToName
+          ? "launch.route_default_change"
+          : "launch.route_required_hint"
         : !(bedrockBlocked || routeModelBlocked)
           ? ""
           : chosenRoute === "bedrock" && !regionOk(bedrockRegion)
@@ -1287,14 +1300,15 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     prefsLoading || choiceSettling
       ? tr("launch.route_loading")
       : pickedExhausted
-        ? tr("launch.route_used_up", { reset: resetAt(pickedExhausted) })
+        ? // With no route left to name, the reset time alone would not say what to do meanwhile.
+          tr("launch.route_used_up", { reset: resetAt(pickedExhausted) }) + (noRouteToName ? ` ${tr("launch.route_default_change")}` : "")
         : savedUnusable
-          ? tr("launch.route_default_unusable")
+          ? tr(noRouteToName ? "launch.route_default_change" : "launch.route_default_unusable")
           : blockingText(blockingKey || "launch.bedrock_model_needed");
   // Why the collision retry is disabled, when it is the strip's choices that stop the launch; other
   // blockers (a bad budget, …) have their own place and no hint here.
   const retryWhy = !canLaunch && !!kinds.length && blockingKey ? blockingText(blockingKey) : null;
-  const routeLabel = chosenRoute || pickedExhausted ? tr(("cred.route." + (chosenRoute || pickedExhausted!.route)) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
+  const routeLabel = chosenRoute || pickedExhausted ? tr(("cred.route." + (chosenRoute || pickedExhausted!.route)) as never) : emptyOffered ? tr("launch.route_default_short") : tr("launch.route_choose");
   const routeStrip =
     (routeOptions.length > 0 || routeMissing || exhausted.length > 0) && !!kinds.length
       ? {
@@ -1315,7 +1329,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   setModelNotice("");
                 }}
               >
-                {emptyOk ? (
+                {emptyOffered ? (
                   !savedUsedUp && <option value="">{tr("launch.route_default")}</option>
                 ) : (
                   <option value="" disabled>

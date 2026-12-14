@@ -48,6 +48,10 @@ type memberAccessWire struct {
 	// catalogue may then be unfiltered (no policy held yet) or filtered by a stale one, and a
 	// member's settings pages list nothing from it (D10a, D12).
 	PolicyConfirmed bool `json:"policyConfirmed"`
+	// Restricted: a policy restricting routes is held, so a create with no route selection runs
+	// on the member's saved default or is refused (sessionx applyDefaultRoute). The launch dialog
+	// then offers no "Default" over a saved default it cannot use. Absent with no restriction.
+	Restricted bool `json:"restricted,omitempty"`
 	// AddableRoutes are the per-connection routes the policy does not allow on the connection
 	// stored now (or with none stored) but would allow on a host it approves, for a harness the
 	// member has not switched off, sorted. A member's credentials page offers their entry from it;
@@ -184,6 +188,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 	if live {
 		a := memberAccessOf(kinds, hide, hiding, sessionx.KindSwitchedOff)
 		a.PolicyConfirmed = routepolicy.Active().Gate() == nil
+		a.Restricted = hiding
 		if hiding {
 			a.AddableRoutes = addableRoutesOf(kinds, hide, sessionx.KindSwitchedOff)
 		}

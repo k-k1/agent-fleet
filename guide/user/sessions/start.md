@@ -72,6 +72,7 @@ The strip below the first prompt configures the agent, route, and model across t
 - **Route chip (`Route: default`)**: Shown for agents supporting multiple model routes to inspect options and explanations.
   - Non-default routes (API keys, Bedrock, or organization-provided routes) appear in an accent color because billing changes (routes saved as defaults in **⚙ Settings → Agents** are also accented to distinguish them from the plain default).
   - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login under **⚙ Settings → Model credentials**.
+  - When the organization restricts routes and your saved default route cannot be used now, the list offers no "Default": choose a route for this launch, or, if none can be chosen, change the default in **⚙ Settings → Agents**.
   - Only organization-permitted routes appear ([Amazon Bedrock route](../../ref/bedrock-route.md)).
 - **Model row**:
   - **Fixed-list agents** (such as Claude Code): Displays one single-select row where exactly one button is active at a time—aliases (`Fable`, `Opus`, `Sonnet`, `Haiku`; `Fable` is hidden by default until enabled in Settings), a divider, up to 3 recent registered models, and **+N** for the rest. Common `claude-` prefixes are omitted from labels (full IDs appear in tooltips), and selections from **+N** are added to the row.
