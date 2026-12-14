@@ -8,7 +8,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { signInFinished, stepUpRequest } from "./mcpOAuth.ts";
+import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
@@ -83,8 +83,17 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // keeps the DCR retry on offer even though the Agent has already consumed its pending record.
   const startedReg = useRef<OAuthRegistration | undefined>(undefined);
   const [failedCimd, setFailedCimd] = useState(false);
-  // A completion notice is being checked against the status; repeats meanwhile are dropped.
+  // A completion notice is being checked against the status. The latest notice that arrives meanwhile
+  // is kept and checked after it: it may be the real outcome behind a stray failure notice.
   const checking = useRef(false);
+  const queued = useRef<{ d: SignInDone; attempt: number } | null>(null);
+  // The pending read again of a failure notice met during an exchange, and the check it runs: the
+  // newest effect's, since the effect is set up again whenever what it closes over changes.
+  const recheck = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const checkRef = useRef<(d: SignInDone, tries: number, attempt: number) => void>(() => {});
+  // Counts the sign-ins started from this tab: a notice, read or timer of an earlier one is not
+  // applied to a later one.
+  const attempt = useRef(0);
 
   const boardLoad = board?.load;
   const boardLoadAll = board?.loadAll;
@@ -96,6 +105,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     alive.current = true;
     return () => {
       alive.current = false;
+      clearTimeout(recheck.current);
     };
   }, []);
   // The server a sign-in was started for. The panel may move to another member of the group (or
@@ -103,15 +113,32 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   const startedFor = useRef("");
   const startedWas = useRef<OAuthStatus | null>(null);
   const shownGroup = status?.grantGroup;
+  // endWait ends the wait of the sign-in started from this tab once, whichever read saw it finish
+  // (a notice's, a focus re-read, a refresh), and says "Signed in" when this hook says outcomes itself.
+  // On the board the board says it, from its own reads (loadAll), and this only stops waiting.
+  const endWait = useRef<(st: OAuthStatus | null) => void>(() => {});
+  endWait.current = (st) => {
+    if (!awaiting.current || !alive.current) return;
+    awaiting.current = false;
+    clearTimeout(recheck.current);
+    queued.current = null;
+    if (!board) toast(outcomeText(tr, "ok", signInSubject(tr, s.label || s.name, st)), { kind: "success" });
+  };
   const reload = useCallback(async (): Promise<OAuthStatus | null> => {
     if (!active) return null;
+    // Only the sign-in awaited when the read began is judged by it: one started while it was out
+    // began from a grant this answer may already have replaced.
+    const at = attempt.current;
+    const ended = (r: OAuthStatus | null) => at === attempt.current && signInFinished(r, startedWas.current);
     if (boardLoad) {
       const r = await boardLoad(s.id);
-      if (signInFinished(r, startedWas.current)) awaiting.current = false;
+      if (ended(r)) endWait.current(r);
       return r;
     }
     const mine = ++seq.current;
-    const r = await fetchOAuthStatus(s.id);
+    // A transport failure is a read error like any other: shown with its reload button, and the
+    // caller (a notice being checked) reads again instead of stopping.
+    const r = await fetchOAuthStatus(s.id).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     if (mine !== seq.current) return null; // a newer read is in flight
     if ("error" in r) {
       setStatusErr(errText(r.error));
@@ -119,16 +146,17 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     }
     setStatusErr("");
     setStatus(r);
-    if (signInFinished(r, startedWas.current)) awaiting.current = false;
+    if (ended(r)) endWait.current(r);
     return r;
   }, [active, s.id, boardLoad]);
   // After a change of the grant (sign-in finished, disconnect): this server and every server that
   // shares the grant, so no row keeps the state from before. A plain reload() is this server only.
   const refresh = useCallback(async (): Promise<OAuthStatus | null> => {
     if (boardLoadAll) {
+      const at = attempt.current;
       const all = await boardLoadAll();
       const st = all[s.id] ?? null;
-      if (signInFinished(st, startedWas.current)) awaiting.current = false;
+      if (at === attempt.current && signInFinished(st, startedWas.current)) endWait.current(st);
       return st;
     }
     return reload();
@@ -158,18 +186,19 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       // Named only when the notice is about this hook's own server; the board path names it on the tab.
       const subject = d.server === s.id ? signInSubject(tr, s.label || s.name, st) : undefined;
       if (finished) {
-        awaiting.current = false;
-        board?.clearPending(startedFor.current || s.id);
+        // Whatever the notice said: the status shows the new grant (the read that found it has
+        // usually ended the wait and said so already).
+        if (quiet) awaiting.current = false;
+        else endWait.current(st);
+        return;
       }
-      if (d.outcome === "ok") {
-        if (finished && !quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
-        return; // not finished yet: keep waiting, the focus re-read tries again
-      }
+      if (d.outcome === "ok") return; // not finished yet: keep waiting, the focus re-read tries again
       // A failure is confirmed the same way: the callback consumes the Agent's pending record
-      // when it fails, so a record still there (or an unreadable status, or a connection)
-      // means the notice is made up or belongs to an earlier attempt.
+      // and then exchanges the code, so a record still there, an exchange still running (or an
+      // unreadable status, or a connection) means the notice is made up or belongs to an earlier
+      // attempt, and the wait goes on.
       // (An old grant still reading connected is a failed re-sign-in: the started sign-in is gone.)
-      if (!st || finished || st.pendingRegistration) return;
+      if (!st || finished || signInStillOpen(st)) return;
       awaiting.current = false;
       board?.clearPending(startedFor.current || s.id);
       if (startedReg.current === "cimd") setFailedCimd(true);
@@ -189,16 +218,44 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         }
       });
     }
-    const off = onSignInDone((d) => {
-      if (!mine(d.server) || !awaiting.current || checking.current) return;
+    // `at` is the sign-in the notice arrived for: a later start makes everything of it moot.
+    const check = (d: SignInDone, tries: number, at: number) => {
+      if (checking.current) {
+        queued.current = { d, attempt: at };
+        return;
+      }
       checking.current = true;
       void (async () => {
+        let again = false;
         try {
-          confirm(d, await reload());
+          const st = await reload();
+          if (!alive.current) return;
+          // A notice of an earlier sign-in decides nothing; one queued meanwhile is still checked.
+          if (at === attempt.current) {
+            confirm(d, st);
+            // A failure notice read while the Agent exchanges a code is not decided yet: the outcome
+            // may never be told again (the Control Plane can give up on the callback before the Agent
+            // has), so the status is read again. So is one whose read was superseded by a newer one
+            // (a focus re-read) or failed: that read decided nothing.
+            again = awaiting.current && d.outcome !== "ok" && (!st || st.exchanging === true) && tries > 0;
+          }
         } finally {
           checking.current = false;
         }
+        const next = queued.current;
+        queued.current = null;
+        if (next && awaiting.current && next.attempt === attempt.current) check(next.d, EXCHANGE_RECHECKS, next.attempt);
+        if (again) {
+          clearTimeout(recheck.current);
+          recheck.current = setTimeout(() => {
+            if (alive.current && awaiting.current && at === attempt.current) checkRef.current(d, tries - 1, at);
+          }, EXCHANGE_RECHECK_MS);
+        }
       })();
+    };
+    checkRef.current = check;
+    const off = onSignInDone((d) => {
+      if (mine(d.server) && awaiting.current) check(d, EXCHANGE_RECHECKS, attempt.current);
     });
     const wake = () => {
       if (awaiting.current && document.visibilityState !== "hidden") void reload();
@@ -360,6 +417,9 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           toast(tr("mcp.oauth_signin_failed", { msg: errDetail(r.error) }));
           return;
         }
+        attempt.current++;
+        clearTimeout(recheck.current);
+        queued.current = null;
         startedReg.current = r.registration;
         startedFor.current = s.id;
         startedWas.current = status;

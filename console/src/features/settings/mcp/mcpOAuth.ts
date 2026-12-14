@@ -63,6 +63,9 @@ export interface OAuthStatus {
   lastRefusal?: Refusal;
   // A sign-in begun and not finished (its 10 minutes): the DCR retry is offered when it is "cimd".
   pendingRegistration?: OAuthRegistration;
+  // A callback took the pending record and is still exchanging the code and storing the grant: the
+  // attempt is no longer pending, and has not failed either.
+  exchanging?: boolean;
 }
 
 type SignInStatus = Pick<OAuthStatus, "state" | "pendingRegistration" | "connectedAt" | "grantGeneration">;
@@ -76,6 +79,19 @@ export function signInFinished(st: SignInStatus | null | undefined, was?: SignIn
     ? st.grantGeneration !== was.grantGeneration
     : (st.connectedAt ?? 0) !== (was.connectedAt ?? 0);
 }
+
+// signInStillOpen: the Agent still holds a sign-in of this server, waiting for its callback or
+// exchanging its code. A failure notice is confirmed only when it does not, since a notice is a hint
+// that anyone can forge or that an earlier abandoned attempt can send late. Older Agents never say
+// "exchanging", and the exchange window then still reads as a failure.
+// A failure notice read while the Agent is exchanging the code is read again this often, this many
+// times: the Agent's exchange is bounded by its token requests (15 s each, at most two) and the
+// Control Plane's pin check.
+export const EXCHANGE_RECHECK_MS = 2000;
+export const EXCHANGE_RECHECKS = 30;
+
+export const signInStillOpen = (st: Pick<OAuthStatus, "pendingRegistration" | "exchanging">): boolean =>
+  !!st.pendingRegistration || st.exchanging === true;
 
 export const asRegistration = (v: unknown): OAuthRegistration | undefined =>
   OAUTH_REGISTRATIONS.find((r) => r === v);
@@ -102,6 +118,7 @@ export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
     groupLabel: typeof raw?.groupLabel === "string" && raw.groupLabel.trim() !== "" ? raw.groupLabel.trim() : undefined,
     lastRefusal: asRefusal(raw?.lastRefusal),
     pendingRegistration: asRegistration(raw?.pendingRegistration),
+    exchanging: raw?.exchanging === true,
   };
 }
 
