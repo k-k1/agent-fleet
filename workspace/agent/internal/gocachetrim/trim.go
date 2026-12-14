@@ -171,8 +171,12 @@ func isRegular(st unix.Stat_t) bool { return st.Mode&unix.S_IFMT == unix.S_IFREG
 // Nothing is reached by path after the cache directory is opened: the directory and each
 // two-hex-digit directory are opened with O_NOFOLLOW and every stat and unlink is relative to
 // those descriptors, so a path swapped for a link (to anywhere, including inside the cache)
-// cannot redirect a delete. One window is left: Go can refresh an entry's mtime between the
-// last check and the unlink. Go cannot be made to wait for this; the price is one rebuild.
+// cannot redirect a delete. The descriptors follow the directory if it is moved, so before every
+// unlink the resolved path must still name the opened directory: a move stops the pass at the
+// next entry rather than trimming the directory where it went. Two windows are left, between
+// that check or the last mtime check and the unlink: a move of the cache directory then costs
+// one entry, and Go refreshing the entry's mtime costs one rebuild. Neither mover can be made
+// to wait for this.
 func (g trimmer) pass() (res Result, trimmed, done bool) {
 	if !g.enabled() {
 		return res, false, true
@@ -244,6 +248,9 @@ func (g trimmer) pass() (res Result, trimmed, done bool) {
 		if g.beforeRemove != nil {
 			g.beforeRemove(e.rel())
 		}
+		if !stillAt(root, real) {
+			break // moved: what it holds is no longer the cache's to trim
+		}
 		// Go refreshes the mtime when it uses an entry, possibly after the survey: look again.
 		st, err := statNoFollow(e.dir, e.name)
 		if err != nil || !isRegular(st) || !time.Unix(st.Mtim.Unix()).Before(cutoff) {
@@ -265,6 +272,13 @@ func (g trimmer) pass() (res Result, trimmed, done bool) {
 	}
 	res.At = g.now().UTC().Format(time.RFC3339)
 	return res, res.Files > 0, done
+}
+
+// stillAt reports whether real still names the opened directory root.
+func stillAt(root *os.File, real string) bool {
+	var opened, now unix.Stat_t
+	return unix.Fstat(int(root.Fd()), &opened) == nil && unix.Lstat(real, &now) == nil &&
+		opened.Dev == now.Dev && opened.Ino == now.Ino
 }
 
 func isHex2(s string) bool {

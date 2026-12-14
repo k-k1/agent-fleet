@@ -31,6 +31,7 @@ package gradlecache
 // figure of the home breakdown.
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -138,10 +139,12 @@ func wrapperVersion(path string) (string, bool) {
 }
 
 // plan lists the children of dir whose name matches re and carries a version no
-// project pins. Links are never candidates: they are not ours to follow.
-func plan(dir, repos, home string, re *regexp.Regexp, versionOf func(name string) string) Plan {
-	ents, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
+// project pins. Links are never candidates: they are not ours to follow. The listing is read
+// from fsys, whose root is dir (os.DirFS, or an opened directory's os.Root.FS); dir names it in
+// Remove and in messages.
+func plan(fsys fs.FS, dir, repos, home string, re *regexp.Regexp, versionOf func(name string) string) Plan {
+	ents, err := fs.ReadDir(fsys, ".")
+	if errors.Is(err, fs.ErrNotExist) {
 		return Plan{}
 	}
 	if err != nil {
@@ -163,12 +166,12 @@ func plan(dir, repos, home string, re *regexp.Regexp, versionOf func(name string
 	return p
 }
 
-func PlanCaches(dir, repos, home string) Plan {
-	return plan(dir, repos, home, versionDirRe, func(n string) string { return n })
+func PlanCaches(fsys fs.FS, dir, repos, home string) Plan {
+	return plan(fsys, dir, repos, home, versionDirRe, func(n string) string { return n })
 }
 
-func PlanDists(dir, repos, home string) Plan {
-	return plan(dir, repos, home, distDirRe, func(n string) string { return distDirRe.FindStringSubmatch(n)[1] })
+func PlanDists(fsys fs.FS, dir, repos, home string) Plan {
+	return plan(fsys, dir, repos, home, distDirRe, func(n string) string { return distDirRe.FindStringSubmatch(n)[1] })
 }
 
 // ArgvRuns matches the gradle launcher, the wrapper script (`sh ./gradlew`) and the

@@ -476,3 +476,30 @@ func TestTrimFallsBackWhenOpenat2IsUnavailable(t *testing.T) {
 		t.Fatal("the fallback followed a swapped parent")
 	}
 }
+
+// A cache directory moved after it was opened is not trimmed where it went: the pass stops at
+// the next entry.
+func TestTrimStopsWhenTheOpenedDirectoryIsMoved(t *testing.T) {
+	now := time.Now()
+	day := 24 * time.Hour
+	dir := fakeGoCache(t, now, map[string]time.Duration{"ab/a-a": 9 * day, "cd/b-a": 8 * day, "ef/c-a": 7 * day})
+	moved := filepath.Join(filepath.Dir(dir), "moved")
+	g := trimmerFor(dir, now, 1000, 50000, true)
+	removals := 0
+	g.beforeRemove = func(string) {
+		if removals++; removals == 2 {
+			if err := os.Rename(dir, moved); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	res, trimmed, done := g.pass()
+	if !trimmed || res.Files != 1 || done {
+		t.Fatalf("pass = %+v trimmed=%v done=%v, want the one entry before the move and not done", res, trimmed, done)
+	}
+	for _, rel := range []string{"cd/b-a", "ef/c-a"} {
+		if !exists(filepath.Join(moved, rel)) {
+			t.Fatalf("%s was trimmed after the directory moved", rel)
+		}
+	}
+}

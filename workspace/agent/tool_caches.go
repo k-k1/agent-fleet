@@ -55,7 +55,7 @@ type toolCache struct {
 	noFollow bool
 	// plan, when set, makes the row partial: only what it lists is sized and removed, and
 	// the directory itself and the rest of it stay (internal/gradlecache).
-	plan func(dir string) gradlecache.Plan
+	plan func(fsys fs.FS, dir string) gradlecache.Plan
 }
 
 // isSymlink reports whether p's last element is a symlink.
@@ -381,10 +381,10 @@ func measureToolCaches(now time.Time) *toolCacheUsage {
 		}
 		row := toolCacheRow{Name: c.Name, Busy: cacheUsers(c), usagePlace: placeOf(dir)}
 		if c.plan != nil {
-			p := c.plan(dir)
+			p := c.plan(os.DirFS(dir), dir)
 			row.Skipped = p.Skipped
 			var trunc bool
-			row.Bytes, row.Files, trunc = measureGradlePlan(p)
+			row.Bytes, row.Files, trunc = measureGradlePlan(p, walkSize)
 			u.Truncated = u.Truncated || trunc
 		} else {
 			budget := toolCacheMaxEntries
@@ -439,8 +439,12 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 	case c.plan != nil:
 		defer root.Close()
 		beforeCacheList()
-		p := c.plan(real)
-		// The plan was read by path: empty or skipped, it may be another directory's.
+		p := c.plan(root.FS(), real)
+		bytes, files, _ = measureGradlePlan(p, func(d string, budget *int) (int64, int) {
+			return walkSizeIn(root, filepath.Base(d), budget)
+		})
+		afterCacheList()
+		// The plan is the opened directory's, but that directory may have been moved meanwhile.
 		if !cacheStillAt(root, real) {
 			writeCacheChanged(w, c.Name)
 			return
@@ -454,7 +458,7 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "cache_in_use", c.Name+" is in use by pid "+joinInts(pids))
 			return
 		}
-		bytes, files, err = emptyGradlePlan(root, real, p)
+		err = emptyGradlePlan(root, real, p)
 	default:
 		defer root.Close()
 		bytes, files, err = emptyOpened(root, real)
@@ -489,13 +493,16 @@ var (
 	errCacheMoved          = errors.New("cache directory changed while it was being checked")
 )
 
-// Test seams: before a cache directory is resolved, between its check and its open, before the
-// opened one is read by path (size walk, Gradle plan), and before each removal.
+// Test seams: before a cache directory is resolved, between its check and its open, around the
+// reading of the opened one (size walk, Gradle plan), before each top-level removal and before
+// each unlink inside one.
 var (
 	beforeCacheResolve = func() {}
 	beforeCacheOpen    = func() {}
 	beforeCacheList    = func() {}
+	afterCacheList     = func() {}
 	beforeCacheRemove  = func() {}
+	beforeCacheUnlink  = func() {}
 )
 
 // openCacheDir resolves dir once, checks that resolution against ~/spaces and opens the very
@@ -550,24 +557,44 @@ func openCacheDir(dir string, noFollow bool) (root *os.Root, real string, err er
 
 // cacheStillAt reports whether real still names the opened directory, away from ~/spaces. An
 // open directory can be moved, into ~/spaces too, and must not be emptied where it went. Asked
-// before each removal, so a move during a long one stops it at the next entry.
+// before each top-level removal; inside one, removeIn asks the cheaper openedStillAt.
 func cacheStillAt(root *os.Root, real string) bool {
+	return openedStillAt(root, real) && !overlapsSpaces(real)
+}
+
+// openedStillAt is cacheStillAt's identity half: two stats, cheap enough to ask before every
+// unlink. A move of the opened directory, into ~/spaces or elsewhere, is what it catches.
+func openedStillAt(root *os.Root, real string) bool {
 	opened, err := root.Stat(".")
 	if err != nil {
 		return false
 	}
 	now, err := os.Lstat(real)
-	return err == nil && os.SameFile(opened, now) && !overlapsSpaces(real)
+	return err == nil && os.SameFile(opened, now)
+}
+
+// removeIn removes name inside the opened cache directory and stops at the first unlink after
+// that directory has moved, so a move during a long removal leaves the rest where it went.
+func removeIn(root *os.Root, real, name string) error {
+	err := rmtree.RemoveAllInChecked(root, name, func() bool {
+		beforeCacheUnlink()
+		return openedStillAt(root, real)
+	})
+	if errors.Is(err, rmtree.ErrStopped) {
+		return errCacheMoved
+	}
+	return err
 }
 
 // emptyOpened removes everything inside the opened cache directory and reports what it held.
-// Nothing is removed by path: real feeds the size walk and cacheStillAt.
+// Nothing is read or removed by path: real only feeds cacheStillAt.
 func emptyOpened(root *os.Root, real string) (bytes int64, files int, err error) {
 	beforeCacheList()
 	budget := toolCacheMaxEntries
-	bytes, files = walkSize(real, &budget)
+	bytes, files = walkSizeIn(root, ".", &budget)
 	ents, err := fs.ReadDir(root.FS(), ".")
-	// Also with nothing to remove: the size just walked may be another directory's.
+	afterCacheList()
+	// Also with nothing to remove: what was measured is no longer the cache if it moved.
 	if !cacheStillAt(root, real) {
 		return 0, 0, errCacheMoved
 	}
@@ -579,7 +606,9 @@ func emptyOpened(root *os.Root, real string) (bytes int64, files int, err error)
 		if !cacheStillAt(root, real) {
 			return bytes, files, errCacheMoved
 		}
-		if rerr := rmtree.RemoveAllIn(root, e.Name()); rerr != nil && err == nil {
+		if rerr := removeIn(root, real, e.Name()); errors.Is(rerr, errCacheMoved) {
+			return bytes, files, rerr
+		} else if rerr != nil && err == nil {
 			err = rerr
 		}
 	}
@@ -600,45 +629,46 @@ func joinInts(xs []int) string {
 
 // --- Gradle rows (internal/gradlecache decides what no project pins) ---
 
-func planGradleCaches(dir string) gradlecache.Plan {
-	return gradlecache.PlanCaches(dir, gitx.ReposRoot(), homeDir())
+func planGradleCaches(fsys fs.FS, dir string) gradlecache.Plan {
+	return gradlecache.PlanCaches(fsys, dir, gitx.ReposRoot(), homeDir())
 }
 
-func planGradleDists(dir string) gradlecache.Plan {
-	return gradlecache.PlanDists(dir, gitx.ReposRoot(), homeDir())
+func planGradleDists(fsys fs.FS, dir string) gradlecache.Plan {
+	return gradlecache.PlanDists(fsys, dir, gitx.ReposRoot(), homeDir())
 }
 
 func argvRunsGradle(argv []string) bool { return gradlecache.ArgvRuns(argv) }
 
-// measureGradlePlan sizes what the plan would remove.
-func measureGradlePlan(p gradlecache.Plan) (bytes int64, files int, truncated bool) {
+// measureGradlePlan sizes what the plan would remove with size: walkSize for the survey,
+// walkSizeIn for the directory a DELETE opened.
+func measureGradlePlan(p gradlecache.Plan, size func(dir string, budget *int) (int64, int)) (bytes int64, files int, truncated bool) {
 	budget := toolCacheMaxEntries
 	for _, d := range p.Remove {
-		b, f := walkSize(d, &budget)
+		b, f := size(d, &budget)
 		bytes, files = bytes+b, files+f
 	}
 	return bytes, files, budget <= 0
 }
 
 // emptyGradlePlan removes the planned directories, children of root by name, re-checking each
-// is still a real directory (not swapped for a link since the plan was made). The plan was read
-// by path, so cacheStillAt also keeps another directory's plan off root.
-func emptyGradlePlan(root *os.Root, real string, p gradlecache.Plan) (bytes int64, files int, err error) {
-	bytes, files, _ = measureGradlePlan(p)
+// is still a real directory (not swapped for a link since the plan was made).
+func emptyGradlePlan(root *os.Root, real string, p gradlecache.Plan) (err error) {
 	for _, d := range p.Remove {
 		beforeCacheRemove()
 		if !cacheStillAt(root, real) {
-			return 0, 0, errCacheMoved
+			return errCacheMoved
 		}
 		name := filepath.Base(d)
 		if fi, lerr := root.Lstat(name); lerr != nil || !fi.IsDir() {
 			continue
 		}
-		if rerr := rmtree.RemoveAllIn(root, name); rerr != nil && err == nil {
+		if rerr := removeIn(root, real, name); errors.Is(rerr, errCacheMoved) {
+			return rerr
+		} else if rerr != nil && err == nil {
 			err = rerr
 		}
 	}
-	return bytes, files, err
+	return err
 }
 
 // goBuildCacheDir is where the go-build row lives, for the automatic trim. "" (no trim) when
