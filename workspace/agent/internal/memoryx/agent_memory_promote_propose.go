@@ -512,9 +512,13 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 	hooksDir := strings.TrimSuffix(hook, "/pre-commit")
 	paths := map[string]string{"clone": clone, "tmp": tmp, "hooks": hooksDir, "root": root, "home": home}
 	// pre-commit may itself be a link to a script anywhere, which the hook's directory does not
-	// cover and `realpath "$0"` names.
-	if li, err := os.Lstat(hook); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		if target, err := filepath.EvalSymlinks(hook); err == nil {
+	// cover: `realpath "$0"` names the script, `readlink "$0"` the link's own text. An absolute text
+	// is scrubbed along with what it resolves to.
+	if target, err := os.Readlink(hook); err == nil {
+		if !filepath.IsAbs(target) {
+			target, err = filepath.EvalSymlinks(hook)
+		}
+		if err == nil {
 			paths["hook"] = target
 		}
 	}

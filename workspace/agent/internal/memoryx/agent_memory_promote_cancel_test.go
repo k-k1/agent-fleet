@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memorypromote"
 )
 
 // promoteHangShim stands in for git and hangs on the Nth command line holding $PROMOTE_HANG,
@@ -57,7 +59,14 @@ func promoteCancelAt(t *testing.T, pattern string, nth int, call func(context.Co
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- call(ctx) }()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- call(ctx)
+	}()
+	// A failure must not leave the call running into the next subtest; the shim's sleep bounds
+	// the wait.
+	t.Cleanup(func() { cancel(); <-finished })
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if b, _ := os.ReadFile(hung); len(b) > 0 {
 			break
@@ -84,8 +93,9 @@ func promoteCancelAt(t *testing.T, pattern string, nth int, call func(context.Co
 // A request that ends during the candidate selection stops the git process it is waiting for, in
 // every stage of the selection, and the proposal slot is free again.
 func TestAgentMemoryPromoteSelectionStopsWithTheRequest(t *testing.T) {
-	_, a, b := promoteRepo(t)
-	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	clone, a, b := promoteRepo(t)
+	agentMemLintOrigin(t, clone, map[string]string{"scripts/env.sh": "promoteFixtureMode=1\n"})
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh", "promoteFixtureMode")
 	promoteConfirm(t, "release-steps", 1, a, b)
 	promoteHangGit(t)
 	req := agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"}
@@ -101,6 +111,7 @@ func TestAgentMemoryPromoteSelectionStopsWithTheRequest(t *testing.T) {
 		{"opening the repository", "--git-common-dir", 1},
 		{"the lint path check", "ls-tree -r --name-only", 1},
 		{"the anchor check", "ls-tree -r --name-only", 2},
+		{"the symbol search", "grep -h -o -w -F", 1},
 		{"the default branch check", "symbolic-ref", 2},
 		{"the history's head", "rev-parse --verify --quiet " + memoryBranch, 1},
 		{"the history log", "--diff-filter=AM", 1},
@@ -133,6 +144,29 @@ func TestAgentMemoryPromoteSelectionStopsWithTheRequest(t *testing.T) {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
 	})
+}
+
+// A history read that runs out of its own time, the request still alive, holds the memory as
+// unread: it says nothing about whether the memory was published or changed.
+func TestAgentMemoryPromoteHistoryReadTimedOut(t *testing.T) {
+	_, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	promoteHangGit(t)
+	old := agentMemPromoteGitTimeout
+	agentMemPromoteGitTimeout = 3 * time.Second
+	t.Cleanup(func() { agentMemPromoteGitTimeout = old })
+	for _, pattern := range []string{"rev-parse --verify --quiet " + memoryBranch, "--diff-filter=AM", "cat-file blob"} {
+		t.Setenv("PROMOTE_HANG", pattern)
+		t.Setenv("PROMOTE_NTH", "1")
+		t.Setenv("PROMOTE_COUNT", filepath.Join(t.TempDir(), "count"))
+		t.Setenv("PROMOTE_HUNG", filepath.Join(t.TempDir(), "hung"))
+		w := promoteGet(t, "project="+a.Project.ID)
+		want := memorypromote.RuleUnpublished + "=" + agentMemPromoteUnread
+		if got := strings.Join(promoteHeldRules(w, "release-steps"), ";"); got != want {
+			t.Errorf("%s timed out: %q, candidates %v", pattern, got, promoteNames(w))
+		}
+	}
 }
 
 // Every read of the repository reader stops with the context it was opened with.
@@ -191,8 +225,16 @@ func TestAgentMemoryPromoteProposalScrubsALinkedHook(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		script := filepath.Join(dir, "scan.sh")
-		if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"refused by $(realpath \"$0\")\" >&2\nexit 1\n"), 0o755); err != nil {
+		// The link names the script through a linked directory, as a "current" release link does, so
+		// its own text and its resolved form differ.
+		script := filepath.Join(dir, "current", "scan.sh")
+		if err := os.MkdirAll(filepath.Join(dir, "v1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("v1", filepath.Join(dir, "current")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"refused by $(realpath \"$0\") via $(readlink \"$0\")\" >&2\nexit 1\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(link); err != nil {
@@ -202,7 +244,7 @@ func TestAgentMemoryPromoteProposalScrubsALinkedHook(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
-		if code != http.StatusOK || w.Scans.PreCommit.Output != "refused by <hook>" || strings.Contains(raw, "private-layout") {
+		if code != http.StatusOK || w.Scans.PreCommit.Output != "refused by <hook> via <hook>" || strings.Contains(raw, "private-layout") {
 			t.Fatalf("%s: %d %s", dir, code, raw)
 		}
 	}

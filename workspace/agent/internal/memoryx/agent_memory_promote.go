@@ -103,10 +103,18 @@ func agentMemPromoteDefaultKnownCtx(ctx context.Context, repo memorylint.Repo, r
 	return err == nil && strings.TrimSpace(string(out)) == "refs/remotes/"+ref
 }
 
+// agentMemPromoteGitTimeout bounds one git process of the history check. A variable so a test can
+// shorten it.
+var agentMemPromoteGitTimeout = agentMemLintGitTimeout
+
+// agentMemPromoteUnread is the detail of a memory whose history read failed or ran out of time:
+// that is not evidence that it was never published or differs from what was.
+const agentMemPromoteUnread = "the history could not be read"
+
 // agentMemPromoteGit reads the store's history straight from its bare repository. memoryGit is
 // not used: it creates the staging directory it runs in, and this list writes nothing.
 func agentMemPromoteGit(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, agentMemLintGitTimeout)
+	ctx, cancel := context.WithTimeout(ctx, agentMemPromoteGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + memoryRepoDir()}, args...)...)
 	for _, e := range os.Environ() {
@@ -120,16 +128,22 @@ func agentMemPromoteGit(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 // agentMemPromoteHead is the commit of the store's history, read under agentMemMu so that it
-// matches the files read under the same lock; "" when there is no history.
-func agentMemPromoteHead(ctx context.Context) string {
+// matches the files read under the same lock; "" when there is no history. An error means git
+// could not say which.
+func agentMemPromoteHead(ctx context.Context) (string, error) {
 	if _, err := os.Stat(memoryRepoDir()); err != nil {
-		return ""
+		return "", nil
 	}
 	out, err := agentMemPromoteGit(ctx, "rev-parse", "--verify", "--quiet", memoryBranch+"^{commit}")
-	if err != nil {
-		return ""
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		// Exit 1 is --verify's "no such branch".
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
 }
 
 // agentMemPromoteSnap is what the history check of one memory needs, taken under the lock.
@@ -157,7 +171,7 @@ func agentMemPromoteHistory(ctx context.Context, head string, s agentMemPromoteS
 	out, err := agentMemPromoteGit(ctx, "log", "-n", strconv.Itoa(agentMemPromoteHistoryMax+1), "--no-renames", "--diff-filter=AM",
 		"--format=%H %cI", head, "--", path)
 	if err != nil {
-		return time.Time{}, unpublished("the history could not be read")
+		return time.Time{}, unpublished(agentMemPromoteUnread)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	commit, stamp, _ := strings.Cut(lines[0], " ")
@@ -165,10 +179,13 @@ func agentMemPromoteHistory(ctx context.Context, head string, s agentMemPromoteS
 		return time.Time{}, unpublished("no published change")
 	}
 	if at, err = time.Parse(time.RFC3339, stamp); err != nil {
-		return time.Time{}, unpublished("the history could not be read")
+		return time.Time{}, unpublished(agentMemPromoteUnread)
 	}
 	blob, err := agentMemPromoteGit(ctx, "cat-file", "blob", commit+":"+path)
-	if err != nil || !bytes.Equal(blob, s.file) {
+	if err != nil {
+		return at, unpublished(agentMemPromoteUnread)
+	}
+	if !bytes.Equal(blob, s.file) {
 		return at, unpublished("the file differs from its last published change")
 	}
 	// Back through every published change that carries the current revision number (a pin or a
@@ -179,7 +196,7 @@ func agentMemPromoteHistory(ctx context.Context, head string, s agentMemPromoteS
 		prev, _, _ := strings.Cut(ln, " ")
 		pb, err := agentMemPromoteGit(ctx, "cat-file", "blob", prev+":"+path)
 		if err != nil {
-			return at, unpublished("the history could not be read")
+			return at, unpublished(agentMemPromoteUnread)
 		}
 		pe, ok := agentMemParse(pb)
 		switch {
@@ -333,14 +350,19 @@ func agentMemPromoteCandidatesRepo(ctx context.Context, project string, quietDay
 		mems = append(mems, m)
 	}
 	head := ""
+	var headErr error
 	if len(snaps) > 0 {
-		head = agentMemPromoteHead(ctx)
+		head, headErr = agentMemPromoteHead(ctx)
 	}
 	agentMemMu.RUnlock()
 
 	for _, s := range snaps {
-		at, miss := agentMemPromoteHistory(ctx, head, s)
 		m := &mems[s.idx]
+		if headErr != nil {
+			m.Also = append(m.Also, memorypromote.Miss{Rule: memorypromote.RuleUnpublished, Detail: agentMemPromoteUnread})
+			continue
+		}
+		at, miss := agentMemPromoteHistory(ctx, head, s)
 		m.Also = append(m.Also, miss...)
 		if at.After(m.Updated) {
 			m.Updated = at
