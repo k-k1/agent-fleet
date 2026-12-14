@@ -1,6 +1,7 @@
 package branchpr
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -119,7 +120,7 @@ type bbHit struct {
 	head string
 }
 
-func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+func (b *bitbucket) fetch(ctx context.Context, auth string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 	out, failed := map[Key]*PR{}, map[Key]bool{}
 	byRepo := map[string][]Key{}
 	var repos []string
@@ -132,10 +133,10 @@ func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, t
 	// detail reads what a list does not carry: the head commit's builds and the conflict state.
 	detail := func(repo string, h bbHit) *PR {
 		if h.pr.State == "open" && h.head != "" {
-			r := b.checksFull(auth, repo, h.pr.Number, h.head)
+			r := b.checksFull(ctx, auth, repo, h.pr.Number, h.head)
 			h.pr.Checks, h.pr.FailingChecks, h.pr.ChecksPending, h.pr.ChecksDigest = r.state, r.failing, r.pending, r.digest
 			h.pr.ChecksCount, h.pr.ChecksCount.ReadFailed = r.count, r.readFailed
-			conflict, known := b.conflictKnown(auth, repo, h.pr.Number, h.head)
+			conflict, known := b.conflictKnown(ctx, auth, repo, h.pr.Number, h.head)
 			h.pr.Conflict = conflict
 			// Mergeable is said only from a read: a failed one falls back to "no conflict" for the
 			// chip, which must not become "mergeable" for a ready-to-merge notice.
@@ -157,7 +158,7 @@ func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, t
 				ks = append(ks, k)
 				continue
 			}
-			h, ok, wait, err := b.pull(auth, repo, k.Number)
+			h, ok, wait, err := b.pull(ctx, auth, repo, k.Number)
 			switch {
 			case err != nil && wait > 0:
 				return nil, nil, wait, err
@@ -170,7 +171,7 @@ func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, t
 		if len(ks) == 0 {
 			continue // asked by number only: the main branch matters to branch keys alone
 		}
-		main, wait, err := b.mainBranch(auth, repo)
+		main, wait, err := b.mainBranch(ctx, auth, repo)
 		if errors.Is(err, errNotVisible) {
 			continue // no PR for any of its branches
 		}
@@ -192,7 +193,7 @@ func (b *bitbucket) fetch(auth string, keys []Key) (map[Key]*PR, map[Key]bool, t
 			n := min(len(branches), bitbucketBranchesPerCall)
 			chunk := branches[:n]
 			branches = branches[n:]
-			got, bad, wait, err := b.pulls(auth, repo, chunk)
+			got, bad, wait, err := b.pulls(ctx, auth, repo, chunk)
 			if err != nil {
 				return nil, nil, wait, err
 			}
@@ -212,7 +213,7 @@ func markFailed(failed map[Key]bool, keys []Key) {
 }
 
 // mainBranch is repo's main branch, from a cache held for bitbucketMainTTL.
-func (b *bitbucket) mainBranch(auth, repo string) (string, time.Duration, error) {
+func (b *bitbucket) mainBranch(ctx context.Context, auth, repo string) (string, time.Duration, error) {
 	now := time.Now()
 	b.mu.Lock()
 	e, ok := b.main[repo]
@@ -220,7 +221,7 @@ func (b *bitbucket) mainBranch(auth, repo string) (string, time.Duration, error)
 	if ok && now.Sub(e.at) < bitbucketMainTTL {
 		return e.name, 0, nil
 	}
-	body, wait, err := b.get(auth, repoPath(repo)+"?fields=mainbranch.name")
+	body, wait, err := b.get(ctx, auth, repoPath(repo)+"?fields=mainbranch.name")
 	if err != nil {
 		return "", wait, err
 	}
@@ -256,7 +257,7 @@ func (b *bitbucket) mainBranch(auth, repo string) (string, time.Duration, error)
 // which a single odd branch name causes and which would otherwise fail its nine neighbours on
 // every refresh; and a full page, past which a branch's PR may lie, so that "absent" would read
 // as "no PR" for a settledTTL.
-func (b *bitbucket) pulls(auth, repo string, keys []Key) (map[Key]bbHit, []Key, time.Duration, error) {
+func (b *bitbucket) pulls(ctx context.Context, auth, repo string, keys []Key) (map[Key]bbHit, []Key, time.Duration, error) {
 	params := url.Values{
 		"q":       {bitbucketFilter(keys)},
 		"sort":    {"-created_on"},
@@ -264,12 +265,12 @@ func (b *bitbucket) pulls(auth, repo string, keys []Key) (map[Key]bbHit, []Key, 
 		// A PR object carries its whole description; only the row's columns are asked for.
 		"fields": {"values." + strings.Join(bbPullFields, ",values.")},
 	}
-	body, wait, err := b.get(auth, repoPath(repo)+"/pullrequests?"+params.Encode())
+	body, wait, err := b.get(ctx, auth, repoPath(repo)+"/pullrequests?"+params.Encode())
 	switch {
 	case errors.Is(err, errNotVisible):
 		return nil, nil, 0, nil
 	case errors.Is(err, errBadFilter) && len(keys) > 1:
-		return b.oneByOne(auth, repo, keys)
+		return b.oneByOne(ctx, auth, repo, keys)
 	case errors.Is(err, errBadFilter):
 		return nil, nil, 0, nil // a name Bitbucket's filter cannot take has no PR to show
 	case err != nil && wait > 0:
@@ -290,7 +291,7 @@ func (b *bitbucket) pulls(auth, repo string, keys []Key) (map[Key]bbHit, []Key, 
 			rest = append(rest, k)
 		}
 	}
-	more, failed, wait, err := b.oneByOne(auth, repo, rest)
+	more, failed, wait, err := b.oneByOne(ctx, auth, repo, rest)
 	if err != nil {
 		return nil, nil, wait, err
 	}
@@ -302,8 +303,8 @@ func (b *bitbucket) pulls(auth, repo string, keys []Key) (map[Key]bbHit, []Key, 
 
 // pull reads one PR of repo by number. ok is false when there is none to show: the repository or
 // the PR is not visible, or its state is one the row does not know.
-func (b *bitbucket) pull(auth, repo string, number int) (h bbHit, ok bool, wait time.Duration, err error) {
-	body, wait, err := b.get(auth, fmt.Sprintf("%s/pullrequests/%d?fields=%s", repoPath(repo), number,
+func (b *bitbucket) pull(ctx context.Context, auth, repo string, number int) (h bbHit, ok bool, wait time.Duration, err error) {
+	body, wait, err := b.get(ctx, auth, fmt.Sprintf("%s/pullrequests/%d?fields=%s", repoPath(repo), number,
 		url.QueryEscape(strings.Join(bbPullFields, ","))))
 	if errors.Is(err, errNotVisible) {
 		return bbHit{}, false, 0, nil
@@ -321,11 +322,11 @@ func (b *bitbucket) pull(auth, repo string, number int) (h bbHit, ok bool, wait 
 	return v.hit(), true, 0, nil
 }
 
-func (b *bitbucket) oneByOne(auth, repo string, keys []Key) (map[Key]bbHit, []Key, time.Duration, error) {
+func (b *bitbucket) oneByOne(ctx context.Context, auth, repo string, keys []Key) (map[Key]bbHit, []Key, time.Duration, error) {
 	got := map[Key]bbHit{}
 	var failed []Key
 	for _, k := range keys {
-		one, bad, wait, err := b.pulls(auth, repo, []Key{k})
+		one, bad, wait, err := b.pulls(ctx, auth, repo, []Key{k})
 		if err != nil {
 			return nil, nil, wait, err
 		}
@@ -345,17 +346,17 @@ func (b *bitbucket) oneByOne(auth, repo string, keys []Key) (map[Key]bbHit, []Ke
 // the PR's list is read instead and only the statuses whose commit link starts with that hash are
 // folded: one more call, never a stale verdict.
 func (b *bitbucket) checks(auth, repo string, pr int, head string) (string, []Check, bool) {
-	r := b.checksFull(auth, repo, pr, head)
+	r := b.checksFull(context.Background(), auth, repo, pr, head)
 	return r.state, r.failing, r.pending
 }
 
 // checksFull is checks with the fingerprint of the statuses it folded.
-func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
+func (b *bitbucket) checksFull(ctx context.Context, auth, repo string, pr int, head string) rollup {
 	if !isHex(head) {
 		return rollup{}
 	}
 	// A failed call is no observation: readFailed tells it from a commit with no status at all.
-	pages, more, broke, err := b.statusPages(auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
+	pages, more, broke, err := b.statusPages(ctx, auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
 		repoPath(repo), head, bitbucketPageLen))
 	if err == nil {
 		r := rollupPages(pages, "", more)
@@ -365,7 +366,7 @@ func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
 	if !errors.Is(err, errNotVisible) {
 		return rollup{readFailed: true}
 	}
-	pages, more, broke, err = b.statusPages(auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
+	pages, more, broke, err = b.statusPages(ctx, auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
 		repoPath(repo), pr, bitbucketPageLen))
 	if err != nil {
 		return rollup{readFailed: true}
@@ -383,9 +384,9 @@ const bitbucketStatusPages = 4
 // reports statuses left unread: past the bound, or behind a next link that is not this API's.
 // A failed later page is the same: what it held is unknown. broke says it was a failed call, not
 // the bound: the watch row then keeps its last view instead of showing a partial one.
-func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more, broke bool, err error) {
+func (b *bitbucket) statusPages(ctx context.Context, auth, path string) (pages [][]byte, more, broke bool, err error) {
 	for {
-		body, _, err := b.get(auth, path)
+		body, _, err := b.get(ctx, auth, path)
 		if err != nil {
 			if len(pages) == 0 {
 				return nil, false, false, err
@@ -415,14 +416,14 @@ func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more, broke 
 // revspec; any file listed is a conflict. Not the diffstat: since Bitbucket removed its merge
 // preview (2026-09-04) a diffstat is the topic diff and never reports "merge conflict".
 func (b *bitbucket) conflict(auth, repo string, pr int, head string) bool {
-	c, _ := b.conflictKnown(auth, repo, pr, head)
+	c, _ := b.conflictKnown(context.Background(), auth, repo, pr, head)
 	return c
 }
 
 // conflictKnown is conflict, and whether the answer comes from a read of this head (false: the
 // fallback). A PR the watch engine reads (Cache.Fetch) is re-read after
 // bitbucketWatchedConflictTTL instead of bitbucketConflictTTL.
-func (b *bitbucket) conflictKnown(auth, repo string, pr int, head string) (bool, bool) {
+func (b *bitbucket) conflictKnown(ctx context.Context, auth, repo string, pr int, head string) (bool, bool) {
 	// One spelling per PR: a session's origin may carry capitals, a watch's subject does not.
 	repo = strings.ToLower(repo)
 	id := repo + "#" + strconv.Itoa(pr)
@@ -443,7 +444,12 @@ func (b *bitbucket) conflictKnown(auth, repo string, pr int, head string) (bool,
 		return e.conflict, !e.at.IsZero() && !e.failed
 	}
 	held := same && e.conflict
-	conflict, err := b.readConflict(auth, repo, pr)
+	conflict, err := b.readConflict(ctx, auth, repo, pr)
+	if err != nil && ctx.Err() != nil {
+		// The caller's deadline says nothing about Bitbucket: recording it would leave the state
+		// unread for a whole TTL.
+		return held, false
+	}
 	next := conflictEntry{head: head, conflict: conflict, at: now, asked: now}
 	if err != nil {
 		// A failed read waits out the TTL too, keeping what it falls back to: retried on every
@@ -615,8 +621,8 @@ func bitbucketState(s string) (string, bool) {
 
 // readConflict asks Bitbucket whether PR pr of repo has files in conflict. An answer that does
 // not read is a failed read, not "no conflict".
-func (b *bitbucket) readConflict(auth, repo string, pr int) (bool, error) {
-	body, _, err := b.get(auth, fmt.Sprintf("%s/pullrequests/%d/conflicts", repoPath(repo), pr))
+func (b *bitbucket) readConflict(ctx context.Context, auth, repo string, pr int) (bool, error) {
+	body, _, err := b.get(ctx, auth, fmt.Sprintf("%s/pullrequests/%d/conflicts", repoPath(repo), pr))
 	if err != nil {
 		return false, err
 	}
@@ -732,8 +738,8 @@ func repoPath(repo string) string {
 
 // get performs one GET. A non-zero wait comes with an error that holds the whole provider off
 // (the rate limit, a refused scope); any other error is about this one call.
-func (b *bitbucket) get(auth, path string) ([]byte, time.Duration, error) {
-	req, err := http.NewRequest("GET", b.c.Endpoint+path, nil)
+func (b *bitbucket) get(ctx context.Context, auth, path string) ([]byte, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", b.c.Endpoint+path, nil)
 	if err != nil {
 		return nil, 0, err
 	}
