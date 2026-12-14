@@ -725,7 +725,7 @@ export const sessions = {
   "launch.codex_project_model": "このプロジェクトの .codex/config.toml で {model} が指定されています。モデルがデフォルトのままなら、このモデルで起動します。",
   "launch.codex_project_model_effort": "このプロジェクトの .codex/config.toml で {model}（推論レベル {effort}）が指定されています。デフォルトのままなら、この値で起動します。",
   "launch.codex_project_effort": "このプロジェクトの .codex/config.toml で推論レベル {effort} が指定されています。ここで別の推論レベルを選ばなければ、この値で起動します。",
-  "launch.codex_project_as_fetched": "起動時にリモートからブランチを更新できない場合は、ローカルにある内容の違うプロジェクト設定が使われます。",
+  "launch.codex_project_as_fetched": "起動時にリモートからブランチを更新できない場合は、モデルや推論レベルが変わることがあります。",
   "launch.codex_unknown_profile": "Codex の設定に `profile` があります。現在の Codex は対応していないため、どのモデルで起動するかはここでは分かりません。",
   "launch.codex_unknown_project": "この起動先ではプロジェクトの Codex 設定を解決できないため、どのモデルで起動するかはここでは分かりません。",
   "launch.codex_saved_settings": "Codex の設定を開く",

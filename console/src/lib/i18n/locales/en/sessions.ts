@@ -715,7 +715,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.codex_project_model": "This project's .codex/config.toml sets {model}. Left on Default, the session starts with it.",
   "launch.codex_project_model_effort": "This project's .codex/config.toml sets {model} at reasoning level {effort}. Left on Default, the session starts with them.",
   "launch.codex_project_effort": "This project's .codex/config.toml sets reasoning level {effort}. The session starts with it unless you choose another here.",
-  "launch.codex_project_as_fetched": "If the branch can't be updated from its remote at launch, the local copy's project settings apply, and they differ.",
+  "launch.codex_project_as_fetched": "If the branch can't be updated from its remote at launch, the model or reasoning level may differ.",
   "launch.codex_unknown_profile": "Codex's configuration sets `profile`, which Codex no longer supports, so which model starts can't be told here.",
   "launch.codex_unknown_project": "The project's Codex configuration can't be resolved for this location, so which model starts can't be told here.",
   "launch.codex_saved_settings": "Open Codex settings",

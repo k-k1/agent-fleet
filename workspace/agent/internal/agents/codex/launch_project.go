@@ -381,10 +381,16 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 		if local = resolve("refs/heads/" + ref); local != "" {
 			return ahead(local, resolve(ref+"@{upstream}")), local, nil
 		}
-		if remote := guessRemote(git, resolve, ref); remote != "" {
-			return remote, remote, nil
+		// `git worktree add` guesses a remote only for a name that resolves to no commit: a
+		// same-named tag wins over the remote branch.
+		commit = resolve(ref)
+		if commit == "" {
+			commit = guessRemote(git, resolve, ref)
 		}
-		return "", "", errUnresolvable
+		if commit == "" {
+			return "", "", errUnresolvable
+		}
+		return commit, commit, nil
 	}
 	start, name := ref, ref
 	if ref == "" {

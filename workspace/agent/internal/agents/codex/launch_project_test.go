@@ -368,6 +368,18 @@ func TestLaunchDefaultsGuessesTheRemoteAsWorktreeAddDoes(t *testing.T) {
 	want(t, wt(), "other", "", "")
 	gitIn(t, repo, "config", "checkout.defaultRemote", "origin")
 	want(t, wt(), "main", "", "")
+
+	// A tag of the same name is a commit of its own, so git guesses no remote at all.
+	commitFile(t, repo, ".codex/config.toml", "model = 'tagged'\n")
+	gitIn(t, repo, "tag", "feat")
+	gitIn(t, repo, "reset", "-q", "--hard", "HEAD~1")
+	want(t, wt(), "tagged", "", "")
+	// Against the command the create runs.
+	added := filepath.Join(t.TempDir(), "added")
+	gitIn(t, repo, "worktree", "add", "-q", added, "feat")
+	if b, err := os.ReadFile(filepath.Join(added, ".codex", "config.toml")); err != nil || string(b) != "model = 'tagged'\n" {
+		t.Fatalf("git worktree add checked out %q, %v", b, err)
+	}
 }
 
 // A blob a partial clone left on the remote is not fetched for a preview.
