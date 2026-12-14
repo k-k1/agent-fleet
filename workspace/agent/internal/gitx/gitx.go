@@ -55,10 +55,16 @@ func Run(dir string, args ...string) (string, error) { return runEnv(dir, nil, a
 
 // runEnv is Run with env appended to git's environment (a later entry wins).
 func runEnv(dir string, env []string, args ...string) (string, error) {
+	s, err := runRaw(dir, env, args...)
+	return strings.TrimSpace(s), err
+}
+
+// runRaw is runEnv with stdout as git printed it, for output in which white space at
+// either end belongs to a value.
+func runRaw(dir string, env []string, args ...string) (string, error) {
 	cmd := Cmd(dir, args...)
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.Output()
-	s := strings.TrimSpace(string(out))
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -67,7 +73,7 @@ func runEnv(dir string, env []string, args ...string) (string, error) {
 			}
 		}
 	}
-	return s, err
+	return string(out), err
 }
 
 // refOutput is runEnv for output that ends in a ref name: only the final newline is

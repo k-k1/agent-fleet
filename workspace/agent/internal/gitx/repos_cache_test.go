@@ -473,12 +473,19 @@ func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
 // after the fingerprint was taken. restore puts the plain PATH back.
 func onUpstreamLookup(t *testing.T, script string) (restore func()) {
 	t.Helper()
+	return onGitCall(t, "*--symbolic-full-name*", script)
+}
+
+// onGitCall runs script just before each git whose arguments match the shell pattern.
+// restore puts the plain PATH back.
+func onGitCall(t *testing.T, pattern, script string) (restore func()) {
+	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim := t.TempDir()
-	body := "#!/bin/sh\ncase \"$*\" in *--symbolic-full-name*) " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
+	body := "#!/bin/sh\ncase \"$*\" in " + pattern + ") " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -573,6 +580,209 @@ func TestRepoCacheRetriesAfterAMomentaryFileFault(t *testing.T) {
 				t.Errorf("integration did not recover: %+v", i)
 			}
 		})
+	}
+}
+
+// Git reads a config include that is not there as empty. A mapping asked for during such a
+// moment says "no upstream", and must not be kept under the signatures of the healthy files.
+func TestRepoCacheForgetsAMappingReadWithoutItsInclude(t *testing.T) {
+	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
+	const back = away + `; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`
+	for _, tc := range []struct {
+		name, fault   string
+		global, stays bool // where the include is declared; whether it is still away afterwards
+		// links, "name>target" under the include's directory, lead from the declared path to
+		// the file; swapped is what goes away, the file itself when empty.
+		links             []string
+		declared, swapped string
+	}{
+		{name: "local include still away after Git", fault: away, stays: true},
+		{name: "local include back before Git returns", fault: back},
+		{name: "global include back before Git returns", fault: back, global: true},
+		{name: "link to the include", fault: back,
+			links: []string{"link.cfg>real/tracking.cfg"}, declared: "link.cfg", swapped: "link.cfg"},
+		{name: "link in the middle of a chain", fault: back,
+			links: []string{"link.cfg>middle.cfg", "middle.cfg>real/tracking.cfg"}, declared: "link.cfg", swapped: "middle.cfg"},
+		{name: "linked directory of the include", fault: back,
+			links: []string{"settings>real"}, declared: "settings/tracking.cfg", swapped: "settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "real", "tracking.cfg")
+			writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+			for _, link := range tc.links {
+				name, target, _ := strings.Cut(link, ">")
+				if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declared, swapped := file, file
+			if tc.declared != "" {
+				declared, swapped = filepath.Join(dir, tc.declared), filepath.Join(dir, tc.swapped)
+			}
+			mustGit(t, d, "config", "--remove-section", "branch.main")
+			if tc.global {
+				writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+declared+"\n")
+				f.global = globalConfigPaths()
+			} else {
+				mustGit(t, d, "config", "include.path", declared)
+			}
+			other := childCommit(t, d)
+			t.Setenv("AF_TEST_FILE", swapped)
+			c := newTestCache()
+			restore := onGitCall(t, "*for-each-ref*'%(upstream)'*", tc.fault)
+			c.inspect(d, f.global)
+			restore()
+			if tc.stays {
+				if err := os.Rename(swapped+".away", swapped); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.global {
+				f.global = globalConfigPaths() // the next request
+			}
+			if i := c.integration(wt, d, "main", f.global); i.TargetBranch != "origin/main" || i.Relation != "same" {
+				t.Fatalf("integration with the include back = %+v", i)
+			}
+			before := count()
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm integration started %d Git processes, want 0", n)
+			}
+			// A mapping kept as "no upstream" leaves the upstream's ref unwatched.
+			mustGit(t, d, "update-ref", "refs/remotes/origin/main", other)
+			if i := c.integration(wt, d, "main", f.global); i.TargetUnique != 1 {
+				t.Errorf("integration after the upstream moved = %+v, want 1 commit behind", i)
+			}
+		})
+	}
+}
+
+// A link gone before the links are listed is not among them: the files are checked between
+// that listing and Git.
+func TestRepoCacheChecksTheFilesBeforeAskingForAMapping(t *testing.T) {
+	f := newCacheFixture(t)
+	d := f.copyDir
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "tracking.cfg"), filepath.Join(dir, "link.cfg")
+	writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, d, "config", "--remove-section", "branch.main")
+	var fp fingerprint
+	fp.add(link)
+	if err := os.Rename(link, link+".away"); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, d, "config", "include.path", link)
+	t.Setenv("AF_TEST_FILE", link)
+	onGitCall(t, "*for-each-ref*", `"$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`)
+	c := newTestCache()
+	if _, ok := c.mappedRefsFingerprint(nil, d, f.global, fp, filepath.Join(d, ".git"), "refs/heads/main", true); ok {
+		t.Error("a mapping was accepted with a watched file missing when Git was asked")
+	}
+}
+
+// Links past the cap cannot be compared, so no mapping is accepted over them.
+func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
+	f := newCacheFixture(t)
+	d := f.copyDir
+	for _, tc := range []struct {
+		links int
+		want  bool
+	}{{4, true}, {maxWatchedLinks + 1, false}} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "file")
+		writeFile(t, file, "")
+		var fp fingerprint
+		for i := range tc.links {
+			link := filepath.Join(dir, fmt.Sprintf("link%d", i))
+			if err := os.Symlink(file, link); err != nil {
+				t.Fatal(err)
+			}
+			fp.add(link)
+		}
+		_, ok := newTestCache().mappedRefsFingerprint(nil, d, f.global, fp, filepath.Join(d, ".git"), "refs/heads/main", true)
+		if ok != tc.want {
+			t.Errorf("%d links: mapping accepted = %t, want %t", tc.links, ok, tc.want)
+		}
+	}
+}
+
+// The global config is re-checked before a status is kept, and that sees a file that went
+// away for the one `git status` and came back.
+func TestRepoCacheForgetsAStatusReadWithoutItsGlobalInclude(t *testing.T) {
+	f := newCacheFixture(t)
+	d := f.copyDir
+	file := filepath.Join(t.TempDir(), "tracking.cfg")
+	writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+	mustGit(t, d, "config", "--remove-section", "branch.main")
+	writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+file+"\n")
+	g := globalConfigPaths()
+	mustGit(t, d, "update-ref", "refs/remotes/origin/main", childCommit(t, d))
+	t.Setenv("AF_TEST_FILE", file)
+	c := newTestCache()
+	restore := onGitCall(t, "*--porcelain=v2*",
+		`mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`)
+	if st, _ := c.inspect(d, g); st.Behind != 0 {
+		t.Fatalf("the fault did not change the status: %+v", st)
+	}
+	restore()
+	if st, _ := c.inspect(d, g); st.Behind != 1 {
+		t.Errorf("status with the include back = %+v, want 1 commit behind", st)
+	}
+}
+
+// childCommit makes a commit on top of HEAD without moving any ref.
+func childCommit(t *testing.T, d string) string {
+	t.Helper()
+	oid, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+		"commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return oid
+}
+
+// A remote branch ending in a Unicode space does not take the name without it: a rename to
+// that name must not be refused.
+func TestBranchNameStatusKeepsAUnicodeSpace(t *testing.T) {
+	f := newCacheFixture(t)
+	mustGit(t, f.copyDir, "update-ref", "refs/remotes/origin/draft ", "HEAD")
+	if local, remote := BranchNameStatus(f.copyDir, "draft"); local || remote {
+		t.Errorf("draft: local %t, remote %t, want neither", local, remote)
+	}
+	if _, remote := BranchNameStatus(f.copyDir, "draft "); !remote {
+		t.Error("the remote branch ending in U+00A0 was not found under its own name")
+	}
+}
+
+// With no upstream and a clean tree, "# branch.head" is the last line git status prints.
+func TestRepoListKeepsAUnicodeSpaceEndingTheStatusOutput(t *testing.T) {
+	const branch = "draft\u00a0"
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(ReposRoot(), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	mustGit(t, d, "checkout", "-b", branch)
+	WorkingCopyID(d)
+	WorkingCopyID(wt)
+	repos := []Repo{{Name: "copy", Path: d}, {Name: "copy@wt", Path: wt}}
+	fillGitFacts(newTestCache(), repos, []int{0, 1}, f.global)
+	if repos[0].Branch != branch || repos[0].Dirty {
+		t.Fatalf("parent = %q (dirty %t), want the clean branch %q", repos[0].Branch, repos[0].Dirty, branch)
+	}
+	if i := repos[1].Integration; i == nil || i.TargetUpstream || i.TargetBranch != branch {
+		t.Errorf("integration = %+v, want the parent HEAD comparison labelled %q", i, branch)
 	}
 }
 

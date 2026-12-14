@@ -86,6 +86,19 @@ func (a fileSig) equal(b fileSig) bool {
 		a.fi.Size() == b.fi.Size() && a.fi.Mode() == b.fi.Mode()
 }
 
+// untouched is equal plus the change time. A file moved or chmodded away and back has
+// every field equal compares, but not the change time.
+func (a fileSig) untouched(b fileSig) bool {
+	return a.equal(b) && (a.fi == nil || changeTime(a.fi) == changeTime(b.fi))
+}
+
+func changeTime(fi os.FileInfo) syscall.Timespec {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Ctim
+	}
+	return syscall.Timespec{}
+}
+
 // fingerprint is the list of files (paths) and their signatures. Paths are part of it: the
 // current branch or its upstream changing names the file to watch differently.
 type fingerprint struct {
@@ -126,6 +139,89 @@ func (a fingerprint) equal(b fingerprint) bool {
 	return true
 }
 
+// current reports whether every file f watches has been left alone since f was taken.
+// Git reads a missing config include as empty and exits 0, so an answer from Git is only
+// remembered when this holds after it ran.
+func (f fingerprint) current() bool {
+	for i, p := range f.paths {
+		fi, err := os.Stat(p)
+		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || !(fileSig{fi: fi}).untouched(f.sigs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// linkSigs holds the symbolic links met on the way to watched files. os.Stat looks through
+// them, so a link swapped away and back leaves the file's own signature alone.
+type linkSigs map[string]fileSig
+
+// maxWatchedLinks bounds the links listed for one lookup, which also ends the walk of
+// links that point at each other.
+const maxWatchedLinks = 64
+
+// linksTo lists the links on the way to paths. ok=false when some link may have been left
+// out: a partial list would let that one be swapped unseen.
+func linksTo(paths []string) (l linkSigs, ok bool) {
+	l = linkSigs{}
+	for _, p := range paths {
+		if !l.walk(p) {
+			return nil, false
+		}
+	}
+	return l, true
+}
+
+// walk records every link among path's components, and among those of their targets. The
+// path is never cleaned: ".." after a link resolves from the link's target.
+func (l linkSigs) walk(path string) bool {
+	for i := 1; i <= len(path); i++ {
+		if i < len(path) && path[i] != '/' {
+			continue
+		}
+		prefix := path[:i]
+		fi, err := os.Lstat(prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a watched file that is absent
+		}
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		if _, seen := l[prefix]; seen {
+			continue
+		}
+		if len(l) >= maxWatchedLinks {
+			return false
+		}
+		l[prefix] = fileSig{fi: fi}
+		target, err := os.Readlink(prefix)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			dir, _ := filepath.Split(prefix)
+			target = dir + target
+		}
+		if !l.walk(target) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l linkSigs) current() bool {
+	for p, sig := range l {
+		fi, err := os.Lstat(p)
+		if err != nil || !(fileSig{fi: fi}).untouched(sig) {
+			return false
+		}
+	}
+	return true
+}
+
 // gitGlobals holds the shared config fingerprint for one listing. When the global
 // config can supply tracking settings, Git must resolve the upstream in each copy.
 type gitGlobals struct {
@@ -148,15 +244,7 @@ func (g gitGlobals) done() {
 }
 
 // configCurrent checks that Git ran with the config whose include graph we read.
-func (g gitGlobals) configCurrent() bool {
-	for i, p := range g.fp.paths {
-		fi, err := os.Stat(p)
-		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || !(fileSig{fi: fi}).equal(g.fp.sigs[i]) {
-			return false
-		}
-	}
-	return true
-}
+func (g gitGlobals) configCurrent() bool { return g.fp.current() }
 
 // globalConfigPaths reads the global git configs once per request. The caller must call done
 // on the result after its last git has run. url.<base>.insteadOf
@@ -389,9 +477,18 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
+		// The links are listed before the files are checked: one already swapped away
+		// fails that check, so a single swap cannot fall between the two.
+		links, listed := linksTo(fp.paths)
+		if !listed || !fp.current() {
+			release()
+			return fp, false
+		}
 		out, err := refOutput(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
 		release()
-		if err != nil || !global.configCurrent() {
+		// The mapping outlives this request, so the local config and its includes are
+		// checked as well as the global ones: fp holds both.
+		if err != nil || !fp.current() || !links.current() {
 			return fp, false
 		}
 		up, found := strings.CutPrefix(out, refName+"\x00")
