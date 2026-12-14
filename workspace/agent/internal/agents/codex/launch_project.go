@@ -508,20 +508,19 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	if name == "" || !hasOrigin {
 		return local, local, nil, nil
 	}
-	// The pull goes to origin's tip, whatever the refspecs say. A fetch records that tip in the
-	// ref git tracks the branch with. A ref left at the standard location is older than it, or,
-	// where git tracks another or none, possibly the newer record.
+	// The pull goes to origin's tip, whatever the refspecs say, and a fetch records that tip in the
+	// ref git tracks the branch with.
 	if !fullRefspecs(git, "origin") {
 		return "", "", nil, errUnresolvable
 	}
 	standard := "refs/remotes/origin/" + name
 	tracked := trackedRef(git, "origin", name)
 	commit = ahead(local, resolve(tracked))
+	// Tracked elsewhere or nowhere, what the pull reaches is less certain (a tag of origin's that
+	// was never fetched can win the name): staying put and a ref left at the standard location
+	// have to agree with it.
 	if tracked != standard {
-		left := ahead(local, resolve(standard))
-		if _, err := git("merge-base", "--is-ancestor", left, commit); err != nil {
-			others = append(others, left)
-		}
+		others = append(others, local, ahead(local, resolve(standard)))
 	}
 	// The pull takes a bare name for a tag before a branch, where origin has that tag too.
 	if tag := resolve("refs/tags/" + name); tag != "" {

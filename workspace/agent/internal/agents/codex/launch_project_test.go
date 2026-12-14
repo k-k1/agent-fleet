@@ -494,7 +494,8 @@ func TestLaunchDefaultsTrustOfTheNewWorktreeFolder(t *testing.T) {
 }
 
 // With a custom fetch refspec, a ref left at the standard location may be old or may be the only
-// record of origin's tip: what is named has to be what the create's own commands check out.
+// record of origin's tip: a new branch is named only where every candidate agrees, and an existing
+// one as worktree add takes it.
 func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
 	launchHome(t)
 	const cfg = ".codex/config.toml"
@@ -574,8 +575,9 @@ func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
 		// newModel is what the preview says for a new branch from main; "" = it cannot tell.
 		newModel string
 	}{
-		"mapped elsewhere":  {[]string{"+refs/heads/*:refs/remotes/mirror/*"}, "mapped"},
-		"one branch mapped": {[]string{"+refs/heads/main:refs/remotes/mirror/main"}, "mapped"},
+		// The local base, the leftover and the recorded tip pin three models.
+		"mapped elsewhere":  {[]string{"+refs/heads/*:refs/remotes/mirror/*"}, ""},
+		"one branch mapped": {[]string{"+refs/heads/main:refs/remotes/mirror/main"}, ""},
 		// The leftover is past the local base and nothing says whether origin moved on.
 		"other branch only": {[]string{"+refs/heads/other:refs/remotes/origin/other"}, ""},
 		// Git still tracks an excluded branch at the glob's ref: as old as the last pull, like
@@ -606,8 +608,7 @@ func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
 		})
 	}
 
-	// A leftover older than the recorded tip says nothing, and one behind the local base is never
-	// reached.
+	// A leftover behind the local base is never reached.
 	gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
 	gitIn(t, repo, "config", "--add", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "main~0")
@@ -671,6 +672,34 @@ func TestLaunchDefaultsPullThatTheStandardRefDoesNotShow(t *testing.T) {
 	if got := pulled("release"); got != "base" {
 		t.Fatalf("the create checks out %q for a tag and a branch of one name", got)
 	}
+
+	// A tag only origin has is not seen here, and the pull takes it too: the branch's recorded tip
+	// is not enough to name from.
+	gitIn(t, origin, "branch", "late", "refs/tags/release")
+	gitIn(t, origin, "tag", "late", "refs/tags/release")
+	gitIn(t, repo, "branch", "-q", "late", "refs/tags/release")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/late", "refs/tags/release")
+	gitIn(t, origin, "checkout", "-q", "late")
+	commitFile(t, origin, cfg, "model = 'late-branch'\n")
+	gitIn(t, origin, "checkout", "-q", "main")
+	gitIn(t, repo, "config", "remote.origin.tagOpt", "--no-tags")
+	specs("+refs/heads/*:refs/remotes/mirror/*")
+	want(t, wt("late"), "", "", unknownProject)
+	if got := pulled("late"); got != "base" {
+		t.Fatalf("the create checks out %q for a tag only origin has", got)
+	}
+
+	// Both recorded refs past the local base are not enough either: the pull can stay behind them.
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/late", "refs/remotes/mirror/late")
+	want(t, wt("late"), "", "", unknownProject)
+
+	// A custom mapping whose candidates agree is still named.
+	gitIn(t, origin, "commit", "-q", "--allow-empty", "-m", "same pin")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "main~0")
+	specs("+refs/heads/*:refs/remotes/mirror/*")
+	gitIn(t, repo, "update-ref", "refs/heads/main", "refs/remotes/mirror/main")
+	gitIn(t, repo, "reset", "-q", "--hard")
+	want(t, wt("main"), "moved", "", "")
 
 	// A short source fetches main to mirror/, which git's tracking lookup does not say.
 	specs("main:refs/remotes/mirror/main")
