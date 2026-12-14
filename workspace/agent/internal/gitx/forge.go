@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -612,7 +613,17 @@ func forgeKindsReset() {
 	forgeKinds.Lock()
 	forgeKinds.loaded = false
 	forgeKinds.Unlock()
+	forgeGen.Add(1)
 }
+
+// forgeGen counts forge connection changes in this process.
+var forgeGen atomic.Uint64
+
+// ForgeGeneration changes whenever a forge connection is saved or removed. A cache of anything
+// derived from the connections (an origin's forge, a host's PR answers and holds) that records it
+// is stale once it moves: a changed base URL reclassifies origins, and a replaced token must not
+// wait out the old one's hold.
+func ForgeGeneration() uint64 { return forgeGen.Load() }
 
 // ForgeKindsChanged is forgeKindsReset for the connection handlers outside this package.
 func ForgeKindsChanged() { forgeKindsReset() }

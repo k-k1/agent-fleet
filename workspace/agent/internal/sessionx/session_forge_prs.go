@@ -12,17 +12,24 @@ import (
 )
 
 // The PR caches of the connected forges (GitLab, Gitea / Forgejo), one per credential host, made
-// on the first row that asks. A cache whose host is later disconnected answers nothing on its next
-// refresh and is kept: rows on that host still name it, and it costs a map entry.
+// on the first row that asks. A forge connection saved or removed anywhere starts every host on a
+// new cache (gitx.ForgeGeneration): the old one's answers were read under another base URL or
+// token, and its hold (a rejected token, a refused scope) belongs to the credential just
+// replaced. A refresh still running on the old cache lands there and is dropped with it.
 var forgePRs struct {
 	sync.Mutex
-	m map[string]*branchpr.Cache
+	gen uint64
+	m   map[string]*branchpr.Cache
 }
 
 func forgePRCache(host string) *branchpr.Cache {
 	host = strings.ToLower(host)
+	gen := gitx.ForgeGeneration()
 	forgePRs.Lock()
 	defer forgePRs.Unlock()
+	if forgePRs.gen != gen {
+		forgePRs.gen, forgePRs.m = gen, nil
+	}
 	if c := forgePRs.m[host]; c != nil {
 		return c
 	}

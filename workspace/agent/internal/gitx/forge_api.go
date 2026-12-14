@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,29 +20,26 @@ import (
 // to the base URL, so a forge served under a sub-path still yields "group/sub/proj"; an origin on
 // the forge's host but outside its sub-path is not the forge's.
 func ForgeRepoOf(origin string) (kind, host, repo string) {
-	u := SSHToHTTPS(strings.TrimSpace(origin))
-	rest, ok := strings.CutPrefix(u, "https://")
-	if !ok {
+	u, err := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
 		return "", "", ""
 	}
-	hostport, path, _ := strings.Cut(rest, "/")
-	if i := strings.LastIndexByte(hostport, '@'); i >= 0 {
-		hostport = hostport[i+1:] // userinfo a clone URL may carry
-	}
-	hostport = strings.TrimSuffix(strings.ToLower(hostport), ":443")
+	hostport := strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
 	site := forgeSiteOf(hostport)
 	if site.kind == "" {
 		return "", "", ""
 	}
-	_, basePath, _ := strings.Cut(strings.TrimPrefix(site.base, "https://"), "/")
-	if basePath != "" {
-		var ok bool
-		if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
-			return "", "", ""
+	// The escaped path, so an encoded slash or dot never turns into a path segment.
+	path := strings.TrimPrefix(u.EscapedPath(), "/")
+	if b, err := url.Parse(site.base); err == nil {
+		if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
+			var ok bool
+			if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
+				return "", "", ""
+			}
 		}
-	}
-	if q := strings.IndexAny(path, "?#"); q >= 0 {
-		path = path[:q]
+	} else {
+		return "", "", ""
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	if !ValidForgeRepo(site.kind, path) {

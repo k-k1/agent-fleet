@@ -37,6 +37,11 @@ func TestForgeRepoOf(t *testing.T) {
 		{"https://vcs.example.net/g/../r.git", "", "", ""},
 		{"http://vcs.example.net/g/r.git", "", "", ""},
 		{"https://github.com/o/r.git", "", "", ""},
+		{"https://user:p%40ss@vcs.example.net/g/r.git", "gitlab", "vcs.example.net", "g/r"},
+		{"https://vcs.example.net/g/r.git#frag", "gitlab", "vcs.example.net", "g/r"},
+		{"https://vcs.example.net/g%2Fx/r.git", "", "", ""},
+		{"https://vcs.example.net/g/%2E%2E/r.git", "", "", ""},
+		{"https://vcs.example.net:8443/g/r.git", "", "", ""},
 	}
 	for _, c := range cases {
 		k, h, r := ForgeRepoOf(c.origin)
@@ -72,5 +77,35 @@ func TestForgeConnFor(t *testing.T) {
 		if _, err := ForgeConnFor(h); !errors.Is(err, ErrForgeNotConnected) {
 			t.Errorf("ForgeConnFor(%q) = %v, want ErrForgeNotConnected", h, err)
 		}
+	}
+}
+
+// Saving or removing a forge connection moves the generation that caches derived from the
+// connections compare against, and reclassifies an origin under the new base URL.
+func TestForgeGenerationMovesOnChange(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	set := func(base string) {
+		t.Helper()
+		if err := secrets.Update(func(s *secrets.Data) error {
+			s.Git["code.example.org"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: base, Token: "fake-pat"}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ForgeKindsChanged()
+	}
+	t.Cleanup(forgeKindsReset)
+	set("https://code.example.org/old")
+	g := ForgeGeneration()
+	if _, _, r := ForgeRepoOf("https://code.example.org/old/o/r.git"); r != "o/r" {
+		t.Fatalf("under /old: %q", r)
+	}
+	set("https://code.example.org/new")
+	if ForgeGeneration() == g {
+		t.Fatal("a changed connection left the generation")
+	}
+	if _, _, r := ForgeRepoOf("https://code.example.org/old/o/r.git"); r != "" {
+		t.Fatalf("the old base URL still classifies: %q", r)
 	}
 }

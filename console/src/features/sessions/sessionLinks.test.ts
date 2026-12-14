@@ -47,6 +47,15 @@ describe("sessionLinks", () => {
     expect(forgePRURL("javascript:alert(1)//o/r/pulls/3", "gitea")).toBeNull();
     expect(forgePRURL("https://gt.example/o/r/pulls/3", "github")).toBeNull();
     expect(forgePRURL("https://gt.example/o/r/pulls/3", "constructor")).toBeNull();
+    // A base path the browser percent-encodes passes; an encoded slash, backslash or dot does not.
+    expect(forgePRURL("https://gt.example/my%20forge/o/r/pulls/3", "gitea")).toBe("https://gt.example/my%20forge/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/ギット/o/r/pulls/3", "gitea")).toBe("https://gt.example/%E3%82%AE%E3%83%83%E3%83%88/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/a%2Fb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%2fb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%5Cb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%2Eb/o/r/pulls/3", "gitea")).toBeNull();
+    // URL resolves an encoded dot-dot segment itself: the link is the resolved path.
+    expect(forgePRURL("https://gt.example/x/%2E%2E/o/r/pulls/3", "gitea")).toBe("https://gt.example/o/r/pulls/3");
     // A row's PR: by provider when the Agent named one, else by host.
     expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3", provider: "gitea" })).toBe("https://gt.example/o/r/pulls/3");
     expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3" })).toBeNull();
@@ -148,6 +157,13 @@ describe("prsAllMerged (#3131)", () => {
     expect(prsAllMerged({ links: [pr("o/r#2", "reviewing", "merged")] })).toBe(false);
     expect(prsAllMerged({ links: [{ provider: "jira", key: "P-1", role: "working" } as never] })).toBe(false);
     expect(prsAllMerged({})).toBe(false);
+  });
+
+  it("is blocked by a forge's open PR on the row, as by GitHub's", () => {
+    const links = [pr("o/r#1", "working", "merged")];
+    const forge = (state: string) => ({ number: 4, state, url: "https://gl.example/g/r/-/merge_requests/4", provider: "gitlab" }) as never;
+    expect(prsAllMerged({ links, pr: forge("open") })).toBe(false);
+    expect(prsAllMerged({ links, pr: forge("merged") })).toBe(true);
   });
 
   it("lets the branch's PR on the row block, never prove a merge", () => {

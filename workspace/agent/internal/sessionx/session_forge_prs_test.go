@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -63,5 +64,38 @@ func TestPRLinkKeyIgnoresForgePRs(t *testing.T) {
 		if p, k, ok := prLinkKey(&branchpr.PR{Number: 1, URL: u, Provider: "gitlab"}); ok {
 			t.Errorf("prLinkKey(%s) = %q %q", u, p, k)
 		}
+	}
+}
+
+// A forge connection saved or removed reclassifies every origin and starts every host on a new PR
+// cache, so neither answers nor a hold read under the old base URL or token outlive it.
+func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
+	resetOriginCache(t)
+	t.Cleanup(gitx.ForgeKindsChanged)
+	reads := 0
+	originsOf = func(dirs []string) map[string]string {
+		reads++
+		return map[string]string{"/w": "https://github.com/o/r.git"}
+	}
+	now := time.Now()
+	warmOrigins([]string{"/w"}, now)
+	warmOrigins([]string{"/w"}, now)
+	if reads != 1 {
+		t.Fatalf("read the origin %d times before a change, want 1", reads)
+	}
+	c := forgePRCache("Forge.example")
+	if forgePRCache("forge.example") != c {
+		t.Fatal("one host, two caches")
+	}
+	gitx.ForgeKindsChanged()
+	if _, ok := freshOrigin("/w", now); ok {
+		t.Fatal("an origin classified before the change is still fresh")
+	}
+	warmOrigins([]string{"/w"}, now)
+	if reads != 2 {
+		t.Fatalf("read the origin %d times after a change, want 2", reads)
+	}
+	if forgePRCache("forge.example") == c {
+		t.Fatal("the host kept its cache across a connection change")
 	}
 }

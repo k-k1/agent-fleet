@@ -10,10 +10,12 @@ import (
 )
 
 // forgeStub answers GET paths (query included, as sent) from a table; anything else is a 404.
+// header adds response headers per path; codes answers a path with that status instead.
 type forgeStub struct {
 	mu     sync.Mutex
 	routes map[string]string
 	header map[string]http.Header
+	codes  map[string]int
 	status int // non-zero: every call answers this
 	asked  []string
 	auth   []string
@@ -32,6 +34,10 @@ func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.status)
 		return
 	}
+	if c := f.codes[p]; c != 0 {
+		w.WriteHeader(c)
+		return
+	}
 	body, ok := f.routes[p]
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
@@ -41,6 +47,18 @@ func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header()[k] = v
 	}
 	_, _ = w.Write([]byte(body))
+}
+
+func (f *forgeStub) count(substr string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.asked {
+		if strings.Contains(p, substr) {
+			n++
+		}
+	}
+	return n
 }
 
 func newForgeCache(t *testing.T, kind string, stub *forgeStub) *Cache {
@@ -54,38 +72,48 @@ func newForgeCache(t *testing.T, kind string, stub *forgeStub) *Cache {
 	if kind == "gitea" {
 		api = "/api/v1"
 	}
-	base := srv.URL + "/sub"
-	site := ForgeSite{Kind: kind, BaseURL: "https://forge.example:8443/sub", APIBase: base + api, Client: srv.Client(),
+	site := ForgeSite{Kind: kind, BaseURL: "https://forge.example:8443/sub", APIBase: srv.URL + "/sub" + api, Client: srv.Client(),
 		Authorize: func(r *http.Request) { r.Header.Set("PRIVATE-TOKEN", "pat") }}
 	c := NewForge("forge.example:8443", func() (ForgeSite, error) { return site, nil })
 	c.Async = func(f func()) { f() }
 	return c
 }
 
+func nextLink() http.Header {
+	return http.Header{"Link": {`<https://x/next>; rel="next",<https://x/last>; rel="last"`}}
+}
+
 const glBase = "/sub/api/v4/projects/grp%2Fsub%2Fproj"
+
+func glList(branch string) string {
+	return glBase + "/merge_requests?order_by=created_at&per_page=100&sort=desc&source_branch=" + branch + "&state=all&with_merge_status_recheck=true"
+}
 
 func TestForgeGitLabBranchMR(t *testing.T) {
 	stub := &forgeStub{routes: map[string]string{
-		glBase + "/merge_requests?order_by=created_at&per_page=20&sort=desc&source_branch=feat%2Fa&state=all": `[
+		glList("feat%2Fa"): `[
 			{"id":900,"iid":8,"project_id":1,"source_project_id":2,"title":"fork","state":"opened","source_branch":"feat/a","sha":"aaaa"},
-			{"id":901,"iid":7,"project_id":1,"source_project_id":1,"title":"Fix A","state":"opened","draft":true,"source_branch":"feat/a",
-			 "sha":"c0ffee","has_conflicts":false,"detailed_merge_status":"not_approved"}]`,
-		glBase + "/repository/commits/c0ffee/statuses?per_page=100&page=1": `[
-			{"name":"lint","status":"failed","allow_failure":true,"target_url":"https://ci/lint"},
-			{"name":"test","status":"failed","target_url":"https://ci/test","finished_at":"t1"},
+			{"id":901,"iid":7,"project_id":1,"source_project_id":1,"title":"Fix A","state":"opened","source_branch":"feat/a","sha":"c0ffee"}]`,
+		// The MR itself carries the head pipeline and the fresh merge status.
+		glBase + "/merge_requests/7": `{"id":901,"iid":7,"project_id":1,"source_project_id":1,"title":"Fix A","state":"opened","draft":true,
+			"source_branch":"feat/a","sha":"c0ffee","detailed_merge_status":"not_approved","head_pipeline":{"id":55,"status":"failed"}}`,
+		glBase + "/pipelines/55/jobs?per_page=100&page=1": `[
+			{"name":"lint","status":"failed","allow_failure":true,"web_url":"https://ci/lint"},
+			{"name":"test","status":"failed","web_url":"https://ci/test","finished_at":"t1"},
 			{"name":"build","status":"running"},
-			{"name":"deploy","status":"manual"}]`,
-		glBase + "/merge_requests?order_by=created_at&per_page=20&sort=desc&source_branch=old&state=all": `[
+			{"name":"optional","status":"manual","allow_failure":true}]`,
+		glList("old"): `[
 			{"id":800,"iid":3,"project_id":1,"source_project_id":1,"title":"Old","state":"merged","source_branch":"old","sha":"bbbb","merged_at":"2026-12-01T00:00:00Z"}]`,
-		glBase + "/merge_requests?order_by=created_at&per_page=20&sort=desc&source_branch=none&state=all": `[]`,
+		glList("none"): `[]`,
 	}}
 	c := newForgeCache(t, "gitlab", stub)
 	a := Key{Repo: "grp/sub/proj", Branch: "feat/a"}
 	old := Key{Repo: "grp/sub/proj", Branch: "old"}
 	none := Key{Repo: "grp/sub/proj", Branch: "none"}
-	c.Lookup([]Key{a, old, none}, time.Now())
-	got := c.Lookup([]Key{a, old, none}, time.Now())
-
+	got, err := c.Fetch(t.Context(), []Key{a, old, none})
+	if err != nil {
+		t.Fatal(err)
+	}
 	pr := got[a]
 	if pr == nil {
 		t.Fatalf("no PR for feat/a; asked %v", stub.asked)
@@ -103,7 +131,7 @@ func TestForgeGitLabBranchMR(t *testing.T) {
 	if pr.ChecksCount != (ChecksCount{Total: 3, Failed: 1, Pending: 1, Complete: true}) || pr.ChecksDigest == "" {
 		t.Fatalf("count = %+v digest %q", pr.ChecksCount, pr.ChecksDigest)
 	}
-	if pr.ReviewDecision != "REVIEW_REQUIRED" || pr.Mergeable != "MERGEABLE" || pr.Conflict || pr.Ready() {
+	if pr.ReviewDecision != "REVIEW_REQUIRED" || pr.Mergeable != "BLOCKED" || pr.Conflict || pr.Ready() {
 		t.Fatalf("merge facts = %q %q conflict=%v", pr.ReviewDecision, pr.Mergeable, pr.Conflict)
 	}
 	if o := got[old]; o == nil || o.State != "merged" || o.ClosedAt != "2026-12-01T00:00:00Z" || o.Checks != "" {
@@ -117,34 +145,83 @@ func TestForgeGitLabBranchMR(t *testing.T) {
 			t.Fatalf("auth %q", a)
 		}
 	}
-	// A merged MR costs no status read.
-	for _, p := range stub.asked {
-		if strings.Contains(p, "/commits/bbbb/") {
-			t.Fatalf("read statuses of a merged MR: %s", p)
+	// A merged MR costs neither a detail read nor a pipeline read.
+	if n := stub.count("/merge_requests/3"); n != 0 {
+		t.Fatalf("read a merged MR's detail %d times", n)
+	}
+}
+
+// The head pipeline is the verdict: an older pipeline of the same commit that failed never counts,
+// and a manual job that blocks it keeps it from being green.
+func TestForgeGitLabHeadPipelineIsTheVerdict(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":61,"status":"success"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"test","status":"success"}]`,
+		glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":62,"status":"manual"}}`,
+		glBase + "/pipelines/62/jobs?per_page=100&page=1": `[{"name":"test","status":"success"},{"name":"deploy","status":"manual","allow_failure":false}]`,
+		glBase + "/merge_requests/8": `{"id":908,"iid":8,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc3",
+			"has_conflicts":true,"detailed_merge_status":"conflict"}`,
+		glBase + "/merge_requests/9": `{"id":909,"iid":9,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc4",
+			"detailed_merge_status":"requested_changes","head_pipeline":{"id":63,"status":"success"}}`,
+		// Jobs that cannot be read leave the pipeline's verdict.
+		glBase + "/pipelines/63/jobs?per_page=100&page=1": `not json`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := func(n int) Key { return Key{Repo: "grp/sub/proj", Number: n} }
+	got, err := c.Fetch(t.Context(), []Key{k(5), k(6), k(8), k(9)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k(5)]; p == nil || p.Checks != "success" || p.Mergeable != "MERGEABLE" || !p.Ready() {
+		t.Fatalf("5 = %+v", p)
+	}
+	if p := got[k(6)]; p == nil || p.Checks != "pending" || !p.ChecksPending || p.ChecksCount.Pending != 1 || p.Ready() {
+		t.Fatalf("6 = %+v", p)
+	}
+	if p := got[k(8)]; p == nil || !p.Conflict || p.Mergeable != "CONFLICTING" || p.Checks != "" || p.ChecksDigest != "" {
+		t.Fatalf("8 = %+v", p)
+	}
+	if p := got[k(9)]; p == nil || !p.ChangesRequested || p.ReviewDecision != "CHANGES_REQUESTED" || p.Checks != "success" || !p.ChecksCount.ReadFailed {
+		t.Fatalf("9 = %+v", p)
+	}
+	if stub.count("/statuses") != 0 {
+		t.Fatalf("read commit statuses, which mix every pipeline of the commit: %v", stub.asked)
+	}
+}
+
+func TestForgeGitLabMergeStatusMapping(t *testing.T) {
+	for status, want := range map[string]string{
+		"mergeable": "MERGEABLE", "conflict": "CONFLICTING", "checking": "UNKNOWN", "unchecked": "UNKNOWN", "": "UNKNOWN",
+		"need_rebase": "BLOCKED", "discussions_not_resolved": "BLOCKED", "ci_must_pass": "BLOCKED", "draft_status": "BLOCKED",
+		"not_approved": "BLOCKED", "blocked_status": "BLOCKED",
+	} {
+		if got := gitlabMergeable(status); got != want {
+			t.Errorf("gitlabMergeable(%q) = %q, want %q", status, got, want)
 		}
 	}
 }
 
-func TestForgeGitLabByNumberAndConflict(t *testing.T) {
-	stub := &forgeStub{routes: map[string]string{
-		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
-			"has_conflicts":true,"detailed_merge_status":"conflict"}`,
-		glBase + "/repository/commits/abc1/statuses?per_page=100&page=1": `[{"name":"test","status":"success"}]`,
-		glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
-			"detailed_merge_status":"requested_changes"}`,
-		glBase + "/repository/commits/abc2/statuses?per_page=100&page=1": `[]`,
-	}}
+// A follow-up read refused for the whole host (429) holds the host off and fails the batch: what
+// was read around it is partial.
+func TestForgeFollowUpRateLimitHoldsTheHost(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+				"detailed_merge_status":"mergeable","head_pipeline":{"id":61,"status":"success"}}`,
+			glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2"}`,
+		},
+		codes: map[string]int{glBase + "/pipelines/61/jobs?per_page=100&page=1": http.StatusTooManyRequests},
+	}
 	c := newForgeCache(t, "gitlab", stub)
-	k5, k6 := Key{Repo: "grp/sub/proj", Number: 5}, Key{Repo: "grp/sub/proj", Number: 6}
-	got, err := c.Fetch(t.Context(), []Key{k5, k6})
-	if err != nil {
-		t.Fatal(err)
+	keys := []Key{{Repo: "grp/sub/proj", Number: 5}, {Repo: "grp/sub/proj", Number: 6}}
+	c.Lookup(keys, time.Now())
+	if !c.Holding(time.Now()) {
+		t.Fatal("a 429 on a follow-up read must hold the host off")
 	}
-	if p := got[k5]; p == nil || !p.Conflict || p.Mergeable != "CONFLICTING" || p.Checks != "success" {
-		t.Fatalf("5 = %+v", p)
-	}
-	if p := got[k6]; p == nil || !p.ChangesRequested || p.ReviewDecision != "CHANGES_REQUESTED" || p.Checks != "" || p.ChecksDigest != "" {
-		t.Fatalf("6 = %+v", p)
+	if n := stub.count("/merge_requests/6"); n != 0 {
+		t.Fatalf("kept asking the host after its 429: %v", stub.asked)
 	}
 }
 
@@ -178,30 +255,29 @@ func TestForgeNotConnectedAnswersNothing(t *testing.T) {
 
 const gtBase = "/sub/api/v1/repos/own/demo"
 
+func gtList(page string) string { return gtBase + "/pulls?limit=50&page=" + page + "&state=all" }
+
 func TestForgeGiteaBranches(t *testing.T) {
+	// Newest first, the list's default order.
 	list := `[
-		{"id":13,"number":6,"state":"open","mergeable":false,"head":{"ref":"feat/r","sha":"9999","repo":{"full_name":"own/demo"}}},
+		{"id":13,"number":6,"state":"open","draft":false,"mergeable":false,"head":{"ref":"feat/r","sha":"9999","repo":{"full_name":"own/demo"}}},
+		{"id":12,"number":5,"state":"open","draft":false,"mergeable":true,"head":{"ref":"feat/d","sha":"eeee","repo":{"full_name":"fork/demo"}}},
 		{"id":11,"number":4,"state":"open","draft":false,"mergeable":false,"title":"conflicting",
 		 "head":{"ref":"feat/c","sha":"cccc","repo":{"full_name":"own/demo"}}},
 		{"id":10,"number":3,"state":"open","draft":true,"mergeable":false,"title":"draft",
 		 "head":{"ref":"feat/d","sha":"dddd","repo":{"full_name":"own/demo"}}},
-		{"id":12,"number":5,"state":"open","mergeable":true,"head":{"ref":"feat/d","sha":"eeee","repo":{"full_name":"fork/demo"}}},
 		{"id":8,"number":1,"state":"closed","merged":true,"merged_at":"2026-12-02T00:00:00Z",
-		 "head":{"ref":"feat/m","sha":"ffff","repo":{"full_name":"own/demo"}}}]`
+		 "head":{"label":"feat/m","ref":"refs/pull/1/head","sha":"ffff","repo":{"full_name":"own/demo"}}}]`
 	stub := &forgeStub{routes: map[string]string{
-		gtBase + "/pulls?limit=50&page=1&sort=recentupdate&state=all": list,
-		gtBase + "/pulls/4": `{"id":11,"number":4,"state":"open","mergeable":false,"head":{"ref":"feat/c","sha":"cccc","repo":{"full_name":"own/demo"}}}`,
+		gtList("1"):         list,
+		gtBase + "/pulls/4": `{"id":11,"number":4,"state":"open","draft":false,"mergeable":false,"head":{"ref":"feat/c","sha":"cccc","repo":{"full_name":"own/demo"}}}`,
 		// Read false while Gitea re-tested it after its base moved; the second read says it merges.
-		gtBase + "/pulls/6":                  `{"id":13,"number":6,"state":"open","mergeable":true,"head":{"ref":"feat/r","sha":"9999","repo":{"full_name":"own/demo"}}}`,
-		gtBase + "/pulls/6/reviews?limit=50": `[]`,
-		gtBase + "/pulls/4/reviews?limit=50": `[
-			{"id":1,"state":"APPROVED","user":{"id":7}},
-			{"id":2,"state":"REQUEST_CHANGES","user":{"id":8}},
-			{"id":3,"state":"APPROVED","user":{"id":8}}]`,
-		gtBase + "/commits/cccc/status?limit=50&page=1": `{"total_count":2,"statuses":[
-			{"status":"success","context":"ci/build"},{"status":"pending","context":"ci/test"}]}`,
-		gtBase + "/pulls/3/reviews?limit=50":            `[{"id":4,"state":"REQUEST_CHANGES","user":{"id":7}},{"id":5,"state":"REQUEST_CHANGES","user":{"id":9},"dismissed":true}]`,
-		gtBase + "/commits/dddd/status?limit=50&page=1": `{"total_count":1,"statuses":[{"status":"error","context":"ci/lint","target_url":"https://ci/l"}]}`,
+		gtBase + "/pulls/6":                             `{"id":13,"number":6,"state":"open","draft":false,"mergeable":true,"head":{"ref":"feat/r","sha":"9999","repo":{"full_name":"own/demo"}}}`,
+		gtBase + "/pulls/6/reviews?limit=50&page=1":     `[]`,
+		gtBase + "/pulls/4/reviews?limit=50&page=1":     `[{"id":1,"state":"APPROVED","user":{"id":7}},{"id":2,"state":"REQUEST_CHANGES","user":{"id":8}},{"id":3,"state":"APPROVED","user":{"id":8}}]`,
+		gtBase + "/commits/cccc/status?limit=50&page=1": `{"state":"pending","total_count":2,"statuses":[{"status":"success","context":"ci/build"},{"status":"pending","context":"ci/test"}]}`,
+		gtBase + "/pulls/3/reviews?limit=50&page=1":     `[{"id":4,"state":"REQUEST_CHANGES","user":{"id":7}},{"id":5,"state":"REQUEST_CHANGES","user":{"id":9},"dismissed":true}]`,
+		gtBase + "/commits/dddd/status?limit=50&page=1": `{"state":"error","total_count":1,"statuses":[{"status":"error","context":"ci/lint","target_url":"https://ci/l"}]}`,
 	}}
 	c := newForgeCache(t, "gitea", stub)
 	kc := Key{Repo: "own/demo", Branch: "feat/c"}
@@ -223,6 +299,7 @@ func TestForgeGiteaBranches(t *testing.T) {
 		!p.ChangesRequested || p.Checks != "failure" || len(p.FailingChecks) != 1 {
 		t.Fatalf("d = %+v", p)
 	}
+	// Its branch was deleted by the merge: matched by head.label.
 	if p := got[km]; p == nil || p.State != "merged" || p.ClosedAt != "2026-12-02T00:00:00Z" {
 		t.Fatalf("m = %+v", p)
 	}
@@ -232,14 +309,155 @@ func TestForgeGiteaBranches(t *testing.T) {
 	if p := got[kr]; p == nil || p.Conflict || p.Mergeable != "MERGEABLE" {
 		t.Fatalf("r = %+v, want the second read's mergeable", p)
 	}
-	lists := 0
-	for _, p := range stub.asked {
-		if strings.Contains(p, "/pulls?") {
-			lists++
-		}
+	if n := stub.count("/pulls?"); n != 1 {
+		t.Fatalf("one list call per repository when the list ends, got %d: %v", n, stub.asked)
 	}
-	if lists != 1 {
-		t.Fatalf("one list call per repository, got %d: %v", lists, stub.asked)
+}
+
+// A server whose page is shorter than asked (MAX_RESPONSE_ITEMS) still has its next page read,
+// found by the Link header, and a branch's answer is the same whether or not other branches ride
+// along.
+func TestForgeGiteaListFollowsLinkAndIsStable(t *testing.T) {
+	routes := map[string]string{
+		gtList("1"): `[
+			{"id":3,"number":3,"state":"open","mergeable":true,"head":{"ref":"feat/b","sha":"","repo":{"full_name":"own/demo"}}},
+			{"id":2,"number":2,"state":"open","mergeable":true,"head":{"ref":"feat/a","sha":"","repo":{"full_name":"own/demo"}}}]`,
+		gtList("2"): `[
+			{"id":1,"number":1,"state":"open","mergeable":true,"head":{"ref":"feat/a","sha":"","repo":{"full_name":"own/demo"}}},
+			{"id":7,"number":7,"state":"closed","merged":true,"head":{"ref":"feat/old","sha":"","repo":{"full_name":"own/demo"}}}]`,
+		gtBase + "/pulls/2/reviews?limit=50&page=1": `[]`,
+		gtBase + "/pulls/3/reviews?limit=50&page=1": `[]`,
+	}
+	header := map[string]http.Header{gtList("1"): nextLink()}
+	ka := Key{Repo: "own/demo", Branch: "feat/a"}
+	kb := Key{Repo: "own/demo", Branch: "feat/b"}
+	kold := Key{Repo: "own/demo", Branch: "feat/old"}
+	alone, err := newForgeCache(t, "gitea", &forgeStub{routes: routes, header: header}).Fetch(t.Context(), []Key{ka})
+	if err != nil {
+		t.Fatal(err)
+	}
+	together, err := newForgeCache(t, "gitea", &forgeStub{routes: routes, header: header}).Fetch(t.Context(), []Key{ka, kb, kold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alone[ka] == nil || together[ka] == nil || alone[ka].Number != 2 || together[ka].Number != 2 {
+		t.Fatalf("feat/a alone %+v, together %+v; want the newest, #2, both times", alone[ka], together[ka])
+	}
+	if p := together[kold]; p == nil || p.Number != 7 || p.State != "merged" {
+		t.Fatalf("feat/old = %+v, want #7 from the second page", p)
+	}
+}
+
+// The combined status's total_count is the page's length; the state covers every status. A
+// failure on a later page still reads as a failure, and the count follows the pages.
+func TestForgeGiteaChecksAcrossPages(t *testing.T) {
+	var page1 []string
+	for i := 0; i < 50; i++ {
+		page1 = append(page1, `{"status":"success","context":"ctx/`+string(rune('a'+i%26))+string(rune('a'+i/26))+`"}`)
+	}
+	stub := &forgeStub{
+		routes: map[string]string{
+			gtBase + "/pulls/2":                             `{"id":2,"number":2,"state":"open","draft":false,"mergeable":true,"head":{"ref":"x","sha":"abcd","repo":{"full_name":"own/demo"}}}`,
+			gtBase + "/pulls/2/reviews?limit=50&page=1":     `[]`,
+			gtBase + "/commits/abcd/status?limit=50&page=1": `{"state":"failure","total_count":50,"statuses":[` + strings.Join(page1, ",") + `]}`,
+			gtBase + "/commits/abcd/status?limit=50&page=2": `{"state":"failure","total_count":1,"statuses":[{"status":"failure","context":"zz/last","target_url":"https://ci/z"}]}`,
+		},
+		header: map[string]http.Header{gtBase + "/commits/abcd/status?limit=50&page=1": nextLink()},
+	}
+	c := newForgeCache(t, "gitea", stub)
+	k := Key{Repo: "own/demo", Number: 2}
+	got, err := c.Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := got[k]
+	if p == nil || p.Checks != "failure" || len(p.FailingChecks) != 1 || p.FailingChecks[0].Name != "zz/last" ||
+		p.ChecksCount != (ChecksCount{Total: 51, Failed: 1, Complete: true}) {
+		t.Fatalf("pr = %+v", p)
+	}
+	// The page holding the failure cannot be read: the combined state still says failure.
+	delete(stub.routes, gtBase+"/commits/abcd/status?limit=50&page=2")
+	got, err = newForgeCache(t, "gitea", stub).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || p.Checks != "failure" || p.ChecksCount.Complete || !p.ChecksCount.ReadFailed {
+		t.Fatalf("pr = %+v, want the combined state's failure", p)
+	}
+}
+
+// Reviews past the first page count: a later request for changes is the reviewer's latest word,
+// and a page that cannot be read approves nothing.
+func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
+	routes := map[string]string{
+		gtBase + "/pulls/2":                         `{"id":2,"number":2,"state":"open","draft":false,"mergeable":true,"head":{"ref":"x","sha":"","repo":{"full_name":"own/demo"}}}`,
+		gtBase + "/pulls/2/reviews?limit=50&page=1": `[{"id":1,"state":"APPROVED","user":{"id":7}}]`,
+		gtBase + "/pulls/2/reviews?limit=50&page=2": `[{"id":2,"state":"REQUEST_CHANGES","user":{"id":7}}]`,
+	}
+	header := map[string]http.Header{gtBase + "/pulls/2/reviews?limit=50&page=1": {"X-Total-Count": {"2"}}}
+	k := Key{Repo: "own/demo", Number: 2}
+	got, err := newForgeCache(t, "gitea", &forgeStub{routes: routes, header: header}).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || p.ReviewDecision != "CHANGES_REQUESTED" || !p.ChangesRequested {
+		t.Fatalf("pr = %+v", p)
+	}
+	delete(routes, gtBase+"/pulls/2/reviews?limit=50&page=2")
+	got, err = newForgeCache(t, "gitea", &forgeStub{routes: routes, header: header}).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || p.ReviewDecision != "REVIEW_REQUIRED" {
+		t.Fatalf("pr = %+v, want no approval on a page left unread", p)
+	}
+}
+
+// A second read that fails leaves a ready PR's merge state unknown, not a conflict; one that
+// succeeds and still says false confirms the conflict.
+func TestForgeGiteaRecheckFailureIsUnknown(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			gtList("1"): `[
+				{"id":2,"number":2,"state":"open","draft":false,"mergeable":false,"head":{"ref":"a","sha":"","repo":{"full_name":"own/demo"}}},
+				{"id":1,"number":1,"state":"open","draft":false,"mergeable":false,"head":{"ref":"b","sha":"","repo":{"full_name":"own/demo"}}}]`,
+			gtBase + "/pulls/1":                         `{"id":1,"number":1,"state":"open","draft":false,"mergeable":false,"head":{"ref":"b","sha":"","repo":{"full_name":"own/demo"}}}`,
+			gtBase + "/pulls/1/reviews?limit=50&page=1": `[]`,
+			gtBase + "/pulls/2/reviews?limit=50&page=1": `[]`,
+		},
+		codes: map[string]int{gtBase + "/pulls/2": http.StatusBadGateway},
+	}
+	c := newForgeCache(t, "gitea", stub)
+	ka, kb := Key{Repo: "own/demo", Branch: "a"}, Key{Repo: "own/demo", Branch: "b"}
+	got, err := c.Fetch(t.Context(), []Key{ka, kb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[ka]; p == nil || p.Conflict || p.Mergeable != "UNKNOWN" {
+		t.Fatalf("a = %+v, want unknown after a failed second read", p)
+	}
+	if p := got[kb]; p == nil || !p.Conflict || p.Mergeable != "CONFLICTING" {
+		t.Fatalf("b = %+v, want the confirmed conflict", p)
+	}
+}
+
+// Before Gitea 1.22 a PR has no draft field: a WIP title prefix is a draft, and its false
+// mergeable no conflict.
+func TestForgeGiteaDraftWithoutTheField(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		gtBase + "/pulls/2":                         `{"id":2,"number":2,"title":"WIP: x","state":"open","mergeable":false,"head":{"ref":"x","sha":"","repo":{"full_name":"own/demo"}}}`,
+		gtBase + "/pulls/2/reviews?limit=50&page=1": `[]`,
+	}}
+	k := Key{Repo: "own/demo", Number: 2}
+	got, err := newForgeCache(t, "gitea", stub).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || !p.Draft || p.Conflict {
+		t.Fatalf("pr = %+v", p)
+	}
+	if n := stub.count("/pulls/2"); n != 2 { // the PR and its reviews; no recheck of a draft
+		t.Fatalf("asked %v", stub.asked)
 	}
 }
 

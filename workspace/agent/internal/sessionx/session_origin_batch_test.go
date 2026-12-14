@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -143,7 +144,7 @@ func TestWarmOriginsKeepsTheLongerLivedEntry(t *testing.T) {
 	originsOf = func(dirs []string) map[string]string {
 		// While this batch runs, a newer request stores /a.
 		originMu.Lock()
-		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour))}
+		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour)), gen: gitx.ForgeGeneration()}
 		originMu.Unlock()
 		return map[string]string{"/a": "https://github.com/o/old.git"}
 	}

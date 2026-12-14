@@ -131,6 +131,7 @@ func (o originRepo) bucket() string {
 type originEntry struct {
 	repo    originRepo
 	expires time.Time
+	gen     uint64 // gitx.ForgeGeneration when read: a forge connection change reclassifies it
 }
 
 var (
@@ -153,7 +154,7 @@ func freshOrigin(dir string, now time.Time) (originRepo, bool) {
 	originMu.Lock()
 	defer originMu.Unlock()
 	e, ok := originCache[dir]
-	if ok && now.Before(e.expires) {
+	if ok && now.Before(e.expires) && e.gen == gitx.ForgeGeneration() {
 		return e.repo, true
 	}
 	return originRepo{}, false
@@ -177,6 +178,9 @@ func warmOrigins(dirs []string, now time.Time) {
 	if len(stale) == 0 {
 		return
 	}
+	// Read before the origins: a connection changed while they are read leaves these entries
+	// stale rather than classified under the old one.
+	gen := gitx.ForgeGeneration()
 	origins := originsOf(stale)
 	originMu.Lock()
 	defer originMu.Unlock()
@@ -199,10 +203,10 @@ func warmOrigins(dirs []string, now time.Time) {
 		// A batch that stalled on another directory's git can finish after a newer request
 		// refreshed this one: keep the entry that stays fresh longer.
 		exp := originExpiry(d, now)
-		if cur, ok := originCache[d]; ok && cur.expires.After(exp) {
+		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(exp) {
 			continue
 		}
-		originCache[d] = originEntry{repo: repo, expires: exp}
+		originCache[d] = originEntry{repo: repo, expires: exp, gen: gen}
 	}
 }
 

@@ -77,9 +77,13 @@ export function safePRURL(url: string): string | null {
  * an https URL with no userinfo whose path is exactly a PR page of that kind
  * (…/<group…>/<project>/-/merge_requests/<n> on GitLab, …/<owner>/<repo>/pulls/<n> on Gitea,
  * under any sub-path), rebuilt from its parts so a query or a fragment never rides along. */
+// One path segment: a base path may hold any character the browser percent-encodes (a space, a
+// non-ASCII name), but never an encoded slash, backslash or dot, which a server may decode into
+// another path than the one checked here.
+const FORGE_SEG = String.raw`(?:[A-Za-z0-9_.-]|%(?![2][Ff]|[5][Cc]|[2][Ee])[0-9A-Fa-f]{2})+`;
 const FORGE_PR_PATHS: Record<string, RegExp> = {
-  gitlab: /^(?:\/[A-Za-z0-9_.-]+){2,}\/-\/merge_requests\/[1-9][0-9]*$/,
-  gitea: /^(?:\/[A-Za-z0-9_.-]+){2,}\/pulls\/[1-9][0-9]*$/,
+  gitlab: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/-\/merge_requests\/[1-9][0-9]*$`),
+  gitea: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/pulls\/[1-9][0-9]*$`),
 };
 
 export function forgePRURL(url: string, provider: string): string | null {
@@ -193,7 +197,7 @@ export function prsAllMerged(s: Pick<Session, "links" | "pr">): boolean {
     if (l.state === "open" || l.state === "draft") return false;
     if (l.state === "merged") merged = true;
   }
-  if (s.pr && safePRURL(s.pr.url) && s.pr.state === "open") return false;
+  if (s.pr && rowPRURL(s.pr) && s.pr.state === "open") return false;
   return merged;
 }
 
