@@ -9,9 +9,11 @@ const css = readFileSync(path.resolve(__dirname, "../features/mirror/parts/quest
   "",
 );
 // Innermost blocks only, so rules nested in a media query are seen too.
-const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-  .map((m) => ({ selector: m[1].trim(), body: m[2] }))
-  .filter((r) => r.selector.includes(".mq-opt-desc"));
+const rulesFor = (cls: string) =>
+  [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selector: m[1].trim(), body: m[2] }))
+    .filter((r) => r.selector.includes(cls));
+const rules = rulesFor(".mq-opt-desc");
 
 describe("question card option description", () => {
   it("has no rule that clamps or clips it", () => {
@@ -20,7 +22,7 @@ describe("question card option description", () => {
       expect(r.body, r.selector).not.toMatch(/line-clamp|overflow:\s*hidden|text-overflow|max-height|nowrap/);
     }
   });
-  it("wraps long unbroken text inside the option", () => {
-    expect(rules.some((r) => /overflow-wrap:\s*anywhere/.test(r.body))).toBe(true);
+  it.each([".mq-opt-desc", ".mq-opt-label"])("wraps long unbroken text in %s inside the option", (cls) => {
+    expect(rulesFor(cls).some((r) => /overflow-wrap:\s*anywhere/.test(r.body))).toBe(true);
   });
 });

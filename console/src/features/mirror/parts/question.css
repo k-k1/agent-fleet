@@ -194,6 +194,7 @@
 .mq-opt-label {
   font-weight: 600;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .mq-opt-desc {
   font-size: 11px;
