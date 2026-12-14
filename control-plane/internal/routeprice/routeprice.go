@@ -26,6 +26,9 @@
 //	done
 //	go test ./internal/routeprice -run TestTable -update-bedrock-prices=$catalogue -aws-bedrock-prices=$dir
 //
+// A run that would drop a row, or make one hold back less than the current table does, writes
+// nothing until the ids are named in -accept-lower-bedrock-rows.
+//
 // A model with no row is unpriced: a provided route refuses it, and it is never priced at zero.
 package routeprice
 

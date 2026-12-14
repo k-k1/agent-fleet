@@ -1,6 +1,7 @@
 package routeprice
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -33,7 +34,7 @@ func TestPinnedAWSRows(t *testing.T) {
 			t.Errorf("%s: rate source %q", m.ID, m.RateSource)
 		}
 	}
-	if want := []string{"jp.anthropic.claude-sonnet-5-5"}; !slices.Equal(fallback, want) {
+	if want := slices.Sorted(maps.Keys(modelsDevRows)); !slices.Equal(fallback, want) {
 		t.Errorf("rows not priced from AWS = %v, want %v", fallback, want)
 	}
 }

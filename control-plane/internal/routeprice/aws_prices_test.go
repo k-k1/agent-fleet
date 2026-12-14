@@ -8,9 +8,11 @@ package routeprice
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -63,6 +65,30 @@ var awsNames = map[string]string{
 	"openai.gpt-oss-20b-1:0":                    "gpt-oss-20b",
 	"openai.gpt-oss-safeguard-120b":             "GPT OSS Safeguard 120B",
 	"openai.gpt-oss-safeguard-20b":              "GPT OSS Safeguard 20B",
+}
+
+// modelsDevRows are the ids reviewed as not listed by AWS in their geography, so priced from
+// models.dev. Any other id without an AWS row stops the generation: a renamed display name looks
+// the same as an unlisted model, and would quietly drop to the catalogue's rates.
+var modelsDevRows = map[string]bool{
+	"jp.anthropic.claude-sonnet-5-5": true, // no Sonnet 5.5 row in ap-northeast-1 or -3
+}
+
+type regionScope struct {
+	model, region string
+	global        bool
+}
+
+// partialRows are the Regions AWS itself publishes without some of the rates the model has
+// elsewhere, checked by hand in the files published 2026-12-12. Any other gap stops the
+// generation: a dear Region missing one SKU would lower the maximum without a trace.
+var partialRows = map[regionScope][]rateDim{
+	{"Claude Opus 4.5", "eu-central-2", false}: {dimInput, dimOutput, dimCacheRead, dimCacheWrite},
+	{"Claude Opus 4.5", "eu-west-2", false}:    {dimInput, dimOutput, dimCacheRead, dimCacheWrite},
+	{"Claude Opus 4.5", "eu-central-2", true}:  {dimInput, dimOutput, dimCacheRead, dimCacheWrite},
+	{"Claude Sonnet 4.5", "ca-west-1", true}:   {dimInput, dimOutput, dimCacheRead, dimCacheWrite},
+	{"OpenAI GPT-5.4", "ca-central-1", false}:  {dimCacheRead},
+	{"OpenAI GPT-5.4", "ca-west-1", false}:     {dimCacheRead},
 }
 
 // longContextThreshold is the only hand-written figure. The price list bills long-context rates
@@ -160,6 +186,7 @@ type awsProduct struct {
 	ServiceCode     string `json:"serviceCode"`
 	PublicationDate string `json:"publicationDate"`
 	Product         struct {
+		SKU        string            `json:"sku"`
 		Attributes map[string]string `json:"attributes"`
 	} `json:"product"`
 	Terms map[string]map[string]struct {
@@ -194,6 +221,8 @@ func parseAWSPrices(t failer, files map[string][]byte) awsPrices {
 		names[n] = true
 	}
 	out := awsPrices{m: map[awsKey]float64{}}
+	skus := map[string]bool{}
+	spellings := map[awsKey][]string{}
 	for _, code := range []string{awsFoundation, awsBedrock} {
 		var doc struct {
 			PriceList []json.RawMessage `json:"PriceList"`
@@ -219,6 +248,11 @@ func parseAWSPrices(t failer, files map[string][]byte) awsPrices {
 			if p.ServiceCode != code {
 				t.Fatalf("%s.json holds a product of service %q", code, p.ServiceCode)
 			}
+			// A SKU read twice means a page was joined twice, so the file cannot be trusted.
+			if p.Product.SKU == "" || skus[p.Product.SKU] {
+				t.Fatalf("%s: SKU %q is missing or appears twice", code, p.Product.SKU)
+			}
+			skus[p.Product.SKU] = true
 			a := p.Product.Attributes
 			name := a["model"]
 			if !names[name] {
@@ -272,9 +306,17 @@ func parseAWSPrices(t failer, files map[string][]byte) awsPrices {
 				t.Fatalf("%s: %s: %v", name, a["usagetype"], err)
 			}
 			price = r6(price * mult)
-			if old, ok := out.m[k]; ok && old != price {
-				t.Fatalf("%s: %s: two rates, %v and %v", name, a["usagetype"], old, price)
+			// Two SKUs for one rate are accepted only as the two spellings of its usagetype at one
+			// price (Claude Haiku 4.5 in ap-south-1 and -2 is listed both ways).
+			if old, ok := out.m[k]; ok {
+				if old != price {
+					t.Fatalf("%s: %s: two rates, %v and %v", name, a["usagetype"], old, price)
+				}
+				if slices.Contains(spellings[k], a["usagetype"]) {
+					t.Fatalf("%s: %s: listed twice", name, a["usagetype"])
+				}
 			}
+			spellings[k] = append(spellings[k], a["usagetype"])
 			out.m[k] = price
 			out.published = max(out.published, p.PublicationDate)
 			read++
@@ -283,7 +325,45 @@ func parseAWSPrices(t failer, files map[string][]byte) awsPrices {
 			t.Fatalf("%s.json has no rate for any mapped model: wrong or empty download", code)
 		}
 	}
+	checkRegionsComplete(t, out)
 	return out
+}
+
+// checkRegionsComplete requires every Region that prices a model (per global or regional scope) to
+// price every rate any other Region does, long-context ones included.
+func checkRegionsComplete(t failer, p awsPrices) {
+	t.Helper()
+	type rate struct {
+		dim  rateDim
+		long bool
+	}
+	all := map[regionScope]map[rate]bool{} // keyed with an empty region
+	byRegion := map[regionScope]map[rate]bool{}
+	for k := range p.m {
+		for sc, m := range map[regionScope]map[regionScope]map[rate]bool{
+			{model: k.model, global: k.global}:                   all,
+			{model: k.model, region: k.region, global: k.global}: byRegion,
+		} {
+			if m[sc] == nil {
+				m[sc] = map[rate]bool{}
+			}
+			m[sc][rate{k.dim, k.long}] = true
+		}
+	}
+	var gaps []string
+	for sc, have := range byRegion {
+		for r := range all[regionScope{model: sc.model, global: sc.global}] {
+			if !have[r] && !slices.Contains(partialRows[sc], r.dim) {
+				gaps = append(gaps, fmt.Sprintf("%s in %s (global %v): no %s rate (long context %v)",
+					sc.model, sc.region, sc.global, dimNames[r.dim], r.long))
+			}
+		}
+	}
+	if len(gaps) > 0 {
+		slices.Sort(gaps)
+		t.Fatalf("Regions missing rates that other Regions have; download again, or add a checked gap to partialRows:\n%s",
+			strings.Join(gaps, "\n"))
+	}
 }
 
 // onDemandPrice is the single flat on-demand price of a product, in unit.
@@ -301,7 +381,7 @@ func onDemandPrice(p awsProduct, unit string) (float64, error) {
 				return 0, fmt.Errorf("unit %q range %s..%s, want a flat price per %s", d.Unit, d.BeginRange, d.EndRange, unit)
 			}
 			v, err := strconv.ParseFloat(d.PricePerUnit["USD"], 64)
-			if err != nil || v <= 0 {
+			if err != nil || !(v > 0) || math.IsInf(v, 1) {
 				return 0, fmt.Errorf("no positive USD price: %v", d.PricePerUnit)
 			}
 			return v, nil

@@ -3,6 +3,7 @@ package routeprice
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,7 @@ type fmRow struct {
 
 func awsFile(code string, rows ...fmRow) []byte {
 	var list []string
-	for _, r := range rows {
+	for i, r := range rows {
 		unit, inf, feature := r.unit, r.inference, "On-demand Inference"
 		usage := "USE1-MP:USE1_" + r.usage
 		if code == awsBedrock {
@@ -43,7 +44,7 @@ func awsFile(code string, rows ...fmRow) []byte {
 		}
 		b, _ := json.Marshal(map[string]any{
 			"serviceCode": code, "publicationDate": "2026-01-02T00:00:00Z",
-			"product": map[string]any{"attributes": map[string]string{"model": r.model, "regionCode": r.region,
+			"product": map[string]any{"sku": fmt.Sprint(code, i), "attributes": map[string]string{"model": r.model, "regionCode": r.region,
 				"usagetype": usage, "inferenceType": inf, "feature": feature, "provider": "OpenAI"}},
 			"terms": map[string]any{"OnDemand": map[string]any{"t": map[string]any{"priceDimensions": map[string]any{
 				"d": map[string]any{"unit": unit, "beginRange": "0", "endRange": "Inf",
@@ -118,6 +119,7 @@ func TestAWSOssRatesAreConvertedPerMillion(t *testing.T) {
 		{model: "gpt-oss-120b", region: "us-east-1", usage: "gpt-oss-120b-input-tokens", price: "0.00015"},
 		{model: "gpt-oss-120b", region: "eu-west-2", usage: "gpt-oss-120b-input-tokens", price: "0.00023"},
 		{model: "gpt-oss-120b", region: "us-east-1", usage: "gpt-oss-120b-output-tokens", price: "0.0006"},
+		{model: "gpt-oss-120b", region: "eu-west-2", usage: "gpt-oss-120b-output-tokens", price: "0.0006"},
 		// Mantle and service tiers are other endpoints and requests.
 		{model: "gpt-oss-120b", region: "us-east-1", usage: "openai.gpt-oss-120b-mantle-input-tokens-standard", price: "9"},
 		{model: "gpt-oss-120b", region: "us-east-1", usage: "gpt-oss-120b-input-tokens-priority", price: "9"},
@@ -180,5 +182,98 @@ func TestGeneratorRefuses(t *testing.T) {
 		if !strings.Contains(msg, c.want) {
 			t.Errorf("%s: fatal %q, want %q", name, msg, c.want)
 		}
+	}
+}
+
+func TestGeneratorRefusesGapsAndRepeats(t *testing.T) {
+	// A dear Region without its output rate would leave the maximum to a cheaper one.
+	gov := opusRows("us-gov-west-1", "", "4.8", "24", "0.24", "6", "9.6")
+	gov = slices.DeleteFunc(gov, func(r fmRow) bool { return strings.HasPrefix(r.usage, "Output") })
+	all := append(opusRows("us-east-1", "", "4", "20", "0.2", "5", "8"), gov...)
+	if msg := fatalMessage(func(t failer) { parse(t, all, nil) }); !strings.Contains(msg, "us-gov-west-1 (global false): no output rate") {
+		t.Errorf("a gap: %q", msg)
+	}
+
+	base := opusRows("us-east-1", "", "4", "20", "0.2", "5", "8")
+	in := fmRow{model: "Claude Opus 5.5", region: "us-east-1", usage: "InputTokenCount-Units", price: "4"}
+	if msg := fatalMessage(func(t failer) { parse(t, append(slices.Clone(base), in), nil) }); !strings.Contains(msg, "listed twice") {
+		t.Errorf("one usagetype twice: %q", msg)
+	}
+	// The other spelling of the same rate at the same price is how AWS lists some Regions.
+	in.usage = "input_tokens_standard-Units"
+	if msg := fatalMessage(func(t failer) { parse(t, append(slices.Clone(base), in), nil) }); msg != "" {
+		t.Errorf("two spellings: %q", msg)
+	}
+	// A page joined twice repeats its SKUs.
+	msg := fatalMessage(func(t failer) {
+		var doc struct{ PriceList []string }
+		if err := json.Unmarshal(awsFile(awsFoundation, base...), &doc); err != nil {
+			t.Fatal(err)
+		}
+		twice, _ := json.Marshal(map[string]any{"PriceList": append(doc.PriceList, doc.PriceList...)})
+		parseAWSPrices(t, map[string][]byte{awsFoundation: twice, awsBedrock: awsFile(awsBedrock, fillerOSS)})
+	})
+	if !strings.Contains(msg, "appears twice") {
+		t.Errorf("a repeated SKU: %q", msg)
+	}
+	for _, price := range []string{"NaN", "+Inf", "-1"} {
+		bad := fmRow{model: "Claude Opus 5.5", region: "us-east-1", usage: "InputTokenCount-Units", price: price}
+		if msg := fatalMessage(func(t failer) { parse(t, []fmRow{bad}, nil) }); !strings.Contains(msg, "no positive USD price") {
+			t.Errorf("price %s: %q", price, msg)
+		}
+	}
+}
+
+func TestGeneratorRefusesUnreviewedFallback(t *testing.T) {
+	// The display name changed: nothing matches, and the id is not a reviewed models.dev row.
+	rows := opusRows("us-east-1", "", "4", "20", "0.2", "5", "8")
+	for i := range rows {
+		rows[i].model = "Claude Opus 5.5 v2"
+	}
+	msg := fatalMessage(func(t failer) {
+		buildTable(t, catalogueOf("us.anthropic.claude-opus-5-5", opusCost), parse(t, rows, nil))
+	})
+	if !strings.Contains(msg, "modelsDevRows") {
+		t.Errorf("fatal %q", msg)
+	}
+}
+
+func TestCheckGenerated(t *testing.T) {
+	row := Model{ID: "us.openai.gpt-9", Rates: Rates{Input: 2, Output: 10, CacheRead: 0.2},
+		Tiers:         []Tier{{AboveInputTokens: 100, Rates: Rates{Input: 4, Output: 15, CacheRead: 0.4}}},
+		ContextWindow: 1000, MaxOutput: 100, RateSource: RateSourceAWS}
+	other := row
+	other.ID = "us.openai.gpt-9-mini"
+	old := []Model{row, other}
+	change := func(f func(m *Model)) []Model {
+		m := row
+		m.Tiers = slices.Clone(row.Tiers)
+		f(&m)
+		return []Model{m, other}
+	}
+	for name, c := range map[string]struct {
+		rows []Model
+		want string
+	}{
+		"empty":       {nil, "the table is empty"},
+		"no limits":   {change(func(m *Model) { m.MaxOutput = 0 }), "incomplete row"},
+		"row gone":    {[]Model{row}, "us.openai.gpt-9-mini: the row is gone"},
+		"lower rate":  {change(func(m *Model) { m.Output = 9 }), "output 10 -> 9"},
+		"tier gone":   {change(func(m *Model) { m.Tiers = nil }), "tier above 100"},
+		"tier later":  {change(func(m *Model) { m.Tiers[0].AboveInputTokens = 200 }), "tier above 100"},
+		"lower tier":  {change(func(m *Model) { m.Tiers[0].Input = 3 }), "long context input 4 -> 3"},
+		"left AWS":    {change(func(m *Model) { m.RateSource = RateSourceModelsDev }), "no longer come from AWS"},
+		"less window": {change(func(m *Model) { m.ContextWindow = 900 }), "context window"},
+		"same":        {old, ""},
+		"dearer":      {change(func(m *Model) { m.Input = 3 }), ""},
+	} {
+		msg := fatalMessage(func(t failer) { checkGenerated(t, old, c.rows, nil) })
+		if (c.want == "") != (msg == "") || !strings.Contains(msg, c.want) {
+			t.Errorf("%s: fatal %q, want %q", name, msg, c.want)
+		}
+	}
+	lower := change(func(m *Model) { m.Output = 9 })
+	if msg := fatalMessage(func(t failer) { checkGenerated(t, old, lower, []string{row.ID}) }); msg != "" {
+		t.Errorf("an accepted row: %q", msg)
 	}
 }

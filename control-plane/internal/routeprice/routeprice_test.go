@@ -18,6 +18,8 @@ var (
 		"rewrite bedrock.json: the models.dev catalogue file (its amazon-bedrock provider) for ids and limits")
 	awsPricesFrom = flag.String("aws-bedrock-prices", "",
 		"with -update-bedrock-prices, the directory of downloaded AWS Price List files for the rates")
+	acceptLower = flag.String("accept-lower-bedrock-rows", "",
+		"with -update-bedrock-prices, comma-separated ids whose row was reviewed and may disappear or hold less")
 )
 
 // familyID is the ids the table carries: Anthropic and OpenAI models on Bedrock, bare or behind a
@@ -32,34 +34,13 @@ func TestTable(t *testing.T) {
 		return
 	}
 	ms := Models()
-	if len(ms) == 0 {
-		t.Fatal("the table is empty")
+	for _, p := range tableProblems(ms) {
+		t.Error(p)
 	}
-	ids := make([]string, len(ms))
-	for i, m := range ms {
-		ids[i] = m.ID
-		if !familyID.MatchString(m.ID) || strings.HasPrefix(m.ID, "arn:") {
-			t.Errorf("%q is not a foundation-model or system inference profile id", m.ID)
-		}
-		if m.Input <= 0 || m.Output <= 0 || m.ContextWindow <= 0 || m.MaxOutput <= 0 || m.MaxOutput > m.ContextWindow {
-			t.Errorf("%s: incomplete row %+v", m.ID, m)
-		}
-		last := int64(0)
-		for _, tr := range m.Tiers {
-			if tr.AboveInputTokens <= last || tr.AboveInputTokens >= m.ContextWindow || tr.Input <= 0 || tr.Output <= 0 {
-				t.Errorf("%s: tier %+v out of order or incomplete", m.ID, tr)
-			}
-			last = tr.AboveInputTokens
-		}
-		if strings.Contains(m.ID, "anthropic.") && m.CacheWrite1h != 2*m.Input {
-			t.Errorf("%s: one-hour cache write %v, want 2x input", m.ID, m.CacheWrite1h)
-		}
+	for _, m := range ms {
 		if got, ok := Lookup(m.ID); !ok || got.ID != m.ID {
 			t.Errorf("Lookup(%q) = %+v %v", m.ID, got, ok)
 		}
-	}
-	if !slices.IsSorted(ids) || len(slices.Compact(slices.Clone(ids))) != len(ids) {
-		t.Error("ids must be sorted and unique (Lookup searches them)")
 	}
 	if v := Version(); !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(v) {
 		t.Errorf("Version() = %q", v)
@@ -160,6 +141,7 @@ func regenerate(t *testing.T, path, awsDir string) {
 	}
 	out := buildTable(t, b, readAWSPrices(t, awsDir))
 	out.Fetched = fi.ModTime().UTC().Format("2006-01-02")
+	checkGenerated(t, loaded.Models, out.Models, strings.Split(*acceptLower, ","))
 	enc, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +207,10 @@ func buildTable(t failer, b []byte, aws awsPrices) table {
 		base, long, listed, hasLong := aws.scope(t, id)
 		threshold, override := longContextThreshold[id]
 		if !listed {
+			if !modelsDevRows[id] {
+				t.Fatalf("%s: AWS lists no rate for %q in its geography; check awsNames against the price file, "+
+					"or add the id to modelsDevRows", id, awsNames[modelOf(id)])
+			}
 			if override {
 				t.Fatalf("%s: longContextThreshold names it, but AWS lists no rate", id)
 			}
@@ -261,6 +247,111 @@ func buildTable(t failer, b []byte, aws awsPrices) table {
 		out.Models = append(out.Models, m)
 	}
 	slices.SortFunc(out.Models, func(a, b Model) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func modelOf(id string) string {
+	_, model := splitID(id)
+	return model
+}
+
+// checkGenerated stops a regeneration before it writes: the new rows must be a valid table, and no
+// row of the old one may disappear or come to hold back less without being named in accepted.
+// A dear Region dropped from a stale or filtered download shows up only this way.
+func checkGenerated(t failer, old, rows []Model, accepted []string) {
+	t.Helper()
+	if problems := tableProblems(rows); len(problems) > 0 {
+		t.Fatalf("the generated table is not valid:\n%s", strings.Join(problems, "\n"))
+	}
+	byID := map[string]Model{}
+	for _, m := range rows {
+		byID[m.ID] = m
+	}
+	var lower []string
+	for _, o := range old {
+		if slices.Contains(accepted, o.ID) {
+			continue
+		}
+		n, ok := byID[o.ID]
+		if !ok {
+			lower = append(lower, o.ID+": the row is gone")
+			continue
+		}
+		for _, why := range holdsLess(o, n) {
+			lower = append(lower, o.ID+": "+why)
+		}
+	}
+	if len(lower) > 0 {
+		t.Fatalf("rows would hold back less than the current table; review them, then name the ids in "+
+			"-accept-lower-bedrock-rows:\n%s", strings.Join(lower, "\n"))
+	}
+}
+
+// holdsLess says how n would reserve or settle less than o.
+func holdsLess(o, n Model) []string {
+	var why []string
+	rates := func(label string, a, b Rates) {
+		for _, c := range []struct {
+			name     string
+			old, new float64
+		}{
+			{"input", a.Input, b.Input}, {"output", a.Output, b.Output}, {"cache_read", a.CacheRead, b.CacheRead},
+			{"cache_write", a.cacheWriteRate(), b.cacheWriteRate()}, {"cache_write_1h", a.CacheWrite1h, b.CacheWrite1h},
+		} {
+			if c.new < c.old {
+				why = append(why, fmt.Sprintf("%s%s %v -> %v", label, c.name, c.old, c.new))
+			}
+		}
+	}
+	rates("", o.Rates, n.Rates)
+	for _, ot := range o.Tiers {
+		i := slices.IndexFunc(n.Tiers, func(nt Tier) bool { return nt.AboveInputTokens <= ot.AboveInputTokens })
+		if i < 0 {
+			why = append(why, fmt.Sprintf("the tier above %d is gone or starts later", ot.AboveInputTokens))
+			continue
+		}
+		rates("long context ", ot.Rates, n.Tiers[i].Rates)
+	}
+	if n.ContextWindow < o.ContextWindow {
+		why = append(why, fmt.Sprintf("context window %d -> %d", o.ContextWindow, n.ContextWindow))
+	}
+	if o.RateSource == RateSourceAWS && n.RateSource != RateSourceAWS {
+		why = append(why, "rates no longer come from AWS")
+	}
+	return why
+}
+
+// tableProblems is the shape every table must have, checked on the embedded one and on a new one
+// before it is written.
+func tableProblems(ms []Model) []string {
+	if len(ms) == 0 {
+		return []string{"the table is empty"}
+	}
+	var out []string
+	bad := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+	ids := make([]string, len(ms))
+	for i, m := range ms {
+		ids[i] = m.ID
+		if !familyID.MatchString(m.ID) || strings.HasPrefix(m.ID, "arn:") {
+			bad("%q is not a foundation-model or system inference profile id", m.ID)
+		}
+		if m.Input <= 0 || m.Output <= 0 || m.ContextWindow <= 0 || m.MaxOutput <= 0 || m.MaxOutput > m.ContextWindow {
+			bad("%s: incomplete row %+v", m.ID, m)
+		}
+		last := int64(0)
+		for _, tr := range m.Tiers {
+			if tr.AboveInputTokens <= last || tr.AboveInputTokens >= m.ContextWindow || tr.Input <= 0 || tr.Output <= 0 {
+				bad("%s: tier %+v out of order or incomplete", m.ID, tr)
+			}
+			last = tr.AboveInputTokens
+		}
+		if strings.Contains(m.ID, "anthropic.") && m.CacheWrite1h != 2*m.Input {
+			bad("%s: one-hour cache write %v, want 2x input", m.ID, m.CacheWrite1h)
+		}
+	}
+	if !slices.IsSorted(ids) || len(slices.Compact(slices.Clone(ids))) != len(ids) {
+		bad("ids must be sorted and unique (Lookup searches them)")
+	}
 	return out
 }
 
