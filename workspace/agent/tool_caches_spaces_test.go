@@ -220,10 +220,22 @@ func TestUnreachableSpacesChainDoesNotProtectACache(t *testing.T) {
 	for _, tc := range []struct{ name, target string }{
 		{"missing element", "missing/../cache/alias"},
 		{"file in the middle", "file/../cache/alias"},
+		{"file inside the cache in the middle", "cache/blob/../../data"},
+		{"unsearchable folder", "locked/../cache/alias"},
 		{"loop", "spaces"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, _ := isolateToolCaches(t)
+			if tc.name == "unsearchable folder" {
+				if os.Geteuid() == 0 {
+					t.Skip("root searches any folder")
+				}
+				locked := filepath.Join(home, "locked")
+				if err := os.Mkdir(locked, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			}
 			writeSized(t, filepath.Join(home, "file"), 1)
 			writeSized(t, filepath.Join(home, "cache", "blob"), 500)
 			mustSymlink(t, filepath.Join(home, "data"), filepath.Join(home, "cache", "alias"))
@@ -356,6 +368,11 @@ func TestCacheDirectoryChangedUnderTheDelete(t *testing.T) {
 			moveAway(t, real)
 			writeSized(t, real, 1)
 		}},
+		{"a file before it is resolved", "pip", ".cache/pip", &beforeCacheResolve, func(t *testing.T, _, real string) {
+			moveAway(t, real)
+			writeSized(t, real, 1)
+		}},
+		{"gone before it is resolved", "pip", ".cache/pip", &beforeCacheResolve, func(t *testing.T, _, real string) { moveAway(t, real) }},
 		{"a link before a noFollow row is resolved", "maven", ".m2/repository", &beforeCacheResolve, func(t *testing.T, home, real string) {
 			moveAway(t, real)
 			mustSymlink(t, filepath.Join(home, "other"), real)
@@ -412,7 +429,6 @@ func TestGradlePlanOfAnotherDirectoryIsNotApplied(t *testing.T) {
 		writeSized(t, filepath.Join(real, v, "x"), 100)
 	}
 	wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
-	setHook(t, &beforeCacheOpen, func() {})
 	done := false
 	setHook(t, &beforeCacheRemove, func() {
 		if done {
@@ -429,6 +445,44 @@ func TestGradlePlanOfAnotherDirectoryIsNotApplied(t *testing.T) {
 	}
 	if !pathExists(filepath.Join(real+".moved", "8.14.3", "x")) || !pathExists(filepath.Join(real+".moved", "7.6", "x")) {
 		t.Fatal("removed from a directory the plan was not read from")
+	}
+}
+
+// The same before the plan is read: another directory with nothing to remove, or one that
+// cannot be listed, is neither a success nor its own plan's error.
+func TestGradleDirectoryReplacedBeforeThePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace func(t *testing.T, real string)
+	}{
+		{"by an empty one", func(t *testing.T, real string) {
+			if err := os.Mkdir(real, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"by one with other versions", func(t *testing.T, real string) {
+			writeSized(t, filepath.Join(real, "6.9", "x"), 100)
+		}},
+		{"by a file", func(t *testing.T, real string) { writeSized(t, real, 1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolateToolCaches(t)
+			real := filepath.Join(home, ".gradle", "caches")
+			writeSized(t, filepath.Join(real, "7.6", "x"), 100)
+			wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
+			setHook(t, &beforeCachePlan, func() {
+				if err := os.Rename(real, real+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				tc.replace(t, real)
+			})
+			if code, errCode := deleteToolCache("gradle-caches"); code != http.StatusConflict || errCode != "cache_changed" {
+				t.Fatalf("delete = %d %q, want 409 cache_changed", code, errCode)
+			}
+			if !pathExists(filepath.Join(real+".moved", "7.6", "x")) {
+				t.Fatal("removed from the opened directory")
+			}
+		})
 	}
 }
 

@@ -130,6 +130,7 @@ func resolutionSteps(p string) []string {
 	var steps []string
 	cur, hops := sep, 0
 	rest := strings.Split(p, sep)
+walk:
 	for len(rest) > 0 {
 		name := rest[0]
 		rest = rest[1:]
@@ -137,6 +138,11 @@ func resolutionSteps(p string) []string {
 		case "", ".":
 			continue
 		case "..":
+			// Leaving a directory needs search permission on it; Join would drop the ".."
+			// without asking.
+			if _, err := os.Lstat(cur + sep + ".."); err != nil {
+				break walk
+			}
 			cur = filepath.Dir(cur)
 			continue
 		}
@@ -145,11 +151,11 @@ func resolutionSteps(p string) []string {
 		if err != nil {
 			break
 		}
+		if fi.Mode()&os.ModeSymlink == 0 && !fi.IsDir() && len(rest) > 0 {
+			break // not a directory, so nothing passes through it
+		}
 		steps = append(steps, next)
 		if fi.Mode()&os.ModeSymlink == 0 {
-			if !fi.IsDir() {
-				break
-			}
 			cur = next
 			continue
 		}
@@ -432,7 +438,13 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 	case err != nil: // reported below as delete_failed
 	case c.plan != nil:
 		defer root.Close()
+		beforeCachePlan()
 		p := c.plan(real)
+		// The plan was read by path: empty or skipped, it may be another directory's.
+		if !cacheStillAt(root, real) {
+			writeCacheChanged(w, c.Name)
+			return
+		}
 		if p.Skipped != "" {
 			httpx.WriteErr(w, http.StatusConflict, "pins_unknown", c.Name+": "+p.Skipped)
 			return
@@ -477,11 +489,12 @@ var (
 	errCacheMoved          = errors.New("cache directory changed while it was being checked")
 )
 
-// Test seams: before a cache directory is resolved, between its check and its open, and before
-// each removal.
+// Test seams: before a cache directory is resolved, between its check and its open, before a
+// Gradle plan is read, and before each removal.
 var (
 	beforeCacheResolve = func() {}
 	beforeCacheOpen    = func() {}
+	beforeCachePlan    = func() {}
 	beforeCacheRemove  = func() {}
 )
 
@@ -490,19 +503,29 @@ var (
 // link repointed meanwhile is never followed. real is the resolved path. noFollow also requires
 // that directory to be dir's own last element, not a link's target (toolCache.noFollow).
 func openCacheDir(dir string, noFollow bool) (root *os.Root, real string, err error) {
+	// What was there first: once it was, its going or changing kind is errCacheMoved and never
+	// "already empty".
+	before, err := os.Stat(dir)
+	if err != nil {
+		return nil, "", err
+	}
 	beforeCacheResolve()
 	real, err = filepath.EvalSymlinks(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", errCacheMoved
+	}
 	if err != nil {
 		return nil, "", err
 	}
 	// Identity before the check: whatever takes real's place after this is refused below.
-	// From here the directory was there, so its going or changing kind is errCacheMoved and
-	// never "already empty".
 	want, err := os.Lstat(real)
 	if err != nil || want.Mode()&os.ModeSymlink != 0 {
 		return nil, "", errCacheMoved
 	}
 	if !want.IsDir() {
+		if before.IsDir() {
+			return nil, "", errCacheMoved
+		}
 		return nil, "", &fs.PathError{Op: "open", Path: real, Err: syscall.ENOTDIR}
 	}
 	if noFollow {
