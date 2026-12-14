@@ -41,12 +41,16 @@ type defaultPerCallAgent struct {
 	// slots whose handle was dropped.
 	alive   bool
 	dropped *[]string
+	// running, when set, replaces alive with the handles a launch opened and Drop has not closed.
+	running map[string]bool
 }
 
 func (a defaultPerCallAgent) ManagedRuntime() agents.ManagedRuntimeOps {
-	return agents.ManagedRuntimeOps{Alive: func(string) bool { return a.alive }, Busy: func(string) bool { return false },
+	alive := func(n string) bool { return a.alive || a.running[n] }
+	return agents.ManagedRuntimeOps{Alive: alive, Busy: func(string) bool { return false },
 		InFlight: func(string) bool { return false }, RemoveLedger: func(string) {},
 		Drop: func(n string) {
+			delete(a.running, n)
 			if a.dropped != nil {
 				*a.dropped = append(*a.dropped, n)
 			}
@@ -451,15 +455,29 @@ func TestRestrictedDefaultModelFollowOns(t *testing.T) {
 	})
 }
 
-// startedDriver is a Managed launch that succeeds, and says which session it started.
+// startedDriver is a Managed launch that succeeds: it says which session it started, holds it
+// live until dropped, and counts the input sent to it.
 type startedDriver struct {
 	agents.Driver
 	started *string
+	running map[string]bool
+	sent    *int
 }
 
 func (d startedDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	*d.started = m.Name
-	return nil, nil
+	d.running[m.Name] = true
+	return sendCountingHandle{sent: d.sent}, nil
+}
+
+type sendCountingHandle struct {
+	agents.ThreadHandle
+	sent *int
+}
+
+func (h sendCountingHandle) Send(agents.TurnInput) error {
+	*h.sent++
+	return nil
 }
 
 // A record read from a serve that is no longer the one the session started on is dropped before
@@ -492,7 +510,8 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 				started, asked, early, published := "", 0, false, false
 				var dropped []string
 				def := freeLaunch
-				swapDefaultAgent(t, defaultPerCallAgent{def: &def, dirs: &[]string{}, holds: true, dropped: &dropped,
+				running, sent := map[string]bool{}, 0
+				swapDefaultAgent(t, defaultPerCallAgent{def: &def, dirs: &[]string{}, holds: true, dropped: &dropped, running: running,
 					check: func() bool {
 						asked++
 						early = early || started == ""
@@ -504,7 +523,7 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 						return tc.holds
 					}})
 				prev := managedDrivers[session.KindOpencode]
-				managedDrivers[session.KindOpencode] = startedDriver{started: &started}
+				managedDrivers[session.KindOpencode] = startedDriver{started: &started, running: running, sent: &sent}
 				t.Cleanup(func() { managedDrivers[session.KindOpencode] = prev })
 				src := session.Meta{Name: "dfsrc", Dir: p.repo, Kind: session.KindOpencode, Driver: session.DriverManaged}
 				if via != "create" {
@@ -518,7 +537,7 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 				var rec *httptest.ResponseRecorder
 				switch via {
 				case "create":
-					rec = p.post(map[string]any{"kind": "opencode", "driver": "managed", "dir": p.repo}, "")
+					rec = p.post(map[string]any{"kind": "opencode", "driver": "managed", "dir": p.repo, "initial_prompt": "go"}, "")
 				case "fork":
 					rec = callHandler(HandleForkSession, http.MethodPost, src.Name, "")
 				case "recreate":
@@ -538,8 +557,9 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 					if rec.Code != tc.status || routeCode(t, rec.Body.String()) != tc.code {
 						t.Fatalf("%d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 					}
-					if len(made) != 0 || !slices.Contains(dropped, started) {
-						t.Errorf("published %v, dropped %v, want the started session stopped and unpublished", made, dropped)
+					if len(made) != 0 || !slices.Contains(dropped, started) || running[started] || sent != 0 {
+						t.Errorf("published %v, dropped %v, live %v, %d inputs sent, want the started session stopped, unpublished and sent nothing",
+							made, dropped, running[started], sent)
 					}
 					if via == "recreate" {
 						if cur, _ := session.ReadMeta(src.Name); cur.Archived {
@@ -551,6 +571,9 @@ func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
 				want := freeLaunch
 				if !tc.holds {
 					want = routes.Launch{}
+				}
+				if wantSent := map[string]int{"create": 1}[via]; sent != wantSent {
+					t.Errorf("%d inputs sent, want %d", sent, wantSent)
 				}
 				if rec.Code >= 300 || len(made) != 1 || made[0].LaunchRoute == nil || *made[0].LaunchRoute != want {
 					t.Fatalf("%d %s: published %+v, want one record %+v", rec.Code, rec.Body, made, want)
