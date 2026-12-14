@@ -84,6 +84,13 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 - Only `https://` URLs are accepted. Git over SSH is not set up by this connection.
 - One connection per host and port. Two servers on the same host need different ports.
 
+### Merge requests on session rows
+
+A session working on a repository of a connected server shows the merge request (GitLab, `!N`) or pull request (Gitea / Forgejo, `#N`) of its branch on its row: its state, the CI result of its head commit, a conflict, and a reviewer asking for changes. Clicking it opens the request on the server.
+
+- The token permissions above are enough.
+- Linking these requests to a session, `watch` on them and the **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) are GitHub and Bitbucket only for now.
+
 ### A server with its own certificate
 
 When the workspace does not trust the server's certificate (self-signed, or issued by a private CA), clicking **Connect** shows the certificate chain instead of connecting.
