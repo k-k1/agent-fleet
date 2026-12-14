@@ -1565,11 +1565,12 @@ func branchExists(dir, branch string) bool {
 // which then collides at push time. Callers refuse and offer the user a choice.
 func BranchNameStatus(dir, name string) (local, remote bool) {
 	local = branchExists(dir, name)
-	out, err := Run(dir, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
+	// Lines are compared untrimmed: "x" plus a Unicode space is a branch other than "x".
+	out, err := refOutput(dir, nil, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
 	if err == nil {
 		suffix := "/" + name
 		for _, ln := range strings.Split(out, "\n") {
-			if ln = strings.TrimSpace(ln); ln != "" && strings.HasSuffix(ln, suffix) {
+			if strings.HasSuffix(ln, suffix) {
 				remote = true
 				break
 			}

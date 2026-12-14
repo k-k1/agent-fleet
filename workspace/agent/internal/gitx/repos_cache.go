@@ -152,6 +152,59 @@ func (f fingerprint) current() bool {
 	return true
 }
 
+// linkSigs holds the symbolic links met on the way to watched files. os.Stat looks through
+// them, so a link swapped away and back leaves the file's own signature alone.
+type linkSigs map[string]fileSig
+
+// maxWatchedLinks ends the walk of links that point at each other.
+const maxWatchedLinks = 64
+
+func linksTo(paths []string) linkSigs {
+	l := linkSigs{}
+	for _, p := range paths {
+		l.walk(p)
+	}
+	return l
+}
+
+// walk records every link among path's components, and among those of their targets. The
+// path is never cleaned: ".." after a link resolves from the link's target.
+func (l linkSigs) walk(path string) {
+	for i := 1; i <= len(path); i++ {
+		if i < len(path) && path[i] != '/' {
+			continue
+		}
+		prefix := path[:i]
+		fi, err := os.Lstat(prefix)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 || len(l) >= maxWatchedLinks {
+			continue
+		}
+		if _, seen := l[prefix]; seen {
+			continue
+		}
+		l[prefix] = fileSig{fi: fi}
+		target, err := os.Readlink(prefix)
+		if err != nil {
+			continue
+		}
+		if !filepath.IsAbs(target) {
+			dir, _ := filepath.Split(prefix)
+			target = dir + target
+		}
+		l.walk(target)
+	}
+}
+
+func (l linkSigs) current() bool {
+	for p, sig := range l {
+		fi, err := os.Lstat(p)
+		if err != nil || !(fileSig{fi: fi}).untouched(sig) {
+			return false
+		}
+	}
+	return true
+}
+
 // gitGlobals holds the shared config fingerprint for one listing. When the global
 // config can supply tracking settings, Git must resolve the upstream in each copy.
 type gitGlobals struct {
@@ -407,11 +460,18 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
+		// The links are listed before the files are checked: one already swapped away
+		// fails that check, so a single swap cannot fall between the two.
+		links := linksTo(fp.paths)
+		if !fp.current() {
+			release()
+			return fp, false
+		}
 		out, err := refOutput(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
 		release()
 		// The mapping outlives this request, so the local config and its includes are
 		// checked as well as the global ones: fp holds both.
-		if err != nil || !fp.current() {
+		if err != nil || !fp.current() || !links.current() {
 			return fp, false
 		}
 		up, found := strings.CutPrefix(out, refName+"\x00")
