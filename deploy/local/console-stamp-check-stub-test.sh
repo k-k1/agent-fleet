@@ -4,9 +4,9 @@
 #
 #   deploy/local/console-stamp-check-stub-test.sh
 #
-# Pinned: only this checkout's short commit passes. An empty, missing, different or
-# full-length sha, no input and non-JSON all fail, and an AF_BUILD_SHA in the environment
-# does not change what is expected.
+# Pinned: only this checkout's short commit passes. An empty, missing, different,
+# full-length or newline-terminated sha, no or blank input and non-JSON all fail, and an
+# AF_BUILD_SHA in the environment does not change what is expected.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="${CHECK:-$HERE/../release/check-console-stamp.sh}"
@@ -38,6 +38,8 @@ rejects "an empty sha"        '{"time":"2026-01-01T00:00:00.000Z","sha":""}'
 rejects "a missing sha"       '{"time":"2026-01-01T00:00:00.000Z"}'
 rejects "another commit"      '{"sha":"0000000"}'
 rejects "the full-length sha" "{\"sha\":\"$FULL_SHA\"}"
+rejects "a sha with a trailing newline" "{\"sha\":\"$HEAD_SHA\\n\"}"
+rejects "blank input"         '   '
 rejects "empty input"         ''
 rejects "non-JSON input"      'No such file or directory'
 rejects "a wrong sha that AF_BUILD_SHA agrees with" '{"sha":"abc1234"}' AF_BUILD_SHA=abc1234

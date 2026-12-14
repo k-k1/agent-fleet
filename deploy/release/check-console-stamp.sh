@@ -22,7 +22,9 @@ WANT="$(git -C "$HERE" rev-parse --short HEAD)" || fail "cannot read the commit 
 
 JSON="$(cat)"
 [ -n "$JSON" ] || fail "version.json is empty or was not read"
-GOT="$(printf '%s' "$JSON" | jq -r '.sha // ""')" || fail "version.json is not JSON: $JSON"
+# Compared inside jq: a command substitution would drop a trailing newline from the stamp.
+SAME="$(printf '%s' "$JSON" | jq -r --arg want "$WANT" '.sha == $want')" || fail "version.json is not JSON: $JSON"
 
-[ "$GOT" = "$WANT" ] || fail "version.json sha is '$GOT', expected '$WANT' (version.json: $JSON)"
-echo "Console stamp ($LABEL): sha $GOT matches the release commit"
+# Anything but exactly one "true" fails, which also covers input jq reads as no document.
+[ "$SAME" = true ] || fail "version.json sha is not '$WANT' (version.json: $JSON)"
+echo "Console stamp ($LABEL): sha $WANT matches the release commit"
