@@ -28,32 +28,51 @@ func ForgeRepoOf(origin string) (kind, host, repo string) {
 // origin was matched against, read in the same lookup, so a caller can tell answers read under
 // another connection from this one's.
 func ForgeOriginOf(origin string) (kind, host, repo, fp string) {
-	u, err := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+	site, host, repo, _ := forgeOriginMatch(origin)
+	if repo == "" {
 		return "", "", "", ""
 	}
-	hostport := strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
-	site := forgeSiteOf(hostport)
-	if site.kind == "" {
-		return "", "", "", ""
+	return site.kind, host, repo, forgeIdentity(host, site.fp)
+}
+
+// ForgeOriginSite is ForgeRepoOf with the base URL the origin was matched under, from the same
+// lookup, so the repository path and the server it is relative to cannot come from two
+// connections. err is a store that cannot be read just now, which is not "on no forge".
+func ForgeOriginSite(origin string) (kind, host, repo, base string, err error) {
+	site, host, repo, err := forgeOriginMatch(origin)
+	if err != nil || repo == "" {
+		return "", "", "", "", err
 	}
-	b, err := url.Parse(site.base)
-	if err != nil || !ValidForgeBasePath(b.EscapedPath()) {
-		return "", "", "", ""
+	return site.kind, host, repo, site.base, nil
+}
+
+func forgeOriginMatch(origin string) (site forgeSite, hostport, path string, err error) {
+	u, perr := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
+	if perr != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return forgeSite{}, "", "", nil
+	}
+	hostport = strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
+	site, err = forgeSiteOrErr(hostport)
+	if err != nil || site.kind == "" {
+		return forgeSite{}, "", "", err
+	}
+	b, perr := url.Parse(site.base)
+	if perr != nil || !ValidForgeBasePath(b.EscapedPath()) {
+		return forgeSite{}, "", "", nil
 	}
 	// The escaped path, so an encoded slash or dot never turns into a path segment.
-	path := strings.TrimPrefix(u.EscapedPath(), "/")
+	path = strings.TrimPrefix(u.EscapedPath(), "/")
 	if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
 		var ok bool
 		if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
-			return "", "", "", ""
+			return forgeSite{}, "", "", nil
 		}
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	if !ValidForgeRepo(site.kind, path) {
-		return "", "", "", ""
+		return forgeSite{}, "", "", nil
 	}
-	return site.kind, hostport, path, forgeIdentity(hostport, site.fp)
+	return site, hostport, path, nil
 }
 
 // ForgeConn is one connected forge as an API caller needs it. Authorize puts the token on a

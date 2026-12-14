@@ -27,6 +27,9 @@ func newSites() fakeSites {
 		"tea.example:3443":   {"gitea", "https://tea.example:3443"},
 		"[2001:db8::1]:8443": {"gitea", "https://[2001:db8::1]:8443"},
 		"moved-tea.example":  {"gitea", "https://moved-tea.example/old"},
+		"tea.example:003443": {"gitea", "https://tea.example:003443"},
+		"case.example":       {"gitea", "https://case.example/Team"},
+		"tea_x.example":      {"gitea", "https://tea_x.example"},
 	}
 }
 
@@ -129,6 +132,13 @@ func TestForgeResolveRefusals(t *testing.T) {
 		{gl, "https://u:p@git.example/forge/grp/proj/-/merge_requests/7", "", "not a GitLab merge request page"},
 		{gl, "https://git.example/forge/grp/%2e%2e/proj/-/merge_requests/7", "", "not a GitLab merge request page"},
 		{gl, "http://git.example/forge/grp/proj/-/merge_requests/7", "", "not a GitLab merge request page"},
+		// A dot segment anywhere, after the number too, is another page in a browser.
+		{gt, "https://tea.example:3443/own/demo/pulls/7/../8", "", "not a Gitea / Forgejo pull request page"},
+		{gt, "https://tea.example:3443/own/demo/pulls/7/%2e%2e/8", "", "not a Gitea / Forgejo pull request page"},
+		{gl, "https://git.example/forge/grp/proj/-/merge_requests/7/./diffs", "", "not a GitLab merge request page"},
+		// A host Poll could not read back is refused before any read.
+		{gt, "https://tea_x.example/own/demo/pulls/7", "", "cannot be named in a watch notice"},
+		{gt, "https://tea.example:003443/own/demo/pulls/7", "", "cannot be named in a watch notice"},
 		// A host connected as the other kind, or not at all.
 		{gt, "git.example/grp/proj#7", "", "no Gitea / Forgejo is connected"},
 		{gl, "nowhere.example/grp/proj!7", "", "no GitLab is connected"},
@@ -232,8 +242,8 @@ func TestForgeWatchFollowsItsBaseURL(t *testing.T) {
 	}
 }
 
-// A request for changes seen before stands through a read whose reviews could not be read: it is
-// not told again when the next read sees it.
+// Reviews that could not be read say nothing: no watch is told of a request not seen this time,
+// and the request seen before is not a new one when it is read again.
 func TestForgeUnreadReviewsKeepTheChangeRequest(t *testing.T) {
 	pr := forgeOpen()
 	pr.ChangesRequested = true
@@ -251,13 +261,52 @@ func TestForgeUnreadReviewsKeepTheChangeRequest(t *testing.T) {
 	first := crVersion(evs)
 	pr.ChangesRequested, pr.ReviewUnread = false, true
 	evs, cur, _, _ = gt.Poll(context.Background(), sub, cur, nil)
-	if first == "" || crVersion(evs) != first {
-		t.Fatalf("unread reviews: %q, want the standing request %q", crVersion(evs), first)
+	if first == "" || crVersion(evs) != "" {
+		t.Fatalf("unread reviews: %q (first %q), want no change request told", crVersion(evs), first)
 	}
 	pr.ChangesRequested, pr.ReviewUnread = true, false
 	evs, _, _, _ = gt.Poll(context.Background(), sub, cur, nil)
 	if crVersion(evs) != first {
 		t.Fatalf("after the unread read: %q, want %q (no new episode)", crVersion(evs), first)
+	}
+}
+
+// The base URL's path keeps its case: /Team and /team are two servers.
+func TestForgeBaseIDKeepsThePathCase(t *testing.T) {
+	if ForgeBaseID("https://case.example/Team") == ForgeBaseID("https://case.example/team") {
+		t.Fatal("/Team and /team share a base id")
+	}
+	if ForgeBaseID("HTTPS://Case.Example/Team/") != ForgeBaseID("https://case.example/Team") {
+		t.Fatal("scheme, host case or a trailing slash changed the base id")
+	}
+	pr := forgeOpen()
+	sites := newSites()
+	gt := forgeSource("gitea", sites, &pr, nil)
+	got, err := gt.Resolve(context.Background(), "https://case.example/Team/own/demo/pulls/7", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites["case.example"] = [2]string{"gitea", "https://case.example/team"}
+	if _, _, _, err := gt.Poll(context.Background(), got.Subject, nil, nil); !errors.As(err, new(*ErrRefused)) {
+		t.Fatalf("/Team watch read under /team: %v", err)
+	}
+}
+
+// A bare number's repository path is relative to the base the origin was matched under: if the
+// connection moved before the watch is made, the path is not taken under the new base.
+func TestForgeBareRefKeepsItsOriginBase(t *testing.T) {
+	pr := forgeOpen()
+	sites := newSites()
+	gt := forgeSource("gitea", sites, &pr, nil)
+	def := ForgeDefaultRepo("moved-tea.example", "own/demo", "https://moved-tea.example/old")
+	if got, err := gt.Resolve(context.Background(), "#7", def); err != nil || !strings.HasSuffix(string(got.Subject), ":"+ForgeBaseID("https://moved-tea.example/old")) {
+		t.Fatalf("same base: %+v %v", got, err)
+	}
+	sites["moved-tea.example"] = [2]string{"gitea", "https://moved-tea.example/new"}
+	_, err := gt.Resolve(context.Background(), "#7", def)
+	var ref *ErrRefused
+	if !errors.As(err, &ref) || !strings.Contains(ref.Reason, "changed while the watch was made") {
+		t.Fatalf("moved before the watch: %v", err)
 	}
 }
 
@@ -271,12 +320,25 @@ func TestForgePRURLKind(t *testing.T) {
 		"https://git.example/grp/proj/-/merge_requests/3":       "", // outside the sub-path
 		"https://tea.example:3443/own/demo/issues/3":            "",
 		"https://tea.example:3443/own/demo?tab=/pulls/3":        "",
-		"https://broken.example/own/demo/pulls/3":               "",
 		"own/demo#3": "",
 	} {
-		if got := ForgePRURLKind(ref, sites.site); got != want {
-			t.Errorf("%q: %q, want %q", ref, got, want)
+		if got, err := ForgePRURLKind(ref, sites.site); got != want || err != nil {
+			t.Errorf("%q: %q %v, want %q", ref, got, err, want)
 		}
+	}
+	// A forge-looking page on an unreadable store is no answer; any other page never asks.
+	if _, err := ForgePRURLKind("https://broken.example/own/demo/pulls/3", sites.site); err == nil {
+		t.Error("store error on a forge page was dropped")
+	}
+	asked := 0
+	count := func(h string) (string, string, error) { asked++; return sites.site(h) }
+	for _, ref := range []string{"https://github.com/o/r/pull/3", "https://bitbucket.org/w/r/pull-requests/3", "https://broken.example/o/r/pull/3"} {
+		if k, err := ForgePRURLKind(ref, count); k != "" || err != nil {
+			t.Errorf("%q: %q %v", ref, k, err)
+		}
+	}
+	if asked != 0 {
+		t.Errorf("the connection store was read %d times for pages no forge serves", asked)
 	}
 }
 

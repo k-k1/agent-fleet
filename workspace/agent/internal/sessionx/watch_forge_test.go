@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -86,11 +87,24 @@ func TestWatchForgePRReadsThroughTheHostCache(t *testing.T) {
 		_, err := read(context.Background(), host, id, "own/demo", 9)
 		done <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-done:
+		close(gate)
+		t.Fatalf("read returned before it reached the server: %v", err)
+	case <-time.After(30 * time.Second):
+		close(gate)
+		t.Fatal("the read never reached the server")
+	}
 	connect(gitx.ForgeGitea, "/sub", "fake-pat-2")
 	close(gate)
-	if err := <-done; !errors.Is(err, errForgeReadChanged) {
-		t.Fatalf("read across a change: %v", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errForgeReadChanged) {
+			t.Fatalf("read across a change: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the read did not return")
 	}
 	// The same host under another base URL is another server's paths.
 	connect(gitx.ForgeGitea, "/other", "fake-pat")
@@ -146,8 +160,15 @@ func TestRepoForProviderNamesForgeReposWithTheirHost(t *testing.T) {
 		t.Fatalf("resolve = %+v, %v", got, err)
 	}
 	// A page of the connected forge reaches its source from the default one.
-	if k := watch.ForgePRURLKind("https://git.example/forge/grp/sub/proj/-/merge_requests/3", watchForgeSite); k != gitx.ForgeGitLab {
-		t.Fatalf("ForgePRURLKind = %q", k)
+	if k, err := watch.ForgePRURLKind("https://git.example/forge/grp/sub/proj/-/merge_requests/3", watchForgeSite); k != gitx.ForgeGitLab || err != nil {
+		t.Fatalf("ForgePRURLKind = %q %v", k, err)
+	}
+	// A watch's bare ref carries the base its path was matched under.
+	if got, err := watchForgeDefaultRepo(dir, gitx.ForgeGitLab); err != nil || got != "git.example/grp/sub/proj@"+watch.ForgeBaseID("https://git.example/forge") {
+		t.Fatalf("watchForgeDefaultRepo = %q %v", got, err)
+	}
+	if got, err := watchForgeDefaultRepo(dir, gitx.ForgeGitea); err != nil || got != "" {
+		t.Fatalf("watchForgeDefaultRepo gitea = %q %v", got, err)
 	}
 }
 
@@ -219,5 +240,23 @@ func TestWatchRoutesForgeReferencesToTheirSource(t *testing.T) {
 	// A github.com pull request is not taken for a forge's.
 	if code, w, _ := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("github pr: %d %+v", code, w)
+	}
+	// A store that cannot be read is no answer: a forge page URL or a bare forge number is not
+	// taken for GitHub's, nor for a working copy off every forge.
+	if err := os.WriteFile(secrets.Path(), []byte("not a store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeKindsChanged()
+	for _, body := range []string{
+		`{"ref":"https://tea.example:3443/own/demo/pulls/7","types":["pr.merged"]}`,
+		`{"source":"gitea","ref":"#7","types":["pr.merged"]}`,
+	} {
+		if code, _, raw := do(body); code != http.StatusBadGateway || !strings.Contains(raw, "cannot be read") {
+			t.Errorf("store unreadable, %s: %d %s", body, code, raw)
+		}
+	}
+	// A GitHub PR URL never waits on the forge store.
+	if code, _, raw := do(`{"ref":"https://github.com/o/r/pull/3","types":["pr.merged"]}`); strings.Contains(raw, "forge connections") {
+		t.Errorf("github URL with the store unreadable: %d %s", code, raw)
 	}
 }

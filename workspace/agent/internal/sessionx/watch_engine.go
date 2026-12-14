@@ -230,6 +230,24 @@ func watchForgePR(kind string) func(ctx context.Context, host, baseID, repo stri
 
 var errForgeReadChanged = errors.New("the forge connection changed while it was read; it is asked again next time")
 
+// watchForgeDefaultRepo is the defaultRepo of dir's origin for a watch source of kind: its path
+// and the base URL it is relative to, matched in one lookup ("" when the origin is elsewhere or
+// unreadable). err is a store that cannot be read just now.
+func watchForgeDefaultRepo(dir, kind string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	origin, ok := gitx.GitOriginURL(dir)
+	if !ok {
+		return "", nil
+	}
+	k, host, repo, base, err := gitx.ForgeOriginSite(origin)
+	if err != nil || k != kind {
+		return "", err
+	}
+	return watch.ForgeDefaultRepo(host, repo, base), nil
+}
+
 // watchForgeSite is the kind and base URL of the forge connected at host, for the watch sources.
 func watchForgeSite(host string) (kind, base string, err error) {
 	kind, _, base, err = gitx.ForgeIdentity(host)
@@ -501,13 +519,25 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		src = gitx.ForgeGitea
 	}
 	if src == "github" || src == "bitbucket" {
-		if k := watch.ForgePRURLKind(req.Ref, watchForgeSite); k != "" {
+		k, err := watch.ForgePRURLKind(req.Ref, watchForgeSite)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, "source_failed", "the forge connections cannot be read just now: "+err.Error())
+			return
+		}
+		if k != "" {
 			src = k
 		}
 	}
+	defaultRepo := ""
 	switch src {
 	case gitx.ForgeGitLab, gitx.ForgeGitea:
-		repoProvider = src
+		repoProvider = ""
+		d, err := watchForgeDefaultRepo(m.Dir, src)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, "source_failed", "the forge connections cannot be read just now: "+err.Error())
+			return
+		}
+		defaultRepo = d
 	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
@@ -538,10 +568,13 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_notify", "notify must be self or parent")
 		return
 	}
+	if repoProvider != "" {
+		defaultRepo = linkRepoOf(m.Dir, repoProvider)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	sub, err := watchEngine().Subscribe(ctx, watch.Request{
-		Owner: owner, Requester: requester, Source: src, Ref: strings.TrimSpace(req.Ref), DefaultRepo: linkRepoOf(m.Dir, repoProvider),
+		Owner: owner, Requester: requester, Source: src, Ref: strings.TrimSpace(req.Ref), DefaultRepo: defaultRepo,
 		Types: req.Types, Until: strings.TrimSpace(req.Until), Lifetime: time.Duration(req.ExpiresInHours) * time.Hour,
 		Wake: req.Wake,
 	})

@@ -48,9 +48,19 @@ func NewForge(kind string, site func(string) (string, string, error),
 }
 
 // ForgeBaseID names a connection's base URL in a subject: a watch made under one base URL is
-// never read under another, while a new token or CA for the same base keeps it.
+// never read under another, while a new token or CA for the same base keeps it. Scheme and host
+// match without case; the path keeps its case, as the server and the connection's URL match do
+// (/Team and /team can be two servers).
 func ForgeBaseID(base string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimRight(base, "/"))))
+	base = strings.TrimRight(base, "/")
+	if i := strings.Index(base, "://"); i >= 0 {
+		end := len(base)
+		if j := strings.IndexByte(base[i+3:], '/'); j >= 0 {
+			end = i + 3 + j
+		}
+		base = strings.ToLower(base[:end]) + base[end:]
+	}
+	sum := sha256.Sum256([]byte(base))
 	return hex.EncodeToString(sum[:4])
 }
 
@@ -156,10 +166,25 @@ func (f *Forge) site(host string) (string, error) {
 
 // prPage splits a MR / PR page URL of this kind into the credential host, the repository and the
 // number. Only the URL's escaped path is read, after the connection's base path: a query or a
-// fragment never names the request, and an encoded slash or dot never becomes a segment.
+// fragment never names the request, and an encoded slash never becomes a segment. A path with a
+// dot or empty segment anywhere is refused, since a browser resolves it to another page.
 func (f *Forge) prPage(raw string) (r forgeRef, ok bool, err error) {
 	u, perr := url.Parse(raw)
 	if perr != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return forgeRef{}, false, nil
+	}
+	all := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	marker := false
+	for i, seg := range all {
+		if dec, derr := url.PathUnescape(seg); derr != nil || dec == "" || dec == "." || dec == ".." {
+			return forgeRef{}, false, nil
+		}
+		marker = marker || f.ForgeKind == "gitlab" && seg == "-" && i+1 < len(all) && all[i+1] == "merge_requests" ||
+			f.ForgeKind != "gitlab" && seg == "pulls"
+	}
+	// Any other page, a GitHub or Bitbucket PR among them, is not this kind's: it never waits on
+	// the connection store.
+	if !marker {
 		return forgeRef{}, false, nil
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
@@ -204,19 +229,23 @@ func (f *Forge) prPage(raw string) (r forgeRef, ok bool, err error) {
 }
 
 // ForgePRURLKind is the kind of the connected forge whose MR / PR page ref is ("" for anything
-// else, and when the store cannot be read), so a page URL given with another source reaches its
-// own.
-func ForgePRURLKind(ref string, site func(string) (string, string, error)) string {
+// else), so a page URL given with another source reaches its own. err is a store that cannot be
+// read for a URL that looks like a forge's page: which source it belongs to is not known.
+func ForgePRURLKind(ref string, site func(string) (string, string, error)) (string, error) {
 	for _, kind := range []string{"gitlab", "gitea"} {
-		if _, ok, _ := (&Forge{ForgeKind: kind, Site: site}).prPage(strings.TrimSpace(ref)); ok {
-			return kind
+		_, ok, err := (&Forge{ForgeKind: kind, Site: site}).prPage(strings.TrimSpace(ref))
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return kind, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
-// parseRef turns a ref into what it names. defaultRepo is "<host>/<path>" of the session's
-// origin on a forge of this kind, "" when it has none.
+// parseRef turns a ref into what it names. defaultRepo is "<host>/<path>@<base id>" of the
+// session's origin on a forge of this kind (ForgeDefaultRepo), "" when it has none.
 func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
 	ref = strings.TrimSpace(ref)
 	if strings.Contains(ref, "://") {
@@ -234,11 +263,15 @@ func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
 		if m[1] != "" && m[1] != f.mark() {
 			return forgeRef{}, &ErrRefused{fmt.Sprintf("a %s %s is written %sN", f.label(), f.noun(), f.mark())}
 		}
-		h, repo, ok := strings.Cut(defaultRepo, "/")
+		where, id := defaultRepo, ""
+		if at := strings.LastIndexByte(defaultRepo, '@'); at >= 0 {
+			where, id = defaultRepo[:at], defaultRepo[at+1:]
+		}
+		h, repo, ok := strings.Cut(where, "/")
 		if !ok {
 			return forgeRef{}, &ErrRefused{fmt.Sprintf("a bare %sN needs a working copy whose origin is on a connected %s; give the %s's URL", f.mark(), f.label(), f.noun())}
 		}
-		r.host, r.repo = h, repo
+		r.host, r.repo, r.baseID = h, repo, id
 		r.n, _ = strconv.Atoi(m[2])
 	} else {
 		m := forgeShortRE.FindStringSubmatch(strings.ToLower(ref))
@@ -255,8 +288,19 @@ func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
 	if err != nil {
 		return forgeRef{}, err
 	}
+	// The origin's path is relative to the base it was matched under: under another, the same
+	// path may be another repository.
+	if r.baseID != "" && r.baseID != ForgeBaseID(base) {
+		return forgeRef{}, &ErrRefused{fmt.Sprintf("the %s connection at %s changed while the watch was made; try again", f.label(), r.host)}
+	}
 	r.baseID = ForgeBaseID(base)
 	return r, nil
+}
+
+// ForgeDefaultRepo is a forge origin's defaultRepo for Resolve: "<host>/<path>@<base id>", the
+// path and the base it is relative to read in one lookup.
+func ForgeDefaultRepo(host, repo, base string) string {
+	return host + "/" + repo + "@" + ForgeBaseID(base)
 }
 
 func (f *Forge) read(ctx context.Context, r forgeRef) (*branchpr.PR, error) {
@@ -277,9 +321,10 @@ func (f *Forge) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved,
 	}
 	r.host, r.repo = strings.ToLower(r.host), strings.ToLower(r.repo)
 	sub := f.subject(r)
-	if !TokenOK(string(sub)) {
-		// An IPv6 host, or a path past the notice header's 200 characters.
-		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an IPv6 address, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
+	if back, ok := f.parseSubject(sub); !ok || back != r || !TokenOK(string(sub)) {
+		// An IPv6 host, a host or port Poll cannot read back, or a path past the notice
+		// header's 200 characters: refused before any read, never a watch that cannot be polled.
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an IPv6 address, an unusual host or port, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
 	}
 	pr, err := f.read(ctx, r)
 	if err != nil {
