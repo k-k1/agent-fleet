@@ -153,10 +153,11 @@ func (f fingerprint) current() bool {
 // hold is taken before Git runs for an answer that is remembered under f. It returns the
 // check to make after Git, or nil when the answer must not be remembered. Git reads a
 // missing config include as empty and exits 0, so its exit code says nothing about this.
-func (f fingerprint) hold() (held func() bool) {
+// sharedLinkCap is as for waysTo.
+func (f fingerprint) hold(sharedLinkCap bool) (held func() bool) {
 	// The way is listed before the files are checked: a link already swapped away fails
 	// that check, so a single swap cannot fall between the two.
-	way, listed := waysTo(f.paths)
+	way, listed := waysTo(f.paths, sharedLinkCap)
 	if !listed || !f.current() {
 		return nil
 	}
@@ -171,16 +172,22 @@ type waySigs struct {
 	links int
 }
 
-// maxWatchedLinks is a backstop on the links listed for one lookup. The kernel follows at
-// most 40 per path and a fingerprint holds far fewer than twice maxGitConfigFiles paths, so
-// no layout Git can read reaches it: a status is kept only when the listing is complete.
-const maxWatchedLinks = 2 * maxGitConfigFiles * 40
+// maxWatchedLinks bounds the links listed for a lookup. The kernel follows at most 40 per
+// path, so counted per path no layout Git can read reaches it.
+const maxWatchedLinks = 64
 
 // waysTo lists the links and directories on the way to paths. ok=false when something may
 // have been left out: a partial list would let that one be swapped unseen.
-func waysTo(paths []string) (w waySigs, ok bool) {
+//
+// sharedLinkCap counts maxWatchedLinks over all the paths together, not per path. An upstream
+// mapping is kept for minutes and takes that stricter bound; under it a status, cached
+// without a mapping on a detached HEAD, would be read again on every listing.
+func waysTo(paths []string, sharedLinkCap bool) (w waySigs, ok bool) {
 	w.sigs = map[string]fileSig{}
 	for _, p := range paths {
+		if !sharedLinkCap {
+			w.links = 0
+		}
 		if !w.walk(p) {
 			return waySigs{}, false
 		}
@@ -519,7 +526,7 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
-		held := fp.hold()
+		held := fp.hold(true)
 		if held == nil {
 			release()
 			return fp, false
@@ -756,7 +763,7 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 		if statusOK {
 			// A local include that is away for this one status gives no upstream, and
 			// so an ahead/behind of 0.
-			held = statusFP.hold()
+			held = statusFP.hold(false)
 		}
 		st, err := gitStatusEnv(dir, global.statusEnv)
 		if err == nil && e.ident.val.worktree && !st.Unborn {
