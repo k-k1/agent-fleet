@@ -29,20 +29,20 @@ func (w *waited[T]) await(ctx context.Context, f func() (T, error)) (T, error) {
 	case <-ctx.Done():
 		return zero, ctx.Err()
 	}
-	// select picks at random when both are ready.
-	if err := ctx.Err(); err != nil {
-		<-w.slots
-		return zero, err
-	}
 	type result struct {
 		v   T
 		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		v, err := f()
+		var r result
+		// Asked here, right before f: select picks at random when a slot and ctx were both
+		// ready, and ctx may end before this goroutine runs.
+		if r.err = ctx.Err(); r.err == nil {
+			r.v, r.err = f()
+		}
 		<-w.slots
-		done <- result{v, err}
+		done <- r
 	}()
 	select {
 	case r := <-done:
