@@ -357,10 +357,12 @@ func agentMemProposeHooks(ctx context.Context, root, tmp string) (hook, shown st
 	return hook, shown, true
 }
 
-// agentMemProposeScrub takes the local paths out of what the answer carries: the throwaway
-// directory, the working copy, the hook's directory and the home directory.
+// agentMemProposeScrub takes the local paths out of what the answer carries: the script a linked
+// hook file points at, the throwaway directory, the working copy, the hook's directory and the
+// home directory.
 func agentMemProposeScrub(s string, paths map[string]string) string {
-	for _, k := range []string{"clone", "tmp", "hooks", "root", "home"} {
+	// "hook" goes first: it names a file, so it must be replaced before a directory above it is.
+	for _, k := range []string{"hook", "clone", "tmp", "hooks", "root", "home"} {
 		p := paths[k]
 		if p == "" || p == "/" {
 			continue
@@ -509,6 +511,13 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 	home, _ := os.UserHomeDir()
 	hooksDir := strings.TrimSuffix(hook, "/pre-commit")
 	paths := map[string]string{"clone": clone, "tmp": tmp, "hooks": hooksDir, "root": root, "home": home}
+	// pre-commit may itself be a link to a script anywhere, which the hook's directory does not
+	// cover and `realpath "$0"` names.
+	if li, err := os.Lstat(hook); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(hook); err == nil {
+			paths["hook"] = target
+		}
+	}
 	st, err := os.Stat(hook)
 	switch {
 	case err != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)), err == nil && !st.Mode().IsRegular():
@@ -621,7 +630,7 @@ func agentMemPropose(ctx context.Context, req agentMemProposeReq, now time.Time)
 	}
 	defer agentMemProposeBusy.Unlock()
 
-	cands, repo, judged, err := agentMemPromoteCandidatesRepo(req.Project, days, now)
+	cands, repo, judged, err := agentMemPromoteCandidatesRepo(ctx, req.Project, days, now)
 	if err != nil {
 		return out, err
 	}

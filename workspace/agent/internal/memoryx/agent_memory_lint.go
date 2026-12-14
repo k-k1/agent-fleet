@@ -150,10 +150,22 @@ type agentMemLintRepo struct {
 	gitDir, ref string
 	// memo, when set, shares one read of the rename history between the report and the apply step.
 	memo *agentMemLintRenameMemo
+	// ctx ends the reader's git processes with the request it was opened for; nil when nothing
+	// does. memorylint.Repo takes no context, so it travels with the reader.
+	ctx context.Context
+}
+
+// gitCtx bounds one git process of the reader.
+func (r agentMemLintRepo) gitCtx() (context.Context, context.CancelFunc) {
+	parent := r.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, agentMemLintGitTimeout)
 }
 
 func (r agentMemLintRepo) Paths() ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	out, err := agentMemLintGit(ctx, r.gitDir, nil, "ls-tree", "-r", "--name-only", "-z", r.ref)
 	if err != nil {
@@ -171,7 +183,7 @@ func (r agentMemLintRepo) Paths() ([]string, error) {
 // ReadFile returns one blob of the pinned revision (`git cat-file blob <oid>:<path>`), never a working
 // copy's file, so the .gitignore rules the path check applies are the revision's own.
 func (r agentMemLintRepo) ReadFile(path string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	out, err := agentMemLintGit(ctx, r.gitDir, nil, "cat-file", "blob", r.ref+":"+path)
 	if err != nil {
@@ -183,7 +195,7 @@ func (r agentMemLintRepo) ReadFile(path string) ([]byte, error) {
 // FileSize answers a blob's size without reading it (`git cat-file -s`), so the redundancy check
 // never loads a document over its bound.
 func (r agentMemLintRepo) FileSize(path string) (int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	out, err := agentMemLintGit(ctx, r.gitDir, nil, "cat-file", "-s", r.ref+":"+path)
 	if err != nil {
@@ -207,7 +219,7 @@ const (
 // revision, newest removal first, each with its commit. The caller checks they are gone from the
 // current files. The journals are left out of the scan: they quote old keys while describing them.
 func (r agentMemLintRepo) RemovedKeys() ([]memorylint.RemovedKey, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--git-dir="+r.gitDir, "log", "-n", strconv.Itoa(agentMemLintKeyCommits),
 		"--no-merges", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x01%h%x02%s", r.ref, "--", ":(exclude,top)docs/log")
@@ -264,7 +276,7 @@ func (r agentMemLintRepo) RemovedKeys() ([]memorylint.RemovedKey, error) {
 // FindSymbols streams `git grep -o -w -F` over the ref in chunks and keeps only which symbols
 // occurred, so a symbol found in thousands of places costs a set entry, not memory.
 func (r agentMemLintRepo) FindSymbols(syms []string) (map[string]bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentMemLintGitTimeout)
+	ctx, cancel := r.gitCtx()
 	defer cancel()
 	// In a partial clone git grep passes over the blobs it does not have without a word, and with
 	// lazy fetching off it must not get them: every symbol would read as missing. Whether the
@@ -379,6 +391,7 @@ func agentMemLintRepoForCtx(ctx context.Context, p *agentMemProject) (repo memor
 	if agentMemRootGone(p.Root) {
 		return nil, "", "orphaned project: its working copy is gone"
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, agentMemLintGitTimeout)
 	defer cancel()
 	out, err := gitx.CmdContext(ctx, p.Root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
@@ -397,7 +410,7 @@ func agentMemLintRepoForCtx(ctx context.Context, p *agentMemProject) (repo memor
 	if err != nil || oid == "" {
 		return nil, "", "no origin/<default> branch in the repository"
 	}
-	return agentMemLintRepo{gitDir: common, ref: oid, memo: &agentMemLintRenameMemo{ref: oid}}, strings.TrimPrefix(r, "refs/remotes/"), ""
+	return agentMemLintRepo{gitDir: common, ref: oid, memo: &agentMemLintRenameMemo{ref: oid}, ctx: parent}, strings.TrimPrefix(r, "refs/remotes/"), ""
 }
 
 // agentMemLintWire is what the Console and `af-memory lint` read.
@@ -463,12 +476,13 @@ func agentMemLintCollect(scope, project string) (agentMemLintWire, []agentMemEnt
 // agentMemLintCollectMemo is agentMemLintCollect that reuses the rename history another collect of
 // the same run already read, when it is the history of the same pinned revision.
 func agentMemLintCollectMemo(scope, project string, memo *agentMemLintRenameMemo) (agentMemLintWire, []agentMemEntry, agentMemCaller, memorylint.Repo, error) {
-	return agentMemLintCollectDoc(scope, project, memo, nil)
+	return agentMemLintCollectDoc(context.Background(), scope, project, memo, nil)
 }
 
 // agentMemLintCollectDoc is agentMemLintCollectMemo with the retired-term list given by the
 // caller (nil reads it), so a caller that has to know the list was read can use that one read.
-func agentMemLintCollectDoc(scope, project string, memo *agentMemLintRenameMemo, given *agentMemLintTermsDoc) (agentMemLintWire, []agentMemEntry, agentMemCaller, memorylint.Repo, error) {
+// The repository checks, and the reader handed back, stop with ctx.
+func agentMemLintCollectDoc(ctx context.Context, scope, project string, memo *agentMemLintRenameMemo, given *agentMemLintTermsDoc) (agentMemLintWire, []agentMemEntry, agentMemCaller, memorylint.Repo, error) {
 	out := agentMemLintWire{Scope: scope}
 	c, err := agentMemMemberCaller(scope, project)
 	if err != nil {
@@ -497,7 +511,7 @@ func agentMemLintCollectDoc(scope, project string, memo *agentMemLintRenameMemo,
 	var repo memorylint.Repo
 	var why string
 	if scope == agentMemScopeProject {
-		repo, out.Ref, why = agentMemLintRepoFor(c.Project)
+		repo, out.Ref, why = agentMemLintRepoForCtx(ctx, c.Project)
 		if r, ok := repo.(agentMemLintRepo); ok && memo != nil && memo.ref == r.ref {
 			r.memo = memo
 			repo = r
