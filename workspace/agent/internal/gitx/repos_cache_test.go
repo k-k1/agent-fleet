@@ -692,6 +692,32 @@ func TestRepoCacheChecksTheFilesBeforeAskingForAMapping(t *testing.T) {
 	}
 }
 
+// Links past the cap cannot be compared, so no mapping is accepted over them.
+func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
+	f := newCacheFixture(t)
+	d := f.copyDir
+	for _, tc := range []struct {
+		links int
+		want  bool
+	}{{4, true}, {maxWatchedLinks + 1, false}} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "file")
+		writeFile(t, file, "")
+		var fp fingerprint
+		for i := range tc.links {
+			link := filepath.Join(dir, fmt.Sprintf("link%d", i))
+			if err := os.Symlink(file, link); err != nil {
+				t.Fatal(err)
+			}
+			fp.add(link)
+		}
+		_, ok := newTestCache().mappedRefsFingerprint(nil, d, f.global, fp, filepath.Join(d, ".git"), "refs/heads/main", true)
+		if ok != tc.want {
+			t.Errorf("%d links: mapping accepted = %t, want %t", tc.links, ok, tc.want)
+		}
+	}
+}
+
 // The global config is re-checked before a status is kept, and that sees a file that went
 // away for the one `git status` and came back.
 func TestRepoCacheForgetsAStatusReadWithoutItsGlobalInclude(t *testing.T) {

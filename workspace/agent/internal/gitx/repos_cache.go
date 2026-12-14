@@ -156,43 +156,60 @@ func (f fingerprint) current() bool {
 // them, so a link swapped away and back leaves the file's own signature alone.
 type linkSigs map[string]fileSig
 
-// maxWatchedLinks ends the walk of links that point at each other.
+// maxWatchedLinks bounds the links listed for one lookup, which also ends the walk of
+// links that point at each other.
 const maxWatchedLinks = 64
 
-func linksTo(paths []string) linkSigs {
-	l := linkSigs{}
+// linksTo lists the links on the way to paths. ok=false when some link may have been left
+// out: a partial list would let that one be swapped unseen.
+func linksTo(paths []string) (l linkSigs, ok bool) {
+	l = linkSigs{}
 	for _, p := range paths {
-		l.walk(p)
+		if !l.walk(p) {
+			return nil, false
+		}
 	}
-	return l
+	return l, true
 }
 
 // walk records every link among path's components, and among those of their targets. The
 // path is never cleaned: ".." after a link resolves from the link's target.
-func (l linkSigs) walk(path string) {
+func (l linkSigs) walk(path string) bool {
 	for i := 1; i <= len(path); i++ {
 		if i < len(path) && path[i] != '/' {
 			continue
 		}
 		prefix := path[:i]
 		fi, err := os.Lstat(prefix)
-		if err != nil || fi.Mode()&fs.ModeSymlink == 0 || len(l) >= maxWatchedLinks {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a watched file that is absent
+		}
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&fs.ModeSymlink == 0 {
 			continue
 		}
 		if _, seen := l[prefix]; seen {
 			continue
 		}
+		if len(l) >= maxWatchedLinks {
+			return false
+		}
 		l[prefix] = fileSig{fi: fi}
 		target, err := os.Readlink(prefix)
 		if err != nil {
-			continue
+			return false
 		}
 		if !filepath.IsAbs(target) {
 			dir, _ := filepath.Split(prefix)
 			target = dir + target
 		}
-		l.walk(target)
+		if !l.walk(target) {
+			return false
+		}
 	}
+	return true
 }
 
 func (l linkSigs) current() bool {
@@ -462,8 +479,8 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 		release := c.gitSlot()
 		// The links are listed before the files are checked: one already swapped away
 		// fails that check, so a single swap cannot fall between the two.
-		links := linksTo(fp.paths)
-		if !fp.current() {
+		links, listed := linksTo(fp.paths)
+		if !listed || !fp.current() {
 			release()
 			return fp, false
 		}
