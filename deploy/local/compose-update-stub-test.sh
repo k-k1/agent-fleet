@@ -26,6 +26,23 @@ grep -qF 'echo "==> done: $(du -h "$ARCHIVE" | cut -f1)  $ARCHIVE"' "$SRC/backup
 # The bundle must ship the script, or the guide's first command does not exist.
 grep -qE 'update\.sh' "$SRC/release.sh" || fail "release.sh does not copy update.sh into the bundle"
 
+# The release gate's execute-bit line for update.sh, run as the workflow has it against fake
+# bundles: a gate that lets a bad bundle through looks the same as a passing one.
+gate="$(grep -F 'VERSION/update\.sh$"' "$ROOT/.github/workflows/release-gate.yml")" \
+  || fail "release-gate.yml no longer checks update.sh's execute bit"
+gate_case() { # <want: pass|fail> <mode> <path inside the bundle>
+  local d="$WORK/gate" got=pass
+  rm -rf "$d"; mkdir -p "$d/agent-fleet-0.0.0/$(dirname "$3")"
+  : > "$d/agent-fleet-0.0.0/$3"; chmod "$2" "$d/agent-fleet-0.0.0/$3"
+  (cd "$d" && tar czf agent-fleet-0.0.0.tar.gz agent-fleet-0.0.0 \
+    && VERSION=0.0.0 bash -euo pipefail -c "$gate") >/dev/null 2>&1 || got=fail
+  [ "$got" = "$1" ] || fail "release gate: $3 with mode $2 should $1, got $got"
+}
+gate_case pass 755 update.sh
+gate_case fail 644 update.sh
+gate_case fail 755 other.sh
+gate_case fail 755 aws/ecs/update.sh
+
 REAL_SED="$(command -v sed)"
 cat > "$STUB/sed" <<FAKE
 #!/usr/bin/env bash
