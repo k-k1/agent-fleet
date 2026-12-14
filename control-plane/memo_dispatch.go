@@ -1241,8 +1241,8 @@ const (
 	memoPRSnapshotListPages = 10
 	// memoPRSnapshotEvery is the least time between two reads of one delivery's snapshot.
 	memoPRSnapshotEvery = 10 * time.Minute
-	// memoPRCallWait is the wait for the Agent, above its own 15 s bound on the provider and
-	// within the pass's budget.
+	// memoPRCallWait is the wait for the Agent, within the pass's budget. The Agent bounds its
+	// provider calls by the same time (prSnapshotCallTimeout).
 	memoPRCallWait = 18 * time.Second
 	// memoPRWakeEvery and memoPRWakesPerDay bound the wakes made only to read a snapshot, per
 	// member (provisional, ADR 0137 addendum 2026-11-19).

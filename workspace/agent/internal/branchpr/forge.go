@@ -1,6 +1,7 @@
 package branchpr
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,7 +79,8 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 }
 
 type forge struct {
-	site func() (ForgeSite, error)
+	site  func() (ForgeSite, error)
+	sites waited[ForgeSite]
 
 	mu sync.Mutex
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
@@ -91,15 +93,16 @@ type unmergeableSeen struct {
 	sig string
 }
 
-func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
-	s, err := f.site()
+func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	// The connection is read from the credential store, so this wait ends with ctx too.
+	s, err := f.sites.await(ctx, f.site)
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
 	if s.Kind == "" {
 		return nil, nil, failBackoff, errNotConnected
 	}
-	r := &forgeRun{f: f, s: s, out: map[Key]*PR{}, done: map[Key]bool{}, failed: map[Key]bool{}}
+	r := &forgeRun{ctx: ctx, f: f, s: s, out: map[Key]*PR{}, done: map[Key]bool{}, failed: map[Key]bool{}}
 	byRepo := map[string][]Key{}
 	var repos []string
 	for _, k := range keys {
@@ -126,7 +129,9 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 // forgeRun is one refresh of one host. The first answer that holds the host off stops every call
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
-	f *forge
+	// ctx is the fetch call's: a run lives no longer than that call.
+	ctx context.Context
+	f   *forge
 	// pageLen is Gitea's page length for forgePageLen asked, read in this run (0: not read yet,
 	// -1: unknown).
 	pageLen int
@@ -153,7 +158,7 @@ func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 	if r.held != nil {
 		return nil, nil, errForgeHeld
 	}
-	body, h, wait, err := forgeGet(r.s, path)
+	body, h, wait, err := forgeGet(r.ctx, r.s, path)
 	if err != nil && wait > 0 {
 		r.held, r.wait = err, wait
 	}
@@ -162,8 +167,8 @@ func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 
 // forgeGet performs one GET of path under the API base. A non-zero wait comes with an error that
 // holds this host off (a rejected token, the rate limit).
-func forgeGet(s ForgeSite, path string) ([]byte, http.Header, time.Duration, error) {
-	req, err := http.NewRequest("GET", s.APIBase+path, nil)
+func forgeGet(ctx context.Context, s ForgeSite, path string) ([]byte, http.Header, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", s.APIBase+path, nil)
 	if err != nil {
 		return nil, nil, 0, err
 	}

@@ -227,3 +227,21 @@ func TestPRSnapshotOriginOfAWorkingTree(t *testing.T) {
 		t.Fatalf("no origin beside another remote: %+v %v", o, ok)
 	}
 }
+
+// The provider read gets as long as the Control Plane waits for the answer (memoPRCallWait, 18 s):
+// cut any sooner, a slow but usable read would never give a snapshot.
+func TestPRSnapshotReadGetsTheCallersWait(t *testing.T) {
+	newSnapshotFixture(t)
+	var left time.Duration
+	prSnapshotFetch = func(ctx context.Context, _ string, keys []branchpr.Key, _ time.Time) (map[branchpr.Key]*branchpr.PR, error) {
+		if d, ok := ctx.Deadline(); ok {
+			left = time.Until(d)
+		}
+		return map[branchpr.Key]*branchpr.PR{keys[0]: ghPR(3, "open")}, nil
+	}
+	rec, _, _ := postSnapshot(t, PRSnapshotRequest{Since: time.Now().Format(time.RFC3339Nano),
+		PRs: []PRSnapshotKey{{Provider: "github", Key: "o/r#3"}}})
+	if rec.Code != 200 || left < 17*time.Second || left > 18*time.Second {
+		t.Fatalf("code=%d, the read was given %s", rec.Code, left)
+	}
+}

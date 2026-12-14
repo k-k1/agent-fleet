@@ -232,12 +232,16 @@ type Cache struct {
 	Async func(func())
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
-	fetch   func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
+	// ctx goes on every request: it carries the deadline of a caller that waits (FetchSince).
+	fetch   func(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
 	batch   int
 	openTTL time.Duration
 
 	// Label names the provider in the log lines of a hold ("github", "bitbucket").
 	Label string
+
+	// creds holds the Token and Renew calls a FetchSince waits on.
+	creds waited[string]
 
 	mu        sync.Mutex
 	entries   map[Key]*entry
@@ -405,6 +409,8 @@ func (c *Cache) Holding(now time.Time) bool {
 // refresh asks GitHub about due and stores the answers. On failure the previous answers stay:
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {
+	// No caller waits on a row refresh: each request is bounded by the HTTP client's own timeout.
+	ctx := context.Background()
 	var hold time.Duration
 	var why string // what put the hold on, for the log
 	defer func() {
@@ -460,12 +466,12 @@ func (c *Cache) refresh(due []Key) {
 		batch := due[:n]
 		due = due[n:]
 		started := time.Now()
-		got, failed, wait, err := c.fetch(token, batch)
+		got, failed, wait, err := c.fetch(ctx, token, batch)
 		if errors.Is(err, errUnauthorized) && c.Renew != nil {
 			if nt, rerr := c.Renew(token); rerr == nil && nt != "" && nt != token {
 				token = nt
 				started = time.Now()
-				got, failed, wait, err = c.fetch(token, batch)
+				got, failed, wait, err = c.fetch(ctx, token, batch)
 			}
 		}
 		if err != nil {
@@ -593,6 +599,9 @@ func (c *Cache) Fetch(ctx context.Context, keys []Key) (map[Key]*PR, error) {
 // cached entry whose own last call was sent before it is asked again however fresh it is. A queue's PR snapshot needs
 // this (ADR 0137, addendum 2026-11-19): a "no PR" cached before the delivery closed stays fresh for
 // settledTTL and would otherwise hide a PR opened just before the close.
+//
+// ctx bounds the call: once it ends the call returns an error and stores nothing. c.mu is taken
+// without it, being held only over in-memory work, never across a request or a store read.
 func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (map[Key]*PR, error) {
 	if len(keys) == 0 {
 		return map[Key]*PR{}, nil
@@ -646,14 +655,20 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	c.mu.Unlock()
 	if allFresh {
 		c.mu.Lock()
+		defer c.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		c.markWatchedLocked(keys, now)
-		c.mu.Unlock()
 		return cached, nil
 	}
 	if now.Before(hold) {
 		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
 	}
-	token, err := c.Token()
+	token, err := c.creds.await(ctx, c.Token)
+	if ctx.Err() != nil {
+		return nil, errTooLate(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -661,20 +676,31 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		return nil, errNotConnected
 	}
 	started := time.Now()
-	got, failed, _, err := c.fetch(token, keys)
+	got, failed, _, err := c.fetch(ctx, token, keys)
 	if errors.Is(err, errUnauthorized) && c.Renew != nil {
-		if nt, rerr := c.Renew(token); rerr == nil && nt != "" && nt != token {
+		rejected := token
+		nt, rerr := c.creds.await(ctx, func() (string, error) { return c.Renew(rejected) })
+		if rerr == nil && nt != "" && nt != token {
 			started = time.Now()
-			got, failed, _, err = c.fetch(nt, keys)
+			got, failed, _, err = c.fetch(ctx, nt, keys)
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		return nil, err
 	}
-	now = time.Now()
 	out := map[Key]*PR{}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Asked under the lock, so the wait for it counts too. And asked although fetch succeeded: a
+	// forge or Bitbucket read cut short in its follow-up calls still answers the PR, with its
+	// checks and conflict state unread, and must not be stored.
+	if ctx.Err() != nil {
+		return nil, errTooLate(ctx)
+	}
+	now = time.Now()
 	var answered []Key
 	for _, k := range keys {
 		if !failed[k] {
@@ -714,6 +740,11 @@ func (c *Cache) markWatchedLocked(keys []Key, now time.Time) {
 		k.Repo = strings.ToLower(k.Repo)
 		c.watched[k] = now
 	}
+}
+
+// errTooLate is FetchSince's answer once ctx has ended.
+func errTooLate(ctx context.Context) error {
+	return fmt.Errorf("the provider did not answer in time: %w", ctx.Err())
 }
 
 // errNotConnected is Fetch's answer when the provider has no credential.
@@ -760,13 +791,13 @@ func query(keys []Key) (string, map[string]any) {
 
 // fetchGitHub runs one batch. failed are the keys GitHub could not answer this time (their alias
 // carried an error other than NOT_FOUND). wait is how long to hold off after an error.
-func (c *Cache) fetchGitHub(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 	q, vars := query(keys)
 	payload, err := json.Marshal(map[string]any{"query": q, "variables": vars})
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
-	req, err := http.NewRequest("POST", c.Endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
