@@ -193,14 +193,17 @@ describe("feature cards on .ui-card (#4785)", () => {
       const own = new RegExp(`\\.(${[cls, ...(states[cls] ?? [])].join("|")})(?!\\w|-(?!-))`);
       for (const [, selectors, body] of strip(read(sheet)).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
         if (!paints.test(body!.trim())) continue;
-        for (const selector of selectors!.split(",").map((s) => s.trim())) {
-          // :where() adds no specificity; :not()/:is() count their argument.
-          const counted = selector.replace(/:where\([^()]*\)/g, "").replace(/:(not|is)\(/g, "(");
-          const subject = counted.split(/[\s>+~]+/).pop()!;
-          if (!own.test(subject)) continue;
+        for (const selector of selectors!.split(/,(?![^()]*\))/).map((s) => s.trim())) {
+          // Which element the rule matches is read off the selector as written: a card class
+          // inside :where() still matches the card.
+          if (!own.test(selector.split(/[\s>+~]+/).pop()!)) continue;
           checked++;
-          const classes = counted.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g) ?? [];
-          expect(classes.length, `${sheet}: ${selector}`).toBeGreaterThan(1);
+          // Its weight is not: :where() adds nothing, :not()/:is() count their argument.
+          const counted = selector.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, "").replace(/:(not|is)\(/g, "(");
+          const classes = counted.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g)?.length ?? 0;
+          const element = /(^|[\s>+~])[a-z]/i.test(counted);
+          // Has to beat .ui-card's one class, not tie with it.
+          expect(classes > 1 || (classes === 1 && element), `${sheet}: ${selector}`).toBe(true);
         }
       }
     }
