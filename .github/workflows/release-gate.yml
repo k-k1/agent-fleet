@@ -167,6 +167,14 @@ jobs:
           docker logs cp-gate 2>&1 | grep -F "control-plane $VERSION on"
           docker rm -f cp-gate
 
+      # The version stamp above is the CP binary's; the Console's own stamp is a separate
+      # build arg that a build can lose while staying green.
+      - name: assert Console stamp carries the release commit (CP image)
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint cat "agent-fleet/control-plane:$VERSION" /app/console/version.json \
+            | deploy/release/check-console-stamp.sh "compose CP image"
+
       - name: assert workspace-agent version stamp (lean B)
         run: |
           set -eux
@@ -381,6 +389,13 @@ jobs:
           # depends on it)
           tar -I zstd -tf "$R" | grep -q '^usr/local/share/agent-fleet/image-env.json$'
 
+      - name: assert Console stamp carries the release commit (native package)
+        run: |
+          set -euo pipefail
+          C="agent-fleet-native-$VERSION-linux-$ARCH"
+          tar -xzOf "deploy/release/dist/$C.tar.gz" "$C/console/version.json" \
+            | deploy/release/check-console-stamp.sh "native package $ARCH"
+
       # Gate (l) for the native side: C carries the same Console bundle the CP
       # image does, so it needs the same scan (docs/log/35 §35.7.5).
       - name: forbidden-token scan (C+R+D)
@@ -555,7 +570,8 @@ jobs:
                    deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
                    deploy/release/check-gate-run.sh \
                    deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
-                   deploy/local/release-gate-check-stub-test.sh; do
+                   deploy/local/release-gate-check-stub-test.sh \
+                   deploy/release/check-console-stamp.sh deploy/local/console-stamp-check-stub-test.sh; do
             bash -n "$f"
           done
           shellcheck deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
@@ -566,7 +582,8 @@ jobs:
             deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
             deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
             deploy/local/cli-drift-warn-stub-test.sh \
-            deploy/release/check-gate-run.sh deploy/local/release-gate-check-stub-test.sh
+            deploy/release/check-gate-run.sh deploy/local/release-gate-check-stub-test.sh \
+            deploy/release/check-console-stamp.sh deploy/local/console-stamp-check-stub-test.sh
 
       - name: publish/install stub run (call-sequence + file:// flow)
         run: deploy/local/dist-stub-test.sh
@@ -585,6 +602,11 @@ jobs:
       # the lookup (latest completed run for the exact sha) and the logged skip.
       - name: publish preflight release-gate run lookup (stub gh)
         run: deploy/local/release-gate-check-stub-test.sh
+
+      # The two Console stamp steps above feed this script; the stub pins that it refuses
+      # everything but the released commit.
+      - name: Console stamp check stub run
+        run: deploy/local/console-stamp-check-stub-test.sh
 
       # The seeded CHANGELOGs are generated from notes/index.tsv + the notes files;
       # this catches a ledger row or notes edit that was not regenerated.
