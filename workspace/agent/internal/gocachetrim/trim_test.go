@@ -50,6 +50,7 @@ func trimmerFor(dir string, now time.Time, free, total uint64, on bool) trimmer 
 	start := dirBytes(dir)
 	return trimmer{
 		dir:     func() string { return dir },
+		allowed: func(string) bool { return true },
 		free:    func() (uint64, uint64, bool) { return free + start - dirBytes(dir), total, true },
 		enabled: func() bool { return on },
 		now:     func() time.Time { return now },
@@ -280,7 +281,10 @@ func TestTickSetsTheWaitAndRecordsTheLastTrim(t *testing.T) {
 func TestRunStopsWhenAskedTo(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() { Run(func() string { return t.TempDir() }, stop); close(done) }()
+	go func() {
+		Run(func() string { return t.TempDir() }, func(string) bool { return true }, stop)
+		close(done)
+	}()
 	close(stop)
 	select {
 	case <-done:
@@ -326,6 +330,37 @@ func TestTrimDoesNotFollowACacheDirectorySwappedBeforeOpen(t *testing.T) {
 	g.pass()
 	if !exists(victim) {
 		t.Fatal("a swapped cache directory was followed")
+	}
+}
+
+// The cache link can be repointed after dir() answered: what is judged is the directory the
+// pass resolved, and a refused one is left alone.
+func TestTrimJudgesTheDirectoryItResolved(t *testing.T) {
+	now := time.Now()
+	day := 24 * time.Hour
+	dir := fakeGoCache(t, now, map[string]time.Duration{"ab/a-a": 9 * day})
+	other := filepath.Join(filepath.Dir(dir), "other")
+	victim := filepath.Join(other, "ab", "a-a")
+	_ = os.MkdirAll(filepath.Dir(victim), 0o755)
+	_ = os.WriteFile(victim, []byte("keep"), 0o644)
+	_ = os.Chtimes(victim, now.Add(-9*day), now.Add(-9*day))
+	link := filepath.Join(filepath.Dir(dir), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	g := trimmerFor(dir, now, 1000, 50000, true)
+	g.dir = func() string {
+		_ = os.Remove(link)
+		_ = os.Symlink(other, link)
+		return link
+	}
+	refused, err := filepath.EvalSymlinks(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.allowed = func(real string) bool { return real != refused }
+	if _, trimmed, _ := g.pass(); trimmed || !exists(victim) {
+		t.Fatal("a refused directory was trimmed")
 	}
 }
 

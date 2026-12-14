@@ -354,7 +354,8 @@ func serve() {
 	// Throwaway chromium profiles, orphaned ~/.af-work dirs, superseded node / kiro versions.
 	go pruneLeftoversAtBoot()
 	go pruneLeftoversDaily(leftoverInterval, nil) // nil stop: runs for the life of the Agent
-	go gocachetrim.Run(goBuildCacheDir, nil)      // home low: drop old Go build-cache entries (#4560)
+	// Home low: drop old Go build-cache entries (#4560).
+	go gocachetrim.Run(goBuildCacheDir, goBuildCacheAllowed, nil)
 
 	mux := buildMux()
 

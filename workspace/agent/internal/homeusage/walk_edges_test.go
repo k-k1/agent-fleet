@@ -272,3 +272,45 @@ func TestMeasureKeepsARootWrittenInsideAWorkingCopy(t *testing.T) {
 		})
 	}
 }
+
+// ~/.af-work and ~/repos as one folder (a link either way) is listed as working copies only:
+// no af-work row, no af-work bytes and nothing of it offered as orphaned.
+func TestMeasureFilesAFolderSharedByReposAndAfWorkAsWorkingCopies(t *testing.T) {
+	for _, tc := range []struct{ name, real, link string }{
+		{"af-work links to repos", "repos", ".af-work"},
+		{"repos links to af-work", ".af-work", "repos"},
+		{"both link elsewhere in home", "data", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			real := filepath.Join(home, tc.real)
+			write(t, filepath.Join(real, "app", "main.go"), 40000)
+			links := []string{tc.link}
+			if tc.link == "" {
+				links = []string{"repos", ".af-work"}
+			}
+			for _, l := range links {
+				if err := os.Symlink(real, filepath.Join(home, l)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := cfgFor(home)
+			cfg.Roots = map[string]Root{
+				cfg.AfWork: {Cat: CatAfWork, Part: ".af-work"},
+				cfg.Repos:  {Cat: CatSource},
+			}
+			cfg.AfWorkOrphans = func() (map[string]bool, bool) { return map[string]bool{"app": true}, true }
+			u := measure(t, cfg)
+
+			if b, rec := catBytes(u, CatAfWork); b != 0 || rec != 0 || len(u.AfWork) != 0 {
+				t.Fatalf("af_work = %d bytes, %d reclaimable, rows %+v: want none", b, rec, u.AfWork)
+			}
+			if b, _ := catBytes(u, CatSource); b < 40000 {
+				t.Fatalf("source = %d, want the copy's files", b)
+			}
+			if len(u.Repos) != 1 || u.Repos[0].Name != "app" {
+				t.Fatalf("repos = %+v", u.Repos)
+			}
+		})
+	}
+}

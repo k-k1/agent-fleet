@@ -146,6 +146,180 @@ func TestGradleHomeInsideSpacesIsProtected(t *testing.T) {
 	}
 }
 
+// linkedSpaces lays out ~/spaces -> ~/cache/alias -> ~/data/spaces, so the middle link lives
+// under ~/cache while neither end does.
+func linkedSpaces(t *testing.T, home, aliasTarget string) (alias string) {
+	t.Helper()
+	data := filepath.Join(home, "data", "spaces")
+	writeSized(t, filepath.Join(data, "q3-abc123", "doc"), 100)
+	writeSized(t, filepath.Join(home, "cache", "blob"), 500)
+	alias = filepath.Join(home, "cache", "alias")
+	mustSymlink(t, data, alias)
+	mustSymlink(t, aliasTarget, filepath.Join(home, "spaces"))
+	return alias
+}
+
+// Emptying a folder that holds a link ~/spaces goes through would leave ~/spaces dangling,
+// whether the target is written absolute, relative, or with ".." after a folder in the cache.
+func TestCacheHoldingAnIntermediateSpacesLinkIsProtected(t *testing.T) {
+	for _, tc := range []struct{ name, target string }{
+		{"absolute", "cache/alias"},
+		{"relative", "./cache/alias"},
+		{"dot-dot through the cache", "cache/sub/../alias"},
+		{"dot-dot after a link", "cache/in/../alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolateToolCaches(t)
+			target := tc.target
+			if tc.name == "absolute" {
+				target = home + "/" + target
+			}
+			if err := os.MkdirAll(filepath.Join(home, "cache", "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// cache/in -> cache/sub: ".." after it is cache, not the link's parent by spelling.
+			mustSymlink(t, "sub", filepath.Join(home, "cache", "in"))
+			alias := linkedSpaces(t, home, target)
+			t.Setenv("PIP_CACHE_DIR", filepath.Join(home, "cache"))
+
+			if surveyedToolCaches(t)["pip"] {
+				t.Fatal("the survey lists a pip row over a link ~/spaces goes through")
+			}
+			if code, errCode := deleteToolCache("pip"); code != http.StatusConflict || errCode != "cache_overlaps_spaces" {
+				t.Fatalf("delete = %d %q, want 409 cache_overlaps_spaces", code, errCode)
+			}
+			if !pathExists(alias) || !pathExists(filepath.Join(home, "spaces", "q3-abc123", "doc")) {
+				t.Fatal("~/spaces no longer resolves")
+			}
+		})
+	}
+}
+
+// A folder ~/spaces only passes through on its way (".." back out of it) is needed too.
+func TestCacheHoldingATraversedFolderIsProtected(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	cache := filepath.Join(home, "cache")
+	writeSized(t, filepath.Join(cache, "sub", "x"), 100)
+	writeSized(t, filepath.Join(home, "data", "q3-abc123", "doc"), 100)
+	mustSymlink(t, "cache/sub/../../data", filepath.Join(home, "spaces"))
+	t.Setenv("PIP_CACHE_DIR", cache)
+	if code, errCode := deleteToolCache("pip"); code != http.StatusConflict || errCode != "cache_overlaps_spaces" {
+		t.Fatalf("delete = %d %q, want 409 cache_overlaps_spaces", code, errCode)
+	}
+	if !pathExists(filepath.Join(home, "spaces", "q3-abc123", "doc")) {
+		t.Fatal("~/spaces no longer resolves")
+	}
+}
+
+// repoint swaps the link at p to target.
+func repoint(t *testing.T, p, target string) {
+	t.Helper()
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, target, p)
+}
+
+func setHook(t *testing.T, hook *func(), f func()) {
+	t.Helper()
+	old := *hook
+	*hook = f
+	t.Cleanup(func() { *hook = old })
+}
+
+// A cache link repointed at ~/spaces while a DELETE is running is never followed: before the
+// directory is resolved the request is refused, after it the checked directory is emptied, and
+// a directory exchanged under the checked path is refused.
+func TestCacheRepointedAtSpacesDuringDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hook     *func()
+		swapReal bool
+		code     int
+		errCode  string
+		emptied  bool
+	}{
+		{"before it is resolved", &beforeCacheResolve, false, http.StatusConflict, "cache_overlaps_spaces", false},
+		{"after it is checked", &beforeCacheOpen, false, http.StatusOK, "", true},
+		{"its target replaced after the check", &beforeCacheOpen, true, http.StatusConflict, "cache_changed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolateToolCaches(t)
+			spaces := filepath.Join(home, "spaces")
+			keep := filepath.Join(spaces, "q3-abc123", "doc")
+			writeSized(t, keep, 100)
+			real := filepath.Join(home, "elsewhere", "pip")
+			writeSized(t, filepath.Join(real, "http", "x"), 500)
+			link := filepath.Join(home, "pip-link")
+			mustSymlink(t, real, link)
+			t.Setenv("PIP_CACHE_DIR", link)
+			setHook(t, tc.hook, func() {
+				if !tc.swapReal {
+					repoint(t, link, spaces)
+					return
+				}
+				if err := os.Rename(real, real+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				mustSymlink(t, spaces, real)
+			})
+
+			if code, errCode := deleteToolCache("pip"); code != tc.code || errCode != tc.errCode {
+				t.Fatalf("delete = %d %q, want %d %q", code, errCode, tc.code, tc.errCode)
+			}
+			if !pathExists(keep) {
+				t.Fatal("the member's file was removed")
+			}
+			moved := real
+			if tc.swapReal {
+				moved += ".moved"
+			}
+			if got := !pathExists(filepath.Join(moved, "http")); got != tc.emptied {
+				t.Fatalf("checked directory emptied = %v, want %v", got, tc.emptied)
+			}
+		})
+	}
+}
+
+// The Gradle rows plan and remove inside the checked directory too.
+func TestGradleHomeRepointedAfterTheCheck(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	real := filepath.Join(home, "elsewhere", "gradle")
+	other := filepath.Join(home, "spaces", "q3-abc123", "gradle")
+	for _, g := range []string{real, other} {
+		writeSized(t, filepath.Join(g, "caches", "7.6", "x"), 100)
+	}
+	wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
+	link := filepath.Join(home, "gradle-link")
+	mustSymlink(t, real, link)
+	t.Setenv("GRADLE_USER_HOME", link)
+	setHook(t, &beforeCacheOpen, func() { repoint(t, link, other) })
+
+	if code, errCode := deleteToolCache("gradle-caches"); code != http.StatusOK {
+		t.Fatalf("delete = %d %q", code, errCode)
+	}
+	if !pathExists(filepath.Join(other, "caches", "7.6", "x")) {
+		t.Fatal("the repointed directory was emptied")
+	}
+	if pathExists(filepath.Join(real, "caches", "7.6")) {
+		t.Fatal("the checked directory was not emptied")
+	}
+}
+
+// The trim resolves the cache directory again, so it asks about what it resolved.
+func TestGoBuildCacheResolvedIntoSpacesIsRefused(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	writeSized(t, filepath.Join(home, "spaces", "q3-abc123", "doc"), 100)
+	for dir, want := range map[string]bool{
+		filepath.Join(home, "spaces", "q3-abc123"): false,
+		filepath.Join(home, ".cache", "go-build"):  true,
+	} {
+		if got := goBuildCacheAllowed(dir); got != want {
+			t.Errorf("goBuildCacheAllowed(%s) = %v, want %v", dir, got, want)
+		}
+	}
+}
+
 // The control: a cache variable elsewhere in home is still a row, a reclaimable root and
 // emptiable.
 func TestCacheVariableBesideSpacesStaysACache(t *testing.T) {
