@@ -72,11 +72,11 @@ reset() { rm -f "$T/agent.out"; }
 # --- glab -------------------------------------------------------------------
 
 # 1. A connected GitLab at the root of its host: token and host, nothing else.
-reset; answer git.example https://git.example fake-gl-tok "" ""
+reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
 run glab -- mr list --label "needs review"
 expect glab-root GITLAB_TOKEN fake-gl-tok
 expect glab-root GITLAB_HOST git.example
-expect glab-root GLAB_CONFIG_DIR '<unset>'
+expect glab-root GLAB_CONFIG_DIR /state/forge-glab/git
 expect glab-root SSL_CERT_FILE '<unset>'
 asked glab-root 'forge-cred|glab|'
 grep -q '^ARG=needs review$' "$T/cli.seen" || fail "glab-root: argument with a space was split"
@@ -89,23 +89,34 @@ expect glab-sub GLAB_CONFIG_DIR /state/forge-glab/sub
 expect glab-sub SSL_CERT_FILE /state/ca.bundle.pem
 expect glab-sub GITLAB_HOST sub.example:8443
 
+# 2b. No config dir in the answer: glab would trust the member's config hosts, so nothing.
+reset; answer git.example https://git.example fake-gl-tok "" ""
+run glab -- mr list
+expect glab-nocfg GITLAB_TOKEN '<unset>'
+
 # 3. -R in each spelling reaches forge-cred.
-for form in "-R|sub.example:8443/forge/g/p" "--repo|sub.example:8443/forge/g/p" "--repo=sub.example:8443/forge/g/p" "-Rsub.example:8443/forge/g/p"; do
-  reset; answer git.example https://git.example fake-gl-tok "" ""
+for form in "-R|sub.example:8443/forge/g/p" "--repo|sub.example:8443/forge/g/p" "--repo=sub.example:8443/forge/g/p" "-Rsub.example:8443/forge/g/p" "-R=sub.example:8443/forge/g/p"; do
+  reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
   IFS='|' read -r -a a <<<"$form"
   run glab -- mr list "${a[@]}"
   asked "glab $form" 'forge-cred|glab|--repo|sub.example:8443/forge/g/p|'
 done
 
 # 4. The member's own setup, glab auth / config and --version: nothing asked, nothing injected.
-for e in GITLAB_TOKEN=mine GITLAB_ACCESS_TOKEN=mine OAUTH_TOKEN=mine GITLAB_HOST=h GITLAB_URI=h GITLAB_URL=h GLAB_CONFIG_DIR=/mine; do
-  reset; answer git.example https://git.example fake-gl-tok "" ""
+for e in GITLAB_TOKEN=mine GITLAB_ACCESS_TOKEN=mine OAUTH_TOKEN=mine GITLAB_HOST=h GITLAB_URI=h GL_HOST=h GITLAB_URL=h \
+  GLAB_CONFIG_DIR=/mine GITLAB_REPO=h/g/p GITLAB_HEAD_REPO=h/g/p GITLAB_API_HOST=h GITLAB_SUBFOLDER=s \
+  GLAB_API_PROTOCOL=http API_PROTOCOL=http GLAB_SKIP_TLS_VERIFY=true SKIP_TLS_VERIFY=true \
+  GLAB_ENABLE_CI_AUTOLOGIN=true GLAB_IS_OAUTH2=true GLAB_USE_KEYRING=true USE_KEYRING=true \
+  GLAB_CA_CERT=/c CA_CERT=/c GLAB_CLIENT_CERT=/c CLIENT_CERT=/c GLAB_CLIENT_KEY=/k CLIENT_KEY=/k; do
+  reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
   run glab "$e" -- mr list
   [ ! -f "$T/agent.calls" ] || fail "glab $e: forge-cred asked"
   [ "$(sed -n 's/^GITLAB_TOKEN=//p' "$T/cli.seen")" != fake-gl-tok ] || fail "glab $e: token injected"
 done
-for args in "auth login" "config set editor vim" "--version" "version"; do
-  reset; answer git.example https://git.example fake-gl-tok "" ""
+for args in "auth login" "config set editor vim" "--version" "version" \
+  "api https://other.example/api/v4/user" "api --hostname other.example user" \
+  "api --hostname=other.example user" "api projects --paginate -X GET http://git.example/x"; do
+  reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
   # shellcheck disable=SC2086 # split on purpose
   run glab -- $args
   [ ! -f "$T/agent.calls" ] || fail "glab $args: forge-cred asked"
@@ -122,9 +133,19 @@ reset; printf 'host=git.example\ntoken=\n' >"$T/agent.out"
 run glab -- mr list
 expect glab-empty GITLAB_HOST '<unset>'
 
-# 6. An inherited xtrace never echoes the token.
-reset; answer git.example https://git.example fake-gl-tok "" ""
+# 5b. `--` ends the flags: a -R after it is an argument, not the repository.
+reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
+run glab -- api -- -R other.example/g/p
+asked glab-dashdash 'forge-cred|glab|'
+expect glab-dashdash GITLAB_TOKEN fake-gl-tok
+reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
+run glab -- api projects/1
+expect glab-api-path GITLAB_TOKEN fake-gl-tok
+
+# 6. An inherited xtrace never echoes the token, and the injection still happens.
+reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
 run glab SHELLOPTS=xtrace -- mr list
+expect glab-xtrace GITLAB_TOKEN fake-gl-tok
 no_leak glab-xtrace fake-gl-tok
 
 # --- tea --------------------------------------------------------------------
@@ -139,6 +160,12 @@ expect tea GITEA_INSTANCE_INSECURE '<unset>'
 asked tea 'forge-cred|tea|'
 no_leak tea fake-gt-tok
 
+# 7b. xtrace on tea too.
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea SHELLOPTS=xtrace -- pr list
+expect tea-xtrace GITEA_TOKEN fake-gt-tok
+no_leak tea-xtrace fake-gt-tok
+
 # 8. --remote and --repo reach forge-cred.
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- pr list -R up --repo=/work/demo
@@ -146,6 +173,12 @@ asked tea-flags 'forge-cred|tea|--repo|/work/demo|--remote|up|'
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- pr list --remote=up -r own/demo
 asked tea-flags2 'forge-cred|tea|--repo|own/demo|--remote|up|'
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- pr list -R=up -r=/work/demo
+asked tea-flags3 'forge-cred|tea|--repo|/work/demo|--remote|up|'
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- api /repos/own/demo -- --remote x
+asked tea-dashdash 'forge-cred|tea|'
 
 # 9. The member's own setup and tea login: nothing asked, nothing injected.
 for e in GITEA_TOKEN=mine GITEA_INSTANCE_URL=https://mine.example; do
@@ -153,7 +186,10 @@ for e in GITEA_TOKEN=mine GITEA_INSTANCE_URL=https://mine.example; do
   run tea "$e" -- pr list
   [ ! -f "$T/agent.calls" ] || fail "tea $e: forge-cred asked"
 done
-for args in "pr list --login mine" "pr list -l mine" "pr list --login=mine" "login add" "logins list" "logout x" "--version"; do
+for args in "pr list --login mine" "pr list -l mine" "pr list --login=mine" "pr list -l=mine" "login add" "logins list" "logout x" "--version" \
+  "clone own/demo" "C own/demo" "pr checkout 3" "pulls co 3" "pr clean" "pr create --agit --title t" \
+  "pr list --debug" "pr list -vvv" "--vvv pr list" \
+  "api https://tea.example/tea/api/v1/user" "api http://tea.example/api/v1/user"; do
   reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
   # shellcheck disable=SC2086 # split on purpose
   run tea -- $args

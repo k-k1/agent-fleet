@@ -4,17 +4,18 @@
 # glab reads neither git's credential helper nor the Agent's store, and the container has no OS
 # keychain for `glab auth login`. This sits in front of the real binary (/usr/local/libexec/glab),
 # asks the Agent which connected GitLab the command is about (`workspace-agent forge-cred`: the
-# server of the -R repository, else of the working copy's origin, else the only GitLab
+# server of the -R repository, else of the working copy's remotes, else the only GitLab
 # connected) and hands glab that server and its token through glab's environment variables.
 #
-# - GITLAB_HOST pins glab to that one server, so the token never reaches another host: a command
-#   about a repository elsewhere fails with glab's own "no remote matches" instead.
-# - A GitLab under a sub-path also gets GLAB_CONFIG_DIR, a configuration naming its API host (glab
-#   has no variable for it). That file holds no credential.
+# - glab sends an environment token only to its default host and the hosts its config lists, so
+#   it runs here on GLAB_CONFIG_DIR, a config of forge-cred's that lists the one server (with its
+#   API host when it is under a sub-path) and no credential, and GITLAB_HOST names that server.
+# - `glab api` takes a full URL or --hostname and then sends the token wherever they point, so
+#   such a call runs without it.
 # - A private CA reaches glab as SSL_CERT_FILE: the system roots plus the connection's pinned CA.
-# - The member's own setup wins and is left untouched: a GitLab variable in the environment, a
-#   GLAB_CONFIG_DIR of their own, or a `glab auth login` for the server (forge-cred checks glab's
-#   config). `glab auth` and `glab config` run as they are, so a member can still log in.
+# - The member's own setup wins and is left untouched: any variable that changes which server
+#   glab talks to, how, or with what credential, and any login in their glab config (forge-cred
+#   checks). `glab auth` and `glab config` run as they are, so a member can still log in.
 # - Fails closed: any helper error leaves glab running with nothing injected.
 # - The token only ever lives in this shell's variables and in the exec'd glab's environment:
 #   never argv, never a file, never printed. xtrace is switched off first because an inherited
@@ -29,27 +30,41 @@ if [ "$#" -eq 1 ] && { [ "$1" = "--version" ] || [ "$1" = "version" ]; }; then
   exec "$real" "$@"
 fi
 
-if [ -n "${GITLAB_TOKEN:-}${GITLAB_ACCESS_TOKEN:-}${OAUTH_TOKEN:-}${GITLAB_HOST:-}${GITLAB_URI:-}${GITLAB_URL:-}${GLAB_CONFIG_DIR:-}" ]; then
-  exec "$real" "$@"
-fi
+for v in GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN GITLAB_HOST GITLAB_URI GL_HOST GITLAB_URL \
+  GLAB_CONFIG_DIR GITLAB_REPO GITLAB_HEAD_REPO GITLAB_API_HOST GITLAB_SUBFOLDER \
+  GLAB_API_PROTOCOL API_PROTOCOL GLAB_SKIP_TLS_VERIFY SKIP_TLS_VERIFY GLAB_ENABLE_CI_AUTOLOGIN \
+  GLAB_IS_OAUTH2 GLAB_USE_KEYRING USE_KEYRING GLAB_CA_CERT CA_CERT GLAB_CLIENT_CERT CLIENT_CERT \
+  GLAB_CLIENT_KEY CLIENT_KEY; do
+  if [ -n "${!v:-}" ]; then exec "$real" "$@"; fi
+done
 
-# The first non-flag word is the command; -R / --repo names the repository it is about.
+# The first non-flag word is the command; -R / --repo names the repository it is about. The
+# spellings are pflag's: -R VAL, -RVAL, -R=VAL, --repo VAL, --repo=VAL; `--` ends the flags.
 sub=""
 repo=""
 want=""
+api_target=""
 for a in "$@"; do
   if [ -n "$want" ]; then repo="$a"; want=""; continue; fi
   case "$a" in
+    --) break ;;
     -R | --repo) want=1 ;;
     --repo=*) repo="${a#--repo=}" ;;
+    -R=*) repo="${a#-R=}" ;;
     -R?*) repo="${a#-R}" ;;
-    --) break ;;
+    --hostname | --hostname=*) api_target=1 ;;
     -*) ;;
     *) [ -n "$sub" ] || sub="$a" ;;
   esac
 done
 case "$sub" in
   auth | config) exec "$real" "$@" ;;
+  api)
+    for a in "$@"; do
+      case "$a" in *://*) api_target=1 ;; esac
+    done
+    [ -z "$api_target" ] || exec "$real" "$@"
+    ;;
 esac
 
 # First value of a `key=value` line on stdin.
@@ -66,9 +81,9 @@ ca="$(printf '%s\n' "$cred" | field ca_file)"
 cfg="$(printf '%s\n' "$cred" | field config_dir)"
 cred=""
 
-{ [ -n "$host" ] && [ -n "$tok" ]; } || exec "$real" "$@"
+# Without its own config glab would also trust the hosts of the member's: no config, no token.
+{ [ -n "$host" ] && [ -n "$tok" ] && [ -n "$cfg" ]; } || exec "$real" "$@"
 
-export GITLAB_TOKEN="$tok" GITLAB_HOST="$host"
+export GITLAB_TOKEN="$tok" GITLAB_HOST="$host" GLAB_CONFIG_DIR="$cfg"
 [ -z "$ca" ] || export SSL_CERT_FILE="$ca"
-[ -z "$cfg" ] || export GLAB_CONFIG_DIR="$cfg"
 exec "$real" "$@"

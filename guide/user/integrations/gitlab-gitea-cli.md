@@ -16,7 +16,7 @@ Each call reads your saved connection, so a token you replace in Settings applie
 Connect the server in **⚙ Settings → "Git hosting"** ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). The CLIs use the same connection git uses to clone and push, including a server under a sub-path and a [certificate you trusted](../code/connect-git.md#a-server-with-its-own-certificate).
 
 - `glab` uses a **GitLab** connection, `tea` a **Gitea / Forgejo** connection.
-- The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's `origin`. Outside such a repository, the CLI uses your only connected server of its kind. With two or more, run it inside a repository or name one.
+- The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's `origin`, or its other remotes when `origin` is not on a connected server. Outside such a repository, the CLI uses your only connected server of its kind. With two or more, run it inside a repository or name one.
 - The token never goes to another server. A command about a repository on a server you have not connected runs without it.
 
 ## Ask an agent
@@ -39,25 +39,43 @@ Actions are recorded under your account and limited to what the token allows.
 
 ## Token permissions
 
-The permissions a connection needs for git ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)) let the CLIs read. To create, comment and merge, the token needs more:
+The CLIs can do what the connection's token allows. The permissions a connection needs for git ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)) cover only part of it:
 
-| Server | Read (connection's permissions) | Create, comment, merge |
+| Server | Operation | Token permission |
 |---|---|---|
-| GitLab | `read_api` | `api` |
-| Gitea / Forgejo | `write:repository` (pull requests) | `write:issue` for issues and comments |
+| GitLab | Read merge requests, issues and pipelines | `read_api` (part of the connection) |
+| GitLab | Create, comment, merge | `api` |
+| Gitea / Forgejo | Read, create and merge pull requests | `write:repository` (part of the connection) |
+| Gitea / Forgejo | Read issues | `read:issue` |
+| Gitea / Forgejo | Create issues, comment on issues and pull requests | `write:issue` |
 
 To add a permission, create a new token that has it, then **Disconnect** and connect again with it.
 
 ## Use your own setup
 
-When you set a CLI up yourself, it uses your setup instead of the connection.
+When you set a CLI up yourself, it uses your setup instead of the connection, for every server.
 
 | CLI | Your setup |
 |---|---|
-| `glab` | `glab auth login` for that server, or `GITLAB_TOKEN`, `GITLAB_HOST` or `GLAB_CONFIG_DIR` set |
-| `tea` | `tea login add` for that server, `--login`, or `GITEA_TOKEN` or `GITEA_INSTANCE_URL` set |
+| `glab` | Any login in glab's configuration (`glab auth login` for any server), or a variable that sets glab's server, API, TLS or token, such as `GITLAB_TOKEN`, `GITLAB_HOST`, `GITLAB_REPO`, `GITLAB_API_HOST` or `GLAB_CONFIG_DIR` |
+| `tea` | Any login in tea's configuration (`tea login add`), `--login`, or `GITEA_TOKEN` or `GITEA_INSTANCE_URL` set |
 
-`glab auth`, `glab config`, `tea login` and `tea logout` always run as they are.
+`glab auth`, `glab config`, `tea login` and `tea logout` always run as they are. To go back to the connection, remove your login (`glab auth logout`, `tea logout`).
+
+## Commands that run without the connection
+
+Some commands would send the token past the connected server or write it where it can be read, so they run without it:
+
+| Command | Why |
+|---|---|
+| `glab api` with a full URL or `--hostname` | The token would go wherever the URL points |
+| `tea api` with a full URL | An `http://` URL or another path on the host would get the token |
+| `tea clone`, `tea pr checkout`, `tea pr clean`, `tea pr create --agit` | tea hands the token to git on its command line |
+| `tea` with `--debug` | The debug output prints the token |
+
+For these, use git directly (the connection authenticates git), give `glab api` / `tea api` a path such as `projects/:id` instead of a URL, or set the CLI up yourself.
+
+While glab uses the connection, it runs on a configuration of its own that names only the connected server, so your glab aliases and settings do not apply to that call.
 
 ## Troubleshooting
 
@@ -71,7 +89,7 @@ The token lacks the permission for that command; see [Token permissions](#token-
 
 ### The CLI asks you to log in
 
-No connection of that kind matched the repository, or two servers of that kind are connected and the command ran outside a repository. Run it in the repository, or name it with `-R` (glab) or `--remote` (tea).
+No connection of that kind matched the repository, or two servers of that kind are connected and the command ran outside a repository. Run it in the repository, or name it with `-R` (glab) or `--remote` (tea). The command may also be one that [runs without the connection](#commands-that-run-without-the-connection), or [your own setup](#use-your-own-setup) is present.
 
 ## Related
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,13 +21,14 @@ import (
 // PATH wrappers workspace/glab-auth-wrapper.sh and workspace/tea-auth-wrapper.sh. Neither CLI
 // reads git's credential helper, so the wrapper asks `workspace-agent forge-cred` which
 // connected server the command is about and hands its base URL and token to the CLI through
-// the CLI's own environment variables. The answer names one host only: a command about one
-// repository never carries another server's token.
+// the CLI's own environment variables. The answer names one host only, and the CLI must be
+// confined to it: glab sends an environment token to every host its config file lists, so glab
+// always runs here on a config directory of its own that lists that one host.
 
 // forgeCLIKind is the connection kind each wrapped CLI speaks.
 var forgeCLIKind = map[string]string{"glab": ForgeGitLab, "tea": ForgeGitea}
 
-// forgeCredStoreWait bounds the wait for the store: the wrapper blocks on this process, so a
+// forgeCredStoreWait bounds the one read of the store: the wrapper blocks on this process, so a
 // writer wedged on the lock costs the CLI a delay, not a hang (bkt-cred does the same).
 var forgeCredStoreWait = 30 * time.Second
 
@@ -52,9 +54,9 @@ func RunForgeCred(args []string) {
 
 // ForgeCredGet writes, for the forge the command in dir is about, `host=`, `base=`, `token=`,
 // `ca_file=` (a bundle of the system roots and the connection's pinned CA, "" when it has none)
-// and `config_dir=` (a glab configuration naming the API under a sub-path, "" otherwise). It
-// writes nothing when the server cannot be told, is not connected as the CLI's kind, or the
-// member has a login of their own for it in the CLI's configuration, and on any error.
+// and `config_dir=` (glab's own configuration directory for that host, "" for tea). It writes
+// nothing when the member has a login of their own in the CLI's configuration, when the server
+// cannot be told or is not connected as the CLI's kind, and on any error.
 func ForgeCredGet(w io.Writer, args []string, dir string) {
 	if len(args) == 0 {
 		return
@@ -73,8 +75,9 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 			remote = args[i+1]
 		}
 	}
-	host, base, ok := forgeCLITarget(cli, kind, repo, remote, dir)
-	if !ok {
+	// A login of the member's own is their setup: the CLI then runs as they configured it, for
+	// every server (an injected token would also reach the hosts their config names).
+	if forgeCLIHasOwnLogin(cli) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), forgeCredStoreWait)
@@ -83,11 +86,18 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 	if err != nil {
 		return
 	}
-	e, ok := s.Git[host]
-	if !ok || e.Kind != kind || e.BaseURL != base || e.Token == "" || strings.ContainsAny(e.Token, "\r\n") {
+	conns := map[string]secrets.GitEntry{}
+	for h, e := range s.Git {
+		if e.Kind != "" && e.BaseURL != "" {
+			conns[strings.ToLower(h)] = e
+		}
+	}
+	host, ok := forgeCLITarget(cli, kind, repo, remote, dir, conns)
+	if !ok {
 		return
 	}
-	if forgeCLIHasOwnLogin(cli, host) {
+	e := conns[host]
+	if e.Kind != kind || e.Token == "" || strings.ContainsAny(e.Token, "\r\n") {
 		return
 	}
 	caFile := ""
@@ -98,131 +108,153 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 	}
 	configDir := ""
 	if cli == "glab" {
-		if configDir, err = glabSubPathConfig(host, base); err != nil {
+		if configDir, err = glabConfigDir(host, e.BaseURL); err != nil {
 			return
 		}
 	}
-	fmt.Fprintf(w, "host=%s\nbase=%s\ntoken=%s\nca_file=%s\nconfig_dir=%s\n", host, base, e.Token, caFile, configDir)
+	fmt.Fprintf(w, "host=%s\nbase=%s\ntoken=%s\nca_file=%s\nconfig_dir=%s\n", host, e.BaseURL, e.Token, caFile, configDir)
 }
 
-// forgeCLITarget is the credential host and base URL of the connected forge of kind the command
-// is about: the repository its flags name, else dir's origin, else the only connection of that
-// kind. A repository named with a host that is not such a forge names no target: the token of
-// another server is never the fallback for it.
-func forgeCLITarget(cli, kind, repo, remote, dir string) (host, base string, ok bool) {
-	origin, explicit := "", false
+// forgeCLITarget is the credential host (a key of conns) of the connected forge of kind the
+// command is about. A repository the flags name decides alone: on a host that is not such a
+// forge it names no target, so the token of another server never follows it. Otherwise the
+// repository's origin decides, else the one connected forge its other remotes are on, else,
+// with no remote on any connected forge, the only connection of that kind.
+func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secrets.GitEntry) (string, bool) {
+	lookup := func(hostport string) (forgeSite, error) {
+		e, ok := conns[strings.ToLower(hostport)]
+		if !ok {
+			return forgeSite{}, nil
+		}
+		return forgeSite{kind: e.Kind, base: e.BaseURL}, nil
+	}
+	// match is the connected forge an URL is on ("" for none) and whether it is of kind.
+	match := func(u string) (string, bool) {
+		site, h, path, err := forgeOriginMatchIn(u, lookup)
+		if err != nil || path == "" {
+			return "", false
+		}
+		return h, site.kind == kind
+	}
 	switch cli {
 	case "glab":
-		// glab's -R takes a URL, HOST/GROUP/.../NAME, or GROUP/.../NAME on the default host.
-		if strings.Contains(repo, "://") {
-			origin, explicit = repo, true
-		} else if segs := strings.Split(repo, "/"); len(segs) >= 3 && strings.ContainsAny(segs[0], ".:") {
-			origin, explicit = "https://"+repo, true
+		// glab's -R takes a URL, an SSH remote, or [HOST/]GROUP/.../NAME. Its first segment is a
+		// host only when glab's config lists it, and the config glab runs on here lists the
+		// target alone: any other first segment is a group on the default host, which is the
+		// target found below.
+		if strings.Contains(repo, "://") || strings.HasPrefix(repo, "git@") {
+			return match(repo)
+		}
+		if first, _, ok := strings.Cut(repo, "/"); ok {
+			if _, connected := conns[strings.ToLower(first)]; connected {
+				return match("https://" + repo)
+			}
 		}
 	case "tea":
-		// tea's --remote names a git remote; its --repo is a local path or an OWNER/NAME slug.
+		// tea's --repo is a local directory or an OWNER/NAME slug, and its --remote names a remote
+		// of that directory.
+		if st, err := os.Stat(repo); repo != "" && err == nil && st.IsDir() {
+			dir = repo
+		}
 		if remote != "" {
 			out, err := Run(dir, "remote", "get-url", remote)
 			if err != nil {
-				return "", "", false
+				return "", false
 			}
-			origin, explicit = out, true
-		} else if st, err := os.Stat(repo); repo != "" && err == nil && st.IsDir() {
-			dir = repo
+			return match(strings.TrimSpace(out))
 		}
 	}
-	if origin == "" {
-		origin, _ = GitOriginURL(dir)
+	remotes := gitRemoteURLs(dir)
+	if h, ok := match(remotes["origin"]); h != "" {
+		return h, ok
 	}
-	if origin != "" {
-		k, h, _, b, err := ForgeOriginSite(origin)
-		switch {
-		case err != nil:
-			return "", "", false
-		case h != "":
-			return h, b, k == kind
-		case explicit:
-			return "", "", false
+	onForge := map[string]bool{}
+	for _, u := range remotes {
+		if h, ok := match(u); h != "" {
+			onForge[h] = ok
 		}
 	}
-	// No repository names a forge: a workspace with one server of the kind means that one.
-	s, err := secrets.Load()
-	if err != nil {
-		return "", "", false
+	if len(onForge) > 1 {
+		return "", false
 	}
-	for h, e := range s.Git {
-		if e.Kind == kind && e.BaseURL != "" {
+	for h, ok := range onForge {
+		return h, ok
+	}
+	host := ""
+	for h, e := range conns {
+		if e.Kind == kind {
 			if host != "" {
-				return "", "", false
+				return "", false
 			}
-			host, base = strings.ToLower(h), e.BaseURL
+			host = h
 		}
 	}
-	return host, base, host != ""
+	return host, host != ""
 }
 
-// forgeCLIHasOwnLogin reports a login of the member's own for host in the CLI's configuration
-// (`glab auth login`, `tea login add`): that setup is theirs, and an injected one would
-// override it (tea always prefers its environment login).
-func forgeCLIHasOwnLogin(cli, host string) bool {
+// gitRemoteURLs is every remote of the repository at dir, by name; empty outside one.
+func gitRemoteURLs(dir string) map[string]string {
+	m := map[string]string{}
+	out, err := Run(dir, "config", "--get-regexp", `^remote\..*\.url$`)
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(k, "remote."), ".url")
+		if _, seen := m[name]; !seen {
+			m[name] = v
+		}
+	}
+	return m
+}
+
+// forgeCLIHasOwnLogin reports a login of the member's own in any configuration file the CLI
+// could read (`glab auth login`, `tea login add`). Every candidate counts, not only the one the
+// CLI picks: a miss puts the workspace's token next to the member's login, so when in doubt
+// this answers true.
+func forgeCLIHasOwnLogin(cli string) bool {
+	home := os.Getenv("HOME")
 	cfg := os.Getenv("XDG_CONFIG_HOME")
 	if cfg == "" {
-		cfg = filepath.Join(os.Getenv("HOME"), ".config")
+		cfg = filepath.Join(home, ".config")
 	}
 	switch cli {
 	case "glab":
-		p := filepath.Join(cfg, "glab-cli", "config.yml")
+		files := []string{filepath.Join(home, ".config", "glab-cli", "config.yml"), filepath.Join(cfg, "glab-cli", "config.yml")}
 		if d := os.Getenv("GLAB_CONFIG_DIR"); d != "" {
-			p = filepath.Join(d, "config.yml")
+			files = append(files, filepath.Join(d, "config.yml"))
 		}
-		return glabConfigHasToken(p, host)
-	case "tea":
-		return teaConfigHasLogin(filepath.Join(cfg, "tea", "config.yml"), host) ||
-			teaConfigHasLogin(filepath.Join(os.Getenv("HOME"), ".tea", "tea.yml"), host)
-	}
-	return false
-}
-
-// glabConfigHasToken reports a non-empty `token` under `hosts: <host>:` in a glab config. A line
-// scan, not a YAML parse: glab writes this file in one layout, and a miss only means the member's
-// login is not detected, which `GITLAB_TOKEN` in their environment still overrides.
-func glabConfigHasToken(path, host string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	inHosts, cur := false, ""
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		line := sc.Text()
-		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
+		dirs := os.Getenv("XDG_CONFIG_DIRS")
+		if dirs == "" {
+			dirs = "/etc/xdg"
 		}
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		if indent == 0 {
-			inHosts, cur = t == "hosts:", ""
-			continue
+		for _, d := range filepath.SplitList(dirs) {
+			files = append(files, filepath.Join(d, "glab-cli", "config.yml"))
 		}
-		if !inHosts {
-			continue
-		}
-		if indent == 2 && strings.HasSuffix(t, ":") {
-			cur = strings.ToLower(strings.Trim(strings.TrimSuffix(t, ":"), `"'`))
-			continue
-		}
-		if cur == strings.ToLower(host) && strings.HasPrefix(t, "token:") {
-			v := strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "token:")), `"'`)
-			if v != "" && v != "null" && v != "~" {
+		for _, f := range files {
+			if glabConfigHasCredential(f) {
 				return true
 			}
 		}
+	case "tea":
+		return teaConfigHasLogin(filepath.Join(cfg, "tea", "config.yml")) ||
+			teaConfigHasLogin(filepath.Join(home, ".tea", "tea.yml"))
 	}
 	return false
 }
 
-// teaConfigHasLogin reports a login whose `url` is on host in a tea config.
-func teaConfigHasLogin(path, host string) bool {
+// glabCredentialKeys are the keys under which glab keeps a credential of the member's.
+var glabCredentialKeys = map[string]bool{"token": true, "job_token": true, "oauth2_refresh_token": true}
+
+// glabConfigHasCredential reports a credential anywhere in a glab config: a non-empty token, job
+// token or OAuth refresh token, or a token kept in the keyring. A line scan rather than a YAML
+// parse (this module has no YAML dependency), so it reads any indentation, both quoting styles
+// and one-line flow mappings.
+func glabConfigHasCredential(path string) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false
@@ -230,21 +262,66 @@ func teaConfigHasLogin(path, host string) bool {
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sc.Text()), "- "))
-		v, ok := strings.CutPrefix(t, "url:")
-		if !ok {
-			continue
-		}
-		u, err := url.Parse(strings.Trim(strings.TrimSpace(v), `"'`))
-		if err == nil && strings.TrimSuffix(strings.ToLower(u.Host), ":443") == strings.ToLower(host) {
-			return true
+		for _, kv := range strings.Split(strings.Trim(t, "{}"), ",") {
+			k, v, ok := strings.Cut(kv, ":")
+			if !ok {
+				continue
+			}
+			k = strings.Trim(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(k), "{")), `"'`)
+			v = yamlScalar(v)
+			switch {
+			case glabCredentialKeys[k] && v != "":
+				return true
+			case k == "use_keyring" && strings.EqualFold(v, "true"):
+				return true
+			}
 		}
 	}
 	return false
 }
 
+// teaConfigHasLogin reports any login in a tea config. tea always prefers its environment login
+// to the ones in its config, so with one there the member's own setup is used instead.
+func teaConfigHasLogin(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		t := sc.Text()
+		for _, key := range []string{"url:", "token:"} {
+			if i := strings.Index(t, key); i >= 0 && yamlScalar(t[i+len(key):]) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// yamlScalar is a plain or quoted YAML value with a comment, a following flow-mapping entry and
+// the closing brace cut off; "" for a null.
+func yamlScalar(v string) string {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, `"`) && !strings.HasPrefix(v, "'") {
+		if i := strings.Index(" "+v, " #"); i >= 0 {
+			v = v[:i]
+		}
+		if i := strings.IndexAny(v, ",}"); i >= 0 {
+			v = v[:i]
+		}
+	}
+	v = strings.Trim(strings.TrimSpace(v), `"'`)
+	switch v {
+	case "null", "Null", "NULL", "~", "!!null":
+		return ""
+	}
+	return v
+}
+
 // forgeCABundle writes the system roots followed by the connection's pinned CA, for the CLI's
 // SSL_CERT_FILE: Go replaces its whole trust list with that file, so the pinned CA alone would
-// break every other host the CLI calls (glab's update check, for one).
+// break every other host the CLI calls.
 func forgeCABundle(host, caPEM string) (string, error) {
 	var buf bytes.Buffer
 	for _, p := range systemCABundles {
@@ -261,30 +338,31 @@ func forgeCABundle(host, caPEM string) (string, error) {
 	return f, writeIfChanged(f, buf.Bytes())
 }
 
-// glabSubPathConfig is a glab configuration directory that names the API of a GitLab served
-// under a sub-path, "" for one at the root of its host. glab has no environment variable for
-// it: GITLAB_HOST with a path reaches the API but no longer matches the repository's remote.
-// The file holds no credential; the token stays in the environment.
-func glabSubPathConfig(host, base string) (string, error) {
+// glabConfigDir is the configuration directory glab runs on for host: a config.yml whose hosts
+// list that one host, so glab trusts its environment token for it alone. A GitLab under a
+// sub-path also gets its API host there, which glab has no variable for: GITLAB_HOST with a path
+// reaches the API but no longer matches the repository's remote. The file holds no credential;
+// the token stays in the environment.
+func glabConfigDir(host, base string) (string, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
-	sub := strings.Trim(u.EscapedPath(), "/")
-	if sub == "" {
-		return "", nil
+	want := "hosts:\n  " + strconv.Quote(host) + ":\n    api_protocol: https\n"
+	// glab strips the sub-path from the decoded path, so the API host carries it decoded too.
+	if sub := strings.Trim(u.Path, "/"); sub != "" {
+		want += "    api_host: " + strconv.Quote(host+"/"+sub) + "\n"
 	}
+	want += "check_update: false\n"
 	dir := filepath.Join(paths.AgentStateDir(), "forge-glab", strings.NewReplacer(":", "_", "[", "", "]", "").Replace(host))
-	want := fmt.Sprintf("hosts:\n  %s:\n    api_protocol: https\n    api_host: %s/%s\n", host, host, sub)
-	// glab adds its own keys to this file as it runs; the hosts entry is what must stay.
-	if b, err := os.ReadFile(filepath.Join(dir, "config.yml")); err == nil && bytes.Contains(b, []byte(want)) {
-		return dir, nil
-	}
+	// glab adds keys of its own as it runs; the file is put back whenever it differs, which also
+	// drops any host glab may have added.
 	return dir, writeIfChanged(filepath.Join(dir, "config.yml"), []byte(want))
 }
 
 // writeIfChanged replaces path with b through a rename, so a CLI starting meanwhile never reads a
-// half-written file; an identical file is left alone.
+// half-written file; an identical file is left alone. The file is 0600 (CreateTemp's mode),
+// which glab requires of its config.
 func writeIfChanged(path string, b []byte) error {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
 		return nil

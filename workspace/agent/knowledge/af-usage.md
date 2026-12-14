@@ -122,7 +122,8 @@ Ctrl+C も割り込みになります。キーをそのままプログラムへ�
   `bkt` は接続に与えられたスコープの範囲でしか動きません（足りないとプルリクエストの一覧が 403）。
   GitLab と Gitea / Forgejo の接続では `glab` と `tea` も同じように使えます。対象はコマンドのリポジトリ
   （`origin` か `-R` / `--remote`）があるサーバーで、作成やコメントにはトークンに GitLab は `api`、
-  Gitea は `write:issue` が要ります（GitLab と Gitea の CLI を使う）。
+  Gitea は `write:issue` が要ります。完全な URL を付けた `glab api` / `tea api`、`tea clone`・
+  `tea pr checkout` などは接続を使わずに動きます（GitLab と Gitea の CLI を使う）。
   Bitbucket は Bitbucket / Atlassian の MCP ではなく `bkt`、Jira は既定で `jira` を使うようエージェントに
   伝えてあります。Jira の MCP を優先したいときは ⚙設定 →「エージェントへの指示」に書きます。
   `jira` でできるのは課題の表示・一覧・作成・編集・コメント・遷移で、**コメントの編集と削除**

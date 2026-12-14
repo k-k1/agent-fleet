@@ -16,7 +16,7 @@ GitLab、Gitea、Forgejo のサーバーを接続しておくと、エージェ�
 **⚙ 設定 →「Git ホスティング」** でサーバーを接続します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。git がクローンと push に使う接続をそのまま使います。サブパスで公開されたサーバーや、[信頼した証明書](../code/connect-git.ja.md#独自の証明書を使うサーバー)にも対応します。
 
 - `glab` は **GitLab**の接続を、`tea` は **Gitea / Forgejo**の接続を使います。
-- コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの `origin` です。そうしたリポジトリの外では、その種類で接続している唯一のサーバーを使います。2 つ以上あるときは、リポジトリの中で実行するか、リポジトリを指定します。
+- コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの `origin`、`origin` が接続先のサーバーにないときはほかの remote です。そうしたリポジトリの外では、その種類で接続している唯一のサーバーを使います。2 つ以上あるときは、リポジトリの中で実行するか、リポジトリを指定します。
 - トークンがほかのサーバーに送られることはありません。接続していないサーバーのリポジトリについてのコマンドは、トークンなしで実行されます。
 
 ## エージェントに頼む
@@ -39,25 +39,43 @@ GitLab、Gitea、Forgejo のサーバーを接続しておくと、エージェ�
 
 ## トークンの権限
 
-git 用の接続に必要な権限（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）で、CLI は読み取りができます。作成、コメント、マージには追加の権限が必要です。
+CLI はトークンが許す操作だけを行えます。git 用の接続に必要な権限（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）で足りるのは一部です。
 
-| サーバー | 読み取り（接続の権限） | 作成、コメント、マージ |
+| サーバー | 操作 | トークンの権限 |
 |---|---|---|
-| GitLab | `read_api` | `api` |
-| Gitea / Forgejo | `write:repository`（プルリクエスト） | Issue とコメントには `write:issue` |
+| GitLab | マージリクエスト、Issue、パイプラインの参照 | `read_api`（接続の権限に含まれる） |
+| GitLab | 作成、コメント、マージ | `api` |
+| Gitea / Forgejo | プルリクエストの参照、作成、マージ | `write:repository`（接続の権限に含まれる） |
+| Gitea / Forgejo | Issue の参照 | `read:issue` |
+| Gitea / Forgejo | Issue の作成、Issue とプルリクエストへのコメント | `write:issue` |
 
 権限を足すには、その権限を持つトークンを新しく作り、**切断**してから、そのトークンで接続し直します。
 
 ## 自分の設定で使う
 
-CLI を自分で設定したときは、接続ではなくその設定を使います。
+CLI を自分で設定したときは、どのサーバーに対しても接続ではなくその設定を使います。
 
 | CLI | 自分の設定 |
 |---|---|
-| `glab` | そのサーバーに `glab auth login` した、または `GITLAB_TOKEN`、`GITLAB_HOST`、`GLAB_CONFIG_DIR` を設定した |
-| `tea` | そのサーバーに `tea login add` した、`--login` を付けた、または `GITEA_TOKEN`、`GITEA_INSTANCE_URL` を設定した |
+| `glab` | glab の設定にログインがある（どのサーバーでも `glab auth login` した）、または glab のサーバー、API、TLS、トークンを決める変数（`GITLAB_TOKEN`、`GITLAB_HOST`、`GITLAB_REPO`、`GITLAB_API_HOST`、`GLAB_CONFIG_DIR` など）を設定した |
+| `tea` | tea の設定にログインがある（`tea login add` した）、`--login` を付けた、または `GITEA_TOKEN`、`GITEA_INSTANCE_URL` を設定した |
 
-`glab auth`、`glab config`、`tea login`、`tea logout` は常にそのまま実行されます。
+`glab auth`、`glab config`、`tea login`、`tea logout` は常にそのまま実行されます。接続を使う状態に戻すには、自分のログインを削除します（`glab auth logout`、`tea logout`）。
+
+## 接続を使わずに実行されるコマンド
+
+トークンが接続先のサーバー以外に送られたり、読める場所に書かれたりするコマンドは、接続を使わずに実行されます。
+
+| コマンド | 理由 |
+|---|---|
+| 完全な URL か `--hostname` を付けた `glab api` | URL の指す先にトークンが送られるため |
+| 完全な URL を付けた `tea api` | `http://` の URL や同じホストの別のパスにもトークンが付くため |
+| `tea clone`、`tea pr checkout`、`tea pr clean`、`tea pr create --agit` | tea が git のコマンドライン引数でトークンを渡すため |
+| `--debug` を付けた `tea` | デバッグ出力にトークンが表示されるため |
+
+これらの操作には git を直接使う（git は接続で認証されます）、`glab api` / `tea api` には URL ではなく `projects/:id` のようなパスを渡す、または CLI を自分で設定します。
+
+glab が接続を使うときは、接続先のサーバーだけを記した専用の設定で動くため、その呼び出しには自分の glab のエイリアスや設定は適用されません。
 
 ## トラブルシューティング
 
@@ -71,7 +89,7 @@ CLI を自分で設定したときは、接続ではなくその設定を使い�
 
 ### CLI がログインを求める
 
-リポジトリに合う種類の接続がないか、その種類のサーバーを 2 つ接続していてリポジトリの外で実行しました。リポジトリの中で実行するか、`-R`（glab）や `--remote`（tea）で指定します。
+リポジトリに合う種類の接続がないか、その種類のサーバーを 2 つ接続していてリポジトリの外で実行しました。リポジトリの中で実行するか、`-R`（glab）や `--remote`（tea）で指定します。[接続を使わずに実行されるコマンド](#接続を使わずに実行されるコマンド)である場合や、[自分の設定](#自分の設定で使う)がある場合もあります。
 
 ## 関連
 
