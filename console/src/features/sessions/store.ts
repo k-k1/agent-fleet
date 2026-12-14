@@ -156,8 +156,9 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       if (seq < appliedSeq) return freshSeq >= seq;
       appliedSeq = seq;
       get().applyList(d.sessions || [], owner);
-      // A 4xx body still reaches the list and empties it, but it is no list the Agent sent.
-      freshSeq = d.error ? 0 : seq;
+      // A body with no sessions array (a refusal, an empty answer) still empties the list above,
+      // but it is no list the Agent sent.
+      freshSeq = !d.error && Array.isArray(d.sessions) ? seq : 0;
       return freshSeq >= seq;
     } catch {
       // KEEP the last known list. Publishing [] here wiped every row on any transient

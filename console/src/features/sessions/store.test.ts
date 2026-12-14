@@ -91,6 +91,17 @@ describe("sessions store", () => {
     expect(await linked).toBe(false);
   });
 
+  // api() resolves all of these without an `error`, and none of them brought a list.
+  it.each([
+    ["an empty 200", 200, ""],
+    ["a 403 with no error in its body", 403, "{}"],
+    ["a 502 with no error in its body", 502, '{"message":"down"}'],
+    ["a null list", 200, '{"sessions":null}'],
+  ])("answers false for %s", async (_what, status, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+    expect(await useSessionsStore.getState().reread()).toBe(false);
+  });
+
   describe("reread() overtaken before its own answer", () => {
     const deferred = () => {
       let answer!: (r: Response) => void;
