@@ -1213,6 +1213,60 @@ describe("cross-tab completion", () => {
     }
   });
 
+  it("an earlier sign-in's late read that sees its grant does not end the next sign-in's wait", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "state_expired" }));
+      await act(async () => {});
+      // A succeeded; its read again sees the grant but is held, and B starts meanwhile.
+      let answer!: () => void;
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => {
+        setStatus({ state: "connected", grantGeneration: "B", pendingRegistration: "cimd" });
+        return new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "connected", grantGeneration: "A" })));
+      };
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await click(button("Sign in"));
+      toasts.length = toastKinds.length = 0;
+      await act(async () => answer());
+      await act(async () => {});
+      expect(toasts).toHaveLength(0); // A's grant is not B's end
+      setStatus({ state: "connected", grantGeneration: "B" });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in to hosted."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the next sign-in's notice queued behind an earlier sign-in's read is still checked", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "workspace_unreachable" }));
+      await act(async () => {});
+      let answer!: () => void;
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => {
+        setStatus({ state: "not_signed_in", pendingRegistration: "cimd" });
+        return new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "not_signed_in" })));
+      };
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS)); // A's read again is held
+      await click(button("Sign in")); // B
+      toasts.length = toastKinds.length = 0;
+      setStatus({ state: "connected", registration: "cimd" });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" })); // B's ok, while A's read is out
+      await act(async () => answer());
+      await act(async () => {});
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in to hosted."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a confirmed failure names the server and stays an error toast", async () => {
     await waiting("cimd");
     setStatus({ state: "not_signed_in" });

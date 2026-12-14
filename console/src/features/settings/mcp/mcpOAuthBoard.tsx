@@ -154,14 +154,17 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void>());
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
+    // Only the sign-ins awaited when the read began are judged by it: one started while it was out
+    // began from a grant this answer may already have replaced.
+    const began = new Map(pending.current);
     const got = await Promise.all(ids.map((id) => load(id)));
     const all = Object.fromEntries(ids.map((id, i) => [id, got[i] ?? null]));
     // Finished = a connected grant that is not the one it started with, and no sign-in still held by
     // the Agent (a re-sign-in begun from a connected server reads connected + pending until it ends).
     // Whichever read sees it (a notice's, a focus re-read, a regroup) tells the listeners, once: the
     // notice that would have said it may have been dropped as made up, or may never come.
-    for (const [id, p] of [...pending.current]) {
-      if (!signInFinished(all[id], p.was)) continue;
+    for (const [id, p] of began) {
+      if (pending.current.get(id) !== p || !signInFinished(all[id], p.was)) continue;
       pending.current.delete(id);
       listeners.current.forEach((cb) => cb({ server: id, outcome: "ok" }, all, true));
     }

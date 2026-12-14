@@ -829,6 +829,36 @@ describe("round 3", () => {
     expect(finished).toEqual([true]);
   });
 
+  it("a read that began before a new sign-in started does not end that sign-in", async () => {
+    fake.servers = [def("a")];
+    let board!: ReturnType<typeof useOAuthBoardState>;
+    const finished: boolean[] = [];
+    function Harness() {
+      board = useOAuthBoardState(fake.servers.map(wire) as never, true);
+      return null;
+    }
+    await mount(<Harness />);
+    board.onNotice((_notice, _statuses, done) => finished.push(done));
+    await act(async () => board.markPending("a")); // sign-in A
+    // A succeeded; a read that sees its grant is out, and the member starts B before it is answered.
+    fake.granted = true;
+    fake.covers = ["a"];
+    fake.grantGeneration = "A";
+    let release!: () => void;
+    fake.hold = { a: new Promise<void>((r) => (release = r)) };
+    let read!: Promise<unknown>;
+    await act(async () => void (read = board.loadAll()));
+    await act(async () => board.markPending("a")); // sign-in B, from the grant still on screen
+    await act(async () => release());
+    await act(async () => void (await read));
+    await settle();
+    expect(finished).toEqual([]); // A's grant is not B's end
+    fake.grantGeneration = "B";
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(finished).toEqual([true]);
+  });
+
   it("refreshes both Console tabs waiting for a re-sign-in to the same server", async () => {
     fake.servers = [def("a")];
     fake.granted = true;

@@ -126,9 +126,13 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   };
   const reload = useCallback(async (): Promise<OAuthStatus | null> => {
     if (!active) return null;
+    // Only the sign-in awaited when the read began is judged by it: one started while it was out
+    // began from a grant this answer may already have replaced.
+    const at = attempt.current;
+    const ended = (r: OAuthStatus | null) => at === attempt.current && signInFinished(r, startedWas.current);
     if (boardLoad) {
       const r = await boardLoad(s.id);
-      if (signInFinished(r, startedWas.current)) endWait.current(r);
+      if (ended(r)) endWait.current(r);
       return r;
     }
     const mine = ++seq.current;
@@ -140,16 +144,17 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     }
     setStatusErr("");
     setStatus(r);
-    if (signInFinished(r, startedWas.current)) endWait.current(r);
+    if (ended(r)) endWait.current(r);
     return r;
   }, [active, s.id, boardLoad]);
   // After a change of the grant (sign-in finished, disconnect): this server and every server that
   // shares the grant, so no row keeps the state from before. A plain reload() is this server only.
   const refresh = useCallback(async (): Promise<OAuthStatus | null> => {
     if (boardLoadAll) {
+      const at = attempt.current;
       const all = await boardLoadAll();
       const st = all[s.id] ?? null;
-      if (signInFinished(st, startedWas.current)) endWait.current(st);
+      if (at === attempt.current && signInFinished(st, startedWas.current)) endWait.current(st);
       return st;
     }
     return reload();
@@ -222,13 +227,16 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         let again = false;
         try {
           const st = await reload();
-          if (!alive.current || at !== attempt.current) return;
-          confirm(d, st);
-          // A failure notice read while the Agent exchanges a code is not decided yet: the outcome
-          // may never be told again (the Control Plane can give up on the callback before the Agent
-          // has), so the status is read again. So is one whose read was superseded by a newer one
-          // (a focus re-read) or failed: that read decided nothing.
-          again = awaiting.current && d.outcome !== "ok" && (!st || st.exchanging === true) && tries > 0;
+          if (!alive.current) return;
+          // A notice of an earlier sign-in decides nothing; one queued meanwhile is still checked.
+          if (at === attempt.current) {
+            confirm(d, st);
+            // A failure notice read while the Agent exchanges a code is not decided yet: the outcome
+            // may never be told again (the Control Plane can give up on the callback before the Agent
+            // has), so the status is read again. So is one whose read was superseded by a newer one
+            // (a focus re-read) or failed: that read decided nothing.
+            again = awaiting.current && d.outcome !== "ok" && (!st || st.exchanging === true) && tries > 0;
+          }
         } finally {
           checking.current = false;
         }
