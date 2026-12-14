@@ -3,7 +3,8 @@
 // the member learns it only from the first reply. The line must name what is saved, say nothing
 // once a choice in the dialog or the "remember" setting (this tab's and the Agent's) overrides it,
 // never show an answer to an earlier question while a newer one is pending, and warn about a saved
-// model excluded in Settings, which a Default launch still runs.
+// model excluded in Settings, which a Default launch still runs. A project's pin for the launch
+// location wins over the saved value, and where the Agent cannot resolve it the line says so.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -45,8 +46,11 @@ const read = () => {
   return { text: hint?.textContent || "", warn: !!hint?.classList.contains("ui-field-hint--warn") };
 };
 
-async function show(model: string, effort: string) {
-  await act(async () => root.render(<CodexSavedDefaultHint kind="codex" model={model} effort={effort} />));
+/** A current Agent's answer: nothing pinned by the project unless `over` says so. */
+const answer = (over: Record<string, unknown> = {}) => ({ model: "gpt-5.6-luna", effort: "high", remembered: true, projectModel: "", projectEffort: "", unknown: "", ...over });
+
+async function show(model: string, effort: string, at: Parameters<typeof CodexSavedDefaultHint>[0]["at"] = { repo: "app" }) {
+  await act(async () => root.render(<CodexSavedDefaultHint kind="codex" model={model} effort={effort} at={at} />));
   await flush();
   return read();
 }
@@ -65,7 +69,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   setSettings({ codexRememberDefaults: true, hiddenModels: {} });
-  saved = { model: "gpt-5.6-luna", effort: "high", remembered: true };
+  saved = answer();
   gate = null;
   prefsSaved = () => Promise.resolve(true);
   api.mockClear();
@@ -85,17 +89,17 @@ describe("CodexSavedDefaultHint", () => {
   });
 
   it("names a saved reasoning level alone when no model is saved", async () => {
-    saved = { model: "", effort: "high", remembered: true };
+    saved = answer({ model: "" });
     expect(await show("", "")).toEqual({ text: t("launch.codex_saved_effort", { effort: "high" }) + " " + settingsLink(), warn: false });
   });
 
   it.each([
     ["an explicit model", () => show("gpt-6.2-sol", "")],
-    ["nothing saved", () => ((saved = { model: "", effort: "", remembered: true }), show("", ""))],
+    ["nothing saved", () => ((saved = answer({ model: "", effort: "" })), show("", ""))],
     ["a failed read", () => ((saved = new Error("network")), show("", ""))],
     ["an error body", () => ((saved = { error: "read_failed", message: "boom" }), show("", ""))],
     ["remembering switched off in this tab", () => (setSettings({ codexRememberDefaults: false }), show("", ""))],
-    ["remembering still off on the Agent", () => ((saved = { model: "gpt-5.6-luna", effort: "high", remembered: false }), show("", ""))],
+    ["remembering still off on the Agent", () => ((saved = answer({ remembered: false })), show("", ""))],
     ["settings that never reached the Agent", () => ((prefsSaved = () => Promise.resolve(false)), show("", ""))],
   ])("stays silent for %s", async (_name, run) => {
     expect((await run()).text).toBe("");
@@ -110,7 +114,7 @@ describe("CodexSavedDefaultHint", () => {
     await flush();
     expect(read().text).toBe("");
     // Meanwhile another launch cleared the keys.
-    saved = { model: "", effort: "", remembered: true };
+    saved = answer({ model: "", effort: "" });
     save.open();
     await flush();
     expect(read().text).toBe("");
@@ -120,7 +124,7 @@ describe("CodexSavedDefaultHint", () => {
     expect((await show("", "")).text).toBe(lunaLine());
     const g = deferred();
     gate = g.p;
-    saved = { model: "gpt-6.2-sol", effort: "", remembered: true };
+    saved = answer({ model: "gpt-6.2-sol", effort: "" });
     await act(async () => window.dispatchEvent(new Event("focus")));
     await flush();
     expect(read().text).toBe("");
@@ -138,5 +142,72 @@ describe("CodexSavedDefaultHint", () => {
     await act(async () => setSettings({ hiddenModels: {} }));
     await flush();
     expect(read()).toEqual({ text: lunaLine(), warn: false });
+  });
+
+  const projectBoth = () => t("launch.codex_project_model_effort", { model: "gpt-6-luna", effort: "low" }) + " " + settingsLink();
+
+  it("names the project's pin over the saved values, remembered or not", async () => {
+    saved = answer({ projectModel: "gpt-6-luna", projectEffort: "low" });
+    expect((await show("", "")).text).toBe(projectBoth());
+    setSettings({ codexRememberDefaults: false });
+    expect((await show("", "")).text).toBe(projectBoth());
+    // A choice made in the dialog still replaces it.
+    expect((await show("", "medium")).text).toBe(t("launch.codex_project_model", { model: "gpt-6-luna" }) + " " + settingsLink());
+    expect((await show("gpt-6.2-sol", "")).text).toBe("");
+  });
+
+  it.each([
+    [
+      "a project model with the saved reasoning level",
+      { projectModel: "gpt-6-luna" },
+      () => [t("launch.codex_project_model", { model: "gpt-6-luna" }), t("launch.codex_saved_effort", { effort: "high" })],
+    ],
+    [
+      "a project reasoning level with the saved model",
+      { projectEffort: "low" },
+      () => [t("launch.codex_saved_model", { model: "gpt-5.6-luna" }), t("launch.codex_project_effort", { effort: "low" })],
+    ],
+  ])("names %s, the model first", async (_name, over, lines) => {
+    saved = answer(over);
+    expect((await show("", "")).text).toBe([...lines(), settingsLink()].join(" "));
+  });
+
+  it("warns about an excluded model a project pins", async () => {
+    setSettings({ hiddenModels: { codex: ["gpt-6-luna"] } });
+    saved = answer({ projectModel: "gpt-6-luna" });
+    expect((await show("", "")).warn).toBe(true);
+  });
+
+  it.each([
+    ["profile", "launch.codex_unknown_profile", true],
+    ["project", "launch.codex_unknown_project", false],
+  ] as const)("says it cannot tell for %s, naming nothing", async (unknown, key, warn) => {
+    saved = answer({ unknown });
+    expect(await show("", "")).toEqual({ text: t(key), warn });
+    // An explicit model needs no such line.
+    expect((await show("gpt-6.2-sol", "")).text).toBe("");
+  });
+
+  it("says a project can override when the Agent reads no project config yet", async () => {
+    saved = { model: "gpt-5.6-luna", effort: "high", remembered: true };
+    expect((await show("", "")).text).toBe(
+      t("launch.codex_saved_model_effort", { model: "gpt-5.6-luna", effort: "high" }) + " " + t("launch.codex_saved_unchecked") + " " + settingsLink(),
+    );
+  });
+
+  it("asks again for another location, and shows nothing of the last one meanwhile", async () => {
+    await show("", "", { repo: "app", subdir: "pkg", worktree: { ref: "release/1", existing: true } });
+    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults?repo=app&subdir=pkg&worktree=1&ref=release%2F1&existing=1");
+    const g = deferred();
+    gate = g.p;
+    saved = answer({ model: "gpt-6.2-sol", effort: "" });
+    expect((await show("", "", { space: "s-abc" })).text).toBe("");
+    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults?space=s-abc");
+    gate = null;
+    g.open();
+    await flush();
+    expect(read().text).toContain("gpt-6.2-sol");
+    await show("", "", {});
+    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults");
   });
 });

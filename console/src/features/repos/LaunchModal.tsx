@@ -1391,8 +1391,17 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
         </span>
       )}
       <ClaudeExpiredHint kind={kind} expired={claudeLoginGone} />
-      {agentOf(kind).savedLaunchDefaults && hasModel && !ownModel && (
-        <CodexSavedDefaultHint kind={kind} model={model} effort={hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : ""} />
+      {agentOf(kind).savedLaunchDefaults && hasModel && !ownModel && !(existingMode && !existingBranch) && (
+        <CodexSavedDefaultHint
+          kind={kind}
+          model={model}
+          effort={hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : ""}
+          at={
+            repoLess
+              ? { space: space ? spaceFolder : "" }
+              : { repo, subdir, worktree: worktree ? { ref: existingMode ? existingBranch : base.trim(), existing: existingMode } : undefined }
+          }
+        />
       )}
     </>
   );

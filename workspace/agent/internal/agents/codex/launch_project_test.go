@@ -1,0 +1,312 @@
+package codex
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
+)
+
+// launchHome is an isolated HOME with its own CODEX_HOME.
+func launchHome(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	return home
+}
+
+func writeTree(t *testing.T, file, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// launchRepo is ~/repos/<name> on branch main.
+func launchRepo(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(gitx.ReposRoot(), name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	return dir
+}
+
+func commitFile(t *testing.T, repo, rel, body string) {
+	t.Helper()
+	writeTree(t, filepath.Join(repo, rel), body)
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-qm", rel)
+}
+
+func launchAnswer(t *testing.T, q url.Values) launchDefaultsBody {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	HandleLaunchDefaultsGet(rec, httptest.NewRequest(http.MethodGet, "/codex/launch-defaults?"+q.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", q.Encode(), rec.Code, rec.Body)
+	}
+	var body launchDefaultsBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// project is the part of an answer the launch directory decides.
+func project(t *testing.T, kv ...string) [3]string {
+	t.Helper()
+	q := url.Values{}
+	for i := 0; i < len(kv); i += 2 {
+		q.Set(kv[i], kv[i+1])
+	}
+	b := launchAnswer(t, q)
+	return [3]string{b.ProjectModel, b.ProjectEffort, b.Unknown}
+}
+
+func want(t *testing.T, got [3]string, model, effort, unknown string) {
+	t.Helper()
+	if got != [3]string{model, effort, unknown} {
+		t.Fatalf("project model/effort/unknown = %q, want %q", got, [3]string{model, effort, unknown})
+	}
+}
+
+func TestLaunchDefaultsProjectLayersInPlace(t *testing.T) {
+	home := launchHome(t)
+	repo := launchRepo(t, "app")
+	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "model = 'user'\n")
+	// Above the working copy's root: not a layer of this project.
+	writeTree(t, filepath.Join(gitx.ReposRoot(), ".codex", "config.toml"), "model = 'above'\nmodel_reasoning_effort = 'above'\n")
+	writeTree(t, filepath.Join(repo, "pkg", "api", "x"), "")
+	want(t, project(t, "repo", "app"), "", "", "")
+
+	writeTree(t, filepath.Join(repo, ".codex", "config.toml"), "model = 'root'\nmodel_reasoning_effort = 'high'\n")
+	want(t, project(t, "repo", "app"), "root", "high", "")
+	// The nearest layer wins per key, and untracked files count in place.
+	writeTree(t, filepath.Join(repo, "pkg", ".codex", "config.toml"), "model = 'pkg'\n")
+	want(t, project(t, "repo", "app", "subdir", "pkg/api"), "pkg", "high", "")
+	want(t, project(t, "repo", "app"), "root", "high", "")
+	// A .codex that is a plain file holds no layer.
+	writeTree(t, filepath.Join(repo, "pkg", "api", ".codex"), "")
+	want(t, project(t, "repo", "app", "subdir", "pkg/api"), "pkg", "high", "")
+	// A subdir reached through a link is read where Codex will run.
+	if err := os.Symlink(filepath.Join(repo, "pkg", "api"), filepath.Join(repo, "link")); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "repo", "app", "subdir", "link"), "pkg", "high", "")
+
+	// The user layer is reported as before, beside the project's.
+	if b := launchAnswer(t, url.Values{"repo": {"app"}}); b.Model != "user" {
+		t.Fatalf("user model = %q", b.Model)
+	}
+}
+
+func TestLaunchDefaultsProjectConfigItCannotName(t *testing.T) {
+	launchHome(t)
+	repo := launchRepo(t, "app")
+	file := filepath.Join(repo, ".codex", "config.toml")
+	for name, body := range map[string]string{
+		"syntax":    "model = \n",
+		"number":    "model = 5\n",
+		"effort":    "model_reasoning_effort = true\n",
+		"empty":     "model = ''\n",
+		"too large": "model = 'x'\n#" + strings.Repeat("x", maxProjectConfig) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTree(t, file, body)
+			want(t, project(t, "repo", "app"), "", "", unknownProject)
+		})
+	}
+	// A link to something that is not a file is never read.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/null", file); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "repo", "app"), "", "", unknownProject)
+
+	want(t, project(t, "repo", "gone"), "", "", unknownProject)
+	want(t, project(t, "repo", "app", "subdir", "../.."), "", "", unknownProject)
+}
+
+func TestLaunchDefaultsTrustMarkersAndProfile(t *testing.T) {
+	home := launchHome(t)
+	repo := launchRepo(t, "app")
+	writeTree(t, filepath.Join(repo, ".codex", "config.toml"), "model = 'root'\n")
+	user := filepath.Join(home, ".codex", "config.toml")
+	entry := func(dir, level string) string { return "[projects.\"" + dir + "\"]\ntrust_level = \"" + level + "\"\n" }
+
+	writeTree(t, user, entry(repo, "trusted"))
+	want(t, project(t, "repo", "app"), "root", "", "")
+	writeTree(t, user, entry(repo, "untrusted"))
+	want(t, project(t, "repo", "app"), "", "", unknownProject)
+	// A new worktree inherits the trust of the repository it is made from.
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-qm", "config")
+	want(t, project(t, "repo", "app", "worktree", "1"), "", "", unknownProject)
+	// With nothing pinned, the entry changes nothing.
+	if err := os.Remove(filepath.Join(repo, ".codex", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "repo", "app"), "", "", "")
+
+	// A linked worktree is governed by its own entry and by the main repository's.
+	writeTree(t, filepath.Join(repo, ".codex", "config.toml"), "model = 'root'\n")
+	linked := filepath.Join(gitx.ReposRoot(), "app@side")
+	gitIn(t, repo, "worktree", "add", "-q", linked, "-b", "side")
+	for _, dir := range []string{repo, linked} {
+		writeTree(t, user, entry(dir, "untrusted"))
+		want(t, project(t, "repo", "app@side"), "", "", unknownProject)
+		want(t, project(t, "repo", "app@side", "worktree", "1"), "", "", unknownProject)
+	}
+	writeTree(t, user, "")
+	want(t, project(t, "repo", "app@side", "worktree", "1"), "root", "", "")
+
+	writeTree(t, user, "project_root_markers = [\"go.mod\"]\n")
+	want(t, project(t, "repo", "app"), "", "", unknownProject)
+
+	// Codex refuses to load a config with the legacy key, so nothing is named from it.
+	writeTree(t, filepath.Join(repo, ".codex", "config.toml"), "model = 'root'\n")
+	writeTree(t, user, "model = 'user'\nprofile = \"p\"\n[profiles.p]\nmodel = 'p-model'\n")
+	want(t, project(t, "repo", "app"), "", "", unknownProfile)
+	// A profile table nothing selects is inert.
+	writeTree(t, user, "[profiles.p]\nmodel = 'p-model'\n")
+	want(t, project(t, "repo", "app"), "root", "", "")
+}
+
+func TestLaunchDefaultsHomeAndSpaces(t *testing.T) {
+	home := launchHome(t)
+	// Home's only .codex is the user layer itself.
+	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "model = 'user'\n")
+	want(t, project(t), "", "", "")
+
+	space, err := spacex.Create("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "space", space.Folder), "", "", "")
+	writeTree(t, filepath.Join(space.Dir, ".codex", "config.toml"), "model = 'space'\n")
+	want(t, project(t, "space", space.Folder), "space", "", "")
+	want(t, project(t, "space", "no-such-space"), "", "", unknownProject)
+
+	// A home that is itself a repository puts ~/.codex on the walk up: it stays the user layer.
+	if err := os.Remove(filepath.Join(space.Dir, ".codex", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, home, "init", "-q")
+	want(t, project(t, "space", space.Folder), "", "", "")
+}
+
+// A new worktree gets the committed files of the commit it starts from, not the parent's
+// working tree: the create forks from the base, then fast-forwards it to origin's.
+func TestLaunchDefaultsProjectLayersForNewWorktree(t *testing.T) {
+	launchHome(t)
+	repo := launchRepo(t, "app")
+	const cfg = ".codex/config.toml"
+	commitFile(t, repo, "pkg/x", "x")
+	gitIn(t, repo, "branch", "plain")
+	commitFile(t, repo, cfg, "model = 'main'\nmodel_reasoning_effort = 'low'\n")
+	commitFile(t, repo, "pkg/"+cfg, "model = 'main-pkg'\n")
+	wt := func(kv ...string) [3]string {
+		return project(t, append([]string{"repo", "app", "worktree", "1"}, kv...)...)
+	}
+
+	// Uncommitted edits stay behind.
+	writeTree(t, filepath.Join(repo, cfg), "model = 'dirty'\n")
+	want(t, project(t, "repo", "app"), "dirty", "", "")
+	want(t, wt(), "main", "low", "")
+	want(t, wt("subdir", "pkg"), "main-pkg", "low", "")
+	want(t, wt("ref", "plain"), "", "", "")
+	gitIn(t, repo, "checkout", "-q", "--", cfg)
+
+	// origin's tip ahead of the local base: the create fast-forwards to it.
+	gitIn(t, repo, "checkout", "-q", "-b", "upstream")
+	commitFile(t, repo, cfg, "model = 'origin'\n")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, repo, "checkout", "-q", "main")
+	want(t, wt(), "origin", "", "")
+	want(t, wt("ref", "main"), "origin", "", "")
+	// Unpushed local work diverged from origin: the local base stands.
+	commitFile(t, repo, cfg, "model = 'unpushed'\n")
+	want(t, wt("ref", "main"), "unpushed", "", "")
+
+	// A base only origin has.
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/remote-only", "upstream")
+	want(t, wt("ref", "remote-only"), "origin", "", "")
+	want(t, wt("ref", "remote-only", "existing", "1"), "origin", "", "")
+
+	// An existing branch is checked out, then pulled from its upstream.
+	gitIn(t, repo, "remote", "add", "origin", t.TempDir())
+	gitIn(t, repo, "branch", "work", "plain")
+	want(t, wt("ref", "work", "existing", "1"), "", "", "")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/work", "upstream")
+	gitIn(t, repo, "branch", "-q", "--set-upstream-to=origin/work", "work")
+	want(t, wt("ref", "work", "existing", "1"), "origin", "", "")
+
+	want(t, wt("ref", "no-such-branch"), "", "", unknownProject)
+	want(t, wt("ref", "--all"), "", "", unknownProject)
+	want(t, wt("existing", "1"), "", "", unknownProject)
+	want(t, wt("subdir", "no-such-dir"), "", "", unknownProject)
+
+	commitFile(t, repo, cfg, "model = \n")
+	want(t, wt(), "", "", unknownProject)
+	commitFile(t, repo, cfg, "model = 'x'\n#"+strings.Repeat("x", maxProjectConfig)+"\n")
+	want(t, wt(), "", "", unknownProject)
+}
+
+func TestLaunchDefaultsNewWorktreeSymlinks(t *testing.T) {
+	launchHome(t)
+	for name, link := range map[string][2]string{
+		"config": {".codex/config.toml", "../real.toml"},
+		// A link whose target text happens to read as a config.
+		"text":   {".codex/config.toml", "model='text'"},
+		"dot":    {".codex", "cfg"},
+		"subdir": {"sub", "cfg"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := launchRepo(t, name)
+			writeTree(t, filepath.Join(repo, "real.toml"), "model = 'real'\n")
+			writeTree(t, filepath.Join(repo, "cfg", "config.toml"), "model = 'cfg'\n")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, link[0])), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(link[1], filepath.Join(repo, link[0])); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, repo, "add", "-A")
+			gitIn(t, repo, "commit", "-qm", "link")
+			q := []string{"repo", name, "worktree", "1"}
+			if name == "subdir" {
+				q = append(q, "subdir", "sub")
+			}
+			want(t, project(t, q...), "", "", unknownProject)
+		})
+	}
+}
