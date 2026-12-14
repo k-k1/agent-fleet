@@ -16,7 +16,7 @@
   background: var(--panel);
 }
 .marp-counter {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   min-width: 56px;
   text-align: center;

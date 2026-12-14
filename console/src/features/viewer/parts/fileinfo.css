@@ -9,7 +9,7 @@
   gap: 4px 10px;
 }
 .fi-name {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   /* Grow-from-zero (basis 0) instead of shrink-from-content: the name fills
      and ellipsizes whatever the fixed controls leave over on its line, so a
@@ -26,7 +26,7 @@
 .fi-tag {
   flex: none;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: var(--fs-10);
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: var(--accent);
@@ -37,7 +37,7 @@
 .fi-meta {
   flex: none;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .fi-path {
   flex: 1;
@@ -49,7 +49,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Path + download travel as one flex child (FileView) so a wrap moves them to
    the next line together; margin-left:auto pins the unit to the right edge even

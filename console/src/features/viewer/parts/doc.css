@@ -8,7 +8,7 @@
 }
 .docpreview-status {
   margin: 16px;
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
 }
 /* The "this is only a simple preview" note has to sit where the reader cannot miss it
    before starting to read: mistaking a table that lost its formatting for the original
@@ -22,6 +22,6 @@
   border-bottom: 1px solid var(--border);
   background: var(--bar);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 

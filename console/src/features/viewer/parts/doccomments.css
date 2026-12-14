@@ -33,7 +33,7 @@
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
 }
 .doc-comment-pop-quote {
-  font-size: 11px;
+  font-size: var(--fs-11);
   opacity: 0.75;
   font-style: italic;
   max-height: 3.6em;
@@ -43,7 +43,7 @@
 }
 .doc-comment-pop-input {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   resize: vertical;
   padding: 6px 8px;
   color: var(--fg);
@@ -74,7 +74,7 @@
   gap: 6px;
   padding: 6px 10px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   background: inherit;
   border: 0;
@@ -83,7 +83,7 @@
 }
 .doc-comments-hint {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .doc-comments-list {
   list-style: none;
@@ -102,7 +102,7 @@
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .doc-comment.is-sent {
   opacity: 0.55;
@@ -115,7 +115,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: var(--fs-10);
   background: color-mix(in srgb, var(--chat-accent, #4c8dff) 30%, transparent);
 }
 /* The row itself is the "show full text" toggle; collapsed it shows one quote line plus
@@ -127,7 +127,7 @@
   flex-direction: column;
   gap: 2px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   background: none;
   border: 0;
@@ -163,7 +163,7 @@
 }
 .doc-comment-sent {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .doc-comment-del {
   margin-left: auto;
