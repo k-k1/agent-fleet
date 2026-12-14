@@ -57,7 +57,7 @@
 .brand-sub {
   color: var(--muted);
   font-weight: 400;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Deployment label (AF_BRAND_LABEL). Background AND text colour are set inline from
    lib/brand.ts, so the chip always matches the favicon and stays readable on a palette
@@ -67,7 +67,7 @@
   margin-right: 6px;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   line-height: 1.5;
   max-width: 10ch;
@@ -85,22 +85,22 @@
    tallest thing in the bar and sets the bar's height (as a flex box it is 26px and the whole
    top bar, and every pane under it, moves up 1.6px). */
 .notification-btn { position: relative; display: inline-block; padding: 4px 7px; }
-.notification-badge { position: absolute; top: -6px; right: -7px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 9px; background: var(--err); color: var(--on-err); font-size: 10px; line-height: 16px; text-align: center; }
+.notification-badge { position: absolute; top: -6px; right: -7px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 9px; background: var(--err); color: var(--on-err); font-size: var(--fs-10); line-height: 16px; text-align: center; }
 .notification-panel { position: absolute; z-index: 70; top: calc(100% + 7px); right: 0; width: min(380px, calc(100vw - 20px)); max-height: min(560px, calc(100vh - 64px)); display: flex; flex-direction: column; background: var(--panel2, var(--panel)); border: 1px solid var(--border2, var(--border)); border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.45); overflow: hidden; }
 .notification-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .notification-titles { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.notification-titles span { color: var(--muted); font-size: 11px; }
+.notification-titles span { color: var(--muted); font-size: var(--fs-11); }
 .notification-head-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
 /* Mark-all-read. Opening the center no longer acknowledges anything (the per-session dots in
    the rail and the tab strip read the same flag), so this is the only bulk clear — icon-only,
    because the panel is 380px wide and the voice toggle next to it already carries a word. */
 .notification-readall { flex: 0 0 auto; display: inline-flex; align-items: center; padding: 5px 6px; border: 1px solid var(--border2, var(--border)); border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
-.notification-readall .codicon { font-size: 13px; }
+.notification-readall .codicon { font-size: var(--fs-13); }
 .notification-readall:hover:not(:disabled) { color: var(--fg); background: var(--hover-bg); }
 .notification-readall:disabled { opacity: .45; cursor: default; }
 /* Audio-notification (ttsSessionNotify) quick toggle — mirrors Settings > Text-to-speech. */
-.notification-mute { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--border2, var(--border)); border-radius: 999px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
-.notification-mute .codicon { font-size: 13px; }
+.notification-mute { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--border2, var(--border)); border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--fs-11); cursor: pointer; }
+.notification-mute .codicon { font-size: var(--fs-13); }
 .notification-mute.notification-mute--on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .notification-permission { margin: 8px 10px 2px; padding: 3px 10px; justify-content: center; }
 .notification-list { overflow-y: auto; padding: 5px; }
@@ -125,7 +125,7 @@
 .notification-row:not(.unread) .notification-item > .codicon { color: var(--muted); }
 .notification-row:not(.unread) .notification-item b { font-weight: 500; color: var(--muted); }
 .notification-item span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.notification-item b { font-size: 12px; font-weight: 600; }
+.notification-item b { font-size: var(--fs-12); font-weight: 600; }
 .notification-item small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notification-item--watch-wake small { white-space: normal; }
 .notification-empty { padding: 24px; color: var(--muted); text-align: center; }
@@ -137,7 +137,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--accent, #6b8fc4);
   background: color-mix(in srgb, var(--accent, #6b8fc4) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent, #6b8fc4) 40%, transparent);
@@ -184,18 +184,18 @@
 }
 .acct-tenant-lbl {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   margin-bottom: 4px;
 }
 .acct-tenant select {
   width: 100%;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-family: inherit;
 }
 .whoami {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -268,13 +268,13 @@
 .acct-swatch-lbl,
 .appr-seg-lbl {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   margin-bottom: 4px;
 }
 .acct-email {
   padding: 6px 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   border-bottom: 1px solid var(--border2, var(--border));
   overflow: hidden;
@@ -310,7 +310,7 @@
   flex-shrink: 0;
   margin: 4px 6px 4px 0;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-family: inherit;
   color: var(--link, var(--accent, #6b9fff));
   background: none;
@@ -328,7 +328,7 @@
   gap: 8px;
   width: 100%;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-family: inherit;
   color: var(--fg);
   text-decoration: none;
@@ -347,7 +347,7 @@
   background: var(--border2, var(--border));
 }
 .acct-caret {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 /* Build stamp at the foot of the account menu — selectable so it's easy to read out
@@ -358,7 +358,7 @@
   gap: 6px;
   padding: 6px 10px 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   user-select: text;
   /* A long image ref wraps instead of widening the whole menu — and the clamp is
      viewport-relative because .acct-menu anchors to the button's right edge, so a row
@@ -367,7 +367,7 @@
   overflow-wrap: anywhere;
 }
 .acct-build .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The zone is several rows on an image-based deployment (server version, CP image, WS
    image, build). Each row keeps its own top padding when it stands alone; stacked, the
@@ -423,7 +423,7 @@
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   color: var(--on-accent);
   background: var(--accent, #6b9fff);
@@ -432,7 +432,7 @@
   color: var(--accent, #6b9fff);
 }
 .gear {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .nav-toggle {
@@ -502,7 +502,7 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
-    font-size: 11px;
+    font-size: var(--fs-11);
     line-height: 12px;
     /* min-width:0 + the ellipsis below: with nowrap and the default min-width:auto a long
        label would refuse to shrink and push the buttons off the bar instead of truncating.
@@ -519,7 +519,7 @@
   .brand-stacked .brand-env {
     margin-right: 0;
     padding: 0 4px;
-    font-size: 10px;
+    font-size: var(--fs-10);
     line-height: 13px;
     max-width: 9ch;
   }

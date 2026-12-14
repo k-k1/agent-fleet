@@ -8,7 +8,7 @@
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   margin-bottom: 8px;
 }
@@ -37,7 +37,7 @@
   gap: 6px;
   margin: 8px 16px;
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   border: 1px dashed color-mix(in srgb, var(--fg) 25%, transparent);
   border-radius: 8px;

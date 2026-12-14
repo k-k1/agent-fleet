@@ -41,8 +41,7 @@ mark.tmark-a5 { --tmark-author: var(--mark-author-5); }
 .tmark-card {
   position: fixed; z-index: 60; max-width: min(360px, 92vw);
   display: flex; flex-direction: column; gap: 6px;
-  padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--panel); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); font-size: 12px;
+  padding: 9px 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); font-size: var(--fs-12);
 }
 .tmark-card-who { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .tmark-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--mark-author-0); }
@@ -69,14 +68,14 @@ mark.tmark-a5 { --tmark-author: var(--mark-author-5); }
 .mirror-marks-toggle {
   min-width: 0; flex: 1; display: flex; align-items: center; gap: 6px;
   padding: 6px 10px; border: 0; border-radius: 5px; background: transparent;
-  color: var(--muted); cursor: pointer; font-size: 12px; text-align: left;
+  color: var(--muted); cursor: pointer; font-size: var(--fs-12); text-align: left;
 }
 .mirror-marks-list { margin: 0; padding: 4px; list-style: none; max-height: 220px; overflow: auto; }
 .tmark-row { display: flex; align-items: center; gap: 2px; }
 .tmark-row-btn {
   min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px;
   padding: 4px 6px; border: 0; border-radius: 4px; background: transparent;
-  color: var(--fg); cursor: pointer; font-size: 12px; text-align: left;
+  color: var(--fg); cursor: pointer; font-size: var(--fs-12); text-align: left;
 }
 .tmark-row-btn:hover:not(:disabled) { background: var(--hover, var(--panel2)); }
 /* A disabled row means the marked turn is still outside the tail window (nothing to scroll to). */
@@ -87,7 +86,7 @@ mark.tmark-a5 { --tmark-author: var(--mark-author-5); }
 .tmark-chip.tmark-blue { background: var(--mark-blue); }
 .tmark-chip.tmark-pink { background: var(--mark-pink); }
 .tmark-row-quote { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tmark-row-who { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+.tmark-row-who { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-11); }
 .tmark-row-del {
   flex: none; padding: 3px 5px; border: 0; border-radius: 4px;
   background: transparent; color: var(--muted); cursor: pointer;

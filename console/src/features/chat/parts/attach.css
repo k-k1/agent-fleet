@@ -46,13 +46,13 @@
   cursor: pointer;
 }
 .ca-del .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ca-loading {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 /* In-chat pasted-image thumbnails on a user turn (click opens the full image). */

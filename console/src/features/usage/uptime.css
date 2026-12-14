@@ -35,7 +35,7 @@
   border-right: 1px solid var(--border);
   color: var(--muted);
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .uh-metric:last-child {
@@ -52,7 +52,7 @@
   border-radius: 6px;
   color: var(--muted);
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 
@@ -63,7 +63,7 @@
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .uh-lg-item {
@@ -103,7 +103,7 @@
 .uh-corner,
 .uh-rowhead,
 .uh-colhead {
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1;
   display: flex;
   align-items: center;
@@ -174,7 +174,7 @@
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The value leads and the label follows: the reader already knows where they are and wants the
    number. */
@@ -189,7 +189,7 @@
 }
 .uh-hint,
 .uh-note {
-  font-size: 11px;
+  font-size: var(--fs-11);
   margin: 0;
 }
 
@@ -198,7 +198,7 @@
 .uh-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .uh-table th,
 .uh-table td {
@@ -233,7 +233,7 @@
   background: var(--panel);
 }
 .uh-sub {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .uh-unmeasured {
   color: var(--muted);

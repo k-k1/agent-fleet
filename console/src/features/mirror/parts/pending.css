@@ -20,11 +20,11 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .mt-perm-msg {
   margin: 4px 0 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.8;
 }
 .mt-perm-actions {
@@ -47,7 +47,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mt-perm-hint {
   margin-top: 7px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Managed tool approval. It shares .mt-perm's shell with the TUI permission card on purpose —
@@ -62,7 +62,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 .mt-approval-stages {
   margin: 0 0 8px;
   padding-left: 1.6em;
-  font-size: 11px;
+  font-size: var(--fs-11);
   opacity: 0.8;
 }
 .mt-approval-stages code {
@@ -78,7 +78,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   opacity: 0.8;
 }
 .mt-approval-flag.mt-approval-flag--warn {
@@ -87,7 +87,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   opacity: 1;
 }
 .mt-perm-tool {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* "Claude is typing" indicator, shown while the session is working. */
 .mirror-typing {
@@ -98,7 +98,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-typing .mt-typing-who {
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Mode chip: a compact pill inline at the left of the input row, showing the live mode
    name (Plan / Bypass / Default / Build). Full input height so it flanks the textarea like
@@ -113,7 +113,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   align-items: center;
   justify-content: center;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -155,7 +155,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   gap: 2px;
 }
 .mirror-stop {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 2px 10px;
   color: var(--err);
 }
@@ -165,7 +165,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 2px 5px;
   color: var(--muted);
 }
@@ -175,7 +175,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   background: color-mix(in srgb, var(--err) 10%, transparent);
 }
 .mirror-stop-count {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
 }
 .typing-dots {
@@ -244,7 +244,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
      Sized below the body text: this is an auxiliary control floating over the conversation and
      must not outshine what is being read (and it keeps both pills within a phone width). */
   padding: 6px 13px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   line-height: 1;
   color: var(--fg);
@@ -259,7 +259,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-color: var(--topbar-accent);
 }
 .mirror-jump .codicon {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--topbar-accent);
 }
 /* What a second stop threw away (ADR 0105 decision 4), just above the composer so "put
@@ -275,7 +275,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-radius: 6px;
   background: color-mix(in srgb, var(--err) 6%, var(--panel));
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-discard .md-head {
   display: flex;
@@ -288,7 +288,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-discard .md-restore,
 .mirror-discard .md-close {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 1px 8px;
 }
 .mirror-discard .md-items {
@@ -322,7 +322,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-radius: 6px;
   background: var(--panel);
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-peer-pending .mpp-head {
   display: flex;
@@ -354,7 +354,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-peer-pending .mpp-drop {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 1px 8px;
 }
 
@@ -370,7 +370,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-radius: 6px;
   background: var(--panel);
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-bg-shells .mbs-head {
   display: flex;
@@ -411,7 +411,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-bg-shells .mbs-stop {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 1px 8px;
 }
 
@@ -426,7 +426,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   border-radius: 6px;
   background: var(--panel);
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-watches .mw-head {
   display: flex;
@@ -551,7 +551,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-watches .mw-end {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 1px 8px;
 }
 

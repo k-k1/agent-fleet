@@ -6,7 +6,7 @@
   gap: 6px;
   margin: 4px 16px;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   border: 1px dashed color-mix(in srgb, var(--fg) 20%, transparent);
   border-radius: 6px;
@@ -43,7 +43,7 @@ button.cloud-run-head {
   width: calc(100% - 32px);
   text-align: left;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 button.cloud-run-head:hover {
@@ -87,7 +87,7 @@ button.cloud-run-head:hover {
 }
 .cloud-runs-list time {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.7;
 }
 .cloud-runs-list .cloud-run {

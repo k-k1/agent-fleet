@@ -265,7 +265,7 @@ function MemberCard({
   const reasons = attentionReasons(m, now);
   const title = memberTitle(m);
   return (
-    <button ref={ref} type="button" className={"member-card" + (reasons.length ? " attn" : "")} onClick={onOpen}>
+    <button ref={ref} type="button" className={"ui-card member-card" + (reasons.length ? " attn" : "")} onClick={onOpen}>
       <span className="mcard-head">
         <span className="mc-name">
           <span className="mcard-title" title={title}>

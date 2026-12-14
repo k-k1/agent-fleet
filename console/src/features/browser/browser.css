@@ -24,7 +24,7 @@
   background: var(--panel);
 }
 .browser-toolbar .ui-iconbtn { flex: none; width: 25px; height: 25px; }
-.browser-host { flex: none; color: var(--muted); font: 12px var(--mono); }
+.browser-host { flex: none; color: var(--muted); font: var(--fs-12) var(--mono); }
 .browser-port,
 .browser-path {
   min-width: 0;
@@ -35,7 +35,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   outline: none;
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
 }
 .browser-port { flex: 0 0 54px; }
 .browser-path { flex: 1 1 120px; }
@@ -48,7 +48,7 @@
   color: #fff;
   background: var(--err);
   border-radius: 8px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 16px;
 }
 
@@ -145,7 +145,7 @@
 }
 .browser-console-body { flex: 1; min-height: 0; overflow: auto; }
 .browser-console-empty { padding: 14px; color: #9aa3b0; }
-.browser-log { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 5px; padding: 5px 8px; border-bottom: 1px solid #2c3038; font-size: 11px; }
+.browser-log { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 5px; padding: 5px 8px; border-bottom: 1px solid #2c3038; font-size: var(--fs-11); }
 .browser-log > span { color: #9aa3b0; }
 .browser-log pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .browser-log-error { color: #ff8e8e; }
@@ -166,14 +166,14 @@
 }
 .browser-attach-location strong,
 .browser-attach-location span { overflow: hidden; text-overflow: ellipsis; }
-.browser-attach-location strong { flex: 0 1 auto; font-size: 12px; }
-.browser-attach-location span { flex: 1 1 auto; color: var(--muted); font: 11px var(--mono); }
+.browser-attach-location strong { flex: 0 1 auto; font-size: var(--fs-12); }
+.browser-attach-location span { flex: 1 1 auto; color: var(--muted); font: var(--fs-11) var(--mono); }
 .browser-attach-mode {
   flex: none;
   padding: 2px 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   white-space: nowrap;
 }
 .browser-attach-mode-user-control { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
@@ -194,8 +194,8 @@
 }
 .browser-attach-switch-item-text strong,
 .browser-attach-switch-item-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browser-attach-switch-item-text strong { font-size: 12px; font-weight: 500; }
-.browser-attach-switch-item-text small { color: var(--muted); font: 11px var(--mono); }
+.browser-attach-switch-item-text strong { font-size: var(--fs-12); font-weight: 500; }
+.browser-attach-switch-item-text small { color: var(--muted); font: var(--fs-11) var(--mono); }
 .browser-attach-readonly {
   flex: none;
   margin: 0;
@@ -203,7 +203,7 @@
   border-bottom: 1px solid var(--border2);
   color: var(--muted);
   background: var(--panel);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.35;
 }
 .browser-attach-handoff {
@@ -216,10 +216,10 @@
   border-bottom: 1px solid var(--border2);
   background: color-mix(in srgb, var(--accent) 7%, var(--panel));
 }
-.browser-attach-message { flex: 1; min-width: 0; font-size: 12px; line-height: 1.35; }
+.browser-attach-message { flex: 1; min-width: 0; font-size: var(--fs-12); line-height: 1.35; }
 .browser-attach-message small { display: block; margin-top: 2px; color: var(--warn, #c98b28); }
 .browser-attach-actions { display: flex; flex: none; gap: 6px; }
-.browser-attach-result { flex: none; font-size: 12px; font-weight: 600; }
+.browser-attach-result { flex: none; font-size: var(--fs-12); font-weight: 600; }
 .browser-attach-result-completed { color: var(--ok, #3ba776); }
 .browser-attach-result-cancelled { color: var(--muted); }
 .browser-attach-detach { flex: none; white-space: nowrap; }
@@ -233,12 +233,12 @@
   .browser-host { display: none; }
   .browser-console-toggle { font-size: 0; }
   .browser-console-toggle .codicon,
-  .browser-console-toggle .browser-log-badge { font-size: 12px; }
+  .browser-console-toggle .browser-log-badge { font-size: var(--fs-12); }
   .browser-attach-mode { font-size: 0; width: 9px; height: 9px; padding: 0; border: 0; background: var(--muted); }
   .browser-attach-mode-user-control { background: var(--accent); }
   .browser-attach-location span { display: none; }
   .browser-attach-detach { font-size: 0; padding-inline: 6px; }
-  .browser-attach-detach .codicon { font-size: 12px; }
+  .browser-attach-detach .codicon { font-size: var(--fs-12); }
   .browser-attach-handoff { align-items: stretch; flex-direction: column; gap: 5px; padding-right: 8px; }
   .browser-attach-actions { justify-content: flex-end; }
 }

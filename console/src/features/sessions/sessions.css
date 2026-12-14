@@ -19,7 +19,7 @@
   border: none;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 5px 4px 3px;
   cursor: pointer;
   text-align: left;
@@ -49,7 +49,7 @@
 }
 .sess-group-count {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   background: color-mix(in srgb, var(--muted) 14%, transparent);
   border-radius: 999px;
   padding: 0 6px;
@@ -137,7 +137,7 @@
 .sess-l1 {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -184,7 +184,7 @@
   background: color-mix(in srgb, var(--muted) 14%, transparent);
 }
 .sess-kic .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Hue from tokens.css (--kind, per kind, shell and ssm included); tint via color-mix. */
 .sess-kic.sess-kic--kind { color: var(--kind); background: color-mix(in srgb, var(--kind) 14%, transparent); }
@@ -226,7 +226,7 @@
   align-items: center;
   gap: 3px;
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-11);
   max-width: 9em; /* one flex line now — don't let a long branch eat the title */
   overflow: hidden;
   text-overflow: ellipsis;
@@ -237,7 +237,7 @@
 .sess-speaking {
   flex: none;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
   animation: af-pulse 1.4s ease-in-out infinite;
 }
 
@@ -249,10 +249,10 @@
 .sess-studio {
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Launched from the member inbox (ADR 0111). */
-.sess-inbox-origin { flex: none; font-size: 12px; color: var(--muted); }
+.sess-inbox-origin { flex: none; font-size: var(--fs-12); color: var(--muted); }
 
 /* Keep-awake pin (docs/log/75): marks a row as exempt from the idle auto-stop. Accent
    rather than muted because it means the container is being kept up and is costing money;
@@ -260,7 +260,7 @@
 .sess-awake {
   flex: none;
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Stop-after-turn arm (docs/log/85): this session folds itself away when the running turn
@@ -269,7 +269,7 @@
 .sess-stoparm {
   flex: none;
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Spend budget (#1054): the session was stopped by its budget, and stays stopped until
@@ -277,7 +277,7 @@
 .sess-budget {
   flex: none;
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Session sharing: badge marking that this session is currently shared with someone.
@@ -285,7 +285,7 @@
 .sess-shared {
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Ordinal badges (right side, shown while split). */
@@ -307,7 +307,7 @@
   border-radius: 4px;
   background: var(--ord);
   color: #fff;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -350,7 +350,7 @@
   gap: 2px 6px;
   padding: 0 6px 3px 31px;
   margin-top: -2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 16px;
 }
 /* A move's line (ADR 0115 decision 11.7), indented like the links line under the title. */
@@ -362,7 +362,7 @@
   gap: 3px;
   padding: 0 6px 3px 31px;
   margin-top: -2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 16px;
   color: var(--muted);
 }
@@ -371,7 +371,7 @@
 }
 .sess-move-line > .codicon {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .sess-move-line > span,
 .sess-move-link {
@@ -437,12 +437,12 @@
   background: var(--btn);
 }
 .sess-tidy > .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .sess-pr > .codicon,
 .sess-item > .codicon,
 .sess-ports > .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Linked items (#3134) keep the muted text of the line; only the role icon tells them apart,
    and a watched item is the faintest because it is the one this session does not act on. */
@@ -538,7 +538,7 @@
 }
 .sm-proposal-label {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
   font-weight: 600;
 }
@@ -559,7 +559,7 @@
   border-radius: 999px;
   padding: 2px 10px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .sm-prefix-chip.sm-prefix-chip--active {
@@ -595,7 +595,7 @@
 }
 .gcp-login-url {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-height: 4.5em;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -693,7 +693,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--dialog-muted, var(--muted));
 }
 .arch-scope-dir {
@@ -719,7 +719,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   cursor: pointer;
 }
 .rwt-cand-branch,
@@ -730,7 +730,7 @@
 }
 .rwt-warn {
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-11);
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -764,14 +764,14 @@
   gap: 3px;
 }
 .arch-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .arch-sub {
   color: var(--dialog-muted, var(--muted));
-  font-size: 11px;
+  font-size: var(--fs-11);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -791,7 +791,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 1px 7px;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -887,7 +887,7 @@
 
 /* === Cleanup panel (CleanupModal, docs/log/32) === */
 .clean-modal { width: min(760px, 94vw); }
-.clean-subtitle { margin: 0; color: var(--muted); font-size: 12px; }
+.clean-subtitle { margin: 0; color: var(--muted); font-size: var(--fs-12); }
 .clean-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); }
 .clean-tab { appearance: none; background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 6px 10px; cursor: pointer; font: inherit; }
 .clean-tab.clean-tab-active { color: var(--fg); border-bottom-color: var(--accent); }
@@ -896,15 +896,15 @@
 .clean-empty { padding: 28px 8px; text-align: center; color: var(--muted); }
 .clean-toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 0 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
 .clean-toolbar-spacer { flex: 1; }
-.clean-selected { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.clean-selected { color: var(--muted); font-size: var(--fs-12); margin-right: 4px; }
 .clean-list { list-style: none; margin: 0; padding: 0; }
 /* Stage sections (1. tidy sessions / 2. delete working copies and branches) */
 .clean-stage { margin: 0 0 14px; }
 .clean-stage-head { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
-.clean-stage-title { font-size: 12px; font-weight: 600; }
-.clean-stage-empty { margin: 4px 0 0; padding: 6px 4px; color: var(--muted); font-size: 12px; }
+.clean-stage-title { font-size: var(--fs-12); font-weight: 600; }
+.clean-stage-empty { margin: 4px 0 0; padding: 6px 4px; color: var(--muted); font-size: var(--fs-12); }
 /* Route to the shelf (the archive list) — stage 3 is not handled here */
-.clean-shelf { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-top: 1px dashed var(--border); color: var(--muted); font-size: 12px; }
+.clean-shelf { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-top: 1px dashed var(--border); color: var(--muted); font-size: var(--fs-12); }
 .clean-shelf-text { flex: 1; }
 /* Two-row grid: row 1 = check/safety/type/name/action, row 2 = state badge + note, aligned
    with the name. Pushed onto row 1 the reason text competes with the name and gets cut off,
@@ -912,26 +912,26 @@
 .clean-row { display: grid; grid-template-columns: 24px auto auto 1fr auto; align-items: center; column-gap: 8px; row-gap: 2px; padding: 6px 4px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .clean-row.is-keep { opacity: 0.6; }
 .clean-check { display: inline-flex; justify-content: center; grid-row: 1; grid-column: 1; }
-.clean-type { font-size: 11px; color: var(--muted); grid-row: 1; }
+.clean-type { font-size: var(--fs-11); color: var(--muted); grid-row: 1; }
 .clean-target { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; grid-row: 1; grid-column: 4; }
-.clean-act { color: var(--muted); font-size: 11px; white-space: nowrap; grid-row: 1; grid-column: 5; justify-self: end; }
+.clean-act { color: var(--muted); font-size: var(--fs-11); white-space: nowrap; grid-row: 1; grid-column: 5; justify-self: end; }
 .clean-reason { grid-row: 2; grid-column: 2 / -1; display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .clean-reason-badge { flex: none; }
-.clean-reason-text { color: var(--muted); font-size: 12px; min-width: 0; }
+.clean-reason-text { color: var(--muted); font-size: var(--fs-12); min-width: 0; }
 /* Candidate tree: repo → working copy → rows. The headings reuse .sess-group-* (the
    left pane / archived modal grouping look); only the indent and the working-copy
    heading's own bits live here. */
 .clean-copies, .clean-rows { list-style: none; margin: 0; padding: 0; }
 .clean-copies { padding-left: 10px; }
-.clean-copy-btn { font-size: 11px; padding-top: 3px; }
+.clean-copy-btn { font-size: var(--fs-11); padding-top: 3px; }
 .clean-copy-seg { color: var(--fg); }
 .clean-copy-branch { color: var(--muted); font-weight: 400; }
 .clean-copy-branch::before { content: "·"; margin: 0 5px; opacity: 0.6; }
 .clean-copy-main { color: var(--muted); font-weight: 400; margin-left: 5px; }
 .clean-copy .clean-rows { padding-left: 10px; }
-.clean-group-safe { flex: none; font-size: 11px; color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); border-radius: 999px; padding: 0 6px; }
+.clean-group-safe { flex: none; font-size: var(--fs-11); color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); border-radius: 999px; padding: 0 6px; }
 .clean-archive-row { grid-template-columns: auto 1fr auto; }
-.clean-arch-when { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.clean-arch-when { color: var(--muted); font-size: var(--fs-11); font-variant-numeric: tabular-nums; }
 .clean-arch-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clean-arch-actions { display: inline-flex; gap: 4px; }
 @media (max-width: 560px) {
@@ -943,7 +943,7 @@
   .clean-reason-text { white-space: normal; }
 }
 /* A cache row's size, after its name. */
-.clean-size { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; font-variant-numeric: tabular-nums; }
+.clean-size { color: var(--muted); font-weight: 400; font-size: var(--fs-12); margin-left: 8px; font-variant-numeric: tabular-nums; }
 
 /* Spend budget dialog (#1054): two short lines above the field, not paragraphs. */
 .spend-budget-lead,
@@ -1001,7 +1001,7 @@
   border-radius: 6px;
   background: var(--panel);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .port-menu-badge {
   padding: 4px 8px 6px;
@@ -1035,7 +1035,7 @@
 }
 .port-menu-hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.35;
 }
 
@@ -1067,7 +1067,7 @@
 .move-list {
   margin: 4px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .move-list {
@@ -1083,7 +1083,7 @@
   padding: 6px 8px;
   border-radius: 4px;
   background: var(--panel2);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: pre;
 }
 .move-actions {
@@ -1100,7 +1100,7 @@
 }
 .move-progress {
   margin-right: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -1109,10 +1109,10 @@
 .wto-row.is-keep { opacity: 0.7; }
 .wto-head { display: flex; align-items: center; gap: 8px; }
 .wto-spacer { flex: 1; }
-.wto-dirs { list-style: none; margin: 4px 0 0 24px; padding: 0; font-size: 12px; }
-.wto-note { margin: 4px 0 0 24px; color: var(--muted); font-size: 12px; }
+.wto-dirs { list-style: none; margin: 4px 0 0 24px; padding: 0; font-size: var(--fs-12); }
+.wto-note { margin: 4px 0 0 24px; color: var(--muted); font-size: var(--fs-12); }
 .wto-refused { color: var(--warn); }
-.wto-warn { margin: 6px 0; color: var(--warn); font-size: 12px; }
+.wto-warn { margin: 6px 0; color: var(--warn); font-size: var(--fs-12); }
 .wto-plan { margin-left: 24px; }
 .wto-plan .wto-dirs, .wto-plan .wto-note { margin-left: 0; }
 .ui-modal .sm-muted {

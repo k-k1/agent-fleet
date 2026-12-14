@@ -134,7 +134,7 @@
 .mirror-skill-desc {
   min-width: 0;
   color: var(--skill-sub);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.15;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -152,7 +152,7 @@
   line-height: 1.15; /* the default `normal` lets the badge push up the height of line 1 */
 }
 .mirror-skill-src .codicon {
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 /* Source badge for a foreign skill: kind colour (--kind, set per kind in tokens.css). */
 .mirror-skill-src.mirror-skill-src--kind {
@@ -173,7 +173,7 @@
   border-radius: 0 0 6px 6px;
   background: none;
   color: var(--skill-sub);
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -198,7 +198,7 @@
   gap: 6px;
   padding: 6px 8px;
   color: var(--skill-sub);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The mirror's skill list, dropped below the first-prompt field rather than over the agent and
    model pickers above it. */

@@ -171,7 +171,7 @@ export function MarkLayer({ marks }: { marks: TranscriptMarksWiring }) {
         </SelectionFloat>
       )}
       {card && (
-        <div className="tmark-card" ref={cardRef}>
+        <div className="ui-card tmark-card" ref={cardRef}>
           <div className="tmark-card-who">
             <span className={"tmark-dot tmark-a" + marks.authorSlot(card.mark.author)} />
             {marks.authorLabel(card.mark.author)}

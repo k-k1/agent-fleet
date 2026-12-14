@@ -52,7 +52,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
   const title = card.title || card.key;
   return (
     <article
-      className={"ovw-card ovw-wcard" + (verdict.lane === "needs_you" ? " ovw-wcard--needs" : "")}
+      className={"ui-card ovw-card ovw-wcard" + (verdict.lane === "needs_you" ? " ovw-wcard--needs" : "")}
       aria-label={`${card.key} ${card.title}`.trim()}
     >
       <header className="ovw-head">

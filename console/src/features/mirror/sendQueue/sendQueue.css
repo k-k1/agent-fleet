@@ -4,7 +4,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-queue-head {
   display: flex;
@@ -100,6 +100,6 @@
 }
 .mirror-send-menu-key {
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }

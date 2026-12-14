@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { safetyBadgeClass } from "../features/sessions/cleanupGroups.ts";
 
@@ -154,5 +154,59 @@ describe(".ui-card primitive", () => {
       expect(all).toBe(n);
       expect(withPrimitive).toBe(n);
     }
+  });
+});
+
+describe("feature cards on .ui-card (#4785)", () => {
+  const read = (rel: string) => readFileSync(path.resolve(__dirname, rel), "utf8");
+  // [stylesheet, class, --card-bg fill (null = the panel default), call-site file, call sites]
+  const cards: [string, string, string | null, string, number][] = [
+    ["../features/overview/overview.css", "ovw-card", null, "../features/overview/WorkCard.tsx", 1],
+    ["../features/overview/overview.css", "ovw-card", null, "../features/overview/SessionCard.tsx", 1],
+    ["../features/gallery/gallery.css", "gal-card", "--bar", "../features/gallery/GalleryView.tsx", 3],
+    ["../features/settings/admin/admin.css", "tenant-card", "--panel2", "../features/settings/admin/adminTenants.tsx", 1],
+    ["../features/settings/tenant/tenant.css", "member-card", "--bg", "../features/settings/tenant/tenantMembers.tsx", 1],
+    ["../features/mirror/parts/marks.css", "tmark-card", null, "../features/mirror/transcript/MarkLayer.tsx", 1],
+  ];
+  it("leaves border, radius and fill to the primitive and keeps each fill through --card-bg", () => {
+    for (const [sheet, cls, fill] of cards) {
+      // The first rule for the bare class is the base one; anything it declares here would be
+      // overridden by ui.css wherever ui.css comes later in the bundle.
+      const r = rule(strip(read(sheet)), "." + cls);
+      expect(r, cls).not.toMatch(/(^|; )(border|border-radius|background)\s*:/);
+      if (fill) expect(r, cls).toContain(`--card-bg: var(${fill})`);
+      else expect(r, cls).not.toContain("--card-bg");
+    }
+  });
+  it("every call site also carries ui-card", () => {
+    for (const [, cls, , file, n] of cards) {
+      // A call site is the class opening a string literal, alone or after other classes.
+      const src = read(file);
+      const sites = src.match(new RegExp(`"(?:[\\w-]+ )*${cls}(?=[ "])`, "g")) ?? [];
+      expect(sites.length, file).toBe(n);
+      // SessionCard builds its class through stateClass(), so the primitive is the literal before it.
+      if (file.endsWith("SessionCard.tsx")) expect(src).toMatch(/"ui-card " \+\s*stateClass\("ovw-card"/);
+      else for (const s of sites) expect(s, file).toContain("ui-card ");
+    }
+  });
+});
+
+describe("font-size tokens across the stylesheets (#4785)", () => {
+  const src = path.resolve(__dirname, "..");
+  const sheets = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => [f.replaceAll(path.sep, "/"), strip(readFileSync(path.join(src, f), "utf8"))] as const);
+  it("only names tokens that ui.css defines", () => {
+    const used = sheets.flatMap(([, css]) => [...css.matchAll(/var\((--fs-[\w-]+)/g)].map((m) => m[1]!));
+    expect(used.length).toBeGreaterThan(500);
+    const defined = new Set([...rule(ui, ":root").matchAll(/(--fs-[\w-]+):/g)].map((m) => m[1]!));
+    expect(used.filter((t) => !defined.has(t))).toEqual([]);
+  });
+  // pdf:check and doc:check load viewer.css without ui.css, so a token there is undefined and the
+  // whole declaration drops (for the `font:` shorthand, the family with it).
+  it("keeps tokens out of the viewer sheets", () => {
+    const viewer = sheets.filter(([f]) => f.startsWith("features/viewer/"));
+    expect(viewer.length).toBeGreaterThan(10);
+    expect(viewer.filter(([, css]) => css.includes("var(--fs-")).map(([f]) => f)).toEqual([]);
   });
 });

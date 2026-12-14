@@ -11,7 +11,7 @@
   max-width: 100%;
 }
 .chat-role {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   color: var(--muted);
 }
@@ -58,7 +58,7 @@
 .chat-report-session {
   font-weight: 400;
   font-family: var(--mono, monospace);
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -85,7 +85,7 @@
   border: 1px dashed var(--border);
   background: color-mix(in srgb, var(--warn, var(--accent)) 8%, var(--panel));
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .chat-notice .codicon {
   margin-top: 2px;

@@ -197,6 +197,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
       ref={cardRef}
       title={tip}
       className={
+        "ui-card " +
         stateClass("ovw-card", st.cls) +
         (open ? " open" : "") +
         (hl ? " ovw-card-hover" : "") +

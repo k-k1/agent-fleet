@@ -2091,7 +2091,7 @@ button.start-place-chip--gone {
   min-width: 0;
   min-height: 30px;
   padding: 4px 10px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
 }

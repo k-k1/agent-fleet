@@ -94,7 +94,7 @@
   border-color: var(--lp-accent, var(--accent));
 }
 .proj-filter .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
   flex: none;
 }
 .proj-filter input {
@@ -104,7 +104,7 @@
   border: none;
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 2px 0;
   outline: none;
 }
@@ -255,7 +255,7 @@
 
 .proj-sub-empty {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 4px 4px 22px;
 }
 
@@ -286,7 +286,7 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -298,7 +298,7 @@
   outline: none;
 }
 .files-search-group-toggle .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .files-search-group-name {
   display: flex;
@@ -341,7 +341,7 @@
 }
 .wc-branch .codicon {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Tree/Changes toggle in the Files section header. Lives in the left pane, so
@@ -367,7 +367,7 @@
   background: color-mix(in srgb, var(--fg) 5%, transparent);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -376,7 +376,7 @@
   background: color-mix(in srgb, var(--fg) 9%, transparent);
 }
 .files-home-btn .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -391,7 +391,7 @@
   min-width: 0;
   padding: 3px 4px 1px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-radius: 4px;
 }
 .space-group-name {
@@ -413,7 +413,7 @@
   opacity: 0;
 }
 .space-group-rename .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .space-group-rename.space-group-delete {
   margin-left: 0;
