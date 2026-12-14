@@ -128,36 +128,46 @@ func defaultDeferrable(a agents.Agent, m session.Meta, p routepolicy.Policy) boo
 // forbids) is the route_required it was deferred from. The probe blocks for up to the launch
 // budget, so it never runs from a resume, a Managed input revalidation or a move's target create
 // (a recreate holds its lifecycle lease meanwhile, for that bounded time). The
-// returned launch is the one judged, for the caller to record.
-func deferredDefaultRefusal(kind string, m session.Meta) (*agents.RouteRefusal, *routes.Launch) {
+// returned launch is the one judged, for the caller to record, with its check
+// (confirmLaunchRecord).
+func deferredDefaultRefusal(kind string, m session.Meta) (*agents.RouteRefusal, *routes.Launch, agents.LaunchCheck) {
 	if ref := policyGate(); ref != nil {
-		return ref, nil // the policy can have gone stale while the caller waited for its folder
+		return ref, nil, nil // the policy can have gone stale while the caller waited for its folder
 	}
 	p, restricted := restrictingPolicy()
 	if !restricted {
-		return nil, nil
+		return nil, nil, nil
 	}
 	a, _ := RegisteredAgent(NormalizeKind(kind))
 	dr, ok := a.(agents.DefaultLaunchResolver)
 	if !ok || !defaultDeferrable(a, m, p) {
-		return requiredRefusal(kind, p, ""), nil
+		return requiredRefusal(kind, p, ""), nil, nil
 	}
 	start := time.Now()
-	l, _ := withinBudget(kind+" ResolveDefaultLaunch", func() routes.Launch { return dr.ResolveDefaultLaunch(m, start) })
+	var check agents.LaunchCheck
+	l, answered := withinBudget(kind+" ResolveDefaultLaunch", func() routes.Launch {
+		l, c := dr.ResolveDefaultLaunch(m, start)
+		check = c
+		return l
+	})
+	var held agents.LaunchCheck
+	if answered {
+		held = check // a late worker may still be writing check
+	}
 	// The probe can take the whole budget: the answer is judged on the policy as it is now.
 	if ref := policyGate(); ref != nil {
-		return ref, nil
+		return ref, nil, nil
 	}
 	if p, restricted = restrictingPolicy(); !restricted {
-		return nil, &l
+		return nil, &l, held
 	}
 	switch {
 	case l.Route == "":
-		return requiredRefusal(kind, p, "the route of its default model is not proven for this folder"), nil
+		return requiredRefusal(kind, p, "the route of its default model is not proven for this folder"), nil, nil
 	case !p.Allows(l.Route):
-		return forbiddenRefusal(kind, l.Route, p), nil
+		return forbiddenRefusal(kind, l.Route, p), nil, nil
 	}
-	return nil, &l
+	return nil, &l, held
 }
 
 // forbiddenModelRoute is the first route a named model may run on when the policy forbids every

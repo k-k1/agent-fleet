@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -27,6 +28,8 @@ type fakeDirServe struct {
 	settleAfter int32  // /api/plugin answers [] this many times first
 	echoDir     string // overrides location.directory when set
 	swapAfter   int32  // /api/info reports a new pid once /api/plugin has answered this many times (0: never)
+	swapInfo    int32  // /api/info reports a new pid after this many answers (0: never)
+	infos       atomic.Int32
 	infoBody    string // overrides /api/info when set
 	calls       atomic.Int32
 	providerRan atomic.Int32
@@ -61,7 +64,7 @@ func (f *fakeDirServe) handler() http.Handler {
 				return
 			}
 			pid := 1000
-			if f.swapAfter > 0 && f.calls.Load() >= f.swapAfter {
+			if n := f.infos.Add(1); (f.swapAfter > 0 && f.calls.Load() >= f.swapAfter) || (f.swapInfo > 0 && n > f.swapInfo) {
 				pid = 2000
 			}
 			_, _ = w.Write([]byte(`{"version":"2.4.0","pid":` + mustJSON(pid) + `}`))
@@ -162,7 +165,8 @@ func resolveDefault(m session.Meta) routes.Launch {
 	if m.Driver == "" {
 		m.Driver = session.DriverManaged
 	}
-	return (agentImpl{}).ResolveDefaultLaunch(m, time.Now())
+	l, _ := (agentImpl{}).ResolveDefaultLaunch(m, time.Now())
+	return l
 }
 
 // The acceptance of #4227: a directory with only opencode.ai's free models records the keyless
@@ -402,7 +406,7 @@ func TestKeylessDefaultModelDirect(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	got, err := keylessDefaultModel(ctx, srv.URL, realTemp(t))
+	got, _, err := keylessDefaultModel(ctx, srv.URL, realTemp(t))
 	if err != nil || got != "opencode/big-pickle" {
 		t.Fatalf("keylessDefaultModel = %q, %v", got, err)
 	}
@@ -434,12 +438,12 @@ func TestDefaultModelLaunchSpentBudgetSendsNothing(t *testing.T) {
 	t.Setenv(serveAddrEnv, srv.URL)
 	m := session.Meta{Name: "s", Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: realTemp(t)}
 	freeView(t)
-	if got := (agentImpl{}).ResolveDefaultLaunch(m, time.Now().Add(-time.Second)); got != (routes.Launch{}) {
+	if got, _ := (agentImpl{}).ResolveDefaultLaunch(m, time.Now().Add(-time.Second)); got != (routes.Launch{}) {
 		t.Errorf("a spent budget resolved %+v", got)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	if got := launchDefaultModelOf(ctx, realTemp(t)); got != "" {
+	if got, _ := launchDefaultModelOf(ctx, realTemp(t)); got != "" {
 		t.Errorf("a spent context resolved %q", got)
 	}
 	if requests.Load() != 0 {
@@ -527,4 +531,45 @@ func TestHoldsDefaultLaunch(t *testing.T) {
 	if a.HoldsDefaultLaunch(managed, free) {
 		t.Error("held with a signed-in account")
 	}
+}
+
+// The record is read before the session connects, so its check reads the serve once more: it
+// holds only while the process that was read still answers (#5037).
+func TestDefaultModelLaunchCheck(t *testing.T) {
+	m := session.Meta{Name: "s", Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: realTemp(t)}
+	resolve := func(t *testing.T, f *fakeDirServe) agents.LaunchCheck {
+		t.Helper()
+		freeView(t)
+		serveWith(t, f)
+		l, check := (agentImpl{}).ResolveDefaultLaunch(m, time.Now())
+		if l != freeLaunch || check == nil {
+			t.Fatalf("ResolveDefaultLaunch = %+v (check %v), want %+v with a check", l, check != nil, freeLaunch)
+		}
+		return check
+	}
+	t.Run("the same serve", func(t *testing.T) {
+		if !resolve(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault})() {
+			t.Error("the check refused the serve the record was read from")
+		}
+	})
+	// The two reads of the observation answer for the old process; everything later is the new one.
+	t.Run("replaced right after the last read", func(t *testing.T) {
+		if resolve(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault, swapInfo: 2})() {
+			t.Error("the check held for a serve that replaced the observed one")
+		}
+	})
+	t.Run("gone", func(t *testing.T) {
+		check := resolve(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault})
+		t.Setenv(serveAddrEnv, "http://127.0.0.1:1")
+		if check() {
+			t.Error("the check held with no serve to ask")
+		}
+	})
+	t.Run("no record, no check", func(t *testing.T) {
+		freeView(t)
+		serveWith(t, &fakeDirServe{providers: opencodeAcme, def: freeDefault})
+		if l, check := (agentImpl{}).ResolveDefaultLaunch(m, time.Now()); l != (routes.Launch{}) || check != nil {
+			t.Errorf("an unproven folder gave %+v, check %v", l, check != nil)
+		}
+	})
 }
