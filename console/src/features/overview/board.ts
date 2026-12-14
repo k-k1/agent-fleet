@@ -2,7 +2,7 @@
 // sessions and pull requests hang off each. Pure functions over the data the Console already
 // holds (the session list with its links, and the inbox rows). Nothing here is stored.
 import { needsAttention } from "../../lib/sessionview.ts";
-import { knownRole, linkNamesPR, linkPRState, prURLOf, safePRURL } from "../sessions/sessionLinks.ts";
+import { knownRole, linkNamesPR, linkPRState, prItemOf, prURLOf, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
@@ -151,11 +151,16 @@ const identityOf = (e: Entry) => {
   const row = freshest(e.rows.map((r) => ({ at: rowAt(r), r })))?.r ?? null;
   const provider = row?.provider || e.links[0].link.provider;
   const key = row?.key || e.links[0].link.key;
-  // A launch records a PR's kind and no address, so without a row the page is another link's PR
-  // page or one built from the key: an issue address an agent linked the key with is no PR page.
+  // A launch records a PR's kind and no address, so without a row the page is another link's page
+  // of this very PR, or one built from the key. An agent may link the key with any address (an
+  // issue page, another PR's), and the card draws no link for one of those (boardPRURL).
+  const isThisPR = (u: string) => {
+    const named = prItemOf(u);
+    return !!named && sameWorkItem(named, provider, key);
+  };
   const launched = e.links.some((h) => h.link.kind === "pull_request");
   const linked = launched
-    ? e.links.map((h) => h.link.url || "").find((u) => safePRURL(u)) || prURLOf(provider, key)
+    ? e.links.map((h) => h.link.url || "").find(isThisPR) || prURLOf(provider, key)
     : e.links.find((h) => h.link.url)?.link.url || "";
   return {
     row,
