@@ -42,12 +42,12 @@ func stubLinksBB(t *testing.T, origins map[string]string, prs, bbPRs map[branchp
 	originOf = func(dir string, _ time.Time) originRepo {
 		o := origins[dir]
 		if r, ok := strings.CutPrefix(o, "bb:"); ok {
-			return originRepo{"bitbucket", r}
+			return originRepo{provider: "bitbucket", repo: r}
 		}
 		if o == "" {
 			return originRepo{}
 		}
-		return originRepo{"github", o}
+		return originRepo{provider: "github", repo: o}
 	}
 	return &asked
 }

@@ -30,7 +30,7 @@ func newSnapshotFixture(t *testing.T) *snapshotFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
-	f := &snapshotFixture{prs: map[branchpr.Key]*branchpr.PR{}, origin: originRepo{"github", "o/r"}, originOK: true}
+	f := &snapshotFixture{prs: map[branchpr.Key]*branchpr.PR{}, origin: originRepo{provider: "github", repo: "o/r"}, originOK: true}
 	of, oo := prSnapshotFetch, prSnapshotOrigin
 	prSnapshotFetch = func(_ context.Context, _ string, keys []branchpr.Key, since time.Time) (map[branchpr.Key]*branchpr.PR, error) {
 		f.asked = append(f.asked, keys...)

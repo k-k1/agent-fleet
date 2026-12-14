@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -66,7 +67,7 @@ func TestWarmOriginsBatchesAndOnlyRereadsExpired(t *testing.T) {
 	if len(calls) != 1 || len(calls[0]) != 3 {
 		t.Fatalf("first warm: calls = %v, want one batch of /a /b /c", calls)
 	}
-	if got := cachedOriginRepo("/b", now); got != (originRepo{"github", "o/b"}) {
+	if got := cachedOriginRepo("/b", now); got != (originRepo{provider: "github", repo: "o/b"}) {
 		t.Errorf("/b = %+v", got)
 	}
 	warmOrigins(dirs, now.Add(originTTL-time.Second))
@@ -139,11 +140,11 @@ func TestWarmOriginsRereadsEachDirAtItsOwnExpiry(t *testing.T) {
 func TestWarmOriginsKeepsTheLongerLivedEntry(t *testing.T) {
 	resetOriginCache(t)
 	now := time.Now()
-	fresh := originRepo{"github", "o/new"}
+	fresh := originRepo{provider: "github", repo: "o/new"}
 	originsOf = func(dirs []string) map[string]string {
 		// While this batch runs, a newer request stores /a.
 		originMu.Lock()
-		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour))}
+		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour)), gen: gitx.ForgeGeneration()}
 		originMu.Unlock()
 		return map[string]string{"/a": "https://github.com/o/old.git"}
 	}

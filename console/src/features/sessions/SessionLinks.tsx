@@ -16,6 +16,7 @@ import {
   LINK_ROLE_ICON,
   PR_FLAG_ICON,
   PR_ICON,
+  forgePRURL,
   knownRole,
   linkDone,
   linkPRState,
@@ -24,8 +25,8 @@ import {
   prItemOf,
   prStateKey,
   rowPorts,
+  rowPRURL,
   rowWorkLinks,
-  safePRURL,
 } from "./sessionLinks.ts";
 import type { Session, SessionWorkLink } from "../../types/session.ts";
 
@@ -37,7 +38,7 @@ const LINKS_SHOWN = 2;
 /** Whether a row has a link line to draw. */
 export function hasSessionLinks(s: Session, running: boolean): boolean {
   return (
-    Boolean(s.pr && safePRURL(s.pr.url)) ||
+    Boolean(s.pr && rowPRURL(s.pr)) ||
     rowWorkLinks(s).length > 0 ||
     (running && Boolean(s.alive) && rowPorts(s.ports).length > 0)
   );
@@ -52,34 +53,45 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
   const links = rowWorkLinks(s);
   const pr = s.pr;
   // The chip opens the in-app modal, which keeps its own link to the provider's page.
-  const prRef = pr ? prItemOf(pr.url) : null;
+  const prRef = pr && !pr.provider ? prItemOf(pr.url) : null;
+  // A forge's PR has no in-app view yet (its work items are not served), so its chip is a plain
+  // link to the forge's own page.
+  const prHref = pr && pr.provider ? forgePRURL(pr.url, pr.provider) : null;
   // A port is only worth offering while the Workspace runs: the pane cannot reach it otherwise.
   const ports = running && s.alive ? rowPorts(s.ports) : [];
-  if (!(pr && prRef) && links.length === 0 && ports.length === 0) return null;
+  if (!(pr && (prRef || prHref)) && links.length === 0 && ports.length === 0) return null;
 
   return (
     <div className="sess-links" aria-label={tr("srow.links")}>
-      {pr && prRef && (() => {
+      {pr && (prRef || prHref) && (() => {
         const key = prStateKey(pr);
         const ci = prChecks(pr);
         const flags = prFlags(pr);
-        return (
-          <button
-            type="button"
-            className={"sess-pr pr-" + key}
-            onClick={() => openWorkItemRef(prRef)}
-            title={tr("srow.pr_title", {
-              n: pr.number,
-              state: tr(`srow.pr_state.${key}`),
-              checks: (ci ? tr(`srow.pr_checks.${ci}`) : "") + flags.map((f) => tr(`srow.pr_flag.${f}`)).join(""),
-            })}
-          >
-            <Icon name={PR_ICON[key]} />#{pr.number}
+        const title = tr(prRef ? "srow.pr_title" : pr.provider === "gitlab" ? "srow.pr_title_gitlab" : "srow.pr_title_gitea", {
+          n: pr.number,
+          state: tr(`srow.pr_state.${key}`),
+          checks: (ci ? tr(`srow.pr_checks.${ci}`) : "") + flags.map((f) => tr(`srow.pr_flag.${f}`)).join(""),
+        });
+        const body = (
+          <>
+            {/* GitLab numbers merge requests as !N, apart from its issues' #N. */}
+            <Icon name={PR_ICON[key]} />
+            {pr.provider === "gitlab" ? "!" : "#"}
+            {pr.number}
             {ci && <Icon name={CHECK_ICON[ci]} className={"sess-pr-ci ci-" + ci} />}
             {flags.map((f) => (
               <Icon key={f} name={PR_FLAG_ICON[f]} className={"sess-pr-flag flag-" + f} />
             ))}
+          </>
+        );
+        return prRef ? (
+          <button type="button" className={"sess-pr pr-" + key} onClick={() => openWorkItemRef(prRef)} title={title}>
+            {body}
           </button>
+        ) : (
+          <a className={"sess-pr pr-" + key} href={prHref!} target="_blank" rel="noreferrer noopener" title={title}>
+            {body}
+          </a>
         );
       })()}
       {links.length > 0 && (

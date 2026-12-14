@@ -215,10 +215,10 @@ func prSnapshotSessionAsks(m session.Meta) ([]prSnapshotAsk, bool) {
 var prSnapshotOrigin = func(dir string) (originRepo, bool) {
 	if origin, ok := gitx.GitOriginURL(dir); ok {
 		if r := gitx.GitHubRepoOf(origin); r != "" {
-			return originRepo{"github", r}, true
+			return originRepo{provider: "github", repo: r}, true
 		}
 		if r := gitx.BitbucketRepoOf(origin); r != "" {
-			return originRepo{"bitbucket", r}, true
+			return originRepo{provider: "bitbucket", repo: r}, true
 		}
 		return originRepo{}, true
 	}

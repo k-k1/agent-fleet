@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -91,15 +92,33 @@ func ParseForgeBaseURL(kind, raw string) (base, host string, err error) {
 		host += ":" + port
 	}
 	p := strings.TrimRight(u.EscapedPath(), "/")
-	if p != "" {
-		for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
-			if seg == "" || seg == "." || seg == ".." {
-				return "", "", errors.New("base URL path must not contain empty, . or .. segments")
-			}
-		}
+	if !ValidForgeBasePath(p) {
+		return "", "", errors.New("base URL path must not contain empty, . or .. segments, or an encoded slash, backslash or dot")
 	}
 	return "https://" + host + p, host, nil
 }
+
+// ValidForgeBasePath reports whether p, an escaped URL path ("" or "/a/b"), is a base path the
+// origin match, the PR links and the Console all read the same way: segments of URL path
+// characters, none empty, "." or "..", and no encoded slash, backslash or dot, which a server
+// or a browser may decode into another path than the one checked. The Console's forgePRURL
+// accepts the same segments.
+func ValidForgeBasePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." || !forgePathSeg.MatchString(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+var forgePathSeg = regexp.MustCompile(`^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+$`)
 
 // forgeAPIBase is where the forge's REST API lives under its base URL.
 func forgeAPIBase(e secrets.GitEntry) string {
@@ -599,7 +618,60 @@ func SyncForgeCAFiles() {
 var forgeKinds struct {
 	sync.Mutex
 	loaded bool
-	m      map[string]string // host[:port] -> kind
+	m      map[string]forgeSite // host[:port] -> what is connected there
+}
+
+// forgeSite is the part of a forge connection that names it: no token, so the cache holds
+// nothing secret between store reads. fp is forgeFingerprint of the entry.
+type forgeSite struct{ kind, base, fp string }
+
+// forgeFingerprint identifies one saved state of a forge connection: it changes when its kind,
+// base URL, token or CA does, and with nothing else. A one-way digest, so holding it in memory
+// keeps no credential.
+func forgeFingerprint(e secrets.GitEntry) string {
+	sum := sha256.Sum256([]byte(e.Kind + "\x00" + e.BaseURL + "\x00" + e.Token + "\x00" + e.CAPEM))
+	return hex.EncodeToString(sum[:12])
+}
+
+// ForgeFingerprint identifies the forge connection at host as it stands, "" when none: its
+// version in this process (forgeVersions) and forgeFingerprint of what is stored. A cache of that
+// host's answers made under one identity is stale under another; a change to another host's
+// connection leaves it alone. The version is what tells a reconnection with the same settings
+// from the connection removed before it, whose answers and holds must not come back.
+func ForgeFingerprint(host string) string {
+	host = strings.ToLower(host)
+	site := forgeSiteOf(host)
+	if site.kind == "" {
+		return ""
+	}
+	return forgeIdentity(host, site.fp)
+}
+
+func forgeIdentity(host, fp string) string {
+	forgeVersions.Lock()
+	v := forgeVersions.m[strings.ToLower(host)]
+	forgeVersions.Unlock()
+	return strconv.FormatUint(v, 10) + ":" + fp
+}
+
+// forgeVersions counts, per host, the saves and removals of its forge connection in this
+// process (the only writer of forge entries).
+var forgeVersions struct {
+	sync.Mutex
+	m map[string]uint64
+}
+
+// ForgeConnChanged records that the forge connection at host was saved or removed: its identity
+// (ForgeFingerprint) moves even when the new settings equal an earlier one's, and every host's
+// origins are matched again (ForgeGeneration).
+func ForgeConnChanged(host string) {
+	forgeVersions.Lock()
+	if forgeVersions.m == nil {
+		forgeVersions.m = map[string]uint64{}
+	}
+	forgeVersions.m[strings.ToLower(host)]++
+	forgeVersions.Unlock()
+	forgeKindsReset()
 }
 
 // forgeKindsReset makes the next lookup reread the store; called whenever a forge connection
@@ -608,24 +680,36 @@ func forgeKindsReset() {
 	forgeKinds.Lock()
 	forgeKinds.loaded = false
 	forgeKinds.Unlock()
+	forgeGen.Add(1)
 }
+
+// forgeGen counts forge connection changes in this process.
+var forgeGen atomic.Uint64
+
+// ForgeGeneration changes whenever a forge connection is saved or removed. A cache of origin
+// classifications that records it is stale once it moves: any change can make an origin a
+// forge's, or no longer one. Per-host answers compare ForgeFingerprint instead.
+func ForgeGeneration() uint64 { return forgeGen.Load() }
 
 // ForgeKindsChanged is forgeKindsReset for the connection handlers outside this package.
 func ForgeKindsChanged() { forgeKindsReset() }
 
 // forgeKindOf is the recorded kind of the forge connected at hostport, "" when none.
-func forgeKindOf(hostport string) string {
+func forgeKindOf(hostport string) string { return forgeSiteOf(hostport).kind }
+
+// forgeSiteOf is the forge connected at hostport, zero when none.
+func forgeSiteOf(hostport string) forgeSite {
 	forgeKinds.Lock()
 	defer forgeKinds.Unlock()
 	if !forgeKinds.loaded {
 		s, err := secrets.Load()
 		if err != nil {
-			return "" // try again next time: a store held by a writer is not "no forges"
+			return forgeSite{} // try again next time: a store held by a writer is not "no forges"
 		}
-		m := map[string]string{}
+		m := map[string]forgeSite{}
 		for h, e := range s.Git {
-			if e.Kind != "" {
-				m[strings.ToLower(h)] = e.Kind
+			if e.Kind != "" && e.BaseURL != "" {
+				m[strings.ToLower(h)] = forgeSite{kind: e.Kind, base: e.BaseURL, fp: forgeFingerprint(e)}
 			}
 		}
 		forgeKinds.m, forgeKinds.loaded = m, true

@@ -31,6 +31,15 @@ func TestParseForgeBaseURL(t *testing.T) {
 		{ForgeGitea, "https://git.example.com/a/../b", "", "", false},
 		{ForgeGitea, "https://git.example.com:99999", "", "", false},
 		{"github", "https://github.com", "", "", false},
+		// Sub-paths the origin match, the links and the Console all read the same way.
+		{ForgeGitea, "https://git.example.com/team+git", "https://git.example.com/team+git", "git.example.com", true},
+		{ForgeGitea, "https://git.example.com/my forge", "https://git.example.com/my%20forge", "git.example.com", true},
+		{ForgeGitea, "https://git.example.com/ギット", "https://git.example.com/%E3%82%AE%E3%83%83%E3%83%88", "git.example.com", true},
+		{ForgeGitea, "https://git.example.com/a%2Fb", "", "", false},
+		{ForgeGitea, "https://git.example.com/a%2fb", "", "", false},
+		{ForgeGitea, "https://git.example.com/a%5Cb", "", "", false},
+		{ForgeGitea, "https://git.example.com/%2E%2E/x", "", "", false},
+		{ForgeGitea, "https://git.example.com/a%2eb", "", "", false},
 	}
 	for _, c := range cases {
 		base, host, err := ParseForgeBaseURL(c.kind, c.raw)

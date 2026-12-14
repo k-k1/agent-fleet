@@ -470,6 +470,9 @@ export interface SessionPR {
   state: "open" | "merged" | "closed";
   draft?: boolean;
   url: string;
+  /** Set for a connected forge's PR only: its URL is on a host the member connected, which the
+   *  host alone does not tell. Absent for github.com and bitbucket.org. */
+  provider?: string;
   /** CI rollup of the head commit; absent when nothing ran — which is not green. */
   checks?: "success" | "failure" | "pending";
   /** A reviewer asked for changes (#3129). */

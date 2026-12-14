@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prFlags, prStateKey, prsAllMerged, rowPorts, rowWorkLinks, safePRURL } from "./sessionLinks.ts";
+import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prFlags, prStateKey, prsAllMerged, rowPorts, rowPRURL, rowWorkLinks, safePRURL, forgePRURL } from "./sessionLinks.ts";
 
 describe("sessionLinks", () => {
   it("names a draft apart from an open PR", () => {
@@ -30,6 +30,43 @@ describe("sessionLinks", () => {
     expect(safePRURL("https://u:p@bitbucket.org/w/r/pull-requests/3")).toBeNull();
     // A host name that is an Object.prototype key is not a provider.
     expect(safePRURL("https://constructor/w/r/pull-requests/3")).toBeNull();
+  });
+
+  it("accepts a connected forge's PR page by its provider, on any host and sub-path", () => {
+    expect(forgePRURL("https://gl.example/g/s/p/-/merge_requests/7", "gitlab")).toBe("https://gl.example/g/s/p/-/merge_requests/7");
+    expect(forgePRURL("https://gt.example:3443/forge/o/r/pulls/3?x=1#y", "gitea")).toBe("https://gt.example:3443/forge/o/r/pulls/3");
+    // Each kind's own path only, never another page of the forge.
+    expect(forgePRURL("https://gl.example/g/p/pulls/7", "gitlab")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/-/merge_requests/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gl.example/g/p/-/merge_requests/7/diffs", "gitlab")).toBeNull();
+    expect(forgePRURL("https://gt.example/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/pulls/0", "gitea")).toBeNull();
+    // https only, no userinfo, and an unknown or prototype-named provider is none.
+    expect(forgePRURL("http://gt.example/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://u:p@gt.example/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("javascript:alert(1)//o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/pulls/3", "github")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/pulls/3", "constructor")).toBeNull();
+    // A base path the browser percent-encodes passes; an encoded slash, backslash or dot does not.
+    expect(forgePRURL("https://gt.example/my%20forge/o/r/pulls/3", "gitea")).toBe("https://gt.example/my%20forge/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/ギット/o/r/pulls/3", "gitea")).toBe("https://gt.example/%E3%82%AE%E3%83%83%E3%83%88/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/a%2Fb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%2fb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%5Cb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/a%2Eb/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/x/%2E%2E/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/prefix/../o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/./o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/pulls/3?next=/../x", "gitea")).toBe("https://gt.example/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/x\\..\\o/r/pulls/3", "gitea")).toBeNull();
+    // Every base path the connection accepts (gitx.ValidForgeBasePath) is kept.
+    expect(forgePRURL("https://gt.example/team+git/o/r/pulls/3", "gitea")).toBe("https://gt.example/team+git/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/a~b!c$d&e'f(g)h*i,j;k=l:m@n/o/r/pulls/3", "gitea")).toBe("https://gt.example/a~b!c$d&e'f(g)h*i,j;k=l:m@n/o/r/pulls/3");
+    // A row's PR: by provider when the Agent named one, else by host.
+    expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3", provider: "gitea" })).toBe("https://gt.example/o/r/pulls/3");
+    expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3" })).toBeNull();
+    expect(rowPRURL({ url: "https://github.com/o/r/pull/3", provider: "gitea" })).toBeNull();
+    expect(rowPRURL({ url: "https://github.com/o/r/pull/3" })).toBe("https://github.com/o/r/pull/3");
   });
 
   it("does not repeat a Bitbucket row PR as a link, but keeps a GitHub item of the same key", () => {
@@ -126,6 +163,13 @@ describe("prsAllMerged (#3131)", () => {
     expect(prsAllMerged({ links: [pr("o/r#2", "reviewing", "merged")] })).toBe(false);
     expect(prsAllMerged({ links: [{ provider: "jira", key: "P-1", role: "working" } as never] })).toBe(false);
     expect(prsAllMerged({})).toBe(false);
+  });
+
+  it("is blocked by a forge's open PR on the row, as by GitHub's", () => {
+    const links = [pr("o/r#1", "working", "merged")];
+    const forge = (state: string) => ({ number: 4, state, url: "https://gl.example/g/r/-/merge_requests/4", provider: "gitlab" }) as never;
+    expect(prsAllMerged({ links, pr: forge("open") })).toBe(false);
+    expect(prsAllMerged({ links, pr: forge("merged") })).toBe(true);
   });
 
   it("lets the branch's PR on the row block, never prove a merge", () => {
