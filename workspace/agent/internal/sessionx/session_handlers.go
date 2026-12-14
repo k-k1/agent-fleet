@@ -1174,8 +1174,9 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 	// A fork has its working folder already, so a default model the folder proves is judged here,
 	// before anything is created.
 	policyRef, judged, deferred := judgeNewLaunch(src.Kind, src.Route, src)
+	var check agents.LaunchCheck
 	if deferred {
-		policyRef, judged = deferredDefaultRefusal(src.Kind, src)
+		policyRef, judged, check = deferredDefaultRefusal(src.Kind, src)
 	}
 	if policyRef != nil {
 		httpx.WriteErr(w, policyRef.Status, policyRef.Code, policyRef.Message)
@@ -1244,7 +1245,7 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 	meta := forkMeta(src, forkName, title, forkFrom, forkAt)
 	// A fork is a launch of its own: it records what it starts on now (ADR 0138 D11), the
 	// resolution the policy judged when it judged one.
-	meta.LaunchRoute = judgedOr(judged, meta)
+	meta.LaunchRoute, check = judgedOr(judged, check, meta)
 
 	if ag.Caps().UsesLabel {
 		meta.Label = sessionLabelFor(src.Dir, title, meta.Name)
@@ -1271,6 +1272,12 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
 			discardUnpublishedFork(ag, meta)
 			writeRuntimeErr(w, err)
+			return
+		}
+		if ref := confirmLaunchRecord(&meta, check); ref != nil {
+			abandonLaunch(meta)
+			discardUnpublishedFork(ag, meta)
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 	} else if err := startSessionTmux(meta, false); err != nil {
@@ -1845,8 +1852,9 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// The slot's folder is known, so a default model it proves is judged here too: a probe that
 	// times out must refuse before the old pane is stopped, never after.
 	policyRef, judged, deferred := judgeNewLaunch(m.Kind, m.Route, m)
+	var check agents.LaunchCheck
 	if deferred {
-		policyRef, judged = deferredDefaultRefusal(m.Kind, m)
+		policyRef, judged, check = deferredDefaultRefusal(m.Kind, m)
 	}
 	if policyRef != nil {
 		httpx.WriteErr(w, policyRef.Status, policyRef.Code, policyRef.Message)
@@ -1926,7 +1934,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		newMeta.Label = sessionLabelFor(newMeta.Dir, newMeta.Title, newMeta.Name)
 	}
 	// The new slot is a new launch, recorded on what it starts on now (ADR 0138 D11).
-	newMeta.LaunchRoute = judgedOr(judged, newMeta)
+	newMeta.LaunchRoute, check = judgedOr(judged, check, newMeta)
 	// The new slot takes the studio over before it launches, for the same reason as a create;
 	// a launch that fails hands it back to the old slot.
 	rebindStudioOnRecreate(&newMeta, m.Name)
@@ -1952,6 +1960,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := mcpx.StartManagedSession(d, newMeta); err != nil {
 			writeFailure(runtimeFailure(err))
+			return
+		}
+		if ref := confirmLaunchRecord(&newMeta, check); ref != nil {
+			abandonLaunch(newMeta)
+			writeFailure(SpawnRefusal{ref.Status, ref.Code, ref.Message})
 			return
 		}
 	} else if err := launchTmuxFn(newMeta, false); err != nil {

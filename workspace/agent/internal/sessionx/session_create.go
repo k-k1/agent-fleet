@@ -52,6 +52,8 @@ type createRun struct {
 	// judgedLaunch is the launch the credential policy resolved and judged (checkRoute), nil when
 	// it resolved none; armMeta records it rather than resolving again.
 	judgedLaunch *routes.Launch
+	// launchCheck is the record's own check (confirmLaunchRecord), asked once the session started.
+	launchCheck agents.LaunchCheck
 	// deferredDefault is set by checkRoute when the policy's judgement waits for the working
 	// directory (judgeDeferredDefault).
 	deferredDefault bool
@@ -854,7 +856,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	applyCreateLinks(&meta, req)
 	// After the route has been checked and bound (checkRoute), before anything starts: the record
 	// is what the session launches on, the resolution the policy judged when it judged one.
-	meta.LaunchRoute = judgedOr(c.judgedLaunch, meta)
+	meta.LaunchRoute, c.launchCheck = judgedOr(c.judgedLaunch, c.launchCheck, meta)
 	if req.QueueDelivery != nil {
 		meta.QueueDelivery = req.QueueDelivery.ID
 	}
@@ -981,6 +983,13 @@ func (c *createRun) launch(meta session.Meta) {
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
 			writeRuntimeErr(c.w, err)
+			return
+		}
+		if ref := confirmLaunchRecord(&meta, c.launchCheck); ref != nil {
+			abandonLaunch(meta)
+			dropLedger()
+			unbindStudioAfterFailedLaunch(c.studio, name)
+			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return
 		}
 		if !c.publish(meta) {

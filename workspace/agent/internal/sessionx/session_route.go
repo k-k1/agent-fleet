@@ -163,12 +163,12 @@ func (c *createRun) judgeDeferredDefault() bool {
 	if !c.deferredDefault {
 		return true
 	}
-	ref, judged := deferredDefaultRefusal(c.req.Kind, session.Meta{Kind: c.kind, Dir: c.req.Dir, Subdir: c.subdir, Model: c.req.Model, Driver: c.driver})
+	ref, judged, check := deferredDefaultRefusal(c.req.Kind, session.Meta{Kind: c.kind, Dir: c.req.Dir, Subdir: c.subdir, Model: c.req.Model, Driver: c.driver})
 	if ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return false
 	}
-	c.judgedLaunch = judged
+	c.judgedLaunch, c.launchCheck = judged, check
 	return true
 }
 

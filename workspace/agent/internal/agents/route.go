@@ -75,9 +75,18 @@ type CredentialResolver interface {
 // start is when the caller began waiting for the record: the probe's budget runs from it, so work
 // done before this call spends the caller's budget instead of granting the probe a fresh one
 // after the caller has stopped waiting.
+//
+// The record is read before the session exists, so the second result (nil when there is nothing
+// to check) says afterwards whether the session started on what was read.
 type DefaultLaunchResolver interface {
-	ResolveDefaultLaunch(m session.Meta, start time.Time) routes.Launch
+	ResolveDefaultLaunch(m session.Meta, start time.Time) (routes.Launch, LaunchCheck)
 }
+
+// LaunchCheck reports that the thing a launch record was read from is still the one there. It is
+// asked after the Managed session has started and before its meta is published: false means the
+// record says nothing about what the session started on. It bounds its own wait, and answers
+// false when it cannot tell.
+type LaunchCheck func() bool
 
 // DefaultLaunchHolder is DefaultLaunchResolver's check for a session that already carries its
 // record: HoldsDefaultLaunch reports that rec, the record ResolveDefaultLaunch gave a session that

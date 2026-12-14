@@ -79,7 +79,7 @@ func TestCreateRecordsLaunchRoute(t *testing.T) {
 // A kind that runs no model records nothing, and a kind without a resolver too.
 func TestLaunchRouteOfKindsWithoutResolver(t *testing.T) {
 	for _, k := range []string{session.KindShell, "ssm"} {
-		if l := launchRouteOf(session.Meta{Kind: k}); l != nil {
+		if l, _ := launchRouteOf(session.Meta{Kind: k}); l != nil {
 			t.Errorf("%s recorded %+v", k, l)
 		}
 	}
@@ -185,7 +185,7 @@ func TestLaunchRouteOfIsBounded(t *testing.T) {
 	isolateAgentState(t)
 	withHungResolver(t)
 	start := time.Now()
-	if l := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{}) {
+	if l, _ := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{}) {
 		t.Errorf("hung: %+v", l)
 	}
 	if el := time.Since(start); el > 2*time.Second {
@@ -264,12 +264,12 @@ func (a defaultResolvingAgent) ResolveLaunch(m session.Meta) routes.Launch {
 	return a.resolvingAgent.ResolveLaunch(m)
 }
 
-func (a defaultResolvingAgent) ResolveDefaultLaunch(_ session.Meta, start time.Time) routes.Launch {
+func (a defaultResolvingAgent) ResolveDefaultLaunch(_ session.Meta, start time.Time) (routes.Launch, agents.LaunchCheck) {
 	*a.asked++
 	if a.started != nil {
 		a.started <- start
 	}
-	return a.def
+	return a.def, nil
 }
 
 // The record of a launch that names no model may ask the kind's DefaultLaunchResolver; a named
@@ -283,16 +283,16 @@ func TestLaunchRouteOfAsksTheDefaultResolverOnlyForANamelessLaunch(t *testing.T)
 	swapClaude(t, func(base agents.Agent) agents.Agent {
 		return defaultResolvingAgent{resolvingAgent: resolvingAgent{routeAgent: routeAgent{Agent: base}}, def: free, asked: &asked}
 	})
-	if l := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != free || asked != 1 {
+	if l, _ := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != free || asked != 1 {
 		t.Errorf("no model: recorded %+v after %d asks, want %+v after 1", l, asked, free)
 	}
-	if l := launchRouteOf(session.Meta{Kind: session.KindClaude, Model: "m"}); l == nil || *l != (routes.Launch{}) || asked != 1 {
+	if l, _ := launchRouteOf(session.Meta{Kind: session.KindClaude, Model: "m"}); l == nil || *l != (routes.Launch{}) || asked != 1 {
 		t.Errorf("a named model: recorded %+v after %d asks, want unresolved after 1", l, asked)
 	}
 	swapClaude(t, func(base agents.Agent) agents.Agent {
 		return defaultResolvingAgent{resolvingAgent: resolvingAgent{routeAgent: routeAgent{Agent: base}, launch: routes.Launch{Route: "r"}}, def: free, asked: &asked}
 	})
-	if l := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{Route: "r"}) || asked != 1 {
+	if l, _ := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{Route: "r"}) || asked != 1 {
 		t.Errorf("an answered resolver: recorded %+v after %d asks", l, asked)
 	}
 }
@@ -310,7 +310,7 @@ func TestLaunchRouteOfHandsTheDefaultResolverTheCallersStart(t *testing.T) {
 		return defaultResolvingAgent{resolvingAgent: resolvingAgent{routeAgent: routeAgent{Agent: base}}, asked: &asked, started: started, hold: 150 * time.Millisecond}
 	})
 	before := time.Now()
-	if l := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{}) {
+	if l, _ := launchRouteOf(session.Meta{Kind: session.KindClaude}); l == nil || *l != (routes.Launch{}) {
 		t.Fatalf("a spent budget recorded %+v", l)
 	}
 	select {

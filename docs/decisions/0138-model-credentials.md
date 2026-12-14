@@ -307,11 +307,16 @@ not see muse or cursor at all.
     that failed leaves the record unresolved. A cold directory settled in 0.3–0.7 s on a loaded host: it can miss the
     budget, and that launch then records `{}` as before.
   - A session so recorded is judged on that record afterwards, as one that named a free model is (the sweep keeps it
-    running where the policy allows Zen). What the record cannot cover is a serve replaced between the reads and the
-    start, and a catalog reloaded inside the same serve process (#5037).
+    running where the policy allows Zen).
+  - The record is read before the session connects, so after a Managed create, fork or recreate has started (and before
+    its meta is published) `/api/info` is read once more (`agents.LaunchCheck`, #5037). Unless the pid is the one the
+    record was read from, the record is dropped to `{}`; under a restriction nothing then proves the route, so the
+    launch is refused as `route_required` and the started session is stopped. The policy is read again at that point
+    too, so a route forbidden while the session started is refused. A catalog reloaded inside one serve process keeps
+    the pid and is not seen (#6301).
   - Everything else records `{}`: several providers, a key or another endpoint on the opencode provider, a paid, unpriced
     or missing default, no running serve, an answer for another directory, and the assistant chat (it has no directory).
-  - Follow-ups: #4228 (per-call bindings for opencode's session rows) and #5037.
+  - Follow-ups: #4228 (per-call bindings for opencode's session rows) and #6301.
 - **A kind with more than one login mode resolves per mode, at execution.** muse resolves to `muse-login` or
   `meta-api` from its `mechanism` (`muse/auth.go:96-130`, with `META_API_KEY` in the Agent's environment counting as
   `meta-api`, since it overrides the login); codex resolves to `chatgpt-subscription` or `openai-api` from

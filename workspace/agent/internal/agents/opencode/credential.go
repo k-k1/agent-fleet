@@ -163,7 +163,7 @@ func (agentImpl) ResolveLaunch(m session.Meta) routes.Launch {
 // ResolveDefaultLaunch implements agents.DefaultLaunchResolver: the launch record of a session that
 // names no model, which ResolveLaunch leaves unresolved. Only the running serve's answer for the
 // session's working directory counts (default_model.go), and only for the one case it proves.
-func (agentImpl) ResolveDefaultLaunch(m session.Meta, start time.Time) routes.Launch {
+func (agentImpl) ResolveDefaultLaunch(m session.Meta, start time.Time) (routes.Launch, agents.LaunchCheck) {
 	return resolveDefaultModelLaunch(m, start)
 }
 

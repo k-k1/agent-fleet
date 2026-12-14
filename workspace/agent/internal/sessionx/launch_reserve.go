@@ -100,6 +100,15 @@ func persistLaunchedMeta(m session.Meta, write func(session.Meta) error) error {
 	return nil
 }
 
+// abandonLaunch stops a session that started but is refused before its meta is published. One that
+// will not stop is noted, as after a failed meta write.
+func abandonLaunch(m session.Meta) {
+	if err := stopUnpublishedLaunch(m); err != nil {
+		gitx.NoteUnpublishedLaunch(m)
+		log.Printf("launch %s: could not stop the refused session: %v", m.Name, err)
+	}
+}
+
 var stopUnpublishedLaunch = func(m session.Meta) error {
 	endRouteTokens(m.Name)
 	if m.DriverKind() == session.DriverManaged {

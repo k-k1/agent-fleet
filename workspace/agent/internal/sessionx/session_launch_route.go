@@ -27,37 +27,74 @@ func withinBudget(what string, f func() routes.Launch) (routes.Launch, bool) {
 // Called at create, fork and recreate, and moved by a consented route switch. A resume never
 // re-resolves: re-reading today's credential for an existing session could change who pays
 // (D11), so a session created before the record existed keeps none.
-func launchRouteOf(m session.Meta) *routes.Launch {
+//
+// The check, nil for most records, goes to confirmLaunchRecord once the session has started.
+func launchRouteOf(m session.Meta) (*routes.Launch, agents.LaunchCheck) {
 	a, ok := RegisteredAgent(NormalizeKind(m.Kind))
 	if m.Route != nil {
-		return launchOfSelection(a, *m.Route.Normalize())
+		return launchOfSelection(a, *m.Route.Normalize()), nil
 	}
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	if cr, ok := a.(agents.CredentialResolver); ok {
 		start := time.Now() // the one budget both resolvers share
-		l, _ := withinBudget(m.Kind+" ResolveLaunch", func() routes.Launch {
+		var check agents.LaunchCheck
+		l, answered := withinBudget(m.Kind+" ResolveLaunch", func() routes.Launch {
 			l := cr.ResolveLaunch(m)
 			if dr, ok := a.(agents.DefaultLaunchResolver); ok && l.Route == "" && strings.TrimSpace(m.Model) == "" {
-				return dr.ResolveDefaultLaunch(m, start)
+				l, check = dr.ResolveDefaultLaunch(m, start)
 			}
 			return l
 		})
-		return &l
+		if !answered {
+			return &l, nil // the late worker may still be writing check
+		}
+		return &l, check
 	}
-	return nil
+	return nil, nil
 }
 
 // judgedOr is the launch record of m: judged, the resolution the credential policy judged it on,
 // when it resolved one, else launchRouteOf. A record that differed from what was judged would let a
-// login changed in between pass under the old one's permission.
-func judgedOr(judged *routes.Launch, m session.Meta) *routes.Launch {
+// login changed in between pass under the old one's permission. check is judged's own, ignored
+// when judged is nil.
+func judgedOr(judged *routes.Launch, check agents.LaunchCheck, m session.Meta) (*routes.Launch, agents.LaunchCheck) {
 	if judged != nil {
 		l := *judged
-		return &l
+		return &l, check
 	}
 	return launchRouteOf(m)
+}
+
+// confirmLaunchRecord runs after m's Managed session has started and before m is published or
+// sent anything. A check that no longer holds drops the record to "cannot tell": it was read from
+// something the session is not known to have started on, and under a restriction that leaves
+// nothing that proves the route. The policy is read again either way, since it can have changed
+// while the session started. A refusal means the caller stops the session. nil check: nothing to
+// confirm.
+func confirmLaunchRecord(m *session.Meta, check agents.LaunchCheck) *agents.RouteRefusal {
+	if check == nil {
+		return nil
+	}
+	held := check()
+	if !held {
+		log.Printf("launch route: %s: could not confirm that the %s server its record was read from is the one it started on; recorded as unresolved", m.Name, m.Kind)
+		m.LaunchRoute = &routes.Launch{}
+	}
+	if ref := policyGate(); ref != nil {
+		return ref
+	}
+	p, restricted := restrictingPolicy()
+	switch {
+	case !restricted:
+		return nil
+	case !held:
+		return requiredRefusal(m.Kind, p, "the server its default model was proven on could not be confirmed after it started; try again")
+	case !p.Allows(m.LaunchRoute.Route):
+		return forbiddenRefusal(m.Kind, m.LaunchRoute.Route, p)
+	}
+	return nil
 }
 
 // launchOfSelection is the record of an explicit selection: its route, and the binding the

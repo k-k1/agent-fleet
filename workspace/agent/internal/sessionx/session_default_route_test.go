@@ -3,9 +3,11 @@ package sessionx
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,30 +33,36 @@ type defaultPerCallAgent struct {
 	holds bool
 	// onProbe runs inside ResolveDefaultLaunch, before it answers (a policy arriving meanwhile).
 	onProbe func()
+	// check is the record's check the resolver hands out (nil: nothing to check).
+	check agents.LaunchCheck
 	// hang, when set, blocks HoldsDefaultLaunch until it is closed.
 	hang chan struct{}
 	// alive and dropped are the Managed runtime of a slot: whether a handle is live, and the
 	// slots whose handle was dropped.
 	alive   bool
 	dropped *[]string
+	// running, when set, replaces alive with the handles a launch opened and Drop has not closed.
+	running map[string]bool
 }
 
 func (a defaultPerCallAgent) ManagedRuntime() agents.ManagedRuntimeOps {
-	return agents.ManagedRuntimeOps{Alive: func(string) bool { return a.alive }, Busy: func(string) bool { return false },
+	alive := func(n string) bool { return a.alive || a.running[n] }
+	return agents.ManagedRuntimeOps{Alive: alive, Busy: func(string) bool { return false },
 		InFlight: func(string) bool { return false }, RemoveLedger: func(string) {},
 		Drop: func(n string) {
+			delete(a.running, n)
 			if a.dropped != nil {
 				*a.dropped = append(*a.dropped, n)
 			}
 		}}
 }
 
-func (a defaultPerCallAgent) ResolveDefaultLaunch(m session.Meta, _ time.Time) routes.Launch {
+func (a defaultPerCallAgent) ResolveDefaultLaunch(m session.Meta, _ time.Time) (routes.Launch, agents.LaunchCheck) {
 	*a.dirs = append(*a.dirs, m.CWD())
 	if a.onProbe != nil {
 		a.onProbe()
 	}
-	return *a.def
+	return *a.def, a.check
 }
 
 // The capabilities the wrapper would otherwise hide from the endpoints under test.
@@ -130,7 +138,7 @@ func TestDeferredDefaultRefusal(t *testing.T) {
 	dir := t.TempDir()
 	m := session.Meta{Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: dir}
 
-	ref, l := deferredDefaultRefusal(session.KindOpencode, m)
+	ref, l, _ := deferredDefaultRefusal(session.KindOpencode, m)
 	if ref != nil || l == nil || *l != freeLaunch {
 		t.Fatalf("a proven free folder: %+v %+v", ref, l)
 	}
@@ -138,13 +146,13 @@ func TestDeferredDefaultRefusal(t *testing.T) {
 		t.Errorf("asked about %v, want [%s]", *dirs, dir)
 	}
 	*def = routes.Launch{}
-	ref, l = deferredDefaultRefusal(session.KindOpencode, m)
+	ref, l, _ = deferredDefaultRefusal(session.KindOpencode, m)
 	wantPolicyRefusal(t, "an unproven folder", ref, http.StatusConflict, routes.CodePolicyRequired)
 	if l != nil {
 		t.Error("a refusal handed back a launch to record")
 	}
 	*def = routes.Launch{Route: routes.RouteOpenAIAPI, Binding: "OPENAI_API_KEY@k"}
-	ref, _ = deferredDefaultRefusal(session.KindOpencode, m)
+	ref, _, _ = deferredDefaultRefusal(session.KindOpencode, m)
 	wantPolicyRefusal(t, "a route the policy does not allow", ref, http.StatusForbidden, routes.CodePolicyForbidden)
 }
 
@@ -334,7 +342,7 @@ func TestDeferredDefaultRefusalReadsThePolicyAgainAfterTheProbe(t *testing.T) {
 	swapDefaultAgent(t, defaultPerCallAgent{def: &freeLaunch, dirs: &[]string{}, holds: true, onProbe: func() {
 		usePolicy(t, routepolicy.Policy{Revision: 9, Restricted: true, Allowed: []string{routes.RouteOpenAIAPI}})
 	}})
-	ref, l := deferredDefaultRefusal(session.KindOpencode, session.Meta{Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: t.TempDir()})
+	ref, l, _ := deferredDefaultRefusal(session.KindOpencode, session.Meta{Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: t.TempDir()})
 	wantPolicyRefusal(t, "a policy that dropped Zen during the probe", ref, http.StatusForbidden, routes.CodePolicyForbidden)
 	if l != nil {
 		t.Error("a refusal handed back a launch to record")
@@ -445,4 +453,132 @@ func TestRestrictedDefaultModelFollowOns(t *testing.T) {
 			t.Errorf("fork = %d %s, want route_required", rec.Code, rec.Body)
 		}
 	})
+}
+
+// startedDriver is a Managed launch that succeeds: it says which session it started, holds it
+// live until dropped, and counts the input sent to it.
+type startedDriver struct {
+	agents.Driver
+	started *string
+	running map[string]bool
+	sent    *int
+}
+
+func (d startedDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
+	*d.started = m.Name
+	d.running[m.Name] = true
+	return sendCountingHandle{sent: d.sent}, nil
+}
+
+type sendCountingHandle struct {
+	agents.ThreadHandle
+	sent *int
+}
+
+func (h sendCountingHandle) Send(agents.TurnInput) error {
+	*h.sent++
+	return nil
+}
+
+// A record read from a serve that is no longer the one the session started on is dropped before
+// the meta is published, on a create, a fork and a recreate; under a restriction nothing is left
+// that proves the route, so the launch is refused and the started session stopped (#5037). A
+// policy that drops the route while the record is confirmed refuses the same way.
+func TestDefaultRecordCheckedAfterTheStart(t *testing.T) {
+	for _, via := range []string{"create", "fork", "recreate"} {
+		for _, tc := range []struct {
+			name              string
+			restricted, holds bool
+			drops             bool // the policy drops Zen while the record is confirmed
+			status            int  // the refusal, 0 for a launch that is published
+			code              string
+		}{
+			{name: "unrestricted, same serve", holds: true},
+			{name: "unrestricted, serve replaced"},
+			{name: "restricted, same serve", restricted: true, holds: true},
+			{name: "restricted, serve replaced", restricted: true, status: http.StatusConflict, code: routes.CodePolicyRequired},
+			{name: "restricted, Zen dropped during the check", restricted: true, holds: true, drops: true,
+				status: http.StatusForbidden, code: routes.CodePolicyForbidden},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				p := newCreateProbe(t)
+				if tc.restricted {
+					usePolicy(t, zenOnly)
+				} else {
+					usePolicy(t, routepolicy.Policy{Revision: 1})
+				}
+				started, asked, early, published := "", 0, false, false
+				var dropped []string
+				def := freeLaunch
+				running, sent := map[string]bool{}, 0
+				swapDefaultAgent(t, defaultPerCallAgent{def: &def, dirs: &[]string{}, holds: true, dropped: &dropped, running: running,
+					check: func() bool {
+						asked++
+						early = early || started == ""
+						_, ok := session.ReadMeta(started)
+						published = published || ok
+						if tc.drops {
+							usePolicy(t, routepolicy.Policy{Revision: 9, Restricted: true, Allowed: []string{routes.RouteOpenAIAPI}})
+						}
+						return tc.holds
+					}})
+				prev := managedDrivers[session.KindOpencode]
+				managedDrivers[session.KindOpencode] = startedDriver{started: &started, running: running, sent: &sent}
+				t.Cleanup(func() { managedDrivers[session.KindOpencode] = prev })
+				src := session.Meta{Name: "dfsrc", Dir: p.repo, Kind: session.KindOpencode, Driver: session.DriverManaged}
+				if via != "create" {
+					p.meta(src)
+				}
+				before := map[string]bool{}
+				for _, m := range session.ListMetas() {
+					before[m.Name] = true
+				}
+
+				var rec *httptest.ResponseRecorder
+				switch via {
+				case "create":
+					rec = p.post(map[string]any{"kind": "opencode", "driver": "managed", "dir": p.repo, "initial_prompt": "go"}, "")
+				case "fork":
+					rec = callHandler(HandleForkSession, http.MethodPost, src.Name, "")
+				case "recreate":
+					rec = callHandler(HandleRecreateSession, http.MethodPost, src.Name, "")
+				}
+
+				var made []session.Meta
+				for _, m := range session.ListMetas() {
+					if !before[m.Name] {
+						made = append(made, m)
+					}
+				}
+				if asked != 1 || early || published {
+					t.Errorf("the record was checked %d times (before the start: %v, after the publish: %v), want once between them", asked, early, published)
+				}
+				if tc.status != 0 {
+					if rec.Code != tc.status || routeCode(t, rec.Body.String()) != tc.code {
+						t.Fatalf("%d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
+					}
+					if len(made) != 0 || !slices.Contains(dropped, started) || running[started] || sent != 0 {
+						t.Errorf("published %v, dropped %v, live %v, %d inputs sent, want the started session stopped, unpublished and sent nothing",
+							made, dropped, running[started], sent)
+					}
+					if via == "recreate" {
+						if cur, _ := session.ReadMeta(src.Name); cur.Archived {
+							t.Error("the old slot stayed archived after a refused recreate")
+						}
+					}
+					return
+				}
+				want := freeLaunch
+				if !tc.holds {
+					want = routes.Launch{}
+				}
+				if wantSent := map[string]int{"create": 1}[via]; sent != wantSent {
+					t.Errorf("%d inputs sent, want %d", sent, wantSent)
+				}
+				if rec.Code >= 300 || len(made) != 1 || made[0].LaunchRoute == nil || *made[0].LaunchRoute != want {
+					t.Fatalf("%d %s: published %+v, want one record %+v", rec.Code, rec.Body, made, want)
+				}
+			})
+		}
+	}
 }

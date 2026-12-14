@@ -68,7 +68,7 @@ func TestContractDefaultModel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	model, err := keylessDefaultModel(ctx, addr, plain)
+	model, _, err := keylessDefaultModel(ctx, addr, plain)
 	if err != nil || model == "" {
 		t.Fatalf("a directory with the built-in provider alone: %q, %v (opencode %s)", model, err, opencodeVersion(t))
 	}
@@ -77,7 +77,7 @@ func TestContractDefaultModel(t *testing.T) {
 	}
 	// Refused for THAT reason: a config that did not load, or a deadline that ran out, would end in
 	// an error too, and say nothing about the provider list.
-	m, err := keylessDefaultModel(ctx, addr, withProvider)
+	m, _, err := keylessDefaultModel(ctx, addr, withProvider)
 	if err == nil {
 		t.Fatalf("a directory whose project adds a provider resolved to %q", m)
 	}

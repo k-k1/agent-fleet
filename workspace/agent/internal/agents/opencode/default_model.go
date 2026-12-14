@@ -28,6 +28,10 @@ package opencode
 //     settings.apiKey "public" and the baseURL https://opencode.ai/... when it runs keyless; the
 //     default model carries the same settings.
 //   - /api/info carries the serve's pid, which is how a serve replaced between two reads is seen.
+//     The same pid is read once more after the session was created (serveStillIs): the record is
+//     read before the session connects, and a serve replaced in between (a provider config update)
+//     may offer a provider the record never saw. A catalog reload inside one process keeps the
+//     pid and is not seen; opencode exposes no catalog revision to compare.
 //
 // What the serve's answer cannot cover is covered by af's own view, which must hold no stored key
 // at all: a key stored after the serve started reaches a launch's environment (a Terminal that
@@ -46,6 +50,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -55,6 +60,11 @@ import (
 // routes.ObserveBudget so the probe ends about when the caller stops waiting, instead of going on
 // for a record nobody reads.
 const defaultModelBudget = 450 * time.Millisecond
+
+// serveCheckBudget bounds the pid read after the session started. It is not the launch's
+// observation budget: the create has already waited for the serve, and an unanswered read drops
+// the record. A variable for tests.
+var serveCheckBudget = 2 * time.Second
 
 // settlePoll is the gap between two reads of /api/plugin while a cold directory loads.
 const settlePoll = 20 * time.Millisecond
@@ -81,20 +91,32 @@ var defaultModelAccount = func() (string, oauthState) { return UsagePref(), oaut
 var errNotFreeOnly = errors.New("the directory is not proven to offer opencode.ai's free models alone")
 
 // launchDefaultModelOf is the model opencode runs for a session in dir that names none, but only
-// when the running serve proves it; "" otherwise. A slow file system before the first request
+// when the running serve proves it; "" otherwise. pid is that serve's. A slow file system before the first request
 // spends ctx's budget instead of starting a fresh one after the caller has stopped waiting.
 // A seam for tests.
-var launchDefaultModelOf = func(ctx context.Context, dir string) string {
+var launchDefaultModelOf = func(ctx context.Context, dir string) (model string, pid int) {
 	real, ok := realDir(dir)
 	if !ok {
-		return ""
+		return "", 0
 	}
 	// Never starts a daemon for a launch record: a daemon that is not there is an error.
-	model, err := keylessDefaultModel(ctx, serveAddr(), real)
+	model, pid, err := keylessDefaultModel(ctx, serveAddr(), real)
 	if err != nil {
-		return ""
+		return "", 0
 	}
-	return model
+	return model, pid
+}
+
+// serveStillIs reports whether the process that answers on the shared serve's address is still
+// pid. Read after the session was created there, so a yes means pid served both the record and
+// the session: a replaced serve never comes back under its old pid.
+func serveStillIs(pid int) agents.LaunchCheck {
+	return func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), serveCheckBudget)
+		defer cancel()
+		now, err := serveGeneration(ctx, serveAddr())
+		return err == nil && now == pid
+	}
 }
 
 // realDir is dir with its symlinks resolved: the directory the OS opens, which the serve is asked
@@ -174,45 +196,46 @@ func opencodeAIBaseURL(u string) bool {
 	return err == nil && p.Scheme == "https" && p.Host == "opencode.ai" && p.User == nil
 }
 
-// keylessDefaultModel returns the default model of dir ("opencode/<id>") when the directory's
+// keylessDefaultModel returns the default model of dir ("opencode/<id>") and the pid of the serve
+// that answered, when the directory's
 // settled providers are exactly the keyless built-in `opencode` provider on opencode.ai's own
 // endpoint and the default model is a zero-cost model of it on that endpoint. Any other state is
 // an error, never a guess: another provider, a key or another endpoint on the opencode provider,
 // no default, a paid or unpriced default, a plugin that failed to load (the provider list may be
 // missing what it adds), a daemon that is not a v2 one or was replaced while being read, an answer
 // for another directory, or a directory that did not settle within ctx. dir is the resolved path.
-func keylessDefaultModel(ctx context.Context, addr, dir string) (string, error) {
+func keylessDefaultModel(ctx context.Context, addr, dir string) (string, int, error) {
 	pid, err := serveGeneration(ctx, addr)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := waitDirectorySettled(ctx, addr, dir); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var provs locatedList[[]providerEntry]
 	if err := getLocated(ctx, addr, "/api/provider", dir, &provs); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var def locatedList[*defaultModelEntry]
 	if err := getLocated(ctx, addr, "/api/model/default", dir, &def); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	// One serve answered all of it: the readiness of a directory is the readiness of that
 	// serve's instance of it.
 	if again, err := serveGeneration(ctx, addr); err != nil || again != pid {
-		return "", fmt.Errorf("%w: the serve changed while %s was read", errNotFreeOnly, dir)
+		return "", 0, fmt.Errorf("%w: the serve changed while %s was read", errNotFreeOnly, dir)
 	}
 	if len(provs.Data) != 1 || provs.Data[0].ID != "opencode" || provs.Data[0].Settings.APIKey != keylessAPIKey ||
 		!opencodeAIBaseURL(provs.Data[0].Settings.BaseURL) {
-		return "", fmt.Errorf("%w: its providers are not the keyless opencode provider alone", errNotFreeOnly)
+		return "", 0, fmt.Errorf("%w: its providers are not the keyless opencode provider alone", errNotFreeOnly)
 	}
 	m := def.Data
 	if m == nil || m.ID == "" || m.ProviderID != "opencode" || m.Status == "deprecated" ||
 		(m.Enabled != nil && !*m.Enabled) || m.Settings.APIKey != keylessAPIKey || !opencodeAIBaseURL(m.Settings.BaseURL) ||
 		!m.freeOfCharge() {
-		return "", fmt.Errorf("%w: its default model is not a free opencode model", errNotFreeOnly)
+		return "", 0, fmt.Errorf("%w: its default model is not a free opencode model", errNotFreeOnly)
 	}
-	return m.ProviderID + "/" + m.ID, nil
+	return m.ProviderID + "/" + m.ID, pid, nil
 }
 
 // serveGeneration is the pid of the v2 serve at addr, read within ctx (a serve that does not
@@ -308,24 +331,25 @@ func getLocated[T any](ctx context.Context, addr, path, dir string, out *located
 // the provider is keyless. A Terminal is also dropped (it does not run on the serve), and so is
 // af holding any stored key: the launch's environment
 // carries it, and the serve may have started before it was stored.
-func resolveDefaultModelLaunch(m session.Meta, start time.Time) routes.Launch {
+// The check returned beside a record compares the serve after the session started.
+func resolveDefaultModelLaunch(m session.Meta, start time.Time) (routes.Launch, agents.LaunchCheck) {
 	ctx, cancel := context.WithDeadline(context.Background(), start.Add(defaultModelBudget))
 	defer cancel()
 	// Only a session the shared serve runs. A Terminal runs its own opencode in a tmux pane whose
 	// environment (a key the pane inherited, the standalone setting, a fall back from a failed
 	// Ensure) the serve's provider list says nothing about.
 	if m.DriverKind() != session.DriverManaged {
-		return routes.Launch{}
+		return routes.Launch{}, nil
 	}
 	// The store is read here, under the budget, and a read that failed is not "no key": the
 	// record claims af holds none.
 	keys, ok := defaultModelStoredKeys(ctx)
 	if !ok {
-		return routes.Launch{}
+		return routes.Launch{}, nil
 	}
 	for _, v := range keys {
 		if v != "" {
-			return routes.Launch{}
+			return routes.Launch{}, nil
 		}
 	}
 	// Nothing below reads the credential store again: a second, unbounded read (credentialView)
@@ -335,13 +359,13 @@ func resolveDefaultModelLaunch(m session.Meta, start time.Time) routes.Launch {
 	// engine is the serve's answer, which must list the built-in opencode provider on
 	// opencode.ai's own endpoint.
 	pref, acct := defaultModelAccount()
-	model := launchDefaultModelOf(ctx, m.CWD())
+	model, pid := launchDefaultModelOf(ctx, m.CWD())
 	if model == "" {
-		return routes.Launch{}
+		return routes.Launch{}, nil
 	}
 	l := resolveModel(model, keys, pref, acct, nil, nil)
 	if l != (routes.Launch{Route: routes.RouteOpencodeZen, Binding: FreeBinding}) {
-		return routes.Launch{}
+		return routes.Launch{}, nil
 	}
-	return l
+	return l, serveStillIs(pid)
 }
