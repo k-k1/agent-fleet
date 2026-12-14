@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -138,20 +140,32 @@ func eachSavedLaunchDefault(src []byte, fn func(name string, keyStart uint32, va
 // parser accepts a repeated key or a value redefined as a table, which Codex refuses, and naming
 // a model from such a file would describe a launch that cannot happen.
 func SavedLaunchDefaults() (model, effort string, err error) {
-	_, model, effort, err = readUserDefaults()
+	_, model, effort, _, err = readUserDefaults()
 	return model, effort, err
 }
 
-func readUserDefaults() (doc map[string]any, model, effort string, err error) {
-	b, err := os.ReadFile(codexConfigPath())
+// readUserDefaults also returns when the file it read was last written, taken from the same open
+// file after reading it, so the date always covers the content.
+func readUserDefaults() (doc map[string]any, model, effort string, written time.Time, err error) {
+	f, err := os.Open(codexConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", "", nil
+		return nil, "", "", time.Time{}, nil
 	}
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
 	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	written = fi.ModTime()
 	if toml.Unmarshal(b, &doc) != nil {
-		return nil, "", "", errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
+		return nil, "", "", time.Time{}, errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
 	}
 	str := func(key string) (string, error) {
 		v, ok := doc[key]
@@ -165,12 +179,12 @@ func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 		return s, nil
 	}
 	if model, err = str("model"); err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
 	}
 	if effort, err = str("model_reasoning_effort"); err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
 	}
-	return doc, model, effort, nil
+	return doc, model, effort, written, nil
 }
 
 // launchDefaultsBody is GET /codex/launch-defaults: what Codex's config holds for a new session
@@ -225,7 +239,7 @@ func judgeModel(id string, snap CatalogSnapshot) *catalogVerdict {
 // and the reads are a few KB. check=1 adds the catalog verdicts, which wait on a CLI run (about
 // 2 s when Codex's cache is stale) and only when a model is named.
 func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
-	doc, model, effort, err := readUserDefaults()
+	doc, model, effort, written, err := readUserDefaults()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
 		return
@@ -252,7 +266,7 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		if snap, ok := FreshCatalog(r.Context()); ok {
 			// A model saved after the fetch may be one the fetch could not know yet; the user
 			// layer's file dates that save. A project's pin has no such date here: #6284.
-			if fi, err := os.Stat(codexConfigPath()); err == nil && !fi.ModTime().After(snap.FetchedAt) {
+			if !written.After(snap.FetchedAt) {
 				body.ModelCatalog = judgeModel(body.Model, snap)
 			}
 			body.ProjectModelCatalog = judgeModel(body.ProjectModel, snap)

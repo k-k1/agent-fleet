@@ -8,7 +8,7 @@
 // catalog verdict (not listed, retiring) is shown only from the checked answer that also carries
 // the value it judged, and nothing is said without one.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 let saved: unknown;
@@ -324,6 +324,35 @@ describe("CodexSavedDefaultHint", () => {
     h.open();
     await flush();
     expect(checks()).toEqual([]);
+  });
+
+  it("sends no checked read for a location left even when its answer lands before the old effect is cleaned up", async () => {
+    const checks = () => api.mock.calls.map(([p]) => p).filter((p) => p.includes("check=1"));
+    const g = deferred();
+    gate = g.p;
+    await show("", "", { repo: "old" });
+    gate = null;
+    // Opened from a layout effect of the new render: after its commit, before React runs the old
+    // effect's cleanup, which outside act is a later task.
+    function OpenAtCommit() {
+      useLayoutEffect(() => g.open(), []);
+      return null;
+    }
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      root.render(
+        <>
+          <CodexSavedDefaultHint kind="codex" model="" effort="" at={{ repo: "new" }} />
+          <OpenAtCommit />
+        </>,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+    await flush();
+    expect(checks()).toEqual(["api/codex/launch-defaults?repo=new&check=1"]);
   });
 
   it("judges the project's pin, not the saved value it overrides", async () => {

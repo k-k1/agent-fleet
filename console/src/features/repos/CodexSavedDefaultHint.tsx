@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, getTenant, getUser } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useSettings } from "../../lib/settings.ts";
@@ -115,11 +115,18 @@ function useChangeCount(v: unknown): number {
  *  question is no longer current, so `ask` can stop before asking more. */
 function useAnswer<T>(key: string, ask: (early: (value: T) => boolean) => Promise<T>): T | null {
   const [held, setHeld] = useState<{ key: string; value: T } | null>(null);
+  // Set at commit: an effect's cleanup runs later, so `alive` alone still says true for a question
+  // the screen has already left.
+  const committed = useRef(key);
+  useLayoutEffect(() => {
+    committed.current = key;
+  }, [key]);
   useEffect(() => {
     let alive = true;
     const show = (value: T) => {
-      if (alive) setHeld({ key, value });
-      return alive;
+      const current = alive && committed.current === key;
+      if (current) setHeld({ key, value });
+      return current;
     };
     void ask(show).then(show);
     return () => {

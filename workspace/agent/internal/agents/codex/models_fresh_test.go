@@ -284,6 +284,35 @@ func TestLaunchDefaultsCheckJudgesEachNamedModel(t *testing.T) {
 	if body := launchAnswer(t, check); body.Model != "gpt-brand-new" || body.ModelCatalog != nil || body.ProjectModelCatalog == nil {
 		t.Fatalf("user model saved after the fetch = %+v / %s", body, verdict(body.ModelCatalog))
 	}
+	// The date is the read file's: a link moved to an older file while the CLI runs does not
+	// lend its date to the model read before.
+	cfg := codexConfigPath()
+	older := cfg + ".b"
+	writeTree(t, older, "model = 'gpt-gone'\n")
+	fetch(time.Now().Add(-time.Minute))
+	writeTree(t, cfg+".a", "model = 'gpt-brand-new'\n")
+	if err := os.Chtimes(older, time.Now().Add(-2*time.Minute), time.Now().Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cfg+".a", cfg); err != nil {
+		t.Fatal(err)
+	}
+	catalogCommand = func(context.Context) ([]byte, error) {
+		calls.Add(1)
+		_ = os.Remove(cfg)
+		if err := os.Symlink(older, cfg); err != nil {
+			return nil, err
+		}
+		return servesCache()
+	}
+	if body := launchAnswer(t, check); body.Model != "gpt-brand-new" || body.ModelCatalog != nil {
+		t.Fatalf("model read before the link moved = %+v / %s", body, verdict(body.ModelCatalog))
+	}
+	catalogCommand = func(context.Context) ([]byte, error) { calls.Add(1); return servesCache() }
+	_ = os.Remove(cfg)
 	user("gpt-gone")
 	fetch(time.Now())
 
