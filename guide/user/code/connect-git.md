@@ -89,7 +89,8 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 A session working on a repository of a connected server shows the merge request (GitLab, `!N`) or pull request (Gitea / Forgejo, `#N`) of its branch on its row: its state, the CI result of its head commit, a conflict, and a reviewer asking for changes. Clicking it opens the request on the server.
 
 - The token permissions above are enough.
-- Linking these requests to a session, `watch` on them and the **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) are GitHub and Bitbucket only for now.
+- An agent can `watch` these requests ([Route pull request feedback to sessions](../fleet/pr-feedback.md#gitlab-merge-requests-and-gitea-forgejo-pull-requests)).
+- Linking these requests to a session and the **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) are GitHub and Bitbucket only for now.
 
 ### A server with its own certificate
 

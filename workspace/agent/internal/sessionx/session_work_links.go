@@ -117,8 +117,8 @@ func linkURL(raw string) string {
 // which only package main wires.
 var linkRepoOf = repoForProvider
 
-// repoForProvider is the "owner/name" of dir's origin on provider's host, "" when the origin
-// is elsewhere or unreadable.
+// repoForProvider is the "owner/name" of dir's origin on provider's host ("<host>/<path>" for a
+// forge kind), "" when the origin is elsewhere or unreadable.
 func repoForProvider(dir, provider string) string {
 	if dir == "" {
 		return ""
@@ -132,6 +132,12 @@ func repoForProvider(dir, provider string) string {
 		return gitx.GitHubRepoOf(origin)
 	case "bitbucket":
 		return gitx.BitbucketRepoOf(origin)
+	case gitx.ForgeGitLab, gitx.ForgeGitea:
+		// "<host>/<path>": a forge's repository is named with its host, which the path alone
+		// cannot tell apart when two forges are connected.
+		if kind, host, repo := gitx.ForgeRepoOf(origin); kind == provider {
+			return host + "/" + repo
+		}
 	}
 	return ""
 }

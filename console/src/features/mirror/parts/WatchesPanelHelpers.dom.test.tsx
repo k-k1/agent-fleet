@@ -24,6 +24,31 @@ describe("safeWatchUrl", () => {
   });
 });
 
+describe("safeWatchUrl for a forge source", () => {
+  it("passes a MR / PR page of the source's kind on any https host, and nothing else", () => {
+    expect(safeWatchUrl("https://git.example:8443/forge/grp/sub/proj/-/merge_requests/7", "gitlab"))
+      .toBe("https://git.example:8443/forge/grp/sub/proj/-/merge_requests/7");
+    expect(safeWatchUrl("https://tea.example/own/demo/pulls/7", "gitea")).toBe("https://tea.example/own/demo/pulls/7");
+    for (const [bad, src] of [
+      ["https://tea.example/own/demo/pulls/7", "gitlab"],
+      ["https://git.example/grp/proj/-/merge_requests/7", "gitea"],
+      ["https://git.example/grp/proj/-/issues/7", "gitlab"],
+      ["http://git.example/grp/proj/-/merge_requests/7", "gitlab"],
+      ["https://u:p@git.example/grp/proj/-/merge_requests/7", "gitlab"],
+      ["https://git.example/grp/%2e%2e/proj/-/merge_requests/7", "gitlab"],
+      ["javascript:alert(1)", "gitea"],
+    ] as const) {
+      expect(safeWatchUrl(bad, src), bad).toBeUndefined();
+    }
+    // A forge page is not trusted under the github / bitbucket rule.
+    expect(safeWatchUrl("https://tea.example/own/demo/pulls/7", "github")).toBeUndefined();
+  });
+  it("shows a forge watch as a pull request", () => {
+    expect(sourceIcon("gitlab")).toBe("git-pull-request");
+    expect(sourceIcon("gitea")).toBe("git-pull-request");
+  });
+});
+
 describe("parseWatches", () => {
   it("keeps well-formed rows and drops the rest", () => {
     const got = parseWatches([
