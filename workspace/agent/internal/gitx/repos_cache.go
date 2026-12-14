@@ -1,13 +1,16 @@
 package gitx
 
 import (
+	"bufio"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,9 +39,9 @@ import (
 //
 // A fingerprint is taken BEFORE git runs and stored with the result, so a change that lands
 // while git is running makes the next call recompute instead of pinning an old answer.
-// Anything the fingerprint cannot model (conditional includes, an unresolved upstream, the
-// reftable ref backend) makes the copy uncacheable: it is computed live every time. When in
-// doubt, answer "recompute".
+// Anything the fingerprint cannot model (conditional includes, an unresolved upstream, a
+// symbolic ref, the reftable ref backend) makes the copy uncacheable: it is computed live every
+// time. When in doubt, answer "recompute".
 const (
 	// maxIntegrationAge is a belt for the integration result: ref changes are fingerprinted,
 	// so this only bounds a fingerprint blind spot.
@@ -86,9 +89,11 @@ func (a fileSig) equal(b fileSig) bool {
 // fingerprint is the list of files (paths) and their signatures. Paths are part of it: the
 // current branch or its upstream changing names the file to watch differently.
 type fingerprint struct {
-	paths          []string
-	sigs           []fileSig
-	mappedUpstream string // when Git supplied the upstream path, integration must confirm it
+	paths []string
+	sigs  []fileSig
+	// Neither of these is compared; integration checks Git's later answer against them.
+	headRef        string // the branch HEAD names, "" when detached
+	mappedUpstream string // the remote-tracking ref headRef maps to, when Git or the config says
 }
 
 func (f *fingerprint) add(path string) {
@@ -236,25 +241,31 @@ func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
 	return gitDir, commonDir, ok
 }
 
+// gitBlank is the white space Git's own parsers strip. strings.TrimSpace also takes
+// Unicode spaces, which are part of a ref or remote name.
+const gitBlank = " \t\r\n\v\f"
+
 // upstreamRef names the ref file a branch's ahead/behind is measured against, from the
 // repository config text. "" means "no upstream" (nothing to watch). ok=false means the
-// mapping cannot be inferred from the config text.
-func upstreamRef(config, branch string) (ref string, ok bool) {
+// mapping cannot be inferred from the config text. mapped means a fetch line of the remote
+// says Git will name ref as the upstream too.
+func upstreamRef(config, branch string) (ref string, mapped, ok bool) {
 	lower := strings.ToLower(config)
 	if strings.Contains(lower, "[include") || unsupportedConfigLayout(lower) {
-		return "", false
+		return "", false, false
 	}
 	var section, sub, remote, merge string
 	fetchOK := true
+	fetches := map[string]bool{}
 	for _, raw := range strings.Split(strings.TrimPrefix(config, "\ufeff"), "\n") {
-		line := strings.TrimSpace(raw)
+		line := strings.Trim(raw, gitBlank)
 		if strings.HasSuffix(line, `\`) || strings.ContainsRune(line, 0) {
-			return "", false
+			return "", false, false
 		}
 		if strings.HasPrefix(line, "[") {
 			header := configHeader.FindStringSubmatch(line)
 			if header == nil || strings.Contains(header[1], ".") || strings.Contains(header[2], `\`) {
-				return "", false
+				return "", false, false
 			}
 			section, sub = strings.ToLower(header[1]), header[2]
 			continue
@@ -264,16 +275,17 @@ func upstreamRef(config, branch string) (ref string, ok bool) {
 		switch {
 		case section == "branch" && sub == branch && k == "remote":
 			if remote, ok = simpleConfigValue(rawValue); !ok {
-				return "", false
+				return "", false, false
 			}
 		case section == "branch" && sub == branch && k == "merge":
 			if merge != "" { // Git uses the first merge entry for ahead/behind.
-				return "", false
+				return "", false, false
 			}
 			if merge, ok = simpleConfigValue(rawValue); !ok {
-				return "", false
+				return "", false, false
 			}
 		case section == "remote" && k == "fetch":
+			fetches[sub] = true
 			// Only the default mapping puts refs/heads/x of remote r at refs/remotes/r/x.
 			if v, ok := simpleConfigValue(rawValue); !ok || v != "+refs/heads/*:refs/remotes/"+sub+"/*" {
 				fetchOK = false
@@ -281,15 +293,15 @@ func upstreamRef(config, branch string) (ref string, ok bool) {
 		}
 	}
 	if remote == "" || merge == "" {
-		return "", true
+		return "", false, true
 	}
 	if !fetchOK || !strings.HasPrefix(merge, "refs/heads/") {
-		return "", false
+		return "", false, false
 	}
 	if remote == "." {
-		return merge, true
+		return merge, false, true
 	}
-	return "refs/remotes/" + remote + "/" + strings.TrimPrefix(merge, "refs/heads/"), true
+	return "refs/remotes/" + remote + "/" + strings.TrimPrefix(merge, "refs/heads/"), fetches[remote], true
 }
 
 // refsFingerprint covers everything `git status --branch` reads from the repository's
@@ -306,6 +318,11 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	fp.add(filepath.Join(dir, ".git"))
 	fp.add(filepath.Join(gitDir, "commondir"))
 	head := filepath.Join(gitDir, "HEAD")
+	// core.preferSymlinkRefs makes HEAD a link to the branch ref: reading through it
+	// looks like a detached commit, and the branch and its upstream would go unwatched.
+	if fi, err := os.Lstat(head); err != nil || !fi.Mode().IsRegular() {
+		return fp, false
+	}
 	fp.add(head)
 	if !fp.watchRegular(filepath.Join(gitDir, "index")) ||
 		!fp.watchRegular(filepath.Join(gitDir, "config.worktree")) ||
@@ -321,27 +338,31 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if !ok {
 		return fp, false
 	}
-	refName, symbolic := strings.CutPrefix(strings.TrimSpace(string(headBody)), "ref: ")
+	refName, symbolic := strings.CutPrefix(strings.Trim(string(headBody), gitBlank), "ref: ")
 	if !symbolic {
-		return fp, isFullSHA(strings.TrimSpace(string(headBody)))
+		return fp, isFullSHA(strings.Trim(string(headBody), gitBlank))
 	}
 	branch, isBranch := strings.CutPrefix(refName, "refs/heads/")
 	if !isBranch || branch == "" || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") {
 		return fp, false
 	}
+	fp.headRef = refName
 	refPath := filepath.Join(commonDir, filepath.FromSlash(refName))
-	if !fp.watchRegular(refPath) {
+	if !fp.watchDirectRef(refPath) {
 		return fp, false
 	}
 	if included || global.needsMapping {
-		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, true)
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, true)
 	}
-	up, good := upstreamRef(cfg, branch)
+	up, mapped, good := upstreamRef(cfg, branch)
 	if !good {
-		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, false)
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, false)
+	}
+	if mapped {
+		fp.mappedUpstream = up
 	}
 	if up != "" {
-		return fp, fp.watchRegular(filepath.Join(commonDir, filepath.FromSlash(up)))
+		return fp, fp.watchDirectRef(filepath.Join(commonDir, filepath.FromSlash(up)))
 	}
 	return fp, true
 }
@@ -360,10 +381,7 @@ func usesRepositoryGitPaths() bool {
 
 // mappedRefsFingerprint asks Git to resolve upstreams when includes or fetch refspecs
 // make the local config insufficient. Moving only the destination ref reuses the mapping.
-func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string, allowNoUpstream bool) (fingerprint, bool) {
-	if !directOrPackedRef(refPath) {
-		return fp, false
-	}
+func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName string, allowNoUpstream bool) (fingerprint, bool) {
 	if e == nil {
 		e = c.entry(dir)
 	}
@@ -371,7 +389,7 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
-		out, err := runEnv(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
+		out, err := refOutput(dir, global.statusEnv, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", refName)
 		release()
 		if err != nil || !global.configCurrent() {
 			return fp, false
@@ -389,14 +407,17 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	if mapping.ref == "" {
 		return fp, allowNoUpstream
 	}
-	// The named ref can be absent and created by a later fetch. A symbolic ref could
-	// move without that file changing, so keep those comparisons live.
 	if strings.HasPrefix(mapping.ref, "refs/remotes/") {
 		fp.mappedUpstream = mapping.ref
 	}
-	path := filepath.Join(commonDir, filepath.FromSlash(mapping.ref))
-	ok := fp.watchRegular(path) && directOrPackedRef(path)
-	return fp, ok
+	return fp, fp.watchDirectRef(filepath.Join(commonDir, filepath.FromSlash(mapping.ref)))
+}
+
+// watchDirectRef watches the ref file at path, which may be absent until a later fetch
+// or live in packed-refs. A symbolic ref moves with its target while its own file stays
+// the same, so it answers false and the comparison stays live.
+func (f *fingerprint) watchDirectRef(path string) bool {
+	return f.watchRegular(path) && directOrPackedRef(path)
 }
 
 func directOrPackedRef(path string) bool {
@@ -408,7 +429,49 @@ func directOrPackedRef(path string) bool {
 		return false
 	}
 	body, ok := readSmallRegular(path, 128)
-	return ok && isFullSHA(strings.TrimSpace(string(body)))
+	return ok && isFullSHA(strings.ToLower(strings.TrimSpace(string(body))))
+}
+
+// lacksRef reports whether ref did not exist when f was taken: f saw no loose file, and
+// the packed-refs it saw does not list it. Git is not asked, because it leaves a ref it
+// cannot read out of its listing and still exits 0. Any doubt answers false, including a
+// file that has changed since: it may only be away for a moment and come back unchanged.
+func (f fingerprint) lacksRef(commonDir, ref string) bool {
+	loose, watched := f.sig(filepath.Join(commonDir, filepath.FromSlash(ref)))
+	if !watched || loose.fi != nil {
+		return false
+	}
+	packedPath := filepath.Join(commonDir, "packed-refs")
+	packed, watched := f.sig(packedPath)
+	if !watched || packed.fi == nil {
+		return watched
+	}
+	file, err := os.OpenFile(packedPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	if fi, err := file.Stat(); err != nil || !(fileSig{fi: fi}).equal(packed) {
+		return false
+	}
+	lines := bufio.NewScanner(file)
+	for lines.Scan() {
+		// Split where Git does: one ASCII blank after the object ID. The rest is the name,
+		// which may hold Unicode spaces.
+		line := lines.Text()
+		if i := strings.IndexAny(line, " \t\r"); i >= 0 && line[i+1:] == ref {
+			return false
+		}
+	}
+	return lines.Err() == nil
+}
+
+func (f fingerprint) sig(path string) (fileSig, bool) {
+	i := slices.Index(f.paths, path)
+	if i < 0 {
+		return fileSig{}, false
+	}
+	return f.sigs[i], true
 }
 
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
@@ -706,18 +769,41 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 	}
 	release := c.gitSlot()
 	r, _ := worktreeIntegration(parentDir, dir, targetBranch, global.statusEnv)
+	cacheable := ok && r.Relation != "unknown" && targetConfirmed(r, parentDir, parFP, global.statusEnv)
 	release()
-	// Failure to resolve an upstream can look like a valid parent-HEAD comparison.
-	// When we asked Git for the mapping, only remember comparisons against that upstream.
-	confirmed := parFP.mappedUpstream == "" ||
-		(r.TargetUpstream && "refs/remotes/"+r.TargetBranch == parFP.mappedUpstream)
-	if ok && confirmed && r.Relation != "unknown" && global.configCurrent() {
+	if cacheable && global.configCurrent() {
 		e.integ.set(fp, r)
 		e.integKey = key
 	} else {
 		e.integ = slot[RepoIntegration]{val: r}
 	}
 	return r
+}
+
+// targetConfirmed reports whether r was measured against the target par's fingerprint
+// stands for. A failed upstream lookup looks like a valid parent-HEAD comparison, so that
+// one needs the parent's branch (none when detached) to have no remote-tracking upstream,
+// or one whose ref does not exist. Any Git or read error answers false.
+func targetConfirmed(r RepoIntegration, parentDir string, par fingerprint, env []string) bool {
+	if r.TargetUpstream {
+		return par.mappedUpstream == "" || "refs/remotes/"+r.TargetBranch == par.mappedUpstream
+	}
+	if par.headRef == "" {
+		return true
+	}
+	out, err := refOutput(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", par.headRef)
+	if err != nil {
+		return false
+	}
+	up, found := strings.CutPrefix(out, par.headRef+"\x00")
+	if !found || (par.mappedUpstream != "" && up != par.mappedUpstream) {
+		return false
+	}
+	if !strings.HasPrefix(up, "refs/remotes/") {
+		return true
+	}
+	_, commonDir, located := gitLocation(parentDir)
+	return located && par.lacksRef(commonDir, up)
 }
 
 // fillGitFacts fills the git-derived fields of repos[i] for every i in idx, in two phases:

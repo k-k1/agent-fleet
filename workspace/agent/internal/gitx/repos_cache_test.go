@@ -37,7 +37,7 @@ func gitShim(t *testing.T) (count func() int) {
 }
 
 // failGitMatching rejects a command before it reaches the Git shim or the real Git.
-func failGitMatching(t *testing.T, pattern string) (restore func()) {
+func failGitMatching(t *testing.T, pattern string, also ...string) (restore func()) {
 	t.Helper()
 	path := os.Getenv("PATH")
 	git, err := exec.LookPath("git")
@@ -47,12 +47,14 @@ func failGitMatching(t *testing.T, pattern string) (restore func()) {
 	shim := t.TempDir()
 	const script = `#!/bin/sh
 case "$*" in $AF_TEST_GIT_FAIL_GLOB) exit 1;; esac
+case "$*" in $AF_TEST_GIT_FAIL_ALSO) exit 1;; esac
 exec "$AF_TEST_NEXT_GIT" "$@"
 `
 	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AF_TEST_GIT_FAIL_GLOB", pattern)
+	t.Setenv("AF_TEST_GIT_FAIL_ALSO", strings.Join(also, ""))
 	t.Setenv("AF_TEST_NEXT_GIT", git)
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
 	return func() { t.Setenv("PATH", path) }
@@ -430,6 +432,429 @@ func TestRepoCacheRetriesFailedGitFacts(t *testing.T) {
 	})
 }
 
+// The clone's default fetch refspec: the upstream is read from the config text, so no Git
+// mapping is on hand to check a parent-HEAD comparison against.
+func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+
+	const lookup = "*rev-parse*--symbolic-full-name*"
+	for _, fault := range []struct {
+		name, pattern string
+		also          []string
+	}{
+		{name: "upstream name", pattern: lookup},
+		{name: "upstream commit", pattern: "*rev-parse*refs/remotes/origin/main*"},
+		{name: "name and confirmation", pattern: lookup, also: []string{"*for-each-ref*%(upstream)*"}},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			restore := failGitMatching(t, fault.pattern, fault.also...)
+			if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.Relation != "same" {
+				t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+			}
+			restore()
+			if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" {
+				t.Fatalf("integration did not recover on the next call: %+v", i)
+			}
+			before := count()
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm integration started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// onUpstreamLookup runs script just before Git resolves the parent's upstream, which is
+// after the fingerprint was taken. restore puts the plain PATH back.
+func onUpstreamLookup(t *testing.T, script string) (restore func()) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	body := "#!/bin/sh\ncase \"$*\" in *--symbolic-full-name*) " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("AF_TEST_NEXT_GIT", real)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+	return func() { t.Setenv("PATH", path) }
+}
+
+// A file that is away or unreadable for one lookup comes back with the signature it had,
+// so whatever was answered without it must not be remembered.
+func TestRepoCacheRetriesAfterAMomentaryFileFault(t *testing.T) {
+	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
+	for _, tc := range []struct {
+		name, fault string
+		// prepare sets the repository up and returns the file the fault hits and the
+		// upstream a healthy comparison names.
+		prepare func(t *testing.T, d, oid string) (file, upstream string)
+		heal    func(file string) error
+	}{
+		{"unreadable loose ref", `chmod 000 "$AF_TEST_FILE"`, func(t *testing.T, d, oid string) (string, string) {
+			return looseRef(t, d, "origin/main", oid), "origin/main"
+		}, func(file string) error { return os.Chmod(file, 0o644) }},
+		{"loose ref away", away, func(t *testing.T, d, oid string) (string, string) {
+			mustGit(t, d, "update-ref", "-d", "refs/remotes/origin/main")
+			return looseRef(t, d, "origin/main", oid), "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"include that maps the upstream away", away, func(t *testing.T, d, oid string) (string, string) {
+			file := filepath.Join(d, ".git", "settings", "tracking.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "[remote \"origin\"]\n\tfetch = +refs/heads/main:refs/remotes/origin/custom\n")
+			config := filepath.Join(d, ".git", "config")
+			body, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, config, "[include]\n\tpath = settings/tracking.cfg\n"+string(body))
+			looseRef(t, d, "origin/custom", oid)
+			return file, "origin/custom"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"include that sets the upstream away", away, func(t *testing.T, d, _ string) (string, string) {
+			file := filepath.Join(d, ".git", "settings", "tracking.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+			mustGit(t, d, "config", "--remove-section", "branch.main")
+			mustGit(t, d, "config", "include.path", "settings/tracking.cfg")
+			return file, "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"config behind a link away", away, func(t *testing.T, d, _ string) (string, string) {
+			config := filepath.Join(d, ".git", "config")
+			file := filepath.Join(d, ".git", "settings", "local.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(config, file); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("settings/local.cfg", config); err != nil {
+				t.Fatal(err)
+			}
+			return file, "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.fault != away && os.Getuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			oid, err := runEnv(d, nil, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, upstream := tc.prepare(t, d, oid)
+			t.Setenv("AF_TEST_FILE", file)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			restore := onUpstreamLookup(t, tc.fault)
+			if i := c.integration(wt, d, "main", f.global); i.TargetBranch == upstream {
+				t.Fatalf("the fault did not change the comparison: %+v", i)
+			}
+			restore()
+			if err := tc.heal(file); err != nil {
+				t.Fatal(err)
+			}
+			if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != upstream {
+				t.Errorf("integration did not recover: %+v", i)
+			}
+		})
+	}
+}
+
+// looseRef writes refs/remotes/<name> as its own file and returns the path.
+func looseRef(t *testing.T, d, name, oid string) string {
+	t.Helper()
+	ref := filepath.Join(d, ".git", "refs", "remotes", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, oid+"\n")
+	return ref
+}
+
+func TestFingerprintLacksRef(t *testing.T) {
+	const ref = "refs/remotes/origin/main"
+	loose := filepath.FromSlash(ref)
+	sha := strings.Repeat("a", 40)
+	listed := map[string]string{"packed-refs": "# pack-refs\n" + sha + " " + ref + "\n"}
+	unlisted := map[string]string{"packed-refs": sha + " " + ref + "2\n"}
+	nbsp := ref + "\u00a0branch"
+	spaced := map[string]string{"packed-refs": sha + " " + nbsp + "\n"}
+	for _, tc := range []struct {
+		name  string
+		ref   string // ref when empty
+		files map[string]string
+		after func(dir string) error // what happens once the fingerprint is taken
+		want  bool
+	}{
+		{name: "packed, Unicode space in the name", ref: nbsp, files: spaced},
+		{name: "only a longer name with a Unicode space", files: spaced, want: true},
+		{name: "nothing", want: true},
+		{name: "another packed ref", files: unlisted, want: true},
+		{name: "loose", files: map[string]string{loose: sha}},
+		{name: "packed", files: listed},
+		{name: "packed, tab separated", files: map[string]string{"packed-refs": sha + "\t" + ref + "\n"}},
+		{name: "loose ref gone since", files: map[string]string{loose: sha}, after: func(dir string) error {
+			return os.Remove(filepath.Join(dir, loose))
+		}},
+		{name: "packed-refs gone since", files: listed, after: func(dir string) error {
+			return os.Remove(filepath.Join(dir, "packed-refs"))
+		}},
+		{name: "packed-refs replaced since", files: listed, after: func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "packed-refs"), nil, 0o644)
+		}},
+		{name: "packed-refs unreadable", files: unlisted, after: func(dir string) error {
+			if os.Getuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			return os.Chmod(filepath.Join(dir, "packed-refs"), 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				p := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, p, body)
+			}
+			name := ref
+			if tc.ref != "" {
+				name = tc.ref
+			}
+			var fp fingerprint
+			fp.add(filepath.Join(dir, filepath.FromSlash(name)))
+			fp.add(filepath.Join(dir, "packed-refs"))
+			if tc.after != nil {
+				if err := tc.after(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := fp.lacksRef(dir, name); got != tc.want {
+				t.Errorf("lacksRef = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if (fingerprint{}).lacksRef(t.TempDir(), ref) {
+		t.Error("a ref the fingerprint never watched was reported missing")
+	}
+}
+
+// Git reads an upper-case object ID in a loose ref as a direct ref.
+func TestRepoCacheWarmCallWithUpperCaseRef(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	oid, err := runEnv(f.copyDir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := filepath.Join(f.copyDir, ".git", "refs", "remotes", "origin", "main")
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, strings.ToUpper(oid)+"\n")
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+	c.inspect(f.copyDir, f.global)
+	before := count()
+	c.inspect(f.copyDir, f.global)
+	if n := count() - before; n != 0 {
+		t.Errorf("warm status started %d Git processes, want 0", n)
+	}
+}
+
+// A comparison against the parent's HEAD that is the right answer stays cached.
+func TestRepoCacheRemembersExpectedHeadComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup []string
+	}{
+		{"upstream ref is gone", []string{"update-ref", "-d", "refs/remotes/origin/main"}},
+		{"no upstream", []string{"branch", "--unset-upstream"}},
+		{"local upstream", []string{"branch", "--set-upstream-to=temp/wt"}},
+		{"detached parent", []string{"checkout", "--detach"}},
+		{"remote without a fetch line", []string{"config", "--unset", "remote.origin.fetch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			mustGit(t, d, tc.setup...)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.Relation != "same" {
+				t.Fatalf("expected the parent HEAD comparison, got %+v", i)
+			}
+			before := count()
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm integration started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// Git allows a Unicode space in a ref or remote name, also as its last character, where
+// trimming it would name the neighbour that lacks it.
+func TestRepoCacheKeepsUnicodeSpacesInNames(t *testing.T) {
+	const nbsp = "\u00a0"
+	// upstream "" means the named ref does not exist: the comparison is with the parent's HEAD.
+	for _, tc := range []struct {
+		name, upstream string
+		setup          func(t *testing.T, d, other string)
+	}{
+		// An include makes the cache ask Git for the mapping instead of reading it.
+		{"mapped upstream branch", "origin/review" + nbsp, func(t *testing.T, d, other string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review", "HEAD")
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review"+nbsp, other)
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/review"+nbsp)
+			mustGit(t, d, "config", "include.path", "none.cfg")
+		}},
+		{"mapped upstream that is gone", "", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/gone"+nbsp)
+			mustGit(t, d, "config", "include.path", "none.cfg")
+		}},
+		{"upstream branch", "origin/review" + nbsp, func(t *testing.T, d, other string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review", "HEAD")
+			mustGit(t, d, "update-ref", "refs/remotes/origin/review"+nbsp, other)
+			mustGit(t, d, "config", "branch.main.merge", "refs/heads/review"+nbsp)
+		}},
+		{"remote", "origin" + nbsp + "/main", func(t *testing.T, d, other string) {
+			mustGit(t, d, "remote", "add", "origin"+nbsp, d)
+			mustGit(t, d, "update-ref", "refs/remotes/origin"+nbsp+"/main", other)
+			mustGit(t, d, "config", "branch.main.remote", "origin"+nbsp)
+		}},
+		{"checked-out branch", "origin/topic", func(t *testing.T, d, other string) {
+			mustGit(t, d, "checkout", "-b", "main"+nbsp)
+			mustGit(t, d, "update-ref", "refs/remotes/origin/topic", other)
+			mustGit(t, d, "config", "branch.main"+nbsp+".remote", "origin")
+			mustGit(t, d, "config", "branch.main"+nbsp+".merge", "refs/heads/topic")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			other, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+				"commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, d, other)
+			WorkingCopyID(d)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			c.inspect(d, f.global)
+			i := c.integration(wt, d, "main", f.global)
+			if tc.upstream == "" {
+				if i.TargetUpstream || i.Relation != "same" {
+					t.Fatalf("integration = %+v, want the parent HEAD comparison", i)
+				}
+			} else if i.TargetBranch != tc.upstream || i.TargetUnique != 1 {
+				t.Fatalf("integration = %+v, want 1 commit behind %q", i, tc.upstream)
+			}
+			before := count()
+			c.inspect(d, f.global)
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm list started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// Moving the target of a symbolic ref leaves the ref file the cache would watch unchanged.
+func TestRepoCacheFollowsSymbolicRefTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, d, first string)
+		moved string // the ref only the symbolic one points at
+		// what moving it changes: the parent's status, the worktree's comparison, or both
+		status, integ bool
+	}{
+		{"upstream", func(t *testing.T, d, first string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/target", first)
+			mustGit(t, d, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/target")
+		}, "refs/remotes/origin/target", true, true},
+		{"symlink HEAD", func(t *testing.T, d, _ string) {
+			head := filepath.Join(d, ".git", "HEAD")
+			if err := os.Remove(head); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("refs/heads/main", head); err != nil {
+				t.Fatal(err)
+			}
+		}, "refs/remotes/origin/main", true, true},
+		{"tracking branch", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+			mustGit(t, d, "symbolic-ref", "HEAD", "refs/heads/alias")
+			mustGit(t, d, "config", "branch.alias.remote", "origin")
+			mustGit(t, d, "config", "branch.alias.merge", "refs/heads/main")
+		}, "refs/heads/main", true, false},
+		{"branch without its own upstream", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+			mustGit(t, d, "symbolic-ref", "HEAD", "refs/heads/alias")
+		}, "refs/heads/main", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			d := f.copyDir
+			first, err := runEnv(d, nil, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+				"commit-tree", "-p", first, "-m", "second", "HEAD^{tree}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			tc.setup(t, d, first)
+			WorkingCopyID(d)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			before, _ := c.inspect(d, f.global)
+			beforeInteg := c.integration(wt, d, "main", f.global)
+
+			mustGit(t, d, "update-ref", tc.moved, second)
+			want, err := GitStatus(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed := want.Ahead != before.Ahead || want.Behind != before.Behind; changed != tc.status {
+				t.Fatalf("moving %s: status changed = %t, want %t: %+v", tc.moved, changed, tc.status, want)
+			}
+			if got, _ := c.inspect(d, f.global); got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+			wantInteg := GitWorktreeIntegration(d, wt, "main")
+			if changed := wantInteg != beforeInteg; changed != tc.integ {
+				t.Fatalf("moving %s: integration changed = %t, want %t: %+v", tc.moved, changed, tc.integ, wantInteg)
+			}
+			if got := c.integration(wt, d, "main", f.global); got != wantInteg {
+				t.Errorf("integration = %+v, want %+v", got, wantInteg)
+			}
+		})
+	}
+}
+
 func TestRepoCacheIsBounded(t *testing.T) {
 	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 1)}
 	for i := 0; i < maxCacheEntries+50; i++ {
@@ -461,7 +886,7 @@ func TestUpstreamRef(t *testing.T) {
 		{"inline comments", "[branch \"main\"] # comment\n\tremote = \"origin\" # remote\n\tmerge = refs/heads/main ; head\n", "main", "refs/remotes/origin/main", true},
 	}
 	for _, c := range cases {
-		got, ok := upstreamRef(c.cfg, c.branch)
+		got, _, ok := upstreamRef(c.cfg, c.branch)
 		if got != c.want || ok != c.ok {
 			t.Errorf("%s: upstreamRef = %q,%v want %q,%v", c.name, got, ok, c.want, c.ok)
 		}
