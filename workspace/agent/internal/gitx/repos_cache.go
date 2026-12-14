@@ -179,9 +179,9 @@ const maxWatchedLinks = 64
 // waysTo lists the links and directories on the way to paths. ok=false when something may
 // have been left out: a partial list would let that one be swapped unseen.
 //
-// sharedLinkCap counts maxWatchedLinks over all the paths together, not per path. An upstream
-// mapping is kept for minutes and takes that stricter bound; under it a status, cached
-// without a mapping on a detached HEAD, would be read again on every listing.
+// sharedLinkCap counts maxWatchedLinks over all the paths together, not per path. Only the
+// upstream mapping takes that stricter bound: under it the other answers, cached without a
+// mapping on a detached HEAD, would be read again on every listing.
 func waysTo(paths []string, sharedLinkCap bool) (w waySigs, ok bool) {
 	w.sigs = map[string]fileSig{}
 	for _, p := range paths {
@@ -291,9 +291,6 @@ func (g gitGlobals) done() {
 		g.releaseSnapshot()
 	}
 }
-
-// configCurrent checks that Git ran with the config whose include graph we read.
-func (g gitGlobals) configCurrent() bool { return g.fp.current() }
 
 // globalConfigPaths reads the global git configs once per request. The caller must call done
 // on the result after its last git has run. url.<base>.insteadOf
@@ -748,9 +745,13 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 	identFP, identOK := identFingerprint(dir, global)
 	if !identOK || !e.ident.fresh(identFP, maxIdentAge) {
 		release := c.gitSlot()
+		var held func() bool
+		if identOK {
+			held = identFP.hold(false)
+		}
 		id, complete := computeIdent(dir, global.statusEnv)
 		release()
-		if identOK && complete && global.configCurrent() {
+		if complete && held != nil && held() {
 			e.ident.set(identFP, id)
 		} else {
 			e.ident = slot[repoIdent]{val: id}
@@ -918,10 +919,14 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 		return e.integ.val
 	}
 	release := c.gitSlot()
+	var held func() bool
+	if ok {
+		held = fp.hold(false)
+	}
 	r, _ := worktreeIntegration(parentDir, dir, targetBranch, global.statusEnv)
-	cacheable := ok && r.Relation != "unknown" && targetConfirmed(r, parentDir, parFP, global.statusEnv)
+	cacheable := held != nil && r.Relation != "unknown" && targetConfirmed(r, parentDir, parFP, global.statusEnv)
 	release()
-	if cacheable && global.configCurrent() {
+	if cacheable && held() {
 		e.integ.set(fp, r)
 		e.integKey = key
 	} else {

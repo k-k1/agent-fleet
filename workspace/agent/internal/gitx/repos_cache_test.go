@@ -724,11 +724,67 @@ func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
 	}
 }
 
-// A status read while an include was away says "no upstream", so 0 ahead and behind, and must
-// not be kept under the signatures of the healthy files.
-func TestRepoCacheForgetsAStatusReadWithoutItsInclude(t *testing.T) {
+// declareInclude appends an include of file to the git config at config. The path is quoted:
+// `git config` writes one with spaces bare, which the fingerprint does not follow, and the
+// temp directory may hold spaces.
+func declareInclude(t *testing.T, config, file string) {
+	t.Helper()
+	body, err := os.ReadFile(config)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	writeFile(t, config, string(body)+"[include]\n\tpath = \""+file+"\"\n")
+}
+
+// Git reads a config include that is not there as empty and exits 0. Whatever was read during
+// such a moment must not be kept under the signatures of the healthy files.
+func TestRepoCacheForgetsAnAnswerReadWithoutItsInclude(t *testing.T) {
 	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
 	const back = away + `; "$AF_TEST_NEXT_GIT" "$@"; rc=$?; mv "$AF_TEST_FILE.away" "$AF_TEST_FILE"; exit $rc`
+	// A site is one remembered answer. read reports it, healthy says whether it is the one
+	// Git gives with the include in place.
+	type site struct {
+		name, include, lookup string
+		// prepare makes the answer depend on the include and returns the reader.
+		prepare func(t *testing.T, f *cacheFixture) (read func(c *repoCache) (answer string, healthy bool))
+	}
+	sites := []site{
+		{name: "status", lookup: "*--porcelain=v2*",
+			include: "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n",
+			prepare: func(t *testing.T, f *cacheFixture) func(*repoCache) (string, bool) {
+				d := f.copyDir
+				mustGit(t, d, "config", "--remove-section", "branch.main")
+				mustGit(t, d, "update-ref", "refs/remotes/origin/main", childCommit(t, d))
+				return func(c *repoCache) (string, bool) {
+					st, _ := c.inspect(d, f.global)
+					return fmt.Sprintf("status %+v", st), st.Behind == 1
+				}
+			}},
+		{name: "identity", lookup: "*get-url*",
+			include: "[remote \"origin\"]\n\turl = https://github.com/acme/widgets.git\n",
+			prepare: func(t *testing.T, f *cacheFixture) func(*repoCache) (string, bool) {
+				d := f.copyDir
+				mustGit(t, d, "config", "--unset", "remote.origin.url")
+				return func(c *repoCache) (string, bool) {
+					_, id := c.inspect(d, f.global)
+					return fmt.Sprintf("identity %+v", id), id.remotePath == "acme/widgets"
+				}
+			}},
+		// The include makes the parent track its own branch, so the comparison is with the
+		// parent's HEAD. Without it Git names origin/main, and the mapping, which holds no
+		// remote-tracking ref, has nothing to refuse that with.
+		{name: "integration", lookup: "*--symbolic-full-name*",
+			include: "[branch \"main\"]\n\tremote = .\n",
+			prepare: func(t *testing.T, f *cacheFixture) func(*repoCache) (string, bool) {
+				d := f.copyDir
+				wt := filepath.Join(filepath.Dir(d), "copy@wt")
+				mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+				return func(c *repoCache) (string, bool) {
+					i := c.integration(wt, d, "main", f.global)
+					return fmt.Sprintf("integration %+v", i), !i.TargetUpstream && i.TargetBranch == "main"
+				}
+			}},
+	}
 	for _, tc := range []struct {
 		name, fault   string
 		global, stays bool // where the include is declared; whether it is still away afterwards
@@ -747,63 +803,71 @@ func TestRepoCacheForgetsAStatusReadWithoutItsInclude(t *testing.T) {
 		{name: "directory of the local include", fault: back,
 			declared: "real/tracking.cfg", swapped: "real"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			count := gitShim(t)
-			f := newCacheFixture(t)
-			d := f.copyDir
-			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
-				t.Fatal(err)
+		for _, at := range sites {
+			// A global include is read before the repository config, which names the
+			// parent's remote itself: the include cannot change the comparison.
+			if tc.global && at.name == "integration" {
+				continue
 			}
-			writeFile(t, filepath.Join(dir, "real", "tracking.cfg"), "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
-			if name, target, ok := strings.Cut(tc.link, ">"); ok {
-				if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Run(at.name+"/"+tc.name, func(t *testing.T) {
+				count := gitShim(t)
+				f := newCacheFixture(t)
+				d := f.copyDir
+				dir := t.TempDir()
+				if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
 					t.Fatal(err)
 				}
-			}
-			declared, swapped := filepath.Join(dir, tc.declared), filepath.Join(dir, tc.swapped)
-			mustGit(t, d, "config", "--remove-section", "branch.main")
-			if tc.global {
-				writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+declared+"\n")
-				f.global = globalConfigPaths()
-			} else {
-				mustGit(t, d, "config", "include.path", declared)
-			}
-			mustGit(t, d, "update-ref", "refs/remotes/origin/main", childCommit(t, d))
-			t.Setenv("AF_TEST_FILE", swapped)
-			c := newTestCache()
-			restore := onGitCall(t, "*--porcelain=v2*", tc.fault)
-			if st, _ := c.inspect(d, f.global); st.Behind != 0 {
-				t.Fatalf("the fault did not change the status: %+v", st)
-			}
-			restore()
-			if tc.stays {
-				if err := os.Rename(swapped+".away", swapped); err != nil {
-					t.Fatal(err)
+				writeFile(t, filepath.Join(dir, "real", "tracking.cfg"), at.include)
+				if name, target, ok := strings.Cut(tc.link, ">"); ok {
+					if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if tc.global {
-				f.global = globalConfigPaths() // the next request
-			}
-			if st, _ := c.inspect(d, f.global); st.Behind != 1 {
-				t.Errorf("status with the include back = %+v, want 1 commit behind", st)
-			}
-			before := count()
-			c.inspect(d, f.global)
-			if n := count() - before; n != 0 {
-				t.Errorf("warm status started %d Git processes, want 0", n)
-			}
-		})
+				declared, swapped := filepath.Join(dir, tc.declared), filepath.Join(dir, tc.swapped)
+				read := at.prepare(t, f)
+				if tc.global {
+					declareInclude(t, os.Getenv("GIT_CONFIG_GLOBAL"), declared)
+					f.global = globalConfigPaths()
+				} else {
+					declareInclude(t, filepath.Join(d, ".git", "config"), declared)
+				}
+				t.Setenv("AF_TEST_FILE", swapped)
+				c := newTestCache()
+				restore := onGitCall(t, at.lookup, tc.fault)
+				if answer, healthy := read(c); healthy {
+					t.Fatalf("the fault did not change the answer: %s", answer)
+				}
+				restore()
+				if tc.stays {
+					if err := os.Rename(swapped+".away", swapped); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.global {
+					f.global = globalConfigPaths() // the next request
+				}
+				if answer, healthy := read(c); !healthy {
+					t.Errorf("answer with the include back: %s", answer)
+				}
+				before := count()
+				read(c)
+				if n := count() - before; n != 0 {
+					t.Errorf("warm read started %d Git processes, want 0", n)
+				}
+			})
+		}
 	}
 }
 
-// A config with many includes behind links is unusual but readable, and its status must stay
-// cached. HEAD is detached, so no upstream mapping is looked up first.
-func TestRepoCacheKeepsAStatusBehindManyLinks(t *testing.T) {
+// A config with many includes behind links is unusual but readable, and its answers must stay
+// cached. Both HEADs are detached, so no upstream mapping is looked up first.
+func TestRepoCacheKeepsAnswersBehindManyLinks(t *testing.T) {
 	count := gitShim(t)
 	f := newCacheFixture(t)
 	d := f.copyDir
 	mustGit(t, d, "checkout", "--detach")
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "--detach", wt)
 	dir := t.TempDir()
 	for i := range maxGitConfigFiles - 10 {
 		target := filepath.Join(dir, fmt.Sprintf("%d.cfg", i))
@@ -815,14 +879,20 @@ func TestRepoCacheKeepsAStatusBehindManyLinks(t *testing.T) {
 			}
 			target = link
 		}
-		mustGit(t, d, "config", "--add", "include.path", target)
+		declareInclude(t, filepath.Join(d, ".git", "config"), target)
 	}
 	c := newTestCache()
 	c.inspect(d, f.global)
 	before := count()
 	c.inspect(d, f.global)
 	if n := count() - before; n != 0 {
-		t.Errorf("warm status started %d Git processes, want 0", n)
+		t.Errorf("warm inspect started %d Git processes, want 0", n)
+	}
+	c.integration(wt, d, "main", f.global)
+	before = count()
+	c.integration(wt, d, "main", f.global)
+	if n := count() - before; n != 0 {
+		t.Errorf("warm integration started %d Git processes, want 0", n)
 	}
 }
 
@@ -838,14 +908,24 @@ func TestRepoCacheKeepsAnswersWhenEntriesAppearOnTheWay(t *testing.T) {
 	file := filepath.Join(dir, "real", "tracking.cfg")
 	writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
 	mustGit(t, d, "config", "--remove-section", "branch.main")
-	mustGit(t, d, "config", "include.path", file)
+	declareInclude(t, filepath.Join(d, ".git", "config"), file)
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
 	t.Setenv("AF_TEST_DIR", dir)
-	onGitCall(t, "*--porcelain=v2*|*for-each-ref*'%(upstream)'*",
-		`n="$AF_TEST_DIR/real/beside.$$"; : >"$n"; : >"$AF_TEST_DIR/beside.$$"; : >"$AF_TEST_DIR/real/gone.$$"; rm "$AF_TEST_DIR/real/gone.$$"`)
+	lookups := []string{"--porcelain=v2", "%(upstream)", "get-url", "--symbolic-full-name"}
+	onGitCall(t, "*--porcelain=v2*|*for-each-ref*'%(upstream)'*|*get-url*|*--symbolic-full-name*",
+		`printf '%s\n' "$*" >>"$AF_TEST_DIR/ran"; : >"$AF_TEST_DIR/real/beside.$$"; : >"$AF_TEST_DIR/beside.$$"; : >"$AF_TEST_DIR/real/gone.$$"; rm "$AF_TEST_DIR/real/gone.$$"`)
 	c := newTestCache()
 	c.inspect(d, f.global)
-	if beside, err := filepath.Glob(filepath.Join(dir, "beside.*")); err != nil || len(beside) < 2 {
-		t.Fatalf("the fault did not run for both lookups: %v (%v)", beside, err)
+	c.integration(wt, d, "main", f.global)
+	ran, err := os.ReadFile(filepath.Join(dir, "ran"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lookup := range lookups {
+		if !strings.Contains(string(ran), lookup) {
+			t.Fatalf("the fault did not run for %s:\n%s", lookup, ran)
+		}
 	}
 	e := c.entry(d)
 	if !e.mappedUpstream.valid {
@@ -853,6 +933,12 @@ func TestRepoCacheKeepsAnswersWhenEntriesAppearOnTheWay(t *testing.T) {
 	}
 	if !e.status.valid {
 		t.Error("the status was not kept")
+	}
+	if !e.ident.valid {
+		t.Error("the identity was not kept")
+	}
+	if !c.entry(wt).integ.valid {
+		t.Error("the integration was not kept")
 	}
 }
 

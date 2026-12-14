@@ -108,6 +108,9 @@ func TestSnapshotIdentNotCachedAcrossAnEdit(t *testing.T) {
 	if _, id := c.inspect(dir, g); id.provider != "gitlab" {
 		t.Fatalf("old snapshot should answer gitlab, got %q", id.provider)
 	}
+	if c.entry(dir).ident.valid {
+		t.Error("an identity read across an edit of the global config was kept")
+	}
 	g2 := globalConfigPaths()
 	defer g2.done()
 	if _, id := c.inspect(dir, g2); id.provider != "github" {
@@ -116,8 +119,8 @@ func TestSnapshotIdentNotCachedAcrossAnEdit(t *testing.T) {
 }
 
 // The global config here is one the fingerprint can follow (insteadOf, no [branch]), so the
-// integration slot is cacheable and only the configCurrent guard keeps a result computed
-// from the old snapshot out of it.
+// integration slot is cacheable and only the check of the fingerprinted files keeps a result
+// computed from the old snapshot out of it.
 func TestSnapshotIntegrationNotCachedAcrossAnEdit(t *testing.T) {
 	home := isolateGlobalConfig(t)
 	parent, wt := noUpstreamClone(t)
