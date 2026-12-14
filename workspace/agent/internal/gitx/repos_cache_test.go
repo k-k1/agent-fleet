@@ -469,77 +469,144 @@ func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
 	}
 }
 
-// Git drops an unreadable loose ref from its listing and exits 0, and the file's signature
-// is the same once it can be read again.
-func TestRepoCacheRetriesUnreadableUpstreamRef(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root reads a mode 000 file")
-	}
-	f := newCacheFixture(t)
-	d := f.copyDir
-	wt := filepath.Join(filepath.Dir(d), "copy@wt")
-	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
-	oid, err := runEnv(d, nil, "rev-parse", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := filepath.Join(d, ".git", "refs", "remotes", "origin", "main")
-	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, ref, oid+"\n")
+// onUpstreamLookup runs script just before Git resolves the parent's upstream, which is
+// after the fingerprint was taken. restore puts the plain PATH back.
+func onUpstreamLookup(t *testing.T, script string) (restore func()) {
+	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim := t.TempDir()
-	const script = `#!/bin/sh
-case "$*" in *--symbolic-full-name*) chmod 000 "$AF_TEST_REF";; esac
-exec "$AF_TEST_NEXT_GIT" "$@"
-`
-	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+	body := "#!/bin/sh\ncase \"$*\" in *--symbolic-full-name*) " + script + ";; esac\nexec \"$AF_TEST_NEXT_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("PATH")
-	t.Setenv("AF_TEST_REF", ref)
 	t.Setenv("AF_TEST_NEXT_GIT", real)
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
-	t.Cleanup(func() { _ = os.Chmod(ref, 0o644) })
+	return func() { t.Setenv("PATH", path) }
+}
 
-	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
-	if i := c.integration(wt, d, "main", f.global); i.TargetUpstream {
-		t.Fatalf("expected the parent HEAD fallback, got %+v", i)
-	}
-	t.Setenv("PATH", path)
-	if err := os.Chmod(ref, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream {
-		t.Errorf("integration did not recover once the ref was readable: %+v", i)
+// A file that is away or unreadable for one lookup comes back with the signature it had,
+// so whatever was answered without it must not be remembered.
+func TestRepoCacheRetriesAfterAMomentaryFileFault(t *testing.T) {
+	const away = `mv "$AF_TEST_FILE" "$AF_TEST_FILE.away"`
+	for _, tc := range []struct {
+		name, fault string
+		// prepare sets the repository up and returns the file the fault hits and the
+		// upstream a healthy comparison names.
+		prepare func(t *testing.T, d, oid string) (file, upstream string)
+		heal    func(file string) error
+	}{
+		{"unreadable loose ref", `chmod 000 "$AF_TEST_FILE"`, func(t *testing.T, d, oid string) (string, string) {
+			return looseRef(t, d, "origin/main", oid), "origin/main"
+		}, func(file string) error { return os.Chmod(file, 0o644) }},
+		{"loose ref away", away, func(t *testing.T, d, oid string) (string, string) {
+			mustGit(t, d, "update-ref", "-d", "refs/remotes/origin/main")
+			return looseRef(t, d, "origin/main", oid), "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"include that maps the upstream away", away, func(t *testing.T, d, oid string) (string, string) {
+			file := filepath.Join(d, ".git", "settings", "tracking.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "[remote \"origin\"]\n\tfetch = +refs/heads/main:refs/remotes/origin/custom\n")
+			config := filepath.Join(d, ".git", "config")
+			body, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, config, "[include]\n\tpath = settings/tracking.cfg\n"+string(body))
+			looseRef(t, d, "origin/custom", oid)
+			return file, "origin/custom"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+		{"include that sets the upstream away", away, func(t *testing.T, d, _ string) (string, string) {
+			file := filepath.Join(d, ".git", "settings", "tracking.cfg")
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+			mustGit(t, d, "config", "--remove-section", "branch.main")
+			mustGit(t, d, "config", "include.path", "settings/tracking.cfg")
+			return file, "origin/main"
+		}, func(file string) error { return os.Rename(file+".away", file) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			oid, err := runEnv(d, nil, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, upstream := tc.prepare(t, d, oid)
+			t.Setenv("AF_TEST_FILE", file)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			restore := onUpstreamLookup(t, tc.fault)
+			if i := c.integration(wt, d, "main", f.global); i.TargetBranch == upstream {
+				t.Fatalf("the fault did not change the comparison: %+v", i)
+			}
+			restore()
+			if err := tc.heal(file); err != nil {
+				t.Fatal(err)
+			}
+			if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != upstream {
+				t.Errorf("integration did not recover: %+v", i)
+			}
+		})
 	}
 }
 
-func TestRefMissing(t *testing.T) {
+// looseRef writes refs/remotes/<name> as its own file and returns the path.
+func looseRef(t *testing.T, d, name, oid string) string {
+	t.Helper()
+	ref := filepath.Join(d, ".git", "refs", "remotes", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, oid+"\n")
+	return ref
+}
+
+func TestFingerprintLacksRef(t *testing.T) {
 	const ref = "refs/remotes/origin/main"
 	loose := filepath.FromSlash(ref)
 	sha := strings.Repeat("a", 40)
+	listed := map[string]string{"packed-refs": "# pack-refs\n" + sha + " " + ref + "\n"}
+	unlisted := map[string]string{"packed-refs": sha + " " + ref + "2\n"}
 	for _, tc := range []struct {
-		name       string
-		files      map[string]string
-		unreadable string
-		want       bool
+		name  string
+		files map[string]string
+		after func(dir string) error // what happens once the fingerprint is taken
+		want  bool
 	}{
 		{name: "nothing", want: true},
+		{name: "another packed ref", files: unlisted, want: true},
 		{name: "loose", files: map[string]string{loose: sha}},
-		{name: "packed", files: map[string]string{"packed-refs": "# pack-refs\n" + sha + " " + ref + "\n"}},
-		{name: "another packed ref", files: map[string]string{"packed-refs": sha + " " + ref + "2\n"}, want: true},
-		{name: "unreadable packed-refs", files: map[string]string{"packed-refs": ""}, unreadable: "packed-refs"},
-		{name: "unreadable directory", files: map[string]string{loose: sha}, unreadable: filepath.Dir(loose)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.unreadable != "" && os.Getuid() == 0 {
+		{name: "packed", files: listed},
+		{name: "packed, tab separated", files: map[string]string{"packed-refs": sha + "\t" + ref + "\n"}},
+		{name: "loose ref gone since", files: map[string]string{loose: sha}, after: func(dir string) error {
+			return os.Remove(filepath.Join(dir, loose))
+		}},
+		{name: "packed-refs gone since", files: listed, after: func(dir string) error {
+			return os.Remove(filepath.Join(dir, "packed-refs"))
+		}},
+		{name: "packed-refs replaced since", files: listed, after: func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "packed-refs"), nil, 0o644)
+		}},
+		{name: "packed-refs unreadable", files: unlisted, after: func(dir string) error {
+			if os.Getuid() == 0 {
 				t.Skip("root reads a mode 000 file")
 			}
+			return os.Chmod(filepath.Join(dir, "packed-refs"), 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, body := range tc.files {
 				p := filepath.Join(dir, name)
@@ -548,17 +615,21 @@ func TestRefMissing(t *testing.T) {
 				}
 				writeFile(t, p, body)
 			}
-			if tc.unreadable != "" {
-				p := filepath.Join(dir, tc.unreadable)
-				if err := os.Chmod(p, 0); err != nil {
+			var fp fingerprint
+			fp.add(filepath.Join(dir, loose))
+			fp.add(filepath.Join(dir, "packed-refs"))
+			if tc.after != nil {
+				if err := tc.after(dir); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
 			}
-			if got := refMissing(dir, ref); got != tc.want {
-				t.Errorf("refMissing = %t, want %t", got, tc.want)
+			if got := fp.lacksRef(dir, ref); got != tc.want {
+				t.Errorf("lacksRef = %t, want %t", got, tc.want)
 			}
 		})
+	}
+	if (fingerprint{}).lacksRef(t.TempDir(), ref) {
+		t.Error("a ref the fingerprint never watched was reported missing")
 	}
 }
 
