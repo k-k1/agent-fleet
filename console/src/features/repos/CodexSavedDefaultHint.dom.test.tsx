@@ -233,10 +233,10 @@ describe("CodexSavedDefaultHint", () => {
     saved = answer({ model: "gpt-6.2-sol", effort: "" });
     expect((await show("", "", { space: "s-abc" })).text).toBe("");
     expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?space=s-abc");
-    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?space=s-abc&check=1");
     gate = null;
     g.open();
     await flush();
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?space=s-abc&check=1");
     expect(read().text).toContain("gpt-6.2-sol");
     await show("", "", {});
     expect(api).toHaveBeenCalledWith("api/codex/launch-defaults");
@@ -279,6 +279,28 @@ describe("CodexSavedDefaultHint", () => {
     g.open();
     await flush();
     expect(read()).toEqual({ text: t("launch.codex_saved_model", { model: "gpt-6.2-sol" }) + " " + t("launch.codex_saved_unlisted") + " " + settingsLink(), warn: true });
+  });
+
+  it("sends the checked read only after the plain answer lands, and only when a model is named", async () => {
+    const g = deferred();
+    gate = g.p;
+    checkedSaved = answer({ modelCatalog: unlisted });
+    await show("", "");
+    const checks = () => api.mock.calls.filter(([p]) => p.includes("check=1")).length;
+    // A checked read sent beside the plain one could read the files first and land last.
+    expect(checks()).toBe(0);
+    gate = null;
+    g.open();
+    await flush();
+    expect(checks()).toBe(1);
+    expect(read().text).toContain(t("launch.codex_saved_unlisted"));
+    for (const plainAnswer of [answer({ model: "", projectModel: "" }), answer({ unknown: "project" }), { error: "read_failed" }]) {
+      api.mockClear();
+      saved = plainAnswer;
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await flush();
+      expect(checks()).toBe(0);
+    }
   });
 
   it("judges the project's pin, not the saved value it overrides", async () => {

@@ -110,12 +110,14 @@ function useChangeCount(v: unknown): number {
 
 /** useAnswer runs `ask` for one question and returns its answer only while that question is still
  *  the current one: `key` names everything the answer depends on, so a new key shows nothing until
- *  its own answer lands, and a late answer for an earlier key is never shown. */
-function useAnswer<T>(key: string, ask: () => Promise<T>): T | null {
+ *  its own answer lands, and a late answer for an earlier key is never shown. `ask` may show a
+ *  first answer through `early` before it settles on its last. */
+function useAnswer<T>(key: string, ask: (early: (value: T) => void) => Promise<T>): T | null {
   const [held, setHeld] = useState<{ key: string; value: T } | null>(null);
   useEffect(() => {
     let alive = true;
-    void ask().then((value) => alive && setHeld({ key, value }));
+    const show = (value: T) => alive && setHeld({ key, value });
+    void ask(show).then(show);
     return () => {
       alive = false;
     };
@@ -141,9 +143,10 @@ interface Props {
  *  only the latter. Where the Agent cannot tell which applies, the line says that instead. Mount it
  *  only for a kind with savedLaunchDefaults.
  *  Whether the catalog still lists the model, or marks it retiring, comes from a second read of the
- *  same question that has the Agent read the catalog after the files: the Console's list is cached
- *  for the whole load and the Agent's for a minute, and a pin saved from a Terminal can be newer
- *  than either. Until that answer lands, or when it has no verdict, nothing is said about it. */
+ *  same question, made after the first lands, in which the Agent judges each value against Codex's
+ *  own latest fetch of the catalog: the Console's list is cached for the whole load and the
+ *  Agent's for a minute, and a pin saved from a Terminal can be newer than either. Until that
+ *  answer lands, or when it has no verdict, nothing is said about it. */
 export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const tr = useT();
   const { codexRememberDefaults } = useSettings();
@@ -156,14 +159,18 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   // A just-flipped "remember" reaches the Agent through a debounced save, so the read waits for
   // it: before that, the answer's `remembered` describes the old setting. A save that does not
   // land shows nothing.
-  const key = `${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`;
-  const read = (q: string) => async () =>
-    (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults${q}`).catch(() => null)) : null;
-  const plain = useAnswer(key, read(query));
-  // The checked read waits on a CLI run (about 2 s), so the plain one names the model first. Once
-  // it lands, every value below comes from it: a verdict is only shown beside the value it judged.
-  const checkedAnswer = useAnswer(key, read(placeQuery(at, true)));
-  const saved = checkedAnswer ?? plain;
+  const read = (q: string): Promise<SavedLaunchDefaults | null> =>
+    api(`api/${kind}/launch-defaults${q}`).then((d: unknown) => parseSaved(d), () => null);
+  const saved = useAnswer<SavedLaunchDefaults | null>(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async (early) => {
+    if (!(await waitPrefsSaved())) return null;
+    const plain = await read(query);
+    if (!plain || plain.unknown || !(plain.model || plain.projectModel)) return plain;
+    // The checked read waits on a CLI run (about 2 s), so the plain one names the model first. It
+    // is sent only now, so it reads the files later and never takes the line back to an older
+    // pin; every value then comes from it, so a verdict sits only beside the value it judged.
+    early(plain);
+    return (await read(placeQuery(at, true))) ?? plain;
+  });
   const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
   // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.

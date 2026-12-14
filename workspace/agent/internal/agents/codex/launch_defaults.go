@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -183,9 +182,9 @@ func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 // layers pin, which wins over the user layer and is never cleared. ProjectAsFetched marks pins of
 // a new worktree that a failed pull would leave behind. Unknown ("profile" or
 // "project") says the model that would start cannot be told from the files. ModelCatalog and
-// ProjectModelCatalog, asked for with check=1, judge Model and ProjectModel against a catalog read
-// that began after the files were read, so a verdict always describes the value beside it; they
-// are absent when no such read succeeded.
+// ProjectModelCatalog, asked for with check=1, judge Model and ProjectModel against the catalog as
+// Codex last fetched it (FreshCatalog), beside the value they judge; they are absent when Codex
+// has no fetch recent enough.
 type launchDefaultsBody struct {
 	Model               string          `json:"model"`
 	Effort              string          `json:"effort"`
@@ -223,12 +222,9 @@ func judgeModel(id string, list []agents.ModelChoice, retiring map[string]agents
 // HandleLaunchDefaultsGet answers GET /codex/launch-defaults. The query names where the session
 // would start: repo, subdir, space, and worktree=1 with ref and existing=1 for a new worktree.
 // It reads the files on every call: a Terminal model picker can save a new choice at any moment,
-// and the reads are a few KB. check=1 adds the catalog verdicts, which cost a CLI run (about 2 s)
-// and only when a model is named.
+// and the reads are a few KB. check=1 adds the catalog verdicts, which wait on a CLI run (about
+// 2 s when Codex's cache is stale) and only when a model is named.
 func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
-	// Taken before the files: a catalog read that began after this moment knows every model a
-	// Terminal picker could have saved into them.
-	readAt := time.Now()
 	doc, model, effort, err := readUserDefaults()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
@@ -253,7 +249,7 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		body.ProjectAsFetched = asFetched
 	}
 	if r.URL.Query().Get("check") == "1" && body.Unknown == "" && (body.Model != "" || body.ProjectModel != "") {
-		if list, retiring, ok := FreshCatalog(r.Context(), readAt); ok {
+		if list, retiring, ok := FreshCatalog(r.Context()); ok {
 			body.ModelCatalog = judgeModel(body.Model, list, retiring)
 			body.ProjectModelCatalog = judgeModel(body.ProjectModel, list, retiring)
 		}
