@@ -37,7 +37,7 @@ func gitShim(t *testing.T) (count func() int) {
 }
 
 // failGitMatching rejects a command before it reaches the Git shim or the real Git.
-func failGitMatching(t *testing.T, pattern string) (restore func()) {
+func failGitMatching(t *testing.T, pattern string, also ...string) (restore func()) {
 	t.Helper()
 	path := os.Getenv("PATH")
 	git, err := exec.LookPath("git")
@@ -47,12 +47,14 @@ func failGitMatching(t *testing.T, pattern string) (restore func()) {
 	shim := t.TempDir()
 	const script = `#!/bin/sh
 case "$*" in $AF_TEST_GIT_FAIL_GLOB) exit 1;; esac
+case "$*" in $AF_TEST_GIT_FAIL_ALSO) exit 1;; esac
 exec "$AF_TEST_NEXT_GIT" "$@"
 `
 	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AF_TEST_GIT_FAIL_GLOB", pattern)
+	t.Setenv("AF_TEST_GIT_FAIL_ALSO", strings.Join(also, ""))
 	t.Setenv("AF_TEST_NEXT_GIT", git)
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
 	return func() { t.Setenv("PATH", path) }
@@ -428,6 +430,141 @@ func TestRepoCacheRetriesFailedGitFacts(t *testing.T) {
 			t.Errorf("warm status for an unborn worktree started %d Git processes, want 0", n)
 		}
 	})
+}
+
+// The clone's default fetch refspec: the upstream is read from the config text, so no Git
+// mapping is on hand to check a parent-HEAD comparison against.
+func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+
+	const lookup = "*rev-parse*--symbolic-full-name*"
+	for _, fault := range []struct {
+		name, pattern string
+		also          []string
+	}{
+		{name: "upstream name", pattern: lookup},
+		{name: "upstream commit", pattern: "*rev-parse*refs/remotes/origin/main*"},
+		{name: "name and confirmation", pattern: lookup, also: []string{"*for-each-ref*%(upstream)*"}},
+		{name: "name and existence check", pattern: lookup, also: []string{"*for-each-ref*%(refname) refs/remotes/*"}},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			restore := failGitMatching(t, fault.pattern, fault.also...)
+			if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.Relation != "same" {
+				t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+			}
+			restore()
+			if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream || i.TargetBranch != "origin/main" {
+				t.Fatalf("integration did not recover on the next call: %+v", i)
+			}
+			before := count()
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm integration started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// A comparison against the parent's HEAD that is the right answer stays cached.
+func TestRepoCacheRemembersExpectedHeadComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup []string
+	}{
+		{"upstream ref is gone", []string{"update-ref", "-d", "refs/remotes/origin/main"}},
+		{"no upstream", []string{"branch", "--unset-upstream"}},
+		{"local upstream", []string{"branch", "--set-upstream-to=temp/wt"}},
+		{"detached parent", []string{"checkout", "--detach"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := gitShim(t)
+			f := newCacheFixture(t)
+			d := f.copyDir
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			mustGit(t, d, tc.setup...)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			if i := c.integration(wt, d, "main", f.global); i.TargetUpstream || i.Relation != "same" {
+				t.Fatalf("expected the parent HEAD comparison, got %+v", i)
+			}
+			before := count()
+			c.integration(wt, d, "main", f.global)
+			if n := count() - before; n != 0 {
+				t.Errorf("warm integration started %d Git processes, want 0", n)
+			}
+		})
+	}
+}
+
+// Moving the target of a symbolic ref leaves the ref file the cache would watch unchanged.
+func TestRepoCacheFollowsSymbolicRefTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, d, first string)
+		moved string // the ref only the symbolic one points at
+		// what moving it changes: the parent's status, the worktree's comparison, or both
+		status, integ bool
+	}{
+		{"upstream", func(t *testing.T, d, first string) {
+			mustGit(t, d, "update-ref", "refs/remotes/origin/target", first)
+			mustGit(t, d, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/target")
+		}, "refs/remotes/origin/target", true, true},
+		{"tracking branch", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+			mustGit(t, d, "symbolic-ref", "HEAD", "refs/heads/alias")
+			mustGit(t, d, "config", "branch.alias.remote", "origin")
+			mustGit(t, d, "config", "branch.alias.merge", "refs/heads/main")
+		}, "refs/heads/main", true, false},
+		{"branch without its own upstream", func(t *testing.T, d, _ string) {
+			mustGit(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+			mustGit(t, d, "symbolic-ref", "HEAD", "refs/heads/alias")
+		}, "refs/heads/main", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			d := f.copyDir
+			first, err := runEnv(d, nil, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := runEnv(d, nil, "-c", "user.email=t@example.com", "-c", "user.name=t",
+				"commit-tree", "-p", first, "-m", "second", "HEAD^{tree}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt := filepath.Join(filepath.Dir(d), "copy@wt")
+			mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+			tc.setup(t, d, first)
+			WorkingCopyID(d)
+			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+			before, _ := c.inspect(d, f.global)
+			beforeInteg := c.integration(wt, d, "main", f.global)
+
+			mustGit(t, d, "update-ref", tc.moved, second)
+			want, err := GitStatus(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed := want.Ahead != before.Ahead || want.Behind != before.Behind; changed != tc.status {
+				t.Fatalf("moving %s: status changed = %t, want %t: %+v", tc.moved, changed, tc.status, want)
+			}
+			if got, _ := c.inspect(d, f.global); got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+			wantInteg := GitWorktreeIntegration(d, wt, "main")
+			if changed := wantInteg != beforeInteg; changed != tc.integ {
+				t.Fatalf("moving %s: integration changed = %t, want %t: %+v", tc.moved, changed, tc.integ, wantInteg)
+			}
+			if got := c.integration(wt, d, "main", f.global); got != wantInteg {
+				t.Errorf("integration = %+v, want %+v", got, wantInteg)
+			}
+		})
+	}
 }
 
 func TestRepoCacheIsBounded(t *testing.T) {

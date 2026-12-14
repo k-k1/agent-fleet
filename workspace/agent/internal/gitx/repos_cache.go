@@ -36,9 +36,9 @@ import (
 //
 // A fingerprint is taken BEFORE git runs and stored with the result, so a change that lands
 // while git is running makes the next call recompute instead of pinning an old answer.
-// Anything the fingerprint cannot model (conditional includes, an unresolved upstream, the
-// reftable ref backend) makes the copy uncacheable: it is computed live every time. When in
-// doubt, answer "recompute".
+// Anything the fingerprint cannot model (conditional includes, an unresolved upstream, a
+// symbolic ref, the reftable ref backend) makes the copy uncacheable: it is computed live every
+// time. When in doubt, answer "recompute".
 const (
 	// maxIntegrationAge is a belt for the integration result: ref changes are fingerprinted,
 	// so this only bounds a fingerprint blind spot.
@@ -86,9 +86,9 @@ func (a fileSig) equal(b fileSig) bool {
 // fingerprint is the list of files (paths) and their signatures. Paths are part of it: the
 // current branch or its upstream changing names the file to watch differently.
 type fingerprint struct {
-	paths          []string
-	sigs           []fileSig
-	mappedUpstream string // when Git supplied the upstream path, integration must confirm it
+	paths   []string
+	sigs    []fileSig
+	headRef string // the branch HEAD names, "" when detached; not compared
 }
 
 func (f *fingerprint) add(path string) {
@@ -329,19 +329,20 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if !isBranch || branch == "" || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") {
 		return fp, false
 	}
+	fp.headRef = refName
 	refPath := filepath.Join(commonDir, filepath.FromSlash(refName))
-	if !fp.watchRegular(refPath) {
+	if !fp.watchDirectRef(refPath) {
 		return fp, false
 	}
 	if included || global.needsMapping {
-		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, true)
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, true)
 	}
 	up, good := upstreamRef(cfg, branch)
 	if !good {
-		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, refPath, false)
+		return c.mappedRefsFingerprint(e, dir, global, fp, commonDir, refName, false)
 	}
 	if up != "" {
-		return fp, fp.watchRegular(filepath.Join(commonDir, filepath.FromSlash(up)))
+		return fp, fp.watchDirectRef(filepath.Join(commonDir, filepath.FromSlash(up)))
 	}
 	return fp, true
 }
@@ -360,10 +361,7 @@ func usesRepositoryGitPaths() bool {
 
 // mappedRefsFingerprint asks Git to resolve upstreams when includes or fetch refspecs
 // make the local config insufficient. Moving only the destination ref reuses the mapping.
-func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName, refPath string, allowNoUpstream bool) (fingerprint, bool) {
-	if !directOrPackedRef(refPath) {
-		return fp, false
-	}
+func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGlobals, fp fingerprint, commonDir, refName string, allowNoUpstream bool) (fingerprint, bool) {
 	if e == nil {
 		e = c.entry(dir)
 	}
@@ -389,14 +387,14 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	if mapping.ref == "" {
 		return fp, allowNoUpstream
 	}
-	// The named ref can be absent and created by a later fetch. A symbolic ref could
-	// move without that file changing, so keep those comparisons live.
-	if strings.HasPrefix(mapping.ref, "refs/remotes/") {
-		fp.mappedUpstream = mapping.ref
-	}
-	path := filepath.Join(commonDir, filepath.FromSlash(mapping.ref))
-	ok := fp.watchRegular(path) && directOrPackedRef(path)
-	return fp, ok
+	return fp, fp.watchDirectRef(filepath.Join(commonDir, filepath.FromSlash(mapping.ref)))
+}
+
+// watchDirectRef watches the ref file at path, which may be absent until a later fetch
+// or live in packed-refs. A symbolic ref moves with its target while its own file stays
+// the same, so it answers false and the comparison stays live.
+func (f *fingerprint) watchDirectRef(path string) bool {
+	return f.watchRegular(path) && directOrPackedRef(path)
 }
 
 func directOrPackedRef(path string) bool {
@@ -706,18 +704,40 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 	}
 	release := c.gitSlot()
 	r, _ := worktreeIntegration(parentDir, dir, targetBranch, global.statusEnv)
+	// A failed upstream lookup looks like a valid parent-HEAD comparison, so that one
+	// is only remembered once Git confirms there is no upstream to compare against.
+	cacheable := ok && r.Relation != "unknown" &&
+		(r.TargetUpstream || headFallbackConfirmed(parentDir, parFP.headRef, global.statusEnv))
 	release()
-	// Failure to resolve an upstream can look like a valid parent-HEAD comparison.
-	// When we asked Git for the mapping, only remember comparisons against that upstream.
-	confirmed := parFP.mappedUpstream == "" ||
-		(r.TargetUpstream && "refs/remotes/"+r.TargetBranch == parFP.mappedUpstream)
-	if ok && confirmed && r.Relation != "unknown" && global.configCurrent() {
+	if cacheable && global.configCurrent() {
 		e.integ.set(fp, r)
 		e.integKey = key
 	} else {
 		e.integ = slot[RepoIntegration]{val: r}
 	}
 	return r
+}
+
+// headFallbackConfirmed reports whether the parent's HEAD is the right comparison target:
+// headRef (the parent's branch, "" when detached) has no remote-tracking upstream, or that
+// ref does not exist. Any Git error answers false.
+func headFallbackConfirmed(parentDir, headRef string, env []string) bool {
+	if headRef == "" {
+		return true
+	}
+	out, err := runEnv(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)%00%(upstream)", headRef)
+	if err != nil {
+		return false
+	}
+	up, found := strings.CutPrefix(out, headRef+"\x00")
+	if !found {
+		return false
+	}
+	if !strings.HasPrefix(up, "refs/remotes/") {
+		return true
+	}
+	out, err = runEnv(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)", up)
+	return err == nil && out != up
 }
 
 // fillGitFacts fills the git-derived fields of repos[i] for every i in idx, in two phases:
