@@ -245,7 +245,15 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
     if (!result) return { ok: false, err: tr("rp.del.copy_changed") };
     const { res, j } = result;
     if (res?.ok) return { ok: true, err: "" };
-    return { ok: false, err: j?.error ? errText(j.error) : "" };
+    return { ok: false, err: j?.error ? refusalText(j.error) : "" };
+  };
+
+  /** errText, plus what the Agent names on sessions_unobservable (the record it could not read,
+   *  what tmux said): the only way to find one that stays unreadable. */
+  const refusalText = (error: { code?: string; message?: string }) => {
+    const wording = errText(error);
+    if (error.code !== "sessions_unobservable" || !error.message) return wording;
+    return tr("rp.del.unobservable_detail", { wording, detail: error.message });
   };
 
   /** Deletes the copy's branch from the parent clone — after the copy is gone, because the

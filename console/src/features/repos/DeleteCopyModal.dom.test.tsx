@@ -704,4 +704,17 @@ describe("作業コピー削除モーダル", () => {
     expect(document.querySelectorAll(".wcdel-result:not(.is-failed)")).toHaveLength(1);
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["sessions_unobservable", true],
+    ["worktree_archive_failed", false],
+  ])("shows what the Agent names only for %s", async (code, named) => {
+    const message = "read session meta /home/dev/.config/x/sbroken.json: unexpected end of JSON input";
+    raw.mockResolvedValue({ ok: false, json: async () => ({ error: { code, message } }) });
+    await render(node(repo("app@a")), []);
+    await click(runButton());
+    const note = document.querySelector(".wcdel-result.is-failed")?.textContent ?? "";
+    expect(note).toContain(t(("err." + code) as Parameters<typeof t>[0]));
+    expect(note.includes(message)).toBe(named);
+  });
 });
