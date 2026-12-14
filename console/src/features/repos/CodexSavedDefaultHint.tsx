@@ -21,6 +21,17 @@ export interface SavedLaunchDefaults {
   unknown: string;
   /** False for an Agent that has not restarted yet: it reads no project config. */
   checked: boolean;
+  /** What a catalog read made for this answer says about `model` and `projectModel`; null when the
+   *  answer was not asked to check, or no read after the files were read succeeded. */
+  modelCatalog: CatalogVerdict | null;
+  projectModelCatalog: CatalogVerdict | null;
+}
+
+/** One model against Codex's catalog: `retiring` is the picker's mark (the CLI's upgrade notice or
+ *  models.dev's deprecated status). */
+export interface CatalogVerdict {
+  listed: boolean;
+  retiring: boolean;
 }
 
 /** Where the session would start, as the dialog has it: the project config that applies depends
@@ -35,7 +46,7 @@ export interface LaunchPlace {
   worktree?: { ref: string; existing: boolean };
 }
 
-function placeQuery(at: LaunchPlace): string {
+function placeQuery(at: LaunchPlace, check = false): string {
   const q = new URLSearchParams();
   if (at.repo) q.set("repo", at.repo);
   if (at.subdir) q.set("subdir", at.subdir);
@@ -45,8 +56,14 @@ function placeQuery(at: LaunchPlace): string {
     q.set("ref", at.worktree.ref);
     if (at.worktree.existing) q.set("existing", "1");
   }
+  if (check) q.set("check", "1");
   const s = q.toString();
   return s ? `?${s}` : "";
+}
+
+function parseVerdict(v: unknown): CatalogVerdict | null {
+  const r = v as Partial<Record<keyof CatalogVerdict, unknown>> | null;
+  return r && typeof r.listed === "boolean" && typeof r.retiring === "boolean" ? { listed: r.listed, retiring: r.retiring } : null;
 }
 
 function parseSaved(d: unknown): SavedLaunchDefaults | null {
@@ -62,6 +79,8 @@ function parseSaved(d: unknown): SavedLaunchDefaults | null {
     projectAsFetched: r.projectAsFetched === true,
     unknown: str(r.unknown),
     checked: typeof r.unknown === "string",
+    modelCatalog: parseVerdict(r.modelCatalog),
+    projectModelCatalog: parseVerdict(r.projectModelCatalog),
   };
 }
 
@@ -121,9 +140,10 @@ interface Props {
  *  project's .codex/config.toml wins over the user's saved value, and the "remember" setting clears
  *  only the latter. Where the Agent cannot tell which applies, the line says that instead. Mount it
  *  only for a kind with savedLaunchDefaults.
- *  It does not judge whether the catalog still lists the model: the Console's list is cached for
- *  the whole load and the Agent's for a minute, and a pin saved from a Terminal can be newer than
- *  either. */
+ *  Whether the catalog still lists the model, or marks it retiring, comes from a second read of the
+ *  same question that has the Agent read the catalog after the files: the Console's list is cached
+ *  for the whole load and the Agent's for a minute, and a pin saved from a Terminal can be newer
+ *  than either. Until that answer lands, or when it has no verdict, nothing is said about it. */
 export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const tr = useT();
   const { codexRememberDefaults } = useSettings();
@@ -136,9 +156,14 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   // A just-flipped "remember" reaches the Agent through a debounced save, so the read waits for
   // it: before that, the answer's `remembered` describes the old setting. A save that does not
   // land shows nothing.
-  const saved = useAnswer(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async () =>
-    (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults${query}`).catch(() => null)) : null,
-  );
+  const key = `${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`;
+  const read = (q: string) => async () =>
+    (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults${q}`).catch(() => null)) : null;
+  const plain = useAnswer(key, read(query));
+  // The checked read waits on a CLI run (about 2 s), so the plain one names the model first. Once
+  // it lands, every value below comes from it: a verdict is only shown beside the value it judged.
+  const checkedAnswer = useAnswer(key, read(placeQuery(at, true)));
+  const saved = checkedAnswer ?? plain;
   const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
   // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.
@@ -181,7 +206,14 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   if (!lines.length) return null;
 
   // An excluded model is refused only when named at launch; left on Default it still runs.
-  const warning = pinned && hidden ? tr("launch.codex_saved_hidden") : "";
+  const verdict = projectModel ? open?.projectModelCatalog : userModel ? open?.modelCatalog : null;
+  const warning = [
+    pinned && hidden ? tr("launch.codex_saved_hidden") : "",
+    // "Not listed" says more than "retiring", which models.dev can mark on an unlisted id too.
+    verdict && !verdict.listed ? tr("launch.codex_saved_unlisted") : verdict?.retiring ? tr("launch.codex_saved_retiring") : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <span className={"ui-field-hint" + (warning ? " ui-field-hint--warn" : "")} role="status">
       {lines.join(" ")}

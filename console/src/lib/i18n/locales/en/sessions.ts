@@ -712,6 +712,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.codex_saved_effort": "Codex's user configuration has reasoning level {effort} saved. The session starts with it unless you choose another here.",
   "launch.codex_saved_unchecked": "A project or profile setting can override this.",
   "launch.codex_saved_hidden": "This model is in your models to exclude.",
+  "launch.codex_saved_unlisted": "Codex's current model list doesn't include this model.",
+  "launch.codex_saved_retiring": "This model is retiring.",
   "launch.codex_project_model": "This project's .codex/config.toml sets {model}. Left on Default, the session starts with it.",
   "launch.codex_project_model_effort": "This project's .codex/config.toml sets {model} at reasoning level {effort}. Left on Default, the session starts with them.",
   "launch.codex_project_effort": "This project's .codex/config.toml sets reasoning level {effort}. The session starts with it unless you choose another here.",

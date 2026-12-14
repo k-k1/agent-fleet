@@ -4,19 +4,27 @@
 // once a choice in the dialog or the "remember" setting (this tab's and the Agent's) overrides it,
 // never show an answer to an earlier question while a newer one is pending, and warn about a saved
 // model excluded in Settings, which a Default launch still runs. A project's pin for the launch
-// location wins over the saved value, and where the Agent cannot resolve it the line says so.
+// location wins over the saved value, and where the Agent cannot resolve it the line says so. A
+// catalog verdict (not listed, retiring) is shown only from the checked answer that also carries
+// the value it judged, and nothing is said without one.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 let saved: unknown;
-// A gate the next launch-defaults read waits on, for the pending-answer cases.
+// What the check=1 read answers; undefined answers like the plain read.
+let checkedSaved: unknown;
+// Gates the next launch-defaults reads wait on, for the pending-answer cases.
 let gate: Promise<void> | null = null;
+let checkGate: Promise<void> | null = null;
 const api = vi.fn(async (path: string) => {
   if (path.startsWith("api/codex/launch-defaults")) {
+    const check = /[?&]check=1/.test(path);
     if (gate) await gate;
-    if (saved instanceof Error) throw saved;
-    return saved;
+    if (check && checkGate) await checkGate;
+    const body = check && checkedSaved !== undefined ? checkedSaved : saved;
+    if (body instanceof Error) throw body;
+    return body;
   }
   return {};
 });
@@ -70,7 +78,9 @@ beforeEach(() => {
   root = createRoot(host);
   setSettings({ codexRememberDefaults: true, hiddenModels: {} });
   saved = answer();
+  checkedSaved = undefined;
   gate = null;
+  checkGate = null;
   prefsSaved = () => Promise.resolve(true);
   api.mockClear();
 });
@@ -216,17 +226,82 @@ describe("CodexSavedDefaultHint", () => {
 
   it("asks again for another location, and shows nothing of the last one meanwhile", async () => {
     await show("", "", { repo: "app", subdir: "pkg", worktree: { ref: "release/1", existing: true } });
-    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults?repo=app&subdir=pkg&worktree=1&ref=release%2F1&existing=1");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&subdir=pkg&worktree=1&ref=release%2F1&existing=1");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&subdir=pkg&worktree=1&ref=release%2F1&existing=1&check=1");
     const g = deferred();
     gate = g.p;
     saved = answer({ model: "gpt-6.2-sol", effort: "" });
     expect((await show("", "", { space: "s-abc" })).text).toBe("");
-    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults?space=s-abc");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?space=s-abc");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?space=s-abc&check=1");
     gate = null;
     g.open();
     await flush();
     expect(read().text).toContain("gpt-6.2-sol");
     await show("", "", {});
-    expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?check=1");
+  });
+
+  const unlisted = { listed: false, retiring: false };
+  const retiring = { listed: true, retiring: true };
+  const fine = { listed: true, retiring: false };
+
+  it.each([
+    ["not listed", unlisted, "launch.codex_saved_unlisted"],
+    ["retiring", retiring, "launch.codex_saved_retiring"],
+    ["not listed and deprecated", { listed: false, retiring: true }, "launch.codex_saved_unlisted"],
+  ] as const)("warns about a saved model the catalog check finds %s", async (_name, verdict, key) => {
+    checkedSaved = answer({ modelCatalog: verdict });
+    expect(await show("", "")).toEqual({ text: t("launch.codex_saved_model_effort", { model: "gpt-5.6-luna", effort: "high" }) + " " + t(key) + " " + settingsLink(), warn: true });
+  });
+
+  it("says nothing about the catalog for a listed model, a missing verdict or a failed check", async () => {
+    checkedSaved = answer({ modelCatalog: fine });
+    expect(await show("", "")).toEqual({ text: lunaLine(), warn: false });
+    // An Agent without the check, or one whose catalog read failed, answers without a verdict.
+    checkedSaved = answer();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await flush();
+    expect(read()).toEqual({ text: lunaLine(), warn: false });
+    checkedSaved = new Error("timeout");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await flush();
+    expect(read()).toEqual({ text: lunaLine(), warn: false });
+  });
+
+  it("names the model first, then shows the checked answer's own value with its verdict", async () => {
+    const g = deferred();
+    checkGate = g.p;
+    // Between the two reads a Terminal saved a newer pin; the verdict is about that one.
+    checkedSaved = answer({ model: "gpt-6.2-sol", effort: "", modelCatalog: unlisted });
+    expect(await show("", "")).toEqual({ text: lunaLine(), warn: false });
+    g.open();
+    await flush();
+    expect(read()).toEqual({ text: t("launch.codex_saved_model", { model: "gpt-6.2-sol" }) + " " + t("launch.codex_saved_unlisted") + " " + settingsLink(), warn: true });
+  });
+
+  it("judges the project's pin, not the saved value it overrides", async () => {
+    checkedSaved = answer({ projectModel: "gpt-6-luna", projectEffort: "low", modelCatalog: unlisted, projectModelCatalog: fine });
+    expect(await show("", "")).toEqual({ text: projectBoth(), warn: false });
+    checkedSaved = answer({ projectModel: "gpt-6-luna", projectEffort: "low", modelCatalog: fine, projectModelCatalog: retiring });
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await flush();
+    expect(read().text).toBe(t("launch.codex_project_model_effort", { model: "gpt-6-luna", effort: "low" }) + " " + t("launch.codex_saved_retiring") + " " + settingsLink());
+  });
+
+  it("drops a verdict with the value it judged: an explicit model or remembering off", async () => {
+    checkedSaved = answer({ modelCatalog: unlisted });
+    expect((await show("gpt-6.2-sol", "")).text).toBe("");
+    setSettings({ codexRememberDefaults: false });
+    expect((await show("", "")).text).toBe("");
+  });
+
+  it("puts an excluded-model warning beside a catalog one", async () => {
+    setSettings({ hiddenModels: { codex: ["gpt-5.6-luna"] } });
+    checkedSaved = answer({ modelCatalog: retiring });
+    expect((await show("", "")).text).toBe(
+      t("launch.codex_saved_model_effort", { model: "gpt-5.6-luna", effort: "high" }) + " " + t("launch.codex_saved_hidden") + " " + t("launch.codex_saved_retiring") + " " + settingsLink(),
+    );
   });
 });

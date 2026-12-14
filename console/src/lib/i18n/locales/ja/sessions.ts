@@ -722,6 +722,8 @@ export const sessions = {
   "launch.codex_saved_effort": "Codex のユーザー設定に推論レベル {effort} が保存されています。ここで別の推論レベルを選ばなければ、この値で起動します。",
   "launch.codex_saved_unchecked": "プロジェクトやプロファイルの指定がある場合は、そちらが優先されます。",
   "launch.codex_saved_hidden": "このモデルは「使わないモデル」に入っています。",
+  "launch.codex_saved_unlisted": "このモデルは現在の Codex のモデル一覧にありません。",
+  "launch.codex_saved_retiring": "このモデルは廃止予定です。",
   "launch.codex_project_model": "このプロジェクトの .codex/config.toml で {model} が指定されています。モデルがデフォルトのままなら、このモデルで起動します。",
   "launch.codex_project_model_effort": "このプロジェクトの .codex/config.toml で {model}（推論レベル {effort}）が指定されています。デフォルトのままなら、この値で起動します。",
   "launch.codex_project_effort": "このプロジェクトの .codex/config.toml で推論レベル {effort} が指定されています。ここで別の推論レベルを選ばなければ、この値で起動します。",

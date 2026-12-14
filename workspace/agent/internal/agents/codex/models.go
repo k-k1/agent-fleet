@@ -34,9 +34,9 @@ func Models() []agents.ModelChoice {
 	if modelsList != nil && time.Since(modelsAt) < time.Minute {
 		return modelsList
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "codex", "debug", "models").Output()
+	out, err := catalogCommand(ctx)
 	if err != nil {
 		return modelsList // stale-if-error: an expired cache still beats an empty picker
 	}
@@ -48,6 +48,96 @@ func Models() []agents.ModelChoice {
 	modelsRetiring = parseRetiring(out)
 	modelsAt = time.Now()
 	return modelsList
+}
+
+const catalogTimeout = 15 * time.Second
+
+// catalogCommand runs `codex debug models`. A variable so tests can stand in a catalog, or hold
+// one mid-read, without a binary on PATH.
+var catalogCommand = func(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, "codex", "debug", "models").Output()
+}
+
+// FreshCatalog is a catalog read that started at or after `after`, for a caller judging a value
+// it read at that moment (the launch hint's saved model): a Terminal picker can save a model newer
+// than the minute-old Models cache, and that cache is also served stale when the CLI fails.
+// ok is false when the read failed, listed nothing, or ctx ended first; the caller then has no
+// verdict, never the cached copy.
+//
+// The read runs without modelsMu, so picker reads are not held up behind it, and overlapping
+// callers share one run. A good read refreshes the Models cache only when the cache was filled
+// before this read began and the lock is free: an empty or failed read, or an older one finishing
+// late, never replaces what the picker lists.
+func FreshCatalog(ctx context.Context, after time.Time) (list []agents.ModelChoice, retiring map[string]agents.ModelRetiring, ok bool) {
+	freshMu.Lock()
+	r := freshRead
+	if r == nil || r.started.Before(after) {
+		r = &catalogRead{started: time.Now(), done: make(chan struct{})}
+		freshRead = r
+		go r.run()
+	}
+	freshMu.Unlock()
+	select {
+	case <-r.done:
+		return r.list, r.retiring, r.ok
+	case <-ctx.Done():
+		return nil, nil, false
+	}
+}
+
+// catalogRead is one shared FreshCatalog run; its fields are written before done closes.
+type catalogRead struct {
+	started  time.Time
+	done     chan struct{}
+	list     []agents.ModelChoice
+	retiring map[string]agents.ModelRetiring
+	ok       bool
+}
+
+var freshMu sync.Mutex
+var freshRead *catalogRead
+
+func (r *catalogRead) run() {
+	defer func() {
+		freshMu.Lock()
+		if freshRead == r {
+			freshRead = nil
+		}
+		freshMu.Unlock()
+		close(r.done)
+	}()
+	// Not the asker's context: the run is shared, and one caller leaving must not cut it for the rest.
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
+	defer cancel()
+	out, err := catalogCommand(ctx)
+	if err != nil {
+		return
+	}
+	list, err := parseCatalog(out)
+	if err != nil || len(list) == 0 {
+		return
+	}
+	r.list, r.retiring, r.ok = list, parseRetiring(out), true
+	// TryLock: a Models refresh holding the lock is a read of its own, and waiting on it would
+	// put its CLI run in front of this answer.
+	if modelsMu.TryLock() {
+		if modelsAt.Before(r.started) {
+			modelsList, modelsRetiring, modelsAt = list, r.retiring, time.Now()
+		}
+		modelsMu.Unlock()
+	}
+}
+
+// SetCatalogCommandForTest stands in run for `codex debug models` and empties the caches, until the
+// test ends. Test-only.
+func SetCatalogCommandForTest(t interface{ Cleanup(func()) }, run func(context.Context) ([]byte, error)) {
+	prev := catalogCommand
+	catalogCommand = run
+	ResetModelsCacheForTest()
+	t.Cleanup(func() {
+		catalogCommand = prev
+		ResetModelsCacheForTest()
+	})
 }
 
 // ResetModelsCacheForTest empties the cache Models fills, so a test that stands in a fake

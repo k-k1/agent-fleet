@@ -16,8 +16,20 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
+
+// The launch hint's "retiring" verdict uses the picker's deprecated mark, read from the same
+// catalog row resolveModelInfo fills it from. Not resolveModelInfo itself: its retirement lookup
+// waits on codex's models lock, which a picker refresh holds for its whole CLI run.
+func init() {
+	codex.ModelDeprecated = func(id string) bool {
+		info := &agents.ModelInfo{}
+		usagesvc.FillCatalogModelInfo(info, session.KindCodex, recommendPriceID(session.KindCodex, id))
+		return info.Deprecated
+	}
+}
 
 // modelInfoNone are the kinds nothing is said about, stated here rather than left to their
 // absence from usageCatalogProviders, which the ledger may one day fill for its own reasons:
