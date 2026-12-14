@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // viewOf is date as the member's overview shows it.
@@ -343,5 +345,110 @@ func TestMeterRowsDifferBoundsDefinitionNames(t *testing.T) {
 	day := &MeterViewDay{Closed: true, Defs: []MeterViewDef{{ID: long, Sent: 3, LogOmitted: 1}}}
 	if rowsDiffer(day, map[string]int64{boundToolName(long): 2}, map[string]int64{}) {
 		t.Fatal("a long definition's rows read as differing")
+	}
+}
+
+// The comparison is per definition: a row of one definition standing in for another's keeps the
+// total and still flags the date.
+func TestMeterViewDateComparesRowsPerDefinition(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date)
+	if !m.settle(reserve(t, m, "d2", OriginUser), true, false) {
+		t.Fatal("the count was not written")
+	}
+	m.finishRowForTest(meterLogRow{Date: date, Def: "d2", Origin: OriginUser, Outcome: outcomeOK})
+	waitLogRows(t, date, 2)
+	m.close()
+	m2 := startMeter()
+	defer m2.close()
+	if inexactOnDate(t, m2, date) {
+		t.Fatal("an untouched log of two definitions reads as inexact")
+	}
+	path := filepath.Join(meterLogDir(), date+".jsonl")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped := strings.Replace(string(b), `"def":"d1"`, `"def":"d2"`, 1)
+	if swapped == string(b) {
+		t.Fatalf("no row of d1 in %q", b)
+	}
+	if err := os.WriteFile(path, []byte(swapped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !inexactOnDate(t, m2, date) {
+		t.Fatal("a row moved from one definition to another reads as exact")
+	}
+}
+
+// Rows written and the date closed between the view's snapshot and its read of the log leave more
+// rows than the snapshot counted; that is not a changed log.
+func TestMeterViewDateAllowsRowsWrittenDuringTheRead(t *testing.T) {
+	clock := withMeterHome(t, at("2026-12-01", "10:00"))
+	startMeter().stop()
+	clock.set(at("2026-12-02", "10:00"))
+	date := "2026-12-02"
+	m := startMeter()
+	defer m.close()
+	if !m.settle(reserve(t, m, "d1", OriginUser), true, false) {
+		t.Fatal("the count was not written")
+	}
+	read := viewReadLog
+	t.Cleanup(func() { viewReadLog = read })
+	raced := false
+	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+		if !raced {
+			// The run's first append, so the view reads again and sees every row.
+			raced = true
+			m.finishRowForTest(meterLogRow{Date: date, Def: "d1", Origin: OriginUser, Outcome: outcomeOK})
+			waitLogRows(t, date, 1)
+			countWithRow(t, m, date)
+			clock.set(at("2026-12-03", "10:00"))
+			m.mu.Lock()
+			m.advanceLocked()
+			m.mu.Unlock()
+		}
+		return read(dir, name, max)
+	}
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !raced || v.LogRows != 2 || v.Day == nil || v.Day.Defs[0].Sent != 1 {
+		t.Fatalf("the case under test: raced %v, %d rows, %+v", raced, v.LogRows, v.Day)
+	}
+	if v.Day.LogInexact {
+		t.Fatal("rows appended during the read make the date inexact")
+	}
+}
+
+// A date that opens after the view's snapshot has no owed rows in it, so its counts are not
+// compared: a call on it may be waiting for its row.
+func TestMeterViewDateSkipsADateOpenedAfterTheSnapshot(t *testing.T) {
+	clock := withMeterHome(t, at("2026-12-01", "10:00"))
+	startMeter().stop()
+	clock.set(at("2026-12-02", "10:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2026-12-03"
+	read := meterViewRead
+	t.Cleanup(func() { meterViewRead = read })
+	meterViewRead = func(s *meterStore, d string) (*meterDay, error) {
+		clock.set(at(date, "10:00"))
+		if !s.settle(reserve(t, s, "d1", OriginUser), true, false) {
+			t.Fatal("the count was not written")
+		}
+		return read(s, d)
+	}
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Day == nil || len(v.Day.Defs) != 1 || v.Day.Defs[0].Sent != 1 || v.LogRows != 0 {
+		t.Fatalf("the case under test: %+v, %d rows", v.Day, v.LogRows)
+	}
+	if v.Day.LogInexact {
+		t.Fatal("a call still waiting for its row makes the date inexact")
 	}
 }
