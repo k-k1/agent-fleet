@@ -693,11 +693,11 @@ func TestLaunchDefaultsPullThatTheStandardRefDoesNotShow(t *testing.T) {
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/late", "refs/remotes/mirror/late")
 	want(t, wt("late"), "", "", unknownProject)
 
-	// A custom mapping whose candidates agree is still named.
+	// A custom mapping whose candidates pin the same model is still named, from different commits.
 	gitIn(t, origin, "commit", "-q", "--allow-empty", "-m", "same pin")
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "main~0")
 	specs("+refs/heads/*:refs/remotes/mirror/*")
-	gitIn(t, repo, "update-ref", "refs/heads/main", "refs/remotes/mirror/main")
+	gitIn(t, repo, "update-ref", "refs/heads/main", "refs/remotes/mirror/main~1")
 	gitIn(t, repo, "reset", "-q", "--hard")
 	want(t, wt("main"), "moved", "", "")
 
