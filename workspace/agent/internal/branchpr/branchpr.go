@@ -185,7 +185,7 @@ type entry struct {
 	direct time.Time
 	asked  time.Time // last time a list wanted this key
 	// tried is when a refresh last sent this key, answered or not. A refresh reads the keys tried
-	// longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
+	// (or read directly) longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
@@ -441,7 +441,11 @@ func (c *Cache) refresh(due []Key) {
 	last := make(map[Key]time.Time, len(due))
 	for _, k := range due {
 		if e := c.entries[k]; e != nil {
+			// A key read by Fetch or a watch since its last refresh counts as tried then.
 			last[k] = e.tried
+			if e.direct.After(last[k]) {
+				last[k] = e.direct
+			}
 		}
 	}
 	c.mu.Unlock()

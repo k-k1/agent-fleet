@@ -81,9 +81,6 @@ type forge struct {
 	site func() (ForgeSite, error)
 
 	mu sync.Mutex
-	// pageLen is Gitea's page length for forgePageLen asked (giteaPageLen), read at pageLenAt.
-	pageLen   int
-	pageLenAt time.Time
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
 	// head and merge base it said it for, and when. See giteaConflict.
 	unmergeable map[string]unmergeableSeen
@@ -130,14 +127,15 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
 	f *forge
-	// pageLenTried: giteaPageLen asked the server in this run already.
-	pageLenTried bool
-	s            ForgeSite
-	held         error
-	wait         time.Duration
-	out          map[Key]*PR
-	done         map[Key]bool
-	failed       map[Key]bool
+	// pageLen is Gitea's page length for forgePageLen asked, read in this run (0: not read yet,
+	// -1: unknown).
+	pageLen int
+	s       ForgeSite
+	held    error
+	wait    time.Duration
+	out     map[Key]*PR
+	done    map[Key]bool
+	failed  map[Key]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -248,6 +246,9 @@ type glMR struct {
 		ID     int64  `json:"id"`
 		Status string `json:"status"`
 	} `json:"head_pipeline"`
+	// detailCut: the MR is the list's, its own read cut short by a hold, so its head pipeline is
+	// not known.
+	detailCut bool
 }
 
 func gitlabProject(repo string) string { return "/projects/" + url.PathEscape(repo) }
@@ -263,8 +264,17 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 			mr, err = r.gitlabMR(repo, k.Number)
 		} else if mr, err = r.gitlabBranchMR(repo, k.Branch); err == nil && mr != nil && mr.State == "opened" {
 			// The list carries no head pipeline; the MR itself does, with its merge status
-			// computed afresh after the list's recheck.
-			mr, err = r.gitlabMR(repo, mr.IID)
+			// computed afresh after the list's recheck. A hold on that read keeps the list's MR,
+			// shown with its pipeline unread, rather than losing the row.
+			d, derr := r.gitlabMR(repo, mr.IID)
+			switch {
+			case derr == nil && d != nil:
+				mr = d
+			case derr != nil && r.held != nil:
+				mr.detailCut = true
+			default:
+				mr, err = d, derr
+			}
 		}
 		var pr *PR
 		if err == nil && mr != nil {
@@ -394,6 +404,9 @@ func (r *forgeRun) gitlabPR(repo string, m *glMR) *PR {
 		pr.ChangesRequested, pr.ReviewDecision = true, "CHANGES_REQUESTED"
 	case "not_approved":
 		pr.ReviewDecision = "REVIEW_REQUIRED"
+	}
+	if m.detailCut {
+		pr.ChecksCount.ReadFailed = true
 	}
 	if p := m.HeadPipeline; p != nil && p.ID > 0 {
 		c := r.gitlabChecks(repo, p.ID, p.Status)
@@ -544,6 +557,9 @@ func giteaRepo(repo string) string {
 }
 
 func (r *forgeRun) giteaFetch(repo string, keys []Key) {
+	// A key whose read a hold cut off (r.held set by now) is left out of both done and failed: it
+	// is asked again after the hold. Every PR read before the hold is still answered.
+	cut := func(err error) bool { return err != nil && r.held != nil }
 	pulls := map[Key]*gtPull{}
 	var branches []Key
 	for _, k := range keys {
@@ -553,8 +569,7 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 		}
 		p, err := r.giteaPull(repo, k.Number)
 		switch {
-		case r.held != nil:
-			return
+		case cut(err):
 		case errors.Is(err, errNotVisible):
 			r.answer(k, nil)
 		case err != nil:
@@ -567,25 +582,21 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 	}
 	if len(branches) > 0 {
 		found, err := r.giteaBranchPulls(repo, branches)
-		switch {
-		case r.held != nil:
-			return
-		case err != nil:
-			for _, k := range branches {
+		for _, k := range branches {
+			switch p := found[k]; {
+			case p != nil:
+				pulls[k] = p
+			case cut(err):
+			case err != nil:
 				r.failed[k] = true
-			}
-		default:
-			for _, k := range branches {
-				if p := found[k]; p != nil {
-					pulls[k] = p
-				} else {
-					r.answer(k, nil)
-				}
+			default:
+				r.answer(k, nil)
 			}
 		}
 	}
 	// One answer per PR, however many keys name it: a second build would cost its calls again
-	// and read the same PR's merge state twice in one refresh.
+	// and read the same PR's merge state twice in one refresh. Once the host is held, the calls
+	// below fail at once and the PRs are answered with those reads as unread.
 	built := map[int]*PR{}
 	for _, k := range keys {
 		p := pulls[k]
@@ -604,10 +615,6 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 				}
 			}
 			pr = r.giteaPR(repo, p)
-			if r.held != nil {
-				r.answer(k, pr) // read; its reviews and statuses as unread, as in gitlabFetch
-				return
-			}
 			built[p.Number] = pr
 		}
 		r.answer(k, pr)
@@ -653,11 +660,11 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 			return found, nil
 		}
 		if err != nil {
-			return nil, err
+			return found, err // what the earlier pages found stands
 		}
 		var ps []gtPull
 		if json.Unmarshal(body, &ps) != nil {
-			return nil, errors.New("gitea answer does not read")
+			return found, errors.New("gitea answer does not read")
 		}
 		seen += len(ps)
 		for i := range ps {
@@ -790,7 +797,7 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 			break
 		}
 		// Short of the total: pending reviews left out, or more pages. Only now does the page
-		// length matter, and its read costs a call only once per connection and hour.
+		// length matter, and its read costs a call at most once per refresh.
 		pageLen := r.giteaPageLen()
 		if pageLen <= 0 {
 			pageLen = max(longest, 1)
@@ -829,40 +836,25 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	return "REVIEW_REQUIRED", false
 }
 
-// giteaPageLenTTL is how long the server's page length is reused: an administrator's change to
-// MAX_RESPONSE_ITEMS is rare and takes a restart.
-const giteaPageLenTTL = time.Hour
-
 // giteaPageLen is the length of a page asked for forgePageLen items: the server answers at most
-// its MAX_RESPONSE_ITEMS (/settings/api). Kept for the connection (one forge per connection
-// state) for giteaPageLenTTL, asked at most once per refresh. -1 when it cannot be read.
+// its MAX_RESPONSE_ITEMS (/settings/api). Read at most once per refresh, and not kept past it: a
+// limit lowered since would make a list read short look whole. -1 when it cannot be read.
 func (r *forgeRun) giteaPageLen() int {
-	f := r.f
-	f.mu.Lock()
-	n, at := f.pageLen, f.pageLenAt
-	f.mu.Unlock()
-	if n > 0 && time.Since(at) < giteaPageLenTTL {
-		return n
+	if r.pageLen != 0 {
+		return r.pageLen
 	}
-	if r.pageLenTried {
-		return -1
-	}
-	r.pageLenTried = true
+	r.pageLen = -1
 	body, _, err := r.get("/settings/api")
 	if err != nil {
-		return -1
+		return r.pageLen
 	}
 	var st struct {
 		MaxResponseItems int `json:"max_response_items"`
 	}
-	if json.Unmarshal(body, &st) != nil || st.MaxResponseItems <= 0 {
-		return -1
+	if json.Unmarshal(body, &st) == nil && st.MaxResponseItems > 0 {
+		r.pageLen = min(forgePageLen, st.MaxResponseItems)
 	}
-	n = min(forgePageLen, st.MaxResponseItems)
-	f.mu.Lock()
-	f.pageLen, f.pageLenAt = n, time.Now()
-	f.mu.Unlock()
-	return n
+	return r.pageLen
 }
 
 // giteaChecks folds the head commit's statuses (Gitea Actions report through them too): the

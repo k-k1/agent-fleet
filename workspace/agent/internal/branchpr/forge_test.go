@@ -354,6 +354,80 @@ func TestForgeGiteaHeldStatusesKeepThePR(t *testing.T) {
 	}
 }
 
+// A branch's MR found in the list stays on the row when the MR's own read is held off; its head
+// pipeline is unread until the hold is over.
+func TestForgeGitLabListMRSurvivesAHeldDetail(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			glList("feat"): `[{"id":907,"iid":7,"project_id":1,"source_project_id":1,"title":"F","state":"opened","source_branch":"feat","sha":"c0ffee","detailed_merge_status":"mergeable"}]`,
+		},
+		codes: map[string]int{glBase + "/merge_requests/7": http.StatusTooManyRequests},
+	}
+	c := newForgeCache(t, "gitlab", stub)
+	k := Key{Repo: "grp/sub/proj", Branch: "feat"}
+	c.Lookup([]Key{k}, time.Now())
+	if !c.Holding(time.Now()) {
+		t.Fatal("not held after the 429")
+	}
+	if p := c.Lookup([]Key{k}, time.Now())[k]; p == nil || p.Number != 7 || p.State != "open" || !p.ChecksCount.ReadFailed {
+		t.Fatalf("feat = %+v, want the list's MR with its pipeline unread", p)
+	}
+}
+
+// A PR found on Gitea's first page is answered when a later page, looked at for another branch,
+// is held off; that branch is asked again after the hold.
+func TestForgeGiteaFirstPageSurvivesAHeldSecond(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			gtList("1"): `[{"id":3,"number":3,"state":"closed","merged":true,"head":{"ref":"a","sha":"","repo":{"full_name":"own/demo"}}}]`,
+		},
+		header: map[string]http.Header{gtList("1"): nextLink()},
+		codes:  map[string]int{gtList("2"): http.StatusTooManyRequests},
+	}
+	c := newForgeCache(t, "gitea", stub)
+	ka, kb := Key{Repo: "own/demo", Branch: "a"}, Key{Repo: "own/demo", Branch: "b"}
+	c.Lookup([]Key{ka, kb}, time.Now())
+	if !c.Holding(time.Now()) {
+		t.Fatal("not held after the 429")
+	}
+	c.mu.Lock()
+	eb := c.entries[kb]
+	bTried := eb != nil && !eb.fetched.IsZero()
+	bWaits := eb != nil && !eb.retryAt.IsZero() // a failure's own backoff: b was never tried
+	c.mu.Unlock()
+	got := c.Lookup([]Key{ka, kb}, time.Now())
+	if p := got[ka]; p == nil || p.Number != 3 || p.State != "merged" {
+		t.Fatalf("a = %+v, want the first page's PR kept", p)
+	}
+	if bTried || bWaits {
+		t.Fatalf("b stored=%v waits=%v, want it untouched: the page it needed was held off", bTried, bWaits)
+	}
+}
+
+// A key read by a watch's Fetch does not go ahead of keys never read when it falls due again.
+func TestForgeRotationCountsFetchedKeys(t *testing.T) {
+	routes := map[string]string{}
+	for n := 1; n <= 2; n++ {
+		routes[glBase+"/merge_requests/"+strconv.Itoa(n)] = `{"id":` + strconv.Itoa(900+n) + `,"iid":` + strconv.Itoa(n) + `,"project_id":1,"source_project_id":1,"state":"merged"}`
+	}
+	stub := &forgeStub{routes: routes}
+	c := newForgeCache(t, "gitlab", stub)
+	k1, k2 := Key{Repo: "grp/sub/proj", Number: 1}, Key{Repo: "grp/sub/proj", Number: 2}
+	if _, err := c.Fetch(t.Context(), []Key{k1}); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	stub.asked = nil
+	stub.mu.Unlock()
+	c.Lookup([]Key{k1, k2}, time.Now().Add(time.Hour))
+	stub.mu.Lock()
+	first := append([]string(nil), stub.asked...)
+	stub.mu.Unlock()
+	if len(first) == 0 || !strings.HasSuffix(first[0], "/merge_requests/2") {
+		t.Fatalf("asked %v, want the key never read first", first)
+	}
+}
+
 // A 403 on one project's follow-up read (CI or merge requests turned off there) is that read's
 // failure, not the host's: the MR still shows, and the host is not held.
 func TestForgeForbiddenFollowUpIsThatReadsFailure(t *testing.T) {
@@ -627,15 +701,26 @@ func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
 	if n := stub.count("/reviews"); n != 1 {
 		t.Fatalf("read %d review pages, want 1: %v", n, stub.asked)
 	}
-	// The page length is the connection's: a second refresh does not ask for it again.
+	// The server lowers its limit to 20 between two refreshes of one cache: the second reads it
+	// again, so a list of 30 is not taken as whole after 20, and the request for changes on the
+	// second page counts.
 	c := newForgeCache(t, "gitea", stub)
-	for i := 0; i < 2; i++ {
-		if _, err = c.FetchSince(t.Context(), []Key{k}, time.Now()); err != nil {
-			t.Fatal(err)
-		}
+	if _, err = c.FetchSince(t.Context(), []Key{k}, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if n := stub.count("/settings/api"); n != 2 { // one from the cache above, one from this one
-		t.Fatalf("read the settings %d times, want once per connection", n)
+	stub.mu.Lock()
+	routes["/sub/api/v1/settings/api"] = `{"max_response_items":20}`
+	routes[gtBase+"/pulls/2/reviews?limit=50&page=1"] = `[{"id":4,"state":"APPROVED","user":{"id":8}}]`
+	routes[gtBase+"/pulls/2/reviews?limit=50&page=2"] = `[{"id":5,"state":"REQUEST_CHANGES","user":{"id":9}}]`
+	header[gtBase+"/pulls/2/reviews?limit=50&page=1"] = http.Header{"X-Total-Count": {"30"}}
+	header[gtBase+"/pulls/2/reviews?limit=50&page=2"] = http.Header{"X-Total-Count": {"30"}}
+	stub.mu.Unlock()
+	got, err = c.FetchSince(t.Context(), []Key{k}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || p.ReviewDecision != "CHANGES_REQUESTED" {
+		t.Fatalf("pr = %+v, want the request for changes on the page the lowered limit pushed out", p)
 	}
 }
 
