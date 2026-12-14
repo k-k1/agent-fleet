@@ -642,7 +642,7 @@ func gitStatusEnv(dir string, env []string) (RepoStatus, error) {
 //
 // env is appended to git's environment (nil: git reads the real global config).
 func worktreeIntegrationTarget(parentDir string, env []string) (oid, upstream string, err error) {
-	if ref, err := runEnv(parentDir, env, "rev-parse", "--symbolic-full-name", "@{upstream}"); err == nil && strings.HasPrefix(ref, "refs/remotes/") {
+	if ref, err := refOutput(parentDir, env, "rev-parse", "--symbolic-full-name", "@{upstream}"); err == nil && strings.HasPrefix(ref, "refs/remotes/") {
 		if oid, err := runEnv(parentDir, env, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil && oid != "" {
 			return oid, strings.TrimPrefix(ref, "refs/remotes/"), nil
 		}

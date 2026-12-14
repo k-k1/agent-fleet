@@ -130,24 +130,27 @@ func eachSavedLaunchDefault(src []byte, fn func(name string, keyStart uint32, va
 
 // SavedLaunchDefaults is what a fresh launch left on Default inherits from Codex's user config:
 // with no model in thread/start or -m, Codex takes these root keys before its catalog
-// recommendation. Both are "" when the file or the key is absent. Only the user layer is read: a
-// trusted project's .codex/config.toml can pin a model too, but which one applies depends on the
-// launch directory, which the launch dialog does not know yet.
+// recommendation, unless a project layer pins its own (projectPins). Both are "" when the file or
+// the key is absent.
 //
 // The whole document is decoded, not walked like stripSavedLaunchDefaults does: the streaming
 // parser accepts a repeated key or a value redefined as a table, which Codex refuses, and naming
 // a model from such a file would describe a launch that cannot happen.
 func SavedLaunchDefaults() (model, effort string, err error) {
+	_, model, effort, err = readUserDefaults()
+	return model, effort, err
+}
+
+func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 	b, err := os.ReadFile(codexConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", nil
+		return nil, "", "", nil
 	}
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
-	var doc map[string]any
 	if toml.Unmarshal(b, &doc) != nil {
-		return "", "", errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
+		return nil, "", "", errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
 	}
 	str := func(key string) (string, error) {
 		v, ok := doc[key]
@@ -161,32 +164,60 @@ func SavedLaunchDefaults() (model, effort string, err error) {
 		return s, nil
 	}
 	if model, err = str("model"); err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	if effort, err = str("model_reasoning_effort"); err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
-	return model, effort, nil
+	return doc, model, effort, nil
 }
 
-// launchDefaultsBody is GET /codex/launch-defaults: what Codex's user config holds for a new
-// session left on Default, so the launch dialog can name it before the launch rather than the
-// first reply revealing it. Remembered is the saved preference; when false the next fresh launch
-// clears both keys first (prepareFreshLaunch). The values are reported either way: the Console
-// decides with its own current setting, which its debounced save may not have delivered yet.
+// launchDefaultsBody is GET /codex/launch-defaults: what Codex's config holds for a new session
+// left on Default, so the launch dialog can name it before the launch rather than the first reply
+// revealing it. Model and Effort are the user layer; Remembered is the saved preference, and when
+// false the next fresh launch clears those two first (prepareFreshLaunch). They are reported
+// either way: the Console decides with its own current setting, which its debounced save may not
+// have delivered yet. ProjectModel and ProjectEffort are what the launch directory's project
+// layers pin, which wins over the user layer and is never cleared. ProjectAsFetched marks pins of
+// a new worktree that a failed pull would leave behind. Unknown ("profile" or
+// "project") says the model that would start cannot be told from the files.
 type launchDefaultsBody struct {
-	Model      string `json:"model"`
-	Effort     string `json:"effort"`
-	Remembered bool   `json:"remembered"`
+	Model            string `json:"model"`
+	Effort           string `json:"effort"`
+	Remembered       bool   `json:"remembered"`
+	ProjectModel     string `json:"projectModel"`
+	ProjectEffort    string `json:"projectEffort"`
+	ProjectAsFetched bool   `json:"projectAsFetched"`
+	Unknown          string `json:"unknown"`
 }
 
-// HandleLaunchDefaultsGet answers GET /codex/launch-defaults. It reads the file on every call: a
-// Terminal model picker can save a new choice at any moment, and the read is a few KB.
-func HandleLaunchDefaultsGet(w http.ResponseWriter, _ *http.Request) {
-	model, effort, err := SavedLaunchDefaults()
+// HandleLaunchDefaultsGet answers GET /codex/launch-defaults. The query names where the session
+// would start: repo, subdir, space, and worktree=1 with ref and existing=1 for a new worktree.
+// It reads the files on every call: a Terminal model picker can save a new choice at any moment,
+// and the reads are a few KB.
+func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
+	doc, model, effort, err := readUserDefaults()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, launchDefaultsBody{Model: model, Effort: effort, Remembered: RememberLaunchDefaults()})
+	body := launchDefaultsBody{Model: model, Effort: effort, Remembered: RememberLaunchDefaults()}
+	if _, legacy := doc["profile"]; legacy {
+		// Measured on 0.177.4: config/read and thread/start both fail on the key; only
+		// `--profile`, which no launch here passes, selects a profile now.
+		body.Unknown = unknownProfile
+	} else {
+		q := r.URL.Query()
+		project, asFetched, unknown := projectPins(launchPlace{
+			repo:     q.Get("repo"),
+			subdir:   q.Get("subdir"),
+			space:    q.Get("space"),
+			worktree: q.Get("worktree") == "1",
+			existing: q.Get("existing") == "1",
+			ref:      q.Get("ref"),
+		}, doc)
+		body.ProjectModel, body.ProjectEffort, body.Unknown = project.model, project.effort, unknown
+		body.ProjectAsFetched = asFetched
+	}
+	httpx.WriteJSON(w, http.StatusOK, body)
 }

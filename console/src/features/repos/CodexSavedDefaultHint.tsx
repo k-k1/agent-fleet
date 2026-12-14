@@ -12,12 +12,57 @@ export interface SavedLaunchDefaults {
   effort: string;
   /** The Agent's saved "remember" preference, which decides whether a launch clears the values. */
   remembered: boolean;
+  /** What the launch directory's project config pins. It wins over the two above. */
+  projectModel: string;
+  projectEffort: string;
+  /** A new worktree's pins come from a fetched tip; a failed pull at launch keeps the local ones. */
+  projectAsFetched: boolean;
+  /** Why the model that would start cannot be told: "profile", "project", or "" when it can. */
+  unknown: string;
+  /** False for an Agent that has not restarted yet: it reads no project config. */
+  checked: boolean;
+}
+
+/** Where the session would start, as the dialog has it: the project config that applies depends
+ *  on it. Empty for home and for a new space, neither of which has one. */
+export interface LaunchPlace {
+  repo?: string;
+  subdir?: string;
+  /** An existing space's folder. */
+  space?: string;
+  /** Set for a launch into a new worktree: the base it forks from ("" = the copy's HEAD), or with
+   *  `existing` the branch it checks out. */
+  worktree?: { ref: string; existing: boolean };
+}
+
+function placeQuery(at: LaunchPlace): string {
+  const q = new URLSearchParams();
+  if (at.repo) q.set("repo", at.repo);
+  if (at.subdir) q.set("subdir", at.subdir);
+  if (at.space) q.set("space", at.space);
+  if (at.worktree) {
+    q.set("worktree", "1");
+    q.set("ref", at.worktree.ref);
+    if (at.worktree.existing) q.set("existing", "1");
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
 }
 
 function parseSaved(d: unknown): SavedLaunchDefaults | null {
   const r = d as Partial<Record<keyof SavedLaunchDefaults, unknown>> | null;
   if (!r || typeof r.model !== "string" || typeof r.effort !== "string" || typeof r.remembered !== "boolean") return null;
-  return { model: r.model, effort: r.effort, remembered: r.remembered };
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    model: r.model,
+    effort: r.effort,
+    remembered: r.remembered,
+    projectModel: str(r.projectModel),
+    projectEffort: str(r.projectEffort),
+    projectAsFetched: r.projectAsFetched === true,
+    unknown: str(r.unknown),
+    checked: typeof r.unknown === "string",
+  };
 }
 
 // Whose Agent answers: an answer is shown only to the tenant and user it was asked for.
@@ -67,46 +112,79 @@ interface Props {
   model: string;
   /** The reasoning level the launch will send, after the Settings default is applied. */
   effort: string;
+  at: LaunchPlace;
 }
 
-/** CodexSavedDefaultHint names what Codex's user config holds for a new session left on Default.
- *  With no model in the launch, Codex takes a saved `model` before its catalog recommendation, so
- *  without this line the first reply is where a member learns the session runs an older pin. The
- *  wording stops short of "will run": a trusted project's or a profile's own setting wins over the
- *  user layer, and only the user layer is read. Mount it only for a kind with savedLaunchDefaults.
+/** CodexSavedDefaultHint names what Codex's config holds for a new session left on Default. With
+ *  no model in the launch, Codex takes a configured `model` before its catalog recommendation, so
+ *  without this line the first reply is where a member learns the session runs an older pin. A
+ *  project's .codex/config.toml wins over the user's saved value, and the "remember" setting clears
+ *  only the latter. Where the Agent cannot tell which applies, the line says that instead. Mount it
+ *  only for a kind with savedLaunchDefaults.
  *  It does not judge whether the catalog still lists the model: the Console's list is cached for
  *  the whole load and the Agent's for a minute, and a pin saved from a Terminal can be newer than
  *  either. */
-export function CodexSavedDefaultHint({ kind, model, effort }: Props) {
+export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const tr = useT();
   const { codexRememberDefaults } = useSettings();
   const tick = useFocusTick();
   const asker = askerKey();
   const rememberGen = useChangeCount(codexRememberDefaults);
+  const query = placeQuery(at);
+  // Back at an earlier location the files may have changed, so its held answer is not current.
+  const placeGen = useChangeCount(query);
   // A just-flipped "remember" reaches the Agent through a debounced save, so the read waits for
   // it: before that, the answer's `remembered` describes the old setting. A save that does not
   // land shows nothing.
-  const saved = useAnswer(`${kind}\n${asker}\n${rememberGen}\n${tick}`, async () =>
-    (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults`).catch(() => null)) : null,
+  const saved = useAnswer(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async () =>
+    (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults${query}`).catch(() => null)) : null,
   );
+  const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
-  // values when the Agent's copy is off, and this tab's newer choice is on its way there.
-  const applies = codexRememberDefaults && model === "" && !!saved?.remembered;
-  const pinned = applies ? saved.model : "";
-  const pinnedEffort = applies && effort === "" ? saved.effort : "";
+  // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.
+  const user = codexRememberDefaults && open?.remembered ? open : null;
+  const projectModel = open?.projectModel ?? "";
+  const userModel = projectModel ? "" : (user?.model ?? "");
+  const projectEffort = effort === "" ? (open?.projectEffort ?? "") : "";
+  const userEffort = effort === "" && !projectEffort ? (user?.effort ?? "") : "";
+  const pinned = projectModel || userModel;
   const hidden = useHiddenModel(kind, pinned);
-  if (!pinned && !pinnedEffort) return null;
 
-  const text = pinned
-    ? pinnedEffort
-      ? tr("launch.codex_saved_model_effort", { model: pinned, effort: pinnedEffort })
-      : tr("launch.codex_saved_model", { model: pinned })
-    : tr("launch.codex_saved_effort", { effort: pinnedEffort });
+  if (model === "" && saved?.unknown) {
+    const profile = saved.unknown === "profile";
+    return (
+      <span className={"ui-field-hint" + (profile ? " ui-field-hint--warn" : "")} role="status">
+        {profile ? tr("launch.codex_unknown_profile") : tr("launch.codex_unknown_project")}
+      </span>
+    );
+  }
+
+  const projectLine = projectModel
+    ? projectEffort
+      ? tr("launch.codex_project_model_effort", { model: projectModel, effort: projectEffort })
+      : tr("launch.codex_project_model", { model: projectModel })
+    : projectEffort
+      ? tr("launch.codex_project_effort", { effort: projectEffort })
+      : "";
+  const userLine = userModel
+    ? userEffort
+      ? tr("launch.codex_saved_model_effort", { model: userModel, effort: userEffort })
+      : tr("launch.codex_saved_model", { model: userModel })
+    : userEffort
+      ? tr("launch.codex_saved_effort", { effort: userEffort })
+      : "";
+  // The sentence that names the model comes first.
+  const lines = (userModel ? [userLine, projectLine] : [projectLine, userLine]).filter(Boolean);
+  if (open && !open.checked && lines.length) lines.push(tr("launch.codex_saved_unchecked"));
+  // Shown even alone: the fetched tip may have dropped a pin the local copy still has.
+  if (open?.projectAsFetched) lines.push(tr("launch.codex_project_as_fetched"));
+  if (!lines.length) return null;
+
   // An excluded model is refused only when named at launch; left on Default it still runs.
   const warning = pinned && hidden ? tr("launch.codex_saved_hidden") : "";
   return (
     <span className={"ui-field-hint" + (warning ? " ui-field-hint--warn" : "")} role="status">
-      {text}
+      {lines.join(" ")}
       {warning && <> {warning}</>}{" "}
       <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("agents", { target: kind })}>
         {tr("launch.codex_saved_settings")}

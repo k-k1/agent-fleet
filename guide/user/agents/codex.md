@@ -48,15 +48,17 @@ After connecting, Codex is available when you start a session.
 
 - **Auto-resume** applies to Managed Codex sessions. Archiving the session cancels a booked resume, and restoring it does not book again.
 - With the **nudge** on, following it may switch you to a lighter model. Turn it off if you do not want the model to change.
-- With **remember** off, the change also affects Terminal launches that share the user configuration. Project and profile settings still apply.
+- With **remember** off, the change also affects Terminal launches that share the user configuration. Project settings still apply.
 - Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to use rtk (best effort) ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
-### Saved model and reasoning level
+### Model and reasoning level shown at launch
 
-When **remember** is on and the launch model is left on Default, the dialog shows the model and reasoning level from Codex's user configuration below the model field.
+When the launch model is left on Default, the dialog names below the model field the model and reasoning level the session will start with, if Codex's configuration sets them.
 
-- The session starts with those values unless a project or profile specifies others. Selecting a reasoning level at launch overrides the saved level.
-- If the saved model is under "**Models to exclude**", the dialog shows a warning. Leaving the model on Default still launches the session with the excluded model.
+- A project's `.codex/config.toml` wins over your user configuration. The dialog reads the one that applies to where you are starting: the repository and working folder, or for a new worktree the committed files of its base or branch as of the last fetch. It adds a note when a failed update at launch could change the answer.
+- Your user configuration's saved values are shown only when **remember** is on. Selecting a reasoning level at launch overrides the configured level.
+- The dialog says it can't tell when the project's configuration can't be resolved (for example, it is not valid, or the project is marked untrusted), or when your configuration still sets `profile`, which Codex no longer supports.
+- If the model it names is under "**Models to exclude**", the dialog shows a warning. Leaving the model on Default still launches the session with the excluded model.
 
 ## Notes
 
