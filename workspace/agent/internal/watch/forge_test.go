@@ -82,6 +82,7 @@ func TestForgeResolveRefs(t *testing.T) {
 		{gl, "7", "git.example/grp/proj", "gitlab:git.example/grp/proj#7:" + glID},
 		{gl, "git.example/grp/sub/proj!7", "", "gitlab:git.example/grp/sub/proj#7:" + glID},
 		{gt, "https://tea.example:3443/own/demo/pulls/7", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
+		{gt, "https://tea.example:3443/own/demo/pulls/7/", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
 		// A query or fragment never names the PR: the path's own number counts.
 		{gt, "https://tea.example:3443/own/demo/pulls/7?tab=/pulls/8#/pulls/9", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
 		{gt, "#7", "tea.example:3443/own/demo", "gitea:tea.example:3443/own/demo#7:" + gtID},
@@ -136,6 +137,11 @@ func TestForgeResolveRefusals(t *testing.T) {
 		{gt, "https://tea.example:3443/own/demo/pulls/7/../8", "", "not a Gitea / Forgejo pull request page"},
 		{gt, "https://tea.example:3443/own/demo/pulls/7/%2e%2e/8", "", "not a Gitea / Forgejo pull request page"},
 		{gl, "https://git.example/forge/grp/proj/-/merge_requests/7/./diffs", "", "not a GitLab merge request page"},
+		// A backslash is a separator to a browser; an empty segment is not a path read here.
+		{gt, "https://tea.example:3443/own/demo/pulls/7/sub\\..\\..\\8", "", "not a Gitea / Forgejo pull request page"},
+		{gt, "https://tea.example:3443/own/demo/pulls/7/sub%5C..%5C..%5C8", "", "not a Gitea / Forgejo pull request page"},
+		{gt, "https://tea.example:3443//own/demo/pulls/7", "", "not a Gitea / Forgejo pull request page"},
+		{gt, "https://tea.example:3443/own//demo/pulls/7", "", "not a Gitea / Forgejo pull request page"},
 		// A host Poll could not read back is refused before any read.
 		{gt, "https://tea_x.example/own/demo/pulls/7", "", "cannot be named in a watch notice"},
 		{gt, "https://tea.example:003443/own/demo/pulls/7", "", "cannot be named in a watch notice"},
@@ -332,7 +338,9 @@ func TestForgePRURLKind(t *testing.T) {
 	}
 	asked := 0
 	count := func(h string) (string, string, error) { asked++; return sites.site(h) }
-	for _, ref := range []string{"https://github.com/o/r/pull/3", "https://bitbucket.org/w/r/pull-requests/3", "https://broken.example/o/r/pull/3"} {
+	for _, ref := range []string{"https://github.com/o/r/pull/3", "https://bitbucket.org/w/r/pull-requests/3", "https://broken.example/o/r/pull/3",
+		"https://github.com/o/pulls/pull/3", "https://bitbucket.org/w/pulls/pull-requests/3", "https://github.com/-/merge_requests/pull/3",
+		"https://github.com/pulls/3/pull/4", "https://github.com/o/r/tree/main/pulls/x", "https://github.com/o/r/tree/-/merge_requests/x"} {
 		if k, err := ForgePRURLKind(ref, count); k != "" || err != nil {
 			t.Errorf("%q: %q %v", ref, k, err)
 		}

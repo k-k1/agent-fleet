@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,6 +51,11 @@ func TestWatchForgePRReadsThroughTheHostCache(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":70,"number":` + n + `,"title":"T","state":"closed","merged":true,"head":{"ref":"f","sha":"c0ffee","repo":{"full_name":"own/demo"}}}`))
 	}))
 	defer srv.Close()
+	// Runs before srv.Close, which waits on a handler held at the gate: a test that fails while a
+	// read is held still ends.
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	defer release()
 	host := strings.TrimPrefix(srv.URL, "https://")
 	connect := func(kind, sub, token string) {
 		t.Helper()
@@ -90,14 +96,14 @@ func TestWatchForgePRReadsThroughTheHostCache(t *testing.T) {
 	select {
 	case <-entered:
 	case err := <-done:
-		close(gate)
+		release()
 		t.Fatalf("read returned before it reached the server: %v", err)
 	case <-time.After(30 * time.Second):
-		close(gate)
+		release()
 		t.Fatal("the read never reached the server")
 	}
 	connect(gitx.ForgeGitea, "/sub", "fake-pat-2")
-	close(gate)
+	release()
 	select {
 	case err := <-done:
 		if !errors.Is(err, errForgeReadChanged) {

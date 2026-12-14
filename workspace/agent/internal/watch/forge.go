@@ -173,14 +173,25 @@ func (f *Forge) prPage(raw string) (r forgeRef, ok bool, err error) {
 	if perr != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
 		return forgeRef{}, false, nil
 	}
-	all := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	// A backslash is a separator to a browser, so the page it opens is not the path read here.
+	if strings.Contains(u.Path, `\`) {
+		return forgeRef{}, false, nil
+	}
+	// One leading and one trailing slash; any other empty segment is refused with the dot ones.
+	all := strings.Split(strings.TrimSuffix(strings.TrimPrefix(u.EscapedPath(), "/"), "/"), "/")
 	marker := false
 	for i, seg := range all {
 		if dec, derr := url.PathUnescape(seg); derr != nil || dec == "" || dec == "." || dec == ".." {
 			return forgeRef{}, false, nil
 		}
-		marker = marker || f.ForgeKind == "gitlab" && seg == "-" && i+1 < len(all) && all[i+1] == "merge_requests" ||
-			f.ForgeKind != "gitlab" && seg == "pulls"
+		// The marker after a repository and before a number: GitLab's "-/merge_requests/N", Gitea's
+		// "owner/name/pulls/N". A repository called "pulls" on GitHub or Bitbucket is not one.
+		num := func(j int) bool { return j < len(all) && forgeNumRE.MatchString(all[j]) }
+		if f.ForgeKind == "gitlab" {
+			marker = marker || i >= 2 && seg == "-" && i+1 < len(all) && all[i+1] == "merge_requests" && num(i+2)
+		} else {
+			marker = marker || i >= 2 && seg == "pulls" && num(i+1)
+		}
 	}
 	// Any other page, a GitHub or Bitbucket PR among them, is not this kind's: it never waits on
 	// the connection store.
