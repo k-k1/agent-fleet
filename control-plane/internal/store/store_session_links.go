@@ -32,6 +32,7 @@ type sessionLinkWire struct {
 	Title    string `json:"title,omitempty"`
 	URL      string `json:"url,omitempty"`
 	At       string `json:"at,omitempty"`
+	Kind     string `json:"kind,omitempty"`
 	State    string `json:"state,omitempty"`
 	// Facts are a PR link's merge conditions as the Agent last observed them (ADR 0143 decision 4),
 	// a sessionLinkFacts. Held raw and decoded on their own (mirrorFacts): a malformed one must cost
@@ -87,7 +88,7 @@ func SessionLinksFromJSON(raw json.RawMessage) []SessionLink {
 		}
 		// Postgres refuses a NUL in TEXT, and the INSERT failing would roll back the whole
 		// workspace's mirror; the Agent passes titles through as given.
-		for _, f := range []*string{&l.Provider, &l.Key, &l.Role, &l.Title, &l.URL, &l.At, &l.State} {
+		for _, f := range []*string{&l.Provider, &l.Key, &l.Role, &l.Title, &l.URL, &l.At, &l.Kind, &l.State} {
 			*f = strings.ReplaceAll(*f, "\x00", "")
 		}
 		if l.Provider == "" || l.Key == "" || len(l.Provider) > mirrorMaxShort || len(l.Key) > mirrorMaxKey {
@@ -103,6 +104,7 @@ func SessionLinksFromJSON(raw json.RawMessage) []SessionLink {
 			Title: clipRunes(l.Title, mirrorMaxTitle),
 			URL:   url,
 			At:    clipBytes(l.At, mirrorMaxShort),
+			Kind:  clipBytes(l.Kind, mirrorMaxShort),
 			State: clipBytes(l.State, mirrorMaxShort),
 			Facts: mirrorFacts(l.Facts),
 		})
@@ -118,7 +120,7 @@ func SessionLinksJSON(links []SessionLink) json.RawMessage {
 	}
 	out := make([]sessionLinkWire, len(links))
 	for i, l := range links {
-		out[i] = sessionLinkWire{Provider: l.Provider, Key: l.Key, Role: l.Role, Title: l.Title, URL: l.URL, At: l.At, State: l.State}
+		out[i] = sessionLinkWire{Provider: l.Provider, Key: l.Key, Role: l.Role, Title: l.Title, URL: l.URL, At: l.At, Kind: l.Kind, State: l.State}
 		if f := l.Facts; f.ObservedAt != "" {
 			out[i].Facts, _ = json.Marshal(sessionLinkFacts{Checks: f.Checks, ChangesRequested: f.ChangesRequested, Conflict: f.Conflict, Ready: f.Ready, ObservedAt: f.ObservedAt})
 		}

@@ -517,6 +517,13 @@ export function detailStateLabel(d: Pick<WorkItemDetail, "kind" | "state" | "mer
   return stateLabel(d.state);
 }
 
+/** The kind a launch records on the session's work item (#5062). A reference stand-in's GitHub
+ * kind is a guess of "issue" until a live read answers, so from a reference only "pr" is taken. */
+export function launchKind(kind: string, reference: boolean): "pull_request" | "issue" | "" {
+  if (kind === "pr") return "pull_request";
+  return kind === "issue" && !reference ? "issue" : "";
+}
+
 /** The glyph shared by the rail and detail title. */
 export function workItemIcon({ kind, provider, state }: Pick<WorkItem, "kind" | "provider" | "state">): string {
   if (kind === "pr") return "git-pull-request";

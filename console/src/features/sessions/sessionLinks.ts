@@ -95,6 +95,12 @@ export function rowWorkLinks(s: Pick<Session, "links" | "pr">): SessionWorkLink[
     .map(({ l }) => l);
 }
 
+/** Whether the link is a pull request by what it was launched from or by its page, whatever its
+ * state: a GitHub PR key and an issue key look the same. */
+export function linkNamesPR(l: Pick<SessionWorkLink, "kind" | "url">): boolean {
+  return l.kind === "pull_request" || (!!l.url && !!safePRURL(l.url));
+}
+
 /** Whether a link names a pull request last seen merged or closed: work that has ended. */
 export function linkDone(l: Pick<SessionWorkLink, "state">): boolean {
   return l.state === "merged" || l.state === "closed";
@@ -133,6 +139,14 @@ export const LINK_ROLE_ICON: Record<SessionWorkLinkRole, string> = {
   watching: "bell",
 };
 
+/** The page of the PR provider/key names, "" when they make none. */
+export function prURLOf(provider: string, key: string): string {
+  const [repo = "", n = ""] = key.split("#");
+  const p = provider.toLowerCase();
+  const page = p === "bitbucket" ? `https://bitbucket.org/${repo}/pull-requests/${n}` : p === "github" ? `https://github.com/${repo}/pull/${n}` : "";
+  return safePRURL(page) ?? "";
+}
+
 /** The provider and "owner/repo#N" of a PR page, as the Agent keys it. */
 export function prItemOf(url: string): { provider: string; key: string } | null {
   const safe = safePRURL(url);
@@ -158,7 +172,7 @@ export function prsAllMerged(s: Pick<Session, "links" | "pr">): boolean {
   for (const l of s.links || []) {
     if (!OWN_PR_ROLES.has(l.role)) continue;
     if (!l.state) {
-      if (l.url && safePRURL(l.url)) return false;
+      if (linkNamesPR(l)) return false;
       continue;
     }
     if (l.state === "open" || l.state === "draft") return false;

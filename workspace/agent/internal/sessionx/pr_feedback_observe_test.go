@@ -788,3 +788,54 @@ func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
 	}
 	t.Fatal("#5 not watched")
 }
+
+// A launch item carries no URL or state, so only its recorded kind says its key is a PR's and not
+// an issue's (#5062). The launch PR is read by number from the start, and judged against the time
+// the session was made.
+func TestPRObservationReadsALaunchItemRecordedAsAPR(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	var told []string
+	old := putPRNotice
+	putPRNotice = func(key string, e notice.Event) error { told = append(told, e.SessionName+" "+e.Kind); return nil }
+	t.Cleanup(func() { putPRNotice = old; prNoticesSent.Clear() })
+	created := f.now.Add(-time.Hour)
+	launch := func(name string, n int, kind string) {
+		session.WriteMeta(session.Meta{Name: name, Kind: session.KindClaude, Dir: t.TempDir(),
+			CreatedAt: created.In(time.FixedZone("JST", 9*3600)).Format(time.RFC3339),
+			WorkItem:  &session.WorkItemRef{Provider: "github", Key: "o/r#" + itoa(n), Kind: kind}})
+	}
+	launch("review", 1, session.ItemKindPR)
+	launch("issue", 2, session.ItemKindIssue)
+	launch("unknown", 3, "")
+	launch("late", 4, session.ItemKindPR) // merged between the launch and the first read
+	launch("done", 5, session.ItemKindPR) // merged before the launch
+	for n := 1; n <= 5; n++ {
+		f.pr(n, "h").ObservedAt = f.now
+	}
+	// An answer the cache held from before the launch is not the link's first state.
+	f.prs[branchpr.Key{Repo: "o/r", Number: 1}].ObservedAt = created.Add(-time.Minute)
+	for n, closed := range map[int]time.Time{4: created.Add(time.Minute), 5: created.Add(-time.Minute)} {
+		pr := f.prs[branchpr.Key{Repo: "o/r", Number: n}]
+		pr.State, pr.ClosedAt = "merged", closed.Format(time.RFC3339)
+	}
+	f.ticks(2)
+	asked := f.askedNumbers(1, 5)
+	if asked[1] == 0 || asked[2] != 0 || asked[3] != 0 {
+		t.Fatalf("asked %v, want #1 by number and neither the issue nor the unknown item", asked)
+	}
+	if got := linkState(t, "review", 1); got != "" {
+		t.Fatalf("link state = %q from a read sent before the launch", got)
+	}
+	f.prs[branchpr.Key{Repo: "o/r", Number: 1}].ObservedAt = f.now
+	f.tick()
+	if got := linkState(t, "review", 1); got != "open" {
+		t.Fatalf("link state = %q, want open", got)
+	}
+	if got := linkState(t, "done", 5); got != "merged" {
+		t.Fatalf("done: link state = %q, want merged", got)
+	}
+	if len(told) != 1 || told[0] != "late "+prMergedNotice {
+		t.Fatalf("told %v, want only the merge that happened after its launch", told)
+	}
+}

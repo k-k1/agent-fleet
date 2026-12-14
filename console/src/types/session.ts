@@ -446,6 +446,8 @@ export interface SessionWorkLink {
   title?: string;
   url?: string;
   at?: string;
+  /** What the launch knew the item to be (#5062); absent when not known, which is not "an issue". */
+  kind?: "pull_request" | "issue";
   /** Last state seen for a pull request link (#3166); absent when never seen or not a PR. */
   state?: "open" | "draft" | "merged" | "closed";
   /** A PR link's merge conditions as last observed (#5052, ADR 0143 decision 4); absent when never observed, which is not ready. */

@@ -184,6 +184,10 @@ func TestPRsAllMergedCountsOnlyTheSessionsOwnPRs(t *testing.T) {
 			{Provider: "github", Key: "o/r#2", Role: LinkWorking, URL: "https://github.com/o/r/pull/2"}}}, false},
 		{"an issue with a URL", Meta{Links: []WorkItemLink{pr("o/r#1", LinkWorking, "merged"),
 			{Provider: "github", Key: "o/r#3", Role: LinkWorking, URL: "https://github.com/o/r/issues/3"}}}, true},
+		{"a launch PR never read", Meta{WorkItem: &WorkItemRef{Provider: "github", Key: "o/r#5", Kind: ItemKindPR},
+			Links: []WorkItemLink{pr("o/r#1", LinkWorking, "merged")}}, false},
+		{"a launch issue", Meta{WorkItem: &WorkItemRef{Provider: "github", Key: "o/r#5", Kind: ItemKindIssue},
+			Links: []WorkItemLink{pr("o/r#1", LinkWorking, "merged")}}, true},
 		{"a Bitbucket PR without state", Meta{Links: []WorkItemLink{pr("o/r#1", LinkWorking, "merged"),
 			{Provider: "bitbucket", Key: "w/r#4", Role: LinkCreated, URL: "https://bitbucket.org/w/r/pull-requests/4"}}}, false},
 	} {
@@ -294,5 +298,29 @@ func TestCarryWorkItemsTakesTheItemsWithTheirStatesAndFacts(t *testing.T) {
 	if len(l) != 2 || l[0].State != "merged" || l[0].Facts == nil || l[0].Facts.Checks != "success" ||
 		l[1].Facts == nil || !l[1].Facts.Conflict || len(dst.Unlinked) != 1 {
 		t.Fatalf("carried links=%+v unlinked=%v, want the source's items with states and facts", l, dst.Unlinked)
+	}
+}
+
+func TestLaunchItemKindRidesItsLinkAndTheChildsCopy(t *testing.T) {
+	m := Meta{CreatedAt: "2026-11-01T09:00:00+09:00", WorkItem: &WorkItemRef{Provider: "github", Key: "o/r#5", Kind: ItemKindPR}}
+	l := LinksOf(m)[0]
+	// In UTC like every other link time: links are ordered by comparing these strings.
+	if l.Kind != ItemKindPR || l.At != "2026-11-01T00:00:00Z" {
+		t.Fatalf("launch PR link = %+v, want its kind and the launch time in UTC", l)
+	}
+	if got := InheritedLinks(m, "now"); len(got) != 1 || got[0].Kind != ItemKindPR {
+		t.Fatalf("inherited = %+v, want the kind kept", got)
+	}
+	m.WorkItem.Kind = ""
+	if l := LinksOf(m)[0]; l.Kind != "" || l.At != "" {
+		t.Fatalf("launch link of unknown kind = %+v, want neither kind nor time", l)
+	}
+
+	held := Meta{Links: []WorkItemLink{{Provider: "github", Key: "o/r#6", Role: LinkWatching}}}
+	if !AddLink(&held, WorkItemLink{Provider: "github", Key: "o/r#6", Role: LinkWatching, Kind: ItemKindPR}) || held.Links[0].Kind != ItemKindPR {
+		t.Fatalf("links = %+v, want the missing kind filled", held.Links)
+	}
+	if AddLink(&held, WorkItemLink{Provider: "github", Key: "o/r#6", Role: LinkWatching, Kind: ItemKindIssue}) || held.Links[0].Kind != ItemKindPR {
+		t.Fatalf("links = %+v, want the recorded kind kept", held.Links)
 	}
 }

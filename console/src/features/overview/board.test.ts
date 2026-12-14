@@ -156,6 +156,15 @@ describe("laneOf: Ready to merge, In review, In progress, To do", () => {
   it("is to do with an inbox row and nothing else", () => {
     expect(laneIn([], [row(TICKET)])).toBe("todo");
   });
+  it("takes a link launched from a PR for a PR before anything read it (#5062)", () => {
+    const launched = sess("s1", [link(PR, "started", { kind: "pull_request" })]);
+    const c = card(boardCards([launched], []), `github:${PR}`);
+    expect([c.type, c.prs.map((p) => p.key)]).toEqual(["pr", [PR]]);
+    // No row and no address on the link: the page comes from the key.
+    expect(c.url).toBe("https://github.com/o/r/pull/2");
+    const issue = sess("s2", [link(TICKET, "started", { kind: "issue" })]);
+    expect(card(boardCards([issue], []), `github:${TICKET}`).type).toBe("item");
+  });
 });
 
 describe("boardCards: attachment and roles", () => {

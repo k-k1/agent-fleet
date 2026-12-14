@@ -198,6 +198,8 @@ export interface LaunchWorkItem {
 	title: string;
 	type: string;
 	labels: string[];
+	/** Whether the row launched from is a pull request or an issue, "" when not known. */
+	kind: "pull_request" | "issue" | "";
 }
 
 /** A first-prompt seed for the next launch (docs/log/21 UI overhaul): the memo send modal's

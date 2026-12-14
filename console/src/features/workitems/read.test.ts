@@ -29,6 +29,7 @@ import {
   sessionsForItem,
   sessionsOnItem,
   linkChoices,
+  launchKind,
   shortKey,
   sortWorkItems,
   stateTone,
@@ -977,5 +978,16 @@ describe("linkChoices", () => {
       ["sstopped", false, false],
     ]);
     expect(got[0].label).toBe("label snew");
+  });
+});
+
+describe("launchKind (#5062)", () => {
+  it("names the row's kind, and takes only a PR from a reference stand-in", () => {
+    expect(launchKind("pr", false)).toBe("pull_request");
+    expect(launchKind("issue", false)).toBe("issue");
+    expect(launchKind("pr", true)).toBe("pull_request");
+    // A GitHub stand-in says "issue" before anything was read.
+    expect(launchKind("issue", true)).toBe("");
+    expect(launchKind("", false)).toBe("");
   });
 });

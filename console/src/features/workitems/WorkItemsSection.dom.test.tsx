@@ -589,6 +589,7 @@ describe("WorkItemsSection", () => {
       title: "ログイン後に一覧が空になる",
       type: "",
       labels: ["bug"],
+      kind: "issue",
     });
     expect(useLaunchTarget.getState().target?.name).toBe("web");
     expect(useLaunchTarget.getState().inPlace).toBe(false);

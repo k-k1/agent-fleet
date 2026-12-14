@@ -63,7 +63,7 @@ func sessionMirrorLinksCase(t *testing.T, st *SQL) {
 		// The same item in another case: skipped, not a primary-key failure of the whole write.
 		{Provider: "GitHub", Key: "o/r#45", Role: "watching"},
 		// Each boolean column true on one link and false on another, so swapped columns show.
-		{Provider: "github", Key: "o/r#7", Role: "watching", Facts: PRFacts{Checks: "success", Ready: true, ObservedAt: "2026-11-02T03:04:06Z"}},
+		{Provider: "github", Key: "o/r#7", Role: "watching", Kind: "pull_request", Facts: PRFacts{Checks: "success", Ready: true, ObservedAt: "2026-11-02T03:04:06Z"}},
 		{Provider: "github", Key: "o/r#8", Role: "watching", Facts: PRFacts{Checks: "pending", Conflict: true, ObservedAt: "2026-11-02T03:04:07Z"}},
 	}
 	// A NUL from the Agent, through the same read the handler uses: Postgres refuses it in TEXT,
@@ -140,6 +140,11 @@ func TestSessionLinksFromJSONBoundsWhatTheAgentSends(t *testing.T) {
 	}
 	if got := SessionLinksFromJSON([]byte(`[{"provider":"jira","key":"P-1\u0000","role":"work\u0000ing","title":"a\u0000b"}]`)); len(got) != 1 || got[0].Key != "P-1" || got[0].Role != "working" || got[0].Title != "ab" {
 		t.Errorf("NUL bytes survived: %+v", got)
+	}
+	// The kind goes to the mirror and back out to a stopped Workspace's list (#5062).
+	kinds := SessionLinksJSON(SessionLinksFromJSON([]byte(`[{"provider":"github","key":"o/r#1","role":"started","kind":"pull_request"}]`)))
+	if !strings.Contains(string(kinds), `"kind":"pull_request"`) {
+		t.Errorf("the kind was lost: %s", kinds)
 	}
 	if got[0].URL != "" {
 		t.Errorf("an oversized URL was kept (clipped it points elsewhere): %q", got[0].URL)

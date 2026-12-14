@@ -563,3 +563,16 @@ func TestForkCarriesTheItemsWithTheirFacts(t *testing.T) {
 		t.Fatalf("fork links=%+v, want the launch PR's and the link's facts", l)
 	}
 }
+
+// The kind arrives in the launch's JSON; only the two known spellings are kept (#5062).
+func TestCreateKeepsTheLaunchItemsKnownKind(t *testing.T) {
+	for sent, want := range map[string]string{"pull_request": "pull_request", "issue": "issue", "pr": "", "": ""} {
+		var req CreateReq
+		if err := json.Unmarshal([]byte(`{"work_item":{"provider":"github","key":"o/r#1","kind":"`+sent+`"}}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		if got := cleanWorkItemRef(req.WorkItem); got.Kind != want {
+			t.Errorf("kind %q kept as %q, want %q", sent, got.Kind, want)
+		}
+	}
+}

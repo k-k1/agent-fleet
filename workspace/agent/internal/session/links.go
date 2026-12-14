@@ -26,6 +26,12 @@ const (
 	LinkWatching  = "watching"
 )
 
+// The kinds an item can be recorded as; "" is not known, never "an issue".
+const (
+	ItemKindPR    = "pull_request"
+	ItemKindIssue = "issue"
+)
+
 var linkRank = map[string]int{LinkStarted: 5, LinkCreated: 4, LinkWorking: 3, LinkReviewing: 2, LinkWatching: 1}
 
 // ValidLinkRole reports whether role is one a caller may set. started is not: only a launch
@@ -54,6 +60,8 @@ type WorkItemLink struct {
 	Title    string `json:"title,omitempty"`
 	URL      string `json:"url,omitempty"`
 	At       string `json:"at,omitempty"`
+	// Kind is ItemKindPR or ItemKindIssue when the launch named it, "" otherwise.
+	Kind string `json:"kind,omitempty"`
 	// State is the last state seen for a pull request link: "open", "draft", "merged" or
 	// "closed" ("" = never seen, or not a pull request). The Agent reads a PR's state only while
 	// a session is on its branch, so it is kept here for after the session has moved on.
@@ -261,7 +269,14 @@ func LinksOf(m Meta) []WorkItemLink {
 	}
 	out := make([]WorkItemLink, 0, len(m.Links)+1)
 	if wi := m.WorkItem; wi != nil {
-		out = append(out, WorkItemLink{Provider: strings.ToLower(wi.Provider), Key: wi.Key, Role: LinkStarted, Title: wi.Title, State: m.WorkItemState, Facts: m.WorkItemFacts})
+		l := WorkItemLink{Provider: strings.ToLower(wi.Provider), Key: wi.Key, Role: LinkStarted, Title: wi.Title, Kind: wi.Kind, State: m.WorkItemState, Facts: m.WorkItemFacts}
+		// A launch PR is read by number from the start, and that first read is judged against the
+		// time the link was made: without one, an answer cached before the launch would be taken
+		// and a merge after it would pass for history. Other launch items are never read unasked.
+		if t, err := time.Parse(time.RFC3339, m.CreatedAt); wi.Kind == ItemKindPR && err == nil {
+			l.At = t.UTC().Format(time.RFC3339)
+		}
+		out = append(out, l)
 	}
 	for _, l := range m.Links {
 		if m.WorkItem != nil && sameItem(l, m.WorkItem.Provider, m.WorkItem.Key) {
@@ -302,6 +317,9 @@ func AddLink(m *Meta, l WorkItemLink) bool {
 		}
 		if cur.URL == "" && l.URL != "" {
 			cur.URL, changed = l.URL, true
+		}
+		if cur.Kind == "" && l.Kind != "" {
+			cur.Kind, changed = l.Kind, true
 		}
 		return changed
 	}
@@ -385,7 +403,7 @@ func InheritedLinks(parent Meta, at string) []WorkItemLink {
 	var out []WorkItemLink
 	for _, l := range LinksOf(parent) {
 		if l.Role == LinkStarted || l.Role == LinkWorking {
-			out = append(out, WorkItemLink{Provider: l.Provider, Key: l.Key, Role: LinkWatching, Title: l.Title, URL: l.URL, At: at, State: l.State, Facts: l.Facts})
+			out = append(out, WorkItemLink{Provider: l.Provider, Key: l.Key, Role: LinkWatching, Title: l.Title, URL: l.URL, Kind: l.Kind, At: at, State: l.State, Facts: l.Facts})
 		}
 	}
 	return out
@@ -396,10 +414,9 @@ func InheritedLinks(parent Meta, at string) []WorkItemLink {
 // them. A PR it only reviews or watches is someone else's to finish. A PR link with no recorded
 // state (one linked before states were) is not known to be finished, so it blocks; an item with
 // no state that is not a PR (an issue, a ticket) neither counts nor blocks. A launch item with no
-// state is taken as an issue: the meta does not say whether it is a PR, and blocking on it would
-// stop every session launched from an issue. A PR launch gets its state while the session is on
-// its branch, so only one launched before states were and moved off since can be misjudged, and
-// the offer is confirmed and restorable. The Console's prsAllMerged (sessionLinks.ts) reads the
+// state blocks only when the launch recorded it as a PR: one of unknown kind is taken as an issue,
+// since blocking on it would stop every session launched from an issue. A PR launched before kinds
+// were recorded can so be misjudged, and the offer is confirmed and restorable. The Console's prsAllMerged (sessionLinks.ts) reads the
 // same rule off the row.
 func PRsAllMerged(m Meta) bool {
 	merged := false
@@ -413,7 +430,7 @@ func PRsAllMerged(m Meta) bool {
 		case "open", "draft":
 			return false
 		case "":
-			if isPRURL(l.URL) {
+			if l.Kind == ItemKindPR || isPRURL(l.URL) {
 				return false
 			}
 		}

@@ -2,7 +2,7 @@
 // sessions and pull requests hang off each. Pure functions over the data the Console already
 // holds (the session list with its links, and the inbox rows). Nothing here is stored.
 import { needsAttention } from "../../lib/sessionview.ts";
-import { knownRole, linkPRState, safePRURL } from "../sessions/sessionLinks.ts";
+import { knownRole, linkNamesPR, linkPRState, prURLOf } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
@@ -138,23 +138,27 @@ const itemId = (provider: string, key: string): string => `${provider.toLowerCas
 
 const drives = (role: SessionWorkLinkRole): boolean => role === "started" || role === "working" || role === "created";
 
-// A link carries no kind. One with no state, no facts and no PR URL, naming nothing the inbox
-// lists as a PR, is taken as the item it names (ADR 0143 "Known limits", #5062).
+// A link's kind is known only for a launch item (#5062). One with no PR kind, no state, no facts
+// and no PR URL, naming nothing the inbox lists as a PR, is taken as the item it names.
 const isPullRequest = (e: Entry): boolean =>
   e.rows.some((r) => r.kind === "pr") ||
-  e.links.some(({ link }) => !!linkPRState(link) || !!link.facts || (!!link.url && !!safePRURL(link.url)));
+  e.links.some(({ link }) => !!linkPRState(link) || !!link.facts || linkNamesPR(link));
 
 const rowState = (state: string): BoardPRState =>
   state === "open" || state === "in_review" ? "open" : state === "in_progress" ? "draft" : state === "done" ? "ended" : "";
 
 const identityOf = (e: Entry) => {
   const row = freshest(e.rows.map((r) => ({ at: rowAt(r), r })))?.r ?? null;
+  const provider = row?.provider || e.links[0].link.provider;
+  const key = row?.key || e.links[0].link.key;
+  // A launch records a PR's kind and no address, so without a row the page is built from the key.
+  const launched = e.links.some((h) => h.link.kind === "pull_request");
   return {
     row,
-    provider: row?.provider || e.links[0].link.provider,
-    key: row?.key || e.links[0].link.key,
+    provider,
+    key,
     title: row?.title || e.links.find((h) => h.link.title)?.link.title || "",
-    url: row?.url || e.links.find((h) => h.link.url)?.link.url || "",
+    url: row?.url || e.links.find((h) => h.link.url)?.link.url || (launched ? prURLOf(provider, key) : ""),
   };
 };
 

@@ -1102,6 +1102,11 @@ type WorkItemRef struct {
 	Title    string   `json:"title,omitempty"`
 	Type     string   `json:"type,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
+	// Kind is what the launch knew the item to be: ItemKindPR, ItemKindIssue, or "" for not
+	// known. A GitHub or Bitbucket key of a pull request and of an issue look the same, and a
+	// launch item carries no URL, so without this a PR is not read until a session reaches its
+	// branch.
+	Kind string `json:"kind,omitempty"`
 }
 
 // The values of Meta.InitialPromptState.

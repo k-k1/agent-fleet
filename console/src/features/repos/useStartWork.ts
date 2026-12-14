@@ -143,7 +143,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // create decodes leniently), so it needs no fallback.
     const { workItem } = launchSeed;
     if (workItem) {
-      body.work_item = { provider: workItem.provider, key: workItem.key, title: workItem.title, type: workItem.type, labels: workItem.labels };
+      body.work_item = { provider: workItem.provider, key: workItem.key, title: workItem.title, type: workItem.type, labels: workItem.labels, kind: workItem.kind };
     }
     // A launch from another member's offer carries its take (#2020). The CP confirms it
     // immediately before the Agent is asked and strips it from the body, so a take that was
