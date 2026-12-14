@@ -241,10 +241,11 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 	// Sorted, first one wins: two roots resolving to one folder must not swap categories
 	// from one walk to the next with map order.
 	w.roots = make(map[string]Root, len(cfg.Roots))
+	// The shared folder is claimed first: .af-work or another root linked there must not take it.
+	if shared {
+		w.roots[w.repos] = Root{Cat: CatSource}
+	}
 	for _, dir := range slices.Sorted(maps.Keys(cfg.Roots)) {
-		if shared && dir == cfg.AfWork {
-			continue
-		}
 		k := w.resolve(cfg.Home, dir)
 		// A root reached by a link into the working copies or ~/.af-work (~/spaces -> a copy's
 		// folder) must not carve its target out of them: the deepest root wins, so those bytes

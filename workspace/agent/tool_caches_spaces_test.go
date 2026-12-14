@@ -166,7 +166,7 @@ func TestCacheHoldingAnIntermediateSpacesLinkIsProtected(t *testing.T) {
 		{"absolute", "cache/alias"},
 		{"relative", "./cache/alias"},
 		{"dot-dot through the cache", "cache/sub/../alias"},
-		{"dot-dot after a link", "cache/in/../alias"},
+		{"dot-dot after a link", "stage/hop/../alias"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, _ := isolateToolCaches(t)
@@ -177,8 +177,11 @@ func TestCacheHoldingAnIntermediateSpacesLinkIsProtected(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(home, "cache", "sub"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			// cache/in -> cache/sub: ".." after it is cache, not the link's parent by spelling.
-			mustSymlink(t, "sub", filepath.Join(home, "cache", "in"))
+			// stage/hop -> cache/sub: ".." after it is cache, while by spelling it is stage.
+			if err := os.MkdirAll(filepath.Join(home, "stage"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, "../cache/sub", filepath.Join(home, "stage", "hop"))
 			alias := linkedSpaces(t, home, target)
 			t.Setenv("PIP_CACHE_DIR", filepath.Join(home, "cache"))
 
@@ -208,6 +211,31 @@ func TestCacheHoldingATraversedFolderIsProtected(t *testing.T) {
 	}
 	if !pathExists(filepath.Join(home, "spaces", "q3-abc123", "doc")) {
 		t.Fatal("~/spaces no longer resolves")
+	}
+}
+
+// A ~/spaces chain that the kernel cannot follow (a missing element, a file in the middle, a
+// loop) reaches nothing past that point, so it holds back no cache.
+func TestUnreachableSpacesChainDoesNotProtectACache(t *testing.T) {
+	for _, tc := range []struct{ name, target string }{
+		{"missing element", "missing/../cache/alias"},
+		{"file in the middle", "file/../cache/alias"},
+		{"loop", "spaces"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolateToolCaches(t)
+			writeSized(t, filepath.Join(home, "file"), 1)
+			writeSized(t, filepath.Join(home, "cache", "blob"), 500)
+			mustSymlink(t, filepath.Join(home, "data"), filepath.Join(home, "cache", "alias"))
+			mustSymlink(t, tc.target, filepath.Join(home, "spaces"))
+			t.Setenv("PIP_CACHE_DIR", filepath.Join(home, "cache"))
+			if !surveyedToolCaches(t)["pip"] {
+				t.Fatal("pip row missing")
+			}
+			if code, errCode := deleteToolCache("pip"); code != http.StatusOK {
+				t.Fatalf("delete = %d %q", code, errCode)
+			}
+		})
 	}
 }
 
@@ -303,6 +331,113 @@ func TestGradleHomeRepointedAfterTheCheck(t *testing.T) {
 	}
 	if pathExists(filepath.Join(real, "caches", "7.6")) {
 		t.Fatal("the checked directory was not emptied")
+	}
+}
+
+// The resolved directory itself can change once it was there: gone, turned into another kind of
+// entry, or (noFollow rows) become a link. None of these is "already empty".
+func TestCacheDirectoryChangedUnderTheDelete(t *testing.T) {
+	moveAway := func(t *testing.T, real string) {
+		if err := os.Rename(real, real+".moved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, row, rel string
+		hook           *func()
+		change         func(t *testing.T, home, real string)
+	}{
+		{"gone", "pip", ".cache/pip", &beforeCacheOpen, func(t *testing.T, _, real string) { moveAway(t, real) }},
+		{"a dangling link", "pip", ".cache/pip", &beforeCacheOpen, func(t *testing.T, _, real string) {
+			moveAway(t, real)
+			mustSymlink(t, "nowhere", real)
+		}},
+		{"a file", "pip", ".cache/pip", &beforeCacheOpen, func(t *testing.T, _, real string) {
+			moveAway(t, real)
+			writeSized(t, real, 1)
+		}},
+		{"a link before a noFollow row is resolved", "maven", ".m2/repository", &beforeCacheResolve, func(t *testing.T, home, real string) {
+			moveAway(t, real)
+			mustSymlink(t, filepath.Join(home, "other"), real)
+		}},
+		{"moved into ~/spaces after the open", "pip", ".cache/pip", &beforeCacheRemove, func(t *testing.T, home, real string) {
+			if err := os.Rename(real, filepath.Join(home, "spaces", "q3-abc123", "archive")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"its parent moved into ~/spaces behind a link", "pip", ".cache/pip", &beforeCacheRemove, func(t *testing.T, home, real string) {
+			to := filepath.Join(home, "spaces", "q3-abc123", "archive")
+			if err := os.Rename(filepath.Dir(real), to); err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, to, filepath.Dir(real))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolateToolCaches(t)
+			writeSized(t, filepath.Join(home, "spaces", "q3-abc123", "doc"), 100)
+			writeSized(t, filepath.Join(home, "other", "keep"), 100)
+			real := filepath.Join(home, filepath.FromSlash(tc.rel))
+			writeSized(t, filepath.Join(real, "http", "x"), 500)
+			done := false
+			setHook(t, tc.hook, func() {
+				if !done {
+					done = true
+					tc.change(t, home, real)
+				}
+			})
+			if code, errCode := deleteToolCache(tc.row); code != http.StatusConflict || errCode != "cache_changed" {
+				t.Fatalf("delete = %d %q, want 409 cache_changed", code, errCode)
+			}
+			survivors := 0
+			_ = filepath.WalkDir(home, func(p string, d os.DirEntry, _ error) error {
+				if d != nil && d.Name() == "x" {
+					survivors++
+				}
+				return nil
+			})
+			if survivors != 1 || !pathExists(filepath.Join(home, "other", "keep")) {
+				t.Fatalf("something was removed (cache files left: %d)", survivors)
+			}
+		})
+	}
+}
+
+// A Gradle plan is read by path: when another directory has taken that path, its plan is not
+// applied to the one that was opened.
+func TestGradlePlanOfAnotherDirectoryIsNotApplied(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	real := filepath.Join(home, ".gradle", "caches")
+	for _, v := range []string{"7.6", "8.14.3"} {
+		writeSized(t, filepath.Join(real, v, "x"), 100)
+	}
+	wrapperProps(t, filepath.Join(home, "repos", "app"), "gradle-8.1.1-bin.zip")
+	setHook(t, &beforeCacheOpen, func() {})
+	done := false
+	setHook(t, &beforeCacheRemove, func() {
+		if done {
+			return
+		}
+		done = true
+		if err := os.Rename(real, real+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		writeSized(t, filepath.Join(real, "8.14.3", "x"), 100)
+	})
+	if code, errCode := deleteToolCache("gradle-caches"); code != http.StatusConflict || errCode != "cache_changed" {
+		t.Fatalf("delete = %d %q, want 409 cache_changed", code, errCode)
+	}
+	if !pathExists(filepath.Join(real+".moved", "8.14.3", "x")) || !pathExists(filepath.Join(real+".moved", "7.6", "x")) {
+		t.Fatal("removed from a directory the plan was not read from")
+	}
+}
+
+// A Gradle cache that cannot be listed stays pins_unknown, as its own plan would say.
+func TestUnlistableGradleCacheIsPinsUnknown(t *testing.T) {
+	home, _ := isolateToolCaches(t)
+	writeSized(t, filepath.Join(home, ".gradle", "caches"), 1)
+	if code, errCode := deleteToolCache("gradle-caches"); code != http.StatusConflict || errCode != "pins_unknown" {
+		t.Fatalf("delete = %d %q, want 409 pins_unknown", code, errCode)
 	}
 }
 

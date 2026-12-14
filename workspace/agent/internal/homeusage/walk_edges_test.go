@@ -314,3 +314,30 @@ func TestMeasureFilesAFolderSharedByReposAndAfWorkAsWorkingCopies(t *testing.T) 
 		})
 	}
 }
+
+// Another root linked to the shared folder does not take it from the working copies either,
+// its loose files included.
+func TestMeasureSharedFolderIsNotClaimedByAnotherRoot(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".cache")
+	write(t, filepath.Join(cache, "app", "main.go"), 4000)
+	write(t, filepath.Join(cache, "loose"), 40000)
+	for _, l := range []string{"repos", ".af-work"} {
+		if err := os.Symlink(cache, filepath.Join(home, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := cfgFor(home)
+	cfg.Roots = map[string]Root{
+		cfg.AfWork: {Cat: CatAfWork, Part: ".af-work"},
+		cache:      {Cat: CatToolCache, Part: ".cache", Reclaimable: true},
+		cfg.Repos:  {Cat: CatSource},
+	}
+	u := measure(t, cfg)
+	if b, rec := catBytes(u, CatToolCache); b != 0 || rec != 0 {
+		t.Fatalf("tool_cache = %d bytes, %d reclaimable, want none", b, rec)
+	}
+	if b, _ := catBytes(u, CatSource); b < 44000 {
+		t.Fatalf("source = %d, want the shared folder's files", b)
+	}
+}
