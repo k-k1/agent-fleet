@@ -64,8 +64,9 @@ let ser = ""; // last published serialization (module-level: not render state)
 // Request order of refresh(): the newest fetch that has been applied.
 let refreshSeq = 0;
 let appliedSeq = 0;
-// The newest fetch that brought a list. appliedSeq also moves for local writes, which bring none.
-let fetchedSeq = 0;
+// The newest refresh() the list in the store is at least as new as, for reread()'s answer. Not
+// appliedSeq: local writes move that without bringing a list, and pushed lists never do.
+let freshSeq = 0;
 
 export const useSessionsStore = create<SessionsStore>((set, get) => ({
   sessions: [],
@@ -84,6 +85,9 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     noteSessions(list);
     noteInitialPromptFailures(list);
     const s = JSON.stringify(list);
+    // A pushed list is at least as new as every call made so far; reread() overrides this for the
+    // answer of one call. Before set(), so a call a subscriber makes is not counted.
+    freshSeq = refreshSeq;
     if (!get().loaded) set({ loaded: true });
     if (s !== ser) {
       ser = s;
@@ -137,7 +141,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       const d = await api("api/sessions");
       // A pushed frame that arrived while this fetch was in flight is at least
       // as fresh — a slow (mobile) response must not clobber it and stick.
-      if (pushStamp("sessions") !== stamp) return true;
+      if (pushStamp("sessions") !== stamp) return freshSeq >= seq;
       // A 5xx is NOT an empty session list. api() RESOLVES an error body rather than
       // throwing (client.ts: `{error:{code:"http_502"}}`), so the catch below never
       // sees it and `d.sessions || []` published [] — wiping every row in the rail.
@@ -145,17 +149,16 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       // list, and nothing refetched it because the 4s poll stands down while the push
       // channel is healthy. The repos store has guarded this since it wedged the rail on
       // its own empty state; this list needs the same guard for the same reason.
-      if (isTransientErr(d)) return false;
+      if (isTransientErr(d)) return freshSeq >= seq;
       // A fetch that started later and has already been applied is newer than this one, however
       // the two responses were ordered on the way back: a poll sent while the workspace was up
       // must not put its alive rows over the list fetched after the stop.
-      if (seq < appliedSeq) return seq < fetchedSeq;
+      if (seq < appliedSeq) return freshSeq >= seq;
       appliedSeq = seq;
       get().applyList(d.sessions || [], owner);
       // A 4xx body still reaches the list and empties it, but it is no list the Agent sent.
-      if (d.error) return false;
-      fetchedSeq = seq;
-      return true;
+      freshSeq = d.error ? 0 : seq;
+      return freshSeq >= seq;
     } catch {
       // KEEP the last known list. Publishing [] here wiped every row on any transient
       // failure — most reliably in the 502 window while the workspace agent comes up
@@ -163,7 +166,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       // (a pane resolves its session by name out of this list; not finding it hides
       // the resume button entirely). A stale row is recoverable on the next tick; a
       // vanished one is a dead end the user can only escape by reloading.
-      return false;
+      return freshSeq >= seq;
     }
   },
 

@@ -3,7 +3,7 @@
 // sessions to the shelf, shell and SSM sessions to the trash, and Cleanup → Trash puts all of it
 // back. A session that is running or locked is refused by the Agent whatever is sent, so the
 // dialog says which and leaves the button off rather than offering a press that cannot work.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -96,6 +96,15 @@ export function SpaceDeleteModal({
   const blocked =
     alive.length > 0 || locked.length > 0 || changed || noDir || relisting || missing.length > 0;
   const [busy, setBusy] = useState(false);
+  // The dialog can be closed during the re-read; what it would say then is about a dialog that is
+  // gone, and reads as being about the next one.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
 
   const listed = (list: typeof mine) =>
     list.map((s) => displayName(s)).join(", ");
@@ -140,7 +149,7 @@ export function SpaceDeleteModal({
           setExtra((prev) => new Set([...prev, ...names]));
           // Said after the read: what to do next depends on whether it arrived.
           void relist(names).then((shown) => {
-            if (spacesOwner() !== owner) return;
+            if (!open.current || spacesOwner() !== owner) return;
             toast(tr(shown ? "pj.space_delete_changed_agent" : "pj.space_delete_unread"));
           });
           return;

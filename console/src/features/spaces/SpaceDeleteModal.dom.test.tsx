@@ -171,6 +171,39 @@ describe("SpaceDeleteModal", () => {
     }
   });
 
+  it("says nothing once it was closed during the re-read", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [] });
+    const savedReread = useSessionsStore.getState().reread;
+    let finish!: (fresh: boolean) => void;
+    useSessionsStore.setState({ reread: vi.fn(() => new Promise<boolean>((r) => (finish = r))) });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const show = (open: boolean) =>
+      act(async () => {
+        root!.render(
+          <ToastProvider>
+            {open && <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />}
+          </ToastProvider>,
+        );
+      });
+    try {
+      await show(true);
+      deleteSpace.mockResolvedValueOnce({
+        error: { code: "space_sessions_changed", message: "x", sessions: ["shnew01"] },
+      });
+      await click(t("pj.space_delete_do"));
+      await show(false);
+      await act(async () => finish(false));
+      expect(document.body.textContent).not.toContain(t("pj.space_delete_unread"));
+    } finally {
+      useSessionsStore.setState({ reread: savedReread });
+    }
+  });
+
   it("keeps the usual wording when a failed read hides no session", async () => {
     const dir = "/home/dev/spaces/c";
     const owner = spacesOwner();
