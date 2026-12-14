@@ -1,6 +1,7 @@
 package rmtree
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -141,5 +142,90 @@ func TestRemoveAllStopsAtAMountPoint(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(mounted, "data.txt")); err != nil {
 		t.Fatalf("what lives behind the mount was removed: %v", err)
+	}
+}
+
+func openParent(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+// With keep always true the checked removal removes what RemoveAllIn removes, read-only
+// directories and links included, and asks before each unlink and rmdir.
+func TestRemoveAllInCheckedRemovesLikeRemoveAllIn(t *testing.T) {
+	skipIfRoot(t)
+	parent := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	mustWrite(t, filepath.Join(outside, "keep.txt"))
+	root := filepath.Join(parent, "trashed")
+	mustWrite(t, filepath.Join(root, "ro", "deep", "f"))
+	mustWrite(t, filepath.Join(root, "top.txt"))
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	lockDir(t, filepath.Join(root, "ro", "deep"), 0o000)
+	lockDir(t, filepath.Join(root, "ro"), 0o555)
+	asked := 0
+	if err := RemoveAllInChecked(openParent(t, parent), "trashed", func() bool { asked++; return true }); err != nil {
+		t.Fatalf("RemoveAllInChecked: %v", err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("root still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep.txt")); err != nil {
+		t.Fatalf("a file behind the link was removed: %v", err)
+	}
+	// 3 files and links + 3 directories on the pass that removes them, at least.
+	if asked < 6 {
+		t.Fatalf("keep asked %d times, want once per removal at least", asked)
+	}
+}
+
+// The first false stops it: nothing is removed after it, and the answer is ErrStopped.
+func TestRemoveAllInCheckedStopsAtTheFirstNo(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "tree")
+	for _, f := range []string{"a", "b", "c", "d"} {
+		mustWrite(t, filepath.Join(root, "sub", f))
+	}
+	asked := 0
+	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked < 2 })
+	if !errors.Is(err, ErrStopped) {
+		t.Fatalf("err = %v, want ErrStopped", err)
+	}
+	left := 0
+	for _, f := range []string{"a", "b", "c", "d"} {
+		if _, err := os.Lstat(filepath.Join(root, "sub", f)); err == nil {
+			left++
+		}
+	}
+	if left != 3 {
+		t.Fatalf("%d files left, want the 3 not removed before the no", left)
+	}
+}
+
+// A no before the read-only retry leaves the tree's modes alone.
+func TestRemoveAllInCheckedStopsBeforeOpeningUp(t *testing.T) {
+	skipIfRoot(t)
+	parent := t.TempDir()
+	ro := filepath.Join(parent, "tree", "ro")
+	mustWrite(t, filepath.Join(ro, "f"))
+	lockDir(t, ro, 0o555)
+	// The first pass asks three times (f, ro, tree) and fails on f; the fourth is the retry's.
+	asked := 0
+	err := RemoveAllInChecked(openParent(t, parent), "tree", func() bool { asked++; return asked <= 3 })
+	if asked != 4 {
+		t.Fatalf("keep asked %d times, want 4", asked)
+	}
+	if !errors.Is(err, ErrStopped) {
+		t.Fatalf("err = %v, want ErrStopped", err)
+	}
+	if fi, err := os.Stat(ro); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Fatalf("the read-only directory was opened up: %v %v", fi.Mode().Perm(), err)
 	}
 }

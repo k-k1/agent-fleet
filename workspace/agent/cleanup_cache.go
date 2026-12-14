@@ -269,6 +269,11 @@ func walkSize(dir string, budget *int) (bytes int64, files int) {
 	return measureWalk(func(visit fs.WalkDirFunc) error { return filepath.WalkDir(dir, visit) }, budget)
 }
 
+// walkSizeFS is walkSize over fsys, for a directory held open (os.Root.FS) rather than named.
+func walkSizeFS(fsys fs.FS, dir string, budget *int) (bytes int64, files int) {
+	return measureWalk(func(visit fs.WalkDirFunc) error { return fs.WalkDir(fsys, dir, visit) }, budget)
+}
+
 func measureWalk(walk func(fs.WalkDirFunc) error, budget *int) (bytes int64, files int) {
 	_ = walk(func(_ string, d fs.DirEntry, err error) error {
 		if *budget <= 0 {

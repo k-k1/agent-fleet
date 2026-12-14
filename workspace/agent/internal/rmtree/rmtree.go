@@ -40,9 +40,30 @@ func RemoveAll(p string) error {
 
 // RemoveAllIn applies the read-only directory retry relative to an already opened parent.
 func RemoveAllIn(parent *os.Root, name string) error {
-	err := parent.RemoveAll(name)
+	return removeAllIn(parent, name, parent.RemoveAll, func() bool { return true })
+}
+
+// ErrStopped is RemoveAllInChecked's answer when keep said no: what was not yet removed stays.
+var ErrStopped = errors.New("removal stopped")
+
+// RemoveAllInChecked is RemoveAllIn that asks keep before every unlink and rmdir, and before
+// the read-only retry opens a tree up, and stops with ErrStopped at the first false.
+//
+// An os.Root follows its directory wherever it is moved, so a tree moved while one RemoveAll
+// works through it is emptied where it went; keep is how the caller notices the move. It removes
+// only what RemoveAllIn would, a single entry at a time. Between keep's answer and that one
+// removal the window is still open: closing it needs the mover to wait.
+func RemoveAllInChecked(parent *os.Root, name string, keep func() bool) error {
+	return removeAllIn(parent, name, func(n string) error { return removeChecked(parent, n, keep) }, keep)
+}
+
+func removeAllIn(parent *os.Root, name string, removeAll func(string) error, keep func() bool) error {
+	err := removeAll(name)
 	if err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
+	}
+	if !keep() {
+		return ErrStopped
 	}
 	var root uint64
 	if fi, serr := parent.Lstat(name); serr == nil && fi.IsDir() {
@@ -71,8 +92,62 @@ func RemoveAllIn(parent *os.Root, name string) error {
 	if crossed {
 		return err
 	}
-	return parent.RemoveAll(name)
+	return removeAll(name)
 }
+
+// removeChecked removes name under parent depth first, asking keep before each removal. Like
+// os.Root.RemoveAll it never follows a link: a directory is opened only when it is the one just
+// examined, and the first error is returned after the rest has been tried.
+func removeChecked(parent *os.Root, name string, keep func() bool) error {
+	fi, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var first error
+	if fi.IsDir() {
+		if first = removeChildren(parent, name, fi, keep); errors.Is(first, ErrStopped) {
+			return first
+		}
+	}
+	if !keep() {
+		return ErrStopped
+	}
+	if err := parent.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
+		first = err
+	}
+	return first
+}
+
+func removeChildren(parent *os.Root, name string, fi fs.FileInfo, keep func() bool) error {
+	dir, err := parent.OpenRoot(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	// OpenRoot follows a link that took name's place since the Lstat: empty only what was looked at.
+	if got, err := dir.Stat("."); err != nil || !os.SameFile(fi, got) {
+		return &fs.PathError{Op: "remove", Path: name, Err: errChanged}
+	}
+	ents, first := fs.ReadDir(dir.FS(), ".")
+	for _, e := range ents {
+		err := removeChecked(dir, e.Name(), keep)
+		if errors.Is(err, ErrStopped) {
+			return err
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+var errChanged = errors.New("replaced while being removed")
 
 // devOf is the device a file lives on; a seam so a test can stand in for a mount point, which
 // an unprivileged test cannot create. A file whose device cannot be read counts as device 0.
