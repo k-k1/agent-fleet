@@ -93,7 +93,7 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	forgeKindsReset()
+	ForgeConnChanged(key)
 	if err := ensureCredHelper(); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
@@ -124,7 +124,7 @@ func DeleteForgeConn(w http.ResponseWriter, host string) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
 		return
 	}
-	forgeKindsReset()
+	ForgeConnChanged(host)
 	RemoveForgeCA(host, prev)
 	httpx.WriteJSON(w, http.StatusOK, forgeDisconnectResp{Disconnected: host})
 }

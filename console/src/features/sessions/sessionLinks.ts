@@ -92,6 +92,9 @@ export function forgePRURL(url: string, provider: string): string | null {
   // Refused before URL resolves them: it turns an encoded dot segment or a backslash into a
   // path of its own, which would pass the check below as another page than the Agent sent.
   if (/%2[ef]|%5c|\\/i.test(url)) return null;
+  // So are plain dot segments, which URL removes before the path below is seen; the connection
+  // refuses them too (gitx.ValidForgeBasePath).
+  if (/\/\.\.?(?:\/|$)/.test(url.split(/[?#]/, 1)[0])) return null;
   try {
     const u = new URL(url);
     if (u.protocol !== "https:" || u.username || u.password) return null;

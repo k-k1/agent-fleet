@@ -84,7 +84,7 @@ func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		gitx.ForgeKindsChanged()
+		gitx.ForgeConnChanged(host)
 	}
 	connect("a.example", "https://a.example/old", "pat-a")
 	connect("b.example", "https://b.example", "pat-b")
@@ -121,8 +121,28 @@ func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
 	if _, err := forgeSite("a.example", old.fp); err == nil {
 		t.Fatal("the old cache may still read the new connection")
 	}
-	if forgePRCache("a.example", gitx.ForgeFingerprint("a.example")) == ca {
+	cn := forgePRCache("a.example", gitx.ForgeFingerprint("a.example"))
+	if cn == nil || cn == ca {
 		t.Fatal("the host kept its cache across its connection change")
+	}
+	// A poll that matched its rows before the change and runs late neither gets nor installs a
+	// cache: the new one stays.
+	if forgePRCache("a.example", old.fp) != nil || forgePRCache("a.example", gitx.ForgeFingerprint("a.example")) != cn {
+		t.Fatal("a late poll under the old connection replaced the new cache")
+	}
+	// Removed, then saved again with the same settings: a new identity, so the cache (and any hold)
+	// of the connection before the removal does not come back.
+	before := gitx.ForgeFingerprint("a.example")
+	if err := secrets.Update(func(s *secrets.Data) error { delete(s.Git, "a.example"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeConnChanged("a.example")
+	if gitx.ForgeFingerprint("a.example") != "" || forgePRCache("a.example", before) != nil {
+		t.Fatal("a removed connection still answers")
+	}
+	connect("a.example", "https://a.example/new", "pat-a")
+	if gitx.ForgeFingerprint("a.example") == before || forgePRCache("a.example", gitx.ForgeFingerprint("a.example")) == cn {
+		t.Fatal("reconnecting with the same settings brought the old cache back")
 	}
 	if _, ok := freshOrigin("/w", now); ok {
 		t.Fatal("an origin classified before the change is still fresh")

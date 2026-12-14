@@ -17,7 +17,8 @@ type forgeStub struct {
 	routes map[string]string
 	header map[string]http.Header
 	codes  map[string]int
-	status int // non-zero: every call answers this
+	status int  // non-zero: every call answers this
+	budget *int // non-nil: calls past this many answer 429
 	asked  []string
 	auth   []string
 }
@@ -34,6 +35,13 @@ func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.status != 0 {
 		w.WriteHeader(f.status)
 		return
+	}
+	if f.budget != nil {
+		if *f.budget <= 0 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		*f.budget--
 	}
 	if c := f.codes[p]; c != 0 {
 		w.WriteHeader(c)
@@ -236,6 +244,47 @@ func TestForgeFollowUpRateLimitKeepsWhatWasRead(t *testing.T) {
 	}
 	if got[k6] != nil || got[k7] != nil {
 		t.Fatalf("6 = %+v, 7 = %+v, want both asked again after the hold", got[k6], got[k7])
+	}
+}
+
+// A host that rate-limits at the same point of every refresh, with a hold longer than the TTL,
+// still reaches the keys it cut off: the next refresh reads them first, not the same head of the
+// list again.
+func TestForgeRateLimitRotatesPastTheCutOff(t *testing.T) {
+	routes := map[string]string{}
+	var keys []Key
+	for n := 1; n <= 4; n++ {
+		routes[glBase+"/merge_requests/"+strconv.Itoa(n)] = `{"id":` + strconv.Itoa(900+n) + `,"iid":` + strconv.Itoa(n) + `,"project_id":1,"source_project_id":1,"state":"merged"}`
+		keys = append(keys, Key{Repo: "grp/sub/proj", Number: n})
+	}
+	budget := 2
+	stub := &forgeStub{routes: routes, budget: &budget}
+	c := newForgeCache(t, "gitlab", stub)
+	now := time.Now()
+	c.Lookup(keys, now)
+	if !c.Holding(time.Now()) {
+		t.Fatal("not held after the 429")
+	}
+	// The hold outlasts the TTL: every key is due again when it ends.
+	stub.mu.Lock()
+	budget = 2
+	stub.asked = nil
+	stub.mu.Unlock()
+	c.mu.Lock()
+	c.holdUntil = time.Time{}
+	c.mu.Unlock()
+	c.Lookup(keys, now.Add(time.Hour))
+	stub.mu.Lock()
+	first := append([]string(nil), stub.asked...)
+	stub.mu.Unlock()
+	if len(first) < 2 || !strings.HasSuffix(first[0], "/merge_requests/3") || !strings.HasSuffix(first[1], "/merge_requests/4") {
+		t.Fatalf("after the hold asked %v, want the keys cut off last time first", stub.asked)
+	}
+	got := c.Lookup(keys, now.Add(time.Hour))
+	for _, k := range keys {
+		if got[k] == nil {
+			t.Fatalf("%v never read: %v", k, got)
+		}
 	}
 }
 
@@ -495,6 +544,23 @@ func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
 	if p := got[k]; p == nil || p.ReviewDecision != "CHANGES_REQUESTED" {
 		t.Fatalf("pr = %+v, want the request for changes behind an empty page", p)
 	}
+	// With the server's page length known, one page that covers the total is the whole list, however
+	// many pending reviews the body left out.
+	routes["/sub/api/v1/settings/api"] = `{"max_response_items":50}`
+	routes[gtBase+"/pulls/2/reviews?limit=50&page=1"] = `[{"id":3,"state":"REQUEST_CHANGES","user":{"id":7}}]`
+	delete(routes, gtBase+"/pulls/2/reviews?limit=50&page=2")
+	header[gtBase+"/pulls/2/reviews?limit=50&page=1"] = http.Header{"X-Total-Count": {"9"}}
+	stub := &forgeStub{routes: routes, header: header}
+	got, err = newForgeCache(t, "gitea", stub).Fetch(t.Context(), []Key{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k]; p == nil || p.ReviewDecision != "CHANGES_REQUESTED" {
+		t.Fatalf("pr = %+v, want the request for changes with 8 pending reviews left out", p)
+	}
+	if n := stub.count("/reviews"); n != 1 {
+		t.Fatalf("read %d review pages, want 1: %v", n, stub.asked)
+	}
 }
 
 // A PR the list says cannot merge is read on its own, which starts Gitea's check: a failed read
@@ -538,6 +604,33 @@ func TestForgeGiteaConflictNeedsTwoReads(t *testing.T) {
 	// The list's false is never the evidence: a PR whose own read keeps failing stays unknown.
 	if p := got[ka]; p == nil || p.Conflict || p.Mergeable != "UNKNOWN" {
 		t.Fatalf("a = %+v, want unknown while its own read fails", p)
+	}
+	// A target that moved under the same merge base starts over.
+	stub.mu.Lock()
+	stub.routes[gtBase+"/pulls/1"] = strings.Replace(stub.routes[gtBase+"/pulls/1"], `"merge_base":"b1",`, `"merge_base":"b1","base":{"sha":"t2"},`, 1)
+	stub.mu.Unlock()
+	if got, err = c.FetchSince(t.Context(), []Key{kb}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := got[kb]; p == nil || p.Conflict {
+		t.Fatalf("b = %+v, want unknown on a moved target", p)
+	}
+	// A read as a draft forgets the earlier one: back out of draft, the first false is unknown.
+	stub.mu.Lock()
+	ready := stub.routes[gtBase+"/pulls/1"]
+	stub.routes[gtBase+"/pulls/1"] = strings.Replace(ready, `"draft":false`, `"draft":true`, 1)
+	stub.mu.Unlock()
+	if _, err = c.FetchSince(t.Context(), []Key{kb}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	stub.routes[gtBase+"/pulls/1"] = ready
+	stub.mu.Unlock()
+	if got, err = c.FetchSince(t.Context(), []Key{kb}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := got[kb]; p == nil || p.Conflict {
+		t.Fatalf("b = %+v, want unknown on the first read after a draft", p)
 	}
 	// A new head starts over.
 	stub.mu.Lock()

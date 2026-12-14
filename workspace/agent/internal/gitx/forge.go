@@ -633,10 +633,46 @@ func forgeFingerprint(e secrets.GitEntry) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-// ForgeFingerprint is the fingerprint of the forge connection at host, "" when none. A cache of
-// that host's answers made under one fingerprint is stale under another; a change to another
-// host's connection leaves it alone.
-func ForgeFingerprint(host string) string { return forgeSiteOf(host).fp }
+// ForgeFingerprint identifies the forge connection at host as it stands, "" when none: its
+// version in this process (forgeVersions) and forgeFingerprint of what is stored. A cache of that
+// host's answers made under one identity is stale under another; a change to another host's
+// connection leaves it alone. The version is what tells a reconnection with the same settings
+// from the connection removed before it, whose answers and holds must not come back.
+func ForgeFingerprint(host string) string {
+	host = strings.ToLower(host)
+	site := forgeSiteOf(host)
+	if site.kind == "" {
+		return ""
+	}
+	return forgeIdentity(host, site.fp)
+}
+
+func forgeIdentity(host, fp string) string {
+	forgeVersions.Lock()
+	v := forgeVersions.m[strings.ToLower(host)]
+	forgeVersions.Unlock()
+	return strconv.FormatUint(v, 10) + ":" + fp
+}
+
+// forgeVersions counts, per host, the saves and removals of its forge connection in this
+// process (the only writer of forge entries).
+var forgeVersions struct {
+	sync.Mutex
+	m map[string]uint64
+}
+
+// ForgeConnChanged records that the forge connection at host was saved or removed: its identity
+// (ForgeFingerprint) moves even when the new settings equal an earlier one's, and every host's
+// origins are matched again (ForgeGeneration).
+func ForgeConnChanged(host string) {
+	forgeVersions.Lock()
+	if forgeVersions.m == nil {
+		forgeVersions.m = map[string]uint64{}
+	}
+	forgeVersions.m[strings.ToLower(host)]++
+	forgeVersions.Unlock()
+	forgeKindsReset()
+}
 
 // forgeKindsReset makes the next lookup reread the store; called whenever a forge connection
 // is saved or removed in this process (the only writer of forge entries).

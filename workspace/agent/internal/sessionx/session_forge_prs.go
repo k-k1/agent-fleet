@@ -26,11 +26,16 @@ type forgePRCacheEntry struct {
 	cache *branchpr.Cache
 }
 
-// forgePRCache is host's cache for the connection state fp.
+// forgePRCache is host's cache for the connection state fp, nil when fp is no longer the host's.
+// The check is made again under the lock that installs a cache: a poll that matched its rows
+// before a change and runs late must not replace the cache a newer poll made for the new one.
 func forgePRCache(host, fp string) *branchpr.Cache {
 	host = strings.ToLower(host)
 	forgePRs.Lock()
 	defer forgePRs.Unlock()
+	if fp == "" || fp != gitx.ForgeFingerprint(host) {
+		return nil
+	}
 	if e, ok := forgePRs.m[host]; ok && e.fp == fp {
 		return e.cache
 	}
@@ -65,10 +70,12 @@ func forgeSite(host, fp string) (branchpr.ForgeSite, error) {
 
 // lookupForgePRs is replaced in tests, like lookupPRs.
 // Rows matched under a connection state that is no longer the host's get no answer this time;
-// their origins are matched again on the next poll (gitx.ForgeGeneration).
+// their origins are matched again on the next poll (gitx.ForgeGeneration). A cache made for an
+// earlier state that is still installed is never handed out once that state is gone.
 var lookupForgePRs = func(host, fp string, keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
-	if fp == "" || fp != gitx.ForgeFingerprint(host) {
+	c := forgePRCache(host, fp)
+	if c == nil {
 		return nil
 	}
-	return forgePRCache(host, fp).Lookup(keys, now)
+	return c.Lookup(keys, now)
 }

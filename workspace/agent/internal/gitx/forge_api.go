@@ -53,7 +53,7 @@ func ForgeOriginOf(origin string) (kind, host, repo, fp string) {
 	if !ValidForgeRepo(site.kind, path) {
 		return "", "", "", ""
 	}
-	return site.kind, hostport, path, site.fp
+	return site.kind, hostport, path, forgeIdentity(hostport, site.fp)
 }
 
 // ForgeConn is one connected forge as an API caller needs it. Authorize puts the token on a
@@ -88,7 +88,7 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
-	return ForgeConn{Fingerprint: forgeFingerprint(e), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, entry: e}, nil
+	return ForgeConn{Fingerprint: forgeIdentity(host, forgeFingerprint(e)), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, entry: e}, nil
 }
 
 // forgeAPITimeout bounds one call of a background reader (session rows, watches).

@@ -55,6 +55,9 @@ describe("sessionLinks", () => {
     expect(forgePRURL("https://gt.example/a%5Cb/o/r/pulls/3", "gitea")).toBeNull();
     expect(forgePRURL("https://gt.example/a%2Eb/o/r/pulls/3", "gitea")).toBeNull();
     expect(forgePRURL("https://gt.example/x/%2E%2E/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/prefix/../o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/./o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/o/r/pulls/3?next=/../x", "gitea")).toBe("https://gt.example/o/r/pulls/3");
     expect(forgePRURL("https://gt.example/x\\..\\o/r/pulls/3", "gitea")).toBeNull();
     // Every base path the connection accepts (gitx.ValidForgeBasePath) is kept.
     expect(forgePRURL("https://gt.example/team+git/o/r/pulls/3", "gitea")).toBe("https://gt.example/team+git/o/r/pulls/3");

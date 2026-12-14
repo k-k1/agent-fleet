@@ -126,13 +126,15 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 // forgeRun is one refresh of one host. The first answer that holds the host off stops every call
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
-	f      *forge
-	s      ForgeSite
-	held   error
-	wait   time.Duration
-	out    map[Key]*PR
-	done   map[Key]bool
-	failed map[Key]bool
+	f *forge
+	// pageLen is Gitea's page length for forgePageLen asked (0: not read yet, -1: unknown).
+	pageLen int
+	s       ForgeSite
+	held    error
+	wait    time.Duration
+	out     map[Key]*PR
+	done    map[Key]bool
+	failed  map[Key]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -490,7 +492,10 @@ type gtPull struct {
 	MergeBase string `json:"merge_base"`
 	MergedAt  string `json:"merged_at"`
 	ClosedAt  string `json:"closed_at"`
-	Head      struct {
+	Base      struct {
+		SHA string `json:"sha"`
+	} `json:"base"`
+	Head struct {
 		Label string `json:"label"`
 		Ref   string `json:"ref"`
 		SHA   string `json:"sha"`
@@ -660,19 +665,21 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 	return found, nil
 }
 
-// giteaConfirmAfter is how long after a first "cannot merge" the same answer, for the same head
-// and merge base, confirms a conflict. Replaced in tests.
+// giteaConfirmAfter is how long after a first "cannot merge" the same answer, for the same head,
+// target tip and merge base, confirms a conflict. Replaced in tests.
 var giteaConfirmAfter = 30 * time.Second
 
 // giteaConflict reports whether an open, ready PR's false mergeable is a conflict. Gitea answers
 // false while it (re)tests a PR, after a failed test and for unrelated histories as well as for a
 // conflict, and its API tells them apart nowhere (measured on Gitea 28.4: a clean PR read false
 // right after its base took a merge, true seconds later). A test settles in seconds, so a false
-// that two reads at least giteaConfirmAfter apart agree on, for the same head and merge base, is
-// taken as the conflict it almost always is; until then the state is unknown.
+// that two reads at least giteaConfirmAfter apart agree on, for the same head, target tip and merge
+// base, is taken as the conflict it almost always is; until then the state is unknown. The target
+// tip is part of it because a target that moves keeps its merge base and starts a new test.
+// Anything else, a draft included, forgets the first read.
 func (f *forge) giteaConflict(repo string, p *gtPull, now time.Time) bool {
 	key := repo + "#" + strconv.Itoa(p.Number)
-	sig := p.Head.SHA + "|" + p.MergeBase
+	sig := p.Head.SHA + "|" + p.Base.SHA + "|" + p.MergeBase
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p.Mergeable || p.State != "open" || p.draft() {
@@ -714,7 +721,10 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 	// Gitea's mergeable is false for a draft as well as for a conflict (measured on Gitea 28.4:
 	// a clean draft reads false, the same PR out of draft reads true).
 	switch {
-	case draft || p.unreadable:
+	case draft:
+		r.f.giteaConflict(repo, p, time.Now()) // forgets it
+		pr.Mergeable = "UNKNOWN"
+	case p.unreadable:
 		pr.Mergeable = "UNKNOWN"
 	case p.Mergeable:
 		r.f.giteaConflict(repo, p, time.Now())
@@ -739,8 +749,9 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 // left unread say REVIEW_REQUIRED: never ready on partial evidence.
 //
 // X-Total-Count counts every review, while the body leaves out other people's pending ones, so a
-// page may come back short or empty with more after it. The page size is taken as the longest
-// page seen (1 while none had any), and pages are read until that many pages cover the total.
+// page may come back short or empty with more after it: pages are read until they cover the
+// total at the server's page length (giteaPageLen). When that length cannot be read, the longest
+// page seen (1 while none had any) stands in for it.
 func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	type review struct {
 		ID        int64  `json:"id"`
@@ -753,6 +764,7 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	}
 	var rs []review
 	longest := 0
+	size := r.giteaPageLen()
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/pulls/" + strconv.Itoa(n) + "/reviews?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
 		if err != nil {
@@ -765,7 +777,11 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 		rs = append(rs, pageRs...)
 		longest = max(longest, len(pageRs))
 		total, err := strconv.Atoi(h.Get("X-Total-Count"))
-		if err != nil || page*max(longest, 1) >= total {
+		pageLen := size
+		if pageLen <= 0 {
+			pageLen = max(longest, 1)
+		}
+		if err != nil || page*pageLen >= total {
 			break
 		}
 		if page >= forgeStatusPages {
@@ -797,6 +813,26 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 		return "APPROVED", false
 	}
 	return "REVIEW_REQUIRED", false
+}
+
+// giteaPageLen is the length of a page asked for forgePageLen items: the server answers at most
+// its MAX_RESPONSE_ITEMS (/settings/api), read once per refresh. -1 when it cannot be read.
+func (r *forgeRun) giteaPageLen() int {
+	if r.pageLen != 0 {
+		return r.pageLen
+	}
+	r.pageLen = -1
+	body, _, err := r.get("/settings/api")
+	if err != nil {
+		return r.pageLen
+	}
+	var st struct {
+		MaxResponseItems int `json:"max_response_items"`
+	}
+	if json.Unmarshal(body, &st) == nil && st.MaxResponseItems > 0 {
+		r.pageLen = min(forgePageLen, st.MaxResponseItems)
+	}
+	return r.pageLen
 }
 
 // giteaChecks folds the head commit's statuses (Gitea Actions report through them too): the

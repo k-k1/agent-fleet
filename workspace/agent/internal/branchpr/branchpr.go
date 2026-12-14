@@ -430,6 +430,19 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Unlock()
 		return
 	}
+	// The keys read longest ago go first, a key never read before all: a provider that holds the
+	// cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
+	// still reaches the keys it cut off last time instead of rereading the same head of the list.
+	c.mu.Lock()
+	last := make(map[Key]time.Time, len(due))
+	for _, k := range due {
+		if e := c.entries[k]; e != nil {
+			last[k] = e.direct
+		}
+	}
+	c.mu.Unlock()
+	due = append([]Key(nil), due...)
+	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
 	for len(due) > 0 {
 		n := min(len(due), c.batch)
 		batch := due[:n]
