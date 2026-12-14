@@ -17,9 +17,10 @@
 #   5. rewrite VERSION, WS_IMAGE and the legacy Caddy opt-in as needed, `docker compose up -d`
 #   6. wait for /healthz, print the running image and the workspaces still on the old one
 #
-# The quiesce is done here, not by backup.sh: a failed `docker compose stop` inside backup.sh
-# is ignored there, and an archive of a running SQLite database is not a backup to upgrade on.
-# Only the Control Plane and a running Caddy are stopped.
+# The quiesce is done here, not by backup.sh, which starts the containers again as soon as the
+# archive is written: they have to stay down until `up -d` brings up the new version. Asking
+# docker which proxy is running also finds one that a profile enabled on the command line, so it
+# can be started again by name. Only the Control Plane and a running Caddy are stopped.
 #
 # Never stops a workspace: stopping kills the member's sessions, and choosing the moment
 # belongs to the member (the Console shows "Restart needed").
