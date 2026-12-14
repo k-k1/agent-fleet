@@ -55,7 +55,7 @@ After connecting, Codex is available when you start a session.
 
 When the launch model is left on Default, the dialog names below the model field the model and reasoning level the session will start with, if Codex's configuration sets them.
 
-- A project's `.codex/config.toml` wins over your user configuration. The dialog reads the one that applies to where you are starting: the repository and working folder, or for a new worktree the committed files of its base or branch as of the last fetch. It adds a note when a failed update at launch could change the answer.
+- A project's `.codex/config.toml` wins over your user configuration. The dialog reads the one that applies to where you are starting: the repository and working folder, for a new worktree the committed files of its base or branch as of the last fetch, or for a new space the config of a repository that contains it. It adds a note when a failed update at launch could change the answer.
 - Your user configuration's saved values are shown only when **remember** is on. Selecting a reasoning level at launch overrides the configured level.
 - The dialog says it can't tell when the project's configuration can't be resolved (for example, it is not valid, or the project is marked untrusted), or when your configuration still sets `profile`, which Codex no longer supports.
 - If the model it names is under "**Models to exclude**", the dialog shows a warning. Leaving the model on Default still launches the session with the excluded model.

@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -472,12 +473,29 @@ func (c *createRun) resolveLiveCatalogModel() bool {
 	return true
 }
 
-// ensureWorktree is gitx.EnsureWorktreeNew that remembers a worktree this create made.
+// errWorktreeTaken is a worktree that appeared between this create's branch checks and its own
+// `git worktree add`: another request's. What the launch dialog said about the session does not
+// describe it (its uncommitted files can pin another model), and a second agent in it would edit
+// the first one's files.
+var errWorktreeTaken = errors.New("another request made this worktree first")
+
+// beforeWorktreeAdd runs between a create's branch checks and its `git worktree add`: the window
+// another request can use. Tests plant that rival here; nothing else sets it.
+var beforeWorktreeAdd = func() {}
+
+// ensureWorktree is gitx.EnsureWorktreeNew that remembers a worktree this create made, and
+// refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
+// branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
+	beforeWorktreeAdd()
 	dir, created, err := gitx.EnsureWorktreeNew(parent, base, newBranch, folderSeg)
 	c.createdWorktree = ""
-	if err == nil && created {
+	switch {
+	case err != nil:
+	case created:
 		c.createdWorktree = dir
+	case !sameDir(dir, parent):
+		err = errWorktreeTaken
 	}
 	return dir, err
 }
@@ -645,6 +663,16 @@ func (c *createRun) resolveWorkingCopy() bool {
 				}
 				gitx.FastForwardNewWorktreeToOrigin(dir, base)
 			}
+		}
+		if errors.Is(err, errWorktreeTaken) {
+			// The same answers the branch checks give, had the rival been there for them.
+			if c.req.UseExisting {
+				gitx.WriteBranchInUse(c.w, strings.TrimSpace(c.req.Branch), dir)
+			} else {
+				httpx.WriteErr(c.w, http.StatusConflict, "branch_exists",
+					fmt.Sprintf("branch %q already exists locally; choose another name", strings.TrimSpace(c.req.NewBranch)))
+			}
+			return false
 		}
 		if err != nil {
 			httpx.WriteErr(c.w, http.StatusBadGateway, "worktree_failed", err.Error())

@@ -5,6 +5,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { waitPrefsSaved } from "../../lib/settings/sync.ts";
 import { useHiddenModel } from "../../lib/agentModels.ts";
 import { useSettingsUI } from "../settings/store.ts";
+import { useDebounced } from "../../lib/useDebounced.ts";
 
 /** GET /api/{kind}/launch-defaults (codex: workspace/agent/internal/agents/codex/launch_defaults.go). */
 export interface SavedLaunchDefaults {
@@ -35,15 +36,18 @@ export interface CatalogVerdict {
 }
 
 /** Where the session would start, as the dialog has it: the project config that applies depends
- *  on it. Empty for home and for a new space, neither of which has one. */
+ *  on it. Empty for home. */
 export interface LaunchPlace {
   repo?: string;
   subdir?: string;
   /** An existing space's folder. */
   space?: string;
+  /** The launch makes a space: it is empty, but a repository above it can still pin a model. */
+  newSpace?: boolean;
   /** Set for a launch into a new worktree: the base it forks from ("" = the copy's HEAD), or with
-   *  `existing` the branch it checks out. */
-  worktree?: { ref: string; existing: boolean };
+   *  `existing` the branch it checks out. `branch` is the name typed for a new branch; it names
+   *  the folder, whose trust entry can switch the project's config off. */
+  worktree?: { ref: string; existing: boolean; branch?: string };
 }
 
 function placeQuery(at: LaunchPlace, check = false): string {
@@ -51,10 +55,12 @@ function placeQuery(at: LaunchPlace, check = false): string {
   if (at.repo) q.set("repo", at.repo);
   if (at.subdir) q.set("subdir", at.subdir);
   if (at.space) q.set("space", at.space);
+  if (at.newSpace) q.set("new_space", "1");
   if (at.worktree) {
     q.set("worktree", "1");
     q.set("ref", at.worktree.ref);
     if (at.worktree.existing) q.set("existing", "1");
+    else if (at.worktree.branch) q.set("branch", at.worktree.branch);
   }
   if (check) q.set("check", "1");
   const s = q.toString();
@@ -167,7 +173,12 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const tick = useFocusTick();
   const asker = askerKey();
   const rememberGen = useChangeCount(codexRememberDefaults);
-  const query = placeQuery(at);
+  // A typed branch name is asked about once it settles, not on every key. Until then the held
+  // answer of a new-branch launch is about another folder, so nothing is shown.
+  const typed = at.worktree && !at.worktree.existing ? (at.worktree.branch ?? "") : "";
+  const branch = useDebounced(typed, 300, at.repo);
+  const place = at.worktree ? { ...at, worktree: { ...at.worktree, branch } } : at;
+  const query = placeQuery(place);
   // Back at an earlier location the files may have changed, so its held answer is not current.
   const placeGen = useChangeCount(query);
   // A just-flipped "remember" reaches the Agent through a debounced save, so the read waits for
@@ -175,7 +186,7 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   // land shows nothing.
   const read = (q: string): Promise<SavedLaunchDefaults | null> =>
     api(`api/${kind}/launch-defaults${q}`).then((d: unknown) => parseSaved(d), () => null);
-  const saved = useAnswer<SavedLaunchDefaults | null>(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async (early) => {
+  const held = useAnswer<SavedLaunchDefaults | null>(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async (early) => {
     if (!(await waitPrefsSaved())) return null;
     const plain = await read(query);
     if (!plain || plain.unknown || !(plain.model || plain.projectModel)) return plain;
@@ -184,8 +195,10 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
     // pin; every value then comes from it, so a verdict sits only beside the value it judged.
     // A dialog closed or moved elsewhere meanwhile has no use for a CLI run.
     if (!early(plain)) return plain;
-    return (await read(placeQuery(at, true))) ?? plain;
+    return (await read(placeQuery(place, true))) ?? plain;
   });
+  const settling = at.worktree && !at.worktree.existing && branch !== typed;
+  const saved = settling ? null : held;
   const open = model === "" && !saved?.unknown ? saved : null;
   // Both this tab's setting and the Agent's saved copy must say remember: the launch clears the
   // user's values when the Agent's copy is off, and this tab's newer choice is on its way there.

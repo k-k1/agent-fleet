@@ -1986,12 +1986,9 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	// temp/<slug> living in a wip-<slug> folder); default to the branch-derived name.
 	seg := strings.TrimSpace(folderSeg)
 	if seg == "" {
-		seg = sanitizeSeg(target)
-	} else {
-		seg = sanitizeSeg(seg)
+		seg = target
 	}
-	name := worktreeNamePrefix(parentDir) + "@" + seg
-	dir, ok := ResolveRepoDir(name)
+	name, dir, ok := WorktreeTarget(parentDir, seg)
 	if !ok {
 		return "", false, fmt.Errorf("worktree name is invalid: %q", name)
 	}
@@ -2043,6 +2040,14 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	}
 	finishNewWorktree(dir, parentDir)
 	return dir, true, nil
+}
+
+// WorktreeTarget is the folder a worktree created from parentDir lands in, seg being the branch
+// it will be on (or the folder segment a create overrides it with).
+func WorktreeTarget(parentDir, seg string) (name, dir string, ok bool) {
+	name = worktreeNamePrefix(parentDir) + "@" + sanitizeSeg(seg)
+	dir, ok = ResolveRepoDir(name)
+	return name, dir, ok
 }
 
 // worktreeNamePrefix is the folder-name prefix for a worktree created from parentDir:

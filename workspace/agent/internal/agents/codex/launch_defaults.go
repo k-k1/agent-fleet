@@ -236,7 +236,8 @@ func judgeModel(id string, snap CatalogSnapshot) *catalogVerdict {
 }
 
 // HandleLaunchDefaultsGet answers GET /codex/launch-defaults. The query names where the session
-// would start: repo, subdir, space, and worktree=1 with ref and existing=1 for a new worktree.
+// would start: repo, subdir, space or new_space=1, and worktree=1 with ref and existing=1 (or, for a
+// new branch that was named, branch) for a new worktree.
 // It reads the files on every call: a Terminal model picker can save a new choice at any moment,
 // and the reads are a few KB. check=1 adds the catalog verdicts, which wait on a CLI run (about
 // 2 s when Codex's cache is stale) and only when a model is named.
@@ -260,6 +261,8 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 			worktree: q.Get("worktree") == "1",
 			existing: q.Get("existing") == "1",
 			ref:      q.Get("ref"),
+			newSpace: q.Get("new_space") == "1",
+			branch:   q.Get("branch"),
 		}, doc)
 		body.ProjectModel, body.ProjectEffort, body.Unknown = project.model, project.effort, unknown
 		body.ProjectAsFetched = asFetched
