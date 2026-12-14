@@ -7,14 +7,24 @@
 // read with whatever catalogue the workspace holds today, and nothing in it is versioned. A budget
 // admission has to price a call before it runs, with a table the member cannot edit, and freeze
 // which table it used on the call's reservation so a settlement after a price change still adds
-// up. Both read the same source: the amazon-bedrock provider of the models.dev catalogue, which
-// is the list the ledger prices route.gateway rows with, so on the day the table is generated the
-// CP's figures are the ledger's.
+// up.
 //
-// Never edit bedrock.json by hand. Regenerate it from a models.dev catalogue file (opencode keeps
-// one at ~/.cache/opencode/models.json) and review the diff:
+// AWS bills, so the rates come from the AWS Price List API; ids, context windows, maximum outputs
+// and long-context thresholds come from the amazon-bedrock provider of the models.dev catalogue
+// (the list the ledger prices route.gateway rows with, so the two figures can differ where AWS
+// does). Where AWS prices a model at several rates across the source Regions an id can be called
+// from, the row takes the highest; a rate the two sources disagree on stops the generation; a
+// model AWS does not list in the id's geography is priced from models.dev, and the row says so.
 //
-//	go test ./internal/routeprice -run TestTable -update-bedrock-prices=$HOME/.cache/opencode/models.json
+// Never edit bedrock.json by hand. Regenerate it from a models.dev catalogue file
+// (https://models.dev/api.json, or opencode's ~/.cache/opencode/models.json) and the AWS price
+// files, then review the diff. The files are fetched with read-only calls to the Price List API
+// (us-east-1), each service code into one file, every page:
+//
+//	for s in AmazonBedrockFoundationModels AmazonBedrock; do
+//	  aws pricing get-products --region us-east-1 --service-code $s --output json > $dir/$s.json
+//	done
+//	go test ./internal/routeprice -run TestTable -update-bedrock-prices=$catalogue -aws-bedrock-prices=$dir
 //
 // A model with no row is unpriced: a provided route refuses it, and it is never priced at zero.
 package routeprice
@@ -60,7 +70,16 @@ type Model struct {
 	Tiers         []Tier `json:"tiers,omitempty"`
 	ContextWindow int64  `json:"context_window"`
 	MaxOutput     int64  `json:"max_output"`
+	// RateSource says whose rates the row carries: RateSourceAWS or, for a model the AWS Price List
+	// does not list in the id's geography yet, RateSourceModelsDev.
+	RateSource string `json:"rate_source"`
 }
+
+// The values of Model.RateSource.
+const (
+	RateSourceAWS       = "aws-price-list"
+	RateSourceModelsDev = "models.dev"
+)
 
 // cacheWriteMult is the five-minute cache write against input, the multiplier internal/usagesvc/usage_price.go
 // applies when the source states no write rate. Used only for a rate the table leaves empty.
@@ -76,9 +95,11 @@ func (r Rates) cacheWriteRate() float64 {
 // table is the file's shape. Source and Fetched say where the figures came from, for the reviewer
 // of a regenerated table.
 type table struct {
-	Source  string  `json:"source"`
-	Fetched string  `json:"fetched"`
-	Models  []Model `json:"models"`
+	Source  string `json:"source"`
+	Fetched string `json:"fetched"`
+	// AWSPublished is the newest publication date among the AWS price rows read.
+	AWSPublished string  `json:"aws_published"`
+	Models       []Model `json:"models"`
 }
 
 var (

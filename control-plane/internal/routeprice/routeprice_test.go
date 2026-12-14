@@ -3,16 +3,22 @@ package routeprice
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
 
-var updateFrom = flag.String("update-bedrock-prices", "",
-	"rewrite bedrock.json from this models.dev catalogue file (its amazon-bedrock provider)")
+var (
+	updateFrom = flag.String("update-bedrock-prices", "",
+		"rewrite bedrock.json: the models.dev catalogue file (its amazon-bedrock provider) for ids and limits")
+	awsPricesFrom = flag.String("aws-bedrock-prices", "",
+		"with -update-bedrock-prices, the directory of downloaded AWS Price List files for the rates")
+)
 
 // familyID is the ids the table carries: Anthropic and OpenAI models on Bedrock, bare or behind a
 // system inference profile prefix (us., eu., global., …). These are the families a harness can
@@ -22,7 +28,7 @@ var familyID = regexp.MustCompile(`^([a-z][a-z-]*\.)?(anthropic|openai)\.[a-z0-9
 // TestTable checks every row of the embedded table, or regenerates it with -update-bedrock-prices.
 func TestTable(t *testing.T) {
 	if *updateFrom != "" {
-		regenerate(t, *updateFrom)
+		regenerate(t, *updateFrom, *awsPricesFrom)
 		return
 	}
 	ms := Models()
@@ -140,7 +146,10 @@ type mdCost struct {
 	} `json:"context_over_200k"`
 }
 
-func regenerate(t *testing.T, path string) {
+func regenerate(t *testing.T, path, awsDir string) {
+	if awsDir == "" {
+		t.Fatal("-aws-bedrock-prices is required: rates come from the AWS Price List (see the package comment)")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +158,30 @@ func regenerate(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	out := buildTable(t, b, readAWSPrices(t, awsDir))
+	out.Fetched = fi.ModTime().UTC().Format("2006-01-02")
+	enc, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("bedrock.json", append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range out.Models {
+		if m.RateSource != RateSourceAWS {
+			t.Logf("%s: not listed by AWS, rates from models.dev", m.ID)
+		}
+	}
+	t.Logf("wrote %d models (AWS prices published %s)", len(out.Models), out.AWSPublished)
+}
+
+func r6(x float64) float64 { return math.Round(x*1e6) / 1e6 }
+
+// buildTable joins the models.dev catalogue (which ids exist, their limits and long-context
+// thresholds) with AWS's rates. A rate both state must agree with one AWS states for some source
+// Region, and the table takes the highest of them.
+func buildTable(t failer, b []byte, aws awsPrices) table {
+	t.Helper()
 	var cat map[string]struct {
 		Models map[string]struct {
 			Cost  *mdCost `json:"cost"`
@@ -162,46 +195,114 @@ func regenerate(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	unknownCostFields(t, b)
-	r6 := func(x float64) float64 { return math.Round(x*1e6) / 1e6 }
-	out := table{Source: "models.dev, provider amazon-bedrock", Fetched: fi.ModTime().UTC().Format("2006-01-02")}
+	out := table{Source: "rates: AWS Price List API (AmazonBedrockFoundationModels, AmazonBedrock), models.dev where AWS lists none; " +
+		"limits and tier thresholds: models.dev amazon-bedrock", AWSPublished: aws.published}
 	for id, row := range cat["amazon-bedrock"].Models {
 		c := row.Cost
 		if !familyID.MatchString(id) || c == nil || c.Input == nil || c.Output == nil || *c.Input <= 0 || *c.Output <= 0 ||
 			row.Limit.Context <= 0 || row.Limit.Output <= 0 {
 			continue // unpriced or unbounded: no row, so a provided route refuses it
 		}
-		anthropic := strings.Contains(id, "anthropic.")
-		rates := func(in, o, cr, cw float64) Rates {
-			r := Rates{Input: r6(in), Output: r6(o), CacheRead: r6(cr), CacheWrite: r6(cw)}
-			if anthropic {
-				r.CacheWrite1h = r6(2 * in)
-			}
-			return r
-		}
-		m := Model{ID: id, Rates: rates(*c.Input, *c.Output, c.CacheRead, c.CacheWrite),
-			ContextWindow: row.Limit.Context, MaxOutput: min(row.Limit.Output, row.Limit.Context)}
+		m := Model{ID: id, ContextWindow: row.Limit.Context, MaxOutput: min(row.Limit.Output, row.Limit.Context)}
+		var md []Tier
 		for _, tr := range c.Tiers {
 			if tr.Tier.Type != "context" {
 				t.Fatalf("%s: tier type %q is not understood; extend the generator before using this catalogue", id, tr.Tier.Type)
 			}
-			m.Tiers = append(m.Tiers, Tier{AboveInputTokens: tr.Tier.Size, Rates: rates(tr.Input, tr.Output, tr.CacheRead, tr.CacheWrite)})
+			md = append(md, Tier{AboveInputTokens: tr.Tier.Size,
+				Rates: Rates{Input: tr.Input, Output: tr.Output, CacheRead: tr.CacheRead, CacheWrite: tr.CacheWrite}})
 		}
-		if len(m.Tiers) == 0 && c.Over200k != nil {
+		if len(md) == 0 && c.Over200k != nil {
 			o := c.Over200k
-			m.Tiers = []Tier{{AboveInputTokens: 200_000, Rates: rates(o.Input, o.Output, o.CacheRead, o.CacheWrite)}}
+			md = []Tier{{AboveInputTokens: 200_000,
+				Rates: Rates{Input: o.Input, Output: o.Output, CacheRead: o.CacheRead, CacheWrite: o.CacheWrite}}}
 		}
-		slices.SortFunc(m.Tiers, func(a, b Tier) int { return int(a.AboveInputTokens - b.AboveInputTokens) })
+		if len(md) > 1 {
+			t.Fatalf("%s: %d tiers, and AWS has one long-context rate; extend the generator", id, len(md))
+		}
+		mdBase := Rates{Input: *c.Input, Output: *c.Output, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite}
+		anthropic := strings.Contains(id, "anthropic.")
+		base, long, listed, hasLong := aws.scope(t, id)
+		threshold, override := longContextThreshold[id]
+		if !listed {
+			if override {
+				t.Fatalf("%s: longContextThreshold names it, but AWS lists no rate", id)
+			}
+			m.RateSource = RateSourceModelsDev
+			m.Rates = catalogueRates(mdBase, anthropic)
+			for _, tr := range md {
+				m.Tiers = append(m.Tiers, Tier{AboveInputTokens: tr.AboveInputTokens, Rates: catalogueRates(tr.Rates, anthropic)})
+			}
+			out.Models = append(out.Models, m)
+			continue
+		}
+		m.RateSource = RateSourceAWS
+		m.Rates = awsRates(t, id, base, &mdBase, anthropic)
+		switch {
+		case hasLong && len(md) == 0 && !override:
+			t.Fatalf("%s: AWS bills long-context rates and models.dev states no threshold", id)
+		case !hasLong && (len(md) > 0 || override):
+			t.Fatalf("%s: a long-context tier is stated and AWS lists no long-context rate", id)
+		case override && len(md) > 0 && md[0].AboveInputTokens != threshold:
+			t.Fatalf("%s: models.dev says the tier starts above %d, longContextThreshold %d", id, md[0].AboveInputTokens, threshold)
+		}
+		if hasLong {
+			var mdLong *Rates
+			if len(md) > 0 {
+				threshold, mdLong = md[0].AboveInputTokens, &md[0].Rates
+			}
+			r := awsRates(t, id+" long context", long, mdLong, anthropic)
+			// A rate the tier lacks would settle those tokens at zero.
+			if (m.CacheRead > 0 && r.CacheRead == 0) || (m.CacheWrite > 0 && r.CacheWrite == 0) {
+				t.Fatalf("%s: AWS lists no long-context cache rate for one the base price has", id)
+			}
+			m.Tiers = []Tier{{AboveInputTokens: threshold, Rates: r}}
+		}
 		out.Models = append(out.Models, m)
 	}
 	slices.SortFunc(out.Models, func(a, b Model) int { return strings.Compare(a.ID, b.ID) })
-	enc, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		t.Fatal(err)
+	return out
+}
+
+// catalogueRates is a models.dev price as a row's rates.
+func catalogueRates(c Rates, anthropic bool) Rates {
+	r := Rates{Input: r6(c.Input), Output: r6(c.Output), CacheRead: r6(c.CacheRead), CacheWrite: r6(c.CacheWrite)}
+	if anthropic {
+		r.CacheWrite1h = r6(2 * c.Input)
 	}
-	if err := os.WriteFile("bedrock.json", append(enc, '\n'), 0o644); err != nil {
-		t.Fatal(err)
+	return r
+}
+
+// awsRates takes the highest rate AWS states per dimension. md, when the catalogue prices the same
+// rates, must agree with one of them; a rate it states and AWS does not list is refused.
+func awsRates(t failer, id string, set rateSet, md *Rates, anthropic bool) Rates {
+	t.Helper()
+	var got [dimCount]float64
+	for d, vals := range set {
+		for v := range vals {
+			got[d] = max(got[d], v)
+		}
 	}
-	t.Logf("wrote %d models", len(out.Models))
+	if md != nil {
+		for d, v := range [dimCount]float64{dimInput: md.Input, dimOutput: md.Output, dimCacheRead: md.CacheRead, dimCacheWrite: md.CacheWrite} {
+			if v == 0 {
+				continue
+			}
+			if _, ok := set[d][r6(v)]; !ok {
+				t.Fatalf("%s: %s: models.dev says %v, AWS %v; settle which is right before generating", id, dimNames[d], v, set[d])
+			}
+		}
+	}
+	if got[dimInput] == 0 || got[dimOutput] == 0 {
+		t.Fatalf("%s: AWS lists the model without an input and an output rate", id)
+	}
+	r := Rates{Input: got[dimInput], Output: got[dimOutput], CacheRead: got[dimCacheRead], CacheWrite: got[dimCacheWrite],
+		CacheWrite1h: got[dimCacheWrite1h]}
+	// Anthropic's published multiplier where AWS lists no one-hour write: a request can ask for it.
+	if anthropic && r.CacheWrite1h == 0 {
+		r.CacheWrite1h = r6(2 * r.Input)
+	}
+	return r
 }
 
 // knownCostFields are the cost keys the generator reads. Anything else in a row it would keep
@@ -212,7 +313,7 @@ var knownCostFields = map[string]bool{"input": true, "output": true, "cache_read
 
 var knownTierFields = map[string]bool{"input": true, "output": true, "cache_read": true, "cache_write": true, "tier": true}
 
-func unknownCostFields(t *testing.T, b []byte) {
+func unknownCostFields(t failer, b []byte) {
 	t.Helper()
 	var cat map[string]struct {
 		Models map[string]struct {
@@ -255,24 +356,40 @@ func TestGeneratorRefusesUnknownCostFields(t *testing.T) {
 		"one-hour write": `{"amazon-bedrock":{"models":{"us.anthropic.x":{"cost":{"input":1,"output":2,"cache_write_1h":9}}}}}`,
 		"tier field":     `{"amazon-bedrock":{"models":{"us.anthropic.x":{"cost":{"input":1,"output":2,"tiers":[{"input":2,"priority":3}]}}}}}`,
 	} {
-		if !fatals(func(t *testing.T) { unknownCostFields(t, []byte(cat)) }) {
+		if fatalMessage(func(t failer) { unknownCostFields(t, []byte(cat)) }) == "" {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if fatals(func(t *testing.T) { unknownCostFields(t, ok) }) {
+	if fatalMessage(func(t failer) { unknownCostFields(t, ok) }) != "" {
 		t.Error("a known catalogue was refused")
 	}
 }
 
-// fatals runs f on a throwaway T and reports whether it called Fatal.
-func fatals(f func(t *testing.T)) bool {
-	failed := make(chan bool, 1)
+// recorder is a failer that keeps the refusal and ends the goroutine, as Fatal does.
+type recorder struct{ msg string }
+
+func (r *recorder) Helper() {}
+
+func (r *recorder) Fatal(args ...any) {
+	r.msg = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.msg = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// fatalMessage runs f and returns what it passed to Fatal, "" when it ran to the end.
+func fatalMessage(f func(t failer)) string {
+	r := &recorder{}
+	done := make(chan struct{})
 	go func() {
-		ft := &testing.T{}
-		defer func() { failed <- ft.Failed() }()
-		f(ft)
+		defer close(done)
+		f(r)
 	}()
-	return <-failed
+	<-done
+	return r.msg
 }
 
 // A settlement prices complete totals at list price: the tier switches on the whole input, cache
