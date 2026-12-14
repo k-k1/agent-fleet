@@ -793,6 +793,35 @@ func TestRepoCacheForgetsAStatusReadWithoutItsInclude(t *testing.T) {
 	}
 }
 
+// A config with many includes behind links is unusual but readable, and its status must stay
+// cached. HEAD is detached, so no upstream mapping is looked up first.
+func TestRepoCacheKeepsAStatusBehindManyLinks(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	d := f.copyDir
+	mustGit(t, d, "checkout", "--detach")
+	dir := t.TempDir()
+	for i := range maxGitConfigFiles - 10 {
+		target := filepath.Join(dir, fmt.Sprintf("%d.cfg", i))
+		writeFile(t, target, "")
+		for hop := range 3 {
+			link := filepath.Join(dir, fmt.Sprintf("%d.link%d", i, hop))
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			target = link
+		}
+		mustGit(t, d, "config", "--add", "include.path", target)
+	}
+	c := newTestCache()
+	c.inspect(d, f.global)
+	before := count()
+	c.inspect(d, f.global)
+	if n := count() - before; n != 0 {
+		t.Errorf("warm status started %d Git processes, want 0", n)
+	}
+}
+
 // Files are created beside the watched ones all the time. That moves a directory's change time
 // as a rename does, and must not cost the answers Git gave meanwhile.
 func TestRepoCacheKeepsAnswersWhenEntriesAppearOnTheWay(t *testing.T) {

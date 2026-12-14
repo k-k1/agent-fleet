@@ -171,9 +171,10 @@ type waySigs struct {
 	links int
 }
 
-// maxWatchedLinks bounds the links listed for one lookup, which also ends the walk of
-// links that point at each other.
-const maxWatchedLinks = 64
+// maxWatchedLinks is a backstop on the links listed for one lookup. The kernel follows at
+// most 40 per path and a fingerprint holds far fewer than twice maxGitConfigFiles paths, so
+// no layout Git can read reaches it: a status is kept only when the listing is complete.
+const maxWatchedLinks = 2 * maxGitConfigFiles * 40
 
 // waysTo lists the links and directories on the way to paths. ok=false when something may
 // have been left out: a partial list would let that one be swapped unseen.
