@@ -81,6 +81,9 @@ type forge struct {
 	site func() (ForgeSite, error)
 
 	mu sync.Mutex
+	// pageLen is Gitea's page length for forgePageLen asked (giteaPageLen), read at pageLenAt.
+	pageLen   int
+	pageLenAt time.Time
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
 	// head and merge base it said it for, and when. See giteaConflict.
 	unmergeable map[string]unmergeableSeen
@@ -117,7 +120,7 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 		if r.held != nil {
 			// The host held off a call (rate limit, rejected token): the keys answered before it
 			// are kept, the rest are asked again once the hold is over.
-			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done}
+			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done, failed: r.failed}
 		}
 	}
 	return r.out, r.failed, 0, nil
@@ -127,14 +130,14 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
 	f *forge
-	// pageLen is Gitea's page length for forgePageLen asked (0: not read yet, -1: unknown).
-	pageLen int
-	s       ForgeSite
-	held    error
-	wait    time.Duration
-	out     map[Key]*PR
-	done    map[Key]bool
-	failed  map[Key]bool
+	// pageLenTried: giteaPageLen asked the server in this run already.
+	pageLenTried bool
+	s            ForgeSite
+	held         error
+	wait         time.Duration
+	out          map[Key]*PR
+	done         map[Key]bool
+	failed       map[Key]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -269,7 +272,13 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 		}
 		switch {
 		case r.held != nil:
-			return // this key's answer is partial: asked again after the hold
+			// The MR itself was read: it is answered, with the follow-up reads the hold cut short
+			// as unread (as a failed read leaves them), so a host whose limit falls inside one MR's
+			// reads still shows it. Without the MR itself, the key is asked again after the hold.
+			if err == nil && mr != nil {
+				r.answer(k, pr)
+			}
+			return
 		case err != nil:
 			r.failed[k] = true
 		default:
@@ -596,6 +605,7 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 			}
 			pr = r.giteaPR(repo, p)
 			if r.held != nil {
+				r.answer(k, pr) // read; its reviews and statuses as unread, as in gitlabFetch
 				return
 			}
 			built[p.Number] = pr
@@ -764,7 +774,6 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	}
 	var rs []review
 	longest := 0
-	size := r.giteaPageLen()
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/pulls/" + strconv.Itoa(n) + "/reviews?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
 		if err != nil {
@@ -777,11 +786,16 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 		rs = append(rs, pageRs...)
 		longest = max(longest, len(pageRs))
 		total, err := strconv.Atoi(h.Get("X-Total-Count"))
-		pageLen := size
+		if err != nil || len(rs) >= total {
+			break
+		}
+		// Short of the total: pending reviews left out, or more pages. Only now does the page
+		// length matter, and its read costs a call only once per connection and hour.
+		pageLen := r.giteaPageLen()
 		if pageLen <= 0 {
 			pageLen = max(longest, 1)
 		}
-		if err != nil || page*pageLen >= total {
+		if page*pageLen >= total {
 			break
 		}
 		if page >= forgeStatusPages {
@@ -815,24 +829,40 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	return "REVIEW_REQUIRED", false
 }
 
+// giteaPageLenTTL is how long the server's page length is reused: an administrator's change to
+// MAX_RESPONSE_ITEMS is rare and takes a restart.
+const giteaPageLenTTL = time.Hour
+
 // giteaPageLen is the length of a page asked for forgePageLen items: the server answers at most
-// its MAX_RESPONSE_ITEMS (/settings/api), read once per refresh. -1 when it cannot be read.
+// its MAX_RESPONSE_ITEMS (/settings/api). Kept for the connection (one forge per connection
+// state) for giteaPageLenTTL, asked at most once per refresh. -1 when it cannot be read.
 func (r *forgeRun) giteaPageLen() int {
-	if r.pageLen != 0 {
-		return r.pageLen
+	f := r.f
+	f.mu.Lock()
+	n, at := f.pageLen, f.pageLenAt
+	f.mu.Unlock()
+	if n > 0 && time.Since(at) < giteaPageLenTTL {
+		return n
 	}
-	r.pageLen = -1
+	if r.pageLenTried {
+		return -1
+	}
+	r.pageLenTried = true
 	body, _, err := r.get("/settings/api")
 	if err != nil {
-		return r.pageLen
+		return -1
 	}
 	var st struct {
 		MaxResponseItems int `json:"max_response_items"`
 	}
-	if json.Unmarshal(body, &st) == nil && st.MaxResponseItems > 0 {
-		r.pageLen = min(forgePageLen, st.MaxResponseItems)
+	if json.Unmarshal(body, &st) != nil || st.MaxResponseItems <= 0 {
+		return -1
 	}
-	return r.pageLen
+	n = min(forgePageLen, st.MaxResponseItems)
+	f.mu.Lock()
+	f.pageLen, f.pageLenAt = n, time.Now()
+	f.mu.Unlock()
+	return n
 }
 
 // giteaChecks folds the head commit's statuses (Gitea Actions report through them too): the
@@ -965,8 +995,9 @@ func foldChecks(all []check, more, broke bool) folded {
 // them (answered with the fetch's map, absent meaning no PR), and the cache stores those before it
 // holds, so a host that rate-limits at the same point of every refresh still moves forward.
 type partialHold struct {
-	err  error
-	done map[Key]bool
+	err    error
+	done   map[Key]bool
+	failed map[Key]bool // tried and not answered, as fetch's failed map: each waits its own backoff
 }
 
 func (p *partialHold) Error() string { return p.err.Error() }

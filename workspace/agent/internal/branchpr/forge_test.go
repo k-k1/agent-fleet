@@ -215,8 +215,9 @@ func TestForgeGitLabMergeStatusMapping(t *testing.T) {
 }
 
 // A follow-up read refused for the whole host (429) holds the host off; the keys answered before
-// it are kept, so a host that limits at the same point of every refresh still moves forward, and
-// the key whose read was cut short is asked again rather than stored half read.
+// it are kept, so a host that limits at the same point of every refresh still moves forward. The
+// MR whose follow-up was cut short is shown with that read as unread; a key not reached yet is
+// asked again after the hold.
 func TestForgeFollowUpRateLimitKeepsWhatWasRead(t *testing.T) {
 	stub := &forgeStub{
 		routes: map[string]string{
@@ -242,8 +243,11 @@ func TestForgeFollowUpRateLimitKeepsWhatWasRead(t *testing.T) {
 	if p := got[k5]; p == nil || p.Checks != "success" {
 		t.Fatalf("5 = %+v, want the answer read before the 429 kept", p)
 	}
-	if got[k6] != nil || got[k7] != nil {
-		t.Fatalf("6 = %+v, 7 = %+v, want both asked again after the hold", got[k6], got[k7])
+	if p := got[k6]; p == nil || p.Number != 6 || !p.ChecksCount.ReadFailed || p.Checks != "success" {
+		t.Fatalf("6 = %+v, want the MR shown with its jobs unread", p)
+	}
+	if got[k7] != nil {
+		t.Fatalf("7 = %+v, want it asked again after the hold", got[k7])
 	}
 }
 
@@ -285,6 +289,68 @@ func TestForgeRateLimitRotatesPastTheCutOff(t *testing.T) {
 		if got[k] == nil {
 			t.Fatalf("%v never read: %v", k, got)
 		}
+	}
+}
+
+// Keys a held-off refresh tried, answered or failed, go after the ones it never reached: a 403 on
+// the first MR and a hold inside the second leave the third to be read first next time.
+func TestForgeRotationCountsTriedKeys(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			glBase + "/merge_requests/2": `{"id":902,"iid":2,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
+				"detailed_merge_status":"mergeable","head_pipeline":{"id":62,"status":"success"}}`,
+			glBase + "/merge_requests/3": `{"id":903,"iid":3,"project_id":1,"source_project_id":1,"state":"merged"}`,
+		},
+		codes: map[string]int{
+			glBase + "/merge_requests/1":                      http.StatusForbidden,
+			glBase + "/pipelines/62/jobs?per_page=100&page=1": http.StatusTooManyRequests,
+		},
+	}
+	c := newForgeCache(t, "gitlab", stub)
+	keys := []Key{{Repo: "grp/sub/proj", Number: 1}, {Repo: "grp/sub/proj", Number: 2}, {Repo: "grp/sub/proj", Number: 3}}
+	now := time.Now()
+	c.Lookup(keys, now)
+	if !c.Holding(time.Now()) || stub.count("/merge_requests/3") != 0 {
+		t.Fatalf("held=%v asked %v", c.Holding(time.Now()), stub.asked)
+	}
+	stub.mu.Lock()
+	stub.asked = nil
+	stub.mu.Unlock()
+	c.mu.Lock()
+	c.holdUntil = time.Time{}
+	c.mu.Unlock()
+	c.Lookup(keys, now.Add(time.Hour))
+	stub.mu.Lock()
+	first := append([]string(nil), stub.asked...)
+	stub.mu.Unlock()
+	if len(first) == 0 || !strings.HasSuffix(first[0], "/merge_requests/3") {
+		t.Fatalf("after the hold asked %v, want the key never reached first", first)
+	}
+}
+
+// A Gitea PR whose statuses the host cuts off is still shown; the settings read the review paging
+// needs is not spent on a PR whose reviews came back whole.
+func TestForgeGiteaHeldStatusesKeepThePR(t *testing.T) {
+	stub := &forgeStub{
+		routes: map[string]string{
+			gtList("1"): `[{"id":2,"number":2,"state":"open","draft":false,"mergeable":true,"head":{"ref":"x","sha":"abcd","repo":{"full_name":"own/demo"}}}]`,
+			gtBase + "/pulls/2/reviews?limit=50&page=1": `[]`,
+		},
+		header: map[string]http.Header{gtBase + "/pulls/2/reviews?limit=50&page=1": {"X-Total-Count": {"0"}}},
+		codes:  map[string]int{gtBase + "/commits/abcd/status?limit=50&page=1": http.StatusTooManyRequests},
+	}
+	c := newForgeCache(t, "gitea", stub)
+	k := Key{Repo: "own/demo", Branch: "x"}
+	c.Lookup([]Key{k}, time.Now())
+	if !c.Holding(time.Now()) {
+		t.Fatal("not held after the 429")
+	}
+	got := c.Lookup([]Key{k}, time.Now())
+	if p := got[k]; p == nil || p.Number != 2 || !p.ChecksCount.ReadFailed {
+		t.Fatalf("x = %+v, want the PR with its statuses unread", p)
+	}
+	if n := stub.count("/settings/api"); n != 0 {
+		t.Fatalf("read the settings %d times for a review list that was whole", n)
 	}
 }
 
@@ -560,6 +626,16 @@ func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
 	}
 	if n := stub.count("/reviews"); n != 1 {
 		t.Fatalf("read %d review pages, want 1: %v", n, stub.asked)
+	}
+	// The page length is the connection's: a second refresh does not ask for it again.
+	c := newForgeCache(t, "gitea", stub)
+	for i := 0; i < 2; i++ {
+		if _, err = c.FetchSince(t.Context(), []Key{k}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := stub.count("/settings/api"); n != 2 { // one from the cache above, one from this one
+		t.Fatalf("read the settings %d times, want once per connection", n)
 	}
 }
 

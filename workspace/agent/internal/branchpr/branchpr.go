@@ -184,6 +184,10 @@ type entry struct {
 	// branch (FetchSince).
 	direct time.Time
 	asked  time.Time // last time a list wanted this key
+	// tried is when a refresh last sent this key, answered or not. A refresh reads the keys tried
+	// longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
+	// keeps its old direct, and so would stay at the head of every refresh.
+	tried time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -430,14 +434,14 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Unlock()
 		return
 	}
-	// The keys read longest ago go first, a key never read before all: a provider that holds the
+	// The keys tried longest ago go first, a key never tried before all: a provider that holds the
 	// cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
 	// still reaches the keys it cut off last time instead of rereading the same head of the list.
 	c.mu.Lock()
 	last := make(map[Key]time.Time, len(due))
 	for _, k := range due {
 		if e := c.entries[k]; e != nil {
-			last[k] = e.direct
+			last[k] = e.tried
 		}
 	}
 	c.mu.Unlock()
@@ -461,10 +465,16 @@ func (c *Cache) refresh(due []Key) {
 			var part *partialHold
 			if errors.As(err, &part) {
 				c.mu.Lock()
+				retry := time.Now().Add(failBackoff)
 				for _, k := range batch {
-					if e := c.entries[k]; e != nil && part.done[k] {
-						e.retryAt = time.Time{}
+					e := c.entries[k]
+					switch {
+					case e == nil:
+					case part.done[k]:
+						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
+					case part.failed[k]:
+						e.retryAt, e.tried = retry, started
 					}
 				}
 				c.mu.Unlock()
@@ -475,6 +485,9 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Lock()
 		retry := time.Now().Add(failBackoff)
 		for _, k := range batch {
+			if e := c.entries[k]; e != nil {
+				e.tried = started
+			}
 			if failed[k] {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
 				// own: holding the whole cache for one PR the provider cannot answer made every
