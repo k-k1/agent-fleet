@@ -178,6 +178,15 @@ func (a agentImpl) OfferedRoutes() []string {
 	return out
 }
 
+// BudgetRoutes implements agents.UsedUpOfferer: the deployment's route while its gate is open,
+// the same precondition OfferedRoutes holds apart from the Control Plane's answer.
+func (agentImpl) BudgetRoutes() []string {
+	if routeGate(RouteBedrockDeployment) != nil {
+		return nil
+	}
+	return []string{RouteBedrockDeployment}
+}
+
 // ApplyRoute implements agents.RouteAdapter.
 func (agentImpl) ApplyRoute(m session.Meta, sel agents.RouteSelection) (agents.RoutePlan, error) {
 	if ref := checkRouteSelection(sel); ref != nil {

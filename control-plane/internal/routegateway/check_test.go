@@ -112,6 +112,97 @@ func TestUsable(t *testing.T) {
 	}
 }
 
+// The launch dialog's facts: each priced model's smallest reservation, and the reset time only
+// when this month's spend is what refused. A zero budget, money held by running calls and any
+// other refusal carry no reset time, so they are never shown as used up.
+func TestUsableDisplayFacts(t *testing.T) {
+	e := newPREnv(t)
+	ctx := context.Background()
+	src := e.source()
+	m, _ := routeprice.Lookup(prTestModel)
+	minimum, err := m.UpperBoundMicroUSD(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, ref := e.g.Usable(ctx, e.mid, providedroutes.RouteDeployment)
+	if ref != nil || len(u.Reservations) != 1 || u.Reservations[0].Model != prTestModel || u.Reservations[0].MinMicro != minimum {
+		t.Fatalf("usable = %+v %v", u, ref)
+	}
+	usedUp := func() (string, string) {
+		t.Helper()
+		_, ref := e.g.Usable(ctx, e.mid, providedroutes.RouteDeployment)
+		if ref == nil {
+			t.Fatal("no refusal")
+		}
+		return ref.Code, ref.UsedUpUntil
+	}
+	budget := func(micro int64) {
+		t.Helper()
+		if _, err := e.g.SetMember(ctx, e.tenant.ID, MemberInput{MembershipID: e.mid, BudgetMicro: &micro}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	budget(0)
+	if c, until := usedUp(); c != "route_budget_exhausted" || until != "" {
+		t.Fatalf("zero budget: %q %q", c, until)
+	}
+	budget(60_000_000)
+	adm, err := e.st.AdmitProvidedRouteCall(ctx, store.ProvidedRouteCall{CallID: "c1", MembershipID: e.mid, TenantID: e.tenant.ID,
+		Source: providedroutes.SourceDeployment, Binding: src.Binding(), Model: prTestModel, API: providedroutes.OpInvoke,
+		PriceVersion: routeprice.Version(), ReservedMicro: 60_000_000, AdmittedAt: e.clock().Format(time.RFC3339Nano), CPInstance: "cp1"},
+		store.ProvidedRouteLimits{MemberBudgetMicro: 60_000_000})
+	if err != nil || !adm.Admitted {
+		t.Fatalf("admit: %+v %v", adm, err)
+	}
+	if c, until := usedUp(); c != "route_budget_exhausted" || until != "" {
+		t.Fatalf("held by a running call: %q %q", c, until)
+	}
+	if _, err := e.st.SettleProvidedRouteCall(ctx, "c1", 60_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if c, until := usedUp(); c != "route_budget_exhausted" || until != "2026-12-01T00:00:00Z" {
+		t.Fatalf("member budget spent: %q %q", c, until)
+	}
+	budget(100_000_000)
+	if _, err := e.g.SetGrant(ctx, e.tenant.ID, GrantInput{Granted: true, CeilingMicro: ptrI64(60_000_000)}); err != nil {
+		t.Fatal(err)
+	}
+	if c, until := usedUp(); c != "route_budget_exhausted" || until != "2026-12-01T00:00:00Z" {
+		t.Fatalf("tenant ceiling spent: %q %q", c, until)
+	}
+
+	// The level that refuses is not always the level whose spend ran out: another member's running
+	// call puts the lowered ceiling under water while this member's own budget is what is spent.
+	budget(60_000_000)
+	if _, err := e.g.SetGrant(ctx, e.tenant.ID, GrantInput{Granted: true, CeilingMicro: ptrI64(200_000_000)}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err = e.st.AdmitProvidedRouteCall(ctx, store.ProvidedRouteCall{CallID: "c2", MembershipID: "other", TenantID: e.tenant.ID,
+		Source: providedroutes.SourceDeployment, Binding: src.Binding(), Model: prTestModel, API: providedroutes.OpInvoke,
+		PriceVersion: routeprice.Version(), ReservedMicro: 70_000_000, AdmittedAt: e.clock().Format(time.RFC3339Nano), CPInstance: "cp1"},
+		store.ProvidedRouteLimits{MemberBudgetMicro: 200_000_000})
+	if err != nil || !adm.Admitted {
+		t.Fatalf("admit other: %+v %v", adm, err)
+	}
+	if _, err := e.g.SetGrant(ctx, e.tenant.ID, GrantInput{Granted: true, CeilingMicro: ptrI64(100_000_000)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := e.g.Usable(ctx, e.mid, providedroutes.RouteDeployment); ref == nil ||
+		!strings.Contains(ref.Message, "the tenant's monthly ceiling") || ref.UsedUpUntil != "2026-12-01T00:00:00Z" {
+		t.Fatalf("member spent, ceiling held by running calls: %+v", ref)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /internal/route/check", e.g.Check)
+	req, _ := http.NewRequest(http.MethodPost, "/internal/route/check", strings.NewReader(`{"route":"bedrock-deployment"}`))
+	req.Header.Set("Authorization", "Bearer "+MintIssueToken(e.signKey, e.mid))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"used_up_until":"2026-12-01T00:00:00Z"`) {
+		t.Fatalf("wire: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // POST /internal/route/check takes the issuing token and keeps the refusal's own status.
 func TestCheckEndpoint(t *testing.T) {
 	e := newPREnv(t)

@@ -38,6 +38,18 @@ type CPUsable struct {
 	Models         []string `json:"models"`
 	RemainingMicro int64    `json:"remaining_micro"`
 	Reset          string   `json:"reset"`
+	// Reservations is each priced model's smallest one-call reservation; absent from a Control
+	// Plane that does not send it.
+	Reservations []CPReservation `json:"reservations,omitempty"`
+	// UsedUpUntil arrives on a refused check only: the reset time when this month's spend is
+	// what refused. Empty from an older Control Plane and for every other refusal.
+	UsedUpUntil string `json:"-"`
+}
+
+// CPReservation is one model's smallest reservation in micro-USD.
+type CPReservation struct {
+	Model    string `json:"model"`
+	MinMicro int64  `json:"min_micro"`
 }
 
 // CPToken is a CP route token (POST /internal/route/token).
@@ -92,8 +104,9 @@ func (c cpRoutes) Mint(ctx context.Context, session, incarnation, route, binding
 
 // cpWireRefusal is the body of a CP refusal.
 type cpWireRefusal struct {
-	Message string `json:"message"`
-	Code    string `json:"code"`
+	Message     string `json:"message"`
+	Code        string `json:"code"`
+	UsedUpUntil string `json:"used_up_until"`
 }
 
 func (c cpRoutes) post(ctx context.Context, path string, in, out any) *refusal {
@@ -122,6 +135,9 @@ func (c cpRoutes) post(ctx context.Context, path string, in, out any) *refusal {
 		var w cpWireRefusal
 		if json.Unmarshal(body, &w) != nil || w.Message == "" {
 			return &refusal{http.StatusBadGateway, routes.CodeRouteUnavailable, "the Control Plane refused the route (" + resp.Status + ")"}
+		}
+		if u, ok := out.(*CPUsable); ok {
+			u.UsedUpUntil = w.UsedUpUntil
 		}
 		return &refusal{resp.StatusCode, w.Code, w.Message}
 	}

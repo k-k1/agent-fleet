@@ -697,3 +697,9 @@ None of these was exercised against AWS; each is also linked at the claim it sup
   `openai.gpt-oss*` rows about 55% (`eu-west-2`). AWS bills GPT-5.4 and 5.5 long-context rates that models.dev lacked;
   the tier starts above 272,000 input tokens, from AWS's model cards, since the price list states no threshold.
   The session usage ledger still prices from models.dev (not changed here; #6266).
+- 2026-12-14, launch dialog budget (#6256): the check answer now carries each priced model's smallest reservation
+  (`reservations`), and a refused check carries `used_up_until` only when this month's spend reached the member budget or
+  tenant ceiling (not for a zero budget, money held by running calls, or any other refusal). The launch dialog disables a
+  model whose minimum is above what is left, and lists a used-up route disabled with its reset time; the route stays out
+  of the kind's offered and usable routes, and the gateway admits and refuses exactly as before. An older Agent or Control
+  Plane leaves the fields out and behaves as before. Unverified against a live deployment.

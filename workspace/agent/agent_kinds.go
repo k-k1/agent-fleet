@@ -93,12 +93,21 @@ type kindEntryWire struct {
 	InstructionsReason string `json:"instructionsReason,omitempty"`
 }
 
-// kindProvidedRouteWire is one provided route of a kind (agents.ProvidedAllowance).
+// kindProvidedRouteWire is one provided route of a kind (agents.ProvidedAllowance). An exhausted
+// entry is a route that is not in the kind's routes: it is listed only to say when it resets.
 type kindProvidedRouteWire struct {
 	Route          string   `json:"route"`
 	Models         []string `json:"models"`
 	RemainingMicro int64    `json:"remainingMicro"`
 	Reset          string   `json:"reset"`
+	// Reservations is each priced model's smallest one-call reservation.
+	Reservations []kindModelMinimumWire `json:"reservations,omitempty"`
+	Exhausted    bool                   `json:"exhausted,omitempty"`
+}
+
+type kindModelMinimumWire struct {
+	Model    string `json:"model"`
+	MinMicro int64  `json:"minMicro"`
 }
 
 // providedRoutesOf is the allowance of each provided route in routes, which the caller has
@@ -114,7 +123,37 @@ func providedRoutesOf(routes []string) []kindProvidedRouteWire {
 		if models == nil {
 			models = []string{}
 		}
-		out = append(out, kindProvidedRouteWire{Route: r, Models: models, RemainingMicro: a.RemainingMicro, Reset: a.Reset})
+		var mins []kindModelMinimumWire
+		for _, m := range a.Minimums {
+			mins = append(mins, kindModelMinimumWire{Model: m.Model, MinMicro: m.MinMicro})
+		}
+		out = append(out, kindProvidedRouteWire{Route: r, Models: models, RemainingMicro: a.RemainingMicro, Reset: a.Reset, Reservations: mins})
+	}
+	return out
+}
+
+// dropUsedUpFromUsable removes the used-up routes of e from its usable routes. Those were read
+// before the offer, so the gateway's cached check may have turned over in between, and one answer
+// must not call a route both usable and used up.
+func dropUsedUpFromUsable(e *kindEntryWire) {
+	for _, p := range e.ProvidedRoutes {
+		if p.Exhausted && e.UsableRoutes != nil {
+			u := slices.DeleteFunc(*e.UsableRoutes, func(r string) bool { return r == p.Route })
+			e.UsableRoutes = &u
+		}
+	}
+}
+
+// usedUpRoutesOf is an entry for each of candidates that is used up and not already in offered.
+func usedUpRoutesOf(candidates, offered []string) []kindProvidedRouteWire {
+	var out []kindProvidedRouteWire
+	for _, r := range candidates {
+		if slices.Contains(offered, r) {
+			continue
+		}
+		if reset, ok := agents.GatewayUsedUp(r); ok {
+			out = append(out, kindProvidedRouteWire{Route: r, Models: []string{}, Reset: reset, Exhausted: true})
+		}
 	}
 	return out
 }
@@ -194,6 +233,14 @@ func buildKindCatalog(live bool) kindCatalogWire {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
 			}
 			e.ProvidedRoutes = providedRoutesOf(e.Routes)
+			if uo, ok := sessionx.AgentOf(k).(agents.UsedUpOfferer); ok {
+				cands := uo.BudgetRoutes()
+				if hiding {
+					cands = hide.Filter(cands)
+				}
+				e.ProvidedRoutes = append(e.ProvidedRoutes, usedUpRoutesOf(cands, e.Routes)...)
+				dropUsedUpFromUsable(&e)
+			}
 			// After the filtering: a hidden or switched-off route costs no preparation.
 			if rw, ok := sessionx.AgentOf(k).(agents.RouteWarmer); ok {
 				warmRoutes(k, rw, e.Routes)

@@ -68,6 +68,8 @@ Claude Code requests tens of thousands of output tokens, so its reservation is s
 
 The **floor** is the lowest reservation across the listed models with one output token. A budget below the floor admits zero calls. `GET /api/admin/tenants/{slug}/provided-routes/deployment` reports each model's reservations and the floor in `reservations` and `floor_micro`.
 
+The claude launch dialog shows what is left of the budget. A model whose lowest reservation (with one output token) is above it cannot be selected. When this month's spend has used up the budget, the route stays listed with its reset time but cannot be selected. A model that can be selected may still have a call refused, because the reservation grows with the requested output limit.
+
 ### Budget validation
 
 | Condition | Result |
