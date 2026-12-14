@@ -11,7 +11,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--btn-border);
@@ -81,7 +81,7 @@
 .engine-pill-count {
   margin-left: 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .engine-pill-countdown,
 .engine-pill-queue {
@@ -108,7 +108,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 2px 6px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   border-bottom: 1px solid var(--border2, var(--border));
   margin-bottom: 6px;
@@ -136,12 +136,12 @@
   flex-wrap: wrap;
 }
 .engine-row-key {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 .engine-row-state {
   padding: 1px 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   border-radius: 999px;
   background: var(--btn);
   color: var(--muted);
@@ -160,12 +160,12 @@
   background: color-mix(in srgb, var(--warn, #d8963c) 16%, transparent);
 }
 .engine-row-lifecycle {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 .engine-row-line {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--fg);
 }
 .engine-row-line.engine-row-line--muted {

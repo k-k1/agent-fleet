@@ -112,7 +112,7 @@
   height: 16px;
   border-radius: 8px;
   padding: 0 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   line-height: 16px;
   text-align: center;
@@ -181,11 +181,11 @@
   flex: 1;
 }
 .actbar-menu-reason {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .actbar-menu-waiting {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--warn);
 }
 .actbar-menu .actbar-menu-item[aria-disabled="true"] {
@@ -282,7 +282,7 @@
   background: none;
   border: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   text-align: left;
 }
@@ -303,7 +303,7 @@
   white-space: nowrap;
 }
 .wset-btn .wset-caret {
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.7;
 }
 /* Manage modal */
@@ -316,7 +316,7 @@
 .wset-empty-hint {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .wset-list {
   list-style: none;
@@ -340,11 +340,11 @@
   align-items: center;
   gap: 3px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .wset-counts .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-left: 5px;
 }
 .wset-new {
@@ -517,7 +517,7 @@
   z-index: 190;
   max-width: 92vw;
   padding: 3px 12px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   background: var(--panel);
   border: 1px solid var(--border);

@@ -63,7 +63,7 @@ chip row, ending with the + attach button
   align-items: center;
   gap: 4px;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--fg);
   background: var(--bg);
@@ -96,7 +96,7 @@ chip row, ending with the + attach button
   background: color-mix(in srgb, var(--accent) 22%, var(--bg));
 }
 .mirror-suggest-pin {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
 }
 /* Trigger button that fetches LLM suggestions on demand. */
@@ -161,13 +161,13 @@ chip row, ending with the + attach button
   cursor: pointer;
 }
 .ma-del .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ma-loading {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 /* Non-image attachment chip (drag&drop / +): icon + name instead of a thumbnail. */
@@ -181,7 +181,7 @@ chip row, ending with the + attach button
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 .ma-fname-text {
@@ -193,7 +193,7 @@ chip row, ending with the + attach button
    sits over its bottom edge and may wrap; a file chip shows it under the name. */
 .ma-note {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.2;
   color: var(--muted);
 }

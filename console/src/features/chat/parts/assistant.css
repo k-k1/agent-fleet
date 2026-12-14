@@ -9,7 +9,7 @@
   overflow-y: auto;
 }
 .assistant-picker-label {
-  font-size: 11px;
+  font-size: var(--fs-11);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   padding: 4px 8px 6px;
@@ -43,7 +43,7 @@
 }
 .assistant-badge {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: var(--fs-10);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 0 4px;
@@ -71,7 +71,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   padding: 2px 0;
 }

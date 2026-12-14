@@ -8,7 +8,7 @@
 .autorun-cat-name { flex: 1; min-width: 0; margin: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .autorun-cat-act { flex: none; display: inline-flex; align-items: center; padding: 0 4px; border: 0; background: none; color: var(--muted2); cursor: pointer; }
 .autorun-cat-act:hover { color: var(--fg); }
-.autorun-resumed { flex: none; font-size: 11px; padding: 0 5px; border-radius: 8px; border: 1px solid currentColor; opacity: 0.7; }
+.autorun-resumed { flex: none; font-size: var(--fs-11); padding: 0 5px; border-radius: 8px; border: 1px solid currentColor; opacity: 0.7; }
 .autorun-list, .autorun-kids { list-style: none; margin: 0; padding: 0; }
 .autorun-kids { padding-left: 20px; }
 .autorun-run { position: relative; }
@@ -32,17 +32,17 @@
   background-image: linear-gradient(var(--hover, rgba(127, 127, 127, 0.12)), var(--hover, rgba(127, 127, 127, 0.12)));
 }
 .autorun-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.autorun-elapsed { flex: none; font-size: 11px; opacity: 0.7; }
+.autorun-elapsed { flex: none; font-size: var(--fs-11); opacity: 0.7; }
 /* The tone rules are scoped under .autorun-pr: autorun.css loads before ui.css, so a bare class of the same specificity would lose to .ui-badge's --badge. */
 /* The dimming stays on the number: on the badge it would drop the text below the contrast its tokens were chosen for. */
-.autorun-pr { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.autorun-pr { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-11); }
 .autorun-pr-n { opacity: 0.7; }
 .autorun-pr .autorun-pr-merged { --badge: var(--pr-merged); --badge-mix: 16%; }
 .autorun-pr .autorun-pr-closed { --badge: var(--err); --badge-mix: 16%; }
 .autorun-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.4; }
 .autorun-dot.is-running { background: var(--ok, #3fb950); opacity: 1; }
 .autorun-dot.is-waiting { background: var(--warn, #d29922); opacity: 1; }
-.autorun-sub-head { font-size: 12px; }
+.autorun-sub-head { font-size: var(--fs-12); }
 .autorun-sub-head.is-ended { color: var(--muted); }
 .autorun-run { display: flex; flex-wrap: wrap; align-items: center; }
 .autorun-run-main { flex: 1; min-width: 0; width: auto; }

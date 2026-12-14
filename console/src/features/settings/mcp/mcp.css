@@ -46,7 +46,7 @@
 
 .mcp-id {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   min-width: 0;
   overflow: hidden;
@@ -55,7 +55,7 @@
 }
 
 .mcp-transport {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-family: var(--mono);
   color: var(--muted2);
 }
@@ -72,7 +72,7 @@
    Colors are semantic (tenant = accent "handed to you", built-in = neutral) rather
    than agent-kind colors, which belong to sessions. */
 .mcp-origin {
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -102,7 +102,7 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 6px 0 2px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mcp-ta {
@@ -125,7 +125,7 @@
 .mcp-probe-detail {
   margin: 4px 0 0;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-all;
@@ -159,7 +159,7 @@
 .mcp-adv-head::before {
   content: "\25B8";
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .mcp-adv[open] > .mcp-adv-head::before {
@@ -167,12 +167,12 @@
 }
 
 .mcp-adv-title {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
 }
 
 .mcp-adv-sum {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -190,7 +190,7 @@
   border: 1px solid var(--border);
   border-left-width: 3px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mcp-oauth-connected {
@@ -351,12 +351,12 @@
 }
 
 .mcp-catalog-policy {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .mcp-catalog-desc {
   margin: 2px 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mcp-catalog-remotes {
@@ -376,13 +376,13 @@
 
 .mcp-catalog-url {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
 
 .mcp-catalog-na {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mcp-badge-view {
@@ -394,12 +394,12 @@
 .mcp-badge-details {
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mcp-badge-times {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .mcp-catalog-headers {
@@ -416,7 +416,7 @@
 
 .mcp-catalog-from {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The fieldset only carries the native disabled state of a pinned row's sign-in controls; it

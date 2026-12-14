@@ -36,7 +36,7 @@ export function TenantsList({
       ) : (
         <div className="tenant-cards">
           {tenants.map((t) => (
-            <button key={t.slug} className="tenant-card" onClick={() => onOpen(t.slug)}>
+            <button key={t.slug} className="ui-card tenant-card" onClick={() => onOpen(t.slug)}>
               <div className="tc-top">
                 <span className="tc-name">{t.name}</span>
                 <span className="tc-slug mono">{t.slug}</span>

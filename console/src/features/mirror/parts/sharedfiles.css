@@ -18,20 +18,20 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .mt-files-title {
   font-weight: 600;
 }
 .mt-files-count {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--chat-accent) 22%, transparent);
 }
 .mt-files-caption {
   margin: 5px 0 2px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.85;
   line-height: 1.4;
 }
@@ -56,7 +56,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .mt-file-item:hover {
@@ -99,7 +99,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mt-file-open {
   flex: none;
@@ -129,7 +129,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: zoom-in;
 }
 /* Legible over any picture (the thumbnail reaches the card's top edge), and always

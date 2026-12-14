@@ -42,7 +42,7 @@
 .sched-dot {
   flex: 0 0 auto;
   margin-top: 1px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1;
   display: inline-flex;
 }
@@ -89,14 +89,14 @@
   align-items: center;
   gap: 4px 6px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .sched-target-badge {
   text-transform: none;
 }
 .sched-retarget-btn {
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 8px;
   border-radius: 4px;
   border: 1px solid var(--warn, var(--border));
@@ -126,7 +126,7 @@
 }
 .sched-kind {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   padding: 0 4px;
   border: 1px solid var(--border);
@@ -152,14 +152,14 @@
 }
 .sched-next .codicon,
 .sched-last .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Expand caret — hints the row opens its history; muted, brightens with the row. */
 .sched-caret {
   flex: 0 0 auto;
   margin-top: 1px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -295,7 +295,7 @@
 .sched-run-open {
   margin-left: auto;
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 
@@ -314,7 +314,7 @@
   resize: vertical;
   min-height: 96px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   background: var(--panel2);
   color: var(--fg);
@@ -353,7 +353,7 @@
   border-top: 1px solid var(--border);
 }
 .sched-readonly-head {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-bottom: 8px;
 }
@@ -365,11 +365,11 @@
 }
 .sched-dt {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .sched-dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   word-break: break-word;
   font-family: var(--mono);
 }
@@ -399,7 +399,7 @@
 .sched-sess-group { margin-top: 8px; }
 /* Sessions a schedule started, under its row. */
 .sched-sess-under { margin: 2px 0 4px 18px; }
-.sched-sess-head { margin: 0; padding: 4px 10px; font-size: 11px; font-weight: 600; opacity: 0.7; }
+.sched-sess-head { margin: 0; padding: 4px 10px; font-size: var(--fs-11); font-weight: 600; opacity: 0.7; }
 .sched-sess-list, .sched-sess-kids { list-style: none; margin: 0; padding: 0; }
 .sched-sess-kids { padding-left: 20px; }
 .sched-sess-main, .sched-sess-ended {
@@ -411,13 +411,13 @@
 .sched-sess-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.4; }
 .sched-sess-dot.run-live { background: var(--ok, #3fb950); opacity: 1; }
 .sched-sess-dot.run-wait { background: var(--warn, #d29922); opacity: 1; }
-.sched-sess-ended { font-size: 12px; opacity: 0.8; }
+.sched-sess-ended { font-size: var(--fs-12); opacity: 0.8; }
 .sched-sess-anchor { display: flex; padding: 3px 10px; opacity: 0.6; }
 
 .sched-approve-btn {
   flex: 0 0 auto;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 2px 8px;
   border-radius: 4px;
   border: 1px solid var(--warn, var(--border));
@@ -430,5 +430,5 @@
   margin-bottom: 10px;
   border-radius: 4px;
   border: 1px solid var(--warn, var(--border));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }

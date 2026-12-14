@@ -55,7 +55,7 @@
   cursor: pointer;
 }
 .term-chip .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .term-chip:hover {
   color: var(--text);
@@ -114,7 +114,7 @@
 .term-card-meta,
 .term-card-time {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .term-card-meta {

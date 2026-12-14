@@ -25,7 +25,7 @@
 .memrail-filter select {
   width: 100%;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memrail-selects {
   display: flex;
@@ -42,7 +42,7 @@
 }
 .memrail-chip,
 .memrail-toggle {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 8px;
   border-radius: 10px;
   border: 1px solid var(--border);
@@ -116,7 +116,7 @@
 .memrail-pin {
   flex: none;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memrail-status {
   flex: none;
@@ -196,7 +196,7 @@
 .memrail-note {
   margin: 0;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   list-style: none;
 }
@@ -214,7 +214,7 @@
   border: none;
   background: transparent;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .memrail-link:disabled {
@@ -242,7 +242,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mentry-body {
   flex: 1;
@@ -270,7 +270,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .mentry-desc {
@@ -278,7 +278,7 @@
 }
 .mentry-fields input,
 .mentry-fields select {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .mentry-editor {
   flex: 1;
@@ -294,7 +294,7 @@
   grid-template-columns: max-content 1fr;
   gap: 2px 12px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mentry-meta dt {
   color: var(--muted);

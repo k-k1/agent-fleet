@@ -26,7 +26,7 @@
 }
 
 .pane > .pane-blank {
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   flex: 1;
   display: grid;
@@ -164,7 +164,7 @@
   background: transparent;
   color: inherit;
   padding: 4px 3px 3px 9px;
-  font: 12px/19px var(--sans);
+  font: var(--fs-12)/19px var(--sans);
   text-align: left;
   display: flex;
   align-items: center;
@@ -188,7 +188,7 @@
   height: 16px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1;
 }
 .pane-tab-state.pane-tab-state--on {
@@ -365,7 +365,7 @@ body.row-resizing {
   padding: 0 6px;
   min-width: 20px;
   height: 20px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 700;
   cursor: grab;
   color: #fff;
@@ -471,7 +471,7 @@ body.row-resizing {
   border: 1px solid var(--border);
   border-radius: 4px;
   outline: none;
-  font: 12px/1.4 var(--sans);
+  font: var(--fs-12)/1.4 var(--sans);
 }
 .pane-find input:focus {
   border-color: var(--accent);
@@ -482,7 +482,7 @@ body.row-resizing {
   width: 48px;
   color: var(--muted);
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
 }
 .pane-find .ui-iconbtn {
@@ -549,7 +549,7 @@ body.row-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--fg);
 }
 .popout-spacer {

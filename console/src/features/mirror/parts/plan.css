@@ -17,14 +17,14 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .mt-plan-title {
   font-weight: 600;
 }
 .mt-plan-badge {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--chat-accent) 22%, transparent);
@@ -45,7 +45,7 @@
 }
 .mt-plan-summary {
   margin: 5px 0 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.8;
   line-height: 1.4;
   overflow: hidden;
@@ -63,7 +63,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted, inherit);
 }
 .mt-plan-auto label {
@@ -81,7 +81,7 @@
   padding: 4px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mt-plan-open:hover {
   border-color: var(--chat-accent);
@@ -111,7 +111,7 @@
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 5px 7px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--fg) 5%, transparent);
@@ -127,7 +127,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: var(--fs-10);
   background: color-mix(in srgb, var(--chat-accent) 30%, transparent);
 }
 .mt-plan-comment-main {
@@ -160,7 +160,7 @@
 }
 .mt-plan-comment-sent {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mt-plan-comment-del {
   margin-left: auto;

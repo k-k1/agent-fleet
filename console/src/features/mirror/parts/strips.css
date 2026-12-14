@@ -20,7 +20,7 @@
 }
 .mirror-turn-files .mtf-mark {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-right: 2px;
 }
@@ -35,7 +35,7 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.6;
 }
 .mtf-chip:hover {
@@ -94,7 +94,7 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
 }
 .mirror-files-head .mfl-title,
@@ -124,7 +124,7 @@
   margin-left: auto;
   display: inline-flex;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
 }
 .mfl-row .mfl-stat {
@@ -143,7 +143,7 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mfl-sort:hover,
 .mfl-scm:hover {
@@ -175,7 +175,7 @@
   background: transparent;
   color: var(--fg);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   text-align: left;
 }
@@ -208,10 +208,10 @@
   white-space: nowrap;
   direction: rtl;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mfl-sub .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Committed (docs/log/68 P2): rows with no diff left in the working tree that did appear in a
    commit made since the session started. All they have to convey is "this one is settled", so
@@ -238,10 +238,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mfl-repo .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mfl-clean .mfl-name,
 .mfl-committed .mfl-name,
@@ -280,7 +280,7 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
 }
 .mirror-tasks-head .mtk-title {
@@ -325,7 +325,7 @@
   background: color-mix(in srgb, var(--fg) 10%, transparent);
 }
 .mtk-dismiss .codicon {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .mirror-tasks.mirror-tasks--open .mirror-tasks-head {
   border-bottom: 1px solid var(--border);
@@ -351,7 +351,7 @@
   align-items: baseline;
   gap: 8px;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--fg);
 }
@@ -390,7 +390,7 @@
   flex-direction: column;
   gap: 5px;
   padding: 6px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-bottom: 1px solid var(--border);
   background: var(--bar);
   color: var(--muted);

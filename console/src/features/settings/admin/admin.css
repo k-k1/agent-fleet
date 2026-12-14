@@ -37,7 +37,7 @@
   align-items: center;
   gap: 6px;
   padding: 2px 10px 8px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   border-bottom: 1px solid var(--border2);
 }
@@ -61,9 +61,7 @@
 
 .tenant-card {
   text-align: left;
-  background: var(--panel2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  --card-bg: var(--panel2);
   padding: 12px;
   cursor: pointer;
   display: flex;
@@ -88,7 +86,7 @@
 }
 
 .tc-limits {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .new-tenant {
@@ -138,7 +136,7 @@
   padding: 0 5px;
   border: 1px solid var(--border, currentColor);
   border-radius: 3px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 16px;
   opacity: 0.8;
 }
@@ -146,7 +144,7 @@
 .egress-tcp-help,
 .egress-tcp-flag {
   margin: 4px 0 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* What ECS is doing and what the engine would hold: a state badge, then the model names as
@@ -158,13 +156,13 @@
   flex-wrap: wrap;
   gap: 6px;
   margin: 8px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The word in front of a group of chips. Not a chip itself — it names them. */
 .engines-fact-label {
   color: var(--dialog-muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Inference-engine status (ADR 0071, adminEngines.tsx).
@@ -189,7 +187,7 @@
      one column instead of overflowing it. */
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: 3px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel2);
@@ -207,13 +205,13 @@
 /* Service events. They are raw AWS strings, so they wrap rather than being clipped: the useful
    half of "no container instances met the placement constraints" is at the end. */
 .engines-events {
-  font-size: 11px;
+  font-size: var(--fs-11);
   margin: 4px 0 0;
   overflow-wrap: anywhere;
 }
 
 .engines-boxid {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Separator between two facts on one status line. In the stylesheet rather than in the JSX
@@ -343,12 +341,12 @@
 
 .engines-offer-order {
   color: var(--dialog-muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   min-width: 1.2em;
 }
 
 .engines-offer-label {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .engines-models {
@@ -393,7 +391,7 @@
 /* The id carries the row. It was the same 12px as the three facts under it, which left nothing
    to scan a list of five by. */
 .engines-model-id {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -419,7 +417,7 @@
 .engines-hit-pick,
 .engines-open,
 .engines-class-pending button {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 10px;
   white-space: nowrap;
 }
@@ -428,7 +426,7 @@
 /* The badges. One pill, four tones — a tone is a claim, so an unknown state keeps the neutral
    one rather than borrowing a colour (engineJobTone). */
 .engines-model-tag {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 18px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -469,7 +467,7 @@
 
 .engines-model-desc,
 .engines-model-meta {
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
@@ -507,7 +505,7 @@ a.engines-model-source:hover {
    control, and it is the only place the source that will land on the row is visible. */
 .engines-model-add-from-job p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
 
@@ -526,7 +524,7 @@ a.engines-model-source:hover {
   gap: 8px;
   max-height: 320px;
   overflow-y: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engines-hit {
@@ -554,7 +552,7 @@ a.engines-model-source:hover {
 .engines-hit-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -569,7 +567,7 @@ a.engines-model-source:hover {
    line — the cards are a grid and one taller card sets the row's height. */
 .engines-hit-link {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
   color: var(--dialog-muted);
 }
@@ -592,13 +590,13 @@ a.engines-model-source:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .engines-hit-stat > b {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   margin-inline-end: 3px;
 }
@@ -609,7 +607,7 @@ a.engines-model-source:hover {
   list-style: none;
   margin: 4px 0;
   padding: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted);
   overflow-wrap: anywhere;
   user-select: text;
@@ -634,7 +632,7 @@ a.engines-model-source:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* A fixed label column so the inputs line up. The labels are single words on purpose — what
@@ -677,7 +675,7 @@ a.engines-model-source:hover {
 .engines-params > p {
   grid-column: 1 / -1;
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* 🔴 Not a fixed column like the form rows above. Measured on a real render at 7ch: the ja
@@ -702,7 +700,7 @@ a.engines-model-source:hover {
   flex-wrap: wrap;
   gap: 6px;
   margin: 2px 0 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* 🔴 The edit button needs an edge. As a bare ghost inside a muted line it rendered as one more
@@ -718,7 +716,7 @@ a.engines-model-source:hover {
    what every error message and every S3 prefix uses, so it is not decoration. */
 .engines-role-name {
   margin: 0 0 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* One model can be several FILES — FLUX.2 klein is a diffusion model, a text encoder and a VAE
@@ -753,7 +751,7 @@ a.engines-model-source:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-top: 4px;
 }
 
@@ -855,7 +853,7 @@ a.engines-model-source:hover {
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engines-model-confirm label {
@@ -867,12 +865,12 @@ a.engines-model-source:hover {
 /* The heading and the timestamp that turn the job list into history rather than status. */
 .engines-ingest-jobs-head {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engines-ingest-when {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 
@@ -886,7 +884,7 @@ a.engines-model-source:hover {
 
 .engines-history > summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--dialog-muted);
 }
 
@@ -899,7 +897,7 @@ a.engines-model-source:hover {
 .brand-field > label {
   display: block;
   margin-bottom: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--dialog-muted);
 }
 .brand-field input[type="text"] {
@@ -960,7 +958,7 @@ a.engines-model-source:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-top: 4px;
 }
 
@@ -983,7 +981,7 @@ a.engines-model-source:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-top: 4px;
 }
 
@@ -1022,7 +1020,7 @@ a.engines-model-source:hover {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engines-issue-result p {
@@ -1043,7 +1041,7 @@ a.engines-model-source:hover {
 }
 
 .engines-issue-value button {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 10px;
   white-space: nowrap;
 }
@@ -1124,7 +1122,7 @@ a.engines-model-source:hover {
 
 .engine-catalog-engine-name {
   justify-self: end;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .engine-catalog-browser,
@@ -1163,7 +1161,7 @@ a.engines-model-source:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--dialog-muted);
 }
 
@@ -1172,7 +1170,7 @@ a.engines-model-source:hover {
 .engine-catalog-loading,
 .engine-catalog-zero {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engine-catalog-loading {
@@ -1217,7 +1215,7 @@ a.engines-model-source:hover {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 650;
   overflow-wrap: anywhere;
 }
@@ -1246,7 +1244,7 @@ a.engines-model-source:hover {
 .engine-catalog-card-stats,
 .engine-catalog-saved {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
 }
 
@@ -1256,7 +1254,7 @@ a.engines-model-source:hover {
 
 .engines-model-storage {
   margin: 5px 0 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted);
 }
 
@@ -1292,7 +1290,7 @@ a.engines-model-source:hover {
   margin-top: auto;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .engine-catalog-card-footer > span {
@@ -1330,7 +1328,7 @@ a.engines-model-source:hover {
   min-width: 220px;
   gap: 6px;
   color: var(--dialog-muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engine-registered-search input {
@@ -1380,7 +1378,7 @@ a.engines-model-source:hover {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engine-repo-ladder-head label {
@@ -1404,7 +1402,7 @@ a.engines-model-source:hover {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* One row per quantisation: the mark, the name, the two numbers, the verdict, the act. `auto` on
@@ -1444,7 +1442,7 @@ a.engines-model-source:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engine-operation-window label {
@@ -1464,7 +1462,7 @@ a.engines-model-source:hover {
   align-items: baseline;
   gap: 8px;
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 650;
 }
 
@@ -1535,7 +1533,7 @@ a.engines-model-source:hover {
 }
 
 .engine-registered-version {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted);
 }
 
@@ -1588,7 +1586,7 @@ a.engines-model-source:hover {
 
 .engine-registered-id {
   margin: 0 0 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow-wrap: anywhere;
 }
 
@@ -1603,7 +1601,7 @@ a.engines-model-source:hover {
   margin: 0;
   padding: 0 12px 10px;
   list-style: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Three columns, and the third holds everything that belongs at the right end: the size, the
@@ -1637,7 +1635,7 @@ a.engines-model-source:hover {
 .engine-registered-no-parts {
   margin: 0;
   padding: 0 12px 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .engine-catalog-operation { width: min(760px, calc(100vw - 24px)); max-height: min(820px, calc(100vh - 24px)); }
@@ -1646,30 +1644,30 @@ a.engines-model-source:hover {
 .engine-operation-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 14px; }
 .engine-operation-manual { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; }
 .engine-operation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.engine-operation-grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--dialog-muted); }
+.engine-operation-grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--fs-12); color: var(--dialog-muted); }
 .engine-operation-grid input, .engine-operation-grid select { width: 100%; min-width: 0; color: var(--fg); }
-.engine-operation-facts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 7px; background: var(--panel2); font-size: 12px; }
+.engine-operation-facts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 7px; background: var(--panel2); font-size: var(--fs-12); }
 .engine-operation-facts span { padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; }
 .engine-operation-facts .engine-operation-fact--warn { color: var(--warn, #d29922); }
 .engine-operation-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.engine-operation-hint p, .engine-operation-fit, .engine-operation-vram-measured { margin: 0; font-size: 12px; }
-.engine-operation-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; }
+.engine-operation-hint p, .engine-operation-fit, .engine-operation-vram-measured { margin: 0; font-size: var(--fs-12); }
+.engine-operation-check { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-12); }
 .engine-operation-advanced { border-top: 1px solid var(--border); padding-top: 8px; }
-.engine-operation-advanced summary { cursor: pointer; font-size: 12px; }
+.engine-operation-advanced summary { cursor: pointer; font-size: var(--fs-12); }
 .engine-operation-advanced .engine-operation-grid { margin-top: 10px; }
 .engine-operation-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-.engine-operation-footer > span { flex: 1 1 auto; font-size: 11px; }
+.engine-operation-footer > span { flex: 1 1 auto; font-size: var(--fs-11); }
 
 .engine-registered-note {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The plan (ADR 0085 decision 4): one line per file with what it costs. The cost column is the
    point of the card — `reuse` and `move` spend nothing, and a size drawn beside them is what
    made the total untrustworthy. */
 .engine-plan { display: grid; gap: 6px; }
-.engine-plan-files { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.engine-plan-files { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-12); }
 .engine-plan-files li {
   display: grid;
   grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto;
@@ -1680,14 +1678,14 @@ a.engines-model-source:hover {
   background: var(--panel2);
 }
 .engine-plan-name { min-width: 0; overflow-wrap: anywhere; }
-.engine-plan-source { grid-column: 1 / -1; font-size: 11px; overflow-wrap: anywhere; }
+.engine-plan-source { grid-column: 1 / -1; font-size: var(--fs-11); overflow-wrap: anywhere; }
 .engine-plan-cost { white-space: nowrap; }
 .engine-plan-cost.free { color: var(--dialog-muted); }
-.engine-plan-total { margin: 0; font-size: 12px; font-weight: 600; }
-.engine-plan-warning, .engine-plan-stale, .engine-plan-building { margin: 0; font-size: 12px; }
+.engine-plan-total { margin: 0; font-size: var(--fs-12); font-weight: 600; }
+.engine-plan-warning, .engine-plan-stale, .engine-plan-building { margin: 0; font-size: var(--fs-12); }
 
 .engine-complete { width: min(680px, calc(100vw - 24px)); }
-.engine-complete-files { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.engine-complete-files { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-12); }
 .engine-complete-files li {
   display: grid;
   grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto;
@@ -1701,8 +1699,8 @@ a.engines-model-source:hover {
 .engine-complete-key { min-width: 0; overflow-wrap: anywhere; }
 
 .engine-ledger-head { display: flex; align-items: baseline; gap: 8px; }
-.engine-ledger-head span { font-size: 11px; }
-.engine-ledger-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.engine-ledger-head span { font-size: var(--fs-11); }
+.engine-ledger-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-12); }
 .engine-ledger-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1716,17 +1714,17 @@ a.engines-model-source:hover {
 /* A delete is a TASK: the row stays until the bucket stops listing it, so it is dimmed and
    its buttons are gone rather than left pressable against bytes already on their way out. */
 .engine-ledger-row.deleting { opacity: 0.6; }
-.engine-ledger-note { grid-column: 1 / -1; font-size: 11px; }
+.engine-ledger-note { grid-column: 1 / -1; font-size: var(--fs-11); }
 .engine-ledger-key { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .engine-ledger-tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.engine-ledger-declared, .engine-ledger-source, .engine-ledger-message { grid-column: 1 / -1; font-size: 11px; overflow-wrap: anywhere; }
+.engine-ledger-declared, .engine-ledger-source, .engine-ledger-message { grid-column: 1 / -1; font-size: var(--fs-11); overflow-wrap: anywhere; }
 .engine-ledger-acts { display: flex; gap: 6px; justify-self: end; }
 .engine-ledger-confirm { width: min(560px, calc(100vw - 24px)); }
 
 /* A refusal and the one button that clears it (ADR 0085 decision 5). The button sits ON the
    error line because that is where the person is looking when it arrives. */
 .engine-refusal { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.engine-refusal-holder { font-size: 11px; }
+.engine-refusal-holder { font-size: var(--fs-11); }
 
 .engine-catalog-lightbox { width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
 .engine-catalog-lightbox > img { display: block; max-width: 100%; max-height: calc(100vh - 100px); margin: auto; object-fit: contain; }
@@ -1797,14 +1795,14 @@ a.engines-model-source:hover {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .engines-discover-tag {
   padding: 1px 7px;
   border-radius: 10px;
   border: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted, var(--muted));
 }
 

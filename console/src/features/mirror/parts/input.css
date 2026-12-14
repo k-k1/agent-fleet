@@ -14,7 +14,7 @@ history button
 }
 .mirror-resume-hint,
 .mirror-resuming {
-  font-size: 12px;
+  font-size: var(--fs-12);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -88,7 +88,7 @@ history button
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-histsearch.mirror-histsearch--failed {
   border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
@@ -110,7 +110,7 @@ history button
   background: none;
   color: var(--fg);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mirror-histsearch-input:focus {
   outline: none;
@@ -124,7 +124,7 @@ history button
 }
 .mirror-histsearch-hint {
   flex: 0 1 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

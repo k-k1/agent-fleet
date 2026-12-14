@@ -8,7 +8,7 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--border);
@@ -52,7 +52,7 @@
   align-items: center;
   gap: 4px;
   flex: 1;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--fg);
   overflow: hidden;
@@ -60,7 +60,7 @@
   white-space: nowrap;
 }
 .chat-plan .cp-ts {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .chat-plan .cp-actions {
@@ -74,7 +74,7 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--border);
@@ -93,13 +93,13 @@
   border-color: transparent;
 }
 .chat-plan .cp-body {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 /* Plans are mostly bullet lists; the default markdown spacing stretches them vertically,
    so tighten it. */
 .chat-plan .cp-body :is(h1, h2, h3, h4) {
   margin: 8px 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .chat-plan .cp-body :is(ul, ol) {
   margin: 0;
@@ -112,7 +112,7 @@
   min-height: 180px;
   resize: vertical;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   color: var(--fg);
   background: var(--bg);
@@ -128,10 +128,10 @@
   margin: 0;
   padding: 16px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   text-align: center;
 }
 .chat-plan .cp-note {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }

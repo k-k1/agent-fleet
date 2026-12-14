@@ -35,7 +35,7 @@
   gap: 3px;
   flex: none; /* never shrink/wrap the badge */
   white-space: nowrap;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   letter-spacing: 0.02em;
   background: var(--btn);
@@ -154,7 +154,7 @@
     border: 1px solid var(--btn-border);
     border-radius: 4px;
     font-family: var(--mono);
-    font-size: 13px;
+    font-size: var(--fs-13);
   }
 }
 
@@ -195,7 +195,7 @@
 .onboard-sub {
   margin-top: 2px;
   color: var(--dialog-muted, var(--muted));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .onboard-steps {
   list-style: none;
@@ -237,14 +237,14 @@
   gap: 1px;
 }
 .onboard-label {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .onboard-step.onboard-step--done .onboard-label {
   color: var(--muted);
   text-decoration: line-through;
 }
 .onboard-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted, var(--muted));
 }
 .onboard-cta {
@@ -278,7 +278,7 @@
   gap: 10px;
   margin: 14px 0 10px;
   color: var(--dialog-muted, var(--muted));
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .onboard-div::before,
@@ -320,11 +320,11 @@
   color: var(--accent);
 }
 .onboard-tile-title {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
 }
 .onboard-tile-desc {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--dialog-muted, var(--muted));
   line-height: 1.5;
   flex: 1;
@@ -333,7 +333,7 @@
   margin-top: 8px;
 }
 .onboard-opt {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--dialog-muted, var(--muted));
   border: 1px solid var(--border2, var(--border));
   border-radius: 99px;
@@ -350,14 +350,14 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: default;
   color: var(--muted);
 }
 .term-rtt .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Below --warn the terminal feels local; the ok state stays deliberately dim so a
    healthy connection is background information rather than a badge. */

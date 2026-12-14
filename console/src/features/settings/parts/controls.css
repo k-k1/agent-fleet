@@ -20,19 +20,19 @@
 .ds-label {
   width: 160px;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .ds-row select,
 .ds-row input[type="number"] {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 /* ds-select: a setting with many candidates (opencode's default model, say) uses a plain
    <select> instead of a segmented control. It inherits the settings modal's select look but
    is kept narrow enough not to take over the row. */
 .ds-select {
-  font-size: 13px;
+  font-size: var(--fs-13);
   min-width: 200px;
   max-width: min(320px, 60vw);
   cursor: pointer;
@@ -59,7 +59,7 @@
 
 .ds-slider-val {
   min-width: 40px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-variant-numeric: tabular-nums;
   color: var(--muted, var(--fg));
 }
@@ -80,19 +80,19 @@
 .ds-orderlist-rank {
   min-width: 16px;
   text-align: right;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-variant-numeric: tabular-nums;
   color: var(--muted, var(--fg));
 }
 
 .ds-orderlist-label {
   min-width: 100px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 /* PAT / MCP tokens (docs/0006 P3-6) */
 .ds-row input[type="text"] {
-  font-size: 13px;
+  font-size: var(--fs-13);
   padding: 4px 8px;
   background: var(--btn);
   border: 1px solid var(--btn-border);

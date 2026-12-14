@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { safetyBadgeClass } from "../features/sessions/cleanupGroups.ts";
 
@@ -154,5 +154,91 @@ describe(".ui-card primitive", () => {
       expect(all).toBe(n);
       expect(withPrimitive).toBe(n);
     }
+  });
+});
+
+describe("feature cards on .ui-card (#4785)", () => {
+  const read = (rel: string) => readFileSync(path.resolve(__dirname, rel), "utf8");
+  // [stylesheet, class, --card-bg fill (null = the panel default), call-site file, call sites]
+  const cards: [string, string, string | null, string, number][] = [
+    ["../features/overview/overview.css", "ovw-card", null, "../features/overview/WorkCard.tsx", 1],
+    ["../features/overview/overview.css", "ovw-card", null, "../features/overview/SessionCard.tsx", 1],
+    ["../features/gallery/gallery.css", "gal-card", "--bar", "../features/gallery/GalleryView.tsx", 3],
+    ["../features/settings/admin/admin.css", "tenant-card", "--panel2", "../features/settings/admin/adminTenants.tsx", 1],
+    ["../features/settings/tenant/tenant.css", "member-card", "--bg", "../features/settings/tenant/tenantMembers.tsx", 1],
+    ["../features/mirror/parts/marks.css", "tmark-card", null, "../features/mirror/transcript/MarkLayer.tsx", 1],
+  ];
+  it("leaves border, radius and fill to the primitive and keeps each fill through --card-bg", () => {
+    for (const [sheet, cls, fill] of cards) {
+      // The first rule for the bare class is the base one; anything it declares here would be
+      // overridden by ui.css wherever ui.css comes later in the bundle.
+      const r = rule(strip(read(sheet)), "." + cls);
+      expect(r, cls).not.toMatch(/(^|; )(border|border-radius|background)\s*:/);
+      if (fill) expect(r, cls).toContain(`--card-bg: var(${fill})`);
+      else expect(r, cls).not.toContain("--card-bg");
+    }
+  });
+  // ui.css comes after a sheet imported through a component, so a state rule that only ties with
+  // .ui-card (one class) would silently lose its border or fill there.
+  it("paints the cards' states with more than one class, whatever the import order", () => {
+    const paints = /(^|;)\s*(border(-(top|right|bottom|left))?(-(color|style|width))?|border-radius|background(-color)?)\s*:/;
+    // Classes a card carries for a state; `--x` modifiers are matched without being listed.
+    const states: Record<string, string[]> = {
+      "ovw-card": ["ovw-wcard", "ovw-card-hover", "ovw-card-lineage"],
+      "gal-card": ["gal-new"],
+      "member-card": ["attn"],
+    };
+    let checked = 0;
+    for (const [sheet, cls] of cards) {
+      const own = new RegExp(`\\.(${[cls, ...(states[cls] ?? [])].join("|")})(?!\\w|-(?!-))`);
+      for (const [, selectors, body] of strip(read(sheet)).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!paints.test(body!.trim())) continue;
+        for (const selector of selectors!.split(/,(?![^()]*\))/).map((s) => s.trim())) {
+          // Which element the rule matches is read off the selector as written: a card class
+          // inside :where() still matches the card.
+          if (!own.test(selector.split(/[\s>+~]+/).pop()!)) continue;
+          checked++;
+          // Its weight is not: :where() adds nothing, :not()/:is() count their argument.
+          const counted = selector.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, "").replace(/:(not|is)\(/g, "(");
+          const classes = counted.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g)?.length ?? 0;
+          const element = /(^|[\s>+~])[a-z]/i.test(counted);
+          // Has to beat .ui-card's one class, not tie with it.
+          expect(classes > 1 || (classes === 1 && element), `${sheet}: ${selector}`).toBe(true);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10);
+  });
+  it("every call site also carries ui-card", () => {
+    for (const [, cls, , file, n] of cards) {
+      // A call site is the class opening a string literal, alone or after other classes.
+      const src = read(file);
+      const sites = src.match(new RegExp(`"(?:[\\w-]+ )*${cls}(?=[ "])`, "g")) ?? [];
+      expect(sites.length, file).toBe(n);
+      // SessionCard builds its class through stateClass(), so the primitive is the literal before it.
+      if (file.endsWith("SessionCard.tsx")) expect(src).toMatch(/"ui-card " \+\s*stateClass\("ovw-card"/);
+      // Whole class names: "ui-card-x" or "x-ui-card" would not get the primitive's rule.
+      else for (const s of sites) expect(s.slice(1).split(" "), file).toContain("ui-card");
+    }
+  });
+});
+
+describe("font-size tokens across the stylesheets (#4785)", () => {
+  const src = path.resolve(__dirname, "..");
+  const sheets = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => [f.replaceAll(path.sep, "/"), strip(readFileSync(path.join(src, f), "utf8"))] as const);
+  it("only names tokens that ui.css defines", () => {
+    const used = sheets.flatMap(([, css]) => [...css.matchAll(/var\((--fs-[\w-]+)/g)].map((m) => m[1]!));
+    expect(used.length).toBeGreaterThan(500);
+    const defined = new Set([...rule(ui, ":root").matchAll(/(--fs-[\w-]+):/g)].map((m) => m[1]!));
+    expect(used.filter((t) => !defined.has(t))).toEqual([]);
+  });
+  // pdf:check and doc:check load viewer.css without ui.css, so a token there is undefined and the
+  // whole declaration drops (for the `font:` shorthand, the family with it).
+  it("keeps tokens out of the viewer sheets", () => {
+    const viewer = sheets.filter(([f]) => f.startsWith("features/viewer/"));
+    expect(viewer.length).toBeGreaterThan(10);
+    expect(viewer.filter(([, css]) => css.includes("var(--fs-")).map(([f]) => f)).toEqual([]);
   });
 });

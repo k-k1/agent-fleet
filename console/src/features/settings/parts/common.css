@@ -38,7 +38,7 @@
    caption, and the user could not tell which block a setting belonged to. */
 .ds-title {
   margin: 0 0 12px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: var(--fg);
   border-bottom: 1px solid var(--border2);
@@ -72,7 +72,7 @@
    Without a rule it rendered at body size in --fg, louder than the heading above it. */
 .field-help {
   margin: 4px 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   color: var(--dialog-muted, var(--muted));
 }
@@ -89,7 +89,7 @@
   min-height: 4.5em;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   /* The TTS dictionary textarea carries its own theme colors; on the settings-modal side
      this is only a restatement of the same values. */
@@ -109,7 +109,7 @@
   width: 100%;
   border-collapse: collapse;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .pat-table th,
@@ -148,7 +148,7 @@
 }
 
 .confirm-body {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--fg);
 }
 
@@ -233,7 +233,7 @@
 
 .p-opt-s {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-top: 3px;
 }
@@ -310,12 +310,12 @@
 
 .ps-label .sub {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 
 .ps-note {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin: 2px 0 6px;
   line-height: 1.45;
@@ -359,7 +359,7 @@
 .cwho {
   flex: 1;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -403,7 +403,7 @@
 }
 
 .ssm-fg-title {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-family: var(--mono);
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -416,7 +416,7 @@
   text-transform: none;
   letter-spacing: 0;
   font-family: var(--sans);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .ssm-fgrid {
@@ -438,7 +438,7 @@
 }
 
 .ssm-frm-foot .req-note {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint, var(--muted));
 }
 
@@ -520,24 +520,24 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 
 /* The CP-computed profile name next to a Google Cloud profile's label (GcpTab). */
 .gcp-name {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted2);
 }
 
 /* The row's Google login state (GcpTab, ADR 0107 decision 3). */
 .gcp-login-state {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .gcp-conflict {
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin: 4px 0 0;
 }
 
 /* a list GET that failed: the section keeps the last list that loaded */
 .ssm-load-err {
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin: 6px 0;
 }
 
@@ -548,7 +548,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 
 /* profile row login state (#1028), beside the label */
 .ssm-login-state {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -578,7 +578,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 }
 
 .ssm-code-label {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -599,7 +599,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 .tc-stats {
   display: flex;
   gap: 14px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .tc-stats span {
@@ -620,7 +620,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -631,7 +631,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 
 .asx-tenant {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -651,19 +651,19 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .asx-time {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   min-width: 74px;
   text-align: right;
 }
 
 .form-err {
   color: var(--err);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* egress allowlist management (docs/log/20 M3) */
@@ -710,7 +710,7 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
   align-items: center;
   gap: 5px;
   padding-right: 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 
