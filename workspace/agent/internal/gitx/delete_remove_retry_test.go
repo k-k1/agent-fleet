@@ -95,40 +95,57 @@ func assertRemoved(t *testing.T, parent, wt string) {
 
 // git dies listing the base clone's worktrees when a concurrent remove deletes a sibling's registry
 // entry under it; the remove of app@one is run again and succeeds instead of answering 502. Both
-// of git's lines are covered, the second through a registry that is a link, where git names the
-// entry by its resolved path.
+// of git's lines are covered, and the layouts the delete accepts: a registry that is a link (git
+// names the entry by its resolved path, here one with a line break in it), and an own entry that
+// is a link whose target the gitfile names directly.
 func TestRemoveWorktreeRunsGitAgainWhenASiblingVanishedUnderIt(t *testing.T) {
+	const records = "records\nbackup"
 	for _, c := range []struct {
-		name       string
-		linkedRegs bool
-		msg        func(root string) string
+		name   string
+		layout func(t *testing.T, parent, one string)
+		msg    func(parent string) string
 	}{
-		{"commondir read", false, func(string) string {
+		{"commondir read", nil, func(string) string {
 			return "fatal: failed to read .git/worktrees/app@two/commondir: No such file or directory"
 		}},
-		{"realpath through a linked registry", true, func(root string) string {
-			return "fatal: Invalid path '" + filepath.Join(root, "registry", "app@two") + "': No such file or directory"
+		{"realpath through a linked registry", func(t *testing.T, parent, _ string) {
+			// Under .git, so the entries' relative commondir ("../..") still reaches it.
+			reg := filepath.Join(parent, ".git", "worktrees")
+			if err := os.Rename(reg, filepath.Join(parent, ".git", records)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(records, reg); err != nil {
+				t.Fatal(err)
+			}
+		}, func(parent string) string {
+			return "fatal: Invalid path '" + filepath.Join(parent, ".git", records, "app@two") + "': No such file or directory"
+		}},
+		{"own entry a link the gitfile names the target of", func(t *testing.T, parent, one string) {
+			// Two levels under .git, so its relative commondir ("../..") still reaches it.
+			target := filepath.Join(parent, ".git", "records", "admin-one")
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(parent, ".git", "worktrees", "app@one"), target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../records/admin-one", filepath.Join(parent, ".git", "worktrees", "app@one")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(one, ".git"), []byte("gitdir: "+target+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, func(string) string {
+			return "fatal: failed to read .git/worktrees/app@two/commondir: No such file or directory"
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			root, parent, one, _ := twoLinkedWorktrees(t)
-			reg := filepath.Join(parent, ".git", "worktrees")
-			if c.linkedRegs {
-				moved := filepath.Join(root, "registry")
-				if err := os.Rename(reg, moved); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(moved, reg); err != nil {
-					t.Fatal(err)
-				}
-				// The relative "../.." would resolve through the link; git needs it absolute here.
-				for _, id := range []string{"app@one", "app@two"} {
-					if err := os.WriteFile(filepath.Join(moved, id, "commondir"), []byte(filepath.Join(parent, ".git")+"\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
+			_, parent, one, _ := twoLinkedWorktrees(t)
+			if c.layout != nil {
+				c.layout(t, parent, one)
 			}
-			runs := raceGit(t, filepath.Join(reg, "app@two"), c.msg(root), 1)
+			gitT(t, parent, "worktree", "list") // git still reads the layout
+			runs := raceGit(t, filepath.Join(parent, ".git", "worktrees", "app@two"), c.msg(parent), 1)
 			retries := countRetries(t, nil)
 			if out, err := removeWorktree(parent, one); err != nil {
 				t.Fatalf("remove = %v: %s", err, out)
@@ -226,24 +243,33 @@ func TestRemoveWorktreeDoesNotRerunARefusal(t *testing.T) {
 	})
 }
 
-// The worktree's own entry is taken by the name its gitfile gives, so an entry that is a link to
-// an admin folder elsewhere is still its own and never a sibling.
-func TestReadRemoveTargetTakesItsOwnEntryByName(t *testing.T) {
-	root, parent, one, _ := twoLinkedWorktrees(t)
-	reg := filepath.Join(parent, ".git", "worktrees")
-	moved := filepath.Join(root, "admin-one")
-	if err := os.Rename(filepath.Join(reg, "app@one"), moved); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(moved, filepath.Join(reg, "app@one")); err != nil {
-		t.Fatal(err)
-	}
-	tg := readRemoveTarget(parent, one)
-	if tg.own != "app@one" || tg.siblings["app@one"] || !tg.siblings["app@two"] || len(tg.siblings) != 1 {
-		t.Fatalf("own %q siblings %v, want app@one and {app@two}", tg.own, tg.siblings)
-	}
-	if !tg.sameAs(readRemoveTarget(parent, one)) {
-		t.Fatal("an unchanged worktree does not read as the same")
+// The worktree's own entry is the one resolving to the git directory its gitfile names, whether
+// the gitfile names the entry (a link) or the link's target; it is never a sibling.
+func TestReadRemoveTargetFindsItsOwnEntry(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		t.Run(map[bool]string{false: "gitfile names the link", true: "gitfile names the target"}[direct], func(t *testing.T) {
+			root, parent, one, _ := twoLinkedWorktrees(t)
+			reg := filepath.Join(parent, ".git", "worktrees")
+			moved := filepath.Join(root, "admin-one")
+			if err := os.Rename(filepath.Join(reg, "app@one"), moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, filepath.Join(reg, "app@one")); err != nil {
+				t.Fatal(err)
+			}
+			if direct {
+				if err := os.WriteFile(filepath.Join(one, ".git"), []byte("gitdir: "+moved+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tg := readRemoveTarget(parent, one)
+			if tg.own != "app@one" || tg.siblings["app@one"] || !tg.siblings["app@two"] || len(tg.siblings) != 1 {
+				t.Fatalf("own %q siblings %v, want app@one and {app@two}", tg.own, tg.siblings)
+			}
+			if !tg.sameAs(readRemoveTarget(parent, one)) {
+				t.Fatal("an unchanged worktree does not read as the same")
+			}
+		})
 	}
 }
 
@@ -264,6 +290,7 @@ func TestDiedOnASibling(t *testing.T) {
 	}{
 		{"commondir read", "fatal: failed to read .git/worktrees/gone/commondir: No such file or directory", true},
 		{"realpath", "fatal: Invalid path '/elsewhere/registry/gone': No such file or directory", true},
+		{"realpath with a line break", "fatal: Invalid path '/elsewhere/reg\nistry/gone': No such file or directory", true},
 		{"permission", "fatal: failed to read .git/worktrees/gone/commondir: Permission denied", false},
 		{"readable sibling", "fatal: failed to read .git/worktrees/ok/commondir: No such file or directory", false},
 		{"own entry", "fatal: Invalid path '" + reg + "/app@one': No such file or directory", false},
