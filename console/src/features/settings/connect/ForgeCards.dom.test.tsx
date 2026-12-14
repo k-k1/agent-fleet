@@ -96,6 +96,22 @@ afterEach(() => {
 });
 
 describe("GitLab / Gitea cards", () => {
+  it("shows matching brand marks on the connected cards and their add-server options", async () => {
+    forges = [
+      { host: "gitlab.com", kind: "gitlab", base_url: "https://gitlab.com", connected: true },
+      { host: "git.example.test", kind: "gitea", base_url: "https://git.example.test", connected: true },
+    ];
+    await render();
+
+    expect(host.querySelector('[data-settings-target="forge"] .p-badge .codicon-server[aria-hidden="true"]')).not.toBeNull();
+
+    for (const [kind, label] of [["gitlab", "GitLab"], ["gitea", "Gitea / Forgejo"]]) {
+      const icon = `.bi-service-${kind}[aria-hidden="true"]`;
+      expect(host.querySelector(`[data-settings-target="${kind}"] .p-badge ${icon}`)).not.toBeNull();
+      expect(button(label)?.querySelector(icon)).toBeInstanceOf(HTMLElement);
+    }
+  });
+
   it("connects gitlab.com, prefilled, without asking about a certificate the system trusts", async () => {
     apiJSONMock.mockImplementation(async (path: string, _m: string, body: Record<string, unknown>) => {
       if (path === "api/connections/git-forge/probe")

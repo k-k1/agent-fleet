@@ -1,5 +1,6 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useState } from "react";
+import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { ProviderCard, StatusPill, DisconnectButton, IssueLink, Hint } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -172,11 +173,17 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
           <div className="p-body">
             <div className="p-opts">
               <button type="button" className="p-opt" onClick={() => open("gitlab")}>
-                <span className="p-opt-t">GitLab</span>
+                <span className="p-opt-t">
+                  <Icon name="brand:gitlab" />
+                  GitLab
+                </span>
                 <span className="p-opt-s">{tr("git.forge_gitlab_sub")}</span>
               </button>
               <button type="button" className="p-opt" onClick={() => open("gitea")}>
-                <span className="p-opt-t">Gitea / Forgejo</span>
+                <span className="p-opt-t">
+                  <Icon name="brand:gitea" />
+                  Gitea / Forgejo
+                </span>
                 <span className="p-opt-s">{tr("git.forge_gitea_sub")}</span>
               </button>
             </div>

@@ -28,9 +28,6 @@ export const BADGE_SHORT: Record<string, string> = {
   zabbix: "zb",
   svn: "sv",
   internal: "ig",
-  gitlab: "gl",
-  gitea: "gt",
-  forge: "+",
   // Model credentials cards with no brand of their own (ADR 0138 D16).
   "provider-keys": "ky",
   "af-engine": "en",
@@ -157,7 +154,7 @@ export function ProviderCard({
   status: ReactNode;
   children?: ReactNode;
 }) {
-  const brand = badgeBrand(id);
+  const icon = id === "forge" ? "server" : badgeBrand(id);
   const phase = useContext(ConnChecking);
   const note = useContext(CardNote);
   const tr = useT();
@@ -165,7 +162,7 @@ export function ProviderCard({
     <div className="p-card" data-settings-target={id}>
       <div className="p-head">
         <span className={"p-badge pb-" + id + " " + kindColorClasses(id, "p-badge")}>
-          {brand ? <Icon name={brand} /> : BADGE_SHORT[id]}
+          {icon ? <Icon name={icon} /> : BADGE_SHORT[id]}
         </span>
         <span className="p-name">{name}</span>
         {phase === "ok" ? status : <StatusPill>{tr(phase === "failed" ? "conn.check_failed" : "conn.checking")}</StatusPill>}
