@@ -132,6 +132,18 @@ func providedRoutesOf(routes []string) []kindProvidedRouteWire {
 	return out
 }
 
+// dropUsedUpFromUsable removes the used-up routes of e from its usable routes. Those were read
+// before the offer, so the gateway's cached check may have turned over in between, and one answer
+// must not call a route both usable and used up.
+func dropUsedUpFromUsable(e *kindEntryWire) {
+	for _, p := range e.ProvidedRoutes {
+		if p.Exhausted && e.UsableRoutes != nil {
+			u := slices.DeleteFunc(*e.UsableRoutes, func(r string) bool { return r == p.Route })
+			e.UsableRoutes = &u
+		}
+	}
+}
+
 // usedUpRoutesOf is an entry for each of candidates that is used up and not already in offered.
 func usedUpRoutesOf(candidates, offered []string) []kindProvidedRouteWire {
 	var out []kindProvidedRouteWire
@@ -227,6 +239,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 					cands = hide.Filter(cands)
 				}
 				e.ProvidedRoutes = append(e.ProvidedRoutes, usedUpRoutesOf(cands, e.Routes)...)
+				dropUsedUpFromUsable(&e)
 			}
 			// After the filtering: a hidden or switched-off route costs no preparation.
 			if rw, ok := sessionx.AgentOf(k).(agents.RouteWarmer); ok {

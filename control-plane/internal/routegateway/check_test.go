@@ -171,6 +171,27 @@ func TestUsableDisplayFacts(t *testing.T) {
 		t.Fatalf("tenant ceiling spent: %q %q", c, until)
 	}
 
+	// The level that refuses is not always the level whose spend ran out: another member's running
+	// call puts the lowered ceiling under water while this member's own budget is what is spent.
+	budget(60_000_000)
+	if _, err := e.g.SetGrant(ctx, e.tenant.ID, GrantInput{Granted: true, CeilingMicro: ptrI64(200_000_000)}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err = e.st.AdmitProvidedRouteCall(ctx, store.ProvidedRouteCall{CallID: "c2", MembershipID: "other", TenantID: e.tenant.ID,
+		Source: providedroutes.SourceDeployment, Binding: src.Binding(), Model: prTestModel, API: providedroutes.OpInvoke,
+		PriceVersion: routeprice.Version(), ReservedMicro: 70_000_000, AdmittedAt: e.clock().Format(time.RFC3339Nano), CPInstance: "cp1"},
+		store.ProvidedRouteLimits{MemberBudgetMicro: 200_000_000})
+	if err != nil || !adm.Admitted {
+		t.Fatalf("admit other: %+v %v", adm, err)
+	}
+	if _, err := e.g.SetGrant(ctx, e.tenant.ID, GrantInput{Granted: true, CeilingMicro: ptrI64(100_000_000)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := e.g.Usable(ctx, e.mid, providedroutes.RouteDeployment); ref == nil ||
+		!strings.Contains(ref.Message, "the tenant's monthly ceiling") || ref.UsedUpUntil != "2026-12-01T00:00:00Z" {
+		t.Fatalf("member spent, ceiling held by running calls: %+v", ref)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/route/check", e.g.Check)
 	req, _ := http.NewRequest(http.MethodPost, "/internal/route/check", strings.NewReader(`{"route":"bedrock-deployment"}`))

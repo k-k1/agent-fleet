@@ -439,11 +439,18 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     setKind(k);
     seedFields(k, true);
   };
+  // The kinds that were offered at some point while this dialog was open: a held kind that drops
+  // out because its route was used up is kept (below), a fallback that never was one is not.
+  const everOffered = useRef(new Set<string>());
+  for (const k of kinds) everOffered.current.add(k);
   // Same async-kinds hazard as StartModal: mounting while the connection check is still
   // in flight seeds the "claude" fallback above, which would stick even if claude is
   // unavailable. Re-seed once the real list lands and the held kind isn't in it.
   useEffect(() => {
     if (!kinds.length || kinds.includes(kind)) return;
+    // Moving to another harness here would pick another payer for the member: the dialog stays,
+    // blocked, until they change the harness or the route themselves.
+    if (pickedExhausted && everOffered.current.has(kind)) return;
     // The held kind cannot launch: what was picked for it goes, but a budget or permission the
     // member set is valid for any kind and stays.
     for (const f of ["kind", "driver", ...KIND_BOUND]) dirty.current.delete(f);
@@ -466,6 +473,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The explicit model route (ADR 0128). "" = the kind's default resolution, which is what a
   // launch has always used and sends no field. Reset on a kind switch: a route belongs to one kind.
   const [route, setRoute] = useState("");
+  // Choosing "Default" over a used-up saved default leaves `route` as it was (""), so the pick
+  // itself has to re-render.
+  const [, setRoutePicks] = useState(0);
   // The bedrock route's profile and region override ("" = the profile's own region).
   const [bedrockProfile, setBedrockProfile] = useState("");
   const [bedrockRegion, setBedrockRegion] = useState("");
@@ -493,7 +503,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       return;
     }
     let k = kind;
-    if (!dirty.current.has("kind")) {
+    if (!dirty.current.has("kind") && !(pickedExhausted && everOffered.current.has(kind))) {
       const want = pickKind();
       if (want !== kind && kinds.includes(want)) {
         k = want;
@@ -699,13 +709,14 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const exhausted = exhaustedRoutes(live).filter((p) => !routeOptions.includes(p.route));
   // The route the launch sends: one the dialog offers and whose credential is held, else none.
   const chosenRoute = routeOptions.includes(route) && routeUsable(live, route) ? route : "";
-  // One the member picked that has since been used up: the launch waits rather than falling back
-  // to another payer unasked.
-  const pickedExhausted = exhausted.find((p) => p.route === route);
+  // The member's pick, or their saved default while they have picked nothing, when it is used up:
+  // the launch waits for them to choose rather than falling back to another payer unasked.
+  const wantedRoute = route || (dirty.current.has("route") ? "" : (savedRoute?.route ?? ""));
+  const pickedExhausted = exhausted.find((p) => p.route === wantedRoute);
   // A kind that cannot launch without a route has none chosen yet.
   const routeMissing = !emptyOk && !chosenRoute;
   // An API-key or Bedrock launch does not run on the OAuth login, so its expiry is not this launch's problem.
-  const claudeLoginGone = claudeExpiredShows(kind, claudeExpired && chosenRoute !== "anthropic-api" && chosenRoute !== "bedrock" && chosenRoute !== "bedrock-deployment");
+  const claudeLoginGone = claudeExpiredShows(kind, claudeExpired && !pickedExhausted && chosenRoute !== "anthropic-api" && chosenRoute !== "bedrock" && chosenRoute !== "bedrock-deployment");
   const someNoKey = routeOptions.some((r) => !routeUsable(live, r));
   // A kind without route models of its own (claude) runs on bedrock on the one Bedrock id typed
   // beside the region (#3587); one with them (opencode: amazon-bedrock/…) picks one in the model
@@ -1214,7 +1225,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = !!kinds.length && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1265,22 +1276,20 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                 : "launch.bedrock_model_needed";
   // What the route chip says is wrong: the saved default's warning first, then what blocks. A
   // used-up route says when it resets, the saved default's too.
-  const savedExhausted = savedUnusable ? exhausted.find((p) => p.route === savedRoute?.route) : undefined;
-  const usedUp = pickedExhausted ?? savedExhausted;
   const blockingText = (key: string) =>
-    usedUp && key === "launch.route_used_up" ? tr(key as never, { reset: resetAt(usedUp) }) : tr(key as never);
+    pickedExhausted && key === "launch.route_used_up" ? tr(key as never, { reset: resetAt(pickedExhausted) }) : tr(key as never);
   const routeWhy =
     prefsLoading || choiceSettling
       ? tr("launch.route_loading")
-      : usedUp
-        ? tr("launch.route_used_up", { reset: resetAt(usedUp) })
+      : pickedExhausted
+        ? tr("launch.route_used_up", { reset: resetAt(pickedExhausted) })
         : savedUnusable
           ? tr("launch.route_default_unusable")
           : blockingText(blockingKey || "launch.bedrock_model_needed");
   // Why the collision retry is disabled, when it is the strip's choices that stop the launch; other
   // blockers (a bad budget, …) have their own place and no hint here.
   const retryWhy = !canLaunch && !!kinds.length && blockingKey ? blockingText(blockingKey) : null;
-  const routeLabel = chosenRoute || pickedExhausted ? tr(("cred.route." + (chosenRoute || route)) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
+  const routeLabel = chosenRoute || pickedExhausted ? tr(("cred.route." + (chosenRoute || pickedExhausted!.route)) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
   const routeStrip =
     (routeOptions.length > 0 || routeMissing || exhausted.length > 0) && !!kinds.length
       ? {
@@ -1296,6 +1305,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                 onChange={(e) => {
                   mark("route");
                   setRoute(e.target.value);
+                  setRoutePicks((n) => n + 1);
                   setPolicyErr(null);
                   // What was dropped for the old route no longer applies; a new drop sets it again.
                   setModelNotice("");
@@ -1346,7 +1356,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // disappears from the dialog with no explanation.
   const goneUsedUp = Object.keys(AGENTS).flatMap((id) => {
     const k = access.kinds?.get(id);
-    if (!k || kinds.includes(id) || k.usableRoutes?.length !== 0) return [];
+    // The held kind already says so under its route.
+    if (!k || kinds.includes(id) || k.usableRoutes?.length !== 0 || (id === kind && pickedExhausted && kinds.length)) return [];
     return exhaustedRoutes(k).slice(0, 1).map((p) => ({ kind: id, p }));
   });
   const stripBelow = (

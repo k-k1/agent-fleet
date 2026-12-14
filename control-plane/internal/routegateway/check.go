@@ -88,21 +88,23 @@ func (g *Gateway) usableFor(ctx context.Context, mv store.MembershipView, route 
 		return UsableRoute{}, &UseRefusal{Status: http.StatusServiceUnavailable, Code: "route_unavailable", Message: "the route's spend could not be read"}
 	}
 	left := use.lim.MemberBudgetMicro - mp.SpentMicro - mp.ReservedMicro
+	// Which level refuses below depends on what running calls hold; whether the month's spend has
+	// used the route up does not, so it is judged over both levels.
+	usedUpUntil := ""
+	if mp.SpentMicro >= use.lim.MemberBudgetMicro || tp.SpentMicro >= *use.lim.TenantCeilingMicro {
+		usedUpUntil = reset.Format(time.RFC3339)
+	}
 	if t := *use.lim.TenantCeilingMicro - tp.SpentMicro - tp.ReservedMicro; t < left {
 		if t <= 0 {
 			ref := g.budgetRefusal(ctx, use, store.ProvidedRouteRefusedTenantCeiling, 0).use()
-			if tp.SpentMicro >= *use.lim.TenantCeilingMicro {
-				ref.UsedUpUntil = reset.Format(time.RFC3339)
-			}
+			ref.UsedUpUntil = usedUpUntil
 			return UsableRoute{}, ref
 		}
 		left = t
 	}
 	if left <= 0 {
 		ref := g.budgetRefusal(ctx, use, store.ProvidedRouteRefusedMemberBudget, 0).use()
-		if mp.SpentMicro >= use.lim.MemberBudgetMicro {
-			ref.UsedUpUntil = reset.Format(time.RFC3339)
-		}
+		ref.UsedUpUntil = usedUpUntil
 		return UsableRoute{}, ref
 	}
 	rows, _, _ := reservationsOf(src)

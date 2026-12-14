@@ -69,12 +69,12 @@ afterEach(() => {
   host.remove();
 });
 
-const render = async (k: LiveKindAccess = claude, kinds: string[] = ["claude"]) => {
+const render = async (k: LiveKindAccess = claude, kinds: string[] = ["claude"], claudeExpired = false) => {
   await act(async () =>
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <LaunchModal repo="app" branch="main" kinds={kinds} access={{ kinds: new Map([["claude", k]]), noRoute: false, allOff: false }} onClose={() => {}} onLaunch={onLaunch} />
+          <LaunchModal repo="app" branch="main" kinds={kinds} claudeExpired={claudeExpired} access={{ kinds: new Map([["claude", k], ["codex", { kind: "codex", fixedRoutes: ["codex-login"] }]]), noRoute: false, allOff: false }} onClose={() => {}} onLaunch={onLaunch} />
         </ConfirmProvider>
       </ToastProvider>,
     ),
@@ -104,6 +104,16 @@ const usedUp: LiveKindAccess = {
   routes: ["anthropic-subscription"],
   usableRoutes: ["anthropic-subscription"],
   providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+};
+
+const withSavedRoute = async (run: () => Promise<void>) => {
+  const before = getSettings().agentLaunchDefaults;
+  setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "bedrock-deployment" } } } });
+  try {
+    await run();
+  } finally {
+    setSettings({ agentLaunchDefaults: before });
+  }
 };
 
 const press = async () => {
@@ -174,17 +184,57 @@ describe("the deployment's provided route", () => {
     expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
   });
 
-  it("says a saved default route is used up, and does not preselect it", async () => {
-    const before = getSettings().agentLaunchDefaults;
-    setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "bedrock-deployment" } } } });
-    try {
+  it.each(["", "anthropic-subscription"])("waits for a choice when the saved default is used up, then launches on %j", async (choice) => {
+    await withSavedRoute(async () => {
       await render(usedUp);
       expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
+      expect(launchBtn().disabled).toBe(true);
       await press();
-      expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
-    } finally {
-      setSettings({ agentLaunchDefaults: before });
-    }
+      expect(onLaunch).not.toHaveBeenCalled();
+      await select(selectWith("bedrock-deployment"), choice);
+      expect(selectWith("bedrock-deployment").value).toBe(choice);
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].route).toBe(choice || undefined);
+    });
+  });
+
+  // The caller drops claude from the offered kinds once nothing of it can run.
+  const claudeGone: LiveKindAccess = { ...usedUp, usableRoutes: [] };
+
+  it.each([
+    ["picked", false],
+    ["saved default", true],
+  ])("keeps the harness when its %s route is used up and it stops being offered", async (_, saved) => {
+    const run = async () => {
+      if (saved) await render(claude, ["claude", "codex"]);
+      else {
+        await render(claude, ["claude", "codex"]);
+        await select(selectWith("bedrock-deployment"), "bedrock-deployment");
+      }
+      await render(claudeGone, ["codex"]);
+      expect(launchBtn().textContent).toContain("Claude Code");
+      expect(launchBtn().disabled).toBe(true);
+      expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+      // The member can still change the harness.
+      const codex = [...document.querySelectorAll<HTMLButtonElement>(".run-strip-panel button")].find((b) => b.textContent?.includes("Codex"))!;
+      await act(async () => codex.click());
+      await turns(2);
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].kind).toBe("codex");
+    };
+    if (saved) await withSavedRoute(run);
+    else await run();
+  });
+
+  it("does not ask for a new subscription login while the used-up warning is up", async () => {
+    await render(claude, ["claude"], true);
+    await select(selectWith("bedrock-deployment"), "bedrock-deployment");
+    await render(usedUp, ["claude"], true);
+    expect(document.body.textContent).not.toContain("login has expired");
+    await select(selectWith("bedrock-deployment"), "anthropic-subscription");
+    expect(document.body.textContent).toContain("login has expired");
   });
 
   it("explains a harness that has nothing but the used-up route", async () => {
