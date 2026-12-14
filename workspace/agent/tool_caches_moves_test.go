@@ -167,15 +167,20 @@ func TestWalkSizeInFollowsNoLinkAndAnyName(t *testing.T) {
 // both at the same entry.
 func TestWalkSizeInMatchesWalkSizeUnderAnyBudget(t *testing.T) {
 	dir := t.TempDir()
-	for i, rel := range []string{"z/big", "a/1", "a/2/x", "m", "b/c/d/e", "b/f"} {
+	for i, rel := range []string{"z/big", "a/1", "a/2/x", "m", "b/c/d/e", "b/f", "aa/hidden"} {
 		writeSized(t, filepath.Join(dir, rel), 10<<i)
 	}
+	// Unreadable, so it is listed by neither walk: each spends one more unit on the error.
+	if err := os.Chmod(filepath.Join(dir, "aa"), 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "aa"), 0o755) })
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for n := 0; n <= 14; n++ {
+	for n := 0; n <= 16; n++ {
 		pb, ib := n, n
 		wb, wf := walkSize(dir, &pb)
 		gb, gf := walkSizeIn(root, ".", &ib)

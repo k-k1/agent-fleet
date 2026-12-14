@@ -302,15 +302,25 @@ func sizeAt(dirfd int, name string, budget *int, bytes *int64, files *int) {
 	default:
 		return
 	}
+	// The budget is spent as walkSize spends it, so that when it runs out the same entries have
+	// been counted: names in order, and one more unit for a directory that cannot be read
+	// (filepath.WalkDir calls back a second time with the error), whose partial listing is used.
 	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
+		if *budget > 0 {
+			*budget--
+		}
 		return
 	}
 	d := os.NewFile(uintptr(fd), name)
 	defer d.Close()
-	// In name order, as filepath.WalkDir: when the budget runs out, the same entries are counted
-	// as walkSize would count.
-	names, _ := d.Readdirnames(-1)
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		if *budget <= 0 {
+			return
+		}
+		*budget--
+	}
 	sort.Strings(names)
 	for _, n := range names {
 		if *budget <= 0 {
