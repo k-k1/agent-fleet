@@ -235,15 +235,27 @@ func TestLaunchDefaultsHomeAndSpaces(t *testing.T) {
 	want(t, project(t, "space", space.Folder), "space", "", "")
 	want(t, project(t, "space", "no-such-space"), "", "", unknownProject)
 	want(t, project(t, "space", ".."), "", "", unknownProject)
+	// A folder made by hand, or a link to a space, is no space: the create refuses both.
+	writeTree(t, filepath.Join(spacex.Root(), "by-hand", ".codex", "config.toml"), "model = 'hand'\n")
+	want(t, project(t, "space", "by-hand"), "", "", unknownProject)
+	if err := os.Symlink(space.Dir, filepath.Join(spacex.Root(), "linked")); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "space", "linked"), "", "", unknownProject)
 	// A preview writes nothing: a missing marker stays missing.
 	marker := filepath.Join(space.Dir, spacex.MarkerFile)
+	body, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	want(t, project(t, "space", space.Folder), "space", "", "")
+	want(t, project(t, "space", space.Folder), "", "", unknownProject)
 	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the preview restored the space marker: %v", err)
 	}
+	writeTree(t, marker, string(body))
 	// Custom root markers can put an ancestor's layer on a space too.
 	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "project_root_markers = [\"go.mod\"]\n")
 	want(t, project(t, "space", space.Folder), "", "", unknownProject)
@@ -330,6 +342,32 @@ func TestLaunchDefaultsProjectLayersForNewWorktree(t *testing.T) {
 	want(t, wt(), "", "", unknownProject)
 	commitFile(t, repo, cfg, "model = 'x'\n#"+strings.Repeat("x", maxProjectConfig)+"\n")
 	want(t, wt(), "", "", unknownProject)
+}
+
+// With no local branch, an existing-branch worktree takes the branch from whichever remote git
+// guesses, which need not be origin.
+func TestLaunchDefaultsGuessesTheRemoteAsWorktreeAddDoes(t *testing.T) {
+	launchHome(t)
+	other := launchRepo(t, "other")
+	commitFile(t, other, ".codex/config.toml", "model = 'other'\n")
+	repo := launchRepo(t, "app")
+	commitFile(t, repo, ".codex/config.toml", "model = 'main'\n")
+	gitIn(t, repo, "remote", "add", "fork", other)
+	gitIn(t, repo, "fetch", "-q", "fork")
+	gitIn(t, repo, "update-ref", "refs/remotes/fork/feat", "refs/remotes/fork/main")
+	wt := func() [3]string {
+		return project(t, "repo", "app", "worktree", "1", "existing", "1", "ref", "feat")
+	}
+	// One remote has it, and it is not origin.
+	want(t, wt(), "other", "", "")
+	gitIn(t, repo, "remote", "add", "origin", t.TempDir())
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/feat", "HEAD")
+	// Two have it: the add fails, unless checkout.defaultRemote picks one.
+	want(t, wt(), "", "", unknownProject)
+	gitIn(t, repo, "config", "checkout.defaultRemote", "fork")
+	want(t, wt(), "other", "", "")
+	gitIn(t, repo, "config", "checkout.defaultRemote", "origin")
+	want(t, wt(), "main", "", "")
 }
 
 // A blob a partial clone left on the remote is not fetched for a preview.

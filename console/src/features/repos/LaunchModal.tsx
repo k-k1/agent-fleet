@@ -553,6 +553,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [gitflowOpen, setGitflowOpen] = useState(false);
   const [conflict, setConflict] = useState<"local" | "remote" | "in_use" | null>(null);
   const [conflictWt, setConflictWt] = useState(""); // for "in_use": the copy holding it
+  const [conflictBranch, setConflictBranch] = useState(""); // the branch name the refused launch sent
   // Branch: create a new one (the default), or use a branch that already exists. The latter
   // only checks that branch out into the worktree and creates nothing new (no -b).
   const [branchMode, setBranchMode] = useState<"new" | "existing">(initialExistingBranch ? "existing" : "new");
@@ -566,7 +567,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const newBranch = explicit; // "" → server picks temp/<slug>
   const existingMode = worktree && branchMode === "existing";
   // A name collision leaves one way to launch: the panel's retry, which checks that branch out.
-  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote");
+  // Not once the name has changed: an answer can land after that, about the old name.
+  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
   // Folding (launchPrefs): reopen in whatever state this device left it in. Arriving from the
   // SCM view's "work on this branch" always opens the location section — not seeing which
   // branch was picked is unsettling.
@@ -1172,6 +1174,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     }
     setConflict(r?.conflict ?? null);
     setConflictWt(r?.worktree || "");
+    setConflictBranch(newBranch);
     // The conflict panel and its fix button live inside the location section — a collapsed one
     // would swallow the only explanation for why the launch didn't happen.
     if (r?.conflict) setPlaceOpen(true);

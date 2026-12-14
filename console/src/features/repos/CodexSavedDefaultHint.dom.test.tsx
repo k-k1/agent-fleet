@@ -198,6 +198,10 @@ describe("CodexSavedDefaultHint", () => {
   it("says a pin read from the fetched tip may not be what an unupdated branch has", async () => {
     saved = answer({ projectModel: "gpt-6-luna", projectAsFetched: true });
     expect((await show("", "")).text).toContain(t("launch.codex_project_as_fetched"));
+    // The fetched tip may have dropped the pin, leaving nothing else to say.
+    setSettings({ codexRememberDefaults: false });
+    saved = answer({ projectAsFetched: true });
+    expect((await show("", "")).text).toBe(t("launch.codex_project_as_fetched") + " " + settingsLink());
   });
 
   it("does not take a location's held answer for current when the dialog comes back to it", async () => {

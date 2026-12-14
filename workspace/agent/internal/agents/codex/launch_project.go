@@ -107,13 +107,14 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 		} else {
 			found, trustDirs, err = filePins(filepath.Join(parent, subdir))
 		}
-		if main := gitx.WorktreeParent(parent); main != "" {
-			trustDirs = append(trustDirs, main)
+		if err == nil {
+			if main := gitx.WorktreeParent(parent); main != "" {
+				trustDirs = append(trustDirs, main)
+			}
 		}
 	case place.space != "":
-		// Not spacex.Lookup: it repairs a missing marker, and a preview writes nothing.
 		dir := filepath.Join(spacex.Root(), place.space)
-		if !spacex.ValidFolder(place.space) || !session.DirExists(dir) {
+		if !isSpace(place.space, dir) {
 			return pins{}, false, unknownProject
 		}
 		found, trustDirs, err = filePins(dir)
@@ -128,6 +129,19 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 		return pins{}, false, unknownProject
 	}
 	return found, asFetched, ""
+}
+
+// isSpace is spacex.Lookup's test without its repair of a missing marker: a preview writes
+// nothing, so a space that still needs the repair is "cannot tell" here.
+func isSpace(folder, dir string) bool {
+	if !spacex.ValidFolder(folder) {
+		return false
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(dir, spacex.MarkerFile))
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // filePins reads the layers of an existing directory, and returns the directories whose trust
@@ -223,7 +237,8 @@ func treePins(parent, subdir string, place launchPlace) (pins, bool, error) {
 		out, err := cmd.Output()
 		return strings.TrimSuffix(string(out), "\n"), err
 	}
-	_, hasOrigin := gitx.GitOriginURL(parent)
+	_, originErr := git("remote", "get-url", "origin")
+	hasOrigin := originErr == nil
 	commit, local, err := startCommit(git, place, hasOrigin)
 	if err != nil {
 		return pins{}, false, err
@@ -311,6 +326,32 @@ func commitPins(git func(...string) (string, error), commit, subdir string) (pin
 	return found, nil
 }
 
+// guessRemote is the commit `git worktree add <dir> <branch>` starts at when only remotes have
+// the branch (measured, git 2.47): checkout.defaultRemote's if it has one, else the only one.
+// Several with no default make the add fail, so "" then.
+func guessRemote(git func(...string) (string, error), resolve func(string) string, branch string) string {
+	preferred, _ := git("config", "--get", "checkout.defaultRemote")
+	names, err := git("remote")
+	if err != nil {
+		return ""
+	}
+	var found []string
+	for _, name := range strings.Fields(names) {
+		commit := resolve("refs/remotes/" + name + "/" + branch)
+		if commit == "" {
+			continue
+		}
+		if name == preferred {
+			return commit
+		}
+		found = append(found, commit)
+	}
+	if len(found) != 1 {
+		return ""
+	}
+	return found[0]
+}
+
 // startCommit names the commit a new worktree will start at, mirroring the create
 // (sessionx resolveWorkingCopy) without its fetch: the answer is as of the copy's last fetch.
 // local is where the worktree stays if the create's pull fails; it equals commit when there is
@@ -340,7 +381,7 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 		if local = resolve("refs/heads/" + ref); local != "" {
 			return ahead(local, resolve(ref+"@{upstream}")), local, nil
 		}
-		if remote := resolve("refs/remotes/origin/" + ref); remote != "" {
+		if remote := guessRemote(git, resolve, ref); remote != "" {
 			return remote, remote, nil
 		}
 		return "", "", errUnresolvable

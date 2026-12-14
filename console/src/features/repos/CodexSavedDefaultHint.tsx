@@ -175,10 +175,11 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
       : "";
   // The sentence that names the model comes first.
   const lines = (userModel ? [userLine, projectLine] : [projectLine, userLine]).filter(Boolean);
+  if (open && !open.checked && lines.length) lines.push(tr("launch.codex_saved_unchecked"));
+  // Shown even alone: the fetched tip may have dropped a pin the local copy still has.
+  if (open?.projectAsFetched) lines.push(tr("launch.codex_project_as_fetched"));
   if (!lines.length) return null;
 
-  if (open && !open.checked) lines.push(tr("launch.codex_saved_unchecked"));
-  if (open?.projectAsFetched) lines.push(tr("launch.codex_project_as_fetched"));
   // An excluded model is refused only when named at launch; left on Default it still runs.
   const warning = pinned && hidden ? tr("launch.codex_saved_hidden") : "";
   return (
