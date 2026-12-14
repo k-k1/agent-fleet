@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -229,5 +230,118 @@ func TestMeterLogInexactForCountsWithoutARunEntry(t *testing.T) {
 	defer m2.close()
 	if v := viewOf(t, m2, date); !v.LogInexact {
 		t.Fatalf("after a clean stop: %+v", v)
+	}
+}
+
+// inexactOnDate is whether the date view flags date, reading one row a page.
+func inexactOnDate(t *testing.T, m *meterStore, date string) bool {
+	t.Helper()
+	v, err := m.viewDate(context.Background(), date, 1, -1)
+	if err != nil || v.Day == nil {
+		t.Fatalf("%v %+v", err, v)
+	}
+	return v.Day.LogInexact
+}
+
+// A log deleted, restored to an older copy or grown after the clean stop that vouched for it
+// (issue #5759) is found when the date is read.
+func TestMeterViewDateFlagsALogChangedAfterTheStop(t *testing.T) {
+	clock := withMeterHome(t, at("2026-12-01", "10:00"))
+	startMeter().stop()
+	clock.set(at("2026-12-02", "10:00"))
+	date := "2026-12-02"
+	m := startMeter()
+	countWithRow(t, m, date)
+	path := filepath.Join(meterLogDir(), date+".jsonl")
+	older, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	countWithRow(t, m, date)
+	m.close()
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.set(at("2026-12-03", "10:00"))
+	m2 := startMeter()
+	defer m2.close()
+	if inexactOnDate(t, m2, date) {
+		t.Fatal("an untouched log, read a page at a time, reads as inexact")
+	}
+	for _, c := range []struct {
+		name string
+		log  []byte
+	}{
+		{"an older copy", older},
+		{"a row too many", append(append([]byte{}, whole...), older...)},
+		{"deleted", nil},
+	} {
+		if c.log == nil {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, c.log, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !inexactOnDate(t, m2, date) {
+			t.Errorf("%s: reads as exact", c.name)
+		}
+	}
+}
+
+// Calls still owed their row, and calls counted as left out, do not make the date view flag a date;
+// a row gone from the open date does, while one more than counted there may be an append under way.
+func TestMeterViewDateAllowsRowsStillOwed(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	defer m.close()
+	countWithRow(t, m, date)
+	if !m.settle(reserve(t, m, "d1", OriginUser), true, false) {
+		t.Fatal("the count was not written")
+	}
+	if inexactOnDate(t, m, date) {
+		t.Fatal("a row not made yet reads as lost")
+	}
+	m.pendMu.Lock()
+	k := pendingKey{date, "d1"}
+	m.leftOut[k], m.pending[k] = m.pending[k], nil
+	delete(m.pending, k)
+	m.pendMu.Unlock()
+	if inexactOnDate(t, m, date) {
+		t.Fatal("a row a full queue left out reads as lost")
+	}
+	m.mu.Lock()
+	m.writeLeftOutLocked()
+	m.mu.Unlock()
+	if inexactOnDate(t, m, date) {
+		t.Fatal("a row counted as left out reads as lost")
+	}
+	path := filepath.Join(meterLogDir(), date+".jsonl")
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append([]byte{}, whole...), whole...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if inexactOnDate(t, m, date) {
+		t.Fatal("a row past the snapshot of the open date reads as inexact")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !inexactOnDate(t, m, date) {
+		t.Fatal("the open date's deleted log reads as exact")
+	}
+}
+
+// The log bounds a definition's name; the counts are compared under the same bound.
+func TestMeterRowsDifferBoundsDefinitionNames(t *testing.T) {
+	long := strings.Repeat("d", meterLogToolMax+1)
+	day := &MeterViewDay{Closed: true, Defs: []MeterViewDef{{ID: long, Sent: 3, LogOmitted: 1}}}
+	if rowsDiffer(day, map[string]int64{boundToolName(long): 2}, map[string]int64{}) {
+		t.Fatal("a long definition's rows read as differing")
 	}
 }
