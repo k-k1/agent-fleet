@@ -68,15 +68,22 @@ export interface OAuthBoard {
   // started it (it may be gone by then).
   markPending: (id: string) => void;
   clearPending: (id: string) => void;
-  // onNotice is told, once per notice for a pending sign-in and after the re-read, what the
-  // statuses are now, and whether the sign-in the notice is about has ended (signInFinished against the
-  // grant it started from: a re-sign-in from a connected server reads "connected" before and after).
-  // Notices for any other server are not acted on.
+  // onNotice is told, after the re-read, what the statuses are now: once per notice for a pending
+  // sign-in that has not ended (finished false; a failure notice met during the exchange only once
+  // it is over), and once when a read finds the sign-in ended (finished true, outcome "ok", whichever
+  // read found it: signInFinished against the grant it started from, since a re-sign-in from a
+  // connected server reads "connected" before and after). Notices for any other server are not acted on.
   onNotice: (cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void) => () => void;
 }
 
 export const OAuthBoardContext = createContext<OAuthBoard | null>(null);
 export const useOAuthBoard = () => useContext(OAuthBoardContext);
+
+// A sign-in started from this tab: until when it is awaited, and the status it started from.
+interface PendingSignIn {
+  until: number;
+  was?: OAuthStatus;
+}
 
 const PENDING_MS = 11 * 60_000; // the Agent keeps a started sign-in for 10 minutes
 
@@ -139,18 +146,24 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   const serversRef = useRef(servers);
   serversRef.current = servers;
   // Keep the starting status so later reads can distinguish a new grant from the old one.
-  // told: the end of this sign-in was handed to the listeners once already.
-  const pending = useRef(new Map<string, { until: number; was?: OAuthStatus; told?: boolean }>());
+  // One entry per sign-in started from this tab, replaced by the next start: what a notice, a re-read
+  // or a timer decides is applied only while its entry is still the one in the map, so an earlier
+  // sign-in's late read never ends a later one, and each sign-in ends once.
+  const pending = useRef(new Map<string, PendingSignIn>());
   const statusesRef = useRef<Record<string, OAuthStatus>>({});
+  const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void>());
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
     const got = await Promise.all(ids.map((id) => load(id)));
     const all = Object.fromEntries(ids.map((id, i) => [id, got[i] ?? null]));
     // Finished = a connected grant that is not the one it started with, and no sign-in still held by
     // the Agent (a re-sign-in begun from a connected server reads connected + pending until it ends).
+    // Whichever read sees it (a notice's, a focus re-read, a regroup) tells the listeners, once: the
+    // notice that would have said it may have been dropped as made up, or may never come.
     for (const [id, p] of [...pending.current]) {
-      const st = all[id];
-      if (signInFinished(st, p.was)) pending.current.delete(id);
+      if (!signInFinished(all[id], p.was)) continue;
+      pending.current.delete(id);
+      listeners.current.forEach((cb) => cb({ server: id, outcome: "ok" }, all, true));
     }
     return all;
   }, [load]);
@@ -171,7 +184,6 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     for (const [k, p] of pending.current) if (p.until <= now) pending.current.delete(k);
     return id === undefined ? pending.current.size > 0 : pending.current.has(id);
   };
-  const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void>());
   const onNotice = useCallback((cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>, finished: boolean) => void) => {
     listeners.current.add(cb);
     return () => void listeners.current.delete(cb);
@@ -194,16 +206,16 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     // a made-up return URL), and the answer is the status read after it.
     let listening = true;
     const timers = new Set<ReturnType<typeof setTimeout>>();
-    const settle = (d: SignInNotice, entry: { was?: OAuthStatus; told?: boolean }, tries: number) =>
+    const settle = (d: SignInNotice, entry: PendingSignIn, tries: number) =>
       void loadAll().then((all) => {
-        if (!listening) return;
+        // Gone: this read (or another) ended it, or a later start replaced it.
+        if (!listening || pending.current.get(d.server) !== entry) return;
         const st = all[d.server];
-        const finished = signInFinished(st, entry.was);
-        // A failure notice read while the Agent exchanges a code is not decided yet: the outcome may
-        // never be told again (the Control Plane can give up on the callback before the Agent has),
-        // so the statuses are read again once the exchange is over, while this sign-in is still the
-        // one awaited.
-        if (!finished && d.outcome !== "ok" && st?.exchanging && tries > 0) {
+        // A failure notice read while the Agent exchanges a code, or with the status unreadable, is
+        // not decided yet: the outcome may never be told again (the Control Plane can give up on the
+        // callback before the Agent has), so the statuses are read again, while this sign-in is
+        // still the one awaited.
+        if (d.outcome !== "ok" && (!st || st.exchanging) && tries > 0) {
           const t = setTimeout(() => {
             timers.delete(t);
             if (pending.current.get(d.server) === entry) settle(d, entry, tries - 1);
@@ -211,10 +223,7 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
           timers.add(t);
           return;
         }
-        // The end is told once, by whichever notice saw it first.
-        if (finished && entry.told) return;
-        if (finished) entry.told = true;
-        listeners.current.forEach((cb) => cb(d, all, finished));
+        listeners.current.forEach((cb) => cb(d, all, false));
       });
     const off = onSignInDone((d) => {
       if (!isPending(d.server)) return;

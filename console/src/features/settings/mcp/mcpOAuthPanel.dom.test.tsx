@@ -1136,6 +1136,83 @@ describe("cross-tab completion", () => {
     }
   });
 
+  it("a focus re-read that finds the new grant after a stray failure notice says Signed in, once", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "state_expired" }));
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      setStatus({ state: "connected", registration: "cimd" }); // the member comes back before the real ok
+      await act(async () => void window.dispatchEvent(new Event("focus")));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in to hosted."]);
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS * 2));
+      expect(toasts).toEqual(["Signed in to hosted."]);
+      expect(toastKinds).toEqual(["success"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a read again that a focus re-read supersedes still decides the failure", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "workspace_unreachable" }));
+      await act(async () => {});
+      // The read again is held; the member focuses the tab meanwhile, and that read is the newer one.
+      let answer!: () => void;
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => {
+        setStatus({ state: "not_signed_in" }); // the exchange was refused
+        return new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "not_signed_in", exchanging: true })));
+      };
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await act(async () => void window.dispatchEvent(new Event("focus")));
+      await act(async () => answer());
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await act(async () => {});
+      expect(toasts).toHaveLength(1);
+      expect(toastKinds).toEqual(["error"]);
+      expect(button("Retry with dynamic registration")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an earlier sign-in's late read does not end the next sign-in's wait", async () => {
+    await waiting("cimd");
+    vi.useFakeTimers();
+    try {
+      setStatus({ state: "not_signed_in", exchanging: true });
+      await act(async () => announce({ server: "mcp-1", outcome: "workspace_unreachable" }));
+      await act(async () => {});
+      // The first sign-in's read again is held, answering "failed"; a second sign-in starts meanwhile.
+      let answer!: () => void;
+      replies["GET api/mcp-servers/mcp-1/oauth"] = () => {
+        setStatus({ state: "not_signed_in", pendingRegistration: "cimd" });
+        return new Promise((r) => (answer = () => r({ serverId: "mcp-1", state: "not_signed_in" })));
+      };
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await click(button("Sign in"));
+      toasts.length = toastKinds.length = 0;
+      await act(async () => answer());
+      await act(async () => {});
+      expect(toasts).toHaveLength(0);
+      setStatus({ state: "connected", registration: "cimd" });
+      await act(async () => announce({ server: "mcp-1", outcome: "ok" }));
+      await act(async () => {});
+      expect(toasts).toEqual(["Signed in to hosted."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a confirmed failure names the server and stays an error toast", async () => {
     await waiting("cimd");
     setStatus({ state: "not_signed_in" });

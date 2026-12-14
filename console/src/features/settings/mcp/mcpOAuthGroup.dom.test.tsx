@@ -697,6 +697,63 @@ describe("round 2", () => {
     expect(toastKinds).toEqual(["success"]);
   });
 
+  it("a focus re-read that finds the new grant after a stray failure notice says Signed in, once", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    vi.useFakeTimers();
+    try {
+      fake.exchanging = ["a"];
+      await act(async () => announceSignInDone({ server: "a", outcome: "state_expired" }));
+      await settle();
+      expect(toasts).toEqual([]);
+      // The member comes back to the tab before the real ok.
+      fake.exchanging = [];
+      fake.granted = true;
+      fake.covers = ["a", "b"];
+      await returnToTab();
+      expect(toasts).toEqual(["Signed in to A, B."]);
+      await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS * 2));
+      await settle();
+      expect(toasts).toEqual(["Signed in to A, B."]);
+      expect(toastKinds).toEqual(["success"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an earlier sign-in's late read does not end the next sign-in's wait", async () => {
+    fake.servers = [def("a"), def("b")];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    toasts.length = toastKinds.length = 0;
+    vi.useFakeTimers();
+    try {
+      fake.exchanging = ["a"];
+      await act(async () => announceSignInDone({ server: "a", outcome: "workspace_unreachable" }));
+      await settle();
+      // The first sign-in's read again of a is held (it answers "failed"); a second one starts meanwhile.
+      fake.exchanging = [];
+      let release!: () => void;
+      fake.hold = { a: new Promise<void>((r) => (release = r)) };
+      await act(async () => vi.advanceTimersByTimeAsync(EXCHANGE_RECHECK_MS));
+      await click(button(groupPanel(), "Sign in"));
+      toasts.length = toastKinds.length = 0;
+      await act(async () => release());
+      await settle();
+      expect(toasts).toEqual([]);
+      fake.granted = true;
+      fake.covers = ["a", "b"];
+      await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+      await settle();
+      expect(toasts).toEqual(["Signed in to A, B."]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the exchange of the server the sign-in started from keeps the wait after the representative changed", async () => {
     fake.servers = [def("a"), def("b"), def("c")];
     await mount();

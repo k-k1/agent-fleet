@@ -86,11 +86,14 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // A completion notice is being checked against the status. The latest notice that arrives meanwhile
   // is kept and checked after it: it may be the real outcome behind a stray failure notice.
   const checking = useRef(false);
-  const queued = useRef<SignInDone | null>(null);
+  const queued = useRef<{ d: SignInDone; attempt: number } | null>(null);
   // The pending read again of a failure notice met during an exchange, and the check it runs: the
   // newest effect's, since the effect is set up again whenever what it closes over changes.
   const recheck = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const checkRef = useRef<(d: SignInDone, tries: number) => void>(() => {});
+  const checkRef = useRef<(d: SignInDone, tries: number, attempt: number) => void>(() => {});
+  // Counts the sign-ins started from this tab: a notice, read or timer of an earlier one is not
+  // applied to a later one.
+  const attempt = useRef(0);
 
   const boardLoad = board?.load;
   const boardLoadAll = board?.loadAll;
@@ -110,11 +113,22 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   const startedFor = useRef("");
   const startedWas = useRef<OAuthStatus | null>(null);
   const shownGroup = status?.grantGroup;
+  // endWait ends the wait of the sign-in started from this tab once, whichever read saw it finish
+  // (a notice's, a focus re-read, a refresh), and says "Signed in" when this hook says outcomes itself.
+  // On the board the board says it, from its own reads (loadAll), and this only stops waiting.
+  const endWait = useRef<(st: OAuthStatus | null) => void>(() => {});
+  endWait.current = (st) => {
+    if (!awaiting.current) return;
+    awaiting.current = false;
+    clearTimeout(recheck.current);
+    queued.current = null;
+    if (!board) toast(outcomeText(tr, "ok", signInSubject(tr, s.label || s.name, st)), { kind: "success" });
+  };
   const reload = useCallback(async (): Promise<OAuthStatus | null> => {
     if (!active) return null;
     if (boardLoad) {
       const r = await boardLoad(s.id);
-      if (signInFinished(r, startedWas.current)) awaiting.current = false;
+      if (signInFinished(r, startedWas.current)) endWait.current(r);
       return r;
     }
     const mine = ++seq.current;
@@ -126,7 +140,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     }
     setStatusErr("");
     setStatus(r);
-    if (signInFinished(r, startedWas.current)) awaiting.current = false;
+    if (signInFinished(r, startedWas.current)) endWait.current(r);
     return r;
   }, [active, s.id, boardLoad]);
   // After a change of the grant (sign-in finished, disconnect): this server and every server that
@@ -135,7 +149,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
     if (boardLoadAll) {
       const all = await boardLoadAll();
       const st = all[s.id] ?? null;
-      if (signInFinished(st, startedWas.current)) awaiting.current = false;
+      if (signInFinished(st, startedWas.current)) endWait.current(st);
       return st;
     }
     return reload();
@@ -165,11 +179,10 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
       // Named only when the notice is about this hook's own server; the board path names it on the tab.
       const subject = d.server === s.id ? signInSubject(tr, s.label || s.name, st) : undefined;
       if (finished) {
-        // Whatever the notice said: the status shows the new grant, and a stray failure notice read
-        // after the exchange ended is the last one this wait acts on.
-        awaiting.current = false;
-        board?.clearPending(startedFor.current || s.id);
-        if (!quiet) toast(outcomeText(tr, "ok", subject), { kind: "success" });
+        // Whatever the notice said: the status shows the new grant (the read that found it has
+        // usually ended the wait and said so already).
+        if (quiet) awaiting.current = false;
+        else endWait.current(st);
         return;
       }
       if (d.outcome === "ok") return; // not finished yet: keep waiting, the focus re-read tries again
@@ -198,9 +211,10 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         }
       });
     }
-    const check = (d: SignInDone, tries: number) => {
+    // `at` is the sign-in the notice arrived for: a later start makes everything of it moot.
+    const check = (d: SignInDone, tries: number, at: number) => {
       if (checking.current) {
-        queued.current = d;
+        queued.current = { d, attempt: at };
         return;
       }
       checking.current = true;
@@ -208,29 +222,30 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         let again = false;
         try {
           const st = await reload();
-          if (!alive.current) return;
+          if (!alive.current || at !== attempt.current) return;
           confirm(d, st);
           // A failure notice read while the Agent exchanges a code is not decided yet: the outcome
           // may never be told again (the Control Plane can give up on the callback before the Agent
-          // has), so the status is read again once the exchange is over.
-          again = awaiting.current && d.outcome !== "ok" && st?.exchanging === true && tries > 0;
+          // has), so the status is read again. So is one whose read was superseded by a newer one
+          // (a focus re-read) or failed: that read decided nothing.
+          again = awaiting.current && d.outcome !== "ok" && (!st || st.exchanging === true) && tries > 0;
         } finally {
           checking.current = false;
         }
         const next = queued.current;
         queued.current = null;
-        if (next && awaiting.current) check(next, EXCHANGE_RECHECKS);
+        if (next && awaiting.current && next.attempt === attempt.current) check(next.d, EXCHANGE_RECHECKS, next.attempt);
         if (again) {
           clearTimeout(recheck.current);
           recheck.current = setTimeout(() => {
-            if (alive.current && awaiting.current) checkRef.current(d, tries - 1);
+            if (alive.current && awaiting.current && at === attempt.current) checkRef.current(d, tries - 1, at);
           }, EXCHANGE_RECHECK_MS);
         }
       })();
     };
     checkRef.current = check;
     const off = onSignInDone((d) => {
-      if (mine(d.server) && awaiting.current) check(d, EXCHANGE_RECHECKS);
+      if (mine(d.server) && awaiting.current) check(d, EXCHANGE_RECHECKS, attempt.current);
     });
     const wake = () => {
       if (awaiting.current && document.visibilityState !== "hidden") void reload();
@@ -392,6 +407,9 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           toast(tr("mcp.oauth_signin_failed", { msg: errDetail(r.error) }));
           return;
         }
+        attempt.current++;
+        clearTimeout(recheck.current);
+        queued.current = null;
         startedReg.current = r.registration;
         startedFor.current = s.id;
         startedWas.current = status;
