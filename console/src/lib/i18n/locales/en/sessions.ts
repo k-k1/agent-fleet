@@ -474,6 +474,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.locked_badge": "Locked against deletion (skipped by cleanup, and stays in this list)",
   "srow.studio_badge": "Bound to an image studio (opens the studio)",
   "srow.pr_title": "Pull request #{n} for this branch: {state}{checks} (opens the details)",
+  "srow.pr_title_gitlab": "Merge request !{n} for this branch: {state}{checks} (opens it in GitLab)",
+  "srow.pr_title_gitea": "Pull request #{n} for this branch: {state}{checks} (opens it in Gitea / Forgejo)",
   "srow.pr_state.open": "open",
   "srow.pr_state.draft": "draft",
   "srow.pr_state.merged": "merged",

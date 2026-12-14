@@ -71,6 +71,35 @@ export function safePRURL(url: string): string | null {
   }
 }
 
+/** The page of a pull / merge request on a connected forge (GitLab, Gitea / Forgejo). Such a
+ * forge is on a host of the member's own, so no host list can vet it: the Agent builds the URL
+ * from the connection's base URL and says which forge it is (SessionPR.provider). What passes is
+ * an https URL with no userinfo whose path is exactly a PR page of that kind
+ * (…/<group…>/<project>/-/merge_requests/<n> on GitLab, …/<owner>/<repo>/pulls/<n> on Gitea,
+ * under any sub-path), rebuilt from its parts so a query or a fragment never rides along. */
+const FORGE_PR_PATHS: Record<string, RegExp> = {
+  gitlab: /^(?:\/[A-Za-z0-9_.-]+){2,}\/-\/merge_requests\/[1-9][0-9]*$/,
+  gitea: /^(?:\/[A-Za-z0-9_.-]+){2,}\/pulls\/[1-9][0-9]*$/,
+};
+
+export function forgePRURL(url: string, provider: string): string | null {
+  const path = Object.hasOwn(FORGE_PR_PATHS, provider) ? FORGE_PR_PATHS[provider] : undefined;
+  if (!path) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    if (u.pathname.split("/").some((seg) => seg === "." || seg === "..")) return null;
+    return path.test(u.pathname) ? `https://${u.host}${u.pathname}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The page a row's PR chip may open: a forge PR by its provider, any other by its host. */
+export function rowPRURL(pr: { url: string; provider?: string }): string | null {
+  return pr.provider ? forgePRURL(pr.url, pr.provider) : safePRURL(pr.url);
+}
+
 /** Ports the row offers, in order. A port the browser pane would refuse (the Agent's own,
  * or out of range) is dropped rather than drawn as a link that cannot open. */
 export function rowPorts(ports: number[] | undefined): number[] {

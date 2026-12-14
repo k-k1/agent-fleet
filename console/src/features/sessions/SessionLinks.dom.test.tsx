@@ -97,6 +97,24 @@ describe("SessionRow link line", () => {
     expect(prLink()?.querySelector(".sess-pr-ci")).toBeNull();
   });
 
+  it("links a forge's PR to its own page, GitLab's as !N", async () => {
+    await render({
+      pr: { number: 7, state: "open", url: "https://gl.example:8443/sub/g/p/-/merge_requests/7?x=1", provider: "gitlab", checks: "success" },
+    });
+    expect(prLink()).toBeNull(); // no in-app view of a forge item
+    const a = host.querySelector<HTMLAnchorElement>("a.sess-pr")!;
+    expect(a.getAttribute("href")).toBe("https://gl.example:8443/sub/g/p/-/merge_requests/7");
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toContain("noopener");
+    expect(a.textContent).toContain("!7");
+    expect(a.title).toBe(t("srow.pr_title_gitlab", { n: 7, state: t("srow.pr_state.open"), checks: t("srow.pr_checks.success") }));
+    await render({ pr: { number: 3, state: "merged", url: "https://gt.example/o/r/pulls/3", provider: "gitea" } });
+    expect(host.querySelector("a.sess-pr")?.textContent).toContain("#3");
+    // The provider decides the shape: a GitHub URL named as a forge's is refused.
+    await render({ pr: { number: 3, state: "open", url: "https://github.com/o/r/pull/3", provider: "gitea" } });
+    expect(line()).toBeNull();
+  });
+
   it("refuses a PR URL that is not a GitHub page", async () => {
     await render({ pr: { number: 7, state: "open", url: "javascript:alert(1)" } });
     expect(line()).toBeNull();
