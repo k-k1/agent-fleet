@@ -18,6 +18,9 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 
 const { LaunchModal } = await import("./LaunchModal.tsx");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { rememberBedrockModel } = await import("./bedrockProfiles.ts");
+const { fmtDateTime } = await import("../../lib/intl.ts");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -66,23 +69,45 @@ afterEach(() => {
   host.remove();
 });
 
-const open = async () => {
+const render = async (k: LiveKindAccess = claude, kinds: string[] = ["claude"]) => {
   await act(async () =>
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <LaunchModal repo="app" branch="main" kinds={["claude"]} access={{ kinds: new Map([["claude", claude]]), noRoute: false, allOff: false }} onClose={() => {}} onLaunch={onLaunch} />
+          <LaunchModal repo="app" branch="main" kinds={kinds} access={{ kinds: new Map([["claude", k]]), noRoute: false, allOff: false }} onClose={() => {}} onLaunch={onLaunch} />
         </ConfirmProvider>
       </ToastProvider>,
     ),
   );
   await turns(3);
+};
+
+const open = async (k: LiveKindAccess = claude) => {
+  await render(k);
   // The route picker sits behind the strip's route chip.
   if (!selectWith("bedrock-deployment")) {
     const chip = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Default"))!;
     await act(async () => chip.click());
   }
   await select(selectWith("bedrock-deployment"), "bedrock-deployment");
+  await turns(2);
+};
+
+// Haiku's smallest reservation fits in $1.25, Sonnet's does not.
+const withMins = (remainingMicro: number): LiveKindAccess => ({
+  ...claude,
+  providedRoutes: [{ ...claude.providedRoutes![0]!, remainingMicro, reservations: [{ model: HAIKU, minMicro: 1_000_000 }, { model: SONNET, minMicro: 6_600_000 }] }],
+});
+
+const usedUp: LiveKindAccess = {
+  kind: "claude",
+  routes: ["anthropic-subscription"],
+  usableRoutes: ["anthropic-subscription"],
+  providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+};
+
+const press = async () => {
+  await act(async () => launchBtn().click());
   await turns(2);
 };
 
@@ -103,5 +128,67 @@ describe("the deployment's provided route", () => {
     await act(async () => launchBtn().click());
     await turns(2);
     expect(onLaunch.mock.calls[0]?.[0]).toMatchObject({ route: "bedrock-deployment", model: HAIKU });
+  });
+
+  it("does not let an unaffordable model be picked, and says what it needs", async () => {
+    // The one remembered from the last launch no longer fits.
+    rememberBedrockModel("bedrock-deployment", SONNET);
+    await open(withMins(1_250_000));
+    const models = selectWith(HAIKU);
+    const sonnet = [...models.options].find((o) => o.value === SONNET)!;
+    expect(sonnet.disabled).toBe(true);
+    expect(sonnet.textContent).toContain("$6.60");
+    expect(models.value).toBe(HAIKU);
+    await press();
+    expect(onLaunch.mock.calls[0]?.[0]).toMatchObject({ route: "bedrock-deployment", model: HAIKU });
+  });
+
+  it("does not launch on the route when no model fits", async () => {
+    await open(withMins(500_000));
+    expect(launchBtn().disabled).toBe(true);
+    expect(document.querySelector(".run-strip-why")?.textContent).toContain("Every model needs more");
+    expect(selectWith(HAIKU).value).toBe("");
+    await press();
+    expect(onLaunch).not.toHaveBeenCalled();
+  });
+
+  it("lists a used-up route disabled with its reset time, and never sends it", async () => {
+    await render(usedUp);
+    const opt = [...selectWith("bedrock-deployment").options].find((o) => o.value === "bedrock-deployment")!;
+    expect(opt.disabled).toBe(true);
+    expect(opt.textContent).toContain("used up");
+    expect(opt.textContent).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+    await press();
+    expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
+  });
+
+  it("waits rather than falling back when the picked route is used up under the open dialog", async () => {
+    await open();
+    await render(usedUp);
+    expect(launchBtn().disabled).toBe(true);
+    expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
+    await press();
+    expect(onLaunch).not.toHaveBeenCalled();
+    await select(selectWith("bedrock-deployment"), "");
+    await press();
+    expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
+  });
+
+  it("says a saved default route is used up, and does not preselect it", async () => {
+    const before = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...before, claude: { ...before.claude, route: { route: "bedrock-deployment" } } } });
+    try {
+      await render(usedUp);
+      expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].route).toBeUndefined();
+    } finally {
+      setSettings({ agentLaunchDefaults: before });
+    }
+  });
+
+  it("explains a harness that has nothing but the used-up route", async () => {
+    await render({ ...usedUp, routes: [], usableRoutes: [] }, []);
+    expect(document.querySelector(".launch-used-up-kind")?.textContent).toContain("Claude Code");
   });
 });

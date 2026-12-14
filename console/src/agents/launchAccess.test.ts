@@ -3,10 +3,12 @@ import {
   chatOffered,
   defaultRouteUsable,
   emptyRouteOk,
+  exhaustedRoutes,
   kindLaunchable,
   mergeVisibleOrder,
   quickLaunchRoute,
   routelessOk,
+  unaffordableMin,
   type LiveKindAccess,
 } from "./launchAccess.ts";
 
@@ -173,5 +175,31 @@ describe("assistant backends", () => {
       "cursor",
       "claude",
     ]);
+  });
+});
+
+describe("a provided route's budget", () => {
+  const p = { route: "bedrock-deployment", models: ["a", "b"], remainingMicro: 5_930_000, reset: "2027-01-01T00:00:00Z" };
+
+  it("judges only the models whose smallest reservation it was told", () => {
+    const told = { ...p, reservations: [{ model: "a", minMicro: 5_930_000 }, { model: "b", minMicro: 6_600_000 }] };
+    expect(unaffordableMin(told, "a")).toBeUndefined();
+    expect(unaffordableMin(told, "b")).toBe(6_600_000);
+    expect(unaffordableMin(told, "unpriced")).toBeUndefined();
+    expect(unaffordableMin(p, "b")).toBeUndefined();
+  });
+
+  it("keeps a used-up route out of everything that launches", () => {
+    const k: LiveKindAccess = {
+      kind: "claude",
+      routes: ["anthropic-subscription"],
+      usableRoutes: ["anthropic-subscription"],
+      providedRoutes: [{ ...p, models: [], remainingMicro: 0, exhausted: true }],
+    };
+    const saved = { route: "bedrock-deployment" };
+    expect(exhaustedRoutes(k).map((x) => x.route)).toEqual(["bedrock-deployment"]);
+    expect(defaultRouteUsable(k, saved)).toBe(false);
+    expect(quickLaunchRoute("claude", live(k), saved)).toBe("dialog");
+    expect(exhaustedRoutes({ ...k, providedRoutes: [p] })).toEqual([]);
   });
 });

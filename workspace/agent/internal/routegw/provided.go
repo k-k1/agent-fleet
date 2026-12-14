@@ -106,7 +106,24 @@ func (g *Gateway) Allowance(route string) (agents.ProvidedAllowance, bool) {
 	if ref != nil {
 		return agents.ProvidedAllowance{}, false
 	}
-	return agents.ProvidedAllowance{Models: slices.Clone(u.Models), RemainingMicro: u.RemainingMicro, Reset: u.Reset}, true
+	var mins []agents.ModelMinimum
+	for _, r := range u.Reservations {
+		mins = append(mins, agents.ModelMinimum{Model: r.Model, MinMicro: r.MinMicro})
+	}
+	return agents.ProvidedAllowance{Models: slices.Clone(u.Models), RemainingMicro: u.RemainingMicro, Reset: u.Reset, Minimums: mins}, true
+}
+
+// UsedUp is agents.RouteUsedUp: the reset time of a provided route that the CP refuses because
+// this month's spend is used up. It only explains; Offered stays false for such a route.
+func (g *Gateway) UsedUp(route string) (string, bool) {
+	if !isProvided(route) {
+		return "", false
+	}
+	u, ref := g.check(route, false)
+	if ref == nil || u.UsedUpUntil == "" {
+		return "", false
+	}
+	return u.UsedUpUntil, true
 }
 
 // Holds is agents.RouteHolding. bedrock: a profile marked as a model route in the last Settings

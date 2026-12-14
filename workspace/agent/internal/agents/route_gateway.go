@@ -88,6 +88,37 @@ type ProvidedAllowance struct {
 	RemainingMicro int64
 	// Reset is when the budget month turns over, RFC3339.
 	Reset string
+	// Minimums are the smallest one-call reservations: a model whose minimum is above
+	// RemainingMicro has no call that can be admitted. A model with no entry is not judged.
+	Minimums []ModelMinimum
+}
+
+// ModelMinimum is one model's smallest one-call reservation, in micro-USD.
+type ModelMinimum struct {
+	Model    string
+	MinMicro int64
+}
+
+// RouteUsedUp is an optional capability of the gateway: the reset time of a provided route that
+// is refused only because this month's budget is used up.
+type RouteUsedUp interface {
+	UsedUp(route string) (reset string, ok bool)
+}
+
+// GatewayUsedUp asks the current gateway whether route is used up until its reset.
+func GatewayUsedUp(route string) (string, bool) {
+	u, ok := CurrentRouteGateway().(RouteUsedUp)
+	if !ok {
+		return "", false
+	}
+	return u.UsedUp(route)
+}
+
+// UsedUpOfferer is an optional capability of a RouteAdapter: the provided routes it would offer
+// if their budget allowed, so a used-up one is shown with its reset time instead of vanishing.
+// These are never offered or usable: nothing is launched from this list.
+type UsedUpOfferer interface {
+	BudgetRoutes() []string
 }
 
 // RouteAllowance is an optional capability of the gateway: the allowance of a provided route,

@@ -23,9 +23,9 @@ import { Icon } from "../../ui/Icon.tsx";
 import { FieldLabel } from "../../ui/FieldLabel.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
-import { MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
+import { AGENTS, MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
 import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
-import { defaultRouteUsable, emptyRouteOk, routeUsable, type LiveKinds } from "../../agents/launchAccess.ts";
+import { defaultRouteUsable, emptyRouteOk, exhaustedRoutes, routeUsable, unaffordableMin, type LiveKinds, type ProvidedRouteAccess } from "../../agents/launchAccess.ts";
 import { bedrockConnection, bedrockModelOk, regionOk, rememberBedrockModel, rememberedBedrockModel, routeModelFilter, useModelRouteProfiles } from "./bedrockProfiles.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
@@ -695,8 +695,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-seeded when what it reads changes
   }, [routeSeedKey]);
   const bedrockPick = modelRouteProfiles?.find((p) => p.id === bedrockProfile) ?? modelRouteProfiles?.[0];
+  // Provided routes whose budget is used up: listed disabled, never chosen.
+  const exhausted = exhaustedRoutes(live).filter((p) => !routeOptions.includes(p.route));
   // The route the launch sends: one the dialog offers and whose credential is held, else none.
   const chosenRoute = routeOptions.includes(route) && routeUsable(live, route) ? route : "";
+  // One the member picked that has since been used up: the launch waits rather than falling back
+  // to another payer unasked.
+  const pickedExhausted = exhausted.find((p) => p.route === route);
   // A kind that cannot launch without a route has none chosen yet.
   const routeMissing = !emptyOk && !chosenRoute;
   // An API-key or Bedrock launch does not run on the OAuth login, so its expiry is not this launch's problem.
@@ -710,9 +715,14 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const bedrockModelBad = onBedrock && !bedrockModelOk(bedrockModel.trim());
   // A provided route takes only the models on its source's list, so it is picked from that list and
   // never from the kind's own picker. The one remembered from the last launch, else the first.
-  const provided = live?.providedRoutes?.find((p) => p.route === chosenRoute);
+  // A model whose smallest reservation is above what is left is listed but not chosen, whether it
+  // was picked here or remembered; with none affordable there is no model at all.
+  const provided = live?.providedRoutes?.find((p) => p.route === chosenRoute && !p.exhausted);
   const providedPick = provided ? (providedModels[provided.route] ?? rememberedBedrockModel(provided.route)) : "";
-  const providedModel = provided?.models.includes(providedPick) ? providedPick : (provided?.models[0] ?? "");
+  const affordable = provided?.models.filter((id) => unaffordableMin(provided, id) === undefined) ?? [];
+  const providedModel = affordable.includes(providedPick) ? providedPick : (affordable[0] ?? "");
+  const noneAffordable = !!provided?.models.length && !affordable.length;
+  const resetAt = (p: ProvidedRouteAccess) => fmtDateTime(new Date(p.reset));
   // The route runs on a model chosen here, not on the kind's picker.
   const ownModel = onBedrock || !!provided;
   const routeModel = provided ? providedModel : bedrockModel.trim();
@@ -1204,7 +1214,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = !!kinds.length && !!access.kinds && !routeMissing && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = !!kinds.length && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1234,12 +1244,14 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The "run with" strip (ADR 0142 decision 7, dated note): agent and route on line 1, the model on
   // line 2, so what a launch will run with stands under the prompt rather than inside Details.
   // Everything that stops a launch for one of these choices is explained here, never behind a fold.
-  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || bedrockBlocked || routeModelBlocked;
+  const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || !!pickedExhausted || bedrockBlocked || routeModelBlocked;
   // What blocks the launch on the current choice, most basic first; "" when nothing does. A saved
   // default route that cannot be used is not one of them: the member may pick another route.
   const blockingKey =
     prefsLoading || choiceSettling
       ? "launch.route_loading"
+      : pickedExhausted
+        ? "launch.route_used_up"
       : routeMissing
         ? "launch.route_required_hint"
         : !(bedrockBlocked || routeModelBlocked)
@@ -1248,17 +1260,29 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             ? "launch.bedrock_region_invalid"
             : bedrockModelBad
               ? "launch.bedrock_model_invalid"
-              : "launch.bedrock_model_needed";
-  // What the route chip says is wrong: the saved default's warning first, then what blocks.
-  const routeWhy = tr(
-    prefsLoading || choiceSettling ? "launch.route_loading" : savedUnusable ? "launch.route_default_unusable" : ((blockingKey || "launch.bedrock_model_needed") as never),
-  );
+              : noneAffordable
+                ? "launch.provided_none_affordable"
+                : "launch.bedrock_model_needed";
+  // What the route chip says is wrong: the saved default's warning first, then what blocks. A
+  // used-up route says when it resets, the saved default's too.
+  const savedExhausted = savedUnusable ? exhausted.find((p) => p.route === savedRoute?.route) : undefined;
+  const usedUp = pickedExhausted ?? savedExhausted;
+  const blockingText = (key: string) =>
+    usedUp && key === "launch.route_used_up" ? tr(key as never, { reset: resetAt(usedUp) }) : tr(key as never);
+  const routeWhy =
+    prefsLoading || choiceSettling
+      ? tr("launch.route_loading")
+      : usedUp
+        ? tr("launch.route_used_up", { reset: resetAt(usedUp) })
+        : savedUnusable
+          ? tr("launch.route_default_unusable")
+          : blockingText(blockingKey || "launch.bedrock_model_needed");
   // Why the collision retry is disabled, when it is the strip's choices that stop the launch; other
   // blockers (a bad budget, …) have their own place and no hint here.
-  const retryWhy = !canLaunch && !!kinds.length && blockingKey ? tr(blockingKey as never) : null;
-  const routeLabel = chosenRoute ? tr(("cred.route." + chosenRoute) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
+  const retryWhy = !canLaunch && !!kinds.length && blockingKey ? blockingText(blockingKey) : null;
+  const routeLabel = chosenRoute || pickedExhausted ? tr(("cred.route." + (chosenRoute || route)) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
   const routeStrip =
-    (routeOptions.length > 0 || routeMissing) && !!kinds.length
+    (routeOptions.length > 0 || routeMissing || exhausted.length > 0) && !!kinds.length
       ? {
           label: routeLabel,
           custom: !!chosenRoute,
@@ -1267,8 +1291,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             <div className="ui-field">
               <FieldLabel as="span" info={tr("launch.route_hint")}>{tr("launch.field.route")}</FieldLabel>
               <select
-                value={chosenRoute}
-                aria-invalid={routeMissing || undefined}
+                value={pickedExhausted?.route ?? chosenRoute}
+                aria-invalid={routeMissing || !!pickedExhausted || undefined}
                 onChange={(e) => {
                   mark("route");
                   setRoute(e.target.value);
@@ -1293,6 +1317,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                     </option>
                   );
                 })}
+                {exhausted.map((p) => (
+                  <option key={p.route} value={p.route} disabled>
+                    {tr(("cred.route." + p.route) as never)} — {tr("launch.route_used_up_short", { reset: resetAt(p) })}
+                  </option>
+                ))}
               </select>
               {someNoKey && (
                 <span className="ui-field-hint launch-route-nokey">
@@ -1313,8 +1342,20 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       {tr(settling ? "launch.agents_checking" : !access.kinds ? "launch.policy.policy_unconfirmed" : access.noRoute ? "launch.no_route_line" : "launch.agents_none")}
     </div>
   );
+  // A harness whose only way to run was a used-up route is not offered at all; say why, or it
+  // disappears from the dialog with no explanation.
+  const goneUsedUp = Object.keys(AGENTS).flatMap((id) => {
+    const k = access.kinds?.get(id);
+    if (!k || kinds.includes(id) || k.usableRoutes?.length !== 0) return [];
+    return exhaustedRoutes(k).slice(0, 1).map((p) => ({ kind: id, p }));
+  });
   const stripBelow = (
     <>
+      {goneUsedUp.map(({ kind: k, p }) => (
+        <span key={k} className="ui-field-hint ui-field-hint--warn launch-used-up-kind">
+          {tr("launch.provided_kind_used_up", { agent: kindDisplayName(k), reset: resetAt(p) })}
+        </span>
+      ))}
       {policyErr && (
         <div className="ui-field-hint ui-field-hint--warn launch-policy-err" role="alert">
           {tr(policyRefusalKey(policyErr))}
@@ -1347,16 +1388,26 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           <select
             value={providedModel}
             aria-label={tr("launch.field.bedrock_model")}
+            aria-invalid={noneAffordable || undefined}
             onChange={(e) => setProvidedModels((m) => ({ ...m, [provided.route]: e.target.value }))}
           >
-            {provided.models.map((id) => (
-              <option key={id} value={id}>
-                {id}
+            {noneAffordable && (
+              <option value="" disabled>
+                {tr("launch.provided_no_model")}
               </option>
-            ))}
+            )}
+            {provided.models.map((id) => {
+              const min = unaffordableMin(provided, id);
+              return (
+                <option key={id} value={id} disabled={min !== undefined}>
+                  {id}
+                  {min === undefined ? "" : ` — ${tr("launch.provided_model_needs", { amount: usd(min) })}`}
+                </option>
+              );
+            })}
           </select>
           <span className="ui-field-hint launch-provided-budget">
-            {tr("launch.provided_remaining", { amount: usd(provided.remainingMicro), reset: fmtDateTime(new Date(provided.reset)) })}
+            {tr("launch.provided_remaining", { amount: usd(provided.remainingMicro), reset: resetAt(provided) })}
           </span>
         </div>
       )}

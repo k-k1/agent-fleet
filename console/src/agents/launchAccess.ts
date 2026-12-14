@@ -29,6 +29,24 @@ export interface ProvidedRouteAccess {
   remainingMicro: number;
   /** When the budget month turns over, RFC3339. */
   reset: string;
+  /** Each priced model's smallest one-call reservation; absent from an older Agent or Control
+   *  Plane, and then no model is judged. */
+  reservations?: { model: string; minMicro: number }[];
+  /** The month's budget is used up: the route is not among `routes`, and is listed only to say
+   *  when it resets. Never a route to launch on. */
+  exhausted?: boolean;
+}
+
+/** The least one call of model reserves when that is more than what is left of the budget, so no
+ *  call of it can be admitted; undefined when it may still be. */
+export function unaffordableMin(p: ProvidedRouteAccess, model: string): number | undefined {
+  const min = p.reservations?.find((r) => r.model === model)?.minMicro;
+  return min !== undefined && min > p.remainingMicro ? min : undefined;
+}
+
+/** The used-up provided routes of one kind. */
+export function exhaustedRoutes(k: LiveKindAccess | undefined): ProvidedRouteAccess[] {
+  return (k?.providedRoutes ?? []).filter((p) => p.exhausted && !(k?.routes ?? []).includes(p.route));
 }
 
 export type LiveKinds = ReadonlyMap<string, LiveKindAccess>;
