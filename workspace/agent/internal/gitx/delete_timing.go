@@ -1,10 +1,13 @@
 package gitx
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,15 +91,25 @@ func removeWorktree(parent, dir string) (out string, err error) {
 	l := parentLock(parent)
 	l.RLock()
 	fireDeleteHook("git-remove", dir)
-	own, siblings := worktreeAdminDirs(dir)
+	before := readRemoveTarget(parent, dir)
 	for attempt := 1; ; attempt++ {
-		out, err = Combined(parent, "worktree", "remove", "--force", dir)
-		if err == nil || attempt == removeAttempts || !diedOnASibling(dir, own, siblings, out) {
+		// C locale: diedOnASibling matches git's diagnostic whole, which a translation would change.
+		cmd := Cmd(parent, "worktree", "remove", "--force", dir)
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+		var b []byte
+		b, err = cmd.CombinedOutput()
+		out = strings.TrimSpace(string(b))
+		if err == nil || attempt == removeAttempts || !diedOnASibling(before, out) {
+			break
+		}
+		fireDeleteHook("git-remove-retry", dir)
+		time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		// The pause leaves room for dir to be replaced by hand: the rerun is only for the
+		// worktree this delete decided on, and otherwise the first failure is answered.
+		if !before.sameAs(readRemoveTarget(parent, dir)) {
 			break
 		}
 		log.Printf("delete working copy %s: git died reading another worktree being removed, running it again: %s", dir, out)
-		fireDeleteHook("git-remove-retry", dir)
-		time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
 	}
 	l.RUnlock()
 	if err != nil && strings.Contains(out, "ermission denied") && !worktreeLocked(parent, dir) {
@@ -115,59 +128,76 @@ func removeWorktree(parent, dir string) (out string, err error) {
 	return "", nil
 }
 
-// worktreeAdminDirs is the git directory dir's gitfile names (its entry in the base clone's
-// registry) and the ids of the other entries in that registry, read before git runs. own is ""
-// when dir has no gitfile.
-func worktreeAdminDirs(dir string) (own string, siblings []string) {
-	own, ok := gitfileDir(dir)
-	if !ok {
-		return "", nil
-	}
-	entries, _ := os.ReadDir(filepath.Dir(own))
-	for _, e := range entries {
-		if e.Name() != filepath.Base(own) {
-			siblings = append(siblings, e.Name())
-		}
-	}
-	return own, siblings
+// removeTarget is what a remove of a linked worktree reads before git runs: the base clone's
+// registry as git spells it (the parent's .git/worktrees, or worktrees in a repository with no
+// working copy of its own), the worktree's own entry id there (the gitdir its gitfile names, taken
+// by name so an entry that is a link still counts as its own), the other entries' ids, and the
+// identity of the gitfile and of the entry, so a rerun never meets a different worktree at dir.
+type removeTarget struct {
+	registry, own  string
+	siblings       map[string]bool
+	gitfile, entry os.FileInfo
 }
 
-// diedOnASibling reports whether a failed `git worktree remove` of dir died while it listed the
-// base clone's worktrees, because another worktree's registry entry was being deleted under it,
-// and left dir as it was. git reads every entry before it removes anything, and a concurrent
-// remove deleting an entry between git's existence check and its read of the entry's commondir
-// (or between that read and resolving it) makes git die: "failed to read
-// .git/worktrees/<id>/commondir" or "Invalid path '.../worktrees/<id>'". Measured on git 2.47:
-// two removes in 360 when six run side by side. Running it again is safe because nothing of dir
-// is gone yet, which is checked here too. The entry is matched by its id, not by the message,
-// which git translates, and only while its commondir is gone or unreadable: a lock reason is free
-// text that can name a sibling, and a refusal must not be run four times.
-func diedOnASibling(dir, own string, siblings []string, out string) bool {
-	if own == "" {
-		return false
+func readRemoveTarget(parent, dir string) removeTarget {
+	t := removeTarget{registry: filepath.Join(parent, "worktrees"), siblings: map[string]bool{}}
+	if fi, err := os.Stat(filepath.Join(parent, ".git")); err == nil && fi.IsDir() {
+		t.registry = filepath.Join(parent, ".git", "worktrees")
 	}
-	if _, err := os.Lstat(own); err != nil {
-		return false
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return t
 	}
-	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
-		return false
+	gitdir, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || gitdir == "" {
+		return t
 	}
-	for _, id := range siblings {
-		for rest := out; ; {
-			i := strings.Index(rest, "worktrees/"+id)
-			if i < 0 {
-				break
-			}
-			rest = rest[i+len("worktrees/"+id):]
-			if rest == "" || strings.ContainsRune("/'\":\n\r\t ", rune(rest[0])) {
-				if c, ok := readSmallRegular(filepath.Join(filepath.Dir(own), id, "commondir"), smallFileMax); !ok || len(c) == 0 {
-					return true
-				}
-				break
-			}
+	t.own = filepath.Base(gitdir)
+	t.gitfile, _ = os.Lstat(filepath.Join(dir, ".git"))
+	t.entry, _ = os.Stat(filepath.Join(t.registry, t.own))
+	entries, _ := os.ReadDir(t.registry)
+	for _, e := range entries {
+		if e.Name() != t.own {
+			t.siblings[e.Name()] = true
 		}
 	}
-	return false
+	return t
+}
+
+// sameAs reports whether now finds the very gitfile and registry entry t found. The modification
+// time is compared too because a file deleted and created again can get its inode back (measured
+// on tmpfs).
+func (t removeTarget) sameAs(now removeTarget) bool {
+	same := func(a, b os.FileInfo) bool {
+		return a != nil && b != nil && os.SameFile(a, b) && a.ModTime().Equal(b.ModTime())
+	}
+	return t.own != "" && t.own == now.own && same(t.gitfile, now.gitfile) && same(t.entry, now.entry)
+}
+
+// The two ways git dies when a registry entry it is listing is deleted under it, in the C locale.
+var siblingVanishedRe = regexp.MustCompile(`^fatal: (?:failed to read (.+)/commondir|Invalid path '(.+)'): No such file or directory$`)
+
+// diedOnASibling reports whether a failed `git worktree remove` died while it listed the base
+// clone's worktrees because another worktree's registry entry was being deleted under it. git
+// reads every entry before it removes anything, and a concurrent remove deleting an entry
+// between git's existence check and its read of the entry's commondir, or between that read and
+// resolving it, makes git die with one of siblingVanishedRe's lines (measured on git 2.47: two
+// removes in 360 when six run side by side). Those lines come from that listing alone, so nothing
+// is removed yet and a rerun is safe. The whole output must be that one line, naming an entry
+// that was a sibling before git ran (its last path component, which also holds when the registry
+// or the entry is a link) and whose commondir is gone now: a refusal, a free-text lock reason or
+// an unreadable entry (EACCES) is answered at once, as before.
+func diedOnASibling(t removeTarget, out string) bool {
+	m := siblingVanishedRe.FindStringSubmatch(out)
+	if m == nil || t.own == "" {
+		return false
+	}
+	id := filepath.Base(m[1] + m[2])
+	if !t.siblings[id] {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(t.registry, id, "commondir"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // pruneWorktrees runs `git worktree prune` once no remove is in flight on parent.
