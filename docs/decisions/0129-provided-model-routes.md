@@ -703,3 +703,10 @@ None of these was exercised against AWS; each is also linked at the claim it sup
   model whose minimum is above what is left, and lists a used-up route disabled with its reset time; the route stays out
   of the kind's offered and usable routes, and the gateway admits and refuses exactly as before. An older Agent or Control
   Plane leaves the fields out and behaves as before. Unverified against a live deployment.
+- 2026-12-14, the ledger stays on models.dev (#6266, owner's decision): it is a list-price estimate and admits
+  nothing, so only the CP's table, which holds back a budget, follows the AWS Price List. A hand-written price table
+  in the ledger was not wanted either. Known gaps, accepted: the ledger under-counts `openai` / `us.openai` GPT-5.4 and
+  5.5 above 272,000 input tokens (no long-context tier in models.dev), and for bare `anthropic.*` and
+  `openai.gpt-oss*` ids it reads lower than the CP's figure, which takes the highest Region on purpose. Revisit if
+  long-context GPT use on Bedrock becomes significant or the ledger starts to gate or bill anything; Q3 (#3581), which
+  puts estimate beside actual, has to account for these differences.
