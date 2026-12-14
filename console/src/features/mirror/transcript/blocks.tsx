@@ -1056,7 +1056,6 @@ export function QuestionBlock({
                     className={"mq-opt" + (sel ? " mq-opt--selected" : "")}
                     key={oi}
                     disabled
-                    title={od.description || od.label}
                   >
                     <span className="mq-mark">{qn.multiSelect ? (sel ? "☑" : "☐") : sel ? "◉" : "○"}</span>
                     <OptionBody o={od} />

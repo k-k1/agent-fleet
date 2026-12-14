@@ -239,7 +239,6 @@ export function PendingQuestions({
                   key={oi}
                   disabled={sending || (menu && !menuDrivable)}
                   onClick={pick}
-                  title={od.description || od.label}
                 >
                   {/* The marker is shown on every form now: with the send deferred, what
                       is currently picked is state the user has to be able to SEE. */}

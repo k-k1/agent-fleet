@@ -200,25 +200,13 @@
   /* Same rendering as the former opacity 0.68, but derived from --fg so Text contrast moves it. */
   color: color-mix(in srgb, var(--fg) 68%, transparent);
   line-height: 1.35;
-  /* Keep options compact: clamp long descriptions to two lines. */
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-/* Options wrap to a single column on a phone, so truncation buys little: drop the two-line
-   clamp so the whole text is readable before tapping. */
-@media (max-width: 760px) {
-  .mq-opt-desc {
-    display: block;
-    -webkit-line-clamp: unset;
-    overflow: visible;
-  }
+  /* Never clamp: this is the only place to read a description before answering. A long unbroken
+     token (URL, path) must wrap, or it spills out of the option. */
+  overflow-wrap: anywhere;
 }
 /* The option's preview (an ASCII mockup, a code snippet). Whitespace is the content, so
    it is NEVER re-flowed — long lines scroll sideways and a tall mockup scrolls inside its
-   own box rather than pushing the other option off the screen. Unlike the description it
-   is not clamped: half a box drawing says less than none. */
+   own box rather than pushing the other option off the screen. */
 .mq-opt-preview {
   display: block;
   margin-top: 5px;
