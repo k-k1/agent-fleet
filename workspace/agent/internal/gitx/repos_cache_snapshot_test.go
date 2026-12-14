@@ -108,6 +108,9 @@ func TestSnapshotIdentNotCachedAcrossAnEdit(t *testing.T) {
 	if _, id := c.inspect(dir, g); id.provider != "gitlab" {
 		t.Fatalf("old snapshot should answer gitlab, got %q", id.provider)
 	}
+	if c.entry(dir).ident.valid {
+		t.Error("an identity read across an edit of the global config was kept")
+	}
 	g2 := globalConfigPaths()
 	defer g2.done()
 	if _, id := c.inspect(dir, g2); id.provider != "github" {

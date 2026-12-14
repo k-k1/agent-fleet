@@ -724,6 +724,18 @@ func TestRepoCacheKeepsNoMappingPastTheLinkCap(t *testing.T) {
 	}
 }
 
+// declareInclude appends an include of file to the git config at config. The path is quoted:
+// `git config` writes one with spaces bare, which the fingerprint does not follow, and the
+// temp directory may hold spaces.
+func declareInclude(t *testing.T, config, file string) {
+	t.Helper()
+	body, err := os.ReadFile(config)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	writeFile(t, config, string(body)+"[include]\n\tpath = \""+file+"\"\n")
+}
+
 // Git reads a config include that is not there as empty and exits 0. Whatever was read during
 // such a moment must not be kept under the signatures of the healthy files.
 func TestRepoCacheForgetsAnAnswerReadWithoutItsInclude(t *testing.T) {
@@ -814,10 +826,10 @@ func TestRepoCacheForgetsAnAnswerReadWithoutItsInclude(t *testing.T) {
 				declared, swapped := filepath.Join(dir, tc.declared), filepath.Join(dir, tc.swapped)
 				read := at.prepare(t, f)
 				if tc.global {
-					writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[include]\n\tpath = "+declared+"\n")
+					declareInclude(t, os.Getenv("GIT_CONFIG_GLOBAL"), declared)
 					f.global = globalConfigPaths()
 				} else {
-					mustGit(t, d, "config", "include.path", declared)
+					declareInclude(t, filepath.Join(d, ".git", "config"), declared)
 				}
 				t.Setenv("AF_TEST_FILE", swapped)
 				c := newTestCache()
@@ -867,7 +879,7 @@ func TestRepoCacheKeepsAnswersBehindManyLinks(t *testing.T) {
 			}
 			target = link
 		}
-		mustGit(t, d, "config", "--add", "include.path", target)
+		declareInclude(t, filepath.Join(d, ".git", "config"), target)
 	}
 	c := newTestCache()
 	c.inspect(d, f.global)
@@ -896,7 +908,7 @@ func TestRepoCacheKeepsAnswersWhenEntriesAppearOnTheWay(t *testing.T) {
 	file := filepath.Join(dir, "real", "tracking.cfg")
 	writeFile(t, file, "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
 	mustGit(t, d, "config", "--remove-section", "branch.main")
-	mustGit(t, d, "config", "include.path", file)
+	declareInclude(t, filepath.Join(d, ".git", "config"), file)
 	wt := filepath.Join(filepath.Dir(d), "copy@wt")
 	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
 	t.Setenv("AF_TEST_DIR", dir)
