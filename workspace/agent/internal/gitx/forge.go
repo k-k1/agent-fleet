@@ -92,15 +92,33 @@ func ParseForgeBaseURL(kind, raw string) (base, host string, err error) {
 		host += ":" + port
 	}
 	p := strings.TrimRight(u.EscapedPath(), "/")
-	if p != "" {
-		for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
-			if seg == "" || seg == "." || seg == ".." {
-				return "", "", errors.New("base URL path must not contain empty, . or .. segments")
-			}
-		}
+	if !ValidForgeBasePath(p) {
+		return "", "", errors.New("base URL path must not contain empty, . or .. segments, or an encoded slash, backslash or dot")
 	}
 	return "https://" + host + p, host, nil
 }
+
+// ValidForgeBasePath reports whether p, an escaped URL path ("" or "/a/b"), is a base path the
+// origin match, the PR links and the Console all read the same way: segments of URL path
+// characters, none empty, "." or "..", and no encoded slash, backslash or dot, which a server
+// or a browser may decode into another path than the one checked. The Console's forgePRURL
+// accepts the same segments.
+func ValidForgeBasePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." || !forgePathSeg.MatchString(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+var forgePathSeg = regexp.MustCompile(`^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+$`)
 
 // forgeAPIBase is where the forge's REST API lives under its base URL.
 func forgeAPIBase(e secrets.GitEntry) string {
@@ -604,8 +622,21 @@ var forgeKinds struct {
 }
 
 // forgeSite is the part of a forge connection that names it: no token, so the cache holds
-// nothing secret between store reads.
-type forgeSite struct{ kind, base string }
+// nothing secret between store reads. fp is forgeFingerprint of the entry.
+type forgeSite struct{ kind, base, fp string }
+
+// forgeFingerprint identifies one saved state of a forge connection: it changes when its kind,
+// base URL, token or CA does, and with nothing else. A one-way digest, so holding it in memory
+// keeps no credential.
+func forgeFingerprint(e secrets.GitEntry) string {
+	sum := sha256.Sum256([]byte(e.Kind + "\x00" + e.BaseURL + "\x00" + e.Token + "\x00" + e.CAPEM))
+	return hex.EncodeToString(sum[:12])
+}
+
+// ForgeFingerprint is the fingerprint of the forge connection at host, "" when none. A cache of
+// that host's answers made under one fingerprint is stale under another; a change to another
+// host's connection leaves it alone.
+func ForgeFingerprint(host string) string { return forgeSiteOf(host).fp }
 
 // forgeKindsReset makes the next lookup reread the store; called whenever a forge connection
 // is saved or removed in this process (the only writer of forge entries).
@@ -619,10 +650,9 @@ func forgeKindsReset() {
 // forgeGen counts forge connection changes in this process.
 var forgeGen atomic.Uint64
 
-// ForgeGeneration changes whenever a forge connection is saved or removed. A cache of anything
-// derived from the connections (an origin's forge, a host's PR answers and holds) that records it
-// is stale once it moves: a changed base URL reclassifies origins, and a replaced token must not
-// wait out the old one's hold.
+// ForgeGeneration changes whenever a forge connection is saved or removed. A cache of origin
+// classifications that records it is stale once it moves: any change can make an origin a
+// forge's, or no longer one. Per-host answers compare ForgeFingerprint instead.
 func ForgeGeneration() uint64 { return forgeGen.Load() }
 
 // ForgeKindsChanged is forgeKindsReset for the connection handlers outside this package.
@@ -643,7 +673,7 @@ func forgeSiteOf(hostport string) forgeSite {
 		m := map[string]forgeSite{}
 		for h, e := range s.Git {
 			if e.Kind != "" && e.BaseURL != "" {
-				m[strings.ToLower(h)] = forgeSite{kind: e.Kind, base: e.BaseURL}
+				m[strings.ToLower(h)] = forgeSite{kind: e.Kind, base: e.BaseURL, fp: forgeFingerprint(e)}
 			}
 		}
 		forgeKinds.m, forgeKinds.loaded = m, true

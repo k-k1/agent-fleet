@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,11 +31,11 @@ import (
 
 const (
 	forgeOpenTTL = 3 * time.Minute
-	// forgeListPages bounds the pages of a Gitea repository's newest PRs a branch is looked for in.
-	// A branch whose PR is older than that many PRs shows none.
+	// forgeListPages bounds the pages of MRs or PRs a branch is looked for in: Gitea's newest PRs
+	// of the repository, GitLab's MRs of one source branch (forks' among them).
 	forgeListPages = 3
 	// forgePageLen is the page asked for. A server may answer fewer (Gitea's MAX_RESPONSE_ITEMS),
-	// so the end of a list is read from its Link header, never from a short page.
+	// so the end of a list is read from its headers (forgeMore), never from a short page.
 	forgePageLen = 50
 	// forgeStatusPages bounds the pages of jobs, statuses or reviews one read follows.
 	forgeStatusPages = 4
@@ -71,13 +72,23 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		}
 		return s.Kind, nil
 	}
-	f := &forge{site: site}
+	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}}
 	c.fetch = f.fetch
 	return c
 }
 
 type forge struct {
 	site func() (ForgeSite, error)
+
+	mu sync.Mutex
+	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
+	// head and merge base it said it for, and when. See giteaConflict.
+	unmergeable map[string]unmergeableSeen
+}
+
+type unmergeableSeen struct {
+	at  time.Time
+	sig string
 }
 
 func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
@@ -88,8 +99,7 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 	if s.Kind == "" {
 		return nil, nil, failBackoff, errNotConnected
 	}
-	r := &forgeRun{s: s}
-	out, failed := map[Key]*PR{}, map[Key]bool{}
+	r := &forgeRun{f: f, s: s, out: map[Key]*PR{}, done: map[Key]bool{}, failed: map[Key]bool{}}
 	byRepo := map[string][]Key{}
 	var repos []string
 	for _, k := range keys {
@@ -99,32 +109,37 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 		byRepo[k.Repo] = append(byRepo[k.Repo], k)
 	}
 	for _, repo := range repos {
-		var got map[Key]*PR
-		var bad []Key
 		if s.Kind == "gitlab" {
-			got, bad = r.gitlabFetch(repo, byRepo[repo])
+			r.gitlabFetch(repo, byRepo[repo])
 		} else {
-			got, bad = r.giteaFetch(repo, byRepo[repo])
+			r.giteaFetch(repo, byRepo[repo])
 		}
 		if r.held != nil {
-			// Any call this host refused for the whole host (rate limit, rejected token, refused
-			// scope) fails the batch, keeping the answers held: what was read after it is partial.
-			return nil, nil, r.wait, r.held
-		}
-		markFailed(failed, bad)
-		for k, pr := range got {
-			out[k] = pr
+			// The host held off a call (rate limit, rejected token): the keys answered before it
+			// are kept, the rest are asked again once the hold is over.
+			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done}
 		}
 	}
-	return out, failed, 0, nil
+	return r.out, r.failed, 0, nil
 }
 
 // forgeRun is one refresh of one host. The first answer that holds the host off stops every call
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
-	s    ForgeSite
-	held error
-	wait time.Duration
+	f      *forge
+	s      ForgeSite
+	held   error
+	wait   time.Duration
+	out    map[Key]*PR
+	done   map[Key]bool
+	failed map[Key]bool
+}
+
+func (r *forgeRun) answer(k Key, pr *PR) {
+	if pr != nil {
+		r.out[k] = pr
+	}
+	r.done[k] = true
 }
 
 var errForgeHeld = errors.New("held off after an earlier answer")
@@ -143,7 +158,7 @@ func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 }
 
 // forgeGet performs one GET of path under the API base. A non-zero wait comes with an error that
-// holds this host off (a rejected token, a refused scope, the rate limit).
+// holds this host off (a rejected token, the rate limit).
 func forgeGet(s ForgeSite, path string) ([]byte, http.Header, time.Duration, error) {
 	req, err := http.NewRequest("GET", s.APIBase+path, nil)
 	if err != nil {
@@ -167,18 +182,18 @@ func forgeGet(s ForgeSite, path string) ([]byte, http.Header, time.Duration, err
 		return nil, nil, 0, errNotVisible
 	case http.StatusUnauthorized:
 		return nil, nil, failBackoff, fmt.Errorf("%s %d: %w", s.Kind, resp.StatusCode, errUnauthorized)
-	case http.StatusForbidden:
-		// A token without the API scope (read_api on GitLab, read:repository on Gitea) will not
-		// gain it until it is replaced in Settings.
-		return nil, nil, settledTTL, fmt.Errorf("%s refused the read (%d)", s.Kind, resp.StatusCode)
 	case http.StatusTooManyRequests:
 		return nil, nil, rateWait(resp.Header, time.Now()), fmt.Errorf("%s rate limit", s.Kind)
 	}
+	// A 403 is this call's: a token without the API scope is refused everywhere and every key then
+	// fails on its own, but one project's disabled merge requests or CI must not hold the others.
 	return nil, nil, 0, fmt.Errorf("%s %d", s.Kind, resp.StatusCode)
 }
 
-// linkNext reports whether a Gitea answer's Link header names a next page.
-func linkNext(h http.Header) bool {
+// forgeMore reports whether a list answer has a page after the seen items: a Link header that
+// names one (GitLab, newer Gitea), or an X-Total-Count above them (Gitea 1.24 sends no Link on
+// the combined status, and the reviews list never does).
+func forgeMore(h http.Header, seen int) bool {
 	for _, v := range h.Values("Link") {
 		for _, part := range strings.Split(v, ",") {
 			if strings.Contains(part, `rel="next"`) {
@@ -186,7 +201,11 @@ func linkNext(h http.Header) bool {
 			}
 		}
 	}
-	return false
+	if h.Get("X-Next-Page") != "" {
+		return true
+	}
+	total, err := strconv.Atoi(h.Get("X-Total-Count"))
+	return err == nil && seen < total
 }
 
 // forgePRURL is the PR's page, built from the connection's base URL rather than taken from the
@@ -228,13 +247,10 @@ type glMR struct {
 
 func gitlabProject(repo string) string { return "/projects/" + url.PathEscape(repo) }
 
-// gitlabListLen is the page of a branch's MRs searched for one from the repository itself. MRs
-// from forks whose branch shares the name come first only on a busy, fork-heavy project.
+// gitlabListLen is the page of a branch's MRs searched for one from the repository itself.
 const gitlabListLen = 100
 
-func (r *forgeRun) gitlabFetch(repo string, keys []Key) (map[Key]*PR, []Key) {
-	out := map[Key]*PR{}
-	var failed []Key
+func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 	for _, k := range keys {
 		var mr *glMR
 		var err error
@@ -245,40 +261,49 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) (map[Key]*PR, []Key) {
 			// computed afresh after the list's recheck.
 			mr, err = r.gitlabMR(repo, mr.IID)
 		}
+		var pr *PR
+		if err == nil && mr != nil {
+			pr = r.gitlabPR(repo, mr)
+		}
 		switch {
 		case r.held != nil:
-			return nil, nil
+			return // this key's answer is partial: asked again after the hold
 		case err != nil:
-			failed = append(failed, k)
-		case mr != nil:
-			out[k] = r.gitlabPR(repo, mr)
+			r.failed[k] = true
+		default:
+			r.answer(k, pr)
 		}
 	}
-	return out, failed
 }
 
 // gitlabBranchMR is the newest MR whose source is branch of repo itself: an MR from a fork whose
-// branch shares the name is someone else's work, as on GitHub. nil when there is none.
+// branch shares the name is someone else's work, as on GitHub. The pages are followed while only
+// forks' MRs turn up. nil when there is none.
 func (r *forgeRun) gitlabBranchMR(repo, branch string) (*glMR, error) {
-	q := url.Values{"source_branch": {branch}, "state": {"all"}, "order_by": {"created_at"}, "sort": {"desc"},
-		"per_page": {strconv.Itoa(gitlabListLen)}, "with_merge_status_recheck": {"true"}}
-	body, _, err := r.get(gitlabProject(repo) + "/merge_requests?" + q.Encode())
-	if errors.Is(err, errNotVisible) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var mrs []glMR
-	if err := json.Unmarshal(body, &mrs); err != nil {
-		return nil, fmt.Errorf("gitlab answer: %w", err)
-	}
-	for i := range mrs {
-		m := &mrs[i]
-		if m.SourceBranch == branch && m.SourceProjectID == m.ProjectID && m.IID > 0 {
-			if _, ok := gitlabState(m.State); ok {
-				return m, nil
+	for page := 1; page <= forgeListPages; page++ {
+		q := url.Values{"source_branch": {branch}, "state": {"all"}, "order_by": {"created_at"}, "sort": {"desc"},
+			"per_page": {strconv.Itoa(gitlabListLen)}, "page": {strconv.Itoa(page)}, "with_merge_status_recheck": {"true"}}
+		body, h, err := r.get(gitlabProject(repo) + "/merge_requests?" + q.Encode())
+		if errors.Is(err, errNotVisible) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var mrs []glMR
+		if err := json.Unmarshal(body, &mrs); err != nil {
+			return nil, fmt.Errorf("gitlab answer: %w", err)
+		}
+		for i := range mrs {
+			m := &mrs[i]
+			if m.SourceBranch == branch && m.SourceProjectID == m.ProjectID && m.IID > 0 {
+				if _, ok := gitlabState(m.State); ok {
+					return m, nil
+				}
 			}
+		}
+		if h.Get("X-Next-Page") == "" {
+			return nil, nil
 		}
 	}
 	return nil, nil
@@ -462,6 +487,7 @@ type gtPull struct {
 	Draft     *bool  `json:"draft"`
 	Merged    bool   `json:"merged"`
 	Mergeable bool   `json:"mergeable"`
+	MergeBase string `json:"merge_base"`
 	MergedAt  string `json:"merged_at"`
 	ClosedAt  string `json:"closed_at"`
 	Head      struct {
@@ -472,9 +498,10 @@ type gtPull struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
-	// recheckFailed: the second read of a PR that said it cannot merge failed, so its merge state
-	// is unknown rather than a conflict.
-	recheckFailed bool
+	// single: read by its own GET, which (on Gitea's delayed merge check) also starts the check.
+	single bool
+	// unreadable: that GET failed, so a false Mergeable from the list says nothing.
+	unreadable bool
 }
 
 // draft reports a draft PR: Gitea's own field, or before it existed the default WIP prefixes
@@ -502,9 +529,9 @@ func giteaRepo(repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 }
 
-func (r *forgeRun) giteaFetch(repo string, keys []Key) (map[Key]*PR, []Key) {
-	var failed, branches []Key
+func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 	pulls := map[Key]*gtPull{}
+	var branches []Key
 	for _, k := range keys {
 		if k.Number <= 0 {
 			branches = append(branches, k)
@@ -513,11 +540,14 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) (map[Key]*PR, []Key) {
 		p, err := r.giteaPull(repo, k.Number)
 		switch {
 		case r.held != nil:
-			return nil, nil
+			return
 		case errors.Is(err, errNotVisible):
+			r.answer(k, nil)
 		case err != nil:
-			failed = append(failed, k)
-		case p != nil:
+			r.failed[k] = true
+		case p == nil:
+			r.answer(k, nil)
+		default:
 			pulls[k] = p
 		}
 	}
@@ -525,23 +555,53 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) (map[Key]*PR, []Key) {
 		found, err := r.giteaBranchPulls(repo, branches)
 		switch {
 		case r.held != nil:
-			return nil, nil
+			return
 		case err != nil:
-			failed = append(failed, branches...)
+			for _, k := range branches {
+				r.failed[k] = true
+			}
+		default:
+			for _, k := range branches {
+				if p := found[k]; p != nil {
+					pulls[k] = p
+				} else {
+					r.answer(k, nil)
+				}
+			}
 		}
-		for k, p := range found {
-			pulls[k] = p
+	}
+	// One answer per PR, however many keys name it: a second build would cost its calls again
+	// and read the same PR's merge state twice in one refresh.
+	built := map[int]*PR{}
+	for _, k := range keys {
+		p := pulls[k]
+		if p == nil {
+			continue
 		}
+		pr, ok := built[p.Number]
+		if !ok {
+			if p.mergeUnsure() && !p.single {
+				// The list's false may be a check not yet run; the PR's own GET starts it.
+				if a, err := r.giteaPull(repo, p.Number); err == nil && a != nil {
+					a.single = true
+					p = a
+				} else {
+					p.unreadable = true
+				}
+			}
+			pr = r.giteaPR(repo, p)
+			if r.held != nil {
+				return
+			}
+			built[p.Number] = pr
+		}
+		r.answer(k, pr)
 	}
-	r.giteaRecheck(repo, pulls)
-	if r.held != nil {
-		return nil, nil
-	}
-	out := map[Key]*PR{}
-	for k, p := range pulls {
-		out[k] = r.giteaPR(repo, p)
-	}
-	return out, failed
+}
+
+// mergeUnsure: an open, ready PR that says it cannot merge.
+func (p *gtPull) mergeUnsure() bool {
+	return p.State == "open" && !p.Merged && !p.draft() && !p.Mergeable
 }
 
 func (r *forgeRun) giteaPull(repo string, n int) (*gtPull, error) {
@@ -556,6 +616,7 @@ func (r *forgeRun) giteaPull(repo string, n int) (*gtPull, error) {
 	if p.Number != n {
 		return nil, nil
 	}
+	p.single = true
 	return &p, nil
 }
 
@@ -569,6 +630,7 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 		want[k.Branch] = k
 	}
 	found := map[Key]*gtPull{}
+	seen := 0
 	for page := 1; page <= forgeListPages && len(found) < len(want); page++ {
 		q := url.Values{"state": {"all"}, "limit": {strconv.Itoa(forgePageLen)}, "page": {strconv.Itoa(page)}}
 		body, h, err := r.get(giteaRepo(repo) + "/pulls?" + q.Encode())
@@ -582,6 +644,7 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 		if json.Unmarshal(body, &ps) != nil {
 			return nil, errors.New("gitea answer does not read")
 		}
+		seen += len(ps)
 		for i := range ps {
 			p := &ps[i]
 			k, ok := want[p.branch()]
@@ -590,52 +653,38 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 			}
 			found[k] = p
 		}
-		if !linkNext(h) {
+		if len(ps) == 0 || !forgeMore(h, seen) {
 			break
 		}
 	}
 	return found, nil
 }
 
-// giteaRecheckDelay is the wait before a second read of the PRs that said they cannot merge.
-// Gitea answers mergeable=false while it re-tests a PR whose base moved, not only for a conflict
-// (measured on Gitea 28.4: a clean PR read false right after its base took a merge, true a few
-// seconds later), and a row would then show a conflict until its next refresh. One wait per
-// repository, however many PRs it covers. Replaced in tests.
-var giteaRecheckDelay = 3 * time.Second
+// giteaConfirmAfter is how long after a first "cannot merge" the same answer, for the same head
+// and merge base, confirms a conflict. Replaced in tests.
+var giteaConfirmAfter = 30 * time.Second
 
-// giteaRecheck reads each open, ready PR of pulls that said it cannot merge once more after
-// giteaRecheckDelay and keeps that answer. A second read that fails leaves the merge state unknown.
-func (r *forgeRun) giteaRecheck(repo string, pulls map[Key]*gtPull) {
-	var due []Key
-	for k, p := range pulls {
-		if p.State == "open" && !p.Merged && !p.draft() && !p.Mergeable {
-			due = append(due, k)
-		}
+// giteaConflict reports whether an open, ready PR's false mergeable is a conflict. Gitea answers
+// false while it (re)tests a PR, after a failed test and for unrelated histories as well as for a
+// conflict, and its API tells them apart nowhere (measured on Gitea 28.4: a clean PR read false
+// right after its base took a merge, true seconds later). A test settles in seconds, so a false
+// that two reads at least giteaConfirmAfter apart agree on, for the same head and merge base, is
+// taken as the conflict it almost always is; until then the state is unknown.
+func (f *forge) giteaConflict(repo string, p *gtPull, now time.Time) bool {
+	key := repo + "#" + strconv.Itoa(p.Number)
+	sig := p.Head.SHA + "|" + p.MergeBase
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p.Mergeable || p.State != "open" || p.draft() {
+		delete(f.unmergeable, key)
+		return false
 	}
-	if len(due) == 0 {
-		return
+	seen, ok := f.unmergeable[key]
+	if !ok || seen.sig != sig {
+		f.unmergeable[key] = unmergeableSeen{at: now, sig: sig}
+		return false
 	}
-	time.Sleep(giteaRecheckDelay)
-	again := map[int]*gtPull{}
-	for _, k := range due {
-		p := pulls[k]
-		if a, ok := again[p.Number]; ok {
-			pulls[k] = a
-			continue
-		}
-		a, err := r.giteaPull(repo, p.Number)
-		if r.held != nil {
-			return
-		}
-		if err != nil || a == nil {
-			cp := *p
-			cp.recheckFailed = true
-			a = &cp
-		}
-		again[p.Number] = a
-		pulls[k] = a
-	}
+	return now.Sub(seen.at) >= giteaConfirmAfter
 }
 
 func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
@@ -659,18 +708,21 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 		pr.ClosedAt = p.ClosedAt
 	}
 	if state != "open" {
+		r.f.giteaConflict(repo, p, time.Now()) // forgets it
 		return pr
 	}
 	// Gitea's mergeable is false for a draft as well as for a conflict (measured on Gitea 28.4:
-	// a clean draft reads false, the same PR out of draft reads true), so only a ready PR's false,
-	// confirmed by giteaRecheck, is a conflict.
+	// a clean draft reads false, the same PR out of draft reads true).
 	switch {
-	case draft || p.recheckFailed:
+	case draft || p.unreadable:
 		pr.Mergeable = "UNKNOWN"
 	case p.Mergeable:
+		r.f.giteaConflict(repo, p, time.Now())
 		pr.Mergeable = "MERGEABLE"
-	default:
+	case r.f.giteaConflict(repo, p, time.Now()):
 		pr.Mergeable, pr.Conflict = "CONFLICTING", true
+	default:
+		pr.Mergeable = "UNKNOWN"
 	}
 	pr.ReviewDecision, pr.ChangesRequested = r.giteaReviews(repo, p.Number)
 	if isHex(p.Head.SHA) {
@@ -683,8 +735,12 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 
 // giteaReviews is the review decision from each reviewer's latest standing review, over every page.
 // Gitea's API does not say whether the branch requires an approval, so, as on Bitbucket, a PR
-// counts as reviewed only once someone approved it. A read that fails, on any page, says
-// REVIEW_REQUIRED: never ready on partial evidence.
+// counts as reviewed only once someone approved it. A read that fails, on any page, or reviews
+// left unread say REVIEW_REQUIRED: never ready on partial evidence.
+//
+// X-Total-Count counts every review, while the body leaves out other people's pending ones, so a
+// page may come back short or empty with more after it. The page size is taken as the longest
+// page seen (1 while none had any), and pages are read until that many pages cover the total.
 func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	type review struct {
 		ID        int64  `json:"id"`
@@ -696,6 +752,7 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 		} `json:"user"`
 	}
 	var rs []review
+	longest := 0
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/pulls/" + strconv.Itoa(n) + "/reviews?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
 		if err != nil {
@@ -706,9 +763,9 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 			return "REVIEW_REQUIRED", false
 		}
 		rs = append(rs, pageRs...)
-		// The reviews list sends X-Total-Count but no Link header.
+		longest = max(longest, len(pageRs))
 		total, err := strconv.Atoi(h.Get("X-Total-Count"))
-		if err != nil || len(pageRs) == 0 || len(rs) >= total {
+		if err != nil || page*max(longest, 1) >= total {
 			break
 		}
 		if page >= forgeStatusPages {
@@ -742,14 +799,13 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	return "REVIEW_REQUIRED", false
 }
 
-// giteaChecks folds the head commit's statuses (Gitea Actions report through them too). The
-// combined status endpoint answers the latest status of each context. Its state covers every
-// status, not just the page, and is the verdict; its total_count is the page's length, so the
-// pages are followed by their Link header (measured on Gitea 28.4: 56 statuses read as
-// total_count 50 and 6, X-Total-Count 56).
+// giteaChecks folds the head commit's statuses (Gitea Actions report through them too): the
+// latest status of each context, every page of them. The combined endpoint's state and
+// total_count describe the page alone (measured on Gitea 28.4: 56 statuses with the failure on
+// the second page read state "success", total_count 50, then "failure", 6), so the verdict is
+// folded from the statuses themselves, and statuses left unread keep it from being a success.
 func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 	var all []check
-	verdict := ""
 	more, broke := false, false
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/commits/" + sha + "/status?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
@@ -761,7 +817,6 @@ func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 			break
 		}
 		var cs struct {
-			State    string `json:"state"`
 			Statuses []struct {
 				Status    string `json:"status"`
 				Context   string `json:"context"`
@@ -775,9 +830,6 @@ func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 			}
 			more, broke = true, true
 			break
-		}
-		if page == 1 {
-			verdict = cs.State
 		}
 		for _, v := range cs.Statuses {
 			c := check{name: v.Context, url: v.TargetURL, state: v.Status, stamp: v.UpdatedAt}
@@ -793,7 +845,7 @@ func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 			}
 			all = append(all, c)
 		}
-		if !linkNext(h) {
+		if len(cs.Statuses) == 0 || !forgeMore(h, len(all)) {
 			break
 		}
 		if page >= forgeStatusPages {
@@ -801,22 +853,7 @@ func (r *forgeRun) giteaChecks(repo, sha string) rollup {
 			break
 		}
 	}
-	c := foldChecks(all, more, broke)
-	if len(all) == 0 {
-		return c.rollup // nothing ran
-	}
-	switch verdict {
-	case "failure", "error":
-		c.state = "failure"
-	case "pending":
-		c.state, c.pending = "pending", true
-	case "success", "warning":
-		c.state, c.pending = "success", false
-	}
-	if c.state != "failure" {
-		c.failing = nil
-	}
-	return c.rollup
+	return foldChecks(all, more, broke).rollup
 }
 
 // --- shared rollup -----------------------------------------------------------------------------
@@ -849,7 +886,8 @@ func digestOf(parts []string) string {
 
 // foldChecks is rollupPages for the forges' job and status lists: the same three words, failing
 // checks by name, pending and a digest of every status folded. more says statuses were left
-// unread; broke that a later page failed rather than the bound being reached.
+// unread, which keeps the verdict from being a success; broke that a later page failed rather
+// than the bound being reached.
 func foldChecks(all []check, more, broke bool) folded {
 	var failed, passed, pending bool
 	var failing []Check
@@ -886,3 +924,14 @@ func foldChecks(all []check, more, broke bool) folded {
 	}
 	return folded{rollup: r, parts: parts}
 }
+
+// partialHold is a fetch error that holds the host off after some keys were answered: done names
+// them (answered with the fetch's map, absent meaning no PR), and the cache stores those before it
+// holds, so a host that rate-limits at the same point of every refresh still moves forward.
+type partialHold struct {
+	err  error
+	done map[Key]bool
+}
+
+func (p *partialHold) Error() string { return p.err.Error() }
+func (p *partialHold) Unwrap() error { return p.err }

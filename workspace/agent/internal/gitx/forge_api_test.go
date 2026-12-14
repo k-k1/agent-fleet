@@ -14,6 +14,9 @@ func TestForgeRepoOf(t *testing.T) {
 	if err := secrets.Update(func(s *secrets.Data) error {
 		s.Git["code.example.org:3000"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: "https://code.example.org:3000/gitea", Token: "fake-pat"}
 		s.Git["vcs.example.net"] = secrets.GitEntry{Kind: ForgeGitLab, BaseURL: "https://vcs.example.net", Token: "fake-pat"}
+		s.Git["plus.example"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: "https://plus.example/team+git", Token: "fake-pat"}
+		// Stored before the checks that refuse it: an encoded slash in a base is matched by nothing.
+		s.Git["enc.example"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: "https://enc.example/a%2Fb", Token: "fake-pat"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -42,6 +45,8 @@ func TestForgeRepoOf(t *testing.T) {
 		{"https://vcs.example.net/g%2Fx/r.git", "", "", ""},
 		{"https://vcs.example.net/g/%2E%2E/r.git", "", "", ""},
 		{"https://vcs.example.net:8443/g/r.git", "", "", ""},
+		{"https://plus.example/team+git/o/r.git", "gitea", "plus.example", "o/r"},
+		{"https://enc.example/a%2Fb/o/r.git", "", "", ""},
 	}
 	for _, c := range cases {
 		k, h, r := ForgeRepoOf(c.origin)

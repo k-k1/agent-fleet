@@ -54,8 +54,11 @@ describe("sessionLinks", () => {
     expect(forgePRURL("https://gt.example/a%2fb/o/r/pulls/3", "gitea")).toBeNull();
     expect(forgePRURL("https://gt.example/a%5Cb/o/r/pulls/3", "gitea")).toBeNull();
     expect(forgePRURL("https://gt.example/a%2Eb/o/r/pulls/3", "gitea")).toBeNull();
-    // URL resolves an encoded dot-dot segment itself: the link is the resolved path.
-    expect(forgePRURL("https://gt.example/x/%2E%2E/o/r/pulls/3", "gitea")).toBe("https://gt.example/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/x/%2E%2E/o/r/pulls/3", "gitea")).toBeNull();
+    expect(forgePRURL("https://gt.example/x\\..\\o/r/pulls/3", "gitea")).toBeNull();
+    // Every base path the connection accepts (gitx.ValidForgeBasePath) is kept.
+    expect(forgePRURL("https://gt.example/team+git/o/r/pulls/3", "gitea")).toBe("https://gt.example/team+git/o/r/pulls/3");
+    expect(forgePRURL("https://gt.example/a~b!c$d&e'f(g)h*i,j;k=l:m@n/o/r/pulls/3", "gitea")).toBe("https://gt.example/a~b!c$d&e'f(g)h*i,j;k=l:m@n/o/r/pulls/3");
     // A row's PR: by provider when the Agent named one, else by host.
     expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3", provider: "gitea" })).toBe("https://gt.example/o/r/pulls/3");
     expect(rowPRURL({ url: "https://gt.example/o/r/pulls/3" })).toBeNull();

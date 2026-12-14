@@ -77,10 +77,10 @@ export function safePRURL(url: string): string | null {
  * an https URL with no userinfo whose path is exactly a PR page of that kind
  * (…/<group…>/<project>/-/merge_requests/<n> on GitLab, …/<owner>/<repo>/pulls/<n> on Gitea,
  * under any sub-path), rebuilt from its parts so a query or a fragment never rides along. */
-// One path segment: a base path may hold any character the browser percent-encodes (a space, a
-// non-ASCII name), but never an encoded slash, backslash or dot, which a server may decode into
+// One path segment, the set gitx.ValidForgeBasePath accepts for a base path: URL path characters
+// and percent-escapes, never an encoded slash, backslash or dot, which a server may decode into
 // another path than the one checked here.
-const FORGE_SEG = String.raw`(?:[A-Za-z0-9_.-]|%(?![2][Ff]|[5][Cc]|[2][Ee])[0-9A-Fa-f]{2})+`;
+const FORGE_SEG = String.raw`(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+`;
 const FORGE_PR_PATHS: Record<string, RegExp> = {
   gitlab: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/-\/merge_requests\/[1-9][0-9]*$`),
   gitea: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/pulls\/[1-9][0-9]*$`),
@@ -89,6 +89,9 @@ const FORGE_PR_PATHS: Record<string, RegExp> = {
 export function forgePRURL(url: string, provider: string): string | null {
   const path = Object.hasOwn(FORGE_PR_PATHS, provider) ? FORGE_PR_PATHS[provider] : undefined;
   if (!path) return null;
+  // Refused before URL resolves them: it turns an encoded dot segment or a backslash into a
+  // path of its own, which would pass the check below as another page than the Agent sent.
+  if (/%2[ef]|%5c|\\/i.test(url)) return null;
   try {
     const u = new URL(url);
     if (u.protocol !== "https:" || u.username || u.password) return null;

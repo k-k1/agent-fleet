@@ -6,6 +6,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -29,7 +30,7 @@ func TestAnnotateLinksAsksEachForgeHostItsOwnRows(t *testing.T) {
 	old := lookupForgePRs
 	t.Cleanup(func() { lookupForgePRs = old })
 	asked := map[string][]branchpr.Key{}
-	lookupForgePRs = func(host string, keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+	lookupForgePRs = func(host, _ string, keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
 		asked[host] = append(asked[host], keys...)
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
@@ -67,15 +68,30 @@ func TestPRLinkKeyIgnoresForgePRs(t *testing.T) {
 	}
 }
 
-// A forge connection saved or removed reclassifies every origin and starts every host on a new PR
-// cache, so neither answers nor a hold read under the old base URL or token outlive it.
+// A forge connection saved or removed reclassifies every origin and starts that host, and only
+// that host, on a new PR cache: neither answers nor a hold read under the old base URL or token
+// outlive it, and another host keeps its own.
 func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
 	resetOriginCache(t)
 	t.Cleanup(gitx.ForgeKindsChanged)
+	connect := func(host, base, token string) {
+		t.Helper()
+		if err := secrets.Update(func(s *secrets.Data) error {
+			s.Git[host] = secrets.GitEntry{Kind: gitx.ForgeGitea, BaseURL: base, Token: token}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		gitx.ForgeKindsChanged()
+	}
+	connect("a.example", "https://a.example/old", "pat-a")
+	connect("b.example", "https://b.example", "pat-b")
 	reads := 0
 	originsOf = func(dirs []string) map[string]string {
 		reads++
-		return map[string]string{"/w": "https://github.com/o/r.git"}
+		return map[string]string{"/w": "https://a.example/old/o/r.git"}
 	}
 	now := time.Now()
 	warmOrigins([]string{"/w"}, now)
@@ -83,19 +99,36 @@ func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
 	if reads != 1 {
 		t.Fatalf("read the origin %d times before a change, want 1", reads)
 	}
-	c := forgePRCache("Forge.example")
-	if forgePRCache("forge.example") != c {
+	old, _ := freshOrigin("/w", now)
+	if old.repo != "o/r" || old.fp == "" {
+		t.Fatalf("origin = %+v", old)
+	}
+	ca := forgePRCache("A.example", old.fp)
+	if forgePRCache("a.example", old.fp) != ca {
 		t.Fatal("one host, two caches")
 	}
-	gitx.ForgeKindsChanged()
+	// Another host's change keeps a.example's cache and whatever it holds.
+	connect("b.example", "https://b.example", "pat-b2")
+	if gitx.ForgeFingerprint("a.example") != old.fp || forgePRCache("a.example", old.fp) != ca {
+		t.Fatal("b.example's change replaced a.example's cache")
+	}
+	// a.example moves to /new: the row matched under /old gets no answer until it is matched again,
+	// and the host starts on a new cache.
+	connect("a.example", "https://a.example/new", "pat-a")
+	if got := lookupForgePRs("a.example", old.fp, []branchpr.Key{{Repo: "o/r", Branch: "f"}}, now); got != nil {
+		t.Fatalf("a row matched under the old connection got %v", got)
+	}
+	if _, err := forgeSite("a.example", old.fp); err == nil {
+		t.Fatal("the old cache may still read the new connection")
+	}
+	if forgePRCache("a.example", gitx.ForgeFingerprint("a.example")) == ca {
+		t.Fatal("the host kept its cache across its connection change")
+	}
 	if _, ok := freshOrigin("/w", now); ok {
 		t.Fatal("an origin classified before the change is still fresh")
 	}
 	warmOrigins([]string{"/w"}, now)
-	if reads != 2 {
-		t.Fatalf("read the origin %d times after a change, want 2", reads)
-	}
-	if forgePRCache("forge.example") == c {
-		t.Fatal("the host kept its cache across a connection change")
+	if o, _ := freshOrigin("/w", now); reads != 2 || o.repo != "" {
+		t.Fatalf("after the change: %d reads, origin %+v; /old is no longer the forge's", reads, o)
 	}
 }

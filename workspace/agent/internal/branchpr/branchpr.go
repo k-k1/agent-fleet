@@ -444,6 +444,18 @@ func (c *Cache) refresh(due []Key) {
 			}
 		}
 		if err != nil {
+			// A forge that held off partway answered some keys first: keep those (forge.go).
+			var part *partialHold
+			if errors.As(err, &part) {
+				c.mu.Lock()
+				for _, k := range batch {
+					if e := c.entries[k]; e != nil && part.done[k] {
+						e.retryAt = time.Time{}
+						c.storeLocked(k, e, got[k], started)
+					}
+				}
+				c.mu.Unlock()
+			}
 			hold, why = wait, err.Error()
 			return
 		}

@@ -118,12 +118,15 @@ type originRepo struct {
 	provider string // "github", "bitbucket", or a forge's kind ("gitlab", "gitea")
 	repo     string // "owner/name"; on a forge the path under its base URL
 	host     string // a forge's credential host, "" for github.com and bitbucket.org
+	fp       string // the forge connection's gitx.ForgeFingerprint when the origin was matched
 }
 
-// bucket names the cache that answers o's PRs: one per provider, and one per forge host.
+// bucket names the cache that answers o's PRs: one per provider, and one per forge host and
+// connection state, so rows matched under a connection since replaced are never given the new
+// one's answers.
 func (o originRepo) bucket() string {
 	if o.host != "" {
-		return "forge:" + o.host
+		return "forge:" + o.host + "|" + o.fp
 	}
 	return o.provider
 }
@@ -196,8 +199,8 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{provider: "github", repo: r}
 			} else if r := gitx.BitbucketRepoOf(origin); r != "" {
 				repo = originRepo{provider: "bitbucket", repo: r}
-			} else if kind, host, r := gitx.ForgeRepoOf(origin); r != "" {
-				repo = originRepo{provider: kind, repo: r, host: host}
+			} else if kind, host, r, fp := gitx.ForgeOriginOf(origin); r != "" {
+				repo = originRepo{provider: kind, repo: r, host: host, fp: fp}
 			}
 		}
 		// A batch that stalled on another directory's git can finish after a newer request
@@ -278,8 +281,9 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		prs["bitbucket"] = lookupBitbucketPRs(k, now)
 	}
 	for b, k := range ask {
-		if host, ok := strings.CutPrefix(b, "forge:"); ok {
-			prs[b] = lookupForgePRs(host, k, now)
+		if site, ok := strings.CutPrefix(b, "forge:"); ok {
+			host, fp, _ := strings.Cut(site, "|")
+			prs[b] = lookupForgePRs(host, fp, k, now)
 		}
 	}
 	var ports map[string][]int

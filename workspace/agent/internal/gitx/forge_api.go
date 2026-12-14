@@ -20,42 +20,52 @@ import (
 // to the base URL, so a forge served under a sub-path still yields "group/sub/proj"; an origin on
 // the forge's host but outside its sub-path is not the forge's.
 func ForgeRepoOf(origin string) (kind, host, repo string) {
+	kind, host, repo, _ = ForgeOriginOf(origin)
+	return kind, host, repo
+}
+
+// ForgeOriginOf is ForgeRepoOf with the fingerprint (ForgeFingerprint) of the connection the
+// origin was matched against, read in the same lookup, so a caller can tell answers read under
+// another connection from this one's.
+func ForgeOriginOf(origin string) (kind, host, repo, fp string) {
 	u, err := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	hostport := strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
 	site := forgeSiteOf(hostport)
 	if site.kind == "" {
-		return "", "", ""
+		return "", "", "", ""
+	}
+	b, err := url.Parse(site.base)
+	if err != nil || !ValidForgeBasePath(b.EscapedPath()) {
+		return "", "", "", ""
 	}
 	// The escaped path, so an encoded slash or dot never turns into a path segment.
 	path := strings.TrimPrefix(u.EscapedPath(), "/")
-	if b, err := url.Parse(site.base); err == nil {
-		if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
-			var ok bool
-			if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
-				return "", "", ""
-			}
+	if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
+		var ok bool
+		if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
+			return "", "", "", ""
 		}
-	} else {
-		return "", "", ""
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	if !ValidForgeRepo(site.kind, path) {
-		return "", "", ""
+		return "", "", "", ""
 	}
-	return site.kind, hostport, path
+	return site.kind, hostport, path, site.fp
 }
 
 // ForgeConn is one connected forge as an API caller needs it. Authorize puts the token on a
 // request; the token itself is not exposed.
 type ForgeConn struct {
-	Kind    string
-	BaseURL string // web base, sub-path included, no trailing slash
-	APIBase string // BaseURL + /api/v4 (GitLab) or /api/v1 (Gitea / Forgejo)
-	Client  *http.Client
-	entry   secrets.GitEntry
+	// Fingerprint is ForgeFingerprint of the connection as this ForgeConn read it.
+	Fingerprint string
+	Kind        string
+	BaseURL     string // web base, sub-path included, no trailing slash
+	APIBase     string // BaseURL + /api/v4 (GitLab) or /api/v1 (Gitea / Forgejo)
+	Client      *http.Client
+	entry       secrets.GitEntry
 }
 
 // Authorize sets the connection's credential and the JSON Accept header on req. Call it only on
@@ -78,7 +88,7 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
-	return ForgeConn{Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, entry: e}, nil
+	return ForgeConn{Fingerprint: forgeFingerprint(e), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, entry: e}, nil
 }
 
 // forgeAPITimeout bounds one call of a background reader (session rows, watches).
