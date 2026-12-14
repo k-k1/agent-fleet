@@ -240,6 +240,9 @@ type Cache struct {
 	// Label names the provider in the log lines of a hold ("github", "bitbucket").
 	Label string
 
+	// creds holds the Token and Renew calls a FetchSince waits on.
+	creds flights[string]
+
 	mu        sync.Mutex
 	entries   map[Key]*entry
 	inflight  bool
@@ -659,7 +662,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	if now.Before(hold) {
 		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
 	}
-	token, err := await(ctx, c.Token)
+	token, err := c.creds.await(ctx, "token", c.Token)
 	if ctx.Err() != nil {
 		return nil, errTooLate(ctx)
 	}
@@ -673,24 +676,28 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	got, failed, _, err := c.fetch(ctx, token, keys)
 	if errors.Is(err, errUnauthorized) && c.Renew != nil {
 		rejected := token
-		nt, rerr := await(ctx, func() (string, error) { return c.Renew(rejected) })
+		nt, rerr := c.creds.await(ctx, "renew:"+rejected, func() (string, error) { return c.Renew(rejected) })
 		if rerr == nil && nt != "" && nt != token {
 			started = time.Now()
 			got, failed, _, err = c.fetch(ctx, nt, keys)
 		}
 	}
-	// Checked whatever fetch returned: a forge or Bitbucket read cut short in its follow-up calls
-	// still answers the PR, with its checks and conflict state unread, and must not be stored.
-	if ctx.Err() != nil {
-		return nil, errTooLate(ctx)
-	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		return nil, err
 	}
-	now = time.Now()
 	out := map[Key]*PR{}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Asked under the lock, so the wait for it counts too. And asked although fetch succeeded: a
+	// forge or Bitbucket read cut short in its follow-up calls still answers the PR, with its
+	// checks and conflict state unread, and must not be stored.
+	if ctx.Err() != nil {
+		return nil, errTooLate(ctx)
+	}
+	now = time.Now()
 	var answered []Key
 	for _, k := range keys {
 		if !failed[k] {
@@ -729,27 +736,6 @@ func (c *Cache) markWatchedLocked(keys []Key, now time.Time) {
 	for _, k := range keys {
 		k.Repo = strings.ToLower(k.Repo)
 		c.watched[k] = now
-	}
-}
-
-// await runs f and stops waiting for it when ctx ends. f itself is not cancelled: Token and
-// Renew may renew a credential, and a renewal cut off after the provider spent the refresh token
-// loses the connection.
-func await(ctx context.Context, f func() (string, error)) (string, error) {
-	type result struct {
-		v   string
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		v, err := f()
-		done <- result{v, err}
-	}()
-	select {
-	case r := <-done:
-		return r.v, r.err
-	case <-ctx.Done():
-		return "", ctx.Err()
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 func TestWatchSubscribeEndsAtItsDeadline(t *testing.T) {
 	newWatchFixture(t)
 	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	var asked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
 		// Lets go on its own, so a request without the caller's context fails instead of hanging.
 		select {
 		case <-r.Context().Done():
@@ -39,7 +42,7 @@ func TestWatchSubscribeEndsAtItsDeadline(t *testing.T) {
 	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
 
 	// The request's own deadline is the nearer one, so the handler's 30 s is not waited out.
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req := httptest.NewRequest("POST", "/sessions/a/watches",
 		strings.NewReader(`{"source":"bitbucket","ref":"w/r#4","types":["pr.merged"]}`)).WithContext(ctx)
@@ -52,7 +55,10 @@ func TestWatchSubscribeEndsAtItsDeadline(t *testing.T) {
 	if rec.Code != http.StatusBadGateway || !strings.Contains(string(body), "did not answer in time") {
 		t.Fatalf("subscribe: %d %s", rec.Code, body)
 	}
-	if took > 5*time.Second {
+	if asked.Load() == 0 {
+		t.Fatal("the deadline passed before the provider was asked")
+	}
+	if took > 8*time.Second {
 		t.Fatalf("subscribe returned after %s, past its deadline", took)
 	}
 	if held := e.List("a"); len(held) != 0 {

@@ -25,7 +25,7 @@ func holdUntilAbandoned(w http.ResponseWriter, r *http.Request, gone chan<- stru
 		case gone <- struct{}{}:
 		default:
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		w.WriteHeader(http.StatusInternalServerError)
 	}
 }
@@ -59,16 +59,20 @@ func TestFetchSinceGivesTheRequestUpAtItsDeadline(t *testing.T) {
 		"gitea":  forge("gitea"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			gone := make(chan struct{}, 1)
+			var asked atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
 				holdUntilAbandoned(w, r, gone)
 			}))
 			defer srv.Close()
 			c := newCache(srv.URL, srv.Client())
 			k := Key{Repo: "o/r", Number: 4}
-			got, err := fetchWithin(t, c, k, 100*time.Millisecond)
-			if !errors.Is(err, context.DeadlineExceeded) || got != nil {
-				t.Fatalf("FetchSince = %v, %v; want the deadline", got, err)
+			// Long enough for the request to reach the server on a loaded host.
+			got, err := fetchWithin(t, c, k, 2*time.Second)
+			if !errors.Is(err, context.DeadlineExceeded) || got != nil || asked.Load() == 0 {
+				t.Fatalf("FetchSince = %v, %v, asked %d; want the deadline on a request out", got, err, asked.Load())
 			}
 			select {
 			case <-gone:
@@ -110,9 +114,9 @@ func TestFetchSinceCutInAFollowUpCallKeepsNothing(t *testing.T) {
 	c.Endpoint = srv.URL
 	k := Key{Repo: "o/r", Number: 4}
 
-	got, err := fetchWithin(t, c, k, 500*time.Millisecond)
-	if !errors.Is(err, context.DeadlineExceeded) || got != nil {
-		t.Fatalf("FetchSince = %v, %v; want the deadline", got, err)
+	got, err := fetchWithin(t, c, k, 2*time.Second)
+	if !errors.Is(err, context.DeadlineExceeded) || got != nil || conflicts.Load() != 1 {
+		t.Fatalf("FetchSince = %v, %v, conflict calls=%d; want the deadline in the conflict call", got, err, conflicts.Load())
 	}
 	if kept := c.Peek([]Key{k}); len(kept) != 0 {
 		t.Fatalf("stored %+v from a read cut off", kept[k])
@@ -167,5 +171,78 @@ func TestFetchSinceStopsWaitingForTheCredentialAtItsDeadline(t *testing.T) {
 				t.Fatal("the credential call did not finish")
 			}
 		})
+	}
+}
+
+// The wait for the cache's lock counts toward the deadline: an answer in hand when ctx ends
+// there is not stored.
+func TestFetchSinceEndedWhileWaitingForTheCacheStoresNothing(t *testing.T) {
+	c := newTestCache("http://unused", "tok")
+	k := Key{Repo: "o/r", Number: 4}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.fetch = func(context.Context, string, []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		c.mu.Lock()
+		go func() {
+			time.Sleep(100 * time.Millisecond) // FetchSince is at the lock by now
+			cancel()
+			c.mu.Unlock()
+		}()
+		return map[Key]*PR{k: {Number: 4, State: "open"}}, nil, 0, nil
+	}
+	got, err := c.FetchSince(ctx, []Key{k}, time.Time{})
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("FetchSince = %v, %v; want the cancellation", got, err)
+	}
+	if kept := c.Peek([]Key{k}); len(kept) != 0 {
+		t.Fatalf("stored %+v after ctx ended", kept[k])
+	}
+}
+
+// A forge reads its connection once more inside the fetch; that wait ends with ctx as well.
+func TestFetchSinceStopsWaitingForTheForgeConnectionAtItsDeadline(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	var reads atomic.Int32
+	c := NewForge("forge.example", func() (ForgeSite, error) {
+		if reads.Add(1) > 1 { // the first is the "connected" look, the second the fetch's own
+			<-release
+		}
+		return ForgeSite{Kind: "gitea"}, nil
+	})
+	result := make(chan error, 1)
+	go func() {
+		_, err := fetchWithin(t, c, Key{Repo: "o/r", Number: 4}, 500*time.Millisecond)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) || reads.Load() != 2 {
+			t.Fatalf("FetchSince = %v, reads=%d; want the deadline in the second read", err, reads.Load())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("FetchSince waited for the connection past its deadline")
+	}
+}
+
+// Reads that give up on a credential call that hangs share it: a store that stays locked does
+// not gather one waiting call per read.
+func TestFetchSinceSharesOneHangingCredentialCall(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	var calls atomic.Int32
+	c := newTestCache("http://unused", "tok")
+	c.Token = func() (string, error) {
+		calls.Add(1)
+		<-release
+		return "tok", nil
+	}
+	for range 4 {
+		if _, err := fetchWithin(t, c, Key{Repo: "o/r", Number: 4}, 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("FetchSince = %v; want the deadline", err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d credential calls are waiting, want 1", n)
 	}
 }
