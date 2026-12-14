@@ -599,8 +599,12 @@ func SyncForgeCAFiles() {
 var forgeKinds struct {
 	sync.Mutex
 	loaded bool
-	m      map[string]string // host[:port] -> kind
+	m      map[string]forgeSite // host[:port] -> what is connected there
 }
+
+// forgeSite is the part of a forge connection that names it: no token, so the cache holds
+// nothing secret between store reads.
+type forgeSite struct{ kind, base string }
 
 // forgeKindsReset makes the next lookup reread the store; called whenever a forge connection
 // is saved or removed in this process (the only writer of forge entries).
@@ -614,18 +618,21 @@ func forgeKindsReset() {
 func ForgeKindsChanged() { forgeKindsReset() }
 
 // forgeKindOf is the recorded kind of the forge connected at hostport, "" when none.
-func forgeKindOf(hostport string) string {
+func forgeKindOf(hostport string) string { return forgeSiteOf(hostport).kind }
+
+// forgeSiteOf is the forge connected at hostport, zero when none.
+func forgeSiteOf(hostport string) forgeSite {
 	forgeKinds.Lock()
 	defer forgeKinds.Unlock()
 	if !forgeKinds.loaded {
 		s, err := secrets.Load()
 		if err != nil {
-			return "" // try again next time: a store held by a writer is not "no forges"
+			return forgeSite{} // try again next time: a store held by a writer is not "no forges"
 		}
-		m := map[string]string{}
+		m := map[string]forgeSite{}
 		for h, e := range s.Git {
-			if e.Kind != "" {
-				m[strings.ToLower(h)] = e.Kind
+			if e.Kind != "" && e.BaseURL != "" {
+				m[strings.ToLower(h)] = forgeSite{kind: e.Kind, base: e.BaseURL}
 			}
 		}
 		forgeKinds.m, forgeKinds.loaded = m, true

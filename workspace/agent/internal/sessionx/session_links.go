@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
+	"strings"
 	"sync"
 	"time"
 
@@ -114,8 +115,17 @@ func renewBitbucketAuth(rejected string) (string, error) {
 
 // originRepo is a working copy's repository on a host whose PRs a row can show.
 type originRepo struct {
-	provider string // "github" or "bitbucket"
-	repo     string // "owner/name"
+	provider string // "github", "bitbucket", or a forge's kind ("gitlab", "gitea")
+	repo     string // "owner/name"; on a forge the path under its base URL
+	host     string // a forge's credential host, "" for github.com and bitbucket.org
+}
+
+// bucket names the cache that answers o's PRs: one per provider, and one per forge host.
+func (o originRepo) bucket() string {
+	if o.host != "" {
+		return "forge:" + o.host
+	}
+	return o.provider
 }
 
 type originEntry struct {
@@ -128,8 +138,8 @@ var (
 	originCache = map[string]originEntry{}
 )
 
-// cachedOriginRepo returns dir's github.com or bitbucket.org repository, zero for any other
-// origin or none.
+// cachedOriginRepo returns dir's repository on github.com, bitbucket.org or a connected forge,
+// zero for any other origin or none.
 func cachedOriginRepo(dir string, now time.Time) originRepo {
 	if repo, ok := freshOrigin(dir, now); ok {
 		return repo
@@ -179,9 +189,11 @@ func warmOrigins(dirs []string, now time.Time) {
 		var repo originRepo
 		if origin, ok := origins[d]; ok {
 			if r := gitx.GitHubRepoOf(origin); r != "" {
-				repo = originRepo{"github", r}
+				repo = originRepo{provider: "github", repo: r}
 			} else if r := gitx.BitbucketRepoOf(origin); r != "" {
-				repo = originRepo{"bitbucket", r}
+				repo = originRepo{provider: "bitbucket", repo: r}
+			} else if kind, host, r := gitx.ForgeRepoOf(origin); r != "" {
+				repo = originRepo{provider: kind, repo: r, host: host}
 			}
 		}
 		// A batch that stalled on another directory's git can finish after a newer request
@@ -224,7 +236,7 @@ func linkBranch(s *session.Session, dirBranch map[string]string) string {
 // which the copy is no longer on. Only an unread working copy falls back to the start branch.
 func annotateLinks(sessions []session.Session, dirBranch map[string]string, now time.Time) {
 	keys := make([]branchpr.Key, len(sessions))
-	provider := make([]string, len(sessions))
+	provider := make([]string, len(sessions)) // the cache bucket (originRepo.bucket)
 	ask := map[string][]branchpr.Key{}
 	dirs := make([]string, 0, len(sessions))
 	for i := range sessions {
@@ -243,10 +255,15 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		if o.repo == "" {
 			continue
 		}
-		keys[i], provider[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.provider
-		ask[o.provider] = append(ask[o.provider], keys[i])
+		keys[i], provider[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.bucket()
+		ask[provider[i]] = append(ask[provider[i]], keys[i])
 	}
 	for i := range sessions {
+		// The PR feedback watch reads GitHub and Bitbucket only; a forge row asks it nothing.
+		if strings.HasPrefix(provider[i], "forge:") {
+			rememberBranchAsk(sessions[i].Name, "", branchpr.Key{})
+			continue
+		}
 		rememberBranchAsk(sessions[i].Name, provider[i], keys[i])
 	}
 	prs := map[string]map[branchpr.Key]*branchpr.PR{}
@@ -255,6 +272,11 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	}
 	if k := ask["bitbucket"]; len(k) > 0 {
 		prs["bitbucket"] = lookupBitbucketPRs(k, now)
+	}
+	for b, k := range ask {
+		if host, ok := strings.CutPrefix(b, "forge:"); ok {
+			prs[b] = lookupForgePRs(host, k, now)
+		}
 	}
 	var ports map[string][]int
 	for i := range sessions {

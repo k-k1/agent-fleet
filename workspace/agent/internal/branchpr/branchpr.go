@@ -8,9 +8,10 @@
 // single GraphQL call. A row whose answer has not arrived yet simply shows no PR until a later
 // poll.
 //
-// github.com (New, one GraphQL call per batch) and bitbucket.org (NewBitbucket, one REST call
-// per repository): the Connections credentials, the hosts the work-item inbox serves. Each
-// provider is its own Cache. Any other host, and a provider with no connection, shows nothing.
+// github.com (New, one GraphQL call per batch), bitbucket.org (NewBitbucket, one REST call per
+// repository) and each connected GitLab or Gitea / Forgejo host (NewForge, forge.go): the
+// Connections credentials. Each provider, and each forge host, is its own Cache. Any other host,
+// and a provider with no connection, shows nothing.
 package branchpr
 
 import (
@@ -40,6 +41,10 @@ type PR struct {
 	Draft  bool   `json:"draft,omitempty"`
 	URL    string `json:"url"`
 	Checks string `json:"checks,omitempty"`
+	// Provider is set for a forge's PR only ("gitlab", "gitea"): its URL is on a host the member
+	// connected, which the Console cannot tell from the URL alone. github.com and bitbucket.org
+	// PRs leave it empty and are told by their host.
+	Provider string `json:"provider,omitempty"`
 	// Title and Closes are read for the session's links (the Jira keys a title names, the GitHub
 	// issues a PR closes, as "owner/repo#N") and never leave the Agent: the row does not draw them.
 	Title  string   `json:"-"`
