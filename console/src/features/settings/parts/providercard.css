@@ -327,7 +327,7 @@
    monogram; without a fill the badge was an empty square. */
 .p-badge.pb-internal { background: #9aa3ad; }
 
-/* GitLab and Gitea / Forgejo: monograms on each project's own colour, both light enough for
+/* GitLab and Gitea / Forgejo: marks on each project's own colour, both light enough for
    the near-black label. The add card covers either, so it takes the neutral fill. */
 .p-badge.pb-gitlab { background: #fc6d26; }
 .p-badge.pb-gitea { background: #609926; }
