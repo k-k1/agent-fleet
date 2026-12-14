@@ -211,7 +211,7 @@ func runFakeAgy(argv []string) {
 		case "result-exit":
 			answer("bye")
 			result("SUCCESS", "bye", "")
-			time.Sleep(300 * time.Millisecond) // room for the next turn to be committed to it
+			time.Sleep(300 * time.Millisecond) // a test sending a next turn to this child uses result-exit-gated
 			os.Exit(1)
 		case "result-exit-gated":
 			answer("bye")
@@ -305,6 +305,30 @@ func newFakeStreamNamed(t *testing.T, name string) *fakeStream {
 		}
 	})
 	return f
+}
+
+// failSecondWrite makes the second prompt's write fail: it lets the child of a result-exit-gated
+// turn exit only once that second turn is committed to it, then runs then (when not nil) before
+// the write. An exit on the child's own clock would race the commit: a later commit spawns a
+// replacement, and the hook then waits for an exit that never comes.
+func (f *fakeStream) failSecondWrite(t *testing.T, then func()) {
+	calls := 0
+	f.h.beforeWrite = func() {
+		f.h.mu.Lock()
+		calls++
+		n, c := calls, f.h.sending
+		f.h.mu.Unlock()
+		if n != 2 || c == nil {
+			return
+		}
+		if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		<-c.exited
+		if then != nil {
+			then()
+		}
+	}
 }
 
 // spawns is the --conversation each spawn was given, in order ("" for a fresh one).
@@ -1152,18 +1176,7 @@ func TestStreamChildGroupEndsWithIt(t *testing.T) {
 // read: the prompt goes to a new child once, and the handle stays up.
 func TestStreamPromptToAnExitedChildIsRetried(t *testing.T) {
 	f := newFakeStream(t)
-	// The second turn is committed to the first child while it is still up; its write then
-	// waits until that child has exited.
-	calls := 0
-	f.h.beforeWrite = func() {
-		f.h.mu.Lock()
-		calls++
-		n, c := calls, f.h.sending
-		f.h.mu.Unlock()
-		if n == 2 && c != nil {
-			<-c.exited
-		}
-	}
+	f.failSecondWrite(t, nil)
 	firstAnswered := make(chan struct{})
 	f.h.beforeLand = func() {
 		select {
@@ -1172,7 +1185,7 @@ func TestStreamPromptToAnExitedChildIsRetried(t *testing.T) {
 			close(firstAnswered)
 		}
 	}
-	send(t, f.h, "result-exit")
+	send(t, f.h, "result-exit-gated")
 	waitChan(t, firstAnswered, "the first answer")
 	send(t, f.h, "hello")
 	if st := settled(t, f.h); st != agents.TurnCompleted {
@@ -1481,16 +1494,7 @@ func TestStreamWaitidRefusedLater(t *testing.T) {
 // cancelled and the new child never reads it.
 func TestStreamStopDuringTheRetry(t *testing.T) {
 	f := newFakeStream(t)
-	calls := 0
-	f.h.beforeWrite = func() {
-		f.h.mu.Lock()
-		calls++
-		n, c := calls, f.h.sending
-		f.h.mu.Unlock()
-		if n == 2 && c != nil {
-			<-c.exited
-		}
-	}
+	f.failSecondWrite(t, nil)
 	respawn := make(chan struct{})
 	release := make(chan struct{})
 	t.Cleanup(func() {
@@ -1518,7 +1522,7 @@ func TestStreamStopDuringTheRetry(t *testing.T) {
 			close(firstAnswered)
 		}
 	}
-	send(t, f.h, "result-exit")
+	send(t, f.h, "result-exit-gated")
 	waitChan(t, firstAnswered, "the first answer")
 	send(t, f.h, "hello")
 	waitChan(t, respawn, "the replacement spawn")
@@ -1531,7 +1535,7 @@ func TestStreamStopDuringTheRetry(t *testing.T) {
 		t.Fatalf("retried turn = %s, want cancelled", st)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit" {
+	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit-gated" {
 		t.Fatalf("turns read = %q, want the stopped prompt never read", got)
 	}
 }
@@ -1641,19 +1645,13 @@ func TestStreamResumeWaitsForARetiringChild(t *testing.T) {
 // the prompt: it was never delivered, so it is cancelled and not retried on a new child.
 func TestStreamStopBeforeAFailedWrite(t *testing.T) {
 	f := newFakeStream(t)
-	calls := 0
-	f.h.beforeWrite = func() {
-		f.h.mu.Lock()
-		calls++
-		n, c := calls, f.h.sending
-		f.h.mu.Unlock()
-		if n == 2 && c != nil {
-			<-c.exited
-			if res, _ := f.h.Interrupt(agents.InterruptOpts{}); res.Stop != agents.StopFirst {
-				t.Errorf("stop = %+v", res)
-			}
+	var writes atomic.Int32
+	f.failSecondWrite(t, func() {
+		writes.Add(1)
+		if res, _ := f.h.Interrupt(agents.InterruptOpts{}); res.Stop != agents.StopFirst {
+			t.Errorf("stop = %+v", res)
 		}
-	}
+	})
 	firstAnswered := make(chan struct{})
 	f.h.beforeLand = func() {
 		select {
@@ -1662,21 +1660,21 @@ func TestStreamStopBeforeAFailedWrite(t *testing.T) {
 			close(firstAnswered)
 		}
 	}
-	send(t, f.h, "result-exit")
+	send(t, f.h, "result-exit-gated")
 	waitChan(t, firstAnswered, "the first answer")
 	send(t, f.h, "hello")
 	waitFor(t, "the prompt to land", func() bool {
-		f.h.mu.Lock()
-		n := calls
-		f.h.mu.Unlock()
-		return n >= 2 && settledNow(f.h)
+		return writes.Load() == 1 && settledNow(f.h)
 	})
 	if st := f.h.TurnState(); st != agents.TurnCancelled {
 		t.Fatalf("stopped prompt = %s, want cancelled", st)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit" {
+	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit-gated" {
 		t.Fatalf("turns read = %q, want the stopped prompt never read", got)
+	}
+	if got := f.spawns(); len(got) != 1 {
+		t.Fatalf("spawns = %q, want no replacement child for the stopped prompt", got)
 	}
 }
 
@@ -1761,21 +1759,7 @@ func TestStreamStopWhileWaitingForTheOldChild(t *testing.T) {
 // never delivered, and after Resume it reaches a child once.
 func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 	f := newFakeStreamNamed(t, fmt.Sprintf("agy-held-%d", time.Now().UnixNano()))
-	calls := 0
-	f.h.beforeWrite = func() {
-		f.h.mu.Lock()
-		calls++
-		n, c := calls, f.h.sending
-		f.h.mu.Unlock()
-		if n == 2 && c != nil {
-			// The old child exits only now, after Commit claimed the held file, so the replacement
-			// is always the retry's and never an ensureChild before Commit.
-			if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
-				t.Error(err)
-			}
-			<-c.exited
-		}
-	}
+	f.failSecondWrite(t, nil)
 	respawn := make(chan struct{})
 	release := make(chan struct{})
 	t.Cleanup(func() {
