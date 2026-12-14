@@ -76,3 +76,11 @@ Claude Desktop と Codex Desktop は、Windows OpenSSH と Systems Manager の�
 リモートのログインシェルでは Codex CLI 0.177.1 を利用できた。この Windows 端末では、パスフレーズ付きの鍵を `ssh-agent` に登録し、`BatchMode` でのログインが UID 1000 を返したあと、Codex Desktop の SSH 接続が通った。リモートの Codex はデバイスコードで認証した。デスクトップ側ではリモートプロジェクトを明示的に選ぶ必要があった。
 
 Windows 端末の利用者から、再接続に成功したと報告があった。同じ参照コンテナで最後に確認したところ、両方のプロジェクトで `after` が残っており、どちらのテストも終了コードは 0 だった。AF の HTTPS 中継の受け入れ検証は #6183 で追跡する。
+
+## 検証結果（2026-12-14）— 素の sshd では Unix ソケット転送と TCP 転送を分けられない
+
+root でない `sshd -i`（OpenSSH 10.0p2。Workspace イメージのディストリビューションの版）をループバックで動かし、OpenSSH クライアントから調べた。`AllowTcpForwarding no` では、`AllowStreamLocalForwarding local` を指定していても、クライアントからの Unix ソケット転送（`direct-streamlocal@openssh.com`）が拒否された。`AllowTcpForwarding local` に `PermitOpen none` を加えても拒否された。`PermitOpen` を指定しない `AllowTcpForwarding local` では通り、TCP 転送も通った。
+
+したがって、この ADR が VS Code のソケットモード向けに挙げた「Unix ソケット転送は許可し、汎用の TCP 転送は無効」という組み合わせは、設定だけでは作れない。クライアントが前者を必要とするなら、接続先がチャネル種別を自分で絞る（Agent に組み込む SSH サーバー）か、プレビューで TCP 転送を受け入れる（これはレビューに戻す）。2026-12-12 の参照ホストの実行は Unix ソケット転送が有効・TCP 転送が無効だったので、そのときのデスクトップアプリの結果は、どちらかが Unix ソケット転送を使ったことを示さない。
+
+次の実行に使う参照ホストは [`scripts/workspace-ssh-reference/`](../../scripts/workspace-ssh-reference/README.md) にある。

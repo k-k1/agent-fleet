@@ -1,0 +1,25 @@
+# Server settings for the Workspace SSH reference host (ADR 0152). run.py fills in the @…@ paths.
+HostKey @STATE@/ssh_host_ed25519_key
+AuthorizedKeysFile @STATE@/authorized_keys
+PidFile none
+StrictModes yes
+UsePAM no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+
+# The strict starting set: session channels and SFTP. A client that needs forwarding fails
+# visibly, and is then measured again with the lines in allow-local-forwarding.conf.
+# With AllowTcpForwarding no (or PermitOpen none), sshd refuses Unix socket forwarding too,
+# whatever AllowStreamLocalForwarding says (measured on OpenSSH 10.0p2).
+AllowStreamLocalForwarding local
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+
+Subsystem sftp @SFTP_SERVER@
+
+# DEBUG1 is the lowest level that names each channel type and request.
+LogLevel DEBUG1

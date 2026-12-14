@@ -76,3 +76,11 @@ Claude Desktop and Codex Desktop each opened a synthetic remote Git project over
 Codex CLI 0.177.1 was available to the remote login shell. On this Windows client, Codex Desktop's SSH connection succeeded after the passphrase-protected key was loaded into `ssh-agent` and `BatchMode` login returned UID 1000. Device-code sign-in authenticated the remote Codex. The desktop task needed an explicitly selected remote project.
 
 The Windows tester reported a successful reconnect. A final server-side check on the same reference container found `after` in both projects and confirmed exit 0 from both test scripts. The AF HTTPS relay acceptance is tracked in #6183.
+
+## Evidence (2026-12-14) — stock sshd cannot separate Unix socket and TCP forwarding
+
+A non-root `sshd -i` (OpenSSH 10.0p2, the version in the Workspace image's distribution) on loopback was probed with the OpenSSH client. With `AllowTcpForwarding no`, a client's Unix socket forward (`direct-streamlocal@openssh.com`) was refused although `AllowStreamLocalForwarding local` was set. `AllowTcpForwarding local` with `PermitOpen none` refused it too. `AllowTcpForwarding local` without `PermitOpen` accepted it, and TCP forwarding with it.
+
+So configuration alone cannot give the combination this ADR names for VS Code socket mode: Unix socket forwarding allowed, generic TCP forwarding disabled. If a client needs the former, the endpoint has to filter channel types itself (an SSH server inside the Agent), or the preview has to accept TCP forwarding, which goes back to review. The reference run of 2026-12-12 had Unix socket forwarding enabled and TCP disabled, so its desktop results do not show that either client used a Unix socket forward.
+
+The reference host for the next run is in [`scripts/workspace-ssh-reference/`](../../scripts/workspace-ssh-reference/README.md).
