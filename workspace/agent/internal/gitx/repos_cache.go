@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"bufio"
 	"errors"
 	"io/fs"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -306,6 +308,11 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	fp.add(filepath.Join(dir, ".git"))
 	fp.add(filepath.Join(gitDir, "commondir"))
 	head := filepath.Join(gitDir, "HEAD")
+	// core.preferSymlinkRefs makes HEAD a link to the branch ref: reading through it
+	// looks like a detached commit, and the branch and its upstream would go unwatched.
+	if fi, err := os.Lstat(head); err != nil || !fi.Mode().IsRegular() {
+		return fp, false
+	}
 	fp.add(head)
 	if !fp.watchRegular(filepath.Join(gitDir, "index")) ||
 		!fp.watchRegular(filepath.Join(gitDir, "config.worktree")) ||
@@ -406,7 +413,31 @@ func directOrPackedRef(path string) bool {
 		return false
 	}
 	body, ok := readSmallRegular(path, 128)
-	return ok && isFullSHA(strings.TrimSpace(string(body)))
+	return ok && isFullSHA(strings.ToLower(strings.TrimSpace(string(body))))
+}
+
+// refMissing reports whether ref is in neither a loose file nor packed-refs. Git is not
+// asked: it leaves an unreadable ref out of its listing and still exits 0. Any error other
+// than "no such file" answers false.
+func refMissing(commonDir, ref string) bool {
+	if _, err := os.Lstat(filepath.Join(commonDir, filepath.FromSlash(ref))); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(commonDir, "packed-refs"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	lines := bufio.NewScanner(f)
+	for lines.Scan() {
+		if _, name, _ := strings.Cut(lines.Text(), " "); name == ref {
+			return false
+		}
+	}
+	return lines.Err() == nil
 }
 
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
@@ -720,7 +751,7 @@ func (c *repoCache) integration(dir, parentDir, targetBranch string, global gitG
 
 // headFallbackConfirmed reports whether the parent's HEAD is the right comparison target:
 // headRef (the parent's branch, "" when detached) has no remote-tracking upstream, or that
-// ref does not exist. Any Git error answers false.
+// ref does not exist. Any Git or read error answers false.
 func headFallbackConfirmed(parentDir, headRef string, env []string) bool {
 	if headRef == "" {
 		return true
@@ -736,8 +767,8 @@ func headFallbackConfirmed(parentDir, headRef string, env []string) bool {
 	if !strings.HasPrefix(up, "refs/remotes/") {
 		return true
 	}
-	out, err = runEnv(parentDir, env, "for-each-ref", "--count=1", "--format=%(refname)", up)
-	return err == nil && out != up
+	_, commonDir, located := gitLocation(parentDir)
+	return located && refMissing(commonDir, up)
 }
 
 // fillGitFacts fills the git-derived fields of repos[i] for every i in idx, in two phases:

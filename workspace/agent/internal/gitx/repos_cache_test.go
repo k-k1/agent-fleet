@@ -449,7 +449,6 @@ func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
 		{name: "upstream name", pattern: lookup},
 		{name: "upstream commit", pattern: "*rev-parse*refs/remotes/origin/main*"},
 		{name: "name and confirmation", pattern: lookup, also: []string{"*for-each-ref*%(upstream)*"}},
-		{name: "name and existence check", pattern: lookup, also: []string{"*for-each-ref*%(refname) refs/remotes/*"}},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
@@ -467,6 +466,121 @@ func TestRepoCacheRetriesFailedDefaultUpstream(t *testing.T) {
 				t.Errorf("warm integration started %d Git processes, want 0", n)
 			}
 		})
+	}
+}
+
+// Git drops an unreadable loose ref from its listing and exits 0, and the file's signature
+// is the same once it can be read again.
+func TestRepoCacheRetriesUnreadableUpstreamRef(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a mode 000 file")
+	}
+	f := newCacheFixture(t)
+	d := f.copyDir
+	wt := filepath.Join(filepath.Dir(d), "copy@wt")
+	mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+	oid, err := runEnv(d, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := filepath.Join(d, ".git", "refs", "remotes", "origin", "main")
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, oid+"\n")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	const script = `#!/bin/sh
+case "$*" in *--symbolic-full-name*) chmod 000 "$AF_TEST_REF";; esac
+exec "$AF_TEST_NEXT_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("AF_TEST_REF", ref)
+	t.Setenv("AF_TEST_NEXT_GIT", real)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+	t.Cleanup(func() { _ = os.Chmod(ref, 0o644) })
+
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+	if i := c.integration(wt, d, "main", f.global); i.TargetUpstream {
+		t.Fatalf("expected the parent HEAD fallback, got %+v", i)
+	}
+	t.Setenv("PATH", path)
+	if err := os.Chmod(ref, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if i := c.integration(wt, d, "main", f.global); !i.TargetUpstream {
+		t.Errorf("integration did not recover once the ref was readable: %+v", i)
+	}
+}
+
+func TestRefMissing(t *testing.T) {
+	const ref = "refs/remotes/origin/main"
+	loose := filepath.FromSlash(ref)
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		unreadable string
+		want       bool
+	}{
+		{name: "nothing", want: true},
+		{name: "loose", files: map[string]string{loose: sha}},
+		{name: "packed", files: map[string]string{"packed-refs": "# pack-refs\n" + sha + " " + ref + "\n"}},
+		{name: "another packed ref", files: map[string]string{"packed-refs": sha + " " + ref + "2\n"}, want: true},
+		{name: "unreadable packed-refs", files: map[string]string{"packed-refs": ""}, unreadable: "packed-refs"},
+		{name: "unreadable directory", files: map[string]string{loose: sha}, unreadable: filepath.Dir(loose)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unreadable != "" && os.Getuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				p := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, p, body)
+			}
+			if tc.unreadable != "" {
+				p := filepath.Join(dir, tc.unreadable)
+				if err := os.Chmod(p, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+			}
+			if got := refMissing(dir, ref); got != tc.want {
+				t.Errorf("refMissing = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// Git reads an upper-case object ID in a loose ref as a direct ref.
+func TestRepoCacheWarmCallWithUpperCaseRef(t *testing.T) {
+	count := gitShim(t)
+	f := newCacheFixture(t)
+	oid, err := runEnv(f.copyDir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := filepath.Join(f.copyDir, ".git", "refs", "remotes", "origin", "main")
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, strings.ToUpper(oid)+"\n")
+	c := &repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 2}
+	c.inspect(f.copyDir, f.global)
+	before := count()
+	c.inspect(f.copyDir, f.global)
+	if n := count() - before; n != 0 {
+		t.Errorf("warm status started %d Git processes, want 0", n)
 	}
 }
 
@@ -514,6 +628,15 @@ func TestRepoCacheFollowsSymbolicRefTargets(t *testing.T) {
 			mustGit(t, d, "update-ref", "refs/remotes/origin/target", first)
 			mustGit(t, d, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/target")
 		}, "refs/remotes/origin/target", true, true},
+		{"symlink HEAD", func(t *testing.T, d, _ string) {
+			head := filepath.Join(d, ".git", "HEAD")
+			if err := os.Remove(head); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("refs/heads/main", head); err != nil {
+				t.Fatal(err)
+			}
+		}, "refs/remotes/origin/main", true, true},
 		{"tracking branch", func(t *testing.T, d, _ string) {
 			mustGit(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
 			mustGit(t, d, "symbolic-ref", "HEAD", "refs/heads/alias")
