@@ -201,6 +201,23 @@ describe("the deployment's provided route", () => {
     });
   });
 
+  it("holds again when the route named instead loses its key", async () => {
+    const withKey = (usableRoutes: string[]): LiveKindAccess => ({ ...usedUp, routes: ["anthropic-subscription", "anthropic-api"], usableRoutes });
+    await withSavedRoute(async () => {
+      await render(withKey(["anthropic-subscription", "anthropic-api"]));
+      await select(selectWith("bedrock-deployment"), "anthropic-api");
+      expect(launchBtn().disabled).toBe(false);
+      await render(withKey(["anthropic-subscription"]));
+      expect(launchBtn().disabled).toBe(true);
+      expect(document.querySelector(".run-strip-why")?.textContent).toContain("used up this month's budget");
+      await press();
+      expect(onLaunch).not.toHaveBeenCalled();
+      await select(selectWith("bedrock-deployment"), "anthropic-subscription");
+      await press();
+      expect(onLaunch.mock.calls[0]?.[0].route).toBe("anthropic-subscription");
+    });
+  });
+
   it("holds a \"Default\" picked before the saved default ran out", async () => {
     await withSavedRoute(async () => {
       await render(claude);

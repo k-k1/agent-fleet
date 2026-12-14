@@ -706,13 +706,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const exhausted = exhaustedRoutes(live).filter((p) => !routeOptions.includes(p.route));
   // The route the launch sends: one the dialog offers and whose credential is held, else none.
   const chosenRoute = routeOptions.includes(route) && routeUsable(live, route) ? route : "";
-  // The member's pick, or with none their saved default, when it is used up: the launch waits for
-  // them to name a route rather than falling back to another payer unasked. "Default" is no such
-  // choice over a used-up saved default: it sends no route, and under a restriction the Agent
-  // fills the saved one back in (sessionx applyDefaultRoute) and refuses.
-  const wantedRoute = route || (savedRoute?.route ?? "");
-  const savedUsedUp = exhausted.some((p) => p.route === savedRoute?.route);
-  const pickedExhausted = exhausted.find((p) => p.route === wantedRoute);
+  // The member's pick when it is used up, else their used-up saved default while no route would be
+  // sent: the launch waits for them to name one rather than falling back to another payer unasked.
+  // Only a route the launch really sends releases it (a pick whose key has gone does not): with
+  // none, the Agent fills the saved one back in under a restriction (sessionx applyDefaultRoute)
+  // and refuses, so "Default" is not offered over a used-up saved default either.
+  const savedUsedUp = exhausted.find((p) => p.route === savedRoute?.route);
+  const pickedExhausted = exhausted.find((p) => p.route === route) ?? (chosenRoute ? undefined : savedUsedUp);
   // A kind that cannot launch without a route has none chosen yet.
   const routeMissing = !emptyOk && !chosenRoute;
   // An API-key or Bedrock launch does not run on the OAuth login, so its expiry is not this launch's problem.
