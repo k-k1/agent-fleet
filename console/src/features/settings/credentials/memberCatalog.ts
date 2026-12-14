@@ -18,6 +18,9 @@ export interface MemberCatalog {
   noRoute: boolean;
   /** The policy allows some harness and the member's own switches turned every one off. */
   allOff: boolean;
+  /** The policy restricts routes (access.restricted): a launch with no route runs on the saved
+   *  default or is refused. Absent from an older Agent, and then taken as false. */
+  restricted?: boolean;
   /** No answer has been taken yet for this principal: "checking", not "nothing". */
   pending?: boolean;
   /** Per-connection routes the policy would allow on a host it approves, though not on the
@@ -42,7 +45,7 @@ export function parseMemberCatalog(raw: unknown): MemberCatalog | null {
   for (const k of r.kinds as LiveKind[]) {
     if (k && typeof k.kind === "string") kinds.set(k.kind, k);
   }
-  const a = r.access as { noRouteAvailable?: unknown; allOffByOwnSettings?: unknown; someOffByOwnSettings?: unknown; addableRoutes?: unknown };
+  const a = r.access as { noRouteAvailable?: unknown; allOffByOwnSettings?: unknown; someOffByOwnSettings?: unknown; addableRoutes?: unknown; restricted?: unknown };
   const addable = new Set(Array.isArray(a.addableRoutes) ? a.addableRoutes.filter((x): x is string => typeof x === "string") : []);
   return {
     kinds,
@@ -50,6 +53,7 @@ export function parseMemberCatalog(raw: unknown): MemberCatalog | null {
     noRoute: a.noRouteAvailable === true,
     allOff: a.allOffByOwnSettings === true,
     addable,
+    restricted: a.restricted === true,
   };
 }
 

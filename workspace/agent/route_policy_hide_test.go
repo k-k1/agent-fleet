@@ -314,7 +314,7 @@ func TestKindCatalogMemberSwitchesAndAccess(t *testing.T) {
 	// allowed route. Switching off agy, which the policy forbids anyway, is not reported.
 	useHidingPolicy(t, apiKeysOnly)
 	writeMemberPrefs(t, map[string]any{"agentEnabled": map[string]any{"agy": false}})
-	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{PolicyConfirmed: true}) {
+	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{PolicyConfirmed: true, Restricted: true}) {
 		t.Errorf("only a forbidden harness switched off: %+v", a)
 	}
 	off := map[string]any{}
@@ -322,12 +322,12 @@ func TestKindCatalogMemberSwitchesAndAccess(t *testing.T) {
 		off[k] = false
 	}
 	writeMemberPrefs(t, map[string]any{"agentEnabled": off})
-	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{AllOffByOwnSettings: true, SomeOffByOwnSettings: true, PolicyConfirmed: true}) {
+	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{AllOffByOwnSettings: true, SomeOffByOwnSettings: true, PolicyConfirmed: true, Restricted: true}) {
 		t.Errorf("every allowed harness switched off: %+v", a)
 	}
 
 	useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{"no-such-route"}})
-	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{NoRouteAvailable: true, PolicyConfirmed: true}) {
+	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{NoRouteAvailable: true, PolicyConfirmed: true, Restricted: true}) {
 		t.Errorf("nothing allowed: %+v", a)
 	}
 }

@@ -89,7 +89,7 @@ describe("parseMemberCatalog", () => {
   it("reads a confirmed answer: kinds, the two lines and the addable routes", () => {
     const c = parseMemberCatalog({
       kinds: [...kinds, { nokind: true }],
-      access: { policyConfirmed: true, noRouteAvailable: false, allOffByOwnSettings: true, someOffByOwnSettings: true, addableRoutes: ["member-llamacpp", 3] },
+      access: { policyConfirmed: true, noRouteAvailable: false, allOffByOwnSettings: true, someOffByOwnSettings: true, addableRoutes: ["member-llamacpp", 3], restricted: true },
     });
     expect(c).not.toBeNull();
     expect([...c!.kinds!.keys()]).toEqual(["claude"]);
@@ -97,6 +97,7 @@ describe("parseMemberCatalog", () => {
     expect(c!.hiddenByOwn).toBe(true);
     expect(c!.noRoute).toBe(false);
     expect([...c!.addable]).toEqual(["member-llamacpp"]);
+    expect(c!.restricted).toBe(true);
     expect(parseMemberCatalog({ kinds: [], access: { policyConfirmed: true, noRouteAvailable: true } })!.noRoute).toBe(true);
   });
 });
