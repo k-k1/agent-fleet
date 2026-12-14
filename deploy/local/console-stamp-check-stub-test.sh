@@ -5,8 +5,8 @@
 #   deploy/local/console-stamp-check-stub-test.sh
 #
 # Pinned: only this checkout's short commit passes. An empty, missing, different,
-# full-length or newline-terminated sha, no or blank input and non-JSON all fail, and an
-# AF_BUILD_SHA in the environment does not change what is expected.
+# full-length or newline-terminated sha, a raw NUL byte, no or blank input and non-JSON all
+# fail, and an AF_BUILD_SHA in the environment does not change what is expected.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="${CHECK:-$HERE/../release/check-console-stamp.sh}"
@@ -43,5 +43,10 @@ rejects "blank input"         '   '
 rejects "empty input"         ''
 rejects "non-JSON input"      'No such file or directory'
 rejects "a wrong sha that AF_BUILD_SHA agrees with" '{"sha":"abc1234"}' AF_BUILD_SHA=abc1234
+
+# A shell variable cannot hold a NUL byte, so this input is piped straight from printf.
+! printf '{"sha":"%s\0%s"}' "${HEAD_SHA:0:3}" "${HEAD_SHA:3}" | "$CHECK" "stub" > "$WORK/out" 2>&1 \
+  || fail "accepted a sha with a raw NUL byte in it"
+grep -q '^::error::Console stamp (stub): ' "$WORK/out" || fail "no error annotation for a raw NUL byte"
 
 echo "OK: the release gate accepts only the released commit in the Console stamp"

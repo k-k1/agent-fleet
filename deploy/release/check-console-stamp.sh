@@ -20,11 +20,15 @@ fail() { echo "::error::Console stamp ($LABEL): $1"; exit 1; }
 WANT="$(git -C "$HERE" rev-parse --short HEAD)" || fail "cannot read the commit of this checkout"
 [ -n "$WANT" ] || fail "cannot read the commit of this checkout"
 
-JSON="$(cat)"
-[ -n "$JSON" ] || fail "version.json is empty or was not read"
-# Compared inside jq: a command substitution would drop a trailing newline from the stamp.
-SAME="$(printf '%s' "$JSON" | jq -r --arg want "$WANT" '.sha == $want')" || fail "version.json is not JSON: $JSON"
+# stdin goes to jq byte for byte: a shell variable drops NUL bytes and trailing newlines, which
+# turns a damaged stamp into a passing one.
+IN="$(mktemp)"
+trap 'rm -f "$IN"' EXIT
+cat > "$IN"
+[ -s "$IN" ] || fail "version.json is empty or was not read"
+shown() { head -c 300 "$IN" | cat -v; }
+SAME="$(jq -r --arg want "$WANT" '.sha == $want' "$IN")" || fail "version.json is not JSON: $(shown)"
 
 # Anything but exactly one "true" fails, which also covers input jq reads as no document.
-[ "$SAME" = true ] || fail "version.json sha is not '$WANT' (version.json: $JSON)"
+[ "$SAME" = true ] || fail "version.json sha is not '$WANT' (version.json: $(shown))"
 echo "Console stamp ($LABEL): sha $WANT matches the release commit"
