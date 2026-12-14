@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"slices"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -137,20 +140,31 @@ func eachSavedLaunchDefault(src []byte, fn func(name string, keyStart uint32, va
 // parser accepts a repeated key or a value redefined as a table, which Codex refuses, and naming
 // a model from such a file would describe a launch that cannot happen.
 func SavedLaunchDefaults() (model, effort string, err error) {
-	_, model, effort, err = readUserDefaults()
+	_, model, effort, _, err = readUserDefaults()
 	return model, effort, err
 }
 
-func readUserDefaults() (doc map[string]any, model, effort string, err error) {
-	b, err := os.ReadFile(codexConfigPath())
+// readUserDefaults also returns when the file it read was last written, taken from the same open
+// file after reading it, so the date always covers the content. The date is zero when it cannot be
+// read; only the catalog verdict needs it.
+func readUserDefaults() (doc map[string]any, model, effort string, written time.Time, err error) {
+	f, err := os.Open(codexConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", "", nil
+		return nil, "", "", time.Time{}, nil
 	}
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	if fi, err := statConfig(f); err == nil {
+		written = fi.ModTime()
 	}
 	if toml.Unmarshal(b, &doc) != nil {
-		return nil, "", "", errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
+		return nil, "", "", time.Time{}, errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
 	}
 	str := func(key string) (string, error) {
 		v, ok := doc[key]
@@ -164,13 +178,16 @@ func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 		return s, nil
 	}
 	if model, err = str("model"); err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
 	}
 	if effort, err = str("model_reasoning_effort"); err != nil {
-		return nil, "", "", err
+		return nil, "", "", time.Time{}, err
 	}
-	return doc, model, effort, nil
+	return doc, model, effort, written, nil
 }
+
+// statConfig is the date lookup readUserDefaults makes on the file it read. A test hook.
+var statConfig = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
 
 // launchDefaultsBody is GET /codex/launch-defaults: what Codex's config holds for a new session
 // left on Default, so the launch dialog can name it before the launch rather than the first reply
@@ -180,23 +197,51 @@ func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 // have delivered yet. ProjectModel and ProjectEffort are what the launch directory's project
 // layers pin, which wins over the user layer and is never cleared. ProjectAsFetched marks pins of
 // a new worktree that a failed pull would leave behind. Unknown ("profile" or
-// "project") says the model that would start cannot be told from the files.
+// "project") says the model that would start cannot be told from the files. ModelCatalog and
+// ProjectModelCatalog, asked for with check=1, judge Model and ProjectModel against the catalog as
+// Codex last fetched it (FreshCatalog), beside the value they judge; they are absent when Codex
+// has no fetch recent enough.
 type launchDefaultsBody struct {
-	Model            string `json:"model"`
-	Effort           string `json:"effort"`
-	Remembered       bool   `json:"remembered"`
-	ProjectModel     string `json:"projectModel"`
-	ProjectEffort    string `json:"projectEffort"`
-	ProjectAsFetched bool   `json:"projectAsFetched"`
-	Unknown          string `json:"unknown"`
+	Model               string          `json:"model"`
+	Effort              string          `json:"effort"`
+	Remembered          bool            `json:"remembered"`
+	ProjectModel        string          `json:"projectModel"`
+	ProjectEffort       string          `json:"projectEffort"`
+	ProjectAsFetched    bool            `json:"projectAsFetched"`
+	Unknown             string          `json:"unknown"`
+	ModelCatalog        *catalogVerdict `json:"modelCatalog,omitempty"`
+	ProjectModelCatalog *catalogVerdict `json:"projectModelCatalog,omitempty"`
+}
+
+// catalogVerdict is what one catalog read says about a named model. Retiring follows the picker's
+// "retiring" mark: the catalog's `upgrade` notice or models.dev's deprecated status.
+type catalogVerdict struct {
+	Listed   bool `json:"listed"`
+	Retiring bool `json:"retiring"`
+}
+
+// ModelDeprecated reports models.dev's deprecated status for a codex model id, the half of the
+// picker's "retiring" mark the CLI catalog does not carry. Main wires it to the model-info lookup.
+var ModelDeprecated = func(id string) bool { return false }
+
+func judgeModel(id string, snap CatalogSnapshot) *catalogVerdict {
+	if id == "" {
+		return nil
+	}
+	_, upgrade := snap.Retiring[id]
+	return &catalogVerdict{
+		Listed:   slices.ContainsFunc(snap.List, func(m agents.ModelChoice) bool { return m.ID == id }),
+		Retiring: upgrade || ModelDeprecated(id),
+	}
 }
 
 // HandleLaunchDefaultsGet answers GET /codex/launch-defaults. The query names where the session
 // would start: repo, subdir, space, and worktree=1 with ref and existing=1 for a new worktree.
 // It reads the files on every call: a Terminal model picker can save a new choice at any moment,
-// and the reads are a few KB.
+// and the reads are a few KB. check=1 adds the catalog verdicts, which wait on a CLI run (about
+// 2 s when Codex's cache is stale) and only when a model is named.
 func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
-	doc, model, effort, err := readUserDefaults()
+	doc, model, effort, written, err := readUserDefaults()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
 		return
@@ -218,6 +263,16 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		}, doc)
 		body.ProjectModel, body.ProjectEffort, body.Unknown = project.model, project.effort, unknown
 		body.ProjectAsFetched = asFetched
+	}
+	if r.URL.Query().Get("check") == "1" && body.Unknown == "" && (body.Model != "" || body.ProjectModel != "") {
+		if snap, ok := FreshCatalog(r.Context()); ok {
+			// A model saved after the fetch may be one the fetch could not know yet; the user
+			// layer's file dates that save. A project's pin has no such date here: #6284.
+			if !written.IsZero() && !written.After(snap.FetchedAt) {
+				body.ModelCatalog = judgeModel(body.Model, snap)
+			}
+			body.ProjectModelCatalog = judgeModel(body.ProjectModel, snap)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, body)
 }

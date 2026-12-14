@@ -59,6 +59,7 @@ When the launch model is left on Default, the dialog names below the model field
 - Your user configuration's saved values are shown only when **remember** is on. Selecting a reasoning level at launch overrides the configured level.
 - The dialog says it can't tell when the project's configuration can't be resolved (for example, it is not valid, or the project is marked untrusted), or when your configuration still sets `profile`, which Codex no longer supports.
 - If the model it names is under "**Models to exclude**", the dialog shows a warning. Leaving the model on Default still launches the session with the excluded model.
+- The dialog also checks the model it names against Codex's own latest copy of its model list, and warns when the model is not in that list or is marked as retiring, as in the model picker. The warning appears a moment after the line. Codex treats a copy fetched in the last five minutes as current, so a change within that time may not show yet. If Codex has no copy that recent (for example, it can't reach the server), or your user configuration was saved after that copy was fetched, the dialog says nothing about it.
 
 ## Notes
 

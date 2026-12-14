@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagesvc"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
@@ -157,5 +161,62 @@ func TestAgentModelsInfoOnRequest(t *testing.T) {
 	}
 	if got["opus"] != nil {
 		t.Errorf("?info=1: the alias opus carries info %s", got["opus"])
+	}
+}
+
+// The launch hint's "retiring" must be the picker's: a model the CLI lists without an upgrade
+// notice but models.dev marks deprecated is retiring in both, through the production wiring.
+func TestLaunchHintRetiringMatchesThePicker(t *testing.T) {
+	writeUIPrefs(t, `{"hiddenModels":{}}`)
+	usagesvc.UseUsageCatalog(t, modelInfoCatalogFixture)
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	const models = `[{"slug":"gpt-4o-mini","visibility":"list","priority":1},{"slug":"gpt-6-luna","visibility":"list","priority":2}]`
+	codex.SetCatalogCommandForTest(t, func(context.Context) ([]byte, error) {
+		return []byte(`{"models":` + models + `}`), nil
+	})
+	// Codex's cache of a fetch made now, after the config below is saved.
+	fetch := func() {
+		cache := `{"fetched_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","client_version":"0.177.4","identity":"id","models":` + models + `}`
+		if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cache), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fetch()
+
+	req := httptest.NewRequest(http.MethodGet, "/agents/codex/models?info=1", nil)
+	req.SetPathValue("kind", "codex")
+	rec := httptest.NewRecorder()
+	handleAgentModels(rec, req)
+	var picker struct {
+		Models []agents.ModelChoice `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &picker); err != nil {
+		t.Fatal(err)
+	}
+	pickerRetiring := map[string]bool{}
+	for _, m := range picker.Models {
+		pickerRetiring[m.ID] = m.Info != nil && (m.Info.Deprecated || m.Info.Retiring != nil)
+	}
+
+	for _, id := range []string{"gpt-4o-mini", "gpt-6-luna"} {
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = '"+id+"'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fetch()
+		rec := httptest.NewRecorder()
+		codex.HandleLaunchDefaultsGet(rec, httptest.NewRequest(http.MethodGet, "/codex/launch-defaults?check=1", nil))
+		var hint struct {
+			ModelCatalog *struct{ Listed, Retiring bool } `json:"modelCatalog"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &hint); err != nil || hint.ModelCatalog == nil {
+			t.Fatalf("%s: launch-defaults = %d %s", id, rec.Code, rec.Body)
+		}
+		if !hint.ModelCatalog.Listed || hint.ModelCatalog.Retiring != pickerRetiring[id] {
+			t.Errorf("%s: hint = %+v, picker retiring = %v", id, *hint.ModelCatalog, pickerRetiring[id])
+		}
+	}
+	if !pickerRetiring["gpt-4o-mini"] || pickerRetiring["gpt-6-luna"] {
+		t.Fatalf("picker retiring = %v; the fixture must mark only gpt-4o-mini", pickerRetiring)
 	}
 }
