@@ -92,6 +92,7 @@ func removeWorktree(parent, dir string) (out string, err error) {
 	l.RLock()
 	fireDeleteHook("git-remove", dir)
 	before := readRemoveTarget(parent, dir)
+	sibling := false
 	for attempt := 1; ; attempt++ {
 		// C locale: diedOnASibling matches git's diagnostic whole, which a translation would change.
 		cmd := Cmd(parent, "worktree", "remove", "--force", dir)
@@ -99,7 +100,8 @@ func removeWorktree(parent, dir string) (out string, err error) {
 		var b []byte
 		b, err = cmd.CombinedOutput()
 		out = strings.TrimSpace(string(b))
-		if err == nil || attempt == removeAttempts || !diedOnASibling(before, out) {
+		sibling = err != nil && diedOnASibling(before, out)
+		if !sibling || attempt == removeAttempts {
 			break
 		}
 		log.Printf("delete working copy %s: git died reading another worktree being removed, running it again: %s", dir, out)
@@ -113,7 +115,9 @@ func removeWorktree(parent, dir string) (out string, err error) {
 		}
 	}
 	l.RUnlock()
-	if err != nil && strings.Contains(out, "ermission denied") && !worktreeLocked(parent, dir) {
+	// A failure that is git's listing dying removed nothing, so it never goes to the fallback below,
+	// whose match on the text could hit a path, and dir may have been replaced meanwhile.
+	if err != nil && !sibling && strings.Contains(out, "ermission denied") && !worktreeLocked(parent, dir) {
 		// git cannot unlink inside a directory the owner cannot write to (Go's module cache),
 		// and its refusal leaves the folder behind. The dirty check was settled before this
 		// call. A locked worktree is excluded by asking git, not by the message: the lock
@@ -177,9 +181,11 @@ func (t removeTarget) sameAs(now removeTarget) bool {
 	return t.own != "" && t.own == now.own && same(t.gitfile, now.gitfile) && same(t.entry, now.entry)
 }
 
-// The two ways git dies when a registry entry it is listing is deleted under it, in the C locale.
-// (?s): a registry path may hold a line break, which git prints as it is.
-var siblingVanishedRe = regexp.MustCompile(`(?s)^fatal: (?:failed to read (.+)/commondir|Invalid path '(.+)'): No such file or directory$`)
+// The ways git dies when a registry entry it is listing is deleted under it, in the C locale: its
+// commondir gone before the read, the entry gone while its path resolves, or the entry, a link,
+// unlinked between git's lstat and readlink of it. (?s): a registry path may hold a line break,
+// which git prints as it is.
+var siblingVanishedRe = regexp.MustCompile(`(?s)^fatal: (?:failed to read (.+)/commondir|Invalid path '(.+)'|Invalid symlink '(.+)'): No such file or directory$`)
 
 // diedOnASibling reports whether a failed `git worktree remove` died while it listed the base
 // clone's worktrees because another worktree's registry entry was being deleted under it. git
@@ -196,7 +202,7 @@ func diedOnASibling(t removeTarget, out string) bool {
 	if m == nil || t.own == "" {
 		return false
 	}
-	id := filepath.Base(m[1] + m[2])
+	id := filepath.Base(m[1] + m[2] + m[3])
 	if !t.siblings[id] {
 		return false
 	}

@@ -138,6 +138,20 @@ func TestRemoveWorktreeRunsGitAgainWhenASiblingVanishedUnderIt(t *testing.T) {
 		}, func(string) string {
 			return "fatal: failed to read .git/worktrees/app@two/commondir: No such file or directory"
 		}},
+		{"sibling entry a link, unlinked under git's readlink", func(t *testing.T, parent, _ string) {
+			target := filepath.Join(parent, ".git", "records", "admin-two")
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(parent, ".git", "worktrees", "app@two"), target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../records/admin-two", filepath.Join(parent, ".git", "worktrees", "app@two")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(parent string) string {
+			return "fatal: Invalid symlink '" + filepath.Join(parent, ".git", "worktrees", "app@two") + "': No such file or directory"
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, parent, one, _ := twoLinkedWorktrees(t)
@@ -176,11 +190,12 @@ func TestRemoveWorktreeGivesUpAfterRemoveAttempts(t *testing.T) {
 }
 
 // dir replaced by another worktree during the pause: the rerun is not made, and the first failure
-// is answered with the new worktree left as it is.
+// is answered with the new worktree left as it is, also when the path in git's line reads like a
+// permission failure, which would otherwise send dir to the removal fallback.
 func TestRemoveWorktreeDoesNotRerunOnAReplacedWorktree(t *testing.T) {
 	_, parent, one, _ := twoLinkedWorktrees(t)
 	runs := raceGit(t, filepath.Join(parent, ".git", "worktrees", "app@two"),
-		"fatal: failed to read .git/worktrees/app@two/commondir: No such file or directory", 1)
+		"fatal: Invalid path '/r/records Permission denied/app@two': No such file or directory", 1)
 	countRetries(t, func() {
 		gitfile := filepath.Join(one, ".git")
 		body, err := os.ReadFile(gitfile)
@@ -290,6 +305,7 @@ func TestDiedOnASibling(t *testing.T) {
 	}{
 		{"commondir read", "fatal: failed to read .git/worktrees/gone/commondir: No such file or directory", true},
 		{"realpath", "fatal: Invalid path '/elsewhere/registry/gone': No such file or directory", true},
+		{"readlink", "fatal: Invalid symlink '/r/.git/worktrees/gone': No such file or directory", true},
 		{"realpath with a line break", "fatal: Invalid path '/elsewhere/reg\nistry/gone': No such file or directory", true},
 		{"permission", "fatal: failed to read .git/worktrees/gone/commondir: Permission denied", false},
 		{"readable sibling", "fatal: failed to read .git/worktrees/ok/commondir: No such file or directory", false},
