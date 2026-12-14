@@ -140,8 +140,6 @@ func (a fingerprint) equal(b fingerprint) bool {
 }
 
 // current reports whether every file f watches has been left alone since f was taken.
-// Git reads a missing config include as empty and exits 0, so an answer from Git is only
-// remembered when this holds after it ran.
 func (f fingerprint) current() bool {
 	for i, p := range f.paths {
 		fi, err := os.Stat(p)
@@ -152,34 +150,54 @@ func (f fingerprint) current() bool {
 	return true
 }
 
-// linkSigs holds the symbolic links met on the way to watched files. os.Stat looks through
-// them, so a link swapped away and back leaves the file's own signature alone.
-type linkSigs map[string]fileSig
+// hold is taken before Git runs for an answer that is remembered under f. It returns the
+// check to make after Git, or nil when the answer must not be remembered. Git reads a
+// missing config include as empty and exits 0, so its exit code says nothing about this.
+func (f fingerprint) hold() (held func() bool) {
+	// The way is listed before the files are checked: a link already swapped away fails
+	// that check, so a single swap cannot fall between the two.
+	way, listed := waysTo(f.paths)
+	if !listed || !f.current() {
+		return nil
+	}
+	return func() bool { return f.current() && way.current() }
+}
+
+// waySigs holds what is met on the way to watched files and can be swapped while the file's
+// own signature stays: symbolic links, which os.Stat looks through, and directories, whose
+// rename touches nothing below them.
+type waySigs struct {
+	sigs  map[string]fileSig
+	links int
+}
 
 // maxWatchedLinks bounds the links listed for one lookup, which also ends the walk of
 // links that point at each other.
 const maxWatchedLinks = 64
 
-// linksTo lists the links on the way to paths. ok=false when some link may have been left
-// out: a partial list would let that one be swapped unseen.
-func linksTo(paths []string) (l linkSigs, ok bool) {
-	l = linkSigs{}
+// waysTo lists the links and directories on the way to paths. ok=false when something may
+// have been left out: a partial list would let that one be swapped unseen.
+func waysTo(paths []string) (w waySigs, ok bool) {
+	w.sigs = map[string]fileSig{}
 	for _, p := range paths {
-		if !l.walk(p) {
-			return nil, false
+		if !w.walk(p) {
+			return waySigs{}, false
 		}
 	}
-	return l, true
+	return w, true
 }
 
-// walk records every link among path's components, and among those of their targets. The
-// path is never cleaned: ".." after a link resolves from the link's target.
-func (l linkSigs) walk(path string) bool {
+// walk records every link and directory among path's components, and among those of the
+// links' targets. The path is never cleaned: ".." after a link resolves from the link's target.
+func (w *waySigs) walk(path string) bool {
 	for i := 1; i <= len(path); i++ {
 		if i < len(path) && path[i] != '/' {
 			continue
 		}
 		prefix := path[:i]
+		if _, seen := w.sigs[prefix]; seen {
+			continue
+		}
 		fi, err := os.Lstat(prefix)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // a watched file that is absent
@@ -187,16 +205,18 @@ func (l linkSigs) walk(path string) bool {
 		if err != nil {
 			return false
 		}
+		if fi.IsDir() {
+			w.sigs[prefix] = fileSig{fi: fi}
+			continue
+		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
 			continue
 		}
-		if _, seen := l[prefix]; seen {
-			continue
-		}
-		if len(l) >= maxWatchedLinks {
+		if w.links >= maxWatchedLinks {
 			return false
 		}
-		l[prefix] = fileSig{fi: fi}
+		w.links++
+		w.sigs[prefix] = fileSig{fi: fi}
 		target, err := os.Readlink(prefix)
 		if err != nil {
 			return false
@@ -205,21 +225,42 @@ func (l linkSigs) walk(path string) bool {
 			dir, _ := filepath.Split(prefix)
 			target = dir + target
 		}
-		if !l.walk(target) {
+		if !w.walk(target) {
 			return false
 		}
 	}
 	return true
 }
 
-func (l linkSigs) current() bool {
-	for p, sig := range l {
+func (w waySigs) current() bool {
+	for p, sig := range w.sigs {
 		fi, err := os.Lstat(p)
-		if err != nil || !(fileSig{fi: fi}).untouched(sig) {
+		if err != nil {
+			return false
+		}
+		now := fileSig{fi: fi}
+		if sig.fi.IsDir() {
+			if !now.unmoved(sig) {
+				return false
+			}
+		} else if !now.untouched(sig) {
 			return false
 		}
 	}
 	return true
+}
+
+// unmoved reports whether the directory a was read from has not been renamed since b was.
+// A directory's change time also moves whenever an entry is created or removed in it, which
+// happens beside the watched files all the time, so it cannot be compared alone. Those move
+// the mtime to the same instant; a rename of the directory itself moves only the change time.
+// Missed: a rename followed, within the same Git run, by a new entry in that directory.
+func (a fileSig) unmoved(b fileSig) bool {
+	if a.fi == nil || b.fi == nil || !os.SameFile(a.fi, b.fi) || a.fi.Mode() != b.fi.Mode() {
+		return false
+	}
+	ctime := changeTime(a.fi)
+	return ctime == changeTime(b.fi) || a.fi.ModTime().Equal(time.Unix(ctime.Unix()))
 }
 
 // gitGlobals holds the shared config fingerprint for one listing. When the global
@@ -477,10 +518,8 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 	defer e.mappingMu.Unlock()
 	if !e.mappedUpstream.fresh(fp, maxIdentAge) {
 		release := c.gitSlot()
-		// The links are listed before the files are checked: one already swapped away
-		// fails that check, so a single swap cannot fall between the two.
-		links, listed := linksTo(fp.paths)
-		if !listed || !fp.current() {
+		held := fp.hold()
+		if held == nil {
 			release()
 			return fp, false
 		}
@@ -488,7 +527,7 @@ func (c *repoCache) mappedRefsFingerprint(e *copyEntry, dir string, global gitGl
 		release()
 		// The mapping outlives this request, so the local config and its includes are
 		// checked as well as the global ones: fp holds both.
-		if err != nil || !fp.current() || !links.current() {
+		if err != nil || !held() {
 			return fp, false
 		}
 		up, found := strings.CutPrefix(out, refName+"\x00")
@@ -712,12 +751,18 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 	statusFP, statusOK := c.refsFingerprint(e, dir, global)
 	if !statusOK || !e.status.fresh(statusFP, maxStatusAge) {
 		release := c.gitSlot()
+		var held func() bool
+		if statusOK {
+			// A local include that is away for this one status gives no upstream, and
+			// so an ahead/behind of 0.
+			held = statusFP.hold()
+		}
 		st, err := gitStatusEnv(dir, global.statusEnv)
 		if err == nil && e.ident.val.worktree && !st.Unborn {
 			st.OnRemote, err = headOnRemoteEnv(dir, global.statusEnv)
 		}
 		release()
-		if statusOK && err == nil && global.configCurrent() {
+		if err == nil && held != nil && held() {
 			e.status.set(statusFP, st)
 		} else {
 			e.status = slot[RepoStatus]{val: st}
