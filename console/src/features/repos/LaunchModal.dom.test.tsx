@@ -121,7 +121,7 @@ const rowFor = (name: string) => must(branchRows().find((b) => b.textContent?.in
 const dirRow = (name: string) =>
   must([...document.querySelectorAll(".dirpick-row")].find((b) => b.textContent?.includes(name)), `folder row "${name}"`);
 
-async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?: string; claudeExpired?: boolean } = {}): Promise<void> {
+async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?: string; claudeExpired?: boolean; newSpace?: boolean } = {}): Promise<void> {
   await act(async () => {
     root!.render(
       <LaunchModal
@@ -130,6 +130,7 @@ async function render(kinds = ["claude"], extra: { repo?: string; initialPrompt?
         branch="main"
         kinds={kinds}
         claudeExpired={extra.claudeExpired}
+        newSpace={extra.newSpace}
         initialPrompt={extra.initialPrompt}
         onClose={onClose}
         onLaunch={onLaunch}
@@ -701,6 +702,28 @@ describe("LaunchModal branch mode", () => {
     });
     await click(byText("Start in a worktree"));
     expect(asked().at(-1)).toContain("worktree=1&ref=develop&existing=1");
+  });
+
+  // A new branch's name is the new folder's, whose trust entry can switch the project config off;
+  // a new space can sit inside a repository that pins a model.
+  it("names the typed branch for a new worktree", async () => {
+    const asked = () => apiMock.mock.calls.map((c) => c[0]).filter((u) => u.startsWith("api/codex/launch-defaults"));
+    await render(["codex"]);
+    await expand("Location");
+    const input = document.querySelector<HTMLInputElement>('input[placeholder*="temporary name"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "fresh");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => await new Promise((r) => setTimeout(r, 350)));
+    expect(asked().at(-1)).toContain("worktree=1&ref=main&branch=fresh");
+  });
+
+  it("asks about a new space as one", async () => {
+    await render(["codex"], { repo: "", newSpace: true });
+    const asked = apiMock.mock.calls.map((c) => c[0]).filter((u) => u.startsWith("api/codex/launch-defaults"));
+    expect(asked.at(-1)).toContain("new_space=1");
   });
 
   // A refusal that lands after the name was edited is about the old name: the Start button now

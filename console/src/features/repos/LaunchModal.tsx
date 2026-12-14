@@ -1477,15 +1477,19 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           model={model}
           effort={hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : ""}
           at={
-            repoLess
-              ? { space: space ? spaceFolder : "" }
-              : {
-                  repo,
-                  subdir,
-                  worktree: worktree
-                    ? { ref: existingMode ? existingBranch : retryExisting ? newBranch : base.trim(), existing: existingMode || retryExisting }
-                    : undefined,
-                }
+            spaceLaunch
+              ? spaceFolder
+                ? { space: spaceFolder }
+                : { newSpace: true }
+              : home
+                ? {}
+                : {
+                    repo,
+                    subdir,
+                    worktree: worktree
+                      ? { ref: existingMode ? existingBranch : retryExisting ? newBranch : base.trim(), existing: existingMode || retryExisting, branch: newBranch }
+                      : undefined,
+                  }
           }
         />
       )}

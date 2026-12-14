@@ -28,6 +28,10 @@ const (
 	unknownProject = "project"
 )
 
+// newSpaceName stands for the folder a new space will get: it must not exist, so only the layers
+// above it are read.
+const newSpaceName = ".af-new-space"
+
 // A project config is repository content: a link to a device or a huge file must not reach the
 // reader.
 const maxProjectConfig = 1 << 20
@@ -39,6 +43,10 @@ type launchPlace struct {
 	repo   string // working copy under ~/repos; "" for home and space launches
 	subdir string
 	space  string // existing space folder; "" for a new space and for home
+	// newSpace: the launch makes a space. branch: the name a new worktree's branch is given; ""
+	// when the Agent mints one.
+	newSpace bool
+	branch   string
 	// worktree: the session starts in a new worktree of repo, checked out from ref ("" = the
 	// copy's HEAD). existing: ref is a branch to check out rather than a base to fork from.
 	worktree bool
@@ -91,7 +99,7 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 	var trustDirs []string
 	var err error
 	// Custom root markers move where the layers stop.
-	if _, custom := userDoc["project_root_markers"]; custom && (place.repo != "" || place.space != "") {
+	if _, custom := userDoc["project_root_markers"]; custom && (place.repo != "" || place.space != "" || place.newSpace) {
 		return pins{}, false, unknownProject
 	}
 	switch {
@@ -103,7 +111,7 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 		}
 		if place.worktree {
 			found, asFetched, err = treePins(parent, subdir, place)
-			trustDirs = []string{parent}
+			trustDirs = append(newWorktreeDirs(parent, subdir, place), parent)
 		} else {
 			found, trustDirs, err = filePins(filepath.Join(parent, subdir))
 		}
@@ -118,8 +126,12 @@ func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetch
 			return pins{}, false, unknownProject
 		}
 		found, trustDirs, err = filePins(dir)
+	case place.newSpace:
+		// The space itself will be empty, but ~/spaces or home above it can be a repository
+		// with a .codex of its own.
+		found, trustDirs, err = filePins(filepath.Join(resolvedSpacesRoot(), newSpaceName))
 	default:
-		// Home's only layer is the user config itself, and a new space is empty.
+		// Home's only layer is the user config itself.
 		return pins{}, false, ""
 	}
 	if err != nil {
@@ -142,6 +154,45 @@ func isSpace(folder, dir string) bool {
 	}
 	fi, err := os.Lstat(filepath.Join(dir, spacex.MarkerFile))
 	return err == nil && fi.Mode().IsRegular()
+}
+
+// resolvedSpacesRoot is spacex.Root as Codex will see it, also before the first space exists.
+func resolvedSpacesRoot() string {
+	root := spacex.Root()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		return real
+	}
+	if home, err := filepath.EvalSymlinks(filepath.Dir(root)); err == nil {
+		return filepath.Join(home, filepath.Base(root))
+	}
+	return root
+}
+
+// newWorktreeDirs are the paths of the worktree a launch will add that a trust entry can name. A
+// branch the Agent mints has a random folder, which no entry can name yet.
+func newWorktreeDirs(parent, subdir string, place launchPlace) []string {
+	branch := strings.TrimSpace(place.branch)
+	if place.existing {
+		branch = strings.TrimSpace(place.ref)
+	}
+	if branch == "" {
+		return nil
+	}
+	_, dir, ok := gitx.WorktreeTarget(parent, branch)
+	if !ok {
+		return nil
+	}
+	dirs := []string{dir}
+	// The folder does not exist yet, so its resolved spelling comes from the one above it.
+	if real, err := filepath.EvalSymlinks(filepath.Dir(dir)); err == nil && real != filepath.Dir(dir) {
+		dirs = append(dirs, filepath.Join(real, filepath.Base(dir)))
+	}
+	if subdir != "" {
+		for _, d := range dirs {
+			dirs = append(dirs, filepath.Join(d, subdir))
+		}
+	}
+	return dirs
 }
 
 // filePins reads the layers of an existing directory, and returns the directories whose trust
@@ -326,6 +377,48 @@ func commitPins(git func(...string) (string, error), commit, subdir string) (pin
 	return found, nil
 }
 
+// trackingRef is the ref a fetch of remote stores branch in, by remote.<remote>.fetch as git
+// reads it (measured, git 2.47: worktree add takes the refspec's ref, never one left at the
+// standard location). "" when no refspec fetches the branch: a ref at
+// refs/remotes/<remote>/<branch> is then never updated and says nothing about the remote's tip.
+func trackingRef(git func(...string) (string, error), remote, branch string) string {
+	out, err := git("config", "--get-all", "remote."+remote+".fetch")
+	if err != nil {
+		return ""
+	}
+	src := "refs/heads/" + branch
+	specs := strings.Split(out, "\n")
+	for _, spec := range specs {
+		if excluded, negative := strings.CutPrefix(spec, "^"); negative {
+			if _, hit := matchRefPattern(excluded, src); hit {
+				return ""
+			}
+		}
+	}
+	for _, spec := range specs {
+		from, to, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+		if !ok || to == "" {
+			continue
+		}
+		if part, hit := matchRefPattern(from, src); hit {
+			return strings.Replace(to, "*", part, 1)
+		}
+	}
+	return ""
+}
+
+// matchRefPattern matches ref against one side of a refspec, returning what its "*" stands for.
+func matchRefPattern(pattern, ref string) (string, bool) {
+	prefix, suffix, glob := strings.Cut(pattern, "*")
+	if !glob {
+		return "", pattern == ref
+	}
+	if len(ref) < len(prefix)+len(suffix) || !strings.HasPrefix(ref, prefix) || !strings.HasSuffix(ref, suffix) {
+		return "", false
+	}
+	return ref[len(prefix) : len(ref)-len(suffix)], true
+}
+
 // guessRemote is the commit `git worktree add <dir> <branch>` starts at when only remotes have
 // the branch (measured, git 2.47): checkout.defaultRemote's if it has one, else the only one.
 // Several with no default make the add fail, so "" then.
@@ -337,7 +430,7 @@ func guessRemote(git func(...string) (string, error), resolve func(string) strin
 	}
 	var found []string
 	for _, name := range strings.Fields(names) {
-		commit := resolve("refs/remotes/" + name + "/" + branch)
+		commit := resolve(trackingRef(git, name, branch))
 		if commit == "" {
 			continue
 		}
@@ -358,6 +451,9 @@ func guessRemote(git func(...string) (string, error), resolve func(string) strin
 // nothing to pull.
 func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local string, err error) {
 	resolve := func(ref string) string {
+		if ref == "" {
+			return ""
+		}
 		out, err := git("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
 		if err != nil {
 			return ""
@@ -407,5 +503,6 @@ func startCommit(git func(...string) (string, error), place launchPlace, hasOrig
 	if name == "" || !hasOrigin {
 		return local, local, nil
 	}
-	return ahead(local, resolve("refs/remotes/origin/"+name)), local, nil
+	// The pull goes to origin's tip, which a fetch records wherever the refspec says.
+	return ahead(local, resolve(trackingRef(git, "origin", name))), local, nil
 }

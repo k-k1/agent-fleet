@@ -243,6 +243,34 @@ describe("CodexSavedDefaultHint", () => {
     expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?check=1");
   });
 
+  it("says a new space, which a repository above it can pin a model for", async () => {
+    await show("", "", { newSpace: true });
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?new_space=1");
+    expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?new_space=1&check=1");
+  });
+
+  it("names the new branch once its typing settles, so the folder's trust is judged", async () => {
+    vi.useFakeTimers();
+    try {
+      const at = (branch: string) => ({ repo: "app", worktree: { ref: "main", existing: false, branch } });
+      await show("", "", at(""));
+      expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main");
+      api.mockClear();
+      await show("", "", at("feature/"));
+      await show("", "", at("feature/x"));
+      expect(api).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(300));
+      await flush();
+      expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main&branch=feature%2Fx");
+      expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=main&branch=feature%2Fx&check=1");
+      // An existing branch is named by ref alone.
+      await show("", "", { repo: "app", worktree: { ref: "work", existing: true, branch: "feature/x" } });
+      expect(api).toHaveBeenCalledWith("api/codex/launch-defaults?repo=app&worktree=1&ref=work&existing=1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const unlisted = { listed: false, retiring: false };
   const retiring = { listed: true, retiring: true };
   const fine = { listed: true, retiring: false };

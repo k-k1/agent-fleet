@@ -433,3 +433,118 @@ func TestLaunchDefaultsNewWorktreeSymlinks(t *testing.T) {
 		})
 	}
 }
+
+// A new space is empty, but the layers above it apply to the session in it.
+func TestLaunchDefaultsNewSpace(t *testing.T) {
+	home := launchHome(t)
+	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "model = 'user'\n")
+	want(t, project(t, "new_space", "1"), "", "", "")
+	// No repository above: ~/spaces/.codex is no layer of a folder below it.
+	writeTree(t, filepath.Join(spacex.Root(), ".codex", "config.toml"), "model = 'spaces'\n")
+	want(t, project(t, "new_space", "1"), "", "", "")
+	gitIn(t, spacex.Root(), "init", "-q")
+	want(t, project(t, "new_space", "1"), "spaces", "", "")
+	// Home has no new-space layers, and no dialog asks for them there.
+	want(t, project(t), "", "", "")
+
+	user := filepath.Join(home, ".codex", "config.toml")
+	writeTree(t, user, "[projects.\""+spacex.Root()+"\"]\ntrust_level = \"untrusted\"\n")
+	want(t, project(t, "new_space", "1"), "", "", unknownProject)
+	writeTree(t, user, "project_root_markers = [\"go.mod\"]\n")
+	want(t, project(t, "new_space", "1"), "", "", unknownProject)
+}
+
+// A new worktree's folder can have a trust entry of its own, left by an earlier worktree there.
+func TestLaunchDefaultsTrustOfTheNewWorktreeFolder(t *testing.T) {
+	home := launchHome(t)
+	// ~/repos reached through a link: Codex may have recorded either spelling.
+	real := filepath.Join(home, "disk")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, gitx.ReposRoot()); err != nil {
+		t.Fatal(err)
+	}
+	repo := launchRepo(t, "app")
+	commitFile(t, repo, "pkg/.codex/config.toml", "model = 'pkg'\n")
+	commitFile(t, repo, ".codex/config.toml", "model = 'root'\n")
+	gitIn(t, repo, "branch", "feature/x")
+	user := filepath.Join(home, ".codex", "config.toml")
+	wt := func(kv ...string) [3]string {
+		return project(t, append([]string{"repo", "app", "worktree", "1"}, kv...)...)
+	}
+	for _, entry := range []string{
+		filepath.Join(gitx.ReposRoot(), "app@feature-x"),
+		filepath.Join(real, "app@feature-x"),
+	} {
+		writeTree(t, user, "[projects.\""+entry+"\"]\ntrust_level = \"untrusted\"\n")
+		want(t, wt("branch", "feature/x"), "", "", unknownProject)
+		want(t, wt("existing", "1", "ref", "feature/x"), "", "", unknownProject)
+		// Another name, or one the Agent mints, gets another folder.
+		want(t, wt("branch", "feature/y"), "root", "", "")
+		want(t, wt(), "root", "", "")
+		want(t, wt("ref", "feature/x"), "root", "", "")
+	}
+	writeTree(t, user, "[projects.\""+filepath.Join(gitx.ReposRoot(), "app@y", "pkg")+"\"]\ntrust_level = \"untrusted\"\n")
+	want(t, wt("branch", "y", "subdir", "pkg"), "", "", unknownProject)
+	want(t, wt("branch", "y"), "root", "", "")
+}
+
+// With a custom fetch refspec, a ref left at the standard location is not the remote's tip: git
+// records the branch where the refspec says, or nowhere.
+func TestLaunchDefaultsCustomFetchRefspec(t *testing.T) {
+	launchHome(t)
+	const cfg = ".codex/config.toml"
+	origin := launchRepo(t, "origin")
+	commitFile(t, origin, cfg, "model = 'base'\n")
+	gitIn(t, origin, "branch", "feat")
+	gitIn(t, gitx.ReposRoot(), "clone", "-q", origin, "app")
+	repo := filepath.Join(gitx.ReposRoot(), "app")
+	// The clone's refs/remotes/origin/* now age: origin moves, fetched into mirror/ only.
+	gitIn(t, repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*")
+	commitFile(t, origin, cfg, "model = 'mapped'\n")
+	gitIn(t, origin, "checkout", "-q", "feat")
+	commitFile(t, origin, cfg, "model = 'mapped-feat'\n")
+	gitIn(t, origin, "checkout", "-q", "main")
+	gitIn(t, repo, "fetch", "-q", "origin")
+	// Make the leftovers differ from the local base, so reading one would show.
+	gitIn(t, repo, "checkout", "-q", "-b", "stale")
+	commitFile(t, repo, cfg, "model = 'leftover'\n")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/feat", "HEAD")
+	gitIn(t, repo, "checkout", "-q", "main")
+
+	wt := func(kv ...string) [3]string {
+		return project(t, append([]string{"repo", "app", "worktree", "1"}, kv...)...)
+	}
+	feat := func() [3]string { return wt("existing", "1", "ref", "feat") }
+	want(t, wt("ref", "main"), "mapped", "", "")
+	want(t, feat(), "mapped-feat", "", "")
+	// Against the command the create runs.
+	added := filepath.Join(t.TempDir(), "added")
+	gitIn(t, repo, "worktree", "add", "-q", added, "feat")
+	if b, err := os.ReadFile(filepath.Join(added, cfg)); err != nil || string(b) != "model = 'mapped-feat'\n" {
+		t.Fatalf("git worktree add checked out %q, %v", b, err)
+	}
+	gitIn(t, repo, "worktree", "remove", added)
+	gitIn(t, repo, "branch", "-qD", "feat")
+
+	// Refspecs that leave a branch out: the leftover says nothing, and the add finds no branch.
+	for name, specs := range map[string][]string{
+		"other branch only": {"+refs/heads/other:refs/remotes/origin/other"},
+		"excluded":          {"+refs/heads/*:refs/remotes/mirror/*", "^refs/heads/main", "^refs/heads/feat"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
+			for _, s := range specs {
+				gitIn(t, repo, "config", "--add", "remote.origin.fetch", s)
+			}
+			want(t, wt("ref", "main"), "base", "", "")
+			want(t, feat(), "", "", unknownProject)
+		})
+	}
+	// A refspec naming one branch maps it like a glob does.
+	gitIn(t, repo, "config", "--unset-all", "remote.origin.fetch")
+	gitIn(t, repo, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/remotes/mirror/main")
+	want(t, wt("ref", "main"), "mapped", "", "")
+}
