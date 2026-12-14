@@ -175,10 +175,14 @@ func TestLaunchHintRetiringMatchesThePicker(t *testing.T) {
 	codex.SetCatalogCommandForTest(t, func(context.Context) ([]byte, error) {
 		return []byte(`{"models":` + models + `}`), nil
 	})
-	cache := `{"fetched_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","client_version":"0.177.4","identity":"id","models":` + models + `}`
-	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cache), 0o600); err != nil {
-		t.Fatal(err)
+	// Codex's cache of a fetch made now, after the config below is saved.
+	fetch := func() {
+		cache := `{"fetched_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","client_version":"0.177.4","identity":"id","models":` + models + `}`
+		if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cache), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	fetch()
 
 	req := httptest.NewRequest(http.MethodGet, "/agents/codex/models?info=1", nil)
 	req.SetPathValue("kind", "codex")
@@ -199,6 +203,7 @@ func TestLaunchHintRetiringMatchesThePicker(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = '"+id+"'\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		fetch()
 		rec := httptest.NewRecorder()
 		codex.HandleLaunchDefaultsGet(rec, httptest.NewRequest(http.MethodGet, "/codex/launch-defaults?check=1", nil))
 		var hint struct {

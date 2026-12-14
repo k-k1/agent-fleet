@@ -303,6 +303,29 @@ describe("CodexSavedDefaultHint", () => {
     }
   });
 
+  it("sends no checked read for a location the dialog has left, or once it is closed", async () => {
+    const checks = () => api.mock.calls.filter(([p]) => p.includes("check=1"));
+    const g = deferred();
+    gate = g.p;
+    await show("", "", { repo: "old" });
+    gate = null;
+    await show("", "", { repo: "new" });
+    g.open();
+    await flush();
+    expect(checks().map(([p]) => p)).toEqual(["api/codex/launch-defaults?repo=new&check=1"]);
+
+    api.mockClear();
+    const h = deferred();
+    gate = h.p;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await flush();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    h.open();
+    await flush();
+    expect(checks()).toEqual([]);
+  });
+
   it("judges the project's pin, not the saved value it overrides", async () => {
     checkedSaved = answer({ projectModel: "gpt-6-luna", projectEffort: "low", modelCatalog: unlisted, projectModelCatalog: fine });
     expect(await show("", "")).toEqual({ text: projectBoth(), warn: false });

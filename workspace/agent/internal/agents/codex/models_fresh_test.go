@@ -29,19 +29,25 @@ func writeModelsCache(t *testing.T, fetchedAt time.Time, models string) {
 		`{"fetched_at":"`+fetchedAt.UTC().Format(time.RFC3339Nano)+`","etag":"W/\"x\"","client_version":"0.177.4","identity":"id","models":`+models+`}`)
 }
 
-// stubCatalog stands in `codex debug models`: it counts runs, runs act, and prints a non-empty
-// list, as the CLI does even from its bundled fallback. The run is waited out before the stub is
-// removed, so it cannot reach a later test.
-func stubCatalog(t *testing.T, act func() error) *atomic.Int32 {
+// servesCache is what the CLI prints when it serves its disk cache: the same catalog.
+func servesCache() ([]byte, error) { return os.ReadFile(modelsCachePath()) }
+
+// fallsBack is what it prints from its bundled list: a catalog, exit 0.
+func fallsBack() ([]byte, error) {
+	return []byte(`{"models":[{"slug":"gpt-bundled","visibility":"list"}]}`), nil
+}
+
+// stubCatalog stands in `codex debug models` with print (servesCache when nil) and counts runs.
+// The run is waited out before the stub is removed, so it cannot reach a later test.
+func stubCatalog(t *testing.T, print func() ([]byte, error)) *atomic.Int32 {
 	t.Helper()
+	if print == nil {
+		print = servesCache
+	}
 	var calls atomic.Int32
 	SetCatalogCommandForTest(t, func(context.Context) ([]byte, error) {
 		calls.Add(1)
-		var err error
-		if act != nil {
-			err = act()
-		}
-		return []byte(`{"models":[{"slug":"gpt-bundled","visibility":"list"}]}`), err
+		return print()
 	})
 	t.Cleanup(func() {
 		waitFor(t, func() bool { freshMu.Lock(); defer freshMu.Unlock(); return freshRun == nil })
@@ -49,47 +55,62 @@ func stubCatalog(t *testing.T, act func() error) *atomic.Int32 {
 	return &calls
 }
 
-// The verdict comes from Codex's own cache, and only from a fetch within Codex's TTL: the CLI's
-// stdout cannot tell a fetch from its five-minute cache or its bundled fallback.
-func TestFreshCatalogReadsCodexsFetchNotItsOutput(t *testing.T) {
+// The verdict is the catalog the CLI serves, and only when that is Codex's cache of a fetch within
+// its TTL: the CLI's output alone cannot tell a fetch from its bundled fallback.
+func TestFreshCatalogTakesOnlyAFetchCodexServes(t *testing.T) {
 	launchHome(t)
 	now := time.Now()
+	fresh := func() { writeModelsCache(t, now.Add(-time.Minute), freshModelsJSON) }
 	for _, tc := range []struct {
 		name   string
-		before func()       // the cache file before the run
-		run    func() error // what the CLI run does to it, and its exit
-		want   string       // first listed id; "" for no verdict
+		before func()                 // the cache file before the run
+		print  func() ([]byte, error) // the run: what it does to the file and prints
+		want   bool
 	}{
-		{name: "a fetch the run makes", run: func() error { writeModelsCache(t, time.Now(), freshModelsJSON); return nil }, want: "gpt-new"},
-		{name: "a cache hit within the TTL", before: func() { writeModelsCache(t, now.Add(-4*time.Minute), freshModelsJSON) }, want: "gpt-new"},
-		{name: "a cache within the TTL while the CLI fails", before: func() { writeModelsCache(t, now.Add(-time.Minute), freshModelsJSON) }, run: func() error { return errors.New("exit 1") }, want: "gpt-new"},
-		{name: "a failed fetch over a stale cache", before: func() { writeModelsCache(t, now.Add(-6*time.Minute), freshModelsJSON) }},
-		{name: "no cache file", before: func() { _ = os.Remove(modelsCachePath()) }},
+		{name: "a fetch the run makes", print: func() ([]byte, error) {
+			writeModelsCache(t, time.Now(), freshModelsJSON)
+			return servesCache()
+		}, want: true},
+		{name: "a cache hit within the TTL", before: func() { writeModelsCache(t, now.Add(-4*time.Minute), freshModelsJSON) }, want: true},
+		{name: "a failed fetch over a stale cache", before: func() { writeModelsCache(t, now.Add(-6*time.Minute), freshModelsJSON) }, print: fallsBack},
+		// Another login's or another CLI version's cache stays on disk; the CLI does not serve it.
+		{name: "a fresh cache the CLI does not serve", before: fresh, print: fallsBack},
+		{name: "a served list without the cache's retirement notice", before: fresh, print: func() ([]byte, error) {
+			return []byte(`{"models":[{"slug":"gpt-new","visibility":"list","priority":1},{"slug":"gpt-old","visibility":"list","priority":2}]}`), nil
+		}},
+		{name: "a fresh cache without notices the CLI does not serve", before: func() {
+			writeModelsCache(t, now.Add(-time.Minute), `[{"slug":"gpt-new","visibility":"list"}]`)
+		}, print: fallsBack},
+		{name: "a CLI that prints the cache and then fails", before: fresh, print: func() ([]byte, error) {
+			b, _ := servesCache()
+			return b, errors.New("exit 1")
+		}},
+		{name: "no cache file", before: func() { _ = os.Remove(modelsCachePath()) }, print: fallsBack},
 		{name: "a rejected login", before: func() { writeModelsCache(t, time.Time{}, `[]`) }},
 		{name: "a fresh fetch that lists nothing", before: func() { writeModelsCache(t, now, `[{"slug":"x","visibility":"hide"}]`) }},
-		{name: "a fetch dated in the future", before: func() { writeModelsCache(t, now.Add(10*time.Minute), freshModelsJSON) }},
-		{name: "an unreadable cache", before: func() { writeTree(t, modelsCachePath(), "{") }},
+		{name: "a fetch dated 30 s ahead", before: func() { writeModelsCache(t, time.Now().Add(30*time.Second), freshModelsJSON) }},
+		{name: "an unreadable cache", before: func() { writeTree(t, modelsCachePath(), "{") }, print: fallsBack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.before != nil {
 				tc.before()
 			}
-			calls := stubCatalog(t, tc.run)
-			list, retiring, ok := FreshCatalog(context.Background())
+			calls := stubCatalog(t, tc.print)
+			snap, ok := FreshCatalog(context.Background())
 			if calls.Load() != 1 {
 				t.Fatalf("CLI runs = %d; want 1", calls.Load())
 			}
-			if tc.want == "" {
-				if ok || list != nil {
-					t.Fatalf("verdict without a fresh fetch: %+v %v", list, ok)
+			if !tc.want {
+				if ok || snap.List != nil {
+					t.Fatalf("verdict without a fetch Codex serves: %+v %v", snap, ok)
 				}
 				return
 			}
-			if !ok || len(list) != 2 || list[0].ID != tc.want {
-				t.Fatalf("list = %+v %v; want %s first, hidden entries dropped", list, ok, tc.want)
+			if !ok || len(snap.List) != 2 || snap.List[0].ID != "gpt-new" || snap.FetchedAt.IsZero() {
+				t.Fatalf("snapshot = %+v %v; want gpt-new first, hidden entries dropped", snap, ok)
 			}
-			if _, ok := retiring["gpt-old"]; !ok {
-				t.Fatalf("retiring = %+v; want gpt-old", retiring)
+			if _, ok := snap.Retiring["gpt-old"]; !ok {
+				t.Fatalf("retiring = %+v; want gpt-old", snap.Retiring)
 			}
 		})
 	}
@@ -113,7 +134,7 @@ func TestFreshCatalogSharesOneRunAndLeavesThePickerAlone(t *testing.T) {
 		}
 		calls.Add(1)
 		<-gate
-		return []byte(`{"models":[]}`), nil
+		return servesCache()
 	}
 	if got := Models(); len(got) != 1 || got[0].ID != "gpt-cached" {
 		t.Fatalf("priming read = %+v", got)
@@ -127,7 +148,7 @@ func TestFreshCatalogSharesOneRunAndLeavesThePickerAlone(t *testing.T) {
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, ok := FreshCatalog(gone); ok || joined.Load() != 0 {
+	if _, ok := FreshCatalog(gone); ok || joined.Load() != 0 {
 		t.Fatalf("a caller already gone got a verdict or joined a run (ok=%v joined=%d)", ok, joined.Load())
 	}
 
@@ -135,14 +156,14 @@ func TestFreshCatalogSharesOneRunAndLeavesThePickerAlone(t *testing.T) {
 	results := make(chan bool, n)
 	for range n {
 		go func() {
-			_, _, ok := FreshCatalog(context.Background())
+			_, ok := FreshCatalog(context.Background())
 			results <- ok
 		}()
 	}
 	leaving, leave := context.WithCancel(context.Background())
 	left := make(chan bool, 1)
 	go func() {
-		_, _, ok := FreshCatalog(leaving)
+		_, ok := FreshCatalog(leaving)
 		left <- ok
 	}()
 	waitFor(t, func() bool { return joined.Load() == n+1 })
@@ -204,12 +225,15 @@ func TestLaunchDefaultsCheckJudgesEachNamedModel(t *testing.T) {
 	t.Cleanup(func() { ModelDeprecated = prevDep })
 	ModelDeprecated = func(id string) bool { return id == "gpt-dep" || id == "gpt-new-dep" }
 
-	writeModelsCache(t, time.Now(), `[
+	// Codex fetches after the layers are saved, unless a case says otherwise.
+	fetch := func(at time.Time) {
+		writeModelsCache(t, at, `[
  {"slug":"gpt-new","visibility":"list","priority":1},
  {"slug":"gpt-new-dep","visibility":"list","priority":2},
  {"slug":"gpt-old","visibility":"list","priority":3,"upgrade":{"model":"gpt-new"}},
  {"slug":"codex-auto-review","visibility":"hide","priority":4}
 ]`)
+	}
 	calls := stubCatalog(t, nil)
 	repo := launchRepo(t, "app")
 	user := func(model string) { writeTree(t, codexConfigPath(), "model = '"+model+"'\n") }
@@ -235,6 +259,7 @@ func TestLaunchDefaultsCheckJudgesEachNamedModel(t *testing.T) {
 	} {
 		user(tc.model)
 		pin(tc.model)
+		fetch(time.Now())
 		body := launchAnswer(t, check)
 		if got := verdict(body.ModelCatalog); got != tc.want {
 			t.Errorf("user %s: verdict = %s; want %s", tc.model, got, tc.want)
@@ -247,11 +272,21 @@ func TestLaunchDefaultsCheckJudgesEachNamedModel(t *testing.T) {
 	// Different models in the two layers: each verdict is about its own value.
 	user("gpt-gone")
 	pin("gpt-old")
+	fetch(time.Now())
 	body := launchAnswer(t, check)
 	if body.Model != "gpt-gone" || verdict(body.ModelCatalog) != `{"listed":false,"retiring":false}` ||
 		body.ProjectModel != "gpt-old" || verdict(body.ProjectModelCatalog) != `{"listed":true,"retiring":true}` {
 		t.Fatalf("two layers = %+v / %s / %s", body, verdict(body.ModelCatalog), verdict(body.ProjectModelCatalog))
 	}
+	// A user model saved after the fetch may be newer than the catalog: no verdict on it.
+	fetch(time.Now().Add(-time.Minute))
+	user("gpt-brand-new")
+	if body := launchAnswer(t, check); body.Model != "gpt-brand-new" || body.ModelCatalog != nil || body.ProjectModelCatalog == nil {
+		t.Fatalf("user model saved after the fetch = %+v / %s", body, verdict(body.ModelCatalog))
+	}
+	user("gpt-gone")
+	fetch(time.Now())
+
 	// Only the layer that names a model gets a verdict.
 	if err := os.Remove(filepath.Join(repo, ".codex", "config.toml")); err != nil {
 		t.Fatal(err)

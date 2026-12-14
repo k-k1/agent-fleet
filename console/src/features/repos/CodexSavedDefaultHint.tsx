@@ -111,12 +111,16 @@ function useChangeCount(v: unknown): number {
 /** useAnswer runs `ask` for one question and returns its answer only while that question is still
  *  the current one: `key` names everything the answer depends on, so a new key shows nothing until
  *  its own answer lands, and a late answer for an earlier key is never shown. `ask` may show a
- *  first answer through `early` before it settles on its last. */
-function useAnswer<T>(key: string, ask: (early: (value: T) => void) => Promise<T>): T | null {
+ *  first answer through `early` before it settles on its last; `early` returns false once the
+ *  question is no longer current, so `ask` can stop before asking more. */
+function useAnswer<T>(key: string, ask: (early: (value: T) => boolean) => Promise<T>): T | null {
   const [held, setHeld] = useState<{ key: string; value: T } | null>(null);
   useEffect(() => {
     let alive = true;
-    const show = (value: T) => alive && setHeld({ key, value });
+    const show = (value: T) => {
+      if (alive) setHeld({ key, value });
+      return alive;
+    };
     void ask(show).then(show);
     return () => {
       alive = false;
@@ -168,7 +172,8 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
     // The checked read waits on a CLI run (about 2 s), so the plain one names the model first. It
     // is sent only now, so it reads the files later and never takes the line back to an older
     // pin; every value then comes from it, so a verdict sits only beside the value it judged.
-    early(plain);
+    // A dialog closed or moved elsewhere meanwhile has no use for a CLI run.
+    if (!early(plain)) return plain;
     return (await read(placeQuery(at, true))) ?? plain;
   });
   const open = model === "" && !saved?.unknown ? saved : null;

@@ -208,13 +208,13 @@ type catalogVerdict struct {
 // picker's "retiring" mark the CLI catalog does not carry. Main wires it to the model-info lookup.
 var ModelDeprecated = func(id string) bool { return false }
 
-func judgeModel(id string, list []agents.ModelChoice, retiring map[string]agents.ModelRetiring) *catalogVerdict {
+func judgeModel(id string, snap CatalogSnapshot) *catalogVerdict {
 	if id == "" {
 		return nil
 	}
-	_, upgrade := retiring[id]
+	_, upgrade := snap.Retiring[id]
 	return &catalogVerdict{
-		Listed:   slices.ContainsFunc(list, func(m agents.ModelChoice) bool { return m.ID == id }),
+		Listed:   slices.ContainsFunc(snap.List, func(m agents.ModelChoice) bool { return m.ID == id }),
 		Retiring: upgrade || ModelDeprecated(id),
 	}
 }
@@ -249,9 +249,13 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		body.ProjectAsFetched = asFetched
 	}
 	if r.URL.Query().Get("check") == "1" && body.Unknown == "" && (body.Model != "" || body.ProjectModel != "") {
-		if list, retiring, ok := FreshCatalog(r.Context()); ok {
-			body.ModelCatalog = judgeModel(body.Model, list, retiring)
-			body.ProjectModelCatalog = judgeModel(body.ProjectModel, list, retiring)
+		if snap, ok := FreshCatalog(r.Context()); ok {
+			// A model saved after the fetch may be one the fetch could not know yet; the user
+			// layer's file dates that save. A project's pin has no such date here: #6284.
+			if fi, err := os.Stat(codexConfigPath()); err == nil && !fi.ModTime().After(snap.FetchedAt) {
+				body.ModelCatalog = judgeModel(body.Model, snap)
+			}
+			body.ProjectModelCatalog = judgeModel(body.ProjectModel, snap)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, body)
