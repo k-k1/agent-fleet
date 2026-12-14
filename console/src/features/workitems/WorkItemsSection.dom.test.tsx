@@ -1270,6 +1270,8 @@ describe("WorkItemDetailModal — a pull request", () => {
     expect(useLaunchTarget.getState().existingBranch).toBe("feature/x");
     expect(useLaunchTarget.getState().inPlace).toBe(false);
     const seed = useLaunchSeed.getState();
+    // The launch records that its row is a pull request (#5062); useStartWork sends it as it is.
+    expect(seed.workItem?.kind).toBe("pull_request");
     expect(seed.prompt).toContain(t("wi.prompt_review"));
     expect(seed.prompt).toContain(t("wi.prompt_review_branch", { branch: "feature/x" }));
     expect(seed.prompt).not.toContain(t("wi.prompt_investigate"));

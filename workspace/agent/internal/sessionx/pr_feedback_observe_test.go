@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
 func linkState(t *testing.T, name string, n int) string {
@@ -837,5 +839,73 @@ func TestPRObservationReadsALaunchItemRecordedAsAPR(t *testing.T) {
 	}
 	if len(told) != 1 || told[0] != "late "+prMergedNotice {
 		t.Fatalf("told %v, want only the merge that happened after its launch", told)
+	}
+}
+
+// launchOnPR is a session launched from the row of o/r#n an hour before f.now, as the meta holds it:
+// no URL and no state.
+func (f *feedbackFixture) launchOnPR(name string, n int) {
+	f.t.Helper()
+	session.WriteMeta(session.Meta{Name: name, Kind: session.KindClaude, Dir: f.t.TempDir(),
+		CreatedAt: f.now.Add(-time.Hour).Format(time.RFC3339),
+		WorkItem:  &session.WorkItemRef{Provider: "github", Key: "o/r#" + itoa(n), Kind: session.ItemKindPR}})
+	f.alive[name], f.ready[name] = true, true
+}
+
+// A launch PR's CI failure reaches its session with the member's switch on, before the session is
+// on the branch; off, the same read only records.
+func TestPRFeedbackTellsALaunchPRsFailureOnlyWithTheSwitchOn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newFeedbackFixture(t)
+		f.on = on
+		f.launchOnPR("a", 1)
+		pr := f.pr(1, "h1")
+		failing(pr, "unit")
+		pr.ObservedAt = f.now
+		f.ticks(3)
+		m, _ := session.ReadMeta("a")
+		if m.WorkItemState != "open" || m.WorkItemFacts == nil || m.WorkItemFacts.Checks != "failure" {
+			t.Fatalf("on=%v: state %q facts %+v, want the read recorded", on, m.WorkItemState, m.WorkItemFacts)
+		}
+		if told := len(f.sent) == 1 && strings.HasPrefix(f.sent[0], "a|") && strings.Contains(f.sent[0], "CI failed"); told != on || (!on && len(f.sent) != 0) {
+			t.Fatalf("on=%v: sent %v", on, f.sent)
+		}
+	}
+}
+
+// A session launched in a copy already on the PR's branch: the branch cache's answer from before
+// the launch is no more the link's first state than the read by number's, for the list poll or for
+// the watch. Taken, the merge and the failed check it predates would be told to the new session.
+func TestALaunchPRTakesNoBranchReadFromBeforeItsLaunch(t *testing.T) {
+	f := newFeedbackFixture(t)
+	var told []string
+	old := putPRNotice
+	putPRNotice = func(key string, e notice.Event) error { told = append(told, e.Kind); return nil }
+	oe := prNoticesEngine
+	prNoticesEngine = func() *watch.Engine { return f.e }
+	t.Cleanup(func() { putPRNotice, prNoticesEngine = old, oe; prNoticesSent.Clear() })
+	f.launchOnPR("a", 1)
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	early := &branchpr.PR{Number: 1, State: "open", URL: "https://github.com/o/r/pull/1", Head: "h1",
+		NodeID: "PR_1", ObservedAt: f.now.Add(-2 * time.Hour)}
+	failing(early, "unit")
+	f.prs[bk] = early
+	rememberBranchAsk("a", "github", bk)
+	poll := func(pr *branchpr.PR) {
+		m, _ := session.ReadMeta("a")
+		recordBranchPRs([]session.Session{{Name: "a", Kind: m.Kind, Dir: m.Dir, PR: pr, Links: session.LinksOf(m)}}, f.now)
+	}
+	poll(early)
+	f.ticks(3)
+	if got := linkState(t, "a", 1); got != "" || len(f.sent) != 0 {
+		t.Fatalf("state %q sent %v from a read sent before the launch", got, f.sent)
+	}
+	merged := *early
+	merged.State, merged.ClosedAt, merged.ObservedAt = "merged", f.now.Add(-90*time.Minute).Format(time.RFC3339), f.now
+	f.prs[bk] = &merged
+	poll(&merged)
+	f.e.Tick(context.Background())
+	if got := linkState(t, "a", 1); got != "merged" || len(told) != 0 {
+		t.Fatalf("state %q told %v, want the merge from before the launch recorded as history", got, told)
 	}
 }

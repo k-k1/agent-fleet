@@ -556,6 +556,9 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		role, at := session.LinkWorking, ""
 		if l, held := heldLink(session.LinksOf(m), p, k); held {
+			if prReadBeforeLaunch(pr, l, now) {
+				continue
+			}
 			role, at = l.Role, l.At
 		} else if parent, ok := metaOf[m.OriginSession]; ok && m.OriginSession != m.Name && parent.Dir == m.Dir {
 			role = session.LinkWatching // as recordBranchPRs will link it

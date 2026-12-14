@@ -225,7 +225,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		cur, held := heldLink(s.Links, provider, key)
 		// An answer older than the read the link holds says nothing new and must not prompt a
 		// notice or a write (session.PRReadStale).
-		if held && session.PRReadStale(cur.Facts, facts) {
+		if held && (session.PRReadStale(cur.Facts, facts) || prReadBeforeLaunch(s.PR, cur, now)) {
 			continue
 		}
 		// An answer older than one the engine already took (observePRRead) is not fed, so it must

@@ -162,6 +162,8 @@ describe("laneOf: Ready to merge, In review, In progress, To do", () => {
     expect([c.type, c.prs.map((p) => p.key)]).toEqual(["pr", [PR]]);
     // No row and no address on the link: the page comes from the key.
     expect(c.url).toBe("https://github.com/o/r/pull/2");
+    const byIssueURL = sess("s3", [link(PR, "working", { url: "https://github.com/o/r/issues/2" })]);
+    expect(card(boardCards([byIssueURL, launched], []), `github:${PR}`).url).toBe("https://github.com/o/r/pull/2");
     const issue = sess("s2", [link(TICKET, "started", { kind: "issue" })]);
     expect(card(boardCards([issue], []), `github:${TICKET}`).type).toBe("item");
   });
