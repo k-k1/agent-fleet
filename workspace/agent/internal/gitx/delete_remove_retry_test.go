@@ -94,10 +94,10 @@ func assertRemoved(t *testing.T, parent, wt string) {
 }
 
 // git dies listing the base clone's worktrees when a concurrent remove deletes a sibling's registry
-// entry under it; the remove of app@one is run again and succeeds instead of answering 502. Both
-// of git's lines are covered, and the layouts the delete accepts: a registry that is a link (git
-// names the entry by its resolved path, here one with a line break in it), and an own entry that
-// is a link whose target the gitfile names directly.
+// entry under it; the remove of app@one is run again and succeeds instead of answering 502. All
+// three of git's diagnostics are covered, and the layouts the delete accepts: a registry that is a
+// link (git names the entry by its resolved path, here one with a line break in it), an own entry
+// that is a link whose target the gitfile names directly, and a sibling entry that is a link.
 func TestRemoveWorktreeRunsGitAgainWhenASiblingVanishedUnderIt(t *testing.T) {
 	const records = "records\nbackup"
 	for _, c := range []struct {

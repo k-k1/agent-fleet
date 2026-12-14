@@ -191,9 +191,9 @@ var siblingVanishedRe = regexp.MustCompile(`(?s)^fatal: (?:failed to read (.+)/c
 // clone's worktrees because another worktree's registry entry was being deleted under it. git
 // reads every entry before it removes anything, and a concurrent remove deleting an entry
 // between git's existence check and its read of the entry's commondir, or between that read and
-// resolving it, makes git die with one of siblingVanishedRe's lines (measured on git 2.47: two
-// removes in 360 when six run side by side). Those lines come from that listing alone, so nothing
-// is removed yet and a rerun is safe. The whole output must be that one line, naming an entry
+// resolving it, makes git die with one of siblingVanishedRe's diagnostics (measured on git 2.47:
+// two removes in 360 when six run side by side). They come from that listing alone, so nothing is
+// removed yet and a rerun is safe. The whole output must be one such diagnostic, naming an entry
 // that was a sibling before git ran (its last path component, which also holds when the registry
 // or the entry is a link) and whose commondir is gone now: a refusal, a free-text lock reason or
 // an unreadable entry (EACCES) is answered at once, as before.
