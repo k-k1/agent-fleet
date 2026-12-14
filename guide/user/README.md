@@ -124,6 +124,7 @@ Each page covers one task or workflow.
 | [Use Confluence](integrations/confluence.md) | Have agents find and write Confluence pages |
 | [Use the GitHub CLI](integrations/github-cli.md) | Have agents create and read GitHub pull requests with `gh` |
 | [Use the Bitbucket CLI](integrations/bitbucket-cli.md) | Have agents create and read Bitbucket pull requests and check pipelines with `bkt` |
+| [Use the GitLab and Gitea CLIs](integrations/gitlab-gitea-cli.md) | Have agents work with GitLab merge requests and Gitea / Forgejo pull requests with `glab` and `tea` |
 | [Connect Discord and Slack](integrations/chat-bridge.md) | Get session notifications in Discord or Slack, and answer by replying or with buttons |
 | [Connect monitoring tools](integrations/ops-monitoring.md) | Have the assistant help sort out an incident while it looks at PagerDuty, Grafana, CloudWatch, Zabbix and AWS |
 

@@ -40,6 +40,8 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.107.0` | [MIT](https://github.com/cli/cli/blob/v2.107.0/LICENSE) |
 | [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.42.6` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.6/LICENSE) |
+| [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | Git ホスティング接続による GitLab のマージリクエストとパイプラインの操作 | `1.139.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.139.0/LICENSE) |
+| [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Git ホスティング接続による Gitea と Forgejo のプルリクエストと Issue の操作 | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Jira と同じ Atlassian 接続による Confluence ページの操作 | `2.31.6` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.6/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | 接続の認証情報による Subversion リポジトリへのアクセス | Debian 13 (trixie) のパッケージ | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |

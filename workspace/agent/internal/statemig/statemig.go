@@ -212,6 +212,10 @@ var Entries = []string{
 	// which git reads through http.<url>.sslCAInfo (internal/gitx forge.go, #5793). Introduced
 	// directly under AgentStateDir and rewritten from the credential store at every Agent start.
 	"forge-ca",
+	// The glab configuration naming the API of a GitLab served under a sub-path, one directory
+	// per host, rewritten by every forge-cred call (internal/gitx forge_cli.go). It holds no
+	// credential and never existed under .config.
+	"forge-glab",
 	// The route gateway's Unix socket (internal/routegw). Recreated by every Agent start and
 	// never under .config, so run() no-ops on it.
 	"route-gateway.sock",

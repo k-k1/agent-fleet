@@ -16,7 +16,7 @@ Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone private repositorie
 | Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo. | Runs `git clone`, `git fetch`, and `git push` without prompting for a token. |
 | Set the commit name and email. | Creates commits using the configured name and email. |
 
-- The GitHub connection authenticates `gh` inside sessions, and the Bitbucket Cloud connection authenticates `bkt`. See [Use the GitHub CLI](../integrations/github-cli.md) and [Use the Bitbucket CLI](../integrations/bitbucket-cli.md).
+- The GitHub connection authenticates `gh` inside sessions, the Bitbucket Cloud connection authenticates `bkt`, and a GitLab or Gitea / Forgejo connection authenticates `glab` or `tea`. See [Use the GitHub CLI](../integrations/github-cli.md), [Use the Bitbucket CLI](../integrations/bitbucket-cli.md) and [Use the GitLab and Gitea CLIs](../integrations/gitlab-gitea-cli.md).
 - Connecting GitHub also configures your connection for GitHub Copilot.
 
 ## Prerequisites
@@ -164,3 +164,4 @@ GitHub App tokens expire after roughly eight hours, and the workspace's Agent ve
 - [Use a Subversion repository](svn.md): saved Subversion credentials appear on the same Settings tab
 - [Use the GitHub CLI](../integrations/github-cli.md)
 - [Use the Bitbucket CLI](../integrations/bitbucket-cli.md)
+- [Use the GitLab and Gitea CLIs](../integrations/gitlab-gitea-cli.md)

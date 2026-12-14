@@ -174,6 +174,38 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
   `gh` と同じくエージェント CLI のドリフト/ピン更新の仕組みには載せていない。イメージ
   スモーク（`deploy/local/e2e-smoke.sh`）がピンの版を確認する。
 
+### `glab` と `tea` を別ログインなしで動かす
+
+GitLab の接続（`glab`、gitlab-org/cli）と Gitea / Forgejo の接続（`tea`、gitea/tea）も同じ形。
+実体は `/usr/local/libexec/{glab,tea}`、`/usr/local/bin/{glab,tea}` は
+`workspace/glab-auth-wrapper.sh` と `tea-auth-wrapper.sh`。どちらの CLI も git の credential helper
+を読まないので、ラッパーは `workspace-agent forge-cred <glab|tea>`（`internal/gitx/forge_cli.go`）に
+コマンドの対象サーバーを尋ね、答えを exec する 1 回分のプロセスの環境に入れる:
+
+- **どのサーバーか**: コマンドが指定したリポジトリ（glab の `-R`、tea の `--remote` かローカルパスの
+  `--repo`）、なければ作業ディレクトリの `origin` を、セッション行のチップと同じ規則
+  （`ForgeOriginSite`）で接続と突き合わせる。forge のリポジトリの外では、CLI の種類の接続が 1 つだけ
+  ならそれを使い、2 つ以上なら使わない。接続でないホストのリポジトリを指定したコマンドには何も渡さない
+  （トークンがほかのホストへ付いていかない）。
+- **glab**: `GITLAB_TOKEN` と `GITLAB_HOST=<host[:port]>`。glab にはサブパス配下の API を指す変数がない
+  （パス付きの `GITLAB_HOST` は API には届くがリモートと一致しなくなる）ので、サブパスのときは
+  `AgentStateDir/forge-glab/<host>` にトークンを含まない `config.yml`（`api_host: <host>/<path>`）を書き、
+  `GLAB_CONFIG_DIR` で指す。
+- **tea**: 環境変数ログイン `GITEA_INSTANCE_URL=<ベース URL>` と `GITEA_TOKEN`。tea はその URL にだけ送る。
+  `GITEA_INSTANCE_INSECURE` は消す。
+- **固定した CA**: `SSL_CERT_FILE` に `AgentStateDir/forge-ca/<host>.bundle.pem`（システムのルートと
+  接続の証明書を連結したもの。Go はこのファイルで信頼リスト全体を置き換えるため）。
+- **利用者自身の設定が優先**: 明示の変数（`GITLAB_TOKEN`、`GITLAB_HOST`、`GLAB_CONFIG_DIR` など、
+  `GITEA_TOKEN`、`GITEA_INSTANCE_URL`）や tea の `--login` があればヘルパーを呼ばない。glab の設定に
+  そのホストの `token` がある、または tea の設定にそのホストのログインがあるときは forge-cred が何も
+  返さない。glab は初回に既定の設定ファイルを書くので、ファイルの有無では判断しない。
+  `glab auth` / `glab config` と `tea login` / `logout` はそのまま実行する。
+- **フェイルクローズ**で、トークンは引数にもファイルにも出さない。ほかと同じく最初に `set +x`。
+- **ピン**: `GLAB_VERSION`（tarball をリリースの `checksums.txt` で確認）と、`TEA_VERSION` および
+  アーキテクチャごとの展開後バイナリの sha256（tea は `.xz` の分しか公開しないため、検証済みの `.xz` の
+  中身のハッシュを固定）。どちらも CLI マニフェストの監視のみの `gittags` 行で、更新は手で行う。
+  イメージスモークが版を確認する。`workspace/forge-cli-wrappers-test.sh` が両ラッパーのスタブテスト。
+
 ### 8.4.1 OAuth アプリの持ち主は**テナント**
 
 アプリは `tenant_git_oauth` の行——`github`・`bitbucket`・`jira` に 1 つずつ——で、テナント

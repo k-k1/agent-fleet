@@ -124,6 +124,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [Confluence を使う](integrations/confluence.ja.md) | エージェントに、Confluence のページを探したり書いたりしてもらう |
 | [GitHub の CLI を使う](integrations/github-cli.ja.md) | エージェントに、`gh` で GitHub のプルリクエストを作ったり読んだりしてもらう |
 | [Bitbucket の CLI を使う](integrations/bitbucket-cli.ja.md) | エージェントに、`bkt` で Bitbucket のプルリクエストを作ったり、パイプラインを見たりしてもらう |
+| [GitLab と Gitea の CLI を使う](integrations/gitlab-gitea-cli.ja.md) | エージェントに、`glab` と `tea` で GitLab のマージリクエストや Gitea / Forgejo のプルリクエストを扱ってもらう |
 | [Discord・Slack とつなぐ](integrations/chat-bridge.ja.md) | セッションの通知を Discord や Slack で受け、返信やボタンで答える |
 | [監視ツールとつなぐ](integrations/ops-monitoring.ja.md) | PagerDuty・Grafana・CloudWatch・Zabbix・AWS を見ながら、アシスタントにインシデントの整理を手伝ってもらう |
 
