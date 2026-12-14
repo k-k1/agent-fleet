@@ -10,7 +10,8 @@ package mcpreg
 // an older version counted on, or a run that died between writing a count and its row, can fall
 // short of that by what was lost: the counter itself is whole either way. A run's end mark says
 // which it was (meterRun.Logged), and the member's view marks a date whose runs do not all say
-// so (MeterViewDay.LogInexact).
+// so (MeterViewDay.LogInexact). A file changed after that stop shows only when the date is read
+// and its rows are compared with the counts (rowsDiffer).
 //
 //   - A call gets a row only once its count is written (settle). A count held only in memory
 //     counts its row as left out instead, on the same record.

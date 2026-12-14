@@ -56,7 +56,9 @@ type MeterViewDay struct {
 	// died, stopped with rows still queued, or was an older version), the record held counts before
 	// any run entry, the date is Partial (its record may have been lost while its log was not), or
 	// it is past the retention window (its log is deleted). Rows the running Agent is still writing
-	// do not make a date inexact.
+	// do not make a date inexact. The date view also reads the log and sets it when the rows no
+	// longer add up (a log deleted or replaced after the stop that vouched for it); the overview
+	// reads no log and cannot.
 	LogInexact bool           `json:"logInexact,omitempty"`
 	Defs       []MeterViewDef `json:"defs"`
 }
@@ -166,13 +168,16 @@ func (d *meterDay) viewDay(open, live string) MeterViewDay {
 }
 
 // viewSnapshot copies, under the lock, what the view needs from memory: the open date, the time
-// zone and the records held there, as viewed. It reports false for a store that is not metering.
-func (m *meterStore) viewSnapshot() (open, tz string, held map[string]MeterViewDay, ok bool) {
+// zone, the records held there, as viewed, and the calls on date still owed a row or a
+// LogOmitted (owedRows). All under one lock, so a held record and owed name the same calls. It
+// reports false for a store that is not metering.
+func (m *meterStore) viewSnapshot(date string) (open, tz string, held map[string]MeterViewDay, owed map[string]int64, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sealed {
-		return "", "", nil, false
+		return "", "", nil, nil, false
 	}
+	owed = m.owedRows(date)
 	held = make(map[string]MeterViewDay, len(m.days))
 	for date, d := range m.days {
 		if m.unread[date] {
@@ -182,7 +187,48 @@ func (m *meterStore) viewSnapshot() (open, tz string, held map[string]MeterViewD
 		}
 		held[date] = d.viewDay(m.open, m.run)
 	}
-	return m.open, m.loc.String(), held, true
+	return m.open, m.loc.String(), held, owed, true
+}
+
+// owedRows counts, by definition as a row names it, the calls on date that are counted and have
+// neither their row nor their LogOmitted yet: pending, or left out by a full queue.
+func (m *meterStore) owedRows(date string) map[string]int64 {
+	m.pendMu.Lock()
+	defer m.pendMu.Unlock()
+	owed := map[string]int64{}
+	for _, calls := range []map[pendingKey]*pendingRows{m.pending, m.leftOut} {
+		for k, p := range calls {
+			if k.date == date {
+				owed[boundToolName(k.def)] += p.n
+			}
+		}
+	}
+	return owed
+}
+
+// rowsDiffer reports whether rows, the rows read from day's log by definition, cannot add up to
+// day's counts. day and owed must be no newer than the read, so that rows appended since only add
+// to rows: a shortfall counts at any time, a surplus only once no row can be appended any more
+// (the date closed with nothing owed).
+func rowsDiffer(day *MeterViewDay, rows, owed map[string]int64) bool {
+	want := map[string]int64{}
+	for _, d := range day.Defs {
+		want[boundToolName(d.ID)] += d.Sent - d.LogOmitted
+	}
+	for def, n := range want {
+		if rows[def] < n-owed[def] {
+			return true
+		}
+	}
+	if !day.Closed || len(owed) > 0 {
+		return false
+	}
+	for def, n := range rows {
+		if n > want[def] {
+			return true
+		}
+	}
+	return false
 }
 
 // logInexact reports whether d's detail log may not add up to its counts (MeterViewDay.LogInexact)
@@ -303,7 +349,7 @@ func (m *meterStore) view(ctx context.Context) (MeterView, error) {
 		return MeterView{}, err
 	}
 	defer release()
-	open, tz, held, ok := m.viewSnapshot()
+	open, tz, held, _, ok := m.viewSnapshot("")
 	if !ok {
 		return MeterView{}, errMeterOff
 	}
@@ -341,7 +387,7 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 		return MeterViewDate{}, err
 	}
 	defer release()
-	open, tz, held, ok := m.viewSnapshot()
+	open, tz, held, owed, ok := m.viewSnapshot(date)
 	if !ok {
 		return MeterViewDate{}, errMeterOff
 	}
@@ -360,7 +406,11 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 		v.LogIncomplete = true
 		b = b[:min(int64(len(b)), meterLogMaxBytes)]
 	}
-	scanLog(&v, b, date, limit, before)
+	rows := scanLog(&v, b, date, limit, before)
+	// A date past the snapshot's open one may have gained counts and rows since owed was taken.
+	if v.Day != nil && !v.Day.Unreadable && date <= open && rowsDiffer(v.Day, rows, owed) {
+		v.Day.LogInexact = true
+	}
 	return v, nil
 }
 
@@ -407,8 +457,10 @@ func (m *meterStore) readLogForView(date string) ([]byte, int64, error) {
 // scanLog reads the complete lines of a date's log into v in one pass, holding no line and no row
 // beyond the page and the groups: a line is a row of that date or skipped, a last line without
 // its line break is a row still being written, and past meterLogMaxRows rows, more than any
-// writer makes, the rest is not read (LogIncomplete).
-func scanLog(v *MeterViewDate, b []byte, date string, limit, before int) {
+// writer makes, the rest is not read (LogIncomplete). It returns the rows read by definition,
+// whatever the page and the groups kept.
+func scanLog(v *MeterViewDate, b []byte, date string, limit, before int) map[string]int64 {
+	byDef := map[string]int64{}
 	type key struct {
 		def, origin, tool, caller, session, outcome string
 		folded                                      bool
@@ -434,6 +486,7 @@ func scanLog(v *MeterViewDate, b []byte, date string, limit, before int) {
 			v.LogIncomplete = true
 			break
 		}
+		byDef[r.Def]++
 		k := key{r.Def, r.Origin, r.Tool, r.Caller, r.Session, r.Outcome, r.Folded}
 		n, seen := idx[k]
 		if !seen {
@@ -467,6 +520,7 @@ func scanLog(v *MeterViewDate, b []byte, date string, limit, before int) {
 		v.Next = &next
 	}
 	v.Breakdown, v.BreakdownOmitted = largestGroups(v.Breakdown)
+	return byDef
 }
 
 // viewRow decodes one line of date's log as a row the view may show: a line that is not a row of
