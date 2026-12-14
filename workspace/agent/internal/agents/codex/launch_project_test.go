@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -151,6 +152,24 @@ func TestLaunchDefaultsProjectConfigItCannotName(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, project(t, "repo", "app"), "", "", unknownProject)
+	// Opening a FIFO must not wait for a writer.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "repo", "app"), "", "", unknownProject)
+	// A link out of the repository is followed, as Codex follows it.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "shared.toml")
+	writeTree(t, outside, "model = 'linked'\n")
+	if err := os.Symlink(outside, file); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "repo", "app"), "linked", "", "")
 
 	want(t, project(t, "repo", "gone"), "", "", unknownProject)
 	want(t, project(t, "repo", "app", "subdir", "../.."), "", "", unknownProject)
@@ -215,6 +234,20 @@ func TestLaunchDefaultsHomeAndSpaces(t *testing.T) {
 	writeTree(t, filepath.Join(space.Dir, ".codex", "config.toml"), "model = 'space'\n")
 	want(t, project(t, "space", space.Folder), "space", "", "")
 	want(t, project(t, "space", "no-such-space"), "", "", unknownProject)
+	want(t, project(t, "space", ".."), "", "", unknownProject)
+	// A preview writes nothing: a missing marker stays missing.
+	marker := filepath.Join(space.Dir, spacex.MarkerFile)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	want(t, project(t, "space", space.Folder), "space", "", "")
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the preview restored the space marker: %v", err)
+	}
+	// Custom root markers can put an ancestor's layer on a space too.
+	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "project_root_markers = [\"go.mod\"]\n")
+	want(t, project(t, "space", space.Folder), "", "", unknownProject)
+	writeTree(t, filepath.Join(home, ".codex", "config.toml"), "model = 'user'\n")
 
 	// A home that is itself a repository puts ~/.codex on the walk up: it stays the user layer.
 	if err := os.Remove(filepath.Join(space.Dir, ".codex", "config.toml")); err != nil {
@@ -251,11 +284,27 @@ func TestLaunchDefaultsProjectLayersForNewWorktree(t *testing.T) {
 	commitFile(t, repo, cfg, "model = 'origin'\n")
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	gitIn(t, repo, "checkout", "-q", "main")
+	asFetched := func(kv ...string) bool {
+		q := url.Values{"repo": {"app"}, "worktree": {"1"}}
+		for i := 0; i < len(kv); i += 2 {
+			q.Set(kv[i], kv[i+1])
+		}
+		return launchAnswer(t, q).ProjectAsFetched
+	}
+	// A tracking ref left without an origin is never pulled.
+	want(t, wt(), "main", "low", "")
+	gitIn(t, repo, "remote", "add", "origin", t.TempDir())
+	if !asFetched() {
+		t.Fatal("a pin only the fetched tip has is not marked")
+	}
 	want(t, wt(), "origin", "", "")
 	want(t, wt("ref", "main"), "origin", "", "")
 	// Unpushed local work diverged from origin: the local base stands.
 	commitFile(t, repo, cfg, "model = 'unpushed'\n")
 	want(t, wt("ref", "main"), "unpushed", "", "")
+	if asFetched("ref", "main") {
+		t.Fatal("a base that stays where it is must not be marked")
+	}
 
 	// A base only origin has.
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/remote-only", "upstream")
@@ -263,12 +312,14 @@ func TestLaunchDefaultsProjectLayersForNewWorktree(t *testing.T) {
 	want(t, wt("ref", "remote-only", "existing", "1"), "origin", "", "")
 
 	// An existing branch is checked out, then pulled from its upstream.
-	gitIn(t, repo, "remote", "add", "origin", t.TempDir())
 	gitIn(t, repo, "branch", "work", "plain")
 	want(t, wt("ref", "work", "existing", "1"), "", "", "")
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/work", "upstream")
 	gitIn(t, repo, "branch", "-q", "--set-upstream-to=origin/work", "work")
 	want(t, wt("ref", "work", "existing", "1"), "origin", "", "")
+	if !asFetched("ref", "work", "existing", "1") {
+		t.Fatal("a pin only the upstream has is not marked")
+	}
 
 	want(t, wt("ref", "no-such-branch"), "", "", unknownProject)
 	want(t, wt("ref", "--all"), "", "", unknownProject)
@@ -279,6 +330,28 @@ func TestLaunchDefaultsProjectLayersForNewWorktree(t *testing.T) {
 	want(t, wt(), "", "", unknownProject)
 	commitFile(t, repo, cfg, "model = 'x'\n#"+strings.Repeat("x", maxProjectConfig)+"\n")
 	want(t, wt(), "", "", unknownProject)
+}
+
+// A blob a partial clone left on the remote is not fetched for a preview.
+func TestLaunchDefaultsPartialCloneFetchesNothing(t *testing.T) {
+	launchHome(t)
+	origin := launchRepo(t, "origin")
+	commitFile(t, origin, ".codex/config.toml", "model = 'remote'\n")
+	gitIn(t, origin, "config", "uploadpack.allowFilter", "true")
+	gitIn(t, gitx.ReposRoot(), "clone", "-q", "--filter=blob:none", "--no-checkout", "file://"+origin, "partial")
+	partial := filepath.Join(gitx.ReposRoot(), "partial")
+	missing := func() bool {
+		cmd := exec.Command("git", "-C", partial, "cat-file", "-e", "HEAD:.codex/config.toml")
+		cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+		return cmd.Run() != nil
+	}
+	if !missing() {
+		t.Fatal("the clone already holds the blob; the case measures nothing")
+	}
+	want(t, project(t, "repo", "partial", "worktree", "1"), "", "", unknownProject)
+	if !missing() {
+		t.Fatal("the preview fetched the blob")
+	}
 }
 
 func TestLaunchDefaultsNewWorktreeSymlinks(t *testing.T) {

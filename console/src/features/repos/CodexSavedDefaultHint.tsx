@@ -15,6 +15,8 @@ export interface SavedLaunchDefaults {
   /** What the launch directory's project config pins. It wins over the two above. */
   projectModel: string;
   projectEffort: string;
+  /** A new worktree's pins come from a fetched tip; a failed pull at launch keeps the local ones. */
+  projectAsFetched: boolean;
   /** Why the model that would start cannot be told: "profile", "project", or "" when it can. */
   unknown: string;
   /** False for an Agent that has not restarted yet: it reads no project config. */
@@ -57,6 +59,7 @@ function parseSaved(d: unknown): SavedLaunchDefaults | null {
     remembered: r.remembered,
     projectModel: str(r.projectModel),
     projectEffort: str(r.projectEffort),
+    projectAsFetched: r.projectAsFetched === true,
     unknown: str(r.unknown),
     checked: typeof r.unknown === "string",
   };
@@ -128,10 +131,12 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   const asker = askerKey();
   const rememberGen = useChangeCount(codexRememberDefaults);
   const query = placeQuery(at);
+  // Back at an earlier location the files may have changed, so its held answer is not current.
+  const placeGen = useChangeCount(query);
   // A just-flipped "remember" reaches the Agent through a debounced save, so the read waits for
   // it: before that, the answer's `remembered` describes the old setting. A save that does not
   // land shows nothing.
-  const saved = useAnswer(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${query}`, async () =>
+  const saved = useAnswer(`${kind}\n${asker}\n${rememberGen}\n${tick}\n${placeGen}\n${query}`, async () =>
     (await waitPrefsSaved()) ? parseSaved(await api(`api/${kind}/launch-defaults${query}`).catch(() => null)) : null,
   );
   const open = model === "" && !saved?.unknown ? saved : null;
@@ -173,6 +178,7 @@ export function CodexSavedDefaultHint({ kind, model, effort, at }: Props) {
   if (!lines.length) return null;
 
   if (open && !open.checked) lines.push(tr("launch.codex_saved_unchecked"));
+  if (open?.projectAsFetched) lines.push(tr("launch.codex_project_as_fetched"));
   // An excluded model is refused only when named at launch; left on Default it still runs.
   const warning = pinned && hidden ? tr("launch.codex_saved_hidden") : "";
   return (

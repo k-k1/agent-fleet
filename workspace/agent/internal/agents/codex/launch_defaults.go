@@ -178,15 +178,17 @@ func readUserDefaults() (doc map[string]any, model, effort string, err error) {
 // false the next fresh launch clears those two first (prepareFreshLaunch). They are reported
 // either way: the Console decides with its own current setting, which its debounced save may not
 // have delivered yet. ProjectModel and ProjectEffort are what the launch directory's project
-// layers pin, which wins over the user layer and is never cleared. Unknown ("profile" or
+// layers pin, which wins over the user layer and is never cleared. ProjectAsFetched marks pins of
+// a new worktree that a failed pull would leave behind. Unknown ("profile" or
 // "project") says the model that would start cannot be told from the files.
 type launchDefaultsBody struct {
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
-	Remembered    bool   `json:"remembered"`
-	ProjectModel  string `json:"projectModel"`
-	ProjectEffort string `json:"projectEffort"`
-	Unknown       string `json:"unknown"`
+	Model            string `json:"model"`
+	Effort           string `json:"effort"`
+	Remembered       bool   `json:"remembered"`
+	ProjectModel     string `json:"projectModel"`
+	ProjectEffort    string `json:"projectEffort"`
+	ProjectAsFetched bool   `json:"projectAsFetched"`
+	Unknown          string `json:"unknown"`
 }
 
 // HandleLaunchDefaultsGet answers GET /codex/launch-defaults. The query names where the session
@@ -206,7 +208,7 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 		body.Unknown = unknownProfile
 	} else {
 		q := r.URL.Query()
-		project, unknown := projectPins(launchPlace{
+		project, asFetched, unknown := projectPins(launchPlace{
 			repo:     q.Get("repo"),
 			subdir:   q.Get("subdir"),
 			space:    q.Get("space"),
@@ -215,6 +217,7 @@ func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
 			ref:      q.Get("ref"),
 		}, doc)
 		body.ProjectModel, body.ProjectEffort, body.Unknown = project.model, project.effort, unknown
+		body.ProjectAsFetched = asFetched
 	}
 	httpx.WriteJSON(w, http.StatusOK, body)
 }

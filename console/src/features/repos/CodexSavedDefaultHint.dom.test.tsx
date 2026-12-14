@@ -195,6 +195,21 @@ describe("CodexSavedDefaultHint", () => {
     );
   });
 
+  it("says a pin read from the fetched tip may not be what an unupdated branch has", async () => {
+    saved = answer({ projectModel: "gpt-6-luna", projectAsFetched: true });
+    expect((await show("", "")).text).toContain(t("launch.codex_project_as_fetched"));
+  });
+
+  it("does not take a location's held answer for current when the dialog comes back to it", async () => {
+    await show("", "", { repo: "app" });
+    const g = deferred();
+    gate = g.p;
+    await show("", "", { repo: "app", subdir: "pkg" });
+    expect((await show("", "", { repo: "app" })).text).toBe("");
+    gate = null;
+    g.open();
+  });
+
   it("asks again for another location, and shows nothing of the last one meanwhile", async () => {
     await show("", "", { repo: "app", subdir: "pkg", worktree: { ref: "release/1", existing: true } });
     expect(api).toHaveBeenLastCalledWith("api/codex/launch-defaults?repo=app&subdir=pkg&worktree=1&ref=release%2F1&existing=1");

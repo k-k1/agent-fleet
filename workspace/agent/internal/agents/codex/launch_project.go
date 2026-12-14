@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -83,24 +84,25 @@ func parsePins(b []byte) (pins, error) {
 // unknownProject. Codex 0.177.4 (measured): the layers run from the launch directory up to the
 // first directory holding .git, the nearest one winning per key, above the user config. A
 // launch trusts its directory (ensureFolderTrusted, and thread/start does the same), so only an
-// explicit non-trusted entry disables them.
-func projectPins(place launchPlace, userDoc map[string]any) (pins, string) {
-	var found pins
+// explicit non-trusted entry disables them. asFetched says a new worktree's pins were read from a
+// fetched tip that the checked-out copy does not have yet: the create falls back to the local
+// commit when its pull fails.
+func projectPins(place launchPlace, userDoc map[string]any) (found pins, asFetched bool, unknown string) {
 	var trustDirs []string
 	var err error
+	// Custom root markers move where the layers stop.
+	if _, custom := userDoc["project_root_markers"]; custom && (place.repo != "" || place.space != "") {
+		return pins{}, false, unknownProject
+	}
 	switch {
 	case place.repo != "":
 		parent, ok := gitx.ResolveRepoDir(place.repo)
 		subdir, subdirOK := session.CleanSubdir(place.subdir)
 		if !ok || !subdirOK || !session.DirExists(parent) {
-			return pins{}, unknownProject
-		}
-		// Custom root markers move where the layers stop.
-		if _, custom := userDoc["project_root_markers"]; custom {
-			return pins{}, unknownProject
+			return pins{}, false, unknownProject
 		}
 		if place.worktree {
-			found, err = treePins(parent, subdir, place)
+			found, asFetched, err = treePins(parent, subdir, place)
 			trustDirs = []string{parent}
 		} else {
 			found, trustDirs, err = filePins(filepath.Join(parent, subdir))
@@ -109,22 +111,23 @@ func projectPins(place launchPlace, userDoc map[string]any) (pins, string) {
 			trustDirs = append(trustDirs, main)
 		}
 	case place.space != "":
-		sp, ok := spacex.Lookup(place.space)
-		if !ok {
-			return pins{}, unknownProject
+		// Not spacex.Lookup: it repairs a missing marker, and a preview writes nothing.
+		dir := filepath.Join(spacex.Root(), place.space)
+		if !spacex.ValidFolder(place.space) || !session.DirExists(dir) {
+			return pins{}, false, unknownProject
 		}
-		found, trustDirs, err = filePins(sp.Dir)
+		found, trustDirs, err = filePins(dir)
 	default:
 		// Home's only layer is the user config itself, and a new space is empty.
-		return pins{}, ""
+		return pins{}, false, ""
 	}
 	if err != nil {
-		return pins{}, unknownProject
+		return pins{}, false, unknownProject
 	}
 	if found != (pins{}) && distrusted(userDoc, trustDirs) {
-		return pins{}, unknownProject
+		return pins{}, false, unknownProject
 	}
-	return found, ""
+	return found, asFetched, ""
 }
 
 // filePins reads the layers of an existing directory, and returns the directories whose trust
@@ -167,17 +170,24 @@ func filePins(launch string) (pins, []string, error) {
 	}
 }
 
+// readPins reads one layer's file, following a link as Codex does (measured: a config.toml
+// linked outside the repository applies). The checks are on the opened file, so what was checked
+// is what is read; O_NONBLOCK keeps a FIFO from holding the request.
 func readPins(file string) (pins, error) {
-	fi, err := os.Stat(file)
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	// ENOTDIR: a .codex that is a plain file holds no layer.
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return pins{}, nil
 	}
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxProjectConfig {
+	if err != nil {
 		return pins{}, errUnresolvable
 	}
-	b, err := os.ReadFile(file)
-	if err != nil {
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return pins{}, errUnresolvable
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxProjectConfig+1))
+	if err != nil || len(b) > maxProjectConfig {
 		return pins{}, errUnresolvable
 	}
 	return parsePins(b)
@@ -203,17 +213,31 @@ func distrusted(userDoc map[string]any, dirs []string) bool {
 
 // treePins reads the layers a new worktree will have. The directory does not exist yet, so they
 // come from the commit it will be checked out from: only tracked files reach a new worktree.
-func treePins(parent, subdir string, place launchPlace) (pins, error) {
+func treePins(parent, subdir string, place launchPlace) (pins, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	git := func(args ...string) (string, error) {
-		out, err := gitx.CmdContext(ctx, parent, append([]string{"--literal-pathspecs"}, args...)...).Output()
+		cmd := gitx.CmdContext(ctx, parent, append([]string{"--literal-pathspecs"}, args...)...)
+		// A partial clone would otherwise fetch a missing object from its remote and store it.
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
+		out, err := cmd.Output()
 		return strings.TrimSuffix(string(out), "\n"), err
 	}
-	commit, err := startCommit(git, place)
+	_, hasOrigin := gitx.GitOriginURL(parent)
+	commit, local, err := startCommit(git, place, hasOrigin)
 	if err != nil {
-		return pins{}, err
+		return pins{}, false, err
 	}
+	found, err := commitPins(git, commit, subdir)
+	if err != nil || local == commit {
+		return found, false, err
+	}
+	before, err := commitPins(git, local, subdir)
+	return found, err != nil || before != found, nil
+}
+
+// commitPins reads the layers a checkout of commit has at subdir.
+func commitPins(git func(...string) (string, error), commit, subdir string) (pins, error) {
 	// entry is the tree entry at p: its mode and object, both "" when the commit has none.
 	entry := func(p string) (string, string, error) {
 		out, err := git("ls-tree", commit, "--", p)
@@ -289,7 +313,9 @@ func treePins(parent, subdir string, place launchPlace) (pins, error) {
 
 // startCommit names the commit a new worktree will start at, mirroring the create
 // (sessionx resolveWorkingCopy) without its fetch: the answer is as of the copy's last fetch.
-func startCommit(git func(...string) (string, error), place launchPlace) (string, error) {
+// local is where the worktree stays if the create's pull fails; it equals commit when there is
+// nothing to pull.
+func startCommit(git func(...string) (string, error), place launchPlace, hasOrigin bool) (commit, local string, err error) {
 	resolve := func(ref string) string {
 		out, err := git("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
 		if err != nil {
@@ -308,30 +334,31 @@ func startCommit(git func(...string) (string, error), place launchPlace) (string
 	}
 	ref := strings.TrimSpace(place.ref)
 	if place.existing && ref == "" {
-		return "", errUnresolvable
+		return "", "", errUnresolvable
 	}
 	if place.existing {
-		if local := resolve("refs/heads/" + ref); local != "" {
-			return ahead(local, resolve(ref+"@{upstream}")), nil
+		if local = resolve("refs/heads/" + ref); local != "" {
+			return ahead(local, resolve(ref+"@{upstream}")), local, nil
 		}
 		if remote := resolve("refs/remotes/origin/" + ref); remote != "" {
-			return remote, nil
+			return remote, remote, nil
 		}
-		return "", errUnresolvable
+		return "", "", errUnresolvable
 	}
 	start, name := ref, ref
 	if ref == "" {
 		start = "HEAD"
 		name, _ = git("symbolic-ref", "--quiet", "--short", "HEAD")
 	}
-	commit := resolve(start)
-	if commit == "" {
-		if commit = resolve("refs/remotes/origin/" + start); commit == "" {
-			return "", errUnresolvable
+	local = resolve(start)
+	if local == "" {
+		if local = resolve("refs/remotes/origin/" + start); local == "" {
+			return "", "", errUnresolvable
 		}
 	}
-	if name == "" {
-		return commit, nil
+	// FastForwardNewWorktreeToOrigin pulls nothing without an origin, whatever refs are left.
+	if name == "" || !hasOrigin {
+		return local, local, nil
 	}
-	return ahead(commit, resolve("refs/remotes/origin/"+name)), nil
+	return ahead(local, resolve("refs/remotes/origin/"+name)), local, nil
 }

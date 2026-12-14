@@ -565,6 +565,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const explicit = branchName.trim();
   const newBranch = explicit; // "" → server picks temp/<slug>
   const existingMode = worktree && branchMode === "existing";
+  // A name collision leaves one way to launch: the panel's retry, which checks that branch out.
+  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote");
   // Folding (launchPrefs): reopen in whatever state this device left it in. Arriving from the
   // SCM view's "work on this branch" always opens the location section — not seeing which
   // branch was picked is unsettling.
@@ -1399,7 +1401,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           at={
             repoLess
               ? { space: space ? spaceFolder : "" }
-              : { repo, subdir, worktree: worktree ? { ref: existingMode ? existingBranch : base.trim(), existing: existingMode } : undefined }
+              : {
+                  repo,
+                  subdir,
+                  worktree: worktree
+                    ? { ref: existingMode ? existingBranch : retryExisting ? newBranch : base.trim(), existing: existingMode || retryExisting }
+                    : undefined,
+                }
           }
         />
       )}
