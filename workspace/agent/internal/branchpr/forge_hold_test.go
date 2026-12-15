@@ -1,9 +1,11 @@
 package branchpr
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,6 +108,19 @@ func TestForgeGiteaHeldFollowUpsGoFirst(t *testing.T) {
 	wantCalls(t, "window 3", w.next(3), gtList("1"), gtReviews(2), gtStatuses(2))
 }
 
+// Several PRs cut at once take turns: one cut again stays ahead of one cut for the first time.
+func TestForgeGiteaCutPRsTakeTurns(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	stub.routes[gtList("1")] = strings.TrimSuffix(stub.routes[gtList("1")], "]") +
+		`,{"id":4,"number":4,"state":"open","draft":false,"mergeable":true,"head":{"ref":"z","sha":"abc4","repo":{"full_name":"own/demo"}}}]`
+	stub.routes[gtReviews(4)] = `[]`
+	stub.routes[gtStatuses(4)] = `{"statuses":[{"status":"success","context":"ci"}]}`
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{gtBranch("x"), gtBranch("y"), gtBranch("z")}}
+	for i, n := range []int{2, 3, 4, 2, 3, 4} {
+		wantCalls(t, "window "+strconv.Itoa(i+1), w.next(3), gtList("1"), gtReviews(n), gtStatuses(n))
+	}
+}
+
 // A PR cut between its two follow-ups goes first next time, the unread one first.
 func TestForgeGiteaHeldStatusesAreReadFirst(t *testing.T) {
 	stub := gtTwoStub(false, false)
@@ -136,6 +151,44 @@ func TestForgeGiteaPendingReviewReachesBothFollowUps(t *testing.T) {
 	wantCalls(t, "window 3", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
 }
 
+// Windows that alternate between two and three calls still let both follow-ups be read whole: the
+// order does not flip on every cut.
+func TestForgeGiteaUnevenWindowsReadBothFollowUps(t *testing.T) {
+	stub := gtTwoStub(false, true)
+	x := gtBranch("x")
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	var reviews, statuses bool
+	for i := range 6 {
+		w.next(2 + i%2)
+		p := w.pr(x)
+		reviews = reviews || !p.ReviewUnread
+		statuses = statuses || p.Checks == "success"
+	}
+	if !reviews || !statuses {
+		t.Fatalf("reviews read %v, statuses read %v, want both", reviews, statuses)
+	}
+}
+
+// A follow-up too big for any window keeps the front for one more window and then yields.
+func TestForgeGiteaOversizedFollowUpYields(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	// The statuses take four pages, the reviews one call.
+	for page := 1; page <= 4; page++ {
+		p := gtBase + "/commits/abc2/status?limit=50&page=" + strconv.Itoa(page)
+		stub.routes[p] = `{"statuses":[{"status":"success","context":"ci` + strconv.Itoa(page) + `"}]}`
+		stub.header[p] = http.Header{"X-Total-Count": {"4"}}
+	}
+	x := gtBranch("x")
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	wantCalls(t, "window 1", w.next(3), gtList("1"), gtReviews(2), gtStatuses(2))
+	wantCalls(t, "window 2", w.next(3), gtList("1"), gtStatuses(2))
+	wantCalls(t, "window 3", w.next(3), gtList("1"), gtStatuses(2))
+	wantCalls(t, "window 4", w.next(3), gtList("1"), gtReviews(2), gtStatuses(2))
+	if p := w.pr(x); p.ReviewUnread {
+		t.Fatalf("x = %+v, want its reviews read", p)
+	}
+}
+
 // A watch's read that a hold fails stores nothing, so it leaves the order the refresh learned.
 func TestForgeGiteaHeldFetchKeepsTheFollowUpOrder(t *testing.T) {
 	stub := gtTwoStub(false, true)
@@ -150,6 +203,26 @@ func TestForgeGiteaHeldFetchKeepsTheFollowUpOrder(t *testing.T) {
 	w.c.holdUntil = time.Time{}
 	w.c.mu.Unlock()
 	if _, err := w.c.Fetch(t.Context(), []Key{{Repo: "own/demo", Number: 2}}); err == nil {
+		t.Fatalf("the fetch was not held: %v", stub.asked)
+	}
+	wantCalls(t, "window 2", w.next(3), gtList("1"), gtStatuses(2))
+}
+
+// The same when the failed read had read this PR whole and lost a later key.
+func TestForgeGiteaHeldFetchOfTwoKeepsTheFollowUpOrder(t *testing.T) {
+	stub := gtTwoStub(false, true)
+	x := gtBranch("x")
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	w.next(3)
+	window := 4
+	stub.mu.Lock()
+	stub.budget, stub.asked = &window, nil
+	stub.mu.Unlock()
+	w.c.mu.Lock()
+	w.c.holdUntil = time.Time{}
+	w.c.mu.Unlock()
+	keys := []Key{{Repo: "own/demo", Number: 2}, {Repo: "own/other", Number: 1}}
+	if _, err := w.c.Fetch(t.Context(), keys); err == nil {
 		t.Fatalf("the fetch was not held: %v", stub.asked)
 	}
 	wantCalls(t, "window 2", w.next(3), gtList("1"), gtStatuses(2))
@@ -179,6 +252,21 @@ func TestForgeGiteaFirstPRYieldsWithNothingRead(t *testing.T) {
 	wantCalls(t, "window 2", w.next(2), gtList("1"), gtReviews(3))
 	if p := w.pr(y); p.ReviewDecision != "APPROVED" {
 		t.Fatalf("y = %+v, want its reviews read", p)
+	}
+}
+
+// A key behind another repository's closed PR starts with the window part spent, so a cut leaves
+// it its place.
+func TestForgeGiteaKeyBehindAnotherRepositoryGoesFirst(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	other := "/sub/api/v1/repos/own/other/pulls/1"
+	stub.routes[other] = `{"id":1,"number":1,"state":"closed","merged":false,"head":{"ref":"z","sha":"","repo":{"full_name":"own/other"}}}`
+	a, b := Key{Repo: "own/other", Number: 1}, Key{Repo: "own/demo", Number: 2}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{a, b}}
+	wantCalls(t, "window 1", w.next(3), other, gtBase+"/pulls/2", gtReviews(2), gtStatuses(2))
+	wantCalls(t, "window 2", w.next(3), gtBase+"/pulls/2", gtStatuses(2), gtReviews(2), other)
+	if p := w.pr(b); p.Checks != "success" || p.ReviewUnread {
+		t.Fatalf("b = %+v, want read whole", p)
 	}
 }
 
@@ -215,6 +303,47 @@ func TestForgeGitLabHeldJobsGoFirst(t *testing.T) {
 		t.Fatalf("6 = %+v, want its jobs read", p)
 	}
 	wantCalls(t, "window 3", w.next(3), glMRPath(5), glJobs(5))
+}
+
+// The head is the refresh's, not the batch's: a key cut in a later batch goes first next time.
+func TestForgeGitLabKeyCutInALaterBatchGoesFirst(t *testing.T) {
+	stub := glOpenStub()
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitlab", stub), stub: stub, keys: []Key{glKey(5), glKey(6)}}
+	w.c.batch = 1
+	wantCalls(t, "window 1", w.next(3), glMRPath(5), glJobs(5), glMRPath(6), glJobs(6))
+	wantCalls(t, "window 2", w.next(3), glMRPath(6), glJobs(6))
+}
+
+// A key the hold kept from being read at all still goes before the ones it cut short.
+func TestForgeUnreachedKeyGoesBeforeACutOne(t *testing.T) {
+	stub := glOpenStub()
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitlab", stub), stub: stub, keys: []Key{glKey(5), glKey(6), glKey(7)}}
+	wantCalls(t, "window 1", w.next(10), glMRPath(5), glJobs(5), glMRPath(6), glJobs(6), glMRPath(7), glJobs(7))
+	// !7 is not reached, !6 is cut: !7 keeps its older turn and goes first.
+	wantCalls(t, "window 2", w.next(3), glMRPath(5), glJobs(5), glMRPath(6), glJobs(6))
+	wantCalls(t, "window 3", w.next(10), glMRPath(7), glJobs(7), glMRPath(6), glJobs(6), glMRPath(5))
+}
+
+// A cut key whose PR a newer read answered meanwhile keeps no place.
+func TestForgeNewerReadLeavesNoPlace(t *testing.T) {
+	c := newForgeCache(t, "gitlab", &forgeStub{})
+	head, branch, number := glKey(5), Key{Repo: "grp/sub/proj", Branch: "feat"}, glKey(7)
+	c.fetch = func(context.Context, string, []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		time.Sleep(time.Millisecond)
+		c.mu.Lock()
+		c.entries[number] = &entry{asked: time.Now()}
+		c.storeLocked(number, c.entries[number], &PR{Number: 7, State: "open"}, time.Now())
+		c.mu.Unlock()
+		done := map[Key]bool{head: true, branch: true}
+		return map[Key]*PR{branch: {Number: 7, State: "open"}}, nil, time.Minute,
+			&partialHold{err: errForgeHeld, done: done, cut: done}
+	}
+	c.Lookup([]Key{head, branch}, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[branch]; !e.place.IsZero() {
+		t.Fatalf("place = %v, want none", e.place)
+	}
 }
 
 // A branch's MR whose three calls never fit the window yields to the others every time.

@@ -193,9 +193,10 @@ type entry struct {
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
 	// place, when set, is the key's place in the refresh order in the stead of tried / direct: a
-	// hold cut its follow-up reads (jobs, statuses, reviews) after other keys had spent part of
-	// the window, so it keeps the place it had and goes ahead of the keys that were read whole.
-	// Cleared by the next direct read or failure.
+	// hold cut its follow-up reads (jobs, statuses, reviews) while it was not at the head, so it
+	// goes ahead of the keys read whole. Set just before that refresh, which leaves the keys the
+	// refresh never reached in front, and kept while it goes on being cut, so that the cut keys
+	// take turns. Cleared by the next direct read or failure.
 	place time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
@@ -474,6 +475,16 @@ func (c *Cache) refresh(due []Key) {
 	c.mu.Unlock()
 	due = append([]Key(nil), due...)
 	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
+	// head had the window from its start, so it has had its turn even if a hold cuts it short:
+	// otherwise a key too big for the window would stay in front for ever. It is the head of the
+	// whole refresh, not of a batch or a repository, which may start with the window half spent.
+	var head Key
+	if len(due) > 0 {
+		head = due[0]
+	}
+	// Before every batch's own send time, so a key cut in a later batch still goes ahead of the
+	// keys an earlier one read whole.
+	before := time.Now().Add(-time.Nanosecond)
 	for len(due) > 0 {
 		n := min(len(due), c.batch)
 		batch := due[:n]
@@ -498,16 +509,15 @@ func (c *Cache) refresh(due []Key) {
 					switch {
 					case e == nil:
 					case part.done[k]:
-						before := e.turn()
+						place := e.place
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
-						// Not when a newer direct read has landed meanwhile. Never zero, so that
-						// a key never read at all still goes before this one.
-						if part.owed[k] && e.direct.Equal(started) {
-							if before.IsZero() {
-								before = time.Unix(0, 0)
+						// Not when a newer read of the key or its PR answers it.
+						if part.cut[k] && k != head && e.fetched.Equal(started) {
+							if place.IsZero() {
+								place = before
 							}
-							e.place = before
+							e.place = place
 						}
 					case part.failed[k]:
 						e.retryAt, e.tried, e.place = retry, started, time.Time{}
