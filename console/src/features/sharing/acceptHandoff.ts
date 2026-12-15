@@ -83,6 +83,7 @@ function takeRefusal(e: HandoffErrorBody | undefined): string {
  * What a launch needs to know about the tenant and account it began under. Two sources must
  * agree: the store (what the Console shows) and the API client's selection (what the next
  * request is stamped with); a tenant switch whose storage write throws updates only the second.
+ * `agreed` says they did at the start; a launch does not begin when they did not.
  * An account that was still unresolved at the start (whoami arrives late, with the same login) is
  * not a switch: the first identity seen afterwards is the one the launch then holds. The store is
  * watched for the whole launch, so a switch is remembered even if the scope returns (A to B to A)
@@ -100,6 +101,11 @@ function scopeWatch() {
   // one seen afterwards, so a kept accept is found again when the member returns to this scope.
   const key = () => [tenant, sent, account].join("|");
   const began = key();
+  // The take goes through the request side and the UI effects through the store: a launch that
+  // begins with the two already apart (a failed storage write left them so) would take the offer
+  // in a tenant the screen does not show. The CP's destination check then refuses it and nothing
+  // is created, so the launch is not begun at all.
+  const agreed = tenant === sent;
   let moved = false;
   const same = () => {
     if (useTenantStore.getState().tenant !== tenant || getTenant() !== sent) moved = true;
@@ -111,7 +117,7 @@ function scopeWatch() {
     return !moved;
   };
   const stop = useTenantStore.subscribe(same);
-  return { same, stop, began, key };
+  return { same, stop, began, key, agreed };
 }
 
 /** Forgets the launches this tab remembers across presses (tests: the maps outlive a mounted dialog). */
@@ -150,6 +156,10 @@ async function launchWatched(
   watch: ReturnType<typeof scopeWatch>,
 ): Promise<LaunchResult> {
   const sameScope = watch.same;
+  if (!watch.agreed) {
+    notify(t("handoff.scope_mismatch"));
+    return { ok: false };
+  }
   const pending = lostAccepts.get(offerId);
   if (pending && pending.scope === watch.began) {
     const d = await apiJSON(offerPath(offerId, "accept"), "POST", { sessionName: pending.sessionName, token: pending.token }).catch(() => ({

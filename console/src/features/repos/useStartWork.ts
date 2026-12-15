@@ -83,7 +83,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       toast(t("rp.delivery_identity_pending"), { kind: "warn" });
       return { ok: false };
     }
+    // False once the launch's scope moved: everything after the create that acts on this screen
+    // (last-used memory, the working set, the pane) belongs to the tenant the launch began in, so
+    // it is skipped; the result the original scope needs (the session's name) is still returned.
     const current = () => {
+      if (take?.sameScope && !take.sameScope()) return false;
       if (!withImages) return true;
       const active = useTenantStore.getState();
       return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix;
@@ -181,6 +185,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // (driver_unsupported). If managed cannot be started, starting on tui is kinder than
     // failing — drop it once, resend, and say so in a toast.
     if (res?.error && driver === "managed" && (res.error as { code?: string }).code === "driver_unsupported") {
+      // The refusal came from a tenant the launch has left: neither its notice nor a second create
+      // belongs to the screen the member is on now.
+      if (take?.sameScope && !take.sameScope()) return { ok: false };
       toast(t("rp.managed_unsupported"));
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;
@@ -198,6 +205,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     if (res && res.error) {
       const code = typeof res.error === "object" ? res.error.code : "";
       if (take && (String(code).startsWith("http_") || code === "create_in_progress")) return { ok: false, unknown: true };
+      // A definite refusal from the tenant the launch has left: its wording, its worktree path
+      // and the lists it would refresh belong to a screen the member is no longer on.
+      if (take?.sameScope && !take.sameScope()) return { ok: false };
       // The space was removed since the list was read: read it again, so the form shows that it is
       // gone instead of offering the same pick for a retry.
       if (code === "space_not_found") void useSpacesStore.getState().refresh();

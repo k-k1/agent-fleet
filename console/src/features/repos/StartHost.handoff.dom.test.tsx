@@ -346,6 +346,21 @@ describe("launching from a received handoff", () => {
       expect(document.body.textContent).not.toContain(t("handoff.launch_unknown"));
     });
 
+    // The store and the request side already disagreed when the button was pressed (a failed
+    // storage write earlier): both would be taken as the baseline, and the take would go to the
+    // tenant the screen does not show.
+    it("begins nothing and says so when the store and the request side disagree before the first take", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        throw new Error("unexpected call " + path);
+      });
+      setTenant("other");
+      await pressLaunch();
+      expect(postPaths()).toEqual([]);
+      expect(document.body.textContent).toContain(t("handoff.scope_mismatch"));
+    });
+
     it("does not report a refusal that came from the tenant the member has left", async () => {
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
         const path = new URL(url, "http://console.test/").pathname;
@@ -555,6 +570,8 @@ describe("launching from a received handoff", () => {
 
       it("never sends that accept to the tenant the member switched to", async () => {
         await finishAfterSwitch(false);
+        // The member really is in the other tenant now: the request side moved with the store.
+        setTenant("other");
         routes({ "/offer-1/take": { status: 409, body: { error: { code: "not_found", message: "no such offer" } } } });
         await pressLaunch();
         expect(seq()).toEqual(["take"]);
