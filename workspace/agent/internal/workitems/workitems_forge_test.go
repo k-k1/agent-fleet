@@ -6,24 +6,34 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
-// fakeForge serves routes (API path → body; "" answers 404) as the connection at host of kind,
-// and records the paths asked for.
-func fakeForge(t *testing.T, kind, host, base string, routes map[string]string) *[]string {
+// fakeForge serves routes (API path → body; "" answers 404, "403" a refusal, "→<path>" a redirect
+// to that path on the same origin) as the connection at host of kind, and records the paths asked
+// for.
+func fakeForge(t *testing.T, kind, host, base string, routes map[string]string) func() []string {
 	t.Helper()
+	var mu sync.Mutex
 	var hits []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		hits = append(hits, r.URL.EscapedPath())
-		body, ok := routes[r.URL.EscapedPath()]
-		if !ok || body == "" {
+		mu.Unlock()
+		body := routes[r.URL.EscapedPath()]
+		switch {
+		case body == "":
 			http.Error(w, `{"message":"404 Not found: secret echo"}`, http.StatusNotFound)
-			return
+		case body == "403":
+			http.Error(w, `{"message":"token scope: secret echo"}`, http.StatusForbidden)
+		case strings.HasPrefix(body, "→"):
+			http.Redirect(w, r, strings.TrimPrefix(body, "→"), http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(body))
 		}
-		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
 	old := forgeConnFor
@@ -34,7 +44,13 @@ func fakeForge(t *testing.T, kind, host, base string, routes map[string]string) 
 		}
 		return gitx.ForgeConn{Kind: kind, BaseURL: base, APIBase: srv.URL + "/api", Client: srv.Client()}, nil
 	}
-	return &hits
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), hits...)
+		hits = nil
+		return out
+	}
 }
 
 func postForgeDetail(t *testing.T, body string) (int, workItemDetailOut, string) {
@@ -76,8 +92,8 @@ func TestForgeDetailReadsAGitLabIssueAndMergeRequest(t *testing.T) {
 		out.URL != "https://git.example:8443/gitlab/grp/sub/proj/-/merge_requests/12" || out.CanMerge || len(out.MergeMethods) != 0 {
 		t.Fatalf("MR: %d %+v", code, out)
 	}
-	if len(*hits) != 2 {
-		t.Fatalf("reads = %v, want one per item", *hits)
+	if h := hits(); len(h) != 2 {
+		t.Fatalf("reads = %v, want one per item", h)
 	}
 }
 
@@ -85,28 +101,98 @@ func TestForgeDetailReadsAGiteaNumberAsWhatItIs(t *testing.T) {
 	hits := fakeForge(t, "gitea", "gitea.example", "https://gitea.example/", map[string]string{
 		"/api/repos/o/r/issues/5": `{"title":"Typo","state":"open","comments":1,"user":{"login":"taro"},
 			"labels":[{"name":"docs","color":"00ff00"}],"pull_request":null}`,
-		"/api/repos/o/r/issues/6": `{"title":"Add CI","state":"closed","pull_request":{"merged":true}}`,
-		"/api/repos/o/r/pulls/6": `{"title":"WIP: Add CI","state":"closed","merged":true,"mergeable":true,
-			"head":{"ref":"ci","sha":"def456"},"base":{"ref":"main"},"additions":3,"deletions":1,"changed_files":2,"user":{"login":"jiro"}}`,
+		// A merged pull request whose source branch was deleted: ref is the PR's own ref then.
+		"/api/repos/o/r/pulls/6": `{"title":"wip: Add CI","state":"closed","merged":true,"mergeable":true,
+			"head":{"label":"ci","ref":"refs/pull/6/head","sha":"def456"},"base":{"ref":"main"},"additions":3,"deletions":1,"changed_files":2,"user":{"login":"jiro"}}`,
+		"/api/repos/o/r/pulls/7":  `{"title":"WIP: still a draft?","state":"open","draft":false,"mergeable":true,"head":{"label":"x","ref":"x"}}`,
+		"/api/repos/o/r/pulls/8":  `{"title":"Checks running","state":"open","mergeable":false,"head":{"label":"y","ref":"y"}}`,
+		"/api/repos/o/r/issues/9": "403",
 	})
+	// An issue number: the pull request read answers 404 and the issue read follows.
 	code, out, raw := postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#5"}`)
 	if code != http.StatusOK || out.Kind != "issue" || out.State != "open" || out.URL != "https://gitea.example/o/r/issues/5" ||
 		out.LabelColors["docs"] != "00ff00" {
 		t.Fatalf("issue: %d %+v %s", code, out, raw)
 	}
-	// An issue read that turns out to be a pull request reads the pull request.
+	if h := hits(); len(h) != 2 || h[0] != "/api/repos/o/r/pulls/5" || h[1] != "/api/repos/o/r/issues/5" {
+		t.Fatalf("issue reads = %v", h)
+	}
+	// A pull request is read with the repository scope alone: no issue read.
 	code, out, _ = postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#6"}`)
 	if code != http.StatusOK || out.Kind != "pr" || !out.Merged || out.State != "done" || !out.Draft ||
-		out.Mergeable != "unknown" || out.URL != "https://gitea.example/o/r/pulls/6" || out.ChangedFiles != 2 {
-		t.Fatalf("PR: %d %+v", code, out)
+		out.HeadBranch != "ci" || out.HeadSHA != "def456" || out.URL != "https://gitea.example/o/r/pulls/6" || out.ChangedFiles != 2 {
+		t.Fatalf("merged PR: %d %+v", code, out)
 	}
-	// kind pr skips the issue read.
-	*hits = nil
-	if code, out, _ = postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#6","kind":"pr"}`); code != http.StatusOK || out.Kind != "pr" {
-		t.Fatalf("kind pr: %d %+v", code, out)
+	if h := hits(); len(h) != 1 {
+		t.Fatalf("PR reads = %v", h)
 	}
-	if len(*hits) != 1 || (*hits)[0] != "/api/repos/o/r/pulls/6" {
-		t.Fatalf("kind pr read %v", *hits)
+	// An explicit draft field wins over the title; only an open mergeable:true reads clean, since
+	// false also means a check is running.
+	if _, out, _ = postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#7"}`); out.Draft || out.State != "open" || out.Mergeable != "clean" {
+		t.Fatalf("open PR: %+v", out)
+	}
+	if _, out, _ = postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#8"}`); out.Mergeable != "unknown" || out.CanMerge || len(out.MergeMethods) != 0 {
+		t.Fatalf("mergeable false: %+v", out)
+	}
+	// A token without read:issue is told what it lacks.
+	if code, _, raw := postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#9"}`); code != http.StatusBadGateway || !strings.Contains(raw, "read:issue") {
+		t.Fatalf("issue without read:issue: %d %s", code, raw)
+	}
+}
+
+func TestGiteaDraftPrefixIgnoresCase(t *testing.T) {
+	no := false
+	for _, c := range []struct {
+		field *bool
+		title string
+		want  bool
+	}{{nil, "wip: x", true}, {nil, "[Wip] x", true}, {nil, "Wipe the cache", false}, {&no, "WIP: x", false}} {
+		if got := giteaDraft(c.field, c.title); got != c.want {
+			t.Errorf("giteaDraft(%v, %q) = %v", c.field, c.title, got)
+		}
+	}
+}
+
+func TestForgeDetailGitLabMergeability(t *testing.T) {
+	fakeForge(t, "gitlab", "gitlab.example", "https://gitlab.example", map[string]string{
+		"/api/projects/g%2Fp/merge_requests/1": `{"title":"a","state":"opened","has_conflicts":true,"detailed_merge_status":"conflict"}`,
+		"/api/projects/g%2Fp/merge_requests/2": `{"title":"b","state":"opened","has_conflicts":false,"detailed_merge_status":"checking"}`,
+		"/api/projects/g%2Fp/merge_requests/3": `{"title":"c","state":"opened","has_conflicts":false,"detailed_merge_status":"ci_must_pass"}`,
+		"/api/projects/g%2Fp/merge_requests/4": `{"title":"d","state":"merged"}`,
+	})
+	for n, want := range map[string]string{"1": "conflict", "2": "unknown", "3": "unknown"} {
+		if _, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p!`+n+`"}`); out.Mergeable != want || out.State != "open" || out.CanMerge {
+			t.Errorf("!%s: mergeable %q, want %q (%s)", n, out.Mergeable, want, raw)
+		}
+	}
+	if _, out, _ := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p!4"}`); !out.Merged || out.State != "done" {
+		t.Errorf("merged MR: %+v", out)
+	}
+}
+
+func TestForgeDetailReadsPastALongDescription(t *testing.T) {
+	desc := strings.Repeat("説明", 400_000) // 2.4 MB of UTF-8, well within GitLab's million characters
+	body, _ := json.Marshal(map[string]any{"title": "Long", "state": "opened", "description": desc})
+	fakeForge(t, "gitlab", "gitlab.example", "https://gitlab.example", map[string]string{"/api/projects/g%2Fp/issues/1": string(body)})
+	code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#1"}`)
+	if code != http.StatusOK || out.Title != "Long" || strings.Contains(raw, "説明") {
+		t.Fatalf("long description: %d %q, body leaked=%v", code, out.Title, strings.Contains(raw, "説明"))
+	}
+}
+
+func TestForgeDetailDoesNotFollowARedirectOutOfTheAPI(t *testing.T) {
+	fakeForge(t, "gitlab", "gitlab.example", "https://gitlab.example/gl", map[string]string{
+		"/api/projects/g%2Fp/issues/1": "→/other-app/steal",
+		"/other-app/steal":             `{"title":"stolen","state":"opened"}`,
+		"/api/projects/g%2Fp/issues/2": "→/api/projects/g%2Fq/issues/2",
+		"/api/projects/g%2Fq/issues/2": `{"title":"moved","state":"opened"}`,
+	})
+	if code, _, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#1"}`); code != http.StatusBadGateway || strings.Contains(raw, "stolen") {
+		t.Fatalf("redirect out of the API: %d %s", code, raw)
+	}
+	// Within the API (a moved project) it is followed.
+	if code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#2"}`); code != http.StatusOK || out.Title != "moved" {
+		t.Fatalf("redirect inside the API: %d %s", code, raw)
 	}
 }
 

@@ -579,6 +579,8 @@ export function stateBadge(
     if (st === "in_progress") return { tone: "blue", icon: "issues" };
     return { tone: "grey", icon: "issues" };
   }
+  // Neither forge records why an issue closed, so a closed one claims no "completed" purple.
+  if (st === "done" && isForgeProvider(provider)) return { tone: "grey", icon: "issue-closed" };
   if (st === "done") {
     // Only a live read carries the close reason; a cached row may be "not planned", so it is
     // neither purple nor the slash.

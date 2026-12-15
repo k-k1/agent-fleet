@@ -254,6 +254,14 @@ const (
 	LinkGitea  = "gitea"
 )
 
+// maxForgeLinkKey bounds a forge key, host and number included. GitLab accepts a project path of
+// up to 255 characters, which maxLinkKey alone would cut off before the host is even added.
+const maxForgeLinkKey = 512
+
+// IsBareForgeKey reports a forge number with no repository ("#45", "!45", "45"), which only the
+// session's origin can qualify.
+func IsBareForgeKey(key string) bool { return forgeBareRe.MatchString(strings.TrimSpace(key)) }
+
 // IsForgeLinkProvider reports a self-hosted forge's provider, whose keys carry their host.
 func IsForgeLinkProvider(provider string) bool {
 	return provider == LinkGitLab || provider == LinkGitea
@@ -271,7 +279,7 @@ type ForgeLinkKey struct {
 
 // ParseForgeLinkKey takes apart a key NormalizeLinkKey made for a forge provider.
 func ParseForgeLinkKey(provider, key string) (ForgeLinkKey, bool) {
-	if !IsForgeLinkProvider(provider) {
+	if !IsForgeLinkProvider(provider) || len(key) > maxForgeLinkKey {
 		return ForgeLinkKey{}, false
 	}
 	m := forgeKeyRe.FindStringSubmatch(key)
@@ -311,11 +319,11 @@ func validForgeLinkRepo(provider, repo string) bool {
 // every repository.
 func NormalizeLinkKey(provider, key, repo string) (string, bool) {
 	provider, key = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(key)
-	if len(key) > maxLinkKey {
-		return "", false
-	}
 	if IsForgeLinkProvider(provider) {
 		return normalizeForgeLinkKey(provider, key, repo)
+	}
+	if len(key) > maxLinkKey {
+		return "", false
 	}
 	re, known := linkProvRes[provider]
 	if !known {
@@ -332,9 +340,13 @@ func NormalizeLinkKey(provider, key, repo string) (string, bool) {
 	return key, re.MatchString(key)
 }
 
-// normalizeForgeLinkKey is NormalizeLinkKey for a forge. The host is lower-cased, as the
-// connection store keys it; the path keeps its case for display (sameItem ignores it).
+// normalizeForgeLinkKey is NormalizeLinkKey for a forge. The host is lower-cased and loses a
+// default :443, as the connection store keys it; the path keeps its case for display (sameItem
+// ignores it).
 func normalizeForgeLinkKey(provider, key, repo string) (string, bool) {
+	if len(key) > maxForgeLinkKey {
+		return "", false
+	}
 	if m := forgeBareRe.FindStringSubmatch(key); m != nil {
 		if repo == "" {
 			return "", false
@@ -346,10 +358,7 @@ func normalizeForgeLinkKey(provider, key, repo string) (string, bool) {
 		key = repo + mark + m[2]
 	}
 	if host, rest, ok := strings.Cut(key, "/"); ok {
-		key = strings.ToLower(host) + "/" + rest
-	}
-	if len(key) > maxLinkKey {
-		return "", false
+		key = strings.TrimSuffix(strings.ToLower(host), ":443") + "/" + rest
 	}
 	_, ok := ParseForgeLinkKey(provider, key)
 	return key, ok

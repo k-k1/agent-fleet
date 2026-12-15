@@ -27,6 +27,14 @@ var forgeConnFor = gitx.ForgeConnFor
 // errForgeNotConnected is the detail's "connect it first" answer, told apart from a provider error.
 var errForgeNotConnected = errors.New("not connected")
 
+// errForgeNotFound marks a 404 / 410, which a Gitea pull request read answers for an issue number.
+var errForgeNotFound = errors.New("not found")
+
+// forgeMaxBody bounds one answer. An issue's description is in it, and GitLab allows a million
+// characters of it: as JSON escapes that is up to 6 MiB, which a 1 MiB cut would turn into an
+// unreadable answer, title and state included.
+const forgeMaxBody = 16 << 20
+
 // forgeReferenceDetail reads the item key names on the forge provider is. kind "pr" reads a Gitea
 // number as a pull request at once; otherwise the issue read says which it is (Gitea numbers both
 // from one sequence). A GitLab key says it by its mark.
@@ -49,8 +57,11 @@ func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*wor
 		}
 		return f.gitlabIssue(ctx)
 	}
-	if kind == "pr" {
-		return f.giteaPR(ctx)
+	// The pull request first: a token with the repository scope the connection asks for reads it,
+	// while the issue read also needs read:issue. A number that is no pull request answers 404.
+	out, err := f.giteaPR(ctx)
+	if kind == "pr" || !errors.Is(err, errForgeNotFound) {
+		return out, err
 	}
 	return f.giteaIssue(ctx)
 }
@@ -84,21 +95,43 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 		return nil, err
 	}
 	f.c.Authorize(req)
-	resp, err := f.c.Client.Do(req)
+	// The connection's client follows a redirect within the same origin, which for a forge under a
+	// sub-path can be another application on that origin: the credential must not follow it there.
+	client := *f.c.Client
+	api := strings.TrimRight(f.c.APIBase, "/") + "/"
+	next := client.CheckRedirect
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if !strings.HasPrefix(r.URL.String(), api) {
+			return fmt.Errorf("%s redirected outside its API", forgeName(f.provider))
+		}
+		if next != nil {
+			return next(r, via)
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, forgeMaxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)
+	}
+	if len(body) > forgeMaxBody {
+		return nil, fmt.Errorf("%s answered more than %d MiB for %s", forgeName(f.provider), forgeMaxBody>>20, f.key)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return body, nil
 	case http.StatusNotFound, http.StatusGone:
-		return nil, fmt.Errorf("%s has no %s visible to this connection", forgeName(f.provider), f.key)
-	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("%w: %s has no %s visible to this connection", errForgeNotFound, forgeName(f.provider), f.key)
+	case http.StatusForbidden:
+		if f.provider == session.LinkGitea && strings.Contains(path, "/issues/") {
+			return nil, fmt.Errorf("the Gitea / Forgejo token cannot read issues: give it the read:issue scope and re-connect it in Settings > Connections")
+		}
+		return nil, fmt.Errorf("%s rejected the credentials (re-connect it in Settings > Connections)", forgeName(f.provider))
+	case http.StatusUnauthorized:
 		return nil, fmt.Errorf("%s rejected the credentials (re-connect it in Settings > Connections)", forgeName(f.provider))
 	case http.StatusTooManyRequests:
 		return nil, fmt.Errorf("%s rate limit reached", forgeName(f.provider))
@@ -247,8 +280,11 @@ type giteaItem struct {
 	Deletions    int   `json:"deletions"`
 	ChangedFiles int   `json:"changed_files"`
 	Head         struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		// Label is the source branch's name. Ref is the same while the branch exists, and the
+		// pull request's own refs/pull/N/head once it was deleted.
+		Label string `json:"label"`
+		Ref   string `json:"ref"`
+		SHA   string `json:"sha"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -293,7 +329,10 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 	out.Draft = giteaDraft(it.Draft, it.Title)
 	out.Merged = it.Merged
 	out.State = forgePRState(it.State == "open", out.Draft)
-	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.Base.Ref, it.Head.Ref, it.Head.SHA
+	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.Base.Ref, it.Head.Label, it.Head.SHA
+	if out.HeadBranch == "" {
+		out.HeadBranch = it.Head.Ref
+	}
 	out.Additions, out.Deletions, out.ChangedFiles = it.Additions, it.Deletions, it.ChangedFiles
 	// mergeable false also means a status check is running or failed, not only a conflict, so
 	// it is never read as one here.
@@ -304,12 +343,13 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 	return out, nil
 }
 
-// giteaDraft is Gitea's draft field, or before it existed (1.22) its default WIP title prefixes.
+// giteaDraft is Gitea's draft field, or before it existed (1.22) its default WIP title prefixes,
+// which Gitea matches without case.
 func giteaDraft(field *bool, title string) bool {
 	if field != nil {
 		return *field
 	}
-	t := strings.TrimSpace(title)
+	t := strings.ToUpper(strings.TrimSpace(title))
 	return strings.HasPrefix(t, "WIP:") || strings.HasPrefix(t, "[WIP]")
 }
 

@@ -81,9 +81,17 @@ func stubLinkForgeSite(t *testing.T, sites map[string][2]string, err error) {
 	}
 }
 
+// stubLinkForgeRepo answers linkForgeRepoOf with repo, or err.
+func stubLinkForgeRepo(t *testing.T, repo string, err error) {
+	t.Helper()
+	old := linkForgeRepoOf
+	t.Cleanup(func() { linkForgeRepoOf = old })
+	linkForgeRepoOf = func(string, string) (string, error) { return repo, err }
+}
+
 func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	stubLinkRepo(t, map[[2]string]string{{"/wt/fg1", "gitlab"}: "git.example:8443/grp/sub/proj"})
+	stubLinkForgeRepo(t, "git.example:8443/grp/sub/proj", nil)
 	stubLinkForgeSite(t, map[string][2]string{
 		"git.example:8443": {"gitlab", "https://git.example:8443/gitlab/"},
 		"gitea.example":    {"gitea", "https://gitea.example"},
@@ -114,14 +122,43 @@ func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
 			t.Errorf("%s: status=%d, want 400", body, w.Code)
 		}
 	}
-	// Unlinking needs no connection: the forge may have been disconnected since.
-	stubLinkForgeSite(t, nil, errors.New("store locked"))
-	if w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
-		t.Fatalf("remove: status=%d links=%+v", w.Code, links)
+	// A default port is the connection's host without it, as the store keys it.
+	if _, links := postLink(t, "fg1", `{"provider":"gitea","key":"gitea.example:443/o/r#6"}`); len(links) != 4 || links[3].Key != "gitea.example/o/r#6" {
+		t.Fatalf(":443: links=%+v", links)
 	}
-	// A store that cannot be read is not "not connected".
+	// A store that cannot be read is not "not connected", for a bare number and a full key alike.
+	stubLinkForgeRepo(t, "", errors.New("store locked"))
 	if w, _ := postLink(t, "fg1", `{"provider":"gitlab","key":"#4"}`); w.Code != http.StatusBadGateway {
-		t.Fatalf("store error: status=%d, want 502", w.Code)
+		t.Fatalf("store error, bare number: status=%d, want 502", w.Code)
+	}
+	stubLinkForgeSite(t, nil, errors.New("store locked"))
+	if w, _ := postLink(t, "fg1", `{"provider":"gitlab","key":"git.example:8443/grp/sub/proj#4"}`); w.Code != http.StatusBadGateway {
+		t.Fatalf("store error, full key: status=%d, want 502", w.Code)
+	}
+	// Disconnected: the origin no longer names the forge, and a bare number still removes the one
+	// link it can only mean.
+	stubLinkForgeRepo(t, "", nil)
+	if w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","remove":true}`); w.Code != http.StatusOK || len(links) != 3 {
+		t.Fatalf("remove by !12 after disconnect: status=%d links=%+v body=%s", w.Code, links, w.Body.String())
+	}
+	if w, links := postLink(t, "fg1", `{"provider":"gitea","key":"5","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
+		t.Fatalf("remove by 5 after disconnect: status=%d links=%+v", w.Code, links)
+	}
+}
+
+func TestSessionLinkAsksForTheFullForgeKeyWhenABareNumberIsAmbiguous(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	session.WriteMeta(session.Meta{Name: "fg2", Dir: "/wt/fg2", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "a.example/g/p#3", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "a.example/g/q#3", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "a.example/g/q#13", Role: session.LinkWorking},
+	}})
+	if w, _ := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous #3: status=%d, want 400", w.Code)
+	}
+	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"a.example/g/q#3","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
+		t.Fatalf("full key: status=%d links=%+v", w.Code, links)
 	}
 }
 

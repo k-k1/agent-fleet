@@ -1000,3 +1000,12 @@ describe("launchKind (#5062)", () => {
     expect(launchKind("", false)).toBe("");
   });
 });
+
+describe("stateBadge for a forge issue", () => {
+  it("draws a closed forge issue neutral: neither forge records why it closed", () => {
+    for (const provider of ["gitlab", "gitea"]) {
+      const d = { kind: "issue", state: "done", merged: false, draft: false, stateReason: "", provider };
+      expect(stateBadge({ kind: "issue", state: "done", provider }, d)).toEqual({ tone: "grey", icon: "issue-closed" });
+    }
+  });
+});

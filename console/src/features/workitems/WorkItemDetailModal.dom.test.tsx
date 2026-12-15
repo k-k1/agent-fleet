@@ -301,6 +301,29 @@ describe("WorkItemDetailModal for a forge item", () => {
     expect(document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://git.example/grp/proj/-/issues/3");
   });
 
+  it("refuses an answer read under another base URL than the item was linked under", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitea", key: "gitea.example/o/r#5", kind: "issue", title: "Someone else's", state: "open",
+      url: "https://gitea.example/team-b/o/r/issues/5",
+    });
+    await render([], undefined, { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#5", url: "https://gitea.example/team-a/o/r/issues/5" }, true);
+    expect(document.querySelector(".wi-dtitle")?.textContent).toBe("gitea.example/o/r#5");
+    expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
+  });
+
+  it("calls a GitLab merge request a merge request and offers no Merge for an open one", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/proj!12", kind: "pr", title: "Fix", state: "open", mergeable: "clean",
+      url: "https://git.example/grp/proj/-/merge_requests/12", canMerge: true, mergeMethods: ["merge"],
+    });
+    await render([], undefined, { ...forgeRef, kind: "pr", key: "git.example/grp/proj!12", url: "https://git.example/grp/proj/-/merge_requests/12" }, true);
+    expect(document.querySelector(".ui-modal h2, .ui-modal-head")?.textContent).toContain(t("wi.kind_mr"));
+    expect([...document.querySelectorAll(".ui-modal-foot button")].map((b) => b.textContent)).not.toContain(t("wi.merge"));
+    expect(document.querySelector(".ui-modal-foot .wi-dmergehold")).toBeNull();
+  });
+
   it("waits for the read to tell a Gitea issue from a pull request", async () => {
     workItemDetail.mockReset();
     let answer: (v: unknown) => void = () => {};

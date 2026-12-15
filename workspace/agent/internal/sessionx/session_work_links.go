@@ -53,7 +53,26 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	key, ok := session.NormalizeLinkKey(provider, req.Key, linkRepoOf(m.Dir, provider))
+	forge := session.IsForgeLinkProvider(provider)
+	var repo string
+	switch {
+	case !forge:
+		repo = linkRepoOf(m.Dir, provider)
+	case session.IsBareForgeKey(req.Key):
+		// Only a bare number needs the origin, and with it the connection store.
+		var err error
+		if repo, err = linkForgeRepoOf(m.Dir, provider); err != nil && !req.Remove {
+			httpx.WriteErr(w, http.StatusBadGateway, "store_failed", "cannot read the forge connections: "+err.Error())
+			return
+		}
+	}
+	key, ok := session.NormalizeLinkKey(provider, req.Key, repo)
+	if !ok && forge && req.Remove && repo == "" {
+		// The origin no longer names the forge (disconnected, or the store unreadable): a bare
+		// number still removes the one link of this session it can only mean.
+		// The launch item is left out: it cannot be removed anyway.
+		key, ok = heldForgeKey(m.Links, provider, req.Key)
+	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key",
 			"provider must be github, jira, bitbucket, gitlab or gitea, and key owner/repo#N, #N inside that repository, PROJ-12, "+
@@ -125,6 +144,50 @@ func linkURL(raw string) string {
 		return ""
 	}
 	return clipRunes(u.String(), 500)
+}
+
+// linkForgeRepoOf is replaced in tests: "<host>/<path>" of dir's origin on a forge connected as
+// provider, "" when the origin is elsewhere. err is a connection store that cannot be read, which
+// is not "on no forge".
+var linkForgeRepoOf = forgeRepoForProvider
+
+func forgeRepoForProvider(dir, provider string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	origin, ok := gitx.GitOriginURL(dir)
+	if !ok {
+		return "", nil
+	}
+	kind, host, repo, _, err := gitx.ForgeOriginSite(origin)
+	if err != nil || kind != provider {
+		return "", err
+	}
+	return host + "/" + repo, nil
+}
+
+// heldForgeKey is the key of the one forge link in links that a bare number names ("#5", "!5",
+// "5" as #5). ok is false when none does, or more than one (two repositories), which needs the
+// full key.
+func heldForgeKey(links []session.WorkItemLink, provider, bare string) (string, bool) {
+	bare = strings.TrimSpace(bare)
+	if !strings.HasPrefix(bare, "#") && !strings.HasPrefix(bare, "!") {
+		bare = "#" + bare
+	}
+	found := ""
+	for _, l := range links {
+		if !strings.EqualFold(l.Provider, provider) || !strings.HasSuffix(l.Key, bare) {
+			continue
+		}
+		if _, ok := session.ParseForgeLinkKey(provider, l.Key); !ok {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = l.Key
+	}
+	return found, found != ""
 }
 
 // linkForgeSite is replaced in tests: the kind and web base URL of the forge connected at host.

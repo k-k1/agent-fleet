@@ -1,6 +1,6 @@
 // A cached row's URL is linked only when it is that item's own page.
 import { describe, expect, it } from "vitest";
-import { forgeItemPageURL, workItemPageURL } from "./pageUrl.ts";
+import { forgeItemPageURL, forgePageBase, workItemPageURL } from "./pageUrl.ts";
 import { promptForItem, readWorkItemDetail, readWorkItems } from "./read.ts";
 
 describe("forgeItemPageURL", () => {
@@ -14,6 +14,21 @@ describe("forgeItemPageURL", () => {
     expect(forgeItemPageURL("gitea", "gitea.example/o/r#5", "https://gitea.example/o/r/issues/5")).toBe("https://gitea.example/o/r/issues/5");
     // Gitea's live read names a pull request by its own page.
     expect(forgeItemPageURL("gitea", "gitea.example/o/r#6", "https://gitea.example/o/r/pulls/6")).toBe("https://gitea.example/o/r/pulls/6");
+  });
+
+  it("matches the key's port as a number, as the browser writes it", () => {
+    expect(forgeItemPageURL("gitlab", "git.example:08443/g/p#1", "https://git.example:8443/g/p/-/issues/1")).toBe(
+      "https://git.example:8443/g/p/-/issues/1",
+    );
+    expect(forgeItemPageURL("gitlab", "git.example/g/p#1", "https://git.example:443/g/p/-/issues/1")).toBe("https://git.example/g/p/-/issues/1");
+    expect(forgeItemPageURL("gitlab", "git.example:8443/g/p#1", "https://git.example/g/p/-/issues/1")).toBe("");
+  });
+
+  it("names the server a page is under, so two bases of one key differ", () => {
+    expect(forgePageBase("gitea", "gitea.example/o/r#6", "https://gitea.example/team-a/o/r/issues/6")).toBe("https://gitea.example/team-a");
+    expect(forgePageBase("gitea", "gitea.example/o/r#6", "https://gitea.example/team-a/o/r/pulls/6")).toBe("https://gitea.example/team-a");
+    expect(forgePageBase("gitea", "gitea.example/o/r#6", "https://gitea.example/o/r/pulls/6")).toBe("https://gitea.example");
+    expect(forgePageBase("gitea", "gitea.example/o/r#6", "https://evil.example/o/r/pulls/6")).toBe("");
   });
 
   it("refuses a page that is not the key's item", () => {

@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// longGitLabPath is a 254-character path: nine 20-character groups and a 65-character project.
+var longGitLabPath = strings.Repeat(strings.Repeat("g", 20)+"/", 9) + strings.Repeat("p", 65)
+
 func TestNormalizeLinkKey(t *testing.T) {
 	cases := []struct {
 		provider, key, repo, want string
@@ -37,6 +40,11 @@ func TestNormalizeLinkKey(t *testing.T) {
 		{"gitlab", "gitlab.example/grp/proj#0", "", "", false},
 		{"gitlab", "gitlab.example/proj#1", "", "", false},
 		{"gitlab", "https://gitlab.example/grp/proj/-/issues/1", "", "", false},
+		{"gitea", "Gitea.Example:443/o/r#3", "", "gitea.example/o/r#3", true},
+		// GitLab takes a project path of up to 255 characters; the key has room for it and the host.
+		{"gitlab", "gitlab.example/" + longGitLabPath + "!7", "", "gitlab.example/" + longGitLabPath + "!7", true},
+		{"gitlab", "!7", "gitlab.example/" + longGitLabPath, "gitlab.example/" + longGitLabPath + "!7", true},
+		{"gitlab", "gitlab.example/" + strings.Repeat("g/", 300) + "p#1", "", "", false},
 	}
 	for _, c := range cases {
 		got, ok := NormalizeLinkKey(c.provider, c.key, c.repo)

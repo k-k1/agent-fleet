@@ -36,33 +36,53 @@ export function isForgeProvider(provider: string): boolean {
  * (GitLab …/-/issues/N or …/-/merge_requests/N, Gitea …/issues/N or …/pulls/N), rebuilt from its
  * parts so a query or a fragment never rides along. */
 export function forgeItemPageURL(provider: string, key: string, url: string): string {
+  return forgePage(provider, key, url)?.page ?? "";
+}
+
+/** The server a forge item's page is under: its origin and base path, "" when url is not the
+ * item's page (forgeItemPageURL). Two pages of one key under different bases are two servers. */
+export function forgePageBase(provider: string, key: string, url: string): string {
+  return forgePage(provider, key, url)?.base ?? "";
+}
+
+// The key's host against a URL's: the same name, and the same port as a number, so the key the
+// connection store holds ("host:08443", or none for 443) matches the URL the browser normalised.
+function sameForgeHost(keyHost: string, u: URL): boolean {
+  const colon = keyHost.lastIndexOf(":");
+  const name = colon >= 0 ? keyHost.slice(0, colon) : keyHost;
+  const port = colon >= 0 ? Number(keyHost.slice(colon + 1)) : 443;
+  return u.hostname === name && Number(u.port || "443") === port;
+}
+
+function forgePage(provider: string, key: string, url: string): { page: string; base: string } | null {
   const k = FORGE_KEY.exec(key);
-  if (!k || !isForgeProvider(provider)) return "";
+  if (!k || !isForgeProvider(provider)) return null;
   const [, host, repo, mark, n] = k;
-  if (mark === "!" && provider !== "gitlab") return "";
-  if (repo.split("/").some((seg) => seg === "." || seg === "..")) return "";
+  if (mark === "!" && provider !== "gitlab") return null;
+  if (repo.split("/").some((seg) => seg === "." || seg === "..")) return null;
   // Refused before URL resolves them: it turns an encoded dot segment or a backslash into a path
   // of its own, and removes plain dot segments, either of which would pass the check below as
   // another page than the one the Agent sent.
-  if (/%2[ef]|%5c|\\/i.test(url)) return "";
-  if (/\/\.\.?(?:\/|$)/.test(url.split(/[?#]/, 1)[0])) return "";
+  if (/%2[ef]|%5c|\\/i.test(url)) return null;
+  if (/\/\.\.?(?:\/|$)/.test(url.split(/[?#]/, 1)[0])) return null;
   let u: URL;
   try {
     u = new URL(url);
   } catch {
-    return "";
+    return null;
   }
-  if (u.protocol !== "https:" || u.username || u.password || u.host !== host) return "";
+  if (u.protocol !== "https:" || u.username || u.password || !sameForgeHost(host, u)) return null;
   const tails =
     provider === "gitlab"
       ? [mark === "!" ? `/${repo}/-/merge_requests/${n}` : `/${repo}/-/issues/${n}`]
       : [`/${repo}/issues/${n}`, `/${repo}/pulls/${n}`];
   for (const tail of tails) {
-    if (u.pathname.endsWith(tail) && FORGE_BASE.test(u.pathname.slice(0, -tail.length))) {
-      return `https://${u.host}${u.pathname}`;
+    const base = u.pathname.slice(0, -tail.length);
+    if (u.pathname.endsWith(tail) && FORGE_BASE.test(base)) {
+      return { page: `https://${u.host}${u.pathname}`, base: `https://${u.host}${base}` };
     }
   }
-  return "";
+  return null;
 }
 
 /** The URL a cached work item may link to, rebuilt from its parts so a query or a fragment never

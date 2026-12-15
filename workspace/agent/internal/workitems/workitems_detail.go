@@ -271,6 +271,20 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "kind must be empty, pr or issue")
 		return
 	}
+	// A forge reads its connection on its own (gitx.ForgeConnFor), and a store that cannot be read
+	// is then a 502 like any other failed read, never "not connected".
+	if p := strings.TrimSpace(in.Provider); session.IsForgeLinkProvider(p) {
+		out, err := forgeReferenceDetail(r.Context(), p, key, kind)
+		switch {
+		case errors.Is(err, errForgeNotConnected):
+			httpx.WriteErr(w, http.StatusBadRequest, "not_connected", err.Error())
+		case err != nil:
+			httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
+		default:
+			httpx.WriteJSON(w, http.StatusOK, out)
+		}
+		return
+	}
 	s, err := secrets.Load()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -307,12 +321,6 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 			return
 		}
 		out, err = jiraReferenceDetail(s.Jira, key)
-	case session.LinkGitLab, session.LinkGitea:
-		out, err = forgeReferenceDetail(r.Context(), strings.TrimSpace(in.Provider), key, kind)
-		if errors.Is(err, errForgeNotConnected) {
-			httpx.WriteErr(w, http.StatusBadRequest, "not_connected", err.Error())
-			return
-		}
 	default:
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider",
 			"details are available for GitHub, Bitbucket, Jira, GitLab and Gitea / Forgejo only")

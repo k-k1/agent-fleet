@@ -43,7 +43,7 @@ import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
-import { useT } from "../../lib/i18n/index.ts";
+import { t, useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
@@ -105,7 +105,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { isForgeProvider, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -153,6 +153,15 @@ function syncRail(d: WorkItemDetail) {
  * A stopped Workspace answers 409 and is NOT started for a panel (ADR 0061 decision 1). That is
  * the feature working as designed, not a failure, so it is told apart from a real error: the
  * panel keeps the cached row and says which of the two happened. */
+/** Whether a forge item's live page is under another base URL than the page it was linked with
+ * (forgePageBase). Either page unknown says nothing. */
+function forgeMoved(provider: string, key: string, linked: string, live: string): boolean {
+  if (!isForgeProvider(provider) || !linked || !live) return false;
+  const was = forgePageBase(provider, key, linked);
+  const now = forgePageBase(provider, key, live);
+  return !!was && !!now && was !== now;
+}
+
 function useLiveDetail(item: WorkItem, reference: boolean) {
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
   const [err, setErr] = useState("");
@@ -163,6 +172,8 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   // hand, sent at once; a manual re-check then gets the whole budget again).
   const [polls, setPolls] = useState(0);
   const { provider, key, kind } = item;
+  // Read when the answer arrives, not a dependency: a page filled in later must not re-read.
+  const itemUrl = item.url;
   useEffect(() => {
     setPolls(0);
     if (!canReadLive({ provider, kind }, reference)) return;
@@ -179,6 +190,12 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
       .then((res) => {
         if (!current) return;
         const got = readWorkItemDetail(res);
+        // A forge item linked under one base URL and read under another is another server's item
+        // with the same key: the host's connection was replaced. Its answer is not this item's.
+        if (got.detail && forgeMoved(provider, key, itemUrl, got.detail.url)) {
+          setErr(t("wi.detail_forge_moved", { name: PROVIDER_NAMES[provider] || provider }));
+          return;
+        }
         if (got.detail) {
           setDetail(got.detail);
           syncRail(got.detail);
@@ -400,6 +417,8 @@ export function WorkItemDetailModal({
   // A GitLab or Gitea / Forgejo item is read and linked only (#6296): no session is launched from
   // one, and nothing is posted to it.
   const forge = isForgeProvider(item.provider);
+  // GitLab calls its pull requests merge requests.
+  const prKindKey = item.provider === "gitlab" ? "wi.kind_mr" : "wi.kind_pr";
   // True from the first render, before the effect has raised `live.busy`, so that no frame draws
   // the layout the answer is about to replace.
   const reading = canReadLive(item, reference) && !live.detail && !live.err && !live.stopped;
@@ -658,7 +677,7 @@ export function WorkItemDetailModal({
     <Modal
       title={
         kindKnown
-          ? tr("wi.detail_title", { kind: tr(shownPR ? "wi.kind_pr" : "wi.kind_issue"), key: item.key })
+          ? tr("wi.detail_title", { kind: tr(shownPR ? prKindKey : "wi.kind_issue"), key: item.key })
           : item.key
       }
       onClose={onClose}
@@ -736,7 +755,7 @@ export function WorkItemDetailModal({
           {kindKnown && (
             <>
               <dt>{tr("wi.detail_kind")}</dt>
-              <dd>{shownPR ? tr("wi.kind_pr") : issueType || tr("wi.kind_issue")}</dd>
+              <dd>{shownPR ? tr(prKindKey) : issueType || tr("wi.kind_issue")}</dd>
             </>
           )}
           <dt>{tr("wi.detail_provider")}</dt>

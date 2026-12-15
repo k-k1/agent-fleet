@@ -80,6 +80,8 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 | GitLab | `read_api`, `read_repository`, `write_repository` |
 | Gitea / Forgejo | `read:user`, `write:repository` |
 
+On Gitea / Forgejo, also give the token `read:issue` if agents will link issues to sessions: without it an issue's detail cannot be read (pull requests can). A token's scopes cannot be changed later: create a new one with it and connect again.
+
 - The token is checked against the server before it is saved. The account name and email come from the server and are used as the default commit identity.
 - Only `https://` URLs are accepted. Git over SSH is not set up by this connection.
 - One connection per host and port. Two servers on the same host need different ports.

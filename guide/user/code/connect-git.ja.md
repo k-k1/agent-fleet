@@ -80,6 +80,8 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 | GitLab | `read_api`、`read_repository`、`write_repository` |
 | Gitea / Forgejo | `read:user`、`write:repository` |
 
+Gitea / Forgejo では、エージェントが Issue をセッションにリンクするならトークンに `read:issue` も付けてください。付けないと Issue の詳細を読めません（プルリクエストは読めます）。トークンのスコープは後から変えられないため、付けた新しいトークンを作って接続し直します。
+
 - トークンは保存する前にサーバーで確認されます。アカウント名とメールアドレスはサーバーから取得し、コミット identity のデフォルトに使います。
 - 受け付けるのは `https://` の URL だけです。この接続では Git over SSH は設定されません。
 - 接続はホストとポートの組ごとに 1 つです。同じホストの 2 つのサーバーは、ポートを分ける必要があります。
