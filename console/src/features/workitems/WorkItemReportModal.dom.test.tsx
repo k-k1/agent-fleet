@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 vi.mock("../../core/api/client.ts", async (original) => ({
   ...(await original<typeof import("../../core/api/client.ts")>()),
   api: async () => ({ files: [] }),
+  apiJSON: async () => ({}),
 }));
 // client.ts binds window.fetch when it loads, so the answers run through the real client.
 const fetchSpy = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response('{"url":"u"}'));
