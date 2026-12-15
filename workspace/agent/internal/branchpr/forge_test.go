@@ -19,8 +19,11 @@ type forgeStub struct {
 	codes  map[string]int
 	status int  // non-zero: every call answers this
 	budget *int // non-nil: calls past this many answer 429
-	asked  []string
-	auth   []string
+	// onAsk runs, with the stub's lock held, after a call to its path was recorded and before it is
+	// answered: it may change routes, as a PR that changes between two reads.
+	onAsk map[string]func()
+	asked []string
+	auth  []string
 }
 
 func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +34,9 @@ func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p += "?" + r.URL.RawQuery
 	}
 	f.asked = append(f.asked, p)
+	if h := f.onAsk[p]; h != nil {
+		h()
+	}
 	f.auth = append(f.auth, r.Header.Get("PRIVATE-TOKEN")+r.Header.Get("Authorization"))
 	if f.status != 0 {
 		w.WriteHeader(f.status)
