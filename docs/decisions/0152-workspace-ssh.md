@@ -119,4 +119,4 @@ The same reference host and Windows client, with all forwarding refused, and Cod
 
 It opened `session` channels only, with `exec`; no SFTP. Unlike the other clients it also asked for remote forwarding, where the host listens and the connection leads back to the device: `streamlocal-forward@openssh.com` on a socket under `/tmp/codex-daemon-1000/`, and `tcpip-forward` on a loopback port. The settings refuse both (checked separately with the OpenSSH client), and the edit and test still succeeded. What Codex uses them for was not determined, so which features are lost without them is open.
 
-A `codex` process it started on the host was detached from sshd (parent PID 1), as with Claude Code Desktop.
+A `codex` process it started on the host was detached from sshd (parent PID 1), as with Claude Code Desktop. After a full restart of the app it reconnected and read the edited file, and that process was still running. Across both starts it held one connection at a time, with one session each.

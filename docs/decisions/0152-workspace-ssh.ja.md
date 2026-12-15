@@ -119,4 +119,4 @@ Windows クライアントから、Systems Manager のポート転送を通し�
 
 開いたのは `session` チャネルだけで、使ったのは `exec`。SFTP は無かった。他のクライアントと違い、ホスト側で待ち受けて接続を端末側へ戻すリモート転送も要求した。`/tmp/codex-daemon-1000/` 下のソケットへの `streamlocal-forward@openssh.com` と、ループバックのポートへの `tcpip-forward` である。この設定はどちらも拒否する（OpenSSH クライアントで別途確認した）が、編集とテストは成功した。Codex がこれらを何に使うかは特定していないので、無い場合にどの機能が失われるかは未確認。
 
-Codex がホストで起動した `codex` プロセスは、Claude Code Desktop と同じく sshd から切り離されていた（親 PID が 1）。
+Codex がホストで起動した `codex` プロセスは、Claude Code Desktop と同じく sshd から切り離されていた（親 PID が 1）。アプリを完全に再起動した後も再接続して編集後のファイルを読め、そのプロセスは動いたままだった。2 回の起動を通して、同時接続は 1 で各 1 セッション。
