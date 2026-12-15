@@ -17,6 +17,7 @@ import { api, errText } from "../../core/api/client.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import type { SessionFile } from "../mirror/sessionFiles.ts";
 import { workItemComment } from "./api.ts";
+import { isForgeProvider } from "./pageUrl.ts";
 import { composeReportDraft, reportTarget } from "./report.ts";
 import type { WorkItem, WorkItemSessionRef } from "./read.ts";
 import type { ResolvedSessionRef } from "./sessionRefs.ts";
@@ -80,18 +81,25 @@ export function WorkItemReportModal({ item, sessions, sessionRef, onClose }: Pro
     if (!body.trim() || busy) return;
     setBusy(true);
     try {
-      const res = (await workItemComment({ provider: item.provider, key: item.key, body: body.trim() })) as {
-        error?: unknown;
-        url?: string;
-      };
-      if (res?.error) {
+      const res = await workItemComment({
+        provider: item.provider,
+        key: item.key,
+        body: body.trim(),
+        ...(isForgeProvider(item.provider) ? { url: item.url } : {}),
+      });
+      if (res.outcome === "unknown") {
+        toast(t("wi.report_unknown"), { kind: "warn", duration: 8000 });
+        return;
+      }
+      if (res.outcome === "refused") {
         toast(errText(res.error) || t("wi.report_failed"), { kind: "warn", duration: 8000 });
         return;
       }
       toast(t("wi.report_posted"), { kind: "success" });
       onClose();
     } catch {
-      toast(t("wi.report_failed"), { kind: "warn" });
+      // The connection broke: the Agent may have posted the comment all the same.
+      toast(t("wi.report_unknown"), { kind: "warn", duration: 8000 });
     } finally {
       setBusy(false);
     }

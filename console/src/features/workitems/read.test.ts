@@ -7,6 +7,7 @@ import {
   branchForItem,
   checksText,
   canComment,
+  reportSessions,
   canReadLive,
   detailStateLabel,
   checksTone,
@@ -455,6 +456,23 @@ describe("repoMapScope", () => {
     expect(repoMapScope({ provider: "jira", key: "A_B2-10" })).toBe("jira:A_B2");
     expect(repoMapScope({ provider: "jira", key: "not a key" })).toBe("");
     expect(repoMapScope({ provider: "github", key: "acme/web#3" })).toBe("");
+  });
+});
+
+describe("reportSessions", () => {
+  const live = (name: string, key: string, url?: string) => ({ name, links: [{ provider: "gitea", key, url, role: "working" as const }] });
+  it("leaves out a session linked to the same key on another server", () => {
+    const b = { provider: "gitea", key: "git.example/org/Repo#5", url: "https://git.example/b/org/Repo/pulls/5" };
+    const refs = sessionsOnItem([], [
+      live("a", b.key, "https://git.example/a/org/Repo/issues/5"),
+      live("b", b.key, "https://git.example/b/org/Repo/issues/5"), // linked before the read said it is a pull request
+      live("case", "git.example/org/repo#5", "https://git.example/b/org/repo/issues/5"),
+      live("nopage", b.key),
+    ], b.provider, b.key);
+    expect(refs).toHaveLength(4);
+    expect(reportSessions(refs, b).map((r) => r.sessionName)).toEqual(["b", "case"]);
+    expect(reportSessions(refs, { ...b, url: "" })).toEqual([]);
+    expect(reportSessions(refs, { provider: "github", key: "o/r#5", url: "" })).toBe(refs);
   });
 });
 

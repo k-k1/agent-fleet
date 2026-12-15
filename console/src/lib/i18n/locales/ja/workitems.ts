@@ -58,6 +58,7 @@ export const workitems = {
   "wi.report_post": "投稿する",
   "wi.report_posting": "投稿中…",
   "wi.report_posted": "コメントを投稿しました",
+  "wi.report_unknown": "コメントが投稿されたか確認できませんでした。もう一度投稿する前に、項目のページを確認してください。",
   "wi.report_failed": "コメントを投稿できませんでした",
   "wi.report_worked_on": "{key} の作業を行いました。",
   "wi.report_branch": "ブランチ: {branch}",

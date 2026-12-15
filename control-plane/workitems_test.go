@@ -875,6 +875,25 @@ func TestWorkItemCommentRelaysSigned(t *testing.T) {
 	}
 }
 
+// A GitLab or Gitea / Forgejo comment carries the page the draft was opened from: without it the
+// Agent refuses the comment.
+func TestWorkItemCommentRelaysTheItemPage(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	var raw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"url":"u"}`))
+	}))
+	defer srv.Close()
+	const body = `{"provider":"gitlab","key":"git.example/g/p#3","body":"hello","url":"https://git.example/g/p/-/issues/3"}`
+	w := httptest.NewRecorder()
+	env.api.comment(w, consoleCommentReq(body), mergeRes(env, srv.URL, "running"))
+	if w.Code != http.StatusOK || string(raw) != body {
+		t.Fatalf("got %d, agent body = %s", w.Code, raw)
+	}
+}
+
 func TestWorkItemCommentRefusesCrossOriginRequests(t *testing.T) {
 	t.Parallel()
 	for name, mod := range map[string]func(*http.Request){

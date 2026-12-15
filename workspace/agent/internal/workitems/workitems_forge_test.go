@@ -54,6 +54,17 @@ func fakeForge(t *testing.T, kind, host, base string, routes map[string]string) 
 	}
 }
 
+// itemReads is hits without the token scope check that follows an item's read (canComment).
+func itemReads(hits []string) []string {
+	var out []string
+	for _, h := range hits {
+		if !strings.HasSuffix(h, "/personal_access_tokens/self") && !strings.HasSuffix(h, "/issues/0/comments") {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 func postForgeDetail(t *testing.T, body string) (int, workItemDetailOut, string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -93,7 +104,7 @@ func TestForgeDetailReadsAGitLabIssueAndMergeRequest(t *testing.T) {
 		out.URL != "https://git.example:8443/gitlab/grp/sub/proj/-/merge_requests/12" || out.CanMerge || len(out.MergeMethods) != 0 {
 		t.Fatalf("MR: %d %+v", code, out)
 	}
-	if h := hits(); len(h) != 2 {
+	if h := itemReads(hits()); len(h) != 2 {
 		t.Fatalf("reads = %v, want one per item", h)
 	}
 }
@@ -115,7 +126,7 @@ func TestForgeDetailReadsAGiteaNumberAsWhatItIs(t *testing.T) {
 		out.LabelColors["docs"] != "00ff00" {
 		t.Fatalf("issue: %d %+v %s", code, out, raw)
 	}
-	if h := hits(); len(h) != 2 || h[0] != "/api/repos/o/r/pulls/5" || h[1] != "/api/repos/o/r/issues/5" {
+	if h := itemReads(hits()); len(h) != 2 || h[0] != "/api/repos/o/r/pulls/5" || h[1] != "/api/repos/o/r/issues/5" {
 		t.Fatalf("issue reads = %v", h)
 	}
 	// A pull request is read with the repository scope alone: no issue read.
@@ -124,7 +135,7 @@ func TestForgeDetailReadsAGiteaNumberAsWhatItIs(t *testing.T) {
 		out.HeadBranch != "ci" || out.HeadSHA != "def456" || out.URL != "https://gitea.example/o/r/pulls/6" || out.ChangedFiles != 2 {
 		t.Fatalf("merged PR: %d %+v", code, out)
 	}
-	if h := hits(); len(h) != 1 {
+	if h := itemReads(hits()); len(h) != 1 {
 		t.Fatalf("PR reads = %v", h)
 	}
 	// An explicit draft field wins over the title; only an open mergeable:true reads clean, since

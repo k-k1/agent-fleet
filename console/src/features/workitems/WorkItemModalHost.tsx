@@ -23,7 +23,7 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -179,7 +179,7 @@ export function WorkItemModalHost() {
           void openSession(name);
         }}
         // openReport closes the detail modal in the same update: never stack two modals.
-        onReport={() => openReport(item)}
+        onReport={openReport}
         linkChoices={linkChoices(sessions, item.provider, item.key, displayName)}
         // Only while the Workspace runs: the Agent holds the links, and a stopped one would turn
         // every Link or Remove into an error after the confirmation.
@@ -221,7 +221,7 @@ export function WorkItemModalHost() {
     return (
       <WorkItemReportModal
         item={report}
-        sessions={sessionsOnItem(ledger, sessions, report.provider, report.key)}
+        sessions={reportSessions(sessionsOnItem(ledger, sessions, report.provider, report.key), report)}
         sessionRef={sessionRef}
         onClose={close}
       />

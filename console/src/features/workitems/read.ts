@@ -10,7 +10,7 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { isForgeProvider, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -93,6 +93,8 @@ export interface WorkItemSessionRef {
   role?: SessionWorkLinkRole;
   /** Last state seen when the item is a pull request (#3166). */
   state?: SessionWorkLink["state"];
+  /** The server of a GitLab or Gitea / Forgejo link (forgePageBase). Absent on a ledger row. */
+  server?: string;
 }
 
 export interface WorkItemPayload {
@@ -292,6 +294,9 @@ export interface WorkItemDetail {
    * classic token's `repo` scope). Absent or false — including every token that reports no
    * scopes — means no Merge button is drawn. */
   canMerge: boolean;
+  /** GitLab and Gitea / Forgejo only: the Agent's word that the connection's token holds the scope
+   * a comment needs. Absent or false (an unreadable scope, an older Agent) offers no comment. */
+  canComment: boolean;
   /** Bitbucket only: the pull request's own "close source branch" setting, the checkbox's start. */
   closeSourceBranch: boolean;
 }
@@ -345,6 +350,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       defaultMergeMethod: oneOf(d.defaultMergeMethod, MERGE_METHODS),
       // Only a literal true: a truthy string from a confused proxy must not draw a button.
       canMerge: d.canMerge === true,
+      canComment: d.canComment === true,
       closeSourceBranch: d.closeSourceBranch === true,
     },
   };
@@ -966,7 +972,8 @@ export function workItemLaunchBranch(o: { useExisting?: boolean; base: string; n
  * would always be refused once pressed (#2709). */
 export function canComment(item: WorkItem): boolean {
   if (item.provider === "bitbucket") return item.canComment === true;
-  // The Agent posts to neither forge yet (#6297).
+  // Only a live read says whether a forge's token may comment (WorkItemDetail.canComment); the row
+  // never does.
   if (isForgeProvider(item.provider)) return false;
   return true;
 }
@@ -1056,9 +1063,21 @@ export function sessionsOnItem(
       createdAt: link.at || s.createdAt || "",
       role: knownRole(link.role) ?? undefined,
       state: link.state,
+      // Read with the link's own key: its repository can be spelled in another case than this one.
+      server: forgePageBase(provider, link.key, link.url || ""),
     });
   }
   return out;
+}
+
+/** The sessions whose work may be reported on an item: the started ones, and for a GitLab or
+ * Gitea / Forgejo item only those linked to it on the server it was read from. Its key names the
+ * host alone, so a link made under the host's previous connection carries the same key for another
+ * server's item, and that session's branch and files must not go out to this one. */
+export function reportSessions(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
+  if (!isForgeProvider(item.provider)) return started;
+  const base = forgePageBase(item.provider, item.key, item.url);
+  return base ? started.filter((s) => s.server === base) : [];
 }
 
 /** The roles a person can give a link (#6060). `started` is a launch's record and `created` the

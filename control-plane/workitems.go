@@ -600,6 +600,9 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
 		Body     string `json:"body"`
+		// URL is the item's page as the panel showed it: the Agent posts to a GitLab or Gitea /
+		// Forgejo item only while its connection still serves that page (#6297).
+		URL string `json:"url,omitempty"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, workItemCommentMaxIn)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
