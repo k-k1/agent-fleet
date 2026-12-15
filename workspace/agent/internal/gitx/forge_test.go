@@ -24,6 +24,10 @@ func TestParseForgeBaseURL(t *testing.T) {
 		{ForgeGitea, "https://git.example.com:3000/gitea/", "https://git.example.com:3000/gitea", "git.example.com:3000", true},
 		{ForgeGitea, "https://git.example.com:443/x", "https://git.example.com/x", "git.example.com", true},
 		{ForgeGitea, "https://[::1]:8443", "https://[::1]:8443", "[::1]:8443", true},
+		{ForgeGitea, "https://Git.example:08443/Sub", "https://git.example:8443/Sub", "git.example:8443", true},
+		{ForgeGitea, "https://git.example:0443", "https://git.example", "git.example", true},
+		{ForgeGitea, "https://[2001:DB8:0:0::1]:08443", "https://[2001:db8::1]:8443", "[2001:db8::1]:8443", true},
+		{ForgeGitea, "https://[fe80::1%25eth0]:8443", "", "", false},
 		{ForgeGitea, "", "", "", false}, // Gitea has no default
 		{ForgeGitea, "http://git.example.com", "", "", false},
 		{ForgeGitea, "https://u:p@git.example.com", "", "", false},

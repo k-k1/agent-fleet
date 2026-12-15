@@ -70,6 +70,52 @@ func TestParseForgeLinkKey(t *testing.T) {
 	}
 }
 
+// A forge host is spelled one way in a key, and a key a meta holds from before that names the same
+// item: one link to the outside, found, removed and remembered as removed under either spelling.
+func TestForgeKeysOfOneServerAreOneItem(t *testing.T) {
+	for in, want := range map[string]string{
+		"git.example:08443/g/p#1":         "git.example:8443/g/p#1",
+		"git.example:0443/g/p#1":          "git.example/g/p#1",
+		"[2001:DB8:0::1]:08443/Own/Rep#1": "[2001:db8::1]:8443/Own/Rep#1",
+		"[2001:db8::1]/o/r#1":             "[2001:db8::1]/o/r#1",
+	} {
+		if got, ok := NormalizeLinkKey(LinkGitea, in, ""); !ok || got != want {
+			t.Errorf("NormalizeLinkKey(%q) = %q %v, want %q", in, got, ok, want)
+		}
+	}
+	if got, ok := NormalizeLinkKey(LinkGitea, "#5", "git.example:08443/o/r"); !ok || got != "git.example:8443/o/r#5" {
+		t.Errorf("bare number = %q %v", got, ok)
+	}
+	for _, bad := range []string{"[fe80::1%eth0]/o/r#1", "[::::]/o/r#1", "[192.0.2.1]/o/r#1", "2001:db8::1/o/r#1", "[]/o/r#1"} {
+		if got, ok := NormalizeLinkKey(LinkGitea, bad, ""); ok {
+			t.Errorf("NormalizeLinkKey(%q) = %q, want it refused", bad, got)
+		}
+	}
+	if fk, ok := ParseForgeLinkKey(LinkGitea, "git.example:08443/o/r#5"); !ok || fk.Host != "git.example:8443" {
+		t.Errorf("held key = %+v %v", fk, ok)
+	}
+
+	const held, now = "git.example:08443/o/r#5", "git.example:8443/o/r#5"
+	m := Meta{Links: []WorkItemLink{
+		{Provider: LinkGitea, Key: held, Role: LinkWorking},
+		{Provider: LinkGitea, Key: now, Role: LinkWatching},
+		{Provider: LinkGitea, Key: "git.example:8443/o/r#6", Role: LinkWorking},
+	}}
+	if got := LinksOf(m); len(got) != 2 || got[0].Key != now || got[0].Role != LinkWorking || m.Links[0].Key != held {
+		t.Fatalf("LinksOf = %+v", got)
+	}
+	if AddLink(&m, WorkItemLink{Provider: LinkGitea, Key: now, Role: LinkWatching}) || len(m.Links) != 3 {
+		t.Fatalf("a held item was linked again: %+v", m.Links)
+	}
+	if !RemoveLink(&m, LinkGitea, now) || len(m.Links) != 1 || m.Links[0].Key != "git.example:8443/o/r#6" {
+		t.Fatalf("after the removal: %+v", m.Links)
+	}
+	m.Unlinked = []string{"gitea:" + held}
+	if !IsUnlinked(m, LinkGitea, now) || IsUnlinked(m, LinkGitLab, now) || !ForgetUnlinked(&m, LinkGitea, now) || len(m.Unlinked) != 0 {
+		t.Fatalf("unlinked: %v", m.Unlinked)
+	}
+}
+
 func TestForgeLinksAreUnlinkedApartFromOtherProviders(t *testing.T) {
 	var m Meta
 	AddLink(&m, WorkItemLink{Provider: "gitlab", Key: "git.example:8443/g/p!1", Role: LinkWorking})

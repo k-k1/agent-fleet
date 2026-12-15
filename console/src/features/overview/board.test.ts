@@ -484,4 +484,13 @@ describe("a forge key on two servers", () => {
   it("keeps a link with no page on the card of its key", () => {
     expect(drivers(boardCards([linked("plain")], [of("/new")]))).toEqual([[`gitlab:${KEY}`, ["plain"], page("/new")]]);
   });
+
+  it("puts a link and a row on one card when they spell the server's host in two ways", () => {
+    const url = "https://git.example:8443/o/r/issues/5";
+    const cards = boardCards(
+      [sess("a", [link("git.example:8443/o/r#5", "working", { provider: "gitea", url })])],
+      [row("git.example:08443/o/r#5", { provider: "gitea", url: "https://git.example:08443/o/r/issues/5" }, 9)],
+    );
+    expect(drivers(cards)).toEqual([["gitea:git.example:8443/o/r#5", ["a"], "https://git.example:08443/o/r/issues/5"]]);
+  });
 });

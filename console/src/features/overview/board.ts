@@ -4,7 +4,7 @@
 import { needsAttention } from "../../lib/sessionview.ts";
 import { knownRole, linkNamesPR, linkPRState, prItemOf, prURLOf, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
-import { forgePageBase } from "../workitems/pageUrl.ts";
+import { forgePageBase, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
 /** "" = never observed, which counts as open. "ended" = an inbox row says it is over without
@@ -135,7 +135,7 @@ interface Entry {
   links: Held[];
 }
 
-const itemId = (provider: string, key: string): string => `${provider.toLowerCase()}:${key.toLowerCase()}`;
+const itemId = (provider: string, key: string): string => `${provider.toLowerCase()}:${workItemKeyId(provider, key)}`;
 
 const drives = (role: SessionWorkLinkRole): boolean => role === "started" || role === "working" || role === "created";
 

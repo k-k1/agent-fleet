@@ -1,7 +1,7 @@
 import { dedupeWorkItems, sortWorkItems } from "./read.ts";
 import { useWorkItemStore } from "./store.ts";
 import { useWorkItemModal } from "./modal.ts";
-import { forgePageBase } from "./pageUrl.ts";
+import { forgePageBase, workItemKeyId } from "./pageUrl.ts";
 import type { WorkItem } from "./read.ts";
 import { itemsForTicketUrl, resolveWorkItemRef, workItemRefOfUrl } from "./refs.ts";
 
@@ -13,8 +13,8 @@ import { itemsForTicketUrl, resolveWorkItemRef, workItemRefOfUrl } from "./refs.
 export function openWorkItemRef(ref: { provider: string; key: string }, url = ""): void {
   const was = forgePageBase(ref.provider, ref.key, url);
   const items = (useWorkItemStore.getState().payload?.items || []).filter((i) => !was || sameServer(i, ref.provider, was));
-  const lower = ref.key.toLowerCase();
-  const hit = items.find((i) => i.provider === ref.provider && i.key.toLowerCase() === lower);
+  const id = workItemKeyId(ref.provider, ref.key);
+  const hit = items.find((i) => i.provider === ref.provider && workItemKeyId(i.provider, i.key) === id);
   const resolved = resolveWorkItemRef(hit ? { provider: hit.provider, key: hit.key } : ref, items);
   const item = resolved.reference && url ? { ...resolved.item, url } : resolved.item;
   useWorkItemModal.getState().openDetail(item, { reference: resolved.reference });

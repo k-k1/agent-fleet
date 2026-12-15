@@ -16,7 +16,7 @@ import (
 // authorised request to that forge's REST API. Every call is built from the connection's stored
 // base URL, never from a URL the forge or the origin supplied.
 
-// ForgeRepoOf returns the kind, credential host and repository path of origin when origin is a
+// ForgeRepoOf returns the kind, the connection's store key and the repository path of origin when origin is a
 // repository under a connected forge's base URL ("" for any other origin). The path is relative
 // to the base URL, so a forge served under a sub-path still yields "group/sub/proj"; an origin on
 // the forge's host but outside its sub-path is not the forge's.
@@ -29,22 +29,22 @@ func ForgeRepoOf(origin string) (kind, host, repo string) {
 // origin was matched against, read in the same lookup, so a caller can tell answers read under
 // another connection from this one's.
 func ForgeOriginOf(origin string) (kind, host, repo, fp string) {
-	site, host, repo, _ := forgeOriginMatch(origin)
+	site, _, repo, _ := forgeOriginMatch(origin)
 	if repo == "" {
 		return "", "", "", ""
 	}
-	return site.kind, host, repo, forgeIdentity(host, site.fp)
+	return site.kind, site.key, repo, forgeIdentity(site.key, site.fp)
 }
 
 // ForgeOriginSite is ForgeRepoOf with the base URL the origin was matched under, from the same
 // lookup, so the repository path and the server it is relative to cannot come from two
 // connections. err is a store that cannot be read just now, which is not "on no forge".
 func ForgeOriginSite(origin string) (kind, host, repo, base string, err error) {
-	site, host, repo, err := forgeOriginMatch(origin)
+	site, _, repo, err := forgeOriginMatch(origin)
 	if err != nil || repo == "" {
 		return "", "", "", "", err
 	}
-	return site.kind, host, repo, site.base, nil
+	return site.kind, site.key, repo, site.base, nil
 }
 
 func forgeOriginMatch(origin string) (site forgeSite, hostport, path string, err error) {
@@ -52,7 +52,8 @@ func forgeOriginMatch(origin string) (site forgeSite, hostport, path string, err
 }
 
 // forgeOriginMatchIn is forgeOriginMatch against the connections lookup answers, for a caller
-// that holds its own snapshot of the store.
+// that holds its own snapshot of the store. hostport is the host as the origin spells it, which a
+// program that compares it with the remote as text needs; site.key is the connection's.
 func forgeOriginMatchIn(origin string, lookup func(hostport string) (forgeSite, error)) (site forgeSite, hostport, path string, err error) {
 	u, perr := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
 	if perr != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
@@ -119,7 +120,7 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 
 // ForgeConnFrom is ForgeConnFor on a store the caller has already read: it waits for nothing.
 func ForgeConnFrom(s *secrets.Data, host string) (ForgeConn, error) {
-	e, ok := forgeEntry(s, strings.ToLower(host))
+	e, ok := forgeEntry(s, host)
 	if !ok || e.Token == "" {
 		return ForgeConn{}, ErrForgeNotConnected
 	}

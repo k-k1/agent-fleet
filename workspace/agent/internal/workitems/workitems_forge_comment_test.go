@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 )
@@ -34,7 +35,7 @@ func forgeServer(t *testing.T, kind, host, base, fingerprint string, answer func
 	old := forgeConnFor
 	t.Cleanup(func() { forgeConnFor = old })
 	forgeConnFor = func(h string) (gitx.ForgeConn, error) {
-		if h != host {
+		if !forgehost.Same(h, host) { // as gitx.ForgeConnFor finds it
 			return gitx.ForgeConn{}, gitx.ErrForgeNotConnected
 		}
 		return gitx.ForgeConn{Fingerprint: fingerprint, Kind: kind, BaseURL: base, APIBase: srv.URL + "/api", Client: srv.Client()}, nil

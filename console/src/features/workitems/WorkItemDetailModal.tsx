@@ -107,7 +107,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -173,13 +173,6 @@ function forgeSameServer(provider: string, key: string, linked: string, live: st
   return !!was && was === forgePageBase(provider, key, live);
 }
 
-// A forge key as the Agent answers it: host lower-cased, no default port.
-const forgeKeyOf = (key: string) => {
-  const k = key.trim().toLowerCase();
-  const slash = k.indexOf("/");
-  return slash > 0 && k.slice(0, slash).endsWith(":443") ? k.slice(0, slash - 4) + k.slice(slash) : k;
-};
-
 function useLiveDetail(item: WorkItem, reference: boolean) {
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
   const [err, setErr] = useState("");
@@ -198,7 +191,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   const notThisItem = (got: WorkItemDetail): string => {
     if (!isForgeProvider(provider)) return "";
     const name = PROVIDER_NAMES[provider] || provider;
-    if (got.provider !== provider || forgeKeyOf(got.key) !== forgeKeyOf(key)) return t("wi.detail_live_failed_ref", { name });
+    if (got.provider !== provider || workItemKeyId(provider, got.key) !== workItemKeyId(provider, key)) return t("wi.detail_live_failed_ref", { name });
     return forgeMoved(provider, key, itemUrl, got.url) ? t("wi.detail_forge_moved", { name }) : "";
   };
   useEffect(() => {

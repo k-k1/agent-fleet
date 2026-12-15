@@ -304,6 +304,12 @@ func TestGateRefsReachThePromptOnlyWhenValid(t *testing.T) {
 	if strings.Join(forge, ",") != "git.example:8443/acme/web#7,gitlab.com/grp/sub/web!12" {
 		t.Fatalf("forge refs = %q", forge)
 	}
+	v6 := gateRefs([]gateItem{{Key: "[2001:db8::1]:8443/acme/web#7"}, {Key: "[2001:db8::1]/grp/sub/web!12"},
+		{Key: "[2001:db8::1%eth0]/acme/web#1"}, {Key: "[see this]/acme/web#1"}, {Key: "[]/acme/web#1"},
+		{Key: "2001:db8::1/acme/web#1"}, {Key: "[2001:db8::1]x/acme/web#1"}, {Key: "[2001:db8::1]/web#1"}})
+	if strings.Join(v6, ",") != "[2001:db8::1]/grp/sub/web!12,[2001:db8::1]:8443/acme/web#7" {
+		t.Fatalf("IPv6 forge refs = %q", v6)
+	}
 	var big []gateItem
 	for i := 1; i <= 40; i++ {
 		big = append(big, gateItem{Key: "o/r#" + strings.Repeat("1", i)})

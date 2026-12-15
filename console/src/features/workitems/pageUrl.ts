@@ -21,8 +21,8 @@ const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[1-9]\d{0,9}$/;
 export const FORGE_SEG = String.raw`(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+`;
 const FORGE_BASE = new RegExp(String.raw`^(?:\/${FORGE_SEG})*$`);
 // A forge item's key, as the Agent writes it (session.ParseForgeLinkKey): <host>/<path>#N, or
-// <host>/<path>!N for a GitLab merge request.
-const FORGE_KEY = /^([a-z0-9.-]+(?::\d{1,5})?)\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)([#!])([1-9]\d{0,9})$/;
+// <host>/<path>!N for a GitLab merge request. The host can be an IPv6 address in brackets.
+const FORGE_KEY = /^((?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?)\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)([#!])([1-9]\d{0,9})$/;
 
 /** Whether provider is a self-hosted forge, whose keys carry their host. */
 export function isForgeProvider(provider: string): boolean {
@@ -45,13 +45,28 @@ export function forgePageBase(provider: string, key: string, url: string): strin
   return forgePage(provider, key, url)?.base ?? "";
 }
 
-// The key's host against a URL's: the same name, and the same port as a number, so the key the
-// connection store holds ("host:08443", or none for 443) matches the URL the browser normalised.
-function sameForgeHost(keyHost: string, u: URL): boolean {
-  const colon = keyHost.lastIndexOf(":");
-  const name = colon >= 0 ? keyHost.slice(0, colon) : keyHost;
-  const port = colon >= 0 ? Number(keyHost.slice(colon + 1)) : 443;
-  return u.hostname === name && Number(u.port || "443") === port;
+/** A forge's host[:port] in the one spelling the Agent gives it (forgehost.Canon): lower case, no
+ * :443, no leading zeros in a port, an IPv6 address as a URL writes it. A host the browser cannot read,
+ * or reads as another name ("1.2" as "1.0.0.2"), is only lower-cased. */
+export function canonForgeHost(host: string): string {
+  const low = host.toLowerCase();
+  let u: URL;
+  try {
+    u = new URL(`https://${low}`);
+  } catch {
+    return low;
+  }
+  const name = low.startsWith("[") ? u.hostname : low.replace(/:\d*$/, "");
+  return u.hostname === name && u.pathname === "/" && !u.username && !u.search && !u.hash ? u.host : low;
+}
+
+/** What a work item's key is compared by: without case, as every provider compares repositories, and
+ * a forge's host in its one spelling. A cached row, or a link a stopped Workspace left, can be from
+ * before the Agent spelled it ("host:08443/…"). */
+export function workItemKeyId(provider: string, key: string): string {
+  const low = key.trim().toLowerCase();
+  const slash = low.indexOf("/");
+  return isForgeProvider(provider.toLowerCase()) && slash > 0 ? canonForgeHost(low.slice(0, slash)) + low.slice(slash) : low;
 }
 
 function forgePage(provider: string, key: string, url: string): { page: string; base: string } | null {
@@ -71,7 +86,7 @@ function forgePage(provider: string, key: string, url: string): { page: string; 
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" || u.username || u.password || !sameForgeHost(host, u)) return null;
+  if (u.protocol !== "https:" || u.username || u.password || canonForgeHost(host) !== u.host) return null;
   const tails =
     provider === "gitlab"
       ? [mark === "!" ? `/${repo}/-/merge_requests/${n}` : `/${repo}/-/issues/${n}`]

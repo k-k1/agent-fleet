@@ -3,9 +3,12 @@ package session
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 )
 
 // Links between a session and the work items it touches (#3134). Meta.WorkItem stays the one
@@ -240,9 +243,9 @@ var (
 	issueNumRe  = regexp.MustCompile(`^#?[1-9][0-9]*$`)
 	linkProvRes = map[string]*regexp.Regexp{"github": repoKeyRe, "bitbucket": repoKeyRe, "jira": jiraKeyRe}
 	// A forge item: <host>/<path>#N, or <host>/<path>!N for a GitLab merge request. The host may
-	// carry a port; the path is checked segment by segment (validForgeLinkRepo). The same short
-	// form the forge watch sources take.
-	forgeKeyRe     = regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]{1,5})?)/([A-Za-z0-9._/-]+)([#!])([1-9][0-9]{0,9})$`)
+	// carry a port or be a bracketed IPv6 address; the path is checked segment by segment
+	// (validForgeLinkRepo). The same short form the forge watch sources take.
+	forgeKeyRe     = regexp.MustCompile(`^(` + forgehost.Pattern + `)/([A-Za-z0-9._/-]+)([#!])([1-9][0-9]{0,9})$`)
 	forgeBareRe    = regexp.MustCompile(`^([#!])?([1-9][0-9]{0,9})$`)
 	forgeLinkSegRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
@@ -269,7 +272,7 @@ func IsForgeLinkProvider(provider string) bool {
 
 // ForgeLinkKey is a forge key taken apart.
 type ForgeLinkKey struct {
-	Host string // credential host, lower case, with a port when not 443
+	Host string // the server's host, as forgehost.Canon spells it
 	Repo string // repository path under the connection's base URL
 	// MR is a GitLab merge request (!N). A Gitea #N is an issue or a pull request alike: the two
 	// share one number sequence there.
@@ -277,20 +280,21 @@ type ForgeLinkKey struct {
 	Number int
 }
 
-// ParseForgeLinkKey takes apart a key NormalizeLinkKey made for a forge provider.
+// ParseForgeLinkKey takes apart a key NormalizeLinkKey made for a forge provider, one it made
+// before hosts were spelled one way ("host:08443/…") included.
 func ParseForgeLinkKey(provider, key string) (ForgeLinkKey, bool) {
 	if !IsForgeLinkProvider(provider) || len(key) > maxForgeLinkKey {
 		return ForgeLinkKey{}, false
 	}
 	m := forgeKeyRe.FindStringSubmatch(key)
-	if m == nil || (m[3] == "!" && provider != LinkGitLab) || !validForgeLinkRepo(provider, m[2]) {
+	if m == nil || (m[3] == "!" && provider != LinkGitLab) || !forgehost.Valid(m[1]) || !validForgeLinkRepo(provider, m[2]) {
 		return ForgeLinkKey{}, false
 	}
 	n, err := strconv.Atoi(m[4])
 	if err != nil {
 		return ForgeLinkKey{}, false
 	}
-	return ForgeLinkKey{Host: m[1], Repo: m[2], MR: m[3] == "!", Number: n}, true
+	return ForgeLinkKey{Host: forgehost.Canon(m[1]), Repo: m[2], MR: m[3] == "!", Number: n}, true
 }
 
 // validForgeLinkRepo mirrors gitx.ValidForgeRepo: owner/name on Gitea, group[/subgroup…]/name
@@ -340,9 +344,8 @@ func NormalizeLinkKey(provider, key, repo string) (string, bool) {
 	return key, re.MatchString(key)
 }
 
-// normalizeForgeLinkKey is NormalizeLinkKey for a forge. The host is lower-cased and loses a
-// default :443, as the connection store keys it; the path keeps its case for display (sameItem
-// ignores it).
+// normalizeForgeLinkKey is NormalizeLinkKey for a forge. The host is spelled as the connection
+// store keys it (forgehost.Canon); the path keeps its case for display (sameItem ignores it).
 func normalizeForgeLinkKey(provider, key, repo string) (string, bool) {
 	if len(key) > maxForgeLinkKey {
 		return "", false
@@ -357,14 +360,28 @@ func normalizeForgeLinkKey(provider, key, repo string) (string, bool) {
 		}
 		key = repo + mark + m[2]
 	}
-	if host, rest, ok := strings.Cut(key, "/"); ok {
-		key = strings.TrimSuffix(strings.ToLower(host), ":443") + "/" + rest
-	}
+	key = canonLinkKey(provider, key)
 	_, ok := ParseForgeLinkKey(provider, key)
 	return key, ok
 }
 
-// LinksOf is every link of m, the launch item first as started.
+// canonLinkKey is key with a forge's host in its one spelling (forgehost.Canon), any other
+// provider's as it is. A meta can hold a key from before hosts were spelled one way, which names the
+// item the new spelling does.
+func canonLinkKey(provider, key string) string {
+	if !IsForgeLinkProvider(strings.ToLower(provider)) {
+		return key
+	}
+	host, rest, ok := strings.Cut(key, "/")
+	if !ok {
+		return key
+	}
+	return forgehost.Canon(host) + "/" + rest
+}
+
+// LinksOf is every link of m, the launch item first as started. A forge key's host is in its one
+// spelling whatever the meta holds (canonLinkKey), so the Console and the Control Plane's mirror,
+// which compare keys as text, never see two keys of one item.
 func LinksOf(m Meta) []WorkItemLink {
 	if m.WorkItem == nil && len(m.Links) == 0 {
 		return nil
@@ -384,6 +401,12 @@ func LinksOf(m Meta) []WorkItemLink {
 		if m.WorkItem != nil && sameItem(l, m.WorkItem.Provider, m.WorkItem.Key) {
 			continue
 		}
+		if IsForgeLinkProvider(l.Provider) {
+			l.Key = canonLinkKey(l.Provider, l.Key)
+			if slices.ContainsFunc(out, func(o WorkItemLink) bool { return sameItem(o, l.Provider, l.Key) }) {
+				continue
+			}
+		}
 		out = append(out, l)
 	}
 	return out
@@ -391,9 +414,9 @@ func LinksOf(m Meta) []WorkItemLink {
 
 // sameItem compares case-insensitively on both parts: GitHub and Bitbucket owner/repo names are,
 // and a Jira key is upper-cased by NormalizeLinkKey anyway, so "O/R#45" from a PR URL and
-// "o/r#45" typed by an agent are one item.
+// "o/r#45" typed by an agent are one item. A forge's host is compared in its one spelling.
 func sameItem(l WorkItemLink, provider, key string) bool {
-	return strings.EqualFold(l.Provider, provider) && strings.EqualFold(l.Key, key)
+	return strings.EqualFold(l.Provider, provider) && strings.EqualFold(canonLinkKey(provider, l.Key), canonLinkKey(provider, key))
 }
 
 // SameLinkItem is sameItem for callers outside the package.
@@ -436,7 +459,7 @@ func AddLink(m *Meta, l WorkItemLink) bool {
 // branch-name resolver still renders from it. A removed item is also remembered in
 // Meta.Unlinked, so the session list does not link the branch's PR again on its next poll.
 func RemoveLink(m *Meta, provider, key string) bool {
-	if m.WorkItem != nil && strings.EqualFold(m.WorkItem.Provider, provider) && strings.EqualFold(m.WorkItem.Key, key) {
+	if m.WorkItem != nil && sameItem(WorkItemLink{Provider: m.WorkItem.Provider, Key: m.WorkItem.Key}, provider, key) {
 		return false
 	}
 	changed := false
@@ -447,11 +470,15 @@ func RemoveLink(m *Meta, provider, key string) bool {
 		m.Unlinked = append(m.Unlinked, unlinkedEntry(provider, key))
 		changed = true
 	}
-	for i, l := range m.Links {
-		if sameItem(l, provider, key) {
-			m.Links = append(m.Links[:i:i], m.Links[i+1:]...)
-			return true
+	// Every match: a meta can hold one forge item under two spellings of its host.
+	kept := make([]WorkItemLink, 0, len(m.Links))
+	for _, l := range m.Links {
+		if !sameItem(l, provider, key) {
+			kept = append(kept, l)
 		}
+	}
+	if len(kept) < len(m.Links) {
+		m.Links, changed = kept, true
 	}
 	return changed
 }
@@ -463,16 +490,25 @@ func RemoveLink(m *Meta, provider, key string) bool {
 // may, for its host's port, but always behind its own prefix).
 func unlinkedEntry(provider, key string) string {
 	if p := strings.ToLower(provider); p != "github" {
-		return p + ":" + key
+		return p + ":" + canonLinkKey(p, key)
 	}
 	return key
+}
+
+// sameUnlinked compares an entry Meta.Unlinked holds with one unlinkedEntry made: the held one may
+// spell a forge's host another way.
+func sameUnlinked(held, entry string) bool {
+	if p, key, ok := strings.Cut(held, ":"); ok && IsForgeLinkProvider(p) {
+		held = unlinkedEntry(p, key)
+	}
+	return strings.EqualFold(held, entry)
 }
 
 // IsUnlinked reports whether provider/key was removed by hand (RemoveLink).
 func IsUnlinked(m Meta, provider, key string) bool {
 	e := unlinkedEntry(provider, key)
 	for _, k := range m.Unlinked {
-		if strings.EqualFold(k, e) {
+		if sameUnlinked(k, e) {
 			return true
 		}
 	}
@@ -484,7 +520,7 @@ func IsUnlinked(m Meta, provider, key string) bool {
 func ForgetUnlinked(m *Meta, provider, key string) bool {
 	e := unlinkedEntry(provider, key)
 	for i, k := range m.Unlinked {
-		if strings.EqualFold(k, e) {
+		if sameUnlinked(k, e) {
 			m.Unlinked = append(m.Unlinked[:i:i], m.Unlinked[i+1:]...)
 			return true
 		}
