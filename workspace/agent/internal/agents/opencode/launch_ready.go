@@ -40,11 +40,17 @@ func listingStart() int64 { return listingEpoch.Load() }
 func noteServeListing(gen, epoch int64, ids []string) {
 	listingMu.Lock()
 	defer listingMu.Unlock()
-	live, ok := Serve().liveGen()
-	if !ok || live != gen || listingEpoch.Load() != epoch {
+	if !listingCurrent(gen, epoch) {
 		return
 	}
 	lastListing = serveListing{gen: gen, ids: append([]string(nil), ids...), ok: true}
+}
+
+// listingCurrent reports whether a listing of serve generation gen, read in epoch, still describes
+// the serve that is live.
+func listingCurrent(gen, epoch int64) bool {
+	live, ok := Serve().liveGen()
+	return ok && live == gen && listingEpoch.Load() == epoch
 }
 
 // invalidateListing forgets the recorded listing and moves the epoch, so a read in flight is

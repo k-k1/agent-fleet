@@ -115,6 +115,7 @@ func TestModelsFallsBackWithoutDaemon(t *testing.T) {
 type bootingServe struct {
 	mu              sync.Mutex
 	plugins, models string
+	addr            string // set by start
 }
 
 func (b *bootingServe) set(plugins, models string) {
@@ -136,6 +137,7 @@ func (b *bootingServe) start(t *testing.T) {
 		_, _ = w.Write([]byte(`{"location":{"directory":"/w"},"data":` + body + `}`))
 	}))
 	t.Cleanup(srv.Close)
+	b.addr = srv.URL
 	orig := oauthProbe
 	oauthProbe = func() (string, bool) { return srv.URL, true }
 	t.Cleanup(func() { oauthProbe = orig })

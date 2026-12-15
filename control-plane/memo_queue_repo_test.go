@@ -39,6 +39,8 @@ type fakeAutorunAgent struct {
 	remote string
 	// onInstr runs before each instruction read, outside the lock, after onServe.
 	onInstr func()
+	// refuseModel is the model the Agent's check refuses; "" is an Agent without the check.
+	refuseModel string
 }
 
 // instruction sets what the fake Agent's instruction route answers for p.
@@ -86,8 +88,16 @@ func (e *inboxEnv) repoAgent(who, state string) *fakeAutorunAgent {
 	a := &fakeAutorunAgent{status: http.StatusOK}
 	a.url, a.close = registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
-		hook, instrHook := a.onServe, a.onInstr
+		hook, instrHook, refuse := a.onServe, a.onInstr, a.refuseModel
 		a.mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/models/check") {
+			if refuse == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"refused": r.URL.Query().Get("model") == refuse, "message": "no model " + refuse})
+			return
+		}
 		if hook != nil {
 			hook()
 		}

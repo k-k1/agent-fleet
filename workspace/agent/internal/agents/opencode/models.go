@@ -187,21 +187,13 @@ var modelsFromDaemon = func() daemonRead {
 	// Refresh the zero-cost set from the same read, so the free-tier verdict and the list come
 	// from one snapshot.
 	free := make(map[string]bool, len(ids))
-	retired := make(map[string]bool)
 	for _, m := range env.Data {
-		if m.ID == "" || m.ProviderID == "" {
-			continue
-		}
-		id := m.ProviderID + "/" + m.ID
-		if freeCost(m.Cost) {
-			free[id] = true
-		}
-		if m.Status == "deprecated" || (m.Enabled != nil && !*m.Enabled) {
-			retired[id] = true
+		if m.ID != "" && m.ProviderID != "" && freeCost(m.Cost) {
+			free[m.ProviderID+"/"+m.ID] = true
 		}
 	}
 	// caller (Models) already holds modelsMu - do not lock twice
-	freeIDs, retiredIDs = free, retired
+	freeIDs, retiredIDs = free, retiredOf(env.Data)
 	return daemonRead{ids: ids, up: true, settled: settled}
 }
 
@@ -265,6 +257,17 @@ func filterDaemonModels(ms []daemonModel) []string {
 			continue
 		}
 		out = append(out, m.ProviderID+"/"+m.ID)
+	}
+	return out
+}
+
+// retiredOf is the ids filterDaemonModels drops because the vendor stopped offering them.
+func retiredOf(ms []daemonModel) map[string]bool {
+	out := make(map[string]bool)
+	for _, m := range ms {
+		if m.ID != "" && m.ProviderID != "" && (m.Status == "deprecated" || (m.Enabled != nil && !*m.Enabled)) {
+			out[m.ProviderID+"/"+m.ID] = true
+		}
 	}
 	return out
 }

@@ -594,6 +594,9 @@ func buildMux() *http.ServeMux {
 	// Live model catalogs (codex: `codex debug models` / opencode: `opencode models`)
 	// for the Console's launch model picker.
 	mux.HandleFunc("GET /agents/{kind}/models", handleAgentModels)
+	// Whether a create with this model is known to be refused. Only the Control Plane asks, when a
+	// memo queue's model is saved, so it is not in the CP's relay list.
+	mux.HandleFunc("GET /agents/{kind}/models/check", sessionx.HandleModelCheck)
 	// The kind catalog (#1077): every registered kind with its caps, for the CP and Console
 	// to derive their kind lists from.
 	mux.HandleFunc("GET /agents/kinds", handleAgentKinds)

@@ -381,6 +381,17 @@ type liveCatalog struct {
 	retired func(id string) bool
 }
 
+// refusalText is what a create says of a model that does not resolve against choices (err is
+// resolveLiveModel's). A retired model needs its own wording: with the typo message the user never
+// reaches the cause, since the id and the billing route are both right and only the vendor stopped
+// offering it (opencode's models.go Retired).
+func refusalText(requested string, choices []agents.ModelChoice, err error, retired func(id string) bool) string {
+	if requested = strings.TrimSpace(requested); retired != nil && retired(requested) {
+		return retiredModelError(requested, choices)
+	}
+	return err.Error()
+}
+
 // liveCatalogs is keyed by exact normalized kind; a kind without a row (claude, agy, cursor,
 // muse, ...) passes its model through unchecked. A package-local table rather than an agents
 // capability: every row reads a test seam owned by this package (codexModelsFn,
@@ -395,12 +406,7 @@ var liveCatalogs = map[string]liveCatalog{
 	}},
 	session.KindOpencode: {
 		choices: func(*createRun) []agents.ModelChoice {
-			ids := VisibleModelIDs(session.KindOpencode, opencodeModelsFn())
-			choices := make([]agents.ModelChoice, 0, len(ids))
-			for _, id := range ids {
-				choices = append(choices, agents.ModelChoice{ID: id, Label: id})
-			}
-			return choices
+			return modelIDChoices(VisibleModelIDs(session.KindOpencode, opencodeModelsFn()))
 		},
 		retired: func(id string) bool { return opencodeRetiredFn(id) },
 	},
@@ -414,6 +420,15 @@ var liveCatalogs = map[string]liveCatalog{
 		}
 		return FilterVisibleModels(session.KindLcpp, LcppLiveModels(c.r.Context()))
 	}},
+}
+
+// modelIDChoices is a list of bare ids as choices: the id is the label.
+func modelIDChoices(ids []string) []agents.ModelChoice {
+	choices := make([]agents.ModelChoice, 0, len(ids))
+	for _, id := range ids {
+		choices = append(choices, agents.ModelChoice{ID: id, Label: id})
+	}
+	return choices
 }
 
 // checkModel is stage 5: the model checks, all before any side effect (clone / worktree). It
@@ -458,14 +473,7 @@ func (c *createRun) resolveLiveCatalogModel() bool {
 		choices := cat.choices(c)
 		model, err := resolveLiveModel(c.req.Model, choices)
 		if err != nil {
-			// A retired model needs its own wording: with the typo message the user never
-			// reaches the cause, since the id and the billing route are both right and
-			// only the vendor stopped offering it (opencode's models.go Retired).
-			if requested := strings.TrimSpace(c.req.Model); cat.retired != nil && cat.retired(requested) {
-				httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", retiredModelError(requested, choices))
-				return false
-			}
-			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", err.Error())
+			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", refusalText(c.req.Model, choices, err, cat.retired))
 			return false
 		}
 		c.req.Model = model
