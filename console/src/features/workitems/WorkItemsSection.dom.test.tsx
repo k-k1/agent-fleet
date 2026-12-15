@@ -1772,7 +1772,7 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       workItemDetail.mockResolvedValue(unknown);
       const modal = await open();
       expect(modal.querySelector(".wi-dmerge .codicon-spin")).not.toBeNull();
-      expect(modal.textContent).toContain(t("wi.detail_merge_checking"));
+      expect(modal.textContent).toContain(t("wi.detail_merge_checking", { name: "GitHub" }));
       expect(footer(modal).querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_why_checking", { name: "GitHub" }));
       expect(mergeBtn(modal)?.disabled).toBe(true);
 
@@ -1785,7 +1785,7 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       expect(modal.querySelector(".wi-dskel")).toBeNull();
 
       const status = modal.querySelector(".wi-dmerge [role=status]")!;
-      expect(status.textContent).toBe(t("wi.detail_merge_checking"));
+      expect(status.textContent).toBe(t("wi.detail_merge_checking", { name: "GitHub" }));
       await act(async () => release(mergeable));
       await settle();
       expect(modal.querySelector(".wi-dmerge .codicon-spin")).toBeNull();
@@ -1830,7 +1830,7 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       await act(async () => confirmBtn().click());
       await settle();
       expect(dialog()).not.toBeNull();
-      expect(modal.textContent).toContain(t("wi.detail_merge_checking"));
+      expect(modal.textContent).toContain(t("wi.detail_merge_checking", { name: "GitHub" }));
       // The first poll goes out and hangs.
       let release: (v: unknown) => void = () => {};
       workItemDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));

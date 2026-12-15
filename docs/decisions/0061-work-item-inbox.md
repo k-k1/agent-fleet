@@ -12,6 +12,7 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-10-08: decision 28 added** — the Jira connection's project keys let a key link without a cached row of its project (#1899). Not checked against a real Jira site.
   **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
   **2026-12-15: note added** — the report-back comment (decision 6) reaches GitLab and Gitea / Forgejo items (#6297).
+  **2026-12-15: second note added** — so does the merge (#6297).
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -830,4 +831,24 @@ one send and no retry). Four things differ, because the forge is the member's ow
 - **Only sessions linked on that server are offered for the draft.** A link made under the host's previous connection can
   carry the same key, and its branch and file names must not go out to another server.
 
-Saved queries and merge for these forges are open in #6297.
+Saved queries for these forges are open in #6297.
+
+## Note (2026-12-15, #6297): merging a GitLab merge request or a Gitea / Forgejo pull request
+
+The merge of the 2026-10-25 note, under the same rules (member-origin mark, confirm dialog, one send and no retry, no MCP
+tool), from the same detail. Both forges take the expected head with the merge and answer 409 when it moved, so the guarantee
+is GitHub's, not Bitbucket's read-then-merge. As for the comment, the page the member saw is part of the request. What differs:
+
+- **The item is read again before the merge is sent.** A moved, closed or draft item, or a merge method that is no longer the one
+  confirmed, sends nothing. An item answered through a redirect is refused: its old address may be another project's.
+- **GitLab shows one method, the one it would use.** The project decides between a merge commit and a fast-forward. Squash is the
+  merge request's option, and the merge API can only switch it on (`squash: false` is ignored), so the Agent names
+  `squash_on_merge`'s answer and sends no squash option. A project with merge trains gets no button, because the API merges past
+  the train.
+- **Who may merge is read per branch**: GitLab's `user.can_merge`, Gitea's `user_can_merge` of the target branch. The token's scope is
+  asked as for the comment; on Gitea with a merge of pull request 0 that names no style (measured on Gitea 28.4 and Forgejo 17.0.3:
+  403 without `write:repository`, 422 with it).
+- **Gitea's `mergeable` speaks of conflicts only.** It stays true with approvals or required checks missing (measured). The head's
+  statuses are read as well, and a red, running or unreadable CI disables the button. Missing approvals are not read: the press is
+  refused with that reason. A fast-forward is offered only when the branch contains the target's tip, since a diverged one ends in a 500.
+- **The source branch follows the forge's own setting.** The dialog has no checkbox for it.

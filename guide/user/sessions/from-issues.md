@@ -160,17 +160,18 @@ Opening a GitHub or Bitbucket pull request's detail fetches fresh status on dema
 
 ### Merge
 
-GitHub and Bitbucket pull requests that the connection has permission to merge display a **"Merge"** button.
+GitHub and Bitbucket pull requests that the connection has permission to merge display a **"Merge"** button. So do GitLab merge requests and Gitea / Forgejo pull requests linked to a session, opened from its row.
 
 1. Press **"Merge"** to open a confirmation dialog showing the PR, `base ← head`, and available merge methods.
-2. Select a merge method allowed by the repository. GitHub preselects the first available among merge commit, squash, and rebase; Bitbucket preselects the destination branch's default strategy (or the first allowed strategy if the default is disallowed).
+2. Select a merge method allowed by the repository. GitHub preselects the first available among merge commit, squash, and rebase; Bitbucket preselects the destination branch's default strategy (or the first allowed strategy if the default is disallowed). Gitea / Forgejo preselects the repository's default style.
+   - GitLab shows one method: the project's, with squash if the merge request has it on. Change it on the GitLab page.
 3. On Bitbucket, **"Close source branch"** also appears. The Console remembers and prioritizes the choice you confirmed last on the same device, falling back to the pull request's setting only when no saved choice exists; check its state before confirming.
-4. Press **"Merge"** in the confirmation dialog to merge immediately on GitHub or Bitbucket.
+4. Press **"Merge"** in the confirmation dialog to merge immediately on the tracker.
 
-- On GitHub, only the commit shown in the detail view is merged; if the branch advanced since then, the merge aborts and refreshes the detail.
+- On GitHub, GitLab and Gitea / Forgejo, only the commit shown in the detail view is merged; if the branch advanced since then, the merge aborts and refreshes the detail.
 - On Bitbucket, the head is re-checked right before merging and aborted if it moved (a push immediately after that check cannot be intercepted).
 - With a Bitbucket merge queue or large merge, Bitbucket may still be processing after the confirmation closes; reopen the detail later to verify completion.
-- GitHub branches are not deleted after merging; Bitbucket source branches close only when **"Close source branch"** is ticked.
+- GitHub branches are not deleted after merging; Bitbucket source branches close only when **"Close source branch"** is ticked. On GitLab and Gitea / Forgejo the merge request's or the repository's own setting decides.
 - Agents can also merge a Bitbucket pull request on request using `bkt pr merge` within your connection's write scope and account permissions ([Use the Bitbucket CLI](../integrations/bitbucket-cli.md#scopes)). Unlike the UI checkbox, `bkt pr merge` closes the source branch by default; ask for `--close-source=false` to keep it.
 
 ### Start a review
@@ -213,6 +214,8 @@ The button is shown only when the connection is verified to allow merging.
 | GitHub App | Installation grants `Contents: write` on the repository and GitHub confirms push permission (hidden if unavailable due to error, rate limit, or timeout). |
 | Fine-grained token | Never shown because GitHub does not expose token capabilities; merge on GitHub directly. |
 | Bitbucket | Connection has pull request write permission (`Pull requests: Write` for OAuth; `write:pullrequest:bitbucket` for API token), Bitbucket confirms your account can merge, and the target branch allows at least one merge strategy (hidden if any check fails). |
+| GitLab | The token has the `api` scope, your account can merge into the target branch, and the project does not use merge trains. |
+| Gitea / Forgejo | The token has `write:repository`, your account can merge into the target branch, and the repository allows at least one merge style. |
 
 ### The Merge button cannot be pressed
 
@@ -220,14 +223,17 @@ The reason is displayed beside the button.
 
 | Reason | Resolution |
 |---|---|
-| Start the workspace to merge | GitHub and Bitbucket credentials live inside the workspace; start it and retry. |
+| Start the workspace to merge | The tracker's credentials live inside the workspace; start it and retry. |
 | Blocked: required reviews or checks are not satisfied | Complete the required reviews and checks. |
 | The branch is behind its base | Update the branch from its base first. |
 | Conflicts must be resolved first | Resolve merge conflicts. |
 | Some checks are failing | Fix failing checks. |
 | Checks are still running | Wait for checks to finish, then reopen the detail view. |
 | A draft cannot be merged | Mark the pull request ready for review. |
-| GitHub has not decided yet / Bitbucket has not decided yet | Wait briefly and reopen the detail view. |
+| GitHub has not decided yet / Bitbucket has not decided yet / GitLab has not decided yet | Wait briefly and reopen the detail view. |
+| Gitea / Forgejo does not say this can be merged | The pull request has conflicts, is still being checked, or its checks could not be read. Reopen the detail view after a moment, or look at its page. |
+
+On Gitea / Forgejo, missing approvals do not disable the button. The merge is then refused with that reason and nothing is merged.
 
 ### The issue body is not visible
 

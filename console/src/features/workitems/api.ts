@@ -61,16 +61,18 @@ export function workItemDetail(rec: { provider: string; key: string; kind?: stri
   return apiJSON("api/work-items/detail", "POST", rec);
 }
 
-/** Merge a GitHub or Bitbucket pull request (ADR 0061, 2026-10-25 note on #2632 and its Bitbucket
- * note). Only from the detail modal's confirm dialog. `sha` is the head commit the panel
+/** Merge a pull request, or a merge request on GitLab (ADR 0061, 2026-10-25 note on #2632 and the
+ * notes after it). Only from the detail modal's confirm dialog. `sha` is the head commit the panel
  * displayed: the merge is refused when the branch has moved since. `closeSourceBranch` is
- * Bitbucket's merge option. A stopped workspace answers 409 rather than being started. */
+ * Bitbucket's merge option. `url` is the item's page as the panel showed it; a GitLab or Gitea /
+ * Forgejo item needs it, as in workItemComment. A stopped workspace answers 409 rather than being started. */
 export function workItemMerge(rec: {
   provider: string;
   key: string;
   sha: string;
   method: string;
   closeSourceBranch?: boolean;
+  url?: string;
 }): Promise<unknown> {
   return apiJSON("api/work-items/merge", "POST", rec);
 }

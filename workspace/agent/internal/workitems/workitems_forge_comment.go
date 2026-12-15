@@ -210,39 +210,59 @@ var forgeScopeWait = time.Second // replaced in tests
 // kept: a refusal can also come from something in front of the forge.
 var forgeCommentScope sync.Map // fingerprint -> struct{}
 
-// canComment reports whether the connection's token is known to hold the scope a comment needs. The
-// scopes the connection asks for do not include it, so "unknown" is false: a button the forge
-// always refuses must not be drawn. Called after the item was read, so its repository is visible.
-func (f forgeReader) canComment(ctx context.Context) bool {
-	fp := f.c.Fingerprint
-	if _, ok := forgeCommentScope.Load(fp); ok && fp != "" {
-		return true
+// askScopes starts asking whether the connection's token is known to hold the scope each write to out
+// needs, and returns the answers. The scopes the connection asks for need not include it, so "unknown"
+// is false: a button the forge always refuses must not be drawn. Called after the item was read, so its
+// repository is visible. Both are asked at once, so the panel waits for one of them.
+func (f forgeReader) askScopes(ctx context.Context, out *workItemDetailOut) (comment, merge func() bool) {
+	if f.provider == session.LinkGitLab {
+		// One scope covers every write.
+		comment = f.askScope(ctx, &forgeCommentScope, forgeReader.gitlabTokenWrites)
+		return comment, comment
 	}
-	answer := make(chan bool, 1)
+	comment = f.askScope(ctx, &forgeCommentScope, forgeReader.giteaTokenComments)
+	merge = func() bool { return false }
+	if out.CanMerge {
+		merge = f.askScope(ctx, &forgeMergeScope, forgeReader.giteaTokenMerges)
+	}
+	return comment, merge
+}
+
+// askScope starts one scope check and returns its answer, which waits forgeScopeWait at most.
+func (f forgeReader) askScope(ctx context.Context, known *sync.Map, ask func(forgeReader, context.Context) bool) func() bool {
+	fp := f.c.Fingerprint
+	if _, ok := known.Load(fp); ok && fp != "" {
+		return func() bool { return true }
+	}
+	// Its own mark: the check outlives this read when it stalls.
+	f.redirected = new(bool)
+	deadline := time.NewTimer(forgeScopeWait)
+	var ok bool
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgeScopeTimeout)
 		defer cancel()
-		ok := false
-		if f.provider == session.LinkGitLab {
-			ok = f.gitlabTokenWrites(ctx)
-		} else {
-			ok = f.giteaTokenComments(ctx)
-		}
 		// An answer from another URL can be about another token.
-		ok = ok && !*f.redirected
+		ok = ask(f, ctx) && !*f.redirected
 		if ok && fp != "" {
-			forgeCommentScope.Store(fp, struct{}{})
+			known.Store(fp, struct{}{})
 		}
-		answer <- ok
 	}()
-	wait := time.NewTimer(forgeScopeWait)
-	defer wait.Stop()
-	select {
-	case ok := <-answer:
-		return ok
-	case <-wait.C:
-		return false
-	}
+	return sync.OnceValue(func() bool {
+		defer deadline.Stop()
+		select {
+		case <-done:
+			return ok
+		default:
+		}
+		select {
+		case <-done:
+			return ok
+		case <-deadline.C:
+			return false
+		}
+	})
 }
 
 func (f forgeReader) gitlabTokenWrites(ctx context.Context) bool {

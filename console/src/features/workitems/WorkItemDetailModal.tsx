@@ -85,6 +85,7 @@ import {
   checksPending,
   CHECKS_RECHECK_DELAYS_MS,
   mergePending,
+  MERGE_PROVIDERS,
   MERGE_RECHECK_DELAYS_MS,
   PROVIDER_NAMES,
   readMergeResult,
@@ -342,8 +343,10 @@ interface MergeDialog {
   sha: string;
   methods: string[];
   method: string;
-  /** Bitbucket only: the checkbox. null = the provider has no such option (GitHub). */
+  /** Bitbucket only: the checkbox. null = no such option is offered. */
   closeSource: boolean | null;
+  /** GitLab and Gitea / Forgejo only: the page the panel showed, "" otherwise. */
+  url: string;
 }
 
 const MERGE_METHOD_LABEL = {
@@ -436,11 +439,12 @@ export function WorkItemDetailModal({
   // review launch flow), exactly as for a cached row.
   // Gitea numbers its issues and pull requests from one sequence too.
   const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
-  // A GitLab or Gitea / Forgejo item is read, linked and commented on (#6296, #6297): no session
-  // is launched from one, and it is not merged.
+  // No session is launched from a GitLab or Gitea / Forgejo item, and it is in no saved query
+  // (#6297); it is read, linked, commented on and merged.
   const forge = isForgeProvider(item.provider);
   // GitLab calls its pull requests merge requests.
-  const prKindKey = item.provider === "gitlab" ? "wi.kind_mr" : "wi.kind_pr";
+  const gitlab = item.provider === "gitlab";
+  const prKindKey = gitlab ? "wi.kind_mr" : "wi.kind_pr";
   // True from the first render, before the effect has raised `live.busy`, so that no frame draws
   // the layout the answer is about to replace.
   const reading = canReadLive(item, reference) && !live.detail && !live.err && !live.stopped;
@@ -489,7 +493,6 @@ export function WorkItemDetailModal({
   const rel = relTime(view.updatedAt);
   const d = live.detail;
 
-  const gate = mergeGate(d);
   const mergeInfoId = useId();
   const [mergeDlg, setMergeDlg] = useState<MergeDialog | null>(null);
   // "Add to auto-run" (ADR 0137 §4): a pointer to this item in a category of notes. The address
@@ -541,6 +544,8 @@ export function WorkItemDetailModal({
   // A comment on a forge item goes to the server this read answered for, with a token that read
   // was told may comment.
   const mayComment = forge ? forgeRead && !!live.detail?.canComment : canComment(item);
+  // A merge goes to that server too.
+  const gate = mergeGate(forge && !forgeRead ? null : d);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -560,6 +565,7 @@ export function WorkItemDetailModal({
       methods: d.mergeMethods,
       method: d.defaultMergeMethod || d.mergeMethods[0] || "",
       closeSource: d.provider === "bitbucket" ? (loadCloseSource() ?? d.closeSourceBranch) : null,
+      url: forge ? d.url : "",
     });
   };
   const confirmMerge = async () => {
@@ -576,6 +582,7 @@ export function WorkItemDetailModal({
           sha: mergeDlg.sha,
           method: mergeDlg.method,
           ...(mergeDlg.closeSource === null ? {} : { closeSourceBranch: mergeDlg.closeSource }),
+          ...(mergeDlg.url ? { url: mergeDlg.url } : {}),
         }),
       );
     } catch (e) {
@@ -594,7 +601,7 @@ export function WorkItemDetailModal({
       setMergeNote({ text: tr("wi.merge_pending", { name: providerName }), bad: false });
     } else if (result.code === "head_changed") {
       setMergeDlg(null);
-      setMergeNote({ text: tr("wi.merge_head_changed"), bad: true });
+      setMergeNote({ text: tr(gitlab ? "wi.merge_head_changed_mr" : "wi.merge_head_changed"), bad: true });
     } else {
       setMergeErr(tr("wi.merge_failed", { message: result.message || "?" }));
     }
@@ -686,7 +693,7 @@ export function WorkItemDetailModal({
   // Keep the footer slot reserved until the live read determines whether the button is available.
   const mergeSlot: { button: "none" | "hold" | "enabled" | "disabled"; note: { text: string; bad: boolean } | null } = (() => {
     if (mergeNote) return { button: gate.show ? (gate.enabled ? "enabled" : "disabled") : "hold", note: mergeNote };
-    if ((item.provider !== "github" && item.provider !== "bitbucket") || !isPR || neutral) return { button: "none", note: null };
+    if (!MERGE_PROVIDERS.includes(item.provider) || !isPR || neutral) return { button: "none", note: null };
     if (gate.show) {
       // While the panel is re-reading by itself, "try again in a moment" would ask the user to do
       // what is already happening.
@@ -845,7 +852,7 @@ export function WorkItemDetailModal({
                   {live.rechecking ? (
                     <>
                       <Icon name="sync" spin />
-                      {tr("wi.detail_merge_checking")}
+                      {tr("wi.detail_merge_checking", { name: providerName })}
                     </>
                   ) : (
                     mergeText(d)
@@ -1176,7 +1183,7 @@ export function WorkItemDetailModal({
       )}
       {mergeDlg && (
         <ConfirmDialog
-          title={tr("wi.merge_title")}
+          title={tr(gitlab ? "wi.merge_title_mr" : "wi.merge_title")}
           confirmLabel={tr("wi.merge_confirm")}
           danger={false}
           busy={mergeBusy}
@@ -1223,7 +1230,7 @@ export function WorkItemDetailModal({
           )}
           <p className="wi-shint">
             {mergeDlg.closeSource === null
-              ? tr("wi.merge_note", { name: providerName, sha: mergeDlg.sha.slice(0, 7) })
+              ? tr(gitlab ? "wi.merge_note_mr" : "wi.merge_note", { name: providerName, sha: mergeDlg.sha.slice(0, 7) })
               : tr("wi.merge_note_bitbucket", { sha: mergeDlg.sha.slice(0, 7) })}
           </p>
           {mergeErr && (

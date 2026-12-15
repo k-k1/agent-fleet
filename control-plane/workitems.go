@@ -813,8 +813,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 }
 
-// merge relays "merge this GitHub or Bitbucket pull request" to the Agent (ADR 0061, 2026-10-25
-// note on #2632, and its Bitbucket note).
+// merge relays "merge this pull request" (a merge request on GitLab) to the Agent (ADR 0061,
+// 2026-10-25 note on #2632, its Bitbucket note and the 2026-12-15 one on #6297).
 //
 // The second human-gated write, and it is held to a stricter standard than the report comment:
 //   - It must be the Console's own JSON request. The session cookie is SameSite=Lax, so a page on
@@ -828,8 +828,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 //   - The Agent's answer passes through verbatim: GitHub's own refusal is what tells a moved head
 //     from a protected branch.
 //
-// GitHub and Bitbucket; a Jira key (or anything else) is refused here rather than at the Agent,
-// so an old and a new Agent behave the same. `sha` is mandatory: it is the head commit the panel
+// A Jira key (or anything else with nothing to merge) is refused here rather than at the Agent, so an
+// old and a new Agent behave the same. `sha` is mandatory: it is the head commit the panel
 // displayed, and without it the Agent would merge whatever the head is by now.
 func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolved) {
 	if aerr := memberOriginRequestCheck(r); aerr != nil {
@@ -843,6 +843,10 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		Method   string `json:"method"`
 		// CloseSourceBranch is Bitbucket's merge-time option; nil = the pull request's own setting.
 		CloseSourceBranch *bool `json:"closeSourceBranch,omitempty"`
+		// URL is the item's page as the panel showed it. A GitLab or Gitea / Forgejo key names its
+		// server by host only, and the Agent refuses the merge when the connection no longer serves
+		// that page.
+		URL string `json:"url,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
@@ -851,23 +855,39 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 	switch in.Provider {
 	case "":
 		in.Provider = "github"
-	case "github", "bitbucket":
+	case "github", "bitbucket", "gitlab", "gitea":
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub and Bitbucket pull requests only"})
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only"})
 		return
 	}
 	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.SHA) == "" {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "key and sha are required"})
 		return
 	}
-	if in.Provider == "bitbucket" {
+	if in.Provider != "gitlab" && in.Provider != "gitea" {
+		in.URL = ""
+	}
+	switch in.Provider {
+	case "bitbucket":
 		switch in.Method {
 		case "merge_commit", "squash", "fast_forward", "squash_fast_forward", "rebase_fast_forward", "rebase_merge":
 		default:
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a Bitbucket merge strategy"})
 			return
 		}
-	} else {
+	case "gitlab", "gitea":
+		in.CloseSourceBranch = nil // the merge / pull request's own setting decides
+		switch in.Method {
+		case "merge", "squash", "rebase", "rebase_merge", "fast_forward", "squash_fast_forward":
+		default:
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a GitLab or Gitea / Forgejo merge method"})
+			return
+		}
+		if strings.TrimSpace(in.URL) == "" {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "url is required"})
+			return
+		}
+	default:
 		in.CloseSourceBranch = nil // a GitHub merge has no such option
 		switch in.Method {
 		case "merge", "squash", "rebase":
