@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prFlags, prStateKey, prsAllMerged, rowPorts, rowPRURL, rowWorkLinks, safePRURL, forgePRURL } from "./sessionLinks.ts";
+import { knownRole, linkDone, linkPRState, offersMergedTidy, prChecks, prFlags, prStateKey, prsAllMerged, rowPorts, rowPRURL, rowWorkLinks, safePRURL, forgePRURL, workLinkLabel } from "./sessionLinks.ts";
 
 describe("sessionLinks", () => {
   it("names a draft apart from an open PR", () => {
@@ -203,5 +203,13 @@ describe("prsAllMerged (#3131)", () => {
     expect(offersMergedTidy({ links, alive: false, state: "working" })).toBe(true);
     for (const state of ["working", "question", "plan", "permission"]) expect(offersMergedTidy({ links, alive: true, state })).toBe(false);
     expect(offersMergedTidy({ links, alive: true, state: "idle", locked: true })).toBe(false);
+  });
+});
+
+describe("workLinkLabel", () => {
+  it("drops a forge key's host, which the rail has no room for", () => {
+    expect(workLinkLabel({ provider: "gitlab", key: "git.example:8443/grp/sub/proj!12" })).toBe("grp/sub/proj!12");
+    expect(workLinkLabel({ provider: "gitea", key: "gitea.example/o/r#5" })).toBe("o/r#5");
+    expect(workLinkLabel({ provider: "github", key: "o/r#5" })).toBe("o/r#5");
   });
 });

@@ -219,6 +219,13 @@ describe("resolveWorkItemRef", () => {
     expect(item.url).toBe("https://github.com/octo/fleet/issues/1649");
   });
 
+  it("tells a GitLab merge request from an issue by its mark, and constructs no forge page", () => {
+    const mr = resolveWorkItemRef({ provider: "gitlab", key: "gitlab.com/grp/proj!12" }, []).item;
+    expect(mr).toMatchObject({ kind: "pr", repo: "gitlab.com/grp/proj", url: "" });
+    expect(resolveWorkItemRef({ provider: "gitlab", key: "gitlab.com/grp/proj#3" }, []).item).toMatchObject({ kind: "issue", repo: "gitlab.com/grp/proj" });
+    expect(resolveWorkItemRef({ provider: "gitea", key: "gitea.example/o/r#5" }, []).item).toMatchObject({ kind: "issue", url: "" });
+  });
+
   it("finds the Jira site through a cached row of the same tracker", () => {
     const items = [row("jira", "G3M-5", { url: "https://jira.example.test/browse/G3M-5" })];
     expect(resolveWorkItemRef({ provider: "jira", key: "G3M-12" }, items).item.url).toBe("https://jira.example.test/browse/G3M-12");

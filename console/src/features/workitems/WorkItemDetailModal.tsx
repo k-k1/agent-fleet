@@ -43,7 +43,7 @@ import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
-import { useT } from "../../lib/i18n/index.ts";
+import { t, useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
@@ -105,7 +105,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -153,6 +153,30 @@ function syncRail(d: WorkItemDetail) {
  * A stopped Workspace answers 409 and is NOT started for a panel (ADR 0061 decision 1). That is
  * the feature working as designed, not a failure, so it is told apart from a real error: the
  * panel keeps the cached row and says which of the two happened. */
+/** Whether a forge item's live page is under another base URL than the page it was linked with
+ * (forgePageBase). Either page unknown says nothing. */
+function forgeMoved(provider: string, key: string, linked: string, live: string): boolean {
+  if (!isForgeProvider(provider) || !linked || !live) return false;
+  const was = forgePageBase(provider, key, linked);
+  const now = forgePageBase(provider, key, live);
+  return !!was && !!now && was !== now;
+}
+
+/** Whether a forge item's live page is a valid page of its key under the very base it was
+ * linked with. Linking needs this, not just the absence of forgeMoved: an answer whose page is
+ * missing or not the key's says nothing about which server answered. */
+function forgeSameServer(provider: string, key: string, linked: string, live: string): boolean {
+  const was = forgePageBase(provider, key, linked);
+  return !!was && was === forgePageBase(provider, key, live);
+}
+
+// A forge key as the Agent answers it: host lower-cased, no default port.
+const forgeKeyOf = (key: string) => {
+  const k = key.trim().toLowerCase();
+  const slash = k.indexOf("/");
+  return slash > 0 && k.slice(0, slash).endsWith(":443") ? k.slice(0, slash - 4) + k.slice(slash) : k;
+};
+
 function useLiveDetail(item: WorkItem, reference: boolean) {
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
   const [err, setErr] = useState("");
@@ -163,6 +187,8 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   // hand, sent at once; a manual re-check then gets the whole budget again).
   const [polls, setPolls] = useState(0);
   const { provider, key, kind } = item;
+  // Read when the answer arrives, not a dependency: a page filled in later must not re-read.
+  const itemUrl = item.url;
   useEffect(() => {
     setPolls(0);
     if (!canReadLive({ provider, kind }, reference)) return;
@@ -179,6 +205,17 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
       .then((res) => {
         if (!current) return;
         const got = readWorkItemDetail(res);
+        // A forge item linked under one base URL and read under another is another server's item
+        // with the same key: the host's connection was replaced. Its answer is not this item's.
+        // An answer for another item than the one asked for is no answer for this one.
+        if (got.detail && isForgeProvider(provider) && (got.detail.provider !== provider || forgeKeyOf(got.detail.key) !== forgeKeyOf(key))) {
+          setErr(t("wi.detail_live_failed_ref", { name: PROVIDER_NAMES[provider] || provider }));
+          return;
+        }
+        if (got.detail && forgeMoved(provider, key, itemUrl, got.detail.url)) {
+          setErr(t("wi.detail_forge_moved", { name: PROVIDER_NAMES[provider] || provider }));
+          return;
+        }
         if (got.detail) {
           setDetail(got.detail);
           syncRail(got.detail);
@@ -395,7 +432,13 @@ export function WorkItemDetailModal({
   // A GitHub number names an issue or a pull request alike, and a stand-in cannot tell which —
   // until the live read has answered, after which the answer decides the kind (and with it the
   // review launch flow), exactly as for a cached row.
-  const kindKnown = !reference || item.provider !== "github" || !!live.detail;
+  // Gitea numbers its issues and pull requests from one sequence too.
+  const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
+  // A GitLab or Gitea / Forgejo item is read and linked only (#6296): no session is launched from
+  // one, and nothing is posted to it.
+  const forge = isForgeProvider(item.provider);
+  // GitLab calls its pull requests merge requests.
+  const prKindKey = item.provider === "gitlab" ? "wi.kind_mr" : "wi.kind_pr";
   // True from the first render, before the effect has raised `live.busy`, so that no frame draws
   // the layout the answer is about to replace.
   const reading = canReadLive(item, reference) && !live.detail && !live.err && !live.stopped;
@@ -487,7 +530,15 @@ export function WorkItemDetailModal({
   const linkTarget = linkDlg ? linkable.find((c) => c.name === linkDlg.name) : undefined;
   // A reference of unknown kind has only a guessed address, and a pull request linked under an
   // issue's address is never read as one.
-  const canLink = !!onLink && kindKnown && linkable.length > 0;
+  // A forge item is linked only once a live read has answered with a page of its key under the
+  // base it was linked with (forgeSameServer): the Agent links a forge key to whatever its
+  // connection serves now, which after the host's connection was replaced is another server's
+  // item, and a disconnected forge refuses the link anyway.
+  const canLink =
+    !!onLink &&
+    kindKnown &&
+    linkable.length > 0 &&
+    (!forge || (!!live.detail && forgeSameServer(item.provider, item.key, item.url, live.detail.url)));
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -560,7 +611,7 @@ export function WorkItemDetailModal({
           type: d.type || item.type || "", labels: d.labels, labelColors: d.labelColors, repo: d.repo || item.repo, updatedAt: d.updatedAt }
       : item;
   const confirmLink = async () => {
-    if (!linkDlg || !linkTarget || !onLink || linkBusy) return;
+    if (!linkDlg || !linkTarget || !onLink || linkBusy || !canLink) return;
     setLinkBusy(true);
     setLinkErr("");
     const { name, role } = linkDlg;
@@ -654,7 +705,7 @@ export function WorkItemDetailModal({
     <Modal
       title={
         kindKnown
-          ? tr("wi.detail_title", { kind: tr(shownPR ? "wi.kind_pr" : "wi.kind_issue"), key: item.key })
+          ? tr("wi.detail_title", { kind: tr(shownPR ? prKindKey : "wi.kind_issue"), key: item.key })
           : item.key
       }
       onClose={onClose}
@@ -732,7 +783,7 @@ export function WorkItemDetailModal({
           {kindKnown && (
             <>
               <dt>{tr("wi.detail_kind")}</dt>
-              <dd>{shownPR ? tr("wi.kind_pr") : issueType || tr("wi.kind_issue")}</dd>
+              <dd>{shownPR ? tr(prKindKey) : issueType || tr("wi.kind_issue")}</dd>
             </>
           )}
           <dt>{tr("wi.detail_provider")}</dt>
@@ -892,7 +943,7 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && pageUrl && (
+        {!neutral && !isPR && !forge && pageUrl && (
           <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
@@ -979,7 +1030,7 @@ export function WorkItemDetailModal({
             it conflict, who has approved it — and reviewing it locally is the less common half,
             so it folds away rather than disappearing: a review still needs a working copy, and
             the started ledger under it is what stops two people picking up the same review. */}
-        {neutral ? (
+        {forge ? null : neutral ? (
           // Holds the room the start section will take (the issue layout's, which is the taller
           // one), without committing to its heading, its controls or the PR's folded form.
           <div className="wi-dstart wi-dstart-pending" aria-hidden="true">
@@ -1064,10 +1115,12 @@ export function WorkItemDetailModal({
             {mergeSlot.note.text}
           </span>
         )}
-        <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
-          <Icon name="add" />
-          {tr("memo.addrun_action")}
-        </Button>
+        {!forge && (
+          <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
+            <Icon name="add" />
+            {tr("memo.addrun_action")}
+          </Button>
+        )}
         <Button variant="ghost" onClick={onClose}>
           {tr("common.cancel")}
         </Button>
@@ -1092,8 +1145,9 @@ export function WorkItemDetailModal({
         {neutral ? (
           // No label: "Start" and "Open in GitHub" are both wrong for half of the answers.
           <Button disabled>{tr("common.loading")}</Button>
-        ) : isPR ? (
-          // The main act for a pull request is going and reading it where it lives. af holds no
+        ) : isPR || forge ? (
+          // The main act for a pull request is going and reading it where it lives, and so it is
+          // for a forge's issue, which nothing here can start a session from. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
           // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
           pageUrl ? (

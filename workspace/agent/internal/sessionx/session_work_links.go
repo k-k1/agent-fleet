@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,10 +53,30 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	key, ok := session.NormalizeLinkKey(provider, req.Key, linkRepoOf(m.Dir, provider))
+	forge := session.IsForgeLinkProvider(provider)
+	var repo string
+	switch {
+	case !forge:
+		repo = linkRepoOf(m.Dir, provider)
+	case session.IsBareForgeKey(req.Key):
+		// Only a bare number needs the origin, and with it the connection store.
+		var err error
+		if repo, err = linkForgeRepoOf(m.Dir, provider); err != nil && !req.Remove {
+			httpx.WriteErr(w, http.StatusBadGateway, "store_failed", "cannot read the forge connections: "+err.Error())
+			return
+		}
+	}
+	key, ok := session.NormalizeLinkKey(provider, req.Key, repo)
+	if !ok && forge && req.Remove && repo == "" {
+		// The origin no longer names the forge (disconnected, or the store unreadable): a bare
+		// number still removes the one link of this session it can only mean.
+		// The launch item is left out: it cannot be removed anyway.
+		key, ok = heldForgeKey(m.Links, provider, req.Key, linkOriginOf(m.Dir))
+	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key",
-			"provider must be github, jira or bitbucket, and key owner/repo#N, #N inside that repository, or PROJ-12")
+			"provider must be github, jira, bitbucket, gitlab or gitea, and key owner/repo#N, #N inside that repository, PROJ-12, "+
+				"or <host>/<path>#N (an issue; <host>/<path>!N for a GitLab merge request)")
 		return
 	}
 	role := strings.ToLower(strings.TrimSpace(req.Role))
@@ -65,6 +86,18 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 	if !req.Remove && !session.ValidLinkRole(role) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_role", "role must be working, reviewing, watching or created")
 		return
+	}
+	pageURL := linkURL(req.URL)
+	// A forge's page is built from its connection and never taken from the caller: the Console
+	// cannot vet a host of the member's own by name, only that the page belongs to the key. A
+	// removal needs no connection: unlinking must work after the forge is disconnected.
+	if session.IsForgeLinkProvider(provider) && !req.Remove {
+		var status int
+		var code, msg string
+		if pageURL, status, code, msg = forgeLinkPage(provider, key); status != 0 {
+			httpx.WriteErr(w, status, code, msg)
+			return
+		}
 	}
 	changed, found := false, false
 	m, _ = UpdateSessionMeta(name, func(m *session.Meta) bool {
@@ -76,7 +109,7 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 			forgot := session.ForgetUnlinked(m, provider, key)
 			changed = session.AddLink(m, session.WorkItemLink{
 				Provider: provider, Key: key, Role: role,
-				Title: clipRunes(strings.TrimSpace(req.Title), 300), URL: linkURL(req.URL),
+				Title: clipRunes(strings.TrimSpace(req.Title), 300), URL: pageURL,
 				At: time.Now().UTC().Format(time.RFC3339),
 			}) || forgot
 		}
@@ -111,6 +144,139 @@ func linkURL(raw string) string {
 		return ""
 	}
 	return clipRunes(u.String(), 500)
+}
+
+// linkForgeRepoOf is replaced in tests: "<host>/<path>" of dir's origin on a forge connected as
+// provider, "" when the origin is elsewhere. err is a connection store that cannot be read, which
+// is not "on no forge".
+var linkForgeRepoOf = forgeRepoForProvider
+
+func forgeRepoForProvider(dir, provider string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	origin, ok := gitx.GitOriginURL(dir)
+	if !ok {
+		return "", nil
+	}
+	kind, host, repo, _, err := gitx.ForgeOriginSite(origin)
+	if err != nil || kind != provider {
+		return "", err
+	}
+	return host + "/" + repo, nil
+}
+
+// linkOriginOf is replaced in tests: dir's origin URL, "" when it has none.
+var linkOriginOf = func(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	origin, _ := gitx.GitOriginURL(dir)
+	return origin
+}
+
+// heldForgeKey is the key of the one forge link in links that a bare number names ("#5", "!5",
+// "5" as #5) in the repository origin points at. Without the connection the origin cannot be
+// matched to a base URL, so each link's own page (which forgeLinkPage built from the base it was
+// linked under) gives its repository's whole URL, and that must be the origin's: a link to
+// another repository with the same number, or one whose page does not place it, is never taken.
+// ok is false when none matches, or more than one does, which needs the full key.
+func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (string, bool) {
+	u, err := url.Parse(gitx.SSHToHTTPS(strings.TrimSpace(origin)))
+	if origin == "" || err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false
+	}
+	originHost := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	originPath := "/" + strings.TrimSuffix(strings.Trim(u.EscapedPath(), "/"), ".git")
+	bare = strings.TrimSpace(bare)
+	if !strings.HasPrefix(bare, "#") && !strings.HasPrefix(bare, "!") {
+		bare = "#" + bare
+	}
+	found := ""
+	for _, l := range links {
+		if !strings.EqualFold(l.Provider, provider) || !strings.HasSuffix(l.Key, bare) {
+			continue
+		}
+		fk, ok := session.ParseForgeLinkKey(provider, l.Key)
+		if !ok || fk.Host != originHost {
+			continue
+		}
+		// The base path as the connection spelt it, the repository without case, as the origin
+		// match (gitx.ForgeOriginSite) reads them: "/Team" is another application than "/team".
+		base, placed := forgeLinkBase(provider, fk, l.URL)
+		rest, under := strings.CutPrefix(originPath, base+"/")
+		if !placed || !under || !strings.EqualFold(rest, fk.Repo) {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = l.Key
+	}
+	return found, found != ""
+}
+
+// forgeLinkBase is the escaped base path ("" or "/gl") a forge link's page is under; ok is false
+// when page is not the page of fk under some base on fk's host.
+func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base string, ok bool) {
+	u, err := url.Parse(page)
+	if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimSuffix(strings.ToLower(u.Host), ":443") != fk.Host {
+		return "", false
+	}
+	// The page's path under an empty base: "/<repo>/-/issues/N" and the like.
+	tail := forgeItemPage(provider, "", fk)
+	p := u.EscapedPath()
+	if len(p) < len(tail) || !strings.EqualFold(p[len(p)-len(tail):], tail) {
+		return "", false
+	}
+	base = p[:len(p)-len(tail)]
+	return base, gitx.ValidForgeBasePath(base)
+}
+
+// linkForgeSite is replaced in tests: the kind and web base URL of the forge connected at host.
+var linkForgeSite = watchForgeSite
+
+// forgeLinkPage is the page of a forge item: the connection's base URL, the repository path and
+// the item's place in it. status is non-zero, with the error to answer, when the key's host has
+// no connection of provider's kind or the store cannot be read.
+func forgeLinkPage(provider, key string) (page string, status int, code, msg string) {
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok {
+		return "", http.StatusBadRequest, "bad_key", "not a " + provider + " key: " + key
+	}
+	kind, base, err := linkForgeSite(fk.Host)
+	if err != nil {
+		// A store that cannot be read just now says nothing about the connection.
+		return "", http.StatusBadGateway, "store_failed", "cannot read the forge connections: " + err.Error()
+	}
+	if kind != provider {
+		return "", http.StatusBadRequest, "not_connected",
+			"no " + forgeLabel(provider) + " is connected at " + fk.Host + " (Settings > Connections)"
+	}
+	return forgeItemPage(provider, base, fk), 0, "", ""
+}
+
+// forgeItemPage is the web page of fk under base: GitLab's …/-/issues/N and …/-/merge_requests/N,
+// Gitea's …/issues/N, which Gitea redirects to …/pulls/N for a pull request. The path's segments
+// are plain (session.ParseForgeLinkKey), so they need no escaping.
+func forgeItemPage(provider, base string, fk session.ForgeLinkKey) string {
+	page := strings.TrimRight(base, "/") + "/" + fk.Repo
+	n := strconv.Itoa(fk.Number)
+	switch {
+	case fk.MR:
+		return page + "/-/merge_requests/" + n
+	case provider == session.LinkGitLab:
+		return page + "/-/issues/" + n
+	}
+	return page + "/issues/" + n
+}
+
+// forgeLabel is the forge's name in a message.
+func forgeLabel(provider string) string {
+	if provider == session.LinkGitLab {
+		return "GitLab"
+	}
+	return "Gitea / Forgejo"
 }
 
 // linkRepoOf is replaced in tests: the origin parse reaches gitx's internal-host dependency,

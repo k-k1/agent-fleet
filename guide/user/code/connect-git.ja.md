@@ -80,6 +80,8 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 | GitLab | `read_api`、`read_repository`、`write_repository` |
 | Gitea / Forgejo | `read:user`、`write:repository` |
 
+Gitea / Forgejo では、エージェントが Issue をセッションにリンクするならトークンに `read:issue` も付けてください。付けないと Issue の詳細を読めません（プルリクエストは読めます）。トークンのスコープは後から変えられないため、付けた新しいトークンを作って接続し直します。
+
 - トークンは保存する前にサーバーで確認されます。アカウント名とメールアドレスはサーバーから取得し、コミット identity のデフォルトに使います。
 - 受け付けるのは `https://` の URL だけです。この接続では Git over SSH は設定されません。
 - 接続はホストとポートの組ごとに 1 つです。同じホストの 2 つのサーバーは、ポートを分ける必要があります。
@@ -90,7 +92,9 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 
 - 必要なトークンの権限は上の表のとおりです。
 - エージェントはこれらのリクエストを `watch` できます（[PR のフィードバックをセッションに届ける](../fleet/pr-feedback.ja.md#gitlab-のマージリクエストと-gitea-forgejo-のプルリクエスト)）。
-- これらのリクエストのセッションへのリンクと「**課題管理**」ビュー（[Issue やチケットから始める](../sessions/from-issues.ja.md)）は、今のところ GitHub と Bitbucket だけです。
+- エージェントは af ツール `link_work_item` で、接続したサーバーの Issue やマージリクエストを自分のセッションにリンクできます。Issue（と Gitea / Forgejo のプルリクエスト）は `<host>/<path>#N`、GitLab のマージリクエストは `<host>/<path>!N`、セッション自身のリポジトリなら `#N` / `!N` で指定します。リンクした項目はセッション一覧の項目に表示され、クリックするとサーバーから読んだタイトルと状態、ページへのリンクが詳細に表示されます。この項目からのセッション開始、コメント、マージはできません。
+- 「**課題管理**」ビュー（[Issue やチケットから始める](../sessions/from-issues.ja.md)）は、今のところ GitHub、Bitbucket、Jira だけです。
+- リンクしたマージリクエストの状態は詳細を開いたときに読むもので、一覧の項目には残らないため、「すべてマージ済み」の提案には数えません。
 
 ### 独自の証明書を使うサーバー
 

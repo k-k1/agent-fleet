@@ -9,6 +9,7 @@ import { useWorkItemStore } from "../workitems/store.ts";
 import { useWorkItemModal } from "../workitems/modal.ts";
 import { PROVIDER_NAMES } from "../workitems/read.ts";
 import { resolveWorkItemRef } from "../workitems/refs.ts";
+import { isForgeProvider } from "../workitems/pageUrl.ts";
 import type { MemoReference } from "../../types/memo.ts";
 import { findWorkItem, linkableUrl, referenceIcon } from "./reference.ts";
 
@@ -30,8 +31,11 @@ export function MemoReferenceLink({
   const items = useWorkItemStore((s) => s.payload?.items);
   const item = items ? findWorkItem(reference, items) : undefined;
   const provider = PROVIDER_NAMES[reference.provider] || reference.provider;
-  // A key the modal can open without a cached row: a known provider and a key to build from.
-  const openable = !!item || (!!reference.key && Object.hasOwn(PROVIDER_NAMES, reference.provider));
+  // A key the modal can open without a cached row: a known provider and a key to build from. A
+  // forge's page cannot be built from a key, and a note's address is not vetted against one, so a
+  // forge reference keeps its external link.
+  const openable =
+    !!item || (!!reference.key && Object.hasOwn(PROVIDER_NAMES, reference.provider) && !isForgeProvider(reference.provider));
   return (
     <div className="memo-reflink">
       <span className="memo-reflink-mark" title={provider}>

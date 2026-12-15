@@ -81,16 +81,18 @@ func linkWorkItemSchema() map[string]any {
 		"name": mcpToolLinkWorkItem,
 		"description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. " +
 			"Call it when you start working on, reviewing or watching an item you were not launched for. " +
-			"branch_name with an item and the PR of your branch are linked for you. remove: true unlinks.",
+			"branch_name with an item and the PR of your branch are linked for you. remove: true unlinks. " +
+			"A GitLab or Gitea / Forgejo item's url is built from its connection; any url you pass for one is ignored.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false,
 			"properties": map[string]any{
-				"provider": map[string]any{"type": "string", "enum": []string{"github", "jira", "bitbucket"}},
-				"key":      map[string]any{"type": "string", "description": "owner/repo#45, or #45 in your own repository, or PROJ-12"},
-				"role":     map[string]any{"type": "string", "enum": []string{"working", "reviewing", "watching", "created"}, "description": "default working"},
-				"title":    map[string]any{"type": "string"},
-				"url":      map[string]any{"type": "string"},
-				"remove":   map[string]any{"type": "boolean"},
+				"provider": map[string]any{"type": "string", "enum": []string{"github", "jira", "bitbucket", "gitlab", "gitea"}, "description": "gitlab and gitea (Forgejo too) name a forge connected in Settings > Connections"},
+				"key": map[string]any{"type": "string", "description": "owner/repo#45, or #45 in your own repository, or PROJ-12. " +
+					"On gitlab / gitea: <host>/<path>#45 for an issue (a Gitea pull request too), <host>/<path>!45 for a GitLab merge request, or #45 / !45 in your own repository"},
+				"role":   map[string]any{"type": "string", "enum": []string{"working", "reviewing", "watching", "created"}, "description": "default working"},
+				"title":  map[string]any{"type": "string"},
+				"url":    map[string]any{"type": "string"},
+				"remove": map[string]any{"type": "boolean"},
 			},
 			"required": []string{"provider", "key"},
 		},

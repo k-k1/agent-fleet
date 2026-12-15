@@ -463,6 +463,8 @@ describe("canComment", () => {
     expect(canComment(item())).toBe(true);
     expect(canComment(item({ provider: "jira", key: "PROJ-1" }))).toBe(true);
     expect(canComment(item({ provider: "bitbucket" }))).toBe(false);
+    expect(canComment(item({ provider: "gitlab", key: "gitlab.com/g/p#1" }))).toBe(false);
+    expect(canComment(item({ provider: "gitea", key: "gitea.example/o/r#1" }))).toBe(false);
   });
 
   it("follows the Agent's canComment flag for Bitbucket, and only a literal true opens it", () => {
@@ -717,6 +719,8 @@ describe("live read helpers", () => {
     expect(canReadLive({ kind: "issue", provider: "github" }, true)).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "jira" }, true)).toBe(true);
     expect(canReadLive({ kind: "pr", provider: "bitbucket" }, true)).toBe(true);
+    expect(canReadLive({ kind: "issue", provider: "gitlab" }, true)).toBe(true);
+    expect(canReadLive({ kind: "issue", provider: "gitea" }, true)).toBe(true);
     // ...but not one the Agent has no read for.
     expect(canReadLive({ kind: "issue", provider: "linear" }, true)).toBe(false);
   });
@@ -755,6 +759,11 @@ describe("detailStateLabel (#1697)", () => {
     const a = detailStateLabel({ ...base, kind: "issue", stateReason: "completed" });
     const b = detailStateLabel({ ...base, kind: "issue", stateReason: "not_planned" });
     expect(a).not.toBe(b);
+  });
+  it("calls a finished forge issue closed: neither forge records why", () => {
+    for (const provider of ["gitlab", "gitea"]) {
+      expect(detailStateLabel({ ...base, kind: "issue", provider })).toBe(detailStateLabel(base));
+    }
   });
   it("does not call a finished Jira issue completed: Jira has no close reason", () => {
     const jira = detailStateLabel({ ...base, kind: "issue", provider: "jira" });
@@ -989,5 +998,14 @@ describe("launchKind (#5062)", () => {
     // A GitHub stand-in says "issue" before anything was read.
     expect(launchKind("issue", true)).toBe("");
     expect(launchKind("", false)).toBe("");
+  });
+});
+
+describe("stateBadge for a forge issue", () => {
+  it("draws a closed forge issue neutral: neither forge records why it closed", () => {
+    for (const provider of ["gitlab", "gitea"]) {
+      const d = { kind: "issue", state: "done", merged: false, draft: false, stateReason: "", provider };
+      expect(stateBadge({ kind: "issue", state: "done", provider }, d)).toEqual({ tone: "grey", icon: "issue-closed" });
+    }
   });
 });

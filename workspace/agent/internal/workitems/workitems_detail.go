@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // Pull request detail — "what does this PR look like right now", read when a member opens
@@ -270,6 +271,20 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "kind must be empty, pr or issue")
 		return
 	}
+	// A forge reads its connection on its own (gitx.ForgeConnFor), and a store that cannot be read
+	// is then a 502 like any other failed read, never "not connected".
+	if p := strings.TrimSpace(in.Provider); session.IsForgeLinkProvider(p) {
+		out, err := forgeReferenceDetail(r.Context(), p, key, kind)
+		switch {
+		case errors.Is(err, errForgeNotConnected):
+			httpx.WriteErr(w, http.StatusBadRequest, "not_connected", err.Error())
+		case err != nil:
+			httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
+		default:
+			httpx.WriteJSON(w, http.StatusOK, out)
+		}
+		return
+	}
 	s, err := secrets.Load()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -308,7 +323,7 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		out, err = jiraReferenceDetail(s.Jira, key)
 	default:
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider",
-			"details are available for GitHub, Bitbucket and Jira only")
+			"details are available for GitHub, Bitbucket, Jira, GitLab and Gitea / Forgejo only")
 		return
 	}
 	if err != nil {

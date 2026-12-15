@@ -1650,19 +1650,22 @@
       "name": "get_session_usage"
     },
     "link_work_item#1": {
-      "description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. Call it when you start working on, reviewing or watching an item you were not launched for. branch_name with an item and the PR of your branch are linked for you. remove: true unlinks.",
+      "description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. Call it when you start working on, reviewing or watching an item you were not launched for. branch_name with an item and the PR of your branch are linked for you. remove: true unlinks. A GitLab or Gitea / Forgejo item's url is built from its connection; any url you pass for one is ignored.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "key": {
-            "description": "owner/repo#45, or #45 in your own repository, or PROJ-12",
+            "description": "owner/repo#45, or #45 in your own repository, or PROJ-12. On gitlab / gitea: <host>/<path>#45 for an issue (a Gitea pull request too), <host>/<path>!45 for a GitLab merge request, or #45 / !45 in your own repository",
             "type": "string"
           },
           "provider": {
+            "description": "gitlab and gitea (Forgejo too) name a forge connected in Settings > Connections",
             "enum": [
               "github",
               "jira",
-              "bitbucket"
+              "bitbucket",
+              "gitlab",
+              "gitea"
             ],
             "type": "string"
           },

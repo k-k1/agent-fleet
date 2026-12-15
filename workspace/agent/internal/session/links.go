@@ -3,6 +3,7 @@ package session
 import (
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -12,7 +13,9 @@ import (
 // relation lives in Meta.Links. LinksOf merges the two for the wire.
 //
 // A key has the work-item inbox's shape, so a link and an inbox row name the same item without
-// a translation table: "owner/repo#45" on GitHub and Bitbucket, "PROJ-12" on Jira.
+// a translation table: "owner/repo#45" on GitHub and Bitbucket, "PROJ-12" on Jira. A self-hosted
+// forge's key carries its host, since two forges can hold the same path: "<host>/<path>#45" for
+// an issue (and a Gitea pull request), "<host>/<path>!45" for a GitLab merge request.
 
 // The roles a link can have, strongest first. A session holds one link per item, and a weaker
 // role never replaces a stronger one: a child that inherited an item as watching and then names
@@ -236,14 +239,89 @@ var (
 	repoKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
 	issueNumRe  = regexp.MustCompile(`^#?[1-9][0-9]*$`)
 	linkProvRes = map[string]*regexp.Regexp{"github": repoKeyRe, "bitbucket": repoKeyRe, "jira": jiraKeyRe}
+	// A forge item: <host>/<path>#N, or <host>/<path>!N for a GitLab merge request. The host may
+	// carry a port; the path is checked segment by segment (validForgeLinkRepo). The same short
+	// form the forge watch sources take.
+	forgeKeyRe     = regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]{1,5})?)/([A-Za-z0-9._/-]+)([#!])([1-9][0-9]{0,9})$`)
+	forgeBareRe    = regexp.MustCompile(`^([#!])?([1-9][0-9]{0,9})$`)
+	forgeLinkSegRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
+// The forge kinds a link can name, spelled as gitx.ForgeGitLab and gitx.ForgeGitea (this package
+// cannot import gitx, which imports it).
+const (
+	LinkGitLab = "gitlab"
+	LinkGitea  = "gitea"
+)
+
+// maxForgeLinkKey bounds a forge key, host and number included. GitLab accepts a project path of
+// up to 255 characters, which maxLinkKey alone would cut off before the host is even added.
+const maxForgeLinkKey = 512
+
+// IsBareForgeKey reports a forge number with no repository ("#45", "!45", "45"), which only the
+// session's origin can qualify.
+func IsBareForgeKey(key string) bool { return forgeBareRe.MatchString(strings.TrimSpace(key)) }
+
+// IsForgeLinkProvider reports a self-hosted forge's provider, whose keys carry their host.
+func IsForgeLinkProvider(provider string) bool {
+	return provider == LinkGitLab || provider == LinkGitea
+}
+
+// ForgeLinkKey is a forge key taken apart.
+type ForgeLinkKey struct {
+	Host string // credential host, lower case, with a port when not 443
+	Repo string // repository path under the connection's base URL
+	// MR is a GitLab merge request (!N). A Gitea #N is an issue or a pull request alike: the two
+	// share one number sequence there.
+	MR     bool
+	Number int
+}
+
+// ParseForgeLinkKey takes apart a key NormalizeLinkKey made for a forge provider.
+func ParseForgeLinkKey(provider, key string) (ForgeLinkKey, bool) {
+	if !IsForgeLinkProvider(provider) || len(key) > maxForgeLinkKey {
+		return ForgeLinkKey{}, false
+	}
+	m := forgeKeyRe.FindStringSubmatch(key)
+	if m == nil || (m[3] == "!" && provider != LinkGitLab) || !validForgeLinkRepo(provider, m[2]) {
+		return ForgeLinkKey{}, false
+	}
+	n, err := strconv.Atoi(m[4])
+	if err != nil {
+		return ForgeLinkKey{}, false
+	}
+	return ForgeLinkKey{Host: m[1], Repo: m[2], MR: m[3] == "!", Number: n}, true
+}
+
+// validForgeLinkRepo mirrors gitx.ValidForgeRepo: owner/name on Gitea, group[/subgroup…]/name
+// (up to 20 groups) on GitLab, plain segments only. The path goes into an API URL.
+func validForgeLinkRepo(provider, repo string) bool {
+	segs := strings.Split(repo, "/")
+	most := 2
+	if provider == LinkGitLab {
+		most = 21
+	}
+	if len(segs) < 2 || len(segs) > most {
+		return false
+	}
+	for _, s := range segs {
+		if !forgeLinkSegRe.MatchString(s) || s == "." || s == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeLinkKey returns key in the inbox's shape for provider, qualifying a bare GitHub or
-// Bitbucket number ("45", "#45") with repo ("owner/name"). ok is false for a provider this
-// does not know or a key that cannot be made into that shape — an unqualified number with no
-// repo would collide across every repository.
+// Bitbucket number ("45", "#45") with repo ("owner/name"), and a bare forge number ("#45", "!45"
+// on GitLab) with repo ("<host>/<path>"). ok is false for a provider this does not know or a key
+// that cannot be made into that shape — an unqualified number with no repo would collide across
+// every repository.
 func NormalizeLinkKey(provider, key, repo string) (string, bool) {
 	provider, key = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(key)
+	if IsForgeLinkProvider(provider) {
+		return normalizeForgeLinkKey(provider, key, repo)
+	}
 	if len(key) > maxLinkKey {
 		return "", false
 	}
@@ -260,6 +338,30 @@ func NormalizeLinkKey(provider, key, repo string) (string, bool) {
 		key = repo + "#" + strings.TrimPrefix(key, "#")
 	}
 	return key, re.MatchString(key)
+}
+
+// normalizeForgeLinkKey is NormalizeLinkKey for a forge. The host is lower-cased and loses a
+// default :443, as the connection store keys it; the path keeps its case for display (sameItem
+// ignores it).
+func normalizeForgeLinkKey(provider, key, repo string) (string, bool) {
+	if len(key) > maxForgeLinkKey {
+		return "", false
+	}
+	if m := forgeBareRe.FindStringSubmatch(key); m != nil {
+		if repo == "" {
+			return "", false
+		}
+		mark := m[1]
+		if mark == "" {
+			mark = "#"
+		}
+		key = repo + mark + m[2]
+	}
+	if host, rest, ok := strings.Cut(key, "/"); ok {
+		key = strings.TrimSuffix(strings.ToLower(host), ":443") + "/" + rest
+	}
+	_, ok := ParseForgeLinkKey(provider, key)
+	return key, ok
 }
 
 // LinksOf is every link of m, the launch item first as started.
@@ -357,7 +459,8 @@ func RemoveLink(m *Meta, provider, key string) bool {
 // unlinkedEntry is provider/key as Meta.Unlinked holds it: a GitHub key bare, as metas written
 // before other providers were recorded hold it, any other prefixed with its provider. The same
 // owner/repo#N can exist on github.com and bitbucket.org, and removing one must not hide the
-// other. No key of any provider contains a colon, so the two forms cannot collide.
+// other. A GitHub key never contains a colon, so it cannot read as a prefixed entry (a forge key
+// may, for its host's port, but always behind its own prefix).
 func unlinkedEntry(provider, key string) string {
 	if p := strings.ToLower(provider); p != "github" {
 		return p + ":" + key
@@ -413,7 +516,9 @@ func InheritedLinks(parent Meta, at string) []WorkItemLink {
 // merged (#3131): the PRs it started from, worked on or created, as their links last recorded
 // them. A PR it only reviews or watches is someone else's to finish. A PR link with no recorded
 // state (one linked before states were) is not known to be finished, so it blocks; an item with
-// no state that is not a PR (an issue, a ticket) neither counts nor blocks. A launch item with no
+// no state that is not a PR (an issue, a ticket) neither counts nor blocks. Nothing reads a forge
+// link's state yet, so a forge merge request linked by hand neither counts nor blocks either:
+// blocking on it would keep the offer away for good. A launch item with no
 // state blocks only when the launch recorded it as a PR: one of unknown kind is taken as an issue,
 // since blocking on it would stop every session launched from an issue. A PR launched before kinds
 // were recorded can so be misjudged, and the offer is confirmed and restorable. The Console's prsAllMerged (sessionLinks.ts) reads the

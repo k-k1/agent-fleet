@@ -251,3 +251,97 @@ describe("WorkItemDetailModal live read and the rail", () => {
     expect(workItemList).not.toHaveBeenCalled();
   });
 });
+
+// #6296: a GitLab or Gitea / Forgejo item is read and linked only.
+describe("WorkItemDetailModal for a forge item", () => {
+  const forgeRef: WorkItem = {
+    ...item,
+    id: "ref:gitlab:git.example/grp/proj#3",
+    queryId: "",
+    provider: "gitlab",
+    kind: "issue",
+    key: "git.example/grp/proj#3",
+    title: "",
+    state: "",
+    url: "https://git.example/grp/proj/-/issues/3",
+    repo: "git.example/grp/proj",
+    updatedAt: "",
+  };
+
+  it("shows the live title and state and links the forge's page, with nothing to start, run or post", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Broken login", state: "done",
+      url: "https://git.example/grp/proj/-/issues/3", repo: "git.example/grp/proj",
+    });
+    await render([ref("s1", { provider: "gitlab", itemKey: "git.example/grp/proj#3", role: "working" })], undefined, forgeRef, true);
+    expect(workItemDetail).toHaveBeenCalledWith({ provider: "gitlab", key: "git.example/grp/proj#3", kind: "" });
+    expect(document.querySelector(".wi-dtitle")?.textContent).toBe("Broken login");
+    expect(document.querySelector(".wi-dstate")?.textContent).toBe(t("wi.state_closed"));
+    const main = document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen");
+    expect(main?.href).toBe("https://git.example/grp/proj/-/issues/3");
+    expect(main?.textContent).toContain("GitLab");
+    expect(document.querySelector(".wi-dstart")).toBeNull();
+    const footer = [...document.querySelectorAll(".ui-modal-foot button")].map((b) => b.textContent);
+    expect(footer).not.toContain(t("memo.addrun_action"));
+    expect(footer).not.toContain(t("wi.start"));
+    // The session linked to it is listed, but nothing reports back to a forge yet.
+    expect(rows()).toHaveLength(1);
+    expect([...document.querySelectorAll(".wi-dstarted button")].map((b) => b.textContent)).not.toContain(t("wi.report_title"));
+  });
+
+  it("drops a live page that is not the item's", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "x", state: "open",
+      url: "https://evil.example/grp/proj/-/issues/3",
+    });
+    await render([], undefined, forgeRef, true);
+    // The stand-in's own page, which the session chip vetted, is the one linked.
+    expect(document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://git.example/grp/proj/-/issues/3");
+  });
+
+  it("refuses an answer read under another base URL than the item was linked under", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitea", key: "gitea.example/o/r#5", kind: "issue", title: "Someone else's", state: "open",
+      url: "https://gitea.example/team-b/o/r/issues/5",
+    });
+    await render(
+      [ref("s1", { provider: "gitea", itemKey: "gitea.example/o/r#5", role: "working" })],
+      async () => "",
+      { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#5", url: "https://gitea.example/team-a/o/r/issues/5" },
+      true,
+    );
+    expect(document.querySelector(".wi-dtitle")?.textContent).toBe("gitea.example/o/r#5");
+    // The link made earlier can still be removed.
+    expect(removeOf(rows()[0])).not.toBeNull();
+    expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
+  });
+
+  it("calls a GitLab merge request a merge request and offers no Merge for an open one", async () => {
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/proj!12", kind: "pr", title: "Fix", state: "open", mergeable: "clean",
+      url: "https://git.example/grp/proj/-/merge_requests/12", canMerge: true, mergeMethods: ["merge"],
+    });
+    await render([], undefined, { ...forgeRef, kind: "pr", key: "git.example/grp/proj!12", url: "https://git.example/grp/proj/-/merge_requests/12" }, true);
+    expect(document.querySelector(".ui-modal h2, .ui-modal-head")?.textContent).toContain(t("wi.kind_mr"));
+    expect([...document.querySelectorAll(".ui-modal-foot button")].map((b) => b.textContent)).not.toContain(t("wi.merge"));
+    expect(document.querySelector(".ui-modal-foot .wi-dmergehold")).toBeNull();
+  });
+
+  it("waits for the read to tell a Gitea issue from a pull request", async () => {
+    workItemDetail.mockReset();
+    let answer: (v: unknown) => void = () => {};
+    workItemDetail.mockReturnValue(new Promise((r) => (answer = r)));
+    const gitea: WorkItem = { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#6", url: "https://gitea.example/o/r/issues/6", repo: "gitea.example/o/r" };
+    await render([], undefined, gitea, true);
+    expect(document.querySelector(".ui-modal-foot a.wi-dopen")).toBeNull();
+    await act(async () =>
+      answer({ provider: "gitea", key: "gitea.example/o/r#6", kind: "pr", title: "Add CI", state: "open", url: "https://gitea.example/o/r/pulls/6" }),
+    );
+    expect(document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://gitea.example/o/r/pulls/6");
+    expect(document.querySelector(".ui-modal-foot .wi-dmergehold")).toBeNull();
+  });
+});

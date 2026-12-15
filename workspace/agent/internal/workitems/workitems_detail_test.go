@@ -222,7 +222,7 @@ func TestParseBitbucketDiffstat(t *testing.T) {
 func TestWorkItemsDetailRejectsUnknownProviders(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, tc := range []struct{ body, want string }{
-		{`{"provider":"linear","key":"G3-1"}`, "GitHub, Bitbucket and Jira"},
+		{`{"provider":"linear","key":"G3-1"}`, "GitHub, Bitbucket, Jira, GitLab and Gitea"},
 		{`{"provider":"jira","key":"G3-1","kind":"pr"}`, "never a pull request"},
 		{`{"provider":"github","key":"  "}`, "key is required"},
 	} {
