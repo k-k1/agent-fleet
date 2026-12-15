@@ -297,9 +297,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       // Only a press with the same label and working copy is that repeat: a changed one is a new
       // add, and what the old one saved stays among the rows there were before it. Skipping it
       // would report success while the saved row kept the old label.
-      const settings = JSON.stringify([labelSent, hintSent]);
-      if (attempt.current && attempt.current.settings !== settings) attempt.current = null;
-      const at = (attempt.current ??= { settings, before: new Set(queries.map((s) => s.id)), saved: new Set() });
+      const settingsKey = JSON.stringify([labelSent, hintSent]);
+      if (attempt.current && attempt.current.settings !== settingsKey) attempt.current = null;
+      const at = (attempt.current ??= { settings: settingsKey, before: new Set(queries.map((s) => s.id)), saved: new Set() });
       const todo = effQueries.filter(
         (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
       );
