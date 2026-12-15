@@ -51,6 +51,8 @@ type Deps struct {
 	// Endpoint is the upstream base URL for a region (a test points it at a fake).
 	Endpoint func(region string) string
 	Client   *http.Client
+	// CPClient carries the calls forwarded to the Control Plane's route gateway (cpClient).
+	CPClient *http.Client
 	// Socket is the Unix socket a session is told to call; set by Start once it listens.
 	Socket func() string
 	// Loopback is the base URL of the loopback TCP listener ("http://127.0.0.1:<port>"), for a
@@ -128,6 +130,9 @@ func New(d Deps) *Gateway {
 	}
 	if d.Client == nil {
 		d.Client = upstreamClient()
+	}
+	if d.CPClient == nil {
+		d.CPClient = cpClient()
 	}
 	if d.FreshSettings == nil {
 		d.FreshSettings = d.Settings
