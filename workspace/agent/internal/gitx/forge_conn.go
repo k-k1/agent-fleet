@@ -2,7 +2,9 @@ package gitx
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,12 +98,17 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 			}
 			respelled[h] = e
 			delete(s.Git, h)
-			if id, has := s.GitIdentity[h]; has {
-				if _, set := s.GitIdentity[key]; !set {
-					s.GitIdentity[key] = id
-				}
-				delete(s.GitIdentity, h)
+		}
+		// Apart from the connections: an identity outlives its connection's removal, for the next one
+		// to the server. The first by name wins, since map order is random.
+		for _, h := range slices.Sorted(maps.Keys(s.GitIdentity)) {
+			if _, held := s.Git[h]; held || h == key || !forgehost.Same(h, key) {
+				continue
 			}
+			if _, set := s.GitIdentity[key]; !set {
+				s.GitIdentity[key] = s.GitIdentity[h]
+			}
+			delete(s.GitIdentity, h)
 		}
 		s.Git[key] = entry
 		return nil

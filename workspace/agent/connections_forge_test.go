@@ -180,8 +180,15 @@ func TestForgeConnectionStoredUnderAnotherSpelling(t *testing.T) {
 	if rec := forgeReq(t, "DELETE", host, "", handleDeleteGitConn); rec.Code != http.StatusOK || gitx.ForgeConnected(typed) {
 		t.Fatalf("disconnect: %d %s", rec.Code, rec.Body)
 	}
-	if s, _ := secrets.Load(); len(s.Git) != 0 {
-		t.Fatalf("after disconnect: %+v", s.Git)
+	if s, _ := secrets.Load(); len(s.Git) != 0 || s.GitIdentity[typed].Name != "Bob" {
+		t.Fatalf("after disconnect: %+v %+v", s.Git, s.GitIdentity)
+	}
+	// Connected again after that: the identity chosen for the server is still its.
+	if rec := forgeReq(t, "PUT", host, string(b), handlePutGitConn); rec.Code != http.StatusOK {
+		t.Fatalf("connected again: %d %s", rec.Code, rec.Body)
+	}
+	if s, _ := secrets.Load(); len(s.GitIdentity) != 1 || s.GitIdentity[host].Name != "Bob" {
+		t.Fatalf("identity after connecting again: %+v", s.GitIdentity)
 	}
 }
 

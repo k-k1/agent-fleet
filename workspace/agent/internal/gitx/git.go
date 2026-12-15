@@ -542,7 +542,7 @@ func isInternalGitHostName(host string) bool {
 // carries the port (it is the credential key, matching git's `host=`), while
 // gitProviderHost reduces every remote to its bare host name.
 func internalGitHostName() string {
-	ih := internalGitHost()
+	ih := forgehost.Canon(internalGitHost())
 	if h, _, err := net.SplitHostPort(ih); err == nil {
 		return h
 	}

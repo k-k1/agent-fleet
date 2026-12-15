@@ -289,6 +289,12 @@ describe("dedupeWorkItems", () => {
     expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["a", "b"]);
   });
 
+  it("folds a row cached with the server's host in its older spelling", () => {
+    const forge = (id: string, port: string) =>
+      item({ id, provider: "gitea", key: `git.example:${port}/o/r#5`, url: `https://git.example:${port}/o/r/issues/5`, updatedAt: id });
+    expect(dedupeWorkItems([forge("1", "08443"), forge("2", "8443"), forge("3", "9443")]).map((r) => r.id)).toEqual(["2", "3"]);
+  });
+
   it("does not mutate the input array", () => {
     const rows = [jira({ id: "a", queryId: "q1" }), jira({ id: "b", queryId: "q2" })];
     dedupeWorkItems(rows);

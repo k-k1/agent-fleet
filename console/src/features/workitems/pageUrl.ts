@@ -50,6 +50,7 @@ export function forgePageBase(provider: string, key: string, url: string): strin
  * or reads as another name ("1.2" as "1.0.0.2"), is only lower-cased. */
 export function canonForgeHost(host: string): string {
   const low = host.toLowerCase();
+  if (/[/\\?#@\s]/.test(low)) return low; // not a host and a port, though a URL parser would cut or drop it
   let u: URL;
   try {
     u = new URL(`https://${low}`);
@@ -57,7 +58,8 @@ export function canonForgeHost(host: string): string {
     return low;
   }
   const name = low.startsWith("[") ? u.hostname : low.replace(/:\d*$/, "");
-  return u.hostname === name && u.pathname === "/" && !u.username && !u.search && !u.hash ? u.host : low;
+  // The Agent takes no port 0; a browser does.
+  return u.hostname === name && u.port !== "0" ? u.host : low;
 }
 
 /** What a work item's key is compared by: without case, as every provider compares repositories, and

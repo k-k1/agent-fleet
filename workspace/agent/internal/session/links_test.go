@@ -110,9 +110,13 @@ func TestForgeKeysOfOneServerAreOneItem(t *testing.T) {
 	if !RemoveLink(&m, LinkGitea, now) || len(m.Links) != 1 || m.Links[0].Key != "git.example:8443/o/r#6" {
 		t.Fatalf("after the removal: %+v", m.Links)
 	}
-	m.Unlinked = []string{"gitea:" + held}
+	m.Unlinked = []string{"gitea:" + held, "gitea:" + now}
 	if !IsUnlinked(m, LinkGitea, now) || IsUnlinked(m, LinkGitLab, now) || !ForgetUnlinked(&m, LinkGitea, now) || len(m.Unlinked) != 0 {
 		t.Fatalf("unlinked: %v", m.Unlinked)
+	}
+	m = Meta{WorkItem: &WorkItemRef{Provider: LinkGitea, Key: held}, Links: []WorkItemLink{{Provider: LinkGitea, Key: now, Role: LinkWorking}}}
+	if got := LinksOf(m); len(got) != 1 || got[0].Key != now || got[0].Role != LinkStarted {
+		t.Fatalf("launch item = %+v", got)
 	}
 }
 

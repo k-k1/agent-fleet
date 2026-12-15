@@ -25,6 +25,12 @@ func TestCanon(t *testing.T) {
 		"[0:0:0:0:0:ffff:0:0]:8443": "[::ffff:0:0]:8443",
 		// Not a host and a port: as given, in lower case.
 		"git.example:0":         "git.example:0",
+		"git.example:00":        "git.example:00",
+		"[2001:DB8:0::1]:0":     "[2001:db8:0::1]:0",
+		"[::1]?":                "[::1]?",
+		"[::1]:443#":            "[::1]:443#",
+		"[::1]/":                "[::1]/",
+		"u@git.example":         "u@git.example",
 		"git.example:65536":     "git.example:65536",
 		"git.example:8x":        "git.example:8x",
 		"a:b:1":                 "a:b:1",

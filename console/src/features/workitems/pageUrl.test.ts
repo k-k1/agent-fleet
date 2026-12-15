@@ -87,6 +87,12 @@ describe("canonForgeHost", () => {
       ["[0:0:0:0:0:ffff:0:0]:8443", "[::ffff:0:0]:8443"],
       // not a host and a port, or a name the browser would change
       ["git.example:65536", "git.example:65536"],
+      ["git.example:00", "git.example:00"],
+      ["[2001:DB8:0::1]:0", "[2001:db8:0::1]:0"],
+      ["[::1]?", "[::1]?"],
+      ["[::1]:443#", "[::1]:443#"],
+      ["[::1]/", "[::1]/"],
+      ["u@git.example", "u@git.example"],
       ["a:b:1", "a:b:1"],
       ["[2001:db8::1", "[2001:db8::1"],
       ["1.2", "1.2"],

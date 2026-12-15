@@ -388,7 +388,7 @@ func LinksOf(m Meta) []WorkItemLink {
 	}
 	out := make([]WorkItemLink, 0, len(m.Links)+1)
 	if wi := m.WorkItem; wi != nil {
-		l := WorkItemLink{Provider: strings.ToLower(wi.Provider), Key: wi.Key, Role: LinkStarted, Title: wi.Title, Kind: wi.Kind, State: m.WorkItemState, Facts: m.WorkItemFacts}
+		l := WorkItemLink{Provider: strings.ToLower(wi.Provider), Key: canonLinkKey(wi.Provider, wi.Key), Role: LinkStarted, Title: wi.Title, Kind: wi.Kind, State: m.WorkItemState, Facts: m.WorkItemFacts}
 		// A launch PR is read by number from the start, and that first read is judged against the
 		// time the link was made: without one, an answer cached before the launch would be taken
 		// and a merge after it would pass for history. Other launch items are never read unasked.
@@ -401,7 +401,7 @@ func LinksOf(m Meta) []WorkItemLink {
 		if m.WorkItem != nil && sameItem(l, m.WorkItem.Provider, m.WorkItem.Key) {
 			continue
 		}
-		if IsForgeLinkProvider(l.Provider) {
+		if IsForgeLinkProvider(strings.ToLower(l.Provider)) {
 			l.Key = canonLinkKey(l.Provider, l.Key)
 			if slices.ContainsFunc(out, func(o WorkItemLink) bool { return sameItem(o, l.Provider, l.Key) }) {
 				continue
@@ -519,13 +519,18 @@ func IsUnlinked(m Meta, provider, key string) bool {
 // removal.
 func ForgetUnlinked(m *Meta, provider, key string) bool {
 	e := unlinkedEntry(provider, key)
-	for i, k := range m.Unlinked {
-		if sameUnlinked(k, e) {
-			m.Unlinked = append(m.Unlinked[:i:i], m.Unlinked[i+1:]...)
-			return true
+	// Every match, as RemoveLink: one left would keep the item unlinked.
+	kept := make([]string, 0, len(m.Unlinked))
+	for _, k := range m.Unlinked {
+		if !sameUnlinked(k, e) {
+			kept = append(kept, k)
 		}
 	}
-	return false
+	if len(kept) == len(m.Unlinked) {
+		return false
+	}
+	m.Unlinked = kept
+	return true
 }
 
 // CarryWorkItems gives dst the launch item and links of src, with their last seen states and PR

@@ -49,7 +49,7 @@ func TestForgeOriginsAreMatchedInAnySpellingOfTheHost(t *testing.T) {
 	if got := gitRemotePath("ssh://git@[2001:db8::2]:22/g/p.git"); got != "g/p" {
 		t.Errorf("gitRemotePath = %q", got)
 	}
-	t.Setenv("AF_INTERNAL_GIT_HOST", "[2001:db8::9]")
+	t.Setenv("AF_INTERNAL_GIT_HOST", "[2001:0DB8:0::9]:8443")
 	if p, _ := gitProviderHost("https://[2001:db8::9]/o/r.git"); p != "internal" {
 		t.Errorf("the internal git at an IPv6 address is %q", p)
 	}
