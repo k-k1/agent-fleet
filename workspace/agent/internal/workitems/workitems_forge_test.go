@@ -140,6 +140,38 @@ func TestForgeDetailReadsAGiteaNumberAsWhatItIs(t *testing.T) {
 	}
 }
 
+func TestForgeDetailRefusesAnAnswerWithNoItem(t *testing.T) {
+	fakeForge(t, "gitea", "gitea.example", "https://gitea.example", map[string]string{
+		// Gitea answers 200 null when it cannot convert a pull request (its head repository gone).
+		"/api/repos/o/r/pulls/10": "null",
+		"/api/repos/o/r/pulls/11": "{}",
+		"/api/repos/o/r/pulls/12": `{"title":"x","state":"merging"}`,
+	})
+	for _, n := range []string{"10", "11", "12"} {
+		if code, out, raw := postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#`+n+`"}`); code != http.StatusBadGateway || out.State != "" {
+			t.Errorf("#%s: %d %s", n, code, raw)
+		}
+	}
+	fakeForge(t, "gitlab", "gitlab.example", "https://gitlab.example", map[string]string{
+		"/api/projects/g%2Fp/issues/1":         "null",
+		"/api/projects/g%2Fp/merge_requests/1": "{}",
+	})
+	for _, key := range []string{"gitlab.example/g/p#1", "gitlab.example/g/p!1"} {
+		if code, _, raw := postForgeDetail(t, `{"provider":"gitlab","key":"`+key+`"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: %d %s", key, code, raw)
+		}
+	}
+}
+
+func TestForgeDetailFindsTheConnectionUnderADefaultPort(t *testing.T) {
+	fakeForge(t, "gitlab", "gitlab.example", "https://gitlab.example", map[string]string{
+		"/api/projects/g%2Fp/issues/1": `{"title":"t","state":"opened"}`,
+	})
+	if code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"GitLab.example:443/g/p#1"}`); code != http.StatusOK || out.Title != "t" {
+		t.Fatalf(":443: %d %s", code, raw)
+	}
+}
+
 func TestGiteaDraftPrefixIgnoresCase(t *testing.T) {
 	no := false
 	for _, c := range []struct {
@@ -186,11 +218,19 @@ func TestForgeDetailDoesNotFollowARedirectOutOfTheAPI(t *testing.T) {
 		"/other-app/steal":             `{"title":"stolen","state":"opened"}`,
 		"/api/projects/g%2Fp/issues/2": "→/api/projects/g%2Fq/issues/2",
 		"/api/projects/g%2Fq/issues/2": `{"title":"moved","state":"opened"}`,
+		// Under the API as a string, elsewhere once a proxy decodes and resolves the dot segments.
+		"/api/projects/g%2Fp/issues/3": "→/api/%2e%2e/other-app/steal",
+		"/api/projects/g%2Fp/issues/4": "→/api/projects/g%2F%2E%2E%2Fq/issues/4",
 	})
 	if code, _, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#1"}`); code != http.StatusBadGateway || strings.Contains(raw, "stolen") {
 		t.Fatalf("redirect out of the API: %d %s", code, raw)
 	}
-	// Within the API (a moved project) it is followed.
+	for _, n := range []string{"3", "4"} {
+		if code, _, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#`+n+`"}`); code != http.StatusBadGateway || !strings.Contains(raw, "outside its API") {
+			t.Fatalf("encoded dot segment #%s: %d %s", n, code, raw)
+		}
+	}
+	// Within the API (a moved project, its path encoded) it is followed.
 	if code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"gitlab.example/g/p#2"}`); code != http.StatusOK || out.Title != "moved" {
 		t.Fatalf("redirect inside the API: %d %s", code, raw)
 	}

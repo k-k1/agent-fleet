@@ -278,3 +278,39 @@ describe("linking a session from the work item panel", () => {
     expect(addButton()).toBeNull();
   });
 });
+
+describe("linking a session to a forge item", () => {
+  const forgeItem: WorkItem = {
+    ...item,
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    title: "Typo",
+    url: "https://git.example/team-a/grp/proj/-/issues/3",
+    repo: "",
+  };
+  const answer = (base: string) => ({
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    kind: "issue",
+    title: "Typo",
+    state: "open",
+    url: `${base}/grp/proj/-/issues/3`,
+  });
+
+  it("offers the link once a read under the item's own base has answered", async () => {
+    workItemDetail.mockResolvedValue(answer("https://git.example/team-a"));
+    await open(forgeItem, true);
+    expect(addButton()).not.toBeNull();
+  });
+
+  it("offers no link while the forge has not answered, or answered from another server", async () => {
+    await open(forgeItem, true); // the read failed
+    expect(addButton()).toBeNull();
+    act(() => root?.unmount());
+    root = createRoot(host);
+    workItemDetail.mockResolvedValue(answer("https://git.example/team-b"));
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    expect(sessionLinkItem).not.toHaveBeenCalled();
+  });
+});

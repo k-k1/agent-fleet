@@ -307,8 +307,15 @@ describe("WorkItemDetailModal for a forge item", () => {
       provider: "gitea", key: "gitea.example/o/r#5", kind: "issue", title: "Someone else's", state: "open",
       url: "https://gitea.example/team-b/o/r/issues/5",
     });
-    await render([], undefined, { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#5", url: "https://gitea.example/team-a/o/r/issues/5" }, true);
+    await render(
+      [ref("s1", { provider: "gitea", itemKey: "gitea.example/o/r#5", role: "working" })],
+      async () => "",
+      { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#5", url: "https://gitea.example/team-a/o/r/issues/5" },
+      true,
+    );
     expect(document.querySelector(".wi-dtitle")?.textContent).toBe("gitea.example/o/r#5");
+    // The link made earlier can still be removed.
+    expect(removeOf(rows()[0])).not.toBeNull();
     expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
   });
 

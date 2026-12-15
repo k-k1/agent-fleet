@@ -71,7 +71,7 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		// The origin no longer names the forge (disconnected, or the store unreadable): a bare
 		// number still removes the one link of this session it can only mean.
 		// The launch item is left out: it cannot be removed anyway.
-		key, ok = heldForgeKey(m.Links, provider, req.Key)
+		key, ok = heldForgeKey(m.Links, provider, req.Key, linkOriginOf(m.Dir))
 	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key",
@@ -166,10 +166,27 @@ func forgeRepoForProvider(dir, provider string) (string, error) {
 	return host + "/" + repo, nil
 }
 
+// linkOriginOf is replaced in tests: dir's origin URL, "" when it has none.
+var linkOriginOf = func(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	origin, _ := gitx.GitOriginURL(dir)
+	return origin
+}
+
 // heldForgeKey is the key of the one forge link in links that a bare number names ("#5", "!5",
-// "5" as #5). ok is false when none does, or more than one (two repositories), which needs the
-// full key.
-func heldForgeKey(links []session.WorkItemLink, provider, bare string) (string, bool) {
+// "5" as #5) in the repository origin points at. Without the connection the origin cannot be
+// matched to a base URL, so the link's host and repository path must end the origin's own: a
+// link to another repository with the same number is never taken. ok is false when none matches,
+// or more than one does, which needs the full key.
+func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (string, bool) {
+	u, err := url.Parse(gitx.SSHToHTTPS(strings.TrimSpace(origin)))
+	if origin == "" || err != nil || u.Host == "" {
+		return "", false
+	}
+	originHost := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	originPath := "/" + strings.TrimSuffix(strings.Trim(u.EscapedPath(), "/"), ".git")
 	bare = strings.TrimSpace(bare)
 	if !strings.HasPrefix(bare, "#") && !strings.HasPrefix(bare, "!") {
 		bare = "#" + bare
@@ -179,7 +196,8 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare string) (string, 
 		if !strings.EqualFold(l.Provider, provider) || !strings.HasSuffix(l.Key, bare) {
 			continue
 		}
-		if _, ok := session.ParseForgeLinkKey(provider, l.Key); !ok {
+		fk, ok := session.ParseForgeLinkKey(provider, l.Key)
+		if !ok || fk.Host != originHost || !strings.HasSuffix(strings.ToLower(originPath), "/"+strings.ToLower(fk.Repo)) {
 			continue
 		}
 		if found != "" {

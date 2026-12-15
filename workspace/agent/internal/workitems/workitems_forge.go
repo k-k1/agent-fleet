@@ -27,6 +27,9 @@ var forgeConnFor = gitx.ForgeConnFor
 // errForgeNotConnected is the detail's "connect it first" answer, told apart from a provider error.
 var errForgeNotConnected = errors.New("not connected")
 
+// errForgeRedirect stops a redirect the credential must not follow (forgeInAPI).
+var errForgeRedirect = errors.New("redirect outside the API")
+
 // errForgeNotFound marks a 404 / 410, which a Gitea pull request read answers for an issue number.
 var errForgeNotFound = errors.New("not found")
 
@@ -39,6 +42,11 @@ const forgeMaxBody = 16 << 20
 // number as a pull request at once; otherwise the issue read says which it is (Gitea numbers both
 // from one sequence). A GitLab key says it by its mark.
 func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*workItemDetailOut, error) {
+	// The key as a link records it (host lower-cased, no :443), so the connection lookup sees the
+	// host the store keys.
+	if k, ok := session.NormalizeLinkKey(provider, key, ""); ok {
+		key = k
+	}
 	fk, ok := session.ParseForgeLinkKey(provider, key)
 	if !ok {
 		return nil, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
@@ -101,8 +109,8 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 	api := strings.TrimRight(f.c.APIBase, "/") + "/"
 	next := client.CheckRedirect
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if !strings.HasPrefix(r.URL.String(), api) {
-			return fmt.Errorf("%s redirected outside its API", forgeName(f.provider))
+		if !forgeInAPI(r.URL, api) {
+			return errForgeRedirect
 		}
 		if next != nil {
 			return next(r, via)
@@ -110,6 +118,9 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 		return nil
 	}
 	resp, err := client.Do(req)
+	if errors.Is(err, errForgeRedirect) {
+		return nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)
 	}
@@ -137,6 +148,33 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s rate limit reached", forgeName(f.provider))
 	}
 	return nil, fmt.Errorf("%s answered %d for %s", forgeName(f.provider), resp.StatusCode, f.key)
+}
+
+// forgeInAPI reports whether u is under api (the API base with a trailing slash) however a server
+// or a proxy in front of it reads the path: no query-less trick, no backslash, and no segment that
+// is, or decodes into, a dot segment. An encoded slash inside a segment stays allowed, since GitLab
+// names a project by its encoded full path.
+func forgeInAPI(u *url.URL, api string) bool {
+	b, err := url.Parse(api)
+	if err != nil || u.Scheme != b.Scheme || !strings.EqualFold(u.Host, b.Host) || u.User != nil {
+		return false
+	}
+	p := u.EscapedPath()
+	if !strings.HasPrefix(p, b.EscapedPath()) || strings.Contains(p, `\`) || strings.Contains(strings.ToLower(p), "%5c") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		dec, err := url.PathUnescape(seg)
+		if err != nil {
+			return false
+		}
+		for _, part := range strings.Split(dec, "/") {
+			if part == "." || part == ".." {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // newForgeDetail is the fields every forge answer shares, with the slices the Console iterates
@@ -200,7 +238,7 @@ func (f forgeReader) gitlabIssue(ctx context.Context) (*workItemDetailOut, error
 		return nil, err
 	}
 	var it gitlabItem
-	if err := json.Unmarshal(body, &it); err != nil {
+	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "opened", "closed") {
 		return nil, fmt.Errorf("GitLab answered an unreadable issue for %s", f.key)
 	}
 	out := f.newForgeDetail("issue", it.Title)
@@ -220,7 +258,7 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 		return nil, err
 	}
 	var it gitlabItem
-	if err := json.Unmarshal(body, &it); err != nil {
+	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "opened", "closed", "merged", "locked") {
 		return nil, fmt.Errorf("GitLab answered an unreadable merge request for %s", f.key)
 	}
 	out := f.newForgeDetail("pr", it.Title)
@@ -302,7 +340,7 @@ func (f forgeReader) giteaIssue(ctx context.Context) (*workItemDetailOut, error)
 		return nil, err
 	}
 	var it giteaItem
-	if err := json.Unmarshal(body, &it); err != nil {
+	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "open", "closed") {
 		return nil, fmt.Errorf("Gitea answered an unreadable issue for %s", f.key)
 	}
 	if len(it.PullRequest) > 0 && string(it.PullRequest) != "null" {
@@ -321,7 +359,7 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 		return nil, err
 	}
 	var it giteaItem
-	if err := json.Unmarshal(body, &it); err != nil {
+	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "open", "closed") {
 		return nil, fmt.Errorf("Gitea answered an unreadable pull request for %s", f.key)
 	}
 	out := f.newForgeDetail("pr", it.Title)
@@ -366,6 +404,18 @@ func (f forgeReader) fillGitea(out *workItemDetailOut, it giteaItem) {
 		names = append(names, a.Login)
 	}
 	f.setAssignees(out, names)
+}
+
+// knownState reports a state the forge's API documents. A 200 whose body is null (Gitea answers
+// one when it cannot convert a pull request) or carries no state decodes to the zero value, which
+// must not read as closed.
+func knownState(state string, known ...string) bool {
+	for _, k := range known {
+		if state == k {
+			return true
+		}
+	}
+	return false
 }
 
 // forgeIssueState is the panel's vocabulary for an issue: neither forge records why one closed.

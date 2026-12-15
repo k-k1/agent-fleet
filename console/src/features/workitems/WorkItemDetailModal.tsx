@@ -510,7 +510,11 @@ export function WorkItemDetailModal({
   const linkTarget = linkDlg ? linkable.find((c) => c.name === linkDlg.name) : undefined;
   // A reference of unknown kind has only a guessed address, and a pull request linked under an
   // issue's address is never read as one.
-  const canLink = !!onLink && kindKnown && linkable.length > 0;
+  // A forge item is linked only once a live read under the base it was linked with has answered:
+  // the Agent links a forge key to whatever its connection serves now, which after the host's
+  // connection was replaced is another server's item (forgeMoved), and a disconnected forge
+  // refuses the link anyway.
+  const canLink = !!onLink && kindKnown && linkable.length > 0 && (!forge || !!live.detail);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -583,7 +587,7 @@ export function WorkItemDetailModal({
           type: d.type || item.type || "", labels: d.labels, labelColors: d.labelColors, repo: d.repo || item.repo, updatedAt: d.updatedAt }
       : item;
   const confirmLink = async () => {
-    if (!linkDlg || !linkTarget || !onLink || linkBusy) return;
+    if (!linkDlg || !linkTarget || !onLink || linkBusy || !canLink) return;
     setLinkBusy(true);
     setLinkErr("");
     const { name, role } = linkDlg;

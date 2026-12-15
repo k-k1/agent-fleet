@@ -137,28 +137,51 @@ func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
 	}
 	// Disconnected: the origin no longer names the forge, and a bare number still removes the one
 	// link it can only mean.
+	// link it can only mean in the repository the origin still points at.
 	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://git.example:8443/gitlab/grp/sub/proj.git")
+	if w, _ := postLink(t, "fg1", `{"provider":"gitea","key":"5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("remove by 5 of another repository's link: status=%d, want 400", w.Code)
+	}
+	stubLinkOrigin(t, "https://git.example:8443/gitlab/grp/sub/proj.git")
 	if w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","remove":true}`); w.Code != http.StatusOK || len(links) != 3 {
 		t.Fatalf("remove by !12 after disconnect: status=%d links=%+v body=%s", w.Code, links, w.Body.String())
 	}
+	stubLinkOrigin(t, "https://Gitea.example:443/o/r")
 	if w, links := postLink(t, "fg1", `{"provider":"gitea","key":"5","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
 		t.Fatalf("remove by 5 after disconnect: status=%d links=%+v", w.Code, links)
 	}
 }
 
+// stubLinkOrigin answers linkOriginOf with origin.
+func stubLinkOrigin(t *testing.T, origin string) {
+	t.Helper()
+	old := linkOriginOf
+	t.Cleanup(func() { linkOriginOf = old })
+	linkOriginOf = func(string) string { return origin }
+}
+
 func TestSessionLinkAsksForTheFullForgeKeyWhenABareNumberIsAmbiguous(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://a.example/team/g/q.git")
 	session.WriteMeta(session.Meta{Name: "fg2", Dir: "/wt/fg2", Kind: session.KindClaude, Links: []session.WorkItemLink{
 		{Provider: "gitlab", Key: "a.example/g/p#3", Role: session.LinkWorking},
 		{Provider: "gitlab", Key: "a.example/g/q#3", Role: session.LinkWorking},
 		{Provider: "gitlab", Key: "a.example/g/q#13", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "b.example/team/g/q#3", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "a.example/team/g/q#3", Role: session.LinkWorking},
 	}})
 	if w, _ := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("ambiguous #3: status=%d, want 400", w.Code)
 	}
-	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"a.example/g/q#3","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
+	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"a.example/g/q#3","remove":true}`); w.Code != http.StatusOK || len(links) != 4 {
 		t.Fatalf("full key: status=%d links=%+v", w.Code, links)
+	}
+	// Another host's link with the same number is never the one a bare number means.
+	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusOK || len(links) != 3 ||
+		links[2].Key != "b.example/team/g/q#3" {
+		t.Fatalf("#3 after the full-key removal: status=%d links=%+v", w.Code, links)
 	}
 }
 
