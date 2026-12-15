@@ -183,7 +183,7 @@ var linkOriginOf = func(dir string) string {
 // ok is false when none matches, or more than one does, which needs the full key.
 func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (string, bool) {
 	u, err := url.Parse(gitx.SSHToHTTPS(strings.TrimSpace(origin)))
-	if origin == "" || err != nil || u.Host == "" {
+	if origin == "" || err != nil || u.Scheme != "https" || u.Host == "" {
 		return "", false
 	}
 	originHost := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
@@ -198,7 +198,14 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 			continue
 		}
 		fk, ok := session.ParseForgeLinkKey(provider, l.Key)
-		if !ok || fk.Host != originHost || !strings.EqualFold(forgeLinkRepoPath(provider, fk, l.URL), originPath) {
+		if !ok || fk.Host != originHost {
+			continue
+		}
+		// The base path as the connection spelt it, the repository without case, as the origin
+		// match (gitx.ForgeOriginSite) reads them: "/Team" is another application than "/team".
+		base, placed := forgeLinkBase(provider, fk, l.URL)
+		rest, under := strings.CutPrefix(originPath, base+"/")
+		if !placed || !under || !strings.EqualFold(rest, fk.Repo) {
 			continue
 		}
 		if found != "" {
@@ -209,24 +216,21 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 	return found, found != ""
 }
 
-// forgeLinkRepoPath is the escaped path of the repository a forge link's page is in, base path
-// included ("/gl/grp/proj"), or "" when page is not the page of fk under some base on fk's host.
-func forgeLinkRepoPath(provider string, fk session.ForgeLinkKey, page string) string {
+// forgeLinkBase is the escaped base path ("" or "/gl") a forge link's page is under; ok is false
+// when page is not the page of fk under some base on fk's host.
+func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base string, ok bool) {
 	u, err := url.Parse(page)
 	if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimSuffix(strings.ToLower(u.Host), ":443") != fk.Host {
-		return ""
+		return "", false
 	}
 	// The page's path under an empty base: "/<repo>/-/issues/N" and the like.
 	tail := forgeItemPage(provider, "", fk)
 	p := u.EscapedPath()
 	if len(p) < len(tail) || !strings.EqualFold(p[len(p)-len(tail):], tail) {
-		return ""
+		return "", false
 	}
-	base := p[:len(p)-len(tail)]
-	if !gitx.ValidForgeBasePath(base) {
-		return ""
-	}
-	return base + "/" + fk.Repo
+	base = p[:len(p)-len(tail)]
+	return base, gitx.ValidForgeBasePath(base)
 }
 
 // linkForgeSite is replaced in tests: the kind and web base URL of the forge connected at host.

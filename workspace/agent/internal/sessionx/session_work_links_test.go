@@ -715,3 +715,21 @@ func TestSessionLinkBareRemovalNeedsTheWholeRepositoryURL(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionLinkBareRemovalReadsTheBasePathWithItsCase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	// The forge is at /Team; the session's origin is another application at /team.
+	stubLinkOrigin(t, "https://git.example/team/g/p.git")
+	session.WriteMeta(session.Meta{Name: "fg4", Dir: "/wt/fg4", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/g/p#5", URL: "https://git.example/Team/g/p/-/issues/5", Role: session.LinkWorking},
+	}})
+	if w, _ := postLink(t, "fg4", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("another base's link: status=%d, want 400", w.Code)
+	}
+	// The same base, the repository spelt in another case: the same item.
+	stubLinkOrigin(t, "https://git.example/Team/G/P.git")
+	if w, links := postLink(t, "fg4", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 0 {
+		t.Fatalf("repository case: status=%d links=%+v", w.Code, links)
+	}
+}
