@@ -185,6 +185,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // (driver_unsupported). If managed cannot be started, starting on tui is kinder than
     // failing — drop it once, resend, and say so in a toast.
     if (res?.error && driver === "managed" && (res.error as { code?: string }).code === "driver_unsupported") {
+      // The refusal came from a tenant the launch has left: neither its notice nor a second create
+      // belongs to the screen the member is on now.
+      if (take?.sameScope && !take.sameScope()) return { ok: false };
       toast(t("rp.managed_unsupported"));
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;

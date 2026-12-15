@@ -18,6 +18,7 @@ vi.mock("../../lib/promptHistory.ts", () => ({ pushPromptHistory: vi.fn() }));
 vi.mock("../../lib/launchSeed.ts", () => ({ setLaunchSeed: vi.fn() }));
 
 const { useStartWork } = await import("./useStartWork.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { openSessionChat, openSessionTerminal } = await import("../sessions/open.ts");
 const { autoAddToActiveWorkingSet } = await import("../../lib/workingSetsStore.ts");
@@ -165,6 +166,16 @@ describe("useStartWork with a handoff take", () => {
       expect(r).toEqual(expected);
       await act(async () => undefined);
       expect(document.body.textContent).not.toContain("old-scope-detail");
+      untouched();
+    });
+
+    it("shows no managed-driver fallback notice for a refusal that came from the tenant it left", async () => {
+      const take = switchedDuringCreate({ error: { code: "driver_unsupported", message: "no managed" } });
+      const r = await start!(target, { ...(launch as object), driver: "managed" } as never, take);
+      expect(r).toEqual({ ok: false });
+      await act(async () => undefined);
+      expect(apiJSON).toHaveBeenCalledTimes(1);
+      expect(document.body.textContent).not.toContain(t("rp.managed_unsupported"));
       untouched();
     });
 
