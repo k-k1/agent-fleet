@@ -7,6 +7,7 @@ import {
   branchForItem,
   checksText,
   canComment,
+  querySaveOutcome,
   reportSessions,
   canReadLive,
   detailStateLabel,
@@ -243,6 +244,15 @@ describe("sortWorkItems", () => {
 
 // docs/log/80 §80.20 — regression guard: the same JQL saved twice turned 41 items into 82 rows.
 describe("dedupeWorkItems", () => {
+  // A forge's key names its host only: an open row of the host's previous connection must not hide
+  // the current server's done one.
+  it("keeps two servers' items of one forge key apart", () => {
+    const of = (id: string, base: string, state: string) =>
+      item({ id, queryId: id, provider: "gitlab", key: "git.example/acme/web#7", url: `https://git.example${base}/acme/web/-/issues/7`, state });
+    const rows = [of("old", "/old", "open"), of("new", "/new", "done"), of("again", "/new", "done")];
+    expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["old", "again"]);
+  });
+
   const jira = (over: Partial<WorkItem> = {}) =>
     item({ provider: "jira", kind: "issue", key: "G3M-897", repo: "", ...over });
 
@@ -304,6 +314,8 @@ describe("shortKey", () => {
     expect(shortKey("acme/web#45")).toBe("#45");
     expect(shortKey("PROJ-123")).toBe("PROJ-123");
     expect(shortKey("#7")).toBe("#7");
+    expect(shortKey("git.example:8443/grp/sub/web#45")).toBe("#45");
+    expect(shortKey("gitlab.com/grp/sub/web!45")).toBe("!45");
   });
 });
 
@@ -734,6 +746,11 @@ describe("live read helpers", () => {
     expect(canReadLive({ kind: "pr", provider: "bitbucket" })).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "github" })).toBe(false);
     expect(canReadLive({ kind: "pr", provider: "jira" })).toBe(false);
+    // A cached forge item of either kind: only the live read says whose server it is on.
+    for (const provider of ["gitlab", "gitea"]) {
+      expect(canReadLive({ kind: "pr", provider })).toBe(true);
+      expect(canReadLive({ kind: "issue", provider })).toBe(true);
+    }
     // A stand-in is read live on every provider (#1697 GitHub, #1661 Jira and Bitbucket)...
     expect(canReadLive({ kind: "issue", provider: "github" }, true)).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "jira" }, true)).toBe(true);
@@ -1067,5 +1084,23 @@ describe("forgeMergeAnswer", () => {
     ] as const) {
       expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
     }
+  });
+});
+
+describe("querySaveOutcome", () => {
+  const row = { id: "q1", provider: "gitlab", query: "gitlab.com issues" };
+  it.each([
+    [200, row, "saved"],
+    [409, { error: { code: "too_many_queries" } }, "refused"],
+    [400, "bad request", "refused"],
+    [500, { error: { code: "internal" } }, "unknown"],
+    [504, "gateway timeout", "unknown"],
+    [504, { id: "req-1" }, "unknown"],
+    [504, row, "unknown"],
+    [200, { id: "req-1" }, "unknown"],
+    [200, {}, "unknown"],
+    [200, null, "unknown"],
+  ])("reads %i %j as %s", (status, res, outcome) => {
+    expect(querySaveOutcome(status, res).outcome).toBe(outcome);
   });
 });

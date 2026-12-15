@@ -16,6 +16,7 @@ Jira を接続してクエリを保存すると、左ペインの「**課題管�
 | Jira | **⚙設定** →「**課題管理**」 |
 | GitHub の Issue とプルリクエスト | **⚙設定** →「**Git ホスティング**」の GitHub 接続を共用します。 |
 | Bitbucket のプルリクエスト | **⚙設定** →「**Git ホスティング**」の Bitbucket 接続を共用します。 |
+| GitLab の Issue とマージリクエスト、Gitea / Forgejo の Issue とプルリクエスト | **⚙設定** →「**Git ホスティング**」の各サーバーの接続を共用します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。Gitea / Forgejo では、トークンに `read:issue` も必要です。 |
 
 ## Jira を接続する
 
@@ -59,12 +60,31 @@ OAuth 接続では、Atlassian アプリに許可されたスコープに応じ�
 | Jira | JQL | `assignee = currentUser() AND statusCategory != Done` |
 | GitHub | GitHub 検索構文 | `is:open (is:issue OR is:pull-request) involves:@me` |
 | Bitbucket | 接続済みリポジトリの選択または手入力 | 「何を出すか」で「レビュー待ち」などを選び、対象リポジトリ（自身が作成した PR の場合はワークスペース）を選択します。 |
+| GitLab、Gitea / Forgejo | 接続済みサーバーの選択または手入力 | 「何を出すか」で「自分の Issue」「レビュー待ち」など出したいものにチェックを入れます。サーバーを複数接続している場合はサーバーを、「リポジトリの…」ではリポジトリも選択します。 |
 
 ### GitHub のクエリのコツ
 
 - `assignee:@me` だけではプルリクエストが表示されません。GitHub ではプルリクエストの作成者が自動的に担当者にならないためです。
 - 種別（`is:issue` または `is:pull-request`）を必ず指定してください。指定がないと検索が拒否されるアカウントがあります。
 - デフォルトの `involves:@me` は、自身が作成、担当、メンション、コメントした項目を対象とします。**自身へのレビュー依頼は含まれない**ため、`is:open review-requested:@me` を別のクエリとして追加してください。両方に一致した項目は 1 つの項目に統合されます。
+
+### GitLab や Gitea / Forgejo のクエリを自分で書く
+
+選択肢にない絞り込みを使うには「**クエリを自分で書く**」を押します。クエリは、サーバー、一覧の種類、`?` に続く絞り込みの順に書きます。
+
+| クエリ | 一覧に出るもの |
+|---|---|
+| `gitlab.com issues?scope=assigned_to_me&labels=bug` | 自分が担当で `bug` ラベルの付いた、GitLab の open な Issue |
+| `gitlab.com/acme/web merge_requests?target_branch=main` | 1 つのプロジェクトの、`main` に向けた open なマージリクエスト |
+| `git.example.com pulls?review_requested=true` | 自分のレビューを待っている Gitea / Forgejo のプルリクエスト |
+| `git.example.com/acme/web issues?labels=bug&assigned_by=@me` | 1 つのリポジトリで、自分が担当で `bug` ラベルの付いた open な Issue |
+
+- 絞り込みの名前は、サーバー自身の API と同じです。Agent Fleet が知らない名前は拒否され、使える名前の一覧が表示されます。
+- `state` を書かなければ open な項目だけが出ます（`state=all`・`state=closed`、GitLab のマージリクエストでは `state=merged` も指定できます）。
+- GitLab のサーバー全体では、`scope=assigned_to_me` か `scope=all` を付けないと、自分が作成した項目だけになります。GitLab.com は Issue の `scope=all` を受け付けないため（マージリクエストは可）、代わりにプロジェクトを指定してください。
+- Gitea / Forgejo のラベル名とマイルストーン名は、大文字と小文字が区別されます。
+- リポジトリの名前や場所が変わった場合は、新しいパスでクエリを保存し直してください。
+- `@me` は接続したときのアカウント名です。サーバー側でアカウント名を変えた場合は、接続し直してください。
 
 ### ブランチ名を決める
 
@@ -76,6 +96,8 @@ OAuth 接続では、Atlassian アプリに許可されたスコープに応じ�
 
 ## 一覧からセッションを始める
 
+GitLab や Gitea / Forgejo の項目からは、セッションを開始できません。詳細画面では、内容の確認、セッションの紐づけ、コメント、マージができます。
+
 一覧の見方と項目からセッションを開始する手順は [Issue やチケットから始める](../sessions/from-issues.ja.md)を参照してください。最初のプロンプトには課題のキー、タイトル、URL が含まれ、エージェントは本文とコメントを `jira`、`gh`、`bkt` で読み取ります。
 
 ## トラブルシューティング
@@ -83,7 +105,8 @@ OAuth 接続では、Atlassian アプリに許可されたスコープに応じ�
 ### 一覧に何も表示されない
 
 - クエリが保存されているか確認してください。保存するまでデータは取得されません。
-- 「…の取得に失敗しました」と表示される場合は、クエリの構文を確認してください。GitHub がクエリを拒否した場合はその理由が表示されます。
+- 「…の取得に失敗しました」と表示される場合は、クエリの構文を確認してください。GitHub、GitLab、Gitea / Forgejo のクエリが拒否された場合は、その理由が表示されます。
+- Gitea / Forgejo で `read:issue` が必要と表示された場合は、そのスコープを付けたトークンを作り、サーバーを接続し直してください。プルリクエストの一覧にも必要です。
 
 ### 「OAuth で接続」を押しても接続済みにならない
 

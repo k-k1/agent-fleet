@@ -13,6 +13,8 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
   **2026-12-15: note added** — the report-back comment (decision 6) reaches GitLab and Gitea / Forgejo items (#6297).
   **2026-12-15: second note added** — so does the merge (#6297).
+  **2026-12-15: third note added** — saved queries list these forges' issues and merge / pull requests in the inbox (#6297).
+  Follow-ups: #6351.
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -831,7 +833,7 @@ one send and no retry). Four things differ, because the forge is the member's ow
 - **Only sessions linked on that server are offered for the draft.** A link made under the host's previous connection can
   carry the same key, and its branch and file names must not go out to another server.
 
-Saved queries for these forges are open in #6297.
+Saved queries for these forges are in the third note below.
 
 ## Note (2026-12-15, #6297): merging a GitLab merge request or a Gitea / Forgejo pull request
 
@@ -860,3 +862,34 @@ is GitHub's, not Bitbucket's read-then-merge. As for the comment, the page the m
 - **The source branch is left to the forge.** The dialog has no checkbox for it. GitLab follows the merge request's setting and Gitea
   the repository's; Forgejo 17.0.3 keeps the branch whatever the repository says (measured).
 - **A lost answer is its own outcome.** The Console does not call it a failure, and closes the dialog, as for the comment.
+
+## Note (2026-12-15, #6297): saved queries on GitLab and Gitea / Forgejo
+
+A connected GitLab or Gitea / Forgejo is now a source of saved queries, for issues as well as merge / pull requests. Decision 17
+holds: the query starts with where to look, and one query is one list call. The shape is
+`<host>[/<repository path>] issues|merge_requests|pulls[?<the list API's own parameters>]`, such as
+`gitlab.com issues?scope=assigned_to_me` or `git.example.com/acme/web pulls`. The Console assembles the common ones from the
+connected servers, as it does for Bitbucket. The states listed are the open ones unless the query says otherwise.
+
+- **Only known filters are accepted.** Both forges ignore a parameter they do not know (measured on gitlab.com, Gitea 28.4 and Forgejo
+  17.0.3), so a misspelt filter would list everything as if it had matched. The Agent refuses the query and names the filter.
+  Gitea also drops a label or milestone name it does not know; the Agent checks the rows and reports the name instead.
+  A row in another state than the query names is left out (a search index can lag). A row of another kind or repository, or
+  one that names no item, fails the query, so the cached rows stay. A list follows no redirect, since the new
+  address may have lost the filters.
+- **`@me` is the account name recorded at connect time**, since GitLab's username filters and Gitea's per-repository ones take a
+  name. After a rename on the server the connection has to be made again.
+- **Rows carry no CI and no conflict mark.** The lists have neither, and a call per row is what decision 17 rules out. The detail
+  reads them. Its live read corrects the cached row's title, state and labels only, because nothing would refresh a check
+  result written there after the next push.
+- **The row's page is built from the connection, never from the answer**, and the live read writes into a cached row only when
+  both name the same page. A forge key names its server by host only (first note above). The rail, its unread
+  marks, the panel and the board keep two servers' items of one key apart for the same reason.
+- **Forge queries of one refresh run at the same time, beside the other sources, 15 s each.** A private server that cannot be reached would otherwise use up
+  the 30 s the Control Plane gives the whole refresh, and the other sources' rows with it.
+- **Gitea lists pull requests through its issue API**, so both kinds need `read:issue`, which the connection does not require.
+  Without it the query fails with that reason.
+- **A schedule's gate (ADR 0021) can use these queries.** `{{gate.refs}}` carries their keys too.
+
+Not included: starting a session from such an item, sending it to auto-run, and "Search the tracker" for these queries
+(#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.

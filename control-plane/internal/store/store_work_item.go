@@ -112,6 +112,9 @@ type WorkItemLive struct {
 	// Head is the pull request's head commit the live read saw, the one Checks and Mergeable
 	// belong to.
 	Head string
+	// URL, when set, limits the write to rows of that page: a self-hosted forge's key names its
+	// server by host only, and two servers can have answered for one host in turn.
+	URL string
 }
 
 // CIHeadKey is the form a head commit is stored and compared in: 12 lowercase characters, the
@@ -483,7 +486,7 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 			if w.ChecksHead != "" {
 				w.HeadSeen, w.HeadSeenAt = w.ChecksHead, w.ObservedAt
 			}
-			if n, ok := newer[prIdent(w.Provider, w.Key)]; ok && w.Kind == "pr" {
+			if n, ok := newer[liveIdent(w)]; ok && hasLiveRead(w) {
 				n.carryOver(&w)
 			}
 		}
@@ -600,12 +603,24 @@ func lockWorkItems(ctx context.Context, tx *sqlTx, membershipID string) (bool, e
 	return err == nil, err
 }
 
-type workItemIdent struct{ provider, key string }
+type workItemIdent struct{ provider, key, url string }
 
-// prIdent names a pull request across spellings of its repository: GitHub and Bitbucket compare
-// repository names without case, and UpdateWorkItemsLive matches item_key the same way.
-func prIdent(provider, key string) workItemIdent {
-	return workItemIdent{provider, strings.ToLower(key)}
+func isForgeRow(provider string) bool { return provider == "gitlab" || provider == "gitea" }
+
+// hasLiveRead reports whether a panel's live read is written into rows like w (UpdateWorkItemsLive):
+// pull requests, and every GitLab or Gitea / Forgejo item.
+func hasLiveRead(w WorkItem) bool { return w.Kind == "pr" || isForgeRow(w.Provider) }
+
+// liveIdent names an item across spellings of its repository: GitHub and Bitbucket compare
+// repository names without case, and UpdateWorkItemsLive matches item_key the same way. A GitLab
+// or Gitea / Forgejo key names its server by host only, so there the page is part of the name: a
+// row left by the host's previous connection is another server's item.
+func liveIdent(w WorkItem) workItemIdent {
+	id := workItemIdent{provider: w.Provider, key: strings.ToLower(w.Key)}
+	if isForgeRow(w.Provider) {
+		id.url = w.URL
+	}
+	return id
 }
 
 // newerPR is, for one pull request, the newest stored value of each independently stamped column
@@ -682,7 +697,7 @@ func (n newerPR) carryOver(w *WorkItem) {
 func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, items []WorkItem) (map[workItemIdent]newerPR, error) {
 	var floor time.Time
 	for _, w := range items {
-		if w.Kind == "pr" && !w.ReadAt.IsZero() && (floor.IsZero() || w.ReadAt.Before(floor)) {
+		if hasLiveRead(w) && !w.ReadAt.IsZero() && (floor.IsZero() || w.ReadAt.Before(floor)) {
 			floor = w.ReadAt
 		}
 	}
@@ -691,9 +706,9 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 	}
 	fl := LiveTS(floor)
 	rows, err := tx.QueryContext(ctx,
-		`SELECT provider, item_key, title, state, labels, label_colors, checks, mergeable, observed_at,
+		`SELECT provider, item_key, url, title, state, labels, label_colors, checks, mergeable, observed_at,
 		 checks_at, checks_head, mergeable_at, mergeable_head, head_seen, head_seen_at, labels_at
-		 FROM work_item_cache WHERE membership_id=? AND item_kind='pr'
+		 FROM work_item_cache WHERE membership_id=? AND (item_kind='pr' OR provider IN ('gitlab','gitea'))
 		 AND (observed_at > ? OR checks_at > ? OR mergeable_at > ? OR head_seen_at > ? OR labels_at > ?)`,
 		membershipID, fl, fl, fl, fl, fl)
 	if err != nil {
@@ -703,11 +718,11 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 	out := map[workItemIdent]newerPR{}
 	for rows.Next() {
 		var w WorkItem
-		if err := rows.Scan(&w.Provider, &w.Key, &w.Title, &w.State, &w.Labels, &w.LabelColors,
+		if err := rows.Scan(&w.Provider, &w.Key, &w.URL, &w.Title, &w.State, &w.Labels, &w.LabelColors,
 			&w.Checks, &w.Mergeable, &w.ObservedAt, &w.ChecksAt, &w.ChecksHead, &w.MergeableAt, &w.MergeableHead, &w.HeadSeen, &w.HeadSeenAt, &w.LabelsAt); err != nil {
 			return nil, err
 		}
-		id := prIdent(w.Provider, w.Key)
+		id := liveIdent(w)
 		n := out[id]
 		n.rows = append(n.rows, w)
 		if w.ObservedAt > fl && (!n.hasMeta || w.ObservedAt > n.meta.ObservedAt) {
@@ -747,10 +762,15 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		mergeable, mergeableAt, mergeableHead  string
 		seen, seenAt, labelsAt                 string
 	}
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, observed_at, checks, checks_at, checks_head, mergeable, mergeable_at, mergeable_head, head_seen, head_seen_at, labels_at
-		 FROM work_item_cache WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr'`,
-		membershipID, provider, key)
+	query := `SELECT id, observed_at, checks, checks_at, checks_head, mergeable, mergeable_at, mergeable_head, head_seen, head_seen_at, labels_at
+		 FROM work_item_cache WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?)
+		 AND (item_kind='pr' OR provider IN ('gitlab','gitea'))`
+	args := []any{membershipID, provider, key}
+	if live.URL != "" {
+		query += ` AND url=?`
+		args = append(args, live.URL)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}

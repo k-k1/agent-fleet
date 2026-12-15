@@ -43,7 +43,7 @@ const (
 // workItemProviders is the set a saved query may name. The Agent holds the adapters
 // (workspace/agent/internal/workitems); this is only the gate that stops a query being stored
 // which nothing could ever resolve.
-var workItemProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true}
+var workItemProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true, "gitlab": true, "gitea": true}
 
 // workItemFetchInFlight guards against stacking refreshes: every open tab's SSE tick
 // asks whether a refresh is due, and without this each of them would spawn one.
@@ -751,6 +751,7 @@ type liveDetailIn struct {
 	Provider    string            `json:"provider"`
 	Key         string            `json:"key"`
 	Kind        string            `json:"kind"`
+	URL         string            `json:"url"`
 	Title       string            `json:"title"`
 	State       string            `json:"state"`
 	Labels      []string          `json:"labels"`
@@ -772,11 +773,12 @@ type liveDetailIn struct {
 // locked database must cost the rail its freshness, not the panel its answer.
 const liveDetailWriteTimeout = 2 * time.Second
 
-// recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
+// recordLiveDetail writes the live read of a pull request, or of any GitLab or Gitea / Forgejo
+// item, into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Only an answer that is the pull request asked for, from the provider asked, is written, and of
-// it only what the Agent says it read; a body it cannot read, an issue, a reference with no cached
+// Only an answer that is the item asked for, from the provider asked, is written, and of it only
+// what the Agent says it read; a body it cannot read, a GitHub issue, a reference with no cached
 // row, or a store error writes nothing and never fails the panel.
 func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
 	provider = strings.TrimSpace(provider)
@@ -785,12 +787,14 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 	key = strings.TrimSpace(key)
 	var d liveDetailIn
-	if err := json.Unmarshal(body, &d); err != nil || d.Kind != "pr" || d.Provider != provider ||
+	if err := json.Unmarshal(body, &d); err != nil || d.Provider != provider ||
 		d.Key != key || d.Title == "" || d.State == "" {
 		return
 	}
-	switch d.Provider {
-	case "github", "bitbucket":
+	forge := d.Provider == "gitlab" || d.Provider == "gitea"
+	switch {
+	case d.Kind == "pr" && (d.Provider == "github" || d.Provider == "bitbucket"):
+	case forge && d.URL != "" && (d.Kind == "pr" || d.Kind == "issue"):
 	default:
 		return
 	}
@@ -799,9 +803,17 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 		Labels: strings.Join(d.Labels, ","), LabelColors: encodeLabelColors(d.LabelColors),
 		Head: d.HeadSHA,
 	}
+	if forge {
+		// The key names the server by host only, and a host can serve another forge by now: only the
+		// rows of the page that was read are this item's.
+		live.URL = d.URL
+		// The list never reads a forge's CI, so a value written here would stay on the row after the
+		// next push, with nothing to correct it.
+		live.KeepChecks, live.KeepMergeable, live.Head = true, true, ""
+	}
 	// The list reads CI and mergeability for open pull requests only (closed ones have no
 	// meaningful mergeability), so a closed one is written the way the list would write it.
-	if d.State == "open" || d.State == "in_progress" {
+	if !forge && (d.State == "open" || d.State == "in_progress") {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
 		// What the Agent could not read is kept rather than blanked; the rest is still written.
 		live.KeepChecks, live.KeepMergeable = !d.ChecksRead, !d.MergeableRead
@@ -992,7 +1004,7 @@ func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.
 		q.Provider = "github"
 	}
 	if !workItemProviders[q.Provider] {
-		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira or bitbucket"}
+		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira, bitbucket, gitlab or gitea"}
 	}
 	if q.Query == "" {
 		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_query", "query is required"}

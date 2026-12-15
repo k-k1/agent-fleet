@@ -179,7 +179,8 @@ stay in #1763.
   no `{{gate.refs}}`. It does not touch the gate ledger, so the next tick may fire the same red once more.
   Changing the gate's query or fingerprint mode, or removing the gate, clears the ledger.
 - **Amendment to decision 10**: a gated schedule's prompt may use `{{gate.refs}}`, the matched item keys, at most
-  20, sorted. Each key must match `owner/repo#N` or `PROJ-123`; any other key is dropped. This is the only
+  20, sorted. Each key must match `owner/repo#N`, `PROJ-123`, or a GitLab or Gitea / Forgejo item's
+  `host/path#N` or `host/path!N` (#6297); any other key is dropped. This is the only
   variable that carries data, and the data is structured identifiers, never text a third party wrote. On an
   ungated schedule the token stays literal.
 - **Data model**: additive columns on `schedule` (`gate_kind`, `gate_spec` JSON, and the ledger: fired fingerprint,

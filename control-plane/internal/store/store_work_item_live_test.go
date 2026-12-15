@@ -815,3 +815,40 @@ func TestWorkItemLabelsAreOrderedApartFromTheTitle(t *testing.T) {
 		})
 	})
 }
+
+// #6297: a list refresh keeps a later live read of a forge's item, issue or merge request, but only
+// one of the same page: the host's previous connection can have left another server's item under
+// the same key, read a moment before the first refresh of the new one lands.
+func TestWorkItemForgeCarryOverIsPerPage(t *testing.T) {
+	eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+		for _, it := range []struct{ kind, key, path string }{
+			{"pr", "git.example/acme/web!7", "/acme/web/-/merge_requests/7"},
+			{"issue", "git.example/acme/web#7", "/acme/web/-/issues/7"},
+		} {
+			row := func(id, base string, at time.Time) WorkItem {
+				w := f.row(it.kind+id, "q1", it.kind, it.key, at)
+				w.Provider, w.URL, w.Checks, w.Mergeable = "gitlab", base+it.path, "", ""
+				return w
+			}
+			const old, cur = "https://git.example/old", "https://git.example/new"
+			live := func(base string) {
+				n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "gitlab", it.key, WorkItemLive{
+					URL: base + it.path, Title: "live", State: "done", Labels: "bug", KeepChecks: true, KeepMergeable: true}, t0.Add(2*time.Minute))
+				if err != nil || n != 1 {
+					t.Fatalf("%s: live write = %d rows, %v", it.kind, n, err)
+				}
+			}
+			f.replace("q1", row("a", old, t0))
+			live(old)
+			f.replace("q1", row("b", cur, t0.Add(time.Minute)))
+			if w := f.byQuery()["q1 "+it.key]; w.Title != "listed" || w.State != "open" || w.Labels != "" {
+				t.Errorf("%s: another server's live read was carried over: %+v", it.kind, w)
+			}
+			live(cur)
+			f.replace("q1", row("c", cur, t0.Add(time.Minute)))
+			if w := f.byQuery()["q1 "+it.key]; w.Title != "live" || w.State != "done" || w.Labels != "bug" {
+				t.Errorf("%s: the later live read was lost to the refresh: %+v", it.kind, w)
+			}
+		}
+	})
+}

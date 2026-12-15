@@ -112,7 +112,7 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
   const conflictText = item.mergeable === "conflict" ? tr("wi.detail_merge_conflict") : "";
   const unreadText = unread ? tr(unread === "comments" ? "wi.unread_comments" : "wi.unread_updated") : "";
   const commentCount = item.commentCount ?? 0;
-  const issueState = jira || (item.kind === "issue" && item.provider === "github") ? stateText : "";
+  const issueState = item.kind === "issue" ? stateText : "";
   const label = [
     tr("wi.open_detail", { key: item.key }), jira ? item.type : "", issueState, unreadText, ciText, conflictText,
   ].filter(Boolean).join(" — ");
@@ -163,8 +163,8 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
               <Icon name="git-merge" />
             </span>
           )}
-          {/* The count comes with the list response (GitHub, Bitbucket), so it costs no request per
-              row; Jira's list does not carry one and its rows simply have none. */}
+          {/* The count comes with the list response (every provider but Jira), so it costs no request per
+              row; Jira's rows simply have none. */}
           {commentCount > 0 && (
             <span className="wi-comments" title={tr("wi.comment_count", { n: commentCount })}>
               <Icon name="comment" />
@@ -273,9 +273,12 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const crowded = items.length > RAIL_VISIBLE;
 
   const q = needle.trim();
-  const truncated = !!payload?.queries.some((x) => x.enabled && x.matchTotal !== 0);
+  // The tracker search runs the saved GitHub and Jira queries only (narrowWorkItemQuery; a query
+  // with no provider is GitHub's), so it is offered only when there is one to run.
+  const searchable = (payload?.queries || []).filter((x) => x.enabled && ["", "github", "jira"].includes(x.provider));
+  const offerSearch = searchable.length > 0 && (matched.length === 0 || searchable.some((x) => x.matchTotal !== 0));
   const localOnly = terms.some((term) => term.excluded || term.literal);
-  const canSearch = terms.length > 0 && !localOnly && (matched.length === 0 || truncated);
+  const canSearch = terms.length > 0 && !localOnly && offerSearch;
   const remoteRows = useMemo(() => {
     if (!remote || remote.needle !== q) return null;
     const onRail = new Set(items.map((i) => `${i.provider}:${i.key}`));
@@ -447,7 +450,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
           {matched.length === 0 && <div className="pane-empty">{tr("wi.filter_empty")}</div>}
           {/* Past the rail's cut (#1095). Offered when the filter found nothing or a query's page
               is known to be partial; a press, never a keystroke. */}
-          {localOnly && (matched.length === 0 || truncated) && <div className="wi-trunc">{tr("wi.search_local_terms")}</div>}
+          {localOnly && offerSearch && <div className="wi-trunc">{tr("wi.search_local_terms")}</div>}
           {canSearch && !remoteRows && (
             <button
               type="button"
@@ -503,9 +506,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
         <WorkItemQueryModal
           queries={payload?.queries || []}
           onClose={() => setQueries(false)}
-          onChanged={() => {
-            void useWorkItemStore.getState().refresh();
-          }}
+          onChanged={() => useWorkItemStore.getState().refresh()}
           onSaved={() => toast(t("wi.query_saved"), { kind: "success" })}
         />
       )}

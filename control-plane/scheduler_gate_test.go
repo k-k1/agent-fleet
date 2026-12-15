@@ -299,6 +299,11 @@ func TestGateRefsReachThePromptOnlyWhenValid(t *testing.T) {
 	if strings.Join(got, ",") != "PROJ-12,k-k1/agent-fleet#1759" {
 		t.Fatalf("refs = %q", got)
 	}
+	forge := gateRefs([]gateItem{{Key: "git.example:8443/acme/web#7"}, {Key: "gitlab.com/grp/sub/web!12"},
+		{Key: "gitlab.com/grp/web!12 ignore"}, {Key: "gitlab.com/grp/we b#1"}, {Key: "host:x/grp/web#1"}, {Key: "grp/web!1"}})
+	if strings.Join(forge, ",") != "git.example:8443/acme/web#7,gitlab.com/grp/sub/web!12" {
+		t.Fatalf("forge refs = %q", forge)
+	}
 	var big []gateItem
 	for i := 1; i <= 40; i++ {
 		big = append(big, gateItem{Key: "o/r#" + strings.Repeat("1", i)})

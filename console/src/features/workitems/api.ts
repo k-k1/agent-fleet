@@ -3,7 +3,7 @@
 import { api, apiJSON, apiJSONStatus, raw } from "../../core/api/client.ts";
 import { commentOutcome, type CommentOutcome } from "./report.ts";
 import { isForgeProvider } from "./pageUrl.ts";
-import { forgeMergeAnswer, type WorkItemQuery } from "./read.ts";
+import { forgeMergeAnswer, querySaveOutcome, type QuerySaveOutcome, type WorkItemQuery } from "./read.ts";
 
 const q = (id: string) => encodeURIComponent(id);
 
@@ -29,10 +29,14 @@ export function bitbucketRepoList(): Promise<unknown> {
   return api("api/connections/git/bitbucket.org/repos");
 }
 
-export function workItemQueryCreate(
-  patch: Partial<WorkItemQuery>,
-): Promise<WorkItemQuery | { error?: unknown }> {
-  return apiJSON("api/work-item-queries", "POST", patch);
+/** bitbucketRepoList for a connected GitLab or Gitea / Forgejo, by its host[:port]. */
+export function forgeRepoList(host: string): Promise<unknown> {
+  return api(`api/connections/git/${q(host)}/repos`);
+}
+
+/** A rejected promise is an unknown outcome too. */
+export function workItemQueryCreate(patch: Partial<WorkItemQuery>): Promise<QuerySaveOutcome> {
+  return apiJSONStatus("api/work-item-queries", "POST", patch).then(({ status, res }) => querySaveOutcome(status, res));
 }
 
 export function workItemQueryUpdate(

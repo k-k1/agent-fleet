@@ -143,8 +143,8 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
 }
 
 /** One linked item. The row of the inbox cache is looked up at click time, as the mirror's ticket
- * links do: an item that is not cached opens as a reference stand-in. A forge item is never cached
- * and the Console cannot construct its page (the forge's base URL is the connection's), so the
+ * links do: an item that is not cached opens as a reference stand-in. The Console cannot
+ * construct a forge item's page (the forge's base URL is the connection's), so its
  * stand-in carries the page the Agent recorded, once it is shown to be that item's. */
 function WorkLinkChip({ link }: { link: SessionWorkLink }) {
   const tr = useT();

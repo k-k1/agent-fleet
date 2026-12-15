@@ -445,6 +445,19 @@ func TestWorkItemQueryValidation(t *testing.T) {
 	if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: "jira", Query: "assignee = currentUser()"}); aerr != nil {
 		t.Errorf("jira must be accepted since P1: %v", aerr)
 	}
+	// #6297: the two self-hosted forges are query providers, but not memo reference ones: a memo's
+	// key has no host.
+	for _, p := range []string{"gitlab", "gitea"} {
+		if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: p, Query: "git.example issues"}); aerr != nil {
+			t.Errorf("%s: %v", p, aerr)
+		}
+		if _, aerr := memoRefNormalize(memoRefWire{Provider: p, Key: "acme/web#1", URL: "https://git.example/acme/web/issues/1"}); aerr == nil {
+			t.Errorf("a memo reference to %s was accepted", p)
+		}
+	}
+	if _, aerr := memoRefNormalize(memoRefWire{Provider: "bitbucket", Key: "acme/web#1", URL: "https://bitbucket.org/acme/web/pull-requests/1"}); aerr != nil {
+		t.Error(aerr)
+	}
 	if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: "backlog", Query: "x"}); aerr == nil {
 		t.Error("an unknown provider must be refused rather than saved as a row that can never fetch")
 	}

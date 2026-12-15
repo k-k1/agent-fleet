@@ -185,6 +185,18 @@ describe("the project filter", () => {
     expect(of("host:github.example.com/acme/web").lanes.flatMap((l) => l.entries.map((e) => e.card.id))).toEqual(["session:own"]);
   });
 
+  // #6297: a forge item's key carries its host, and its repository is the one a copy is named by.
+  it("puts a forge's items in the project of that repository's working copies", () => {
+    const own = [{ name: "lab", provider: "gitlab", remote: "gitlab.com", remotePath: "grp/sub/web" }];
+    const lab = (key: string, kind: string) => row(key, { provider: "gitlab", kind });
+    const items = [lab("gitlab.com/grp/sub/web#1", "issue"), lab("gitlab.com/grp/sub/web!2", "pr")];
+    const of = (project?: string) => laneBoard([sess("in-lab", [], { repo: "lab" })], items, { ...all, repos: own, project });
+    expect(of().projects).toEqual([{ id: "host:gitlab.com/grp/sub/web", label: "gitlab.com/grp/sub/web" }]);
+    expect(of("host:gitlab.com/grp/sub/web").lanes.flatMap((l) => l.entries.map((e) => e.card.id)).sort()).toEqual([
+      "gitlab:gitlab.com/grp/sub/web!2", "gitlab:gitlab.com/grp/sub/web#1", "session:in-lab",
+    ]);
+  });
+
   it("tells apart two paths on another server that differ only in case", () => {
     const copy = (name: string, remotePath: string) => ({ name, provider: "git.example.com", remote: "git.example.com", remotePath });
     const own = [copy("a", "Team/App"), copy("b", "Team/app")];
@@ -253,6 +265,14 @@ describe("the project filter", () => {
 });
 
 describe("board links", () => {
+  it("links a forge's pull request to its own page only", () => {
+    const mr = { provider: "gitlab", key: "git.example/grp/web!5" };
+    const page = "https://git.example/lab/grp/web/-/merge_requests/5";
+    expect(boardPRURL({ ...mr, url: page })).toBe(page);
+    expect(boardPRURL({ ...mr, url: "https://git.example/lab/grp/web/-/merge_requests/6" })).toBeNull();
+    expect(boardPRURL({ ...mr, url: "https://evil.example/lab/grp/web/-/merge_requests/5" })).toBeNull();
+  });
+
   it("links a pull request only to a PR page of that pull request", () => {
     const pr = { provider: "github", key: "o/r#5" };
     expect(boardPRURL({ ...pr, url: "https://github.com/O/R/pull/5?x=1" })).toBe("https://github.com/O/R/pull/5");

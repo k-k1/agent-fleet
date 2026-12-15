@@ -759,7 +759,7 @@
   gap: 8px;
 }
 .wi-qform label,
-/* Provenance is a segmented control (three buttons), so it cannot be wrapped in a label. Only
+/* Provenance is a segmented control (several buttons), so it cannot be wrapped in a label. Only
    the heading-above-control stacking is kept aligned with label. */
 .wi-qform .wi-qfield {
   display: flex;
@@ -767,9 +767,13 @@
   gap: 3px;
   font-size: var(--fs-12);
 }
-/* "What to list" (Bitbucket, §80.23). The options are not exclusive, so checkboxes. The row uses
-   the same .ssm-check container as the other dialogs, with name and description on one line:
-   with only three of them, always showing every description is shorter than showing only the
+/* .ui-seg clips its overflow, and the five sources do not fit one line of a narrow phone. */
+.wi-qform .ui-seg {
+  flex-wrap: wrap;
+}
+/* "What to list" (Bitbucket §80.23, GitLab and Gitea / Forgejo). The options are not exclusive,
+   so checkboxes. The row uses the same .ssm-check container as the other dialogs, with name and
+   description on one line: with only a few of them, always showing every description is shorter than showing only the
    selected one, and the differences are readable before choosing. */
 .wi-qchecks {
   display: flex;

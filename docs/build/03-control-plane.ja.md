@@ -401,7 +401,7 @@ Workspace を起こさない。
     各 memo に載る。ホストされた `/mcp` の memo ツール（`add_memo`・`update_memo`）も同じ `reference` を同じ意味と同じ検証で受け取り、`held` で入る。参照を持つメッセージは `text` で、`body` が空でよいのは
     参照があるときだけ（画像だけは従来どおり）。保存は `memo.ref_provider`・`ref_key`・`ref_url` の 3 列で、無ければ `''`
     （移行 0138、Postgres は 0123）。
-  - *検証*（`400 memo_ref_invalid`）。3 つそろうか、3 つとも無いか。`provider` は小文字にし、作業項目が知るもの
+  - *検証*（`400 memo_ref_invalid`）。3 つそろうか、3 つとも無いか。`provider` は小文字にし、セッションを始められるもの
     （`github`・`jira`・`bitbucket`）だけ。`key` は `github`・`bitbucket` が `owner/repo#N`（小文字にする。`#N` だけは不可）、`jira` が
     `PROJ-12`（大文字にする）で、200 バイトまで。`url` は host のある http / https で、空白なし、2048 バイトまで。
     保存されるのは正規化した形。

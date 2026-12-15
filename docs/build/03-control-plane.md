@@ -512,8 +512,8 @@ Memos you accumulate and send to a session in one go (the tables are
     and the same validation, and enter `held`. A message that has a reference is a `text` message: its `body` may be empty only when a reference is set
     (images alone are as before). Storage is three columns, `memo.ref_provider`, `ref_key` and `ref_url`, with `''`
     for none (migrations 0138 and Postgres 0123).
-  - *Validation* (`400 memo_ref_invalid`). All three or none. `provider` is lower-cased and must be one the work items
-    know (`github`, `jira`, `bitbucket`). `key` is `owner/repo#N` for `github` and `bitbucket` (lower-cased, a bare `#N` is
+  - *Validation* (`400 memo_ref_invalid`). All three or none. `provider` is lower-cased and must be one a session
+    can be started from (`github`, `jira`, `bitbucket`). `key` is `owner/repo#N` for `github` and `bitbucket` (lower-cased, a bare `#N` is
     refused) and `PROJ-12` for `jira` (upper-cased), at most 200 bytes. `url` is http or https with a host, no
     whitespace, at most 2048 bytes. What is stored is the normalised form.
   - *State and provenance are the face's, as for any message* (§3): the Console enters `pending`, the token face

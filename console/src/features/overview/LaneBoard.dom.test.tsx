@@ -284,6 +284,15 @@ describe("the overview grouped by lane", () => {
     expect(useWorkItemModal.getState().detail?.reference).toBe(false);
   });
 
+  // The panel starts no session from a GitLab or Gitea / Forgejo item, so the card promises none.
+  it("offers no start on a forge's To do card, which still opens and links", async () => {
+    const page = "https://gitlab.com/grp/web/-/issues/1";
+    await render([], [row("gitlab.com/grp/web#1", { provider: "gitlab", url: page })]);
+    expect(cards()).toHaveLength(1);
+    expect(button(t("ovw.board.start"))).toBeUndefined();
+    expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe(page);
+  });
+
   it("shows no time when no fact has one", async () => {
     await render([sess("a", [link("o/r#1")])], []);
     expect(cards()).toHaveLength(1);
@@ -497,5 +506,22 @@ describe("a large lane view", () => {
     expect(host.textContent).toContain(t("ovw.board.empty_in_project", { project: "o/gone" }));
     await choose("");
     expect(drawn()).toHaveLength(1);
+  });
+});
+
+// #6297: a forge's key names its server by host only. The host's connection was replaced, and the
+// new server has an item of the same number.
+describe("a card of another server's forge item", () => {
+  const KEY = "git.example/acme/web#7";
+  const page = (base: string) => `https://git.example${base}/acme/web/-/issues/7`;
+
+  it("opens and links its own page, not the current server's", async () => {
+    const old = sess("s1", [link(KEY, { provider: "gitlab", url: page("/old"), title: "old item" })]);
+    await render([old], [row(KEY, { provider: "gitlab", url: page("/new"), title: "new item", repo: "git.example/acme/web" })]);
+    const card = cards().find((c) => c.textContent?.includes("session s1"))!;
+    expect(cards()).toHaveLength(2);
+    expect(card.querySelector<HTMLAnchorElement>(".ovw-head a")!.href).toBe(page("/old"));
+    await click(card.querySelector(".ovw-wtitle")!);
+    expect(useWorkItemModal.getState().detail).toMatchObject({ reference: true, item: { url: page("/old") } });
   });
 });
