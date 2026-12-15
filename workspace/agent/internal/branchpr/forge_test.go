@@ -85,6 +85,7 @@ func newForgeCache(t *testing.T, kind string, stub *forgeStub) *Cache {
 		Authorize: func(r *http.Request) { r.Header.Set("PRIVATE-TOKEN", "pat") }}
 	c := NewForge("forge.example:8443", func() (ForgeSite, error) { return site, nil })
 	c.Async = func(f func()) { f() }
+	c.keepFront = func() bool { return false } // the random choice, fixed: yield
 	return c
 }
 

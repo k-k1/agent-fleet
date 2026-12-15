@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strconv"
@@ -192,6 +193,13 @@ type entry struct {
 	// (or read directly) longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
+	// place, when set, is the key's place in the refresh order in the stead of tried / direct: a
+	// hold cut its follow-up reads (jobs, statuses, reviews), so it goes ahead of the keys read
+	// whole. Behind the head, it is set just before that refresh, which leaves the keys the
+	// refresh never reached in front, and kept while the key goes on being cut, so that the cut
+	// keys take turns. At the head, see Cache.keepFront. Cleared by the next direct read or
+	// failure.
+	place time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -200,6 +208,18 @@ type entry struct {
 	// answered at once but is not fresh, so the key is still read on its own: the other read may
 	// predate the link that asks, and what a link reads first is the state its changes are told from.
 	seeded bool
+}
+
+// turn is where the key stands in the refresh order: the key with the oldest turn is read first.
+// A read by Fetch or a watch since the last refresh counts as a turn.
+func (e *entry) turn() time.Time {
+	switch {
+	case !e.place.IsZero():
+		return e.place
+	case e.direct.After(e.tried):
+		return e.direct
+	}
+	return e.tried
 }
 
 func (e *entry) fresh(now time.Time, open time.Duration) bool {
@@ -230,6 +250,11 @@ type Cache struct {
 	Client   *http.Client
 	// Async runs the refresh. Tests set it to run inline.
 	Async func(func())
+	// keepFront answers, for a key or a follow-up read that was cut although it went first,
+	// whether it goes first once more (a wider window may hold it) or yields (it may fit no
+	// window). Random: any fixed rule falls into step with some repeating sequence of window
+	// sizes, and then something is never read. Tests replace it.
+	keepFront func() bool
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
 	// ctx goes on every request: it carries the deadline of a caller that waits (FetchSince).
@@ -265,6 +290,12 @@ func (c *Cache) watchedRecently(k Key) bool {
 	at, ok := c.watched[k]
 	return ok && time.Since(at) < watchedFor
 }
+
+func coinFlip() bool { return rand.IntN(2) == 0 }
+
+// byRefresh marks a refresh's context: only the refresh, one at a time, moves the follow-up order
+// a forge keeps (forge.go).
+type byRefresh struct{}
 
 // errUnauthorized marks a 401 from the API: the token was rejected.
 var errUnauthorized = errors.New("token rejected")
@@ -410,7 +441,7 @@ func (c *Cache) Holding(now time.Time) bool {
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {
 	// No caller waits on a row refresh: each request is bounded by the HTTP client's own timeout.
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), byRefresh{}, true)
 	var hold time.Duration
 	var why string // what put the hold on, for the log
 	defer func() {
@@ -439,28 +470,33 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Lock()
 		for _, e := range c.entries {
 			e.pr = nil
-			e.fetched, e.direct, e.retryAt = time.Time{}, time.Time{}, time.Time{}
+			e.fetched, e.direct, e.retryAt, e.place = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		}
 		c.mu.Unlock()
 		return
 	}
-	// The keys tried longest ago go first, a key never tried before all: a provider that holds the
-	// cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
+	// The oldest turn goes first (entry.turn), a key never tried before all: a provider that holds
+	// the cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
 	// still reaches the keys it cut off last time instead of rereading the same head of the list.
 	c.mu.Lock()
 	last := make(map[Key]time.Time, len(due))
 	for _, k := range due {
 		if e := c.entries[k]; e != nil {
-			// A key read by Fetch or a watch since its last refresh counts as tried then.
-			last[k] = e.tried
-			if e.direct.After(last[k]) {
-				last[k] = e.direct
-			}
+			last[k] = e.turn()
 		}
 	}
 	c.mu.Unlock()
 	due = append([]Key(nil), due...)
 	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
+	// head has the window from its start (Cache.keepFront). It is the head of the whole refresh,
+	// not of a batch or a repository, which may start with the window half spent.
+	var head Key
+	if len(due) > 0 {
+		head = due[0]
+	}
+	// Before every batch's own send time, so a key cut in a later batch still goes ahead of the
+	// keys an earlier one read whole.
+	before := time.Now().Add(-time.Nanosecond)
 	for len(due) > 0 {
 		n := min(len(due), c.batch)
 		batch := due[:n]
@@ -485,13 +521,33 @@ func (c *Cache) refresh(due []Key) {
 					switch {
 					case e == nil:
 					case part.done[k]:
+						place, turn := e.place, e.turn()
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
+						// Not when a newer read of the key or its PR answers it.
+						if part.cut[k] && e.fetched.Equal(started) {
+							switch {
+							case k != head:
+								if place.IsZero() {
+									place = before
+								}
+								e.place = place
+							case c.keepFront():
+								// Never zero, so a key never read at all still goes first.
+								if turn.IsZero() {
+									turn = time.Unix(0, 0)
+								}
+								e.place = turn
+							}
+						}
 					case part.failed[k]:
-						e.retryAt, e.tried = retry, started
+						e.retryAt, e.tried, e.place = retry, started, time.Time{}
 					}
 				}
 				c.mu.Unlock()
+				if part.keep != nil {
+					part.keep()
+				}
 			}
 			hold, why = wait, err.Error()
 			return
@@ -500,7 +556,7 @@ func (c *Cache) refresh(due []Key) {
 		retry := time.Now().Add(failBackoff)
 		for _, k := range batch {
 			if e := c.entries[k]; e != nil {
-				e.tried = started
+				e.tried, e.place = started, time.Time{}
 			}
 			if failed[k] {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
@@ -558,6 +614,7 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 	}
 	if !sent.Before(e.direct) {
 		e.pr, e.fetched, e.direct, e.seeded = pr, at, sent, false
+		e.place = time.Time{}
 	}
 	if pr == nil || pr.Number <= 0 {
 		return
