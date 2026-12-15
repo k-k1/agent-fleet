@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -511,10 +512,10 @@ func TestGitHubPanelChecksReadNeedsWholeElements(t *testing.T) {
 // slow Bitbucket cannot cost the whole panel. What was read by then comes back.
 func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
 	var base string
-	var slowHits int
+	var slowHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/p2" {
-			slowHits++
+			slowHits.Add(1)
 			time.Sleep(500 * time.Millisecond)
 			return
 		}
@@ -528,8 +529,8 @@ func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
 	start := time.Now()
 	first := []byte(`{"values":[{"state":"FAILED"}],"next":"` + base + `/p2"}`)
 	c, read := bitbucketReadStatuses("Bearer x", first)
-	if time.Since(start) > 400*time.Millisecond || slowHits != 1 {
-		t.Errorf("took %v with %d requests of the slow page, want it cut at the budget and not retried", time.Since(start), slowHits)
+	if time.Since(start) > 400*time.Millisecond || slowHits.Load() != 1 {
+		t.Errorf("took %v with %d requests of the slow page, want it cut at the budget and not retried", time.Since(start), slowHits.Load())
 	}
 	if !read || c.Failed != 1 || c.State != "failure" {
 		t.Errorf("read=%v counts=%+v, want the red of page one kept", read, c)

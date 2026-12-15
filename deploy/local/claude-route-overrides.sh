@@ -128,13 +128,32 @@ bundle_strings() {
     legacy_strings "$1"
     return
   fi
-  local inspector="${BUN_INSPECTOR:-$WORK/bun/node_modules/.bin/bun}" rc=0
-  if [ -z "${BUN_INSPECTOR:-}" ] && [ ! -x "$inspector" ]; then
-    # This decoder supports the AOT image format 5 used by Claude's Linux binary.
-    npm install --prefix "$WORK/bun" --no-audit --no-fund \
-      'bun@1.4.5-canary.20261205.1' >&2 || return 1
+  # Each Bun canary reads exactly one AOT image format ("this Bun reads format N; the image
+  # says M"), and claude's binary moved from format 5 to 6 in 2.1.347. A pinned override
+  # (BUN_INSPECTOR) is used alone; otherwise the decoders below are tried in turn, and only a
+  # format mismatch moves on to the next one. The names matched later are the same either way.
+  local inspector rc=0 v n=0
+  local -a decoders=('bun@1.4.5-canary.20261205.1' 'bun@1.4.5-canary.20261215.1')
+  if [ -n "${BUN_INSPECTOR:-}" ]; then
+    decoders=(override)
   fi
-  "$inspector" build --aot-stored-strings "$1" > "$WORK/aot.strings" 2> "$WORK/aot.err" || rc=$?
+  for v in "${decoders[@]}"; do
+    n=$((n + 1))
+    if [ "$v" = override ]; then
+      inspector="$BUN_INSPECTOR"
+    else
+      inspector="$WORK/bun$n/node_modules/.bin/bun"
+      if [ ! -x "$inspector" ]; then
+        npm install --prefix "$WORK/bun$n" --no-audit --no-fund "$v" >&2 || return 1
+      fi
+    fi
+    rc=0
+    "$inspector" build --aot-stored-strings "$1" > "$WORK/aot.strings" 2> "$WORK/aot.err" || rc=$?
+    if [ "$rc" -ne 0 ] && grep -q 'this Bun reads format' "$WORK/aot.err"; then
+      continue
+    fi
+    break
+  done
   if [ "$rc" -eq 0 ]; then
     tr '\0' '\n' < "$WORK/aot.strings"
   elif [ "$rc" -eq 2 ] && grep -Fxq 'the file holds no image' "$WORK/aot.err"; then
