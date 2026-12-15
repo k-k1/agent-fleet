@@ -264,8 +264,15 @@ func agentMemProposeEnv(tmp string, hook bool) []string {
 // and stderr apart. Whatever is left of the group when the command exits, or when ctx ends, is
 // killed, so nothing a hook put in the background outlives the request.
 func agentMemProposeRun(ctx context.Context, dir string, env []string, stdoutMax int, name string, args ...string) (stdout, stderr []byte, err error) {
+	stdout, stderr, _, _, err = agentMemProposeRunCut(ctx, dir, env, stdoutMax, name, args...)
+	return stdout, stderr, err
+}
+
+// agentMemProposeRunCut is agentMemProposeRun that also says whether stdout and stderr were cut at
+// their bounds: a cut can end in the middle of a path, which a scrub cannot recognise.
+func agentMemProposeRunCut(ctx context.Context, dir string, env []string, stdoutMax int, name string, args ...string) (stdout, stderr []byte, outCut, errCut bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = dir, env
@@ -275,7 +282,7 @@ func agentMemProposeRun(ctx context.Context, dir string, env []string, stdoutMax
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -291,7 +298,7 @@ func agentMemProposeRun(ctx context.Context, dir string, env []string, stdoutMax
 		// Only a cut patch is an error; a hook's chatter past the cap is just not all shown.
 		err = errors.New("the output is larger than allowed")
 	}
-	return o.Bytes(), e.Bytes(), err
+	return o.Bytes(), e.Bytes(), o.Cut(), e.Cut(), err
 }
 
 // agentMemCappedBuf keeps the first max bytes written to it and drops the rest, so a chatty
@@ -315,6 +322,12 @@ func (b *agentMemCappedBuf) Write(p []byte) (int, error) {
 	}
 	b.buf.Write(p)
 	return len(p), nil
+}
+
+func (b *agentMemCappedBuf) Cut() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cut
 }
 
 func (b *agentMemCappedBuf) Bytes() []byte {
@@ -357,40 +370,84 @@ func agentMemProposeHooks(ctx context.Context, root, tmp string) (hook, shown st
 	return hook, shown, true
 }
 
+// agentMemProposeScrubKeys is the order the scrub replaces paths in, and what each is shown as.
+// The files come first: a file must be replaced before a directory above it is. "hooklink" and
+// "hook" are the link's text and its target as read before the hook ran, the "-after" ones as read
+// again after it: a hook may repoint the link while it runs.
+var agentMemProposeScrubKeys = []struct{ key, label string }{
+	{"hook", "<hook>"}, {"hook-after", "<hook>"}, {"hooklink", "<hook>"}, {"hooklink-after", "<hook>"},
+	{"clone", "<clone>"}, {"tmp", "<tmp>"}, {"hooks", "<hooks>"}, {"root", "<root>"}, {"home", "<home>"},
+}
+
 // agentMemProposeScrub takes the local paths out of what the answer carries: the script a linked
 // hook file points at, the throwaway directory, the working copy, the hook's directory and the
 // home directory.
 func agentMemProposeScrub(s string, paths map[string]string) string {
-	// "hook" goes first: it names a file, so it must be replaced before a directory above it is.
-	for _, k := range []string{"hook", "hooklink", "clone", "tmp", "hooks", "root", "home"} {
-		p := paths[k]
+	for _, k := range agentMemProposeScrubKeys {
+		p := paths[k.key]
 		if p == "" || p == "/" {
 			continue
 		}
-		label := "<" + k + ">"
-		if k == "hooklink" {
-			label = "<hook>"
-		}
 		// A hook that prints realpath "$0" shows the path with its links resolved.
 		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
-			s = strings.ReplaceAll(s, real, label)
+			s = strings.ReplaceAll(s, real, k.label)
 		}
-		s = strings.ReplaceAll(s, p, label)
+		s = strings.ReplaceAll(s, p, k.label)
 	}
 	return s
 }
 
+// agentMemProposeScrubCutTail is agentMemProposeScrub for an output that was cut at its bound,
+// which can end in the middle of a path: the leading directories of such a path are not a match
+// for the whole path and would stay. The longest tail of s that begins a scrubbed path (two bytes
+// at least, so a lone "/" is left) is shown as that path's label. Run after the scrub of whole
+// paths, so what is left of a nested path is its label and the cut remainder.
+func agentMemProposeScrubCutTail(s string, paths map[string]string) string {
+	best, label := 0, ""
+	for _, k := range agentMemProposeScrubKeys {
+		p := paths[k.key]
+		if p == "" || p == "/" {
+			continue
+		}
+		cands := []string{p}
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
+			cands = append(cands, real)
+		}
+		for _, c := range cands {
+			// A tail that is the whole path was replaced already, so only proper prefixes count.
+			for n := min(len(c)-1, len(s)); n > best && n >= 2; n-- {
+				if strings.HasSuffix(s, c[:n]) {
+					best, label = n, k.label
+					break
+				}
+			}
+		}
+	}
+	if best == 0 {
+		return s
+	}
+	return s[:len(s)-best] + label
+}
+
 // agentMemProposeShowOutput is what the answer carries of a failed hook's output: its stdout and
-// stderr with the local paths taken out, or nothing when the secret scan flags it.
-func agentMemProposeShowOutput(paths map[string]string, stdout, stderr []byte) string {
-	s := strings.TrimRight(string(stdout), "\n")
-	if t := strings.TrimRight(string(stderr), "\n"); t != "" {
+// stderr with the local paths taken out, or nothing when the secret scan flags it. stdoutCut and
+// stderrCut say that the output was cut at its bound; each is scrubbed on its own, before the two
+// are joined, so the cut one still ends where it was cut.
+func agentMemProposeShowOutput(paths map[string]string, stdout, stderr []byte, stdoutCut, stderrCut bool) string {
+	scrub := func(b []byte, cut bool) string {
+		s := agentMemProposeScrub(strings.TrimRight(string(b), "\n"), paths)
+		if cut {
+			s = agentMemProposeScrubCutTail(s, paths)
+		}
+		return s
+	}
+	s := scrub(stdout, stdoutCut)
+	if t := scrub(stderr, stderrCut); t != "" {
 		if s != "" {
 			s += "\n"
 		}
 		s += t
 	}
-	s = agentMemProposeScrub(s, paths)
 	if len(agentMemScanText("hook output", s)) > 0 {
 		return "(withheld: the secret scan flags something in the hook's output)"
 	}
@@ -518,16 +575,20 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 	// pre-commit may itself be a link to a script anywhere, which the hook's directory does not
 	// cover. The script is resolved now, before the hook runs, so a link switched while it runs
 	// (a "current" release link) cannot leave the path it printed unscrubbed; the link's own
-	// target ("hooklink") is what `readlink "$0"` prints and is resolved again by the scrub.
-	if link, err := os.Readlink(hook); err == nil {
-		if !filepath.IsAbs(link) {
-			link = hooksDir + "/" + link
-		}
-		paths["hooklink"] = link
-		if target, err := filepath.EvalSymlinks(hook); err == nil {
-			paths["hook"] = target
+	// target ("hooklink") is what `readlink "$0"` prints and is resolved again by the scrub. The
+	// same is read again after the hook, for a hook that repoints pre-commit itself.
+	linkPaths := func(suffix string) {
+		if link, err := os.Readlink(hook); err == nil {
+			if !filepath.IsAbs(link) {
+				link = hooksDir + "/" + link
+			}
+			paths["hooklink"+suffix] = link
+			if target, err := filepath.EvalSymlinks(hook); err == nil {
+				paths["hook"+suffix] = target
+			}
 		}
 	}
+	linkPaths("")
 	st, err := os.Stat(hook)
 	switch {
 	case err != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)), err == nil && !st.Mode().IsRegular():
@@ -545,9 +606,10 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 	defer hcancel()
 	hargs := append(append([]string{}, quiet...), "--git-dir="+filepath.Join(clone, ".git"), "--work-tree="+clone)
 	hargs[1] = "core.hooksPath=" + hooksDir
-	stdout, stderr, err := agentMemProposeRun(hctx, clone, agentMemProposeEnv(tmp, true), agentMemProposeOutputMax, "git",
+	stdout, stderr, outCut, errCut, err := agentMemProposeRunCut(hctx, clone, agentMemProposeEnv(tmp, true), agentMemProposeOutputMax, "git",
 		append(hargs, "hook", "run", "pre-commit")...)
 	pc.Ran = true
+	linkPaths("-after")
 	var ee *exec.ExitError
 	switch {
 	case err == nil:
@@ -561,7 +623,7 @@ func agentMemProposePatch(ctx context.Context, root, gitDir, commit, file string
 		pc.Note = "the hook could not be run: " + agentMemProposeScrub(err.Error(), paths)
 	}
 	if !pc.Passed {
-		pc.Output = agentMemProposeShowOutput(paths, stdout, stderr)
+		pc.Output = agentMemProposeShowOutput(paths, stdout, stderr, outCut, errCut)
 	}
 	// What the hook checked must be what is answered. A hook that rewrites the staged change (a
 	// formatter) leaves another change, which no scan has seen: the answer keeps the patch that was
