@@ -23,7 +23,7 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
 import { forgePageBase } from "./pageUrl.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
@@ -171,7 +171,7 @@ export function WorkItemModalHost() {
         // device learned in between survives, and a forgotten entry stays forgotten.
         onRemember={(scope, repo) => setSetting("workItemRepoMap", withRepoEntry(getSettings().workItemRepoMap, scope, repo))}
         onForget={(scope) => setSetting("workItemRepoMap", withRepoEntry(getSettings().workItemRepoMap, scope, ""))}
-        started={sessionsOnItem(ledger, sessions, item.provider, item.key)}
+        started={startedOnServer(sessionsOnItem(ledger, sessions, item.provider, item.key), item)}
         onClose={close}
         onPick={(target, inPlace, reviewBranch, resolved) => pickTarget(resolved, target, inPlace, reviewBranch)}
         onStartHub={(resolved) => toStartHub(resolved)}

@@ -20,6 +20,7 @@ const bitbucketRepoList = vi.fn();
 const forgeRepoList = vi.fn();
 const workItemDetail = vi.fn();
 const workItemSearch = vi.fn();
+const workItemQueryDelete = vi.fn();
 const workItemMerge = vi.fn();
 vi.mock("./api.ts", () => ({
   workItemMerge: (...a: unknown[]) => workItemMerge(...a),
@@ -29,7 +30,7 @@ vi.mock("./api.ts", () => ({
   workItemRefresh: (...a: unknown[]) => workItemRefresh(...a),
   workItemQueryCreate: (...a: unknown[]) => workItemQueryCreate(...a),
   workItemQueryUpdate: vi.fn(),
-  workItemQueryDelete: vi.fn(),
+  workItemQueryDelete: (...a: unknown[]) => workItemQueryDelete(...a),
   workItemSessionCreate: vi.fn(),
   workItemSessionDelete: vi.fn(),
   bitbucketRepoList: (...a: unknown[]) => bitbucketRepoList(...a),
@@ -1273,9 +1274,12 @@ describe("WorkItemsSection", () => {
       expect(sent()).toEqual([review]);
     });
 
-    it("waits for the list when an answer was lost, and keeps the query that had been saved", async () => {
+    it.each([
+      ["the network", () => Promise.reject(new Error("network"))],
+      ["a gateway", () => Promise.resolve({ error: { code: "http_504", message: "504" } })],
+    ])("waits for the list when %s lost the answer, and keeps the query that had been saved", async (_, lost) => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
-      workItemQueryCreate.mockResolvedValueOnce({ error: { message: "refused" } }).mockRejectedValueOnce(new Error("network"));
+      workItemQueryCreate.mockResolvedValueOnce({ error: { message: "refused" } }).mockImplementationOnce(lost);
       let answer: (v: unknown) => void = () => {};
       workItemList.mockReturnValue(new Promise((r) => (answer = r)));
       await press(modal);
@@ -1285,6 +1289,22 @@ describe("WorkItemsSection", () => {
       workItemQueryCreate.mockClear();
       await press(modal);
       expect(sent()).toEqual([mine]);
+    });
+
+    it("saves again one deleted since, though the list still shows it", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockResolvedValueOnce({ error: { message: "refused" } });
+      workItemList.mockResolvedValue(listed(saved("n1", mine)));
+      await press(modal);
+      workItemList.mockReturnValue(new Promise(() => {}));
+      workItemQueryDelete.mockResolvedValue({ ok: true });
+      const row = [...modal.querySelectorAll(".wi-qrow")].find((r) => r.textContent?.includes(mine))!;
+      await act(async () => [...row.querySelectorAll<HTMLButtonElement>("button")].pop()!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("common.delete"))!.click());
+      expect(workItemQueryDelete).toHaveBeenCalledWith("n1");
+      workItemQueryCreate.mockClear();
+      await press(modal);
+      expect(sent()).toEqual([mine, review]);
     });
 
     it("does not take a query that was there before, switched off, for one it saved", async () => {

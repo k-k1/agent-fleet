@@ -343,4 +343,16 @@ describe("linking a session to a forge item whose answer cannot be placed", () =
     expect(document.querySelector<HTMLAnchorElement>(".wi-dopen")?.href).toBe(forgeItem.url);
     expect(document.body.textContent).not.toContain("Other");
   });
+
+  // The link is removed by the item's key alone, so from here it would go from the other server's.
+  it("shows no session linked to another server's item of the same key, nor a way to unlink it", async () => {
+    const at = (base: string) => ({ provider: "gitlab", key: forgeItem.key, role: "working" as const, url: `https://git.example/${base}/grp/proj/-/issues/3` });
+    useSessionsStore.setState({
+      sessions: [session("sold", { links: [at("team-b")] }), session("snow", { links: [at("team-a")] })] as Session[],
+    });
+    await open(forgeItem);
+    expect(rowTexts()).toHaveLength(1);
+    expect(rowTexts()[0]).toContain("snow");
+    expect(document.querySelectorAll(".wi-dunlink")).toHaveLength(1);
+  });
 });

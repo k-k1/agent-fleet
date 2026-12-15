@@ -1110,6 +1110,13 @@ export function reportSessions(started: WorkItemSessionRef[], item: Pick<WorkIte
   return base ? started.filter((s) => s.server === base) : [];
 }
 
+/** `started` without the sessions whose link names another server than the item's page: theirs is
+ * another item of the same key, and removing the link from this one would remove it there. */
+export function startedOnServer(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
+  const base = forgePageBase(item.provider, item.key, item.url);
+  return base ? started.filter((s) => !s.server || s.server === base) : started;
+}
+
 /** The roles a person can give a link (#6060). `started` is a launch's record and `created` the
  * pull request flow's, so neither is offered by hand. */
 export const HAND_LINK_ROLES = ["working", "reviewing", "watching"] as const;

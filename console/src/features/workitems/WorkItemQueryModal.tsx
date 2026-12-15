@@ -12,7 +12,7 @@ import { Button, IconButton } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
-import { api, errText } from "../../core/api/client.ts";
+import { api, errText, isTransientErr } from "../../core/api/client.ts";
 import { forgeConns } from "../settings/connect/ForgeCards.tsx";
 import { useReposStore } from "../repos/store.ts";
 import { setSetting, useSettings } from "../../lib/settings.ts";
@@ -306,8 +306,11 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         if (!res) {
           failed = t("wi.query_save_failed");
           unknown = true;
-        } else if (typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
-        else at.saved.add(savedKey(provider, q));
+        } else if (typeof res === "object" && "error" in res && res.error) {
+          failed = errText(res.error) || t("wi.query_save_failed");
+          // A 5xx can come from a gateway that lost the answer to a saved query.
+          unknown ||= isTransientErr(res);
+        } else at.saved.add(savedKey(provider, q));
       }
       if (failed) {
         toast(failed, { kind: "warn" });
@@ -355,7 +358,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         toast(t("common.delete_failed"), { kind: "warn" });
         return;
       }
+      // Not saved any more, though the list may still show it until it is read again.
       attempt.current?.saved.delete(savedKey(q.provider, q.query));
+      attempt.current?.before.add(q.id);
       onChanged();
     } catch {
       toast(t("common.delete_failed"), { kind: "warn" });

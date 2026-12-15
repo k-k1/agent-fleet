@@ -390,6 +390,42 @@ func TestForgeListFollowsNoRedirect(t *testing.T) {
 	}
 }
 
+// A GitHub token renewed by one query is written into the store the refresh holds (AdoptGitHub), while
+// the forge queries look their connection up.
+func TestForgeListSharesNoMapWithATokenRenewal(t *testing.T) {
+	forgeServer(t, "gitea", "git.example", "https://git.example", "fp", answerList("[]", ""))
+	old := forgeListConn
+	t.Cleanup(func() { forgeListConn = old })
+	s := bbTokenStore()
+	s.Git["git.example"] = secrets.GitEntry{Kind: "gitea"}
+	renewed := make(chan struct{})
+	forgeListConn = func(got *secrets.Data, h string) (gitx.ForgeConn, error) {
+		<-renewed
+		if _, ok := got.Git["git.example"]; !ok {
+			t.Error("the connection is missing")
+		}
+		if _, ok := got.Git["github.com"]; ok {
+			t.Error("the renewal was written into the map the forge query reads")
+		}
+		return forgeConnFor(h)
+	}
+	var once sync.Once
+	st := newBBStatusStub(t)
+	st.set(func() {
+		st.overrideList = func(http.ResponseWriter, string, int) bool {
+			once.Do(func() { s.AdoptGitHub(secrets.GitEntry{Token: "renewed"}); close(renewed) })
+			return false
+		}
+	})
+	_, errs, _ := fetchWorkItems(context.Background(), s, []workItemQueryIn{
+		{ID: "f", Provider: "gitea", Query: "git.example issues"},
+		{ID: "b", Provider: "bitbucket", Query: "acme/web"},
+	})
+	if len(errs) != 0 {
+		t.Errorf("errs = %v", errs)
+	}
+}
+
 // A forge that does not answer must cost the other providers no time of the refresh, wherever its
 // query stands.
 func TestForgeListDoesNotHoldUpOtherProviders(t *testing.T) {

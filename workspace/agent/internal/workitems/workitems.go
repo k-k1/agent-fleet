@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -192,10 +193,12 @@ func fetchWorkItems(ctx context.Context, s *secrets.Data, queries []workItemQuer
 	seq := bitbucketNextRefresh()
 	listLimited := false
 	results := make([]workItemQueryResult, len(queries))
+	// A copy: a GitHub token renewed below is written into s.Git (AdoptGitHub).
+	forgeStore := &secrets.Data{Git: maps.Clone(s.Git)}
 	var forges sync.WaitGroup
 	for i, q := range queries {
 		if session.IsForgeLinkProvider(strings.TrimSpace(q.Provider)) {
-			forges.Go(func() { results[i] = runWorkItemQuery(ctx, s, q, nil) })
+			forges.Go(func() { results[i] = runWorkItemQuery(ctx, forgeStore, q, nil) })
 		}
 	}
 	// The other providers' rows sit in one slice while they are enriched, so nothing here waits for
