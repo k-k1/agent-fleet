@@ -3,6 +3,7 @@ package workitems
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -26,6 +27,12 @@ func asLogin(login string) {
 	}
 }
 
+// The list calls take their connection from the store the refresh has read; here that is the one
+// forgeServer installed.
+func init() {
+	forgeListConn = func(_ *secrets.Data, h string) (gitx.ForgeConn, error) { return forgeConnFor(h) }
+}
+
 func listOne(provider, query string) ([]workItemOut, []workItemErrOut, []workItemTruncOut) {
 	return fetchWorkItems(context.Background(), &secrets.Data{}, []workItemQueryIn{{ID: "q1", Provider: provider, Query: query}})
 }
@@ -44,9 +51,7 @@ func TestForgeListGitLabRows(t *testing.T) {
 	body := `[
 	 {"iid":3,"title":"Fix login","description":"secret body","state":"opened","draft":true,"updated_at":"2026-12-01T09:00:00.5+09:00","user_notes_count":4,
 	  "labels":["bug"],"assignees":[{"username":"ann"},{"username":"bob"}],"references":{"full":"grp/sub/web!3"},"web_url":"https://evil.example/x"},
-	 {"iid":4,"title":"Second","state":"opened","updated_at":"2026-12-01T00:00:00Z","labels":[],"assignees":[],"references":{"full":"grp/api!4"}},
-	 {"iid":5,"title":"No reference","state":"opened"},
-	 {"iid":6,"title":"An issue","state":"opened","references":{"full":"grp/api#6"}}]`
+	 {"iid":4,"title":"Second","state":"opened","updated_at":"2026-12-01T00:00:00Z","labels":[],"assignees":[],"references":{"full":"grp/api!4"}}]`
 	hits := forgeServer(t, "gitlab", "git.example:8443", "https://git.example:8443/gitlab", "fp", answerList(body, "60"))
 	asLogin("ann")
 	rows, errs, truncs := listOne("gitlab", "Git.Example:8443 merge_requests?scope=all&reviewer_username=@me")
@@ -207,14 +212,17 @@ func TestForgeListErrorsSayWhatToDoAndForwardNoBody(t *testing.T) {
 		{"gitlab", "git.example issues", 401, `secret echo`, "re-connect"},
 		{"gitlab", "git.example issues", 429, `secret echo`, "rate limit"},
 		{"gitlab", "git.example issues", 500, `secret echo`, "answered 500"},
-		{"gitlab", "git.example issues?scope=all", 400, `{"error":"secret echo"}`, "scope=assigned_to_me"},
+		{"gitlab", "gitlab.com issues?scope=all", 400, `{"error":"secret echo"}`, "scope=assigned_to_me"},
+		{"gitlab", "gitlab.com issues?scope=all&state=open", 400, `{"error":"state does not have a valid value"}`, `the value of "state"`},
+		{"gitlab", "git.example issues?scope=all", 400, `{"error":"secret echo"}`, "check the values"},
 		{"gitea", "git.example pulls", 403, `secret echo`, "read:issue"},
 		{"gitea", "git.example issues?since=x", 422, `secret echo`, "check the values"},
 		{"gitea", "git.example/a/b issues?assigned_by=zz", 404, `secret echo`, "no user the filters name"},
 		{"gitea", "git.example issues", 200, `<html>secret echo`, "unreadable list"},
 		{"gitea", "git.example issues", 200, `[{"state":"open"}]`, "unreadable list"},
 	} {
-		forgeServer(t, tc.kind, "git.example", "https://git.example", "fp", func(w http.ResponseWriter, _ forgeHit) {
+		host := tc.query[:strings.IndexAny(tc.query, "/ ")]
+		forgeServer(t, tc.kind, host, "https://"+host, "fp", func(w http.ResponseWriter, _ forgeHit) {
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		})
@@ -258,27 +266,18 @@ func TestForgeListQueriesRunAtOnce(t *testing.T) {
 	}
 }
 
-// A row the query does not ask for is not a match, whatever dropped the condition: a proxy, a
-// lagging search index, a server of another version.
-func TestForgeListKeepsOnlyWhatTheQueryAsksFor(t *testing.T) {
+// A forge's search index can lag behind a close, so a row in another state is left out.
+func TestForgeListLeavesOutAnotherState(t *testing.T) {
 	gitea := `[{"number":1,"title":"a","state":"open","repository":{"full_name":"acme/web"}},
-	 {"number":2,"title":"closed","state":"closed","repository":{"full_name":"acme/web"}},
-	 {"number":3,"title":"pull","state":"open","pull_request":{"merged":false},"repository":{"full_name":"acme/web"}},
-	 {"number":4,"title":"elsewhere","state":"open","repository":{"full_name":"acme/api"}}]`
-	gitlab := `[{"iid":1,"title":"a","state":"opened","references":{"full":"Acme/web#1"}},
-	 {"iid":2,"title":"closed","state":"closed","references":{"full":"acme/web#2"}},
-	 {"iid":3,"title":"mr","state":"opened","references":{"full":"acme/web!3"}},
-	 {"iid":5,"title":"locked","state":"locked","references":{"full":"acme/web!5"}},
-	 {"iid":4,"title":"elsewhere","state":"opened","references":{"full":"acme/api#4"}}]`
+	 {"number":2,"title":"closed","state":"closed","repository":{"full_name":"acme/web"}}]`
+	gitlab := `[{"iid":1,"title":"a","state":"opened","references":{"full":"Acme/web!1"}},
+	 {"iid":5,"title":"locked","state":"locked","references":{"full":"acme/web!5"}}]`
 	for _, tc := range []struct{ provider, body, query, want string }{
 		{"gitea", gitea, "issues", "a"},
 		{"gitea", gitea, "issues?state=closed", "closed"},
 		{"gitea", gitea, "issues?state=all", "a,closed"},
-		{"gitea", gitea, "pulls", "pull"},
-		{"gitlab", gitlab, "issues", "a"},
-		{"gitlab", gitlab, "issues?state=all", "a,closed"},
-		{"gitlab", gitlab, "merge_requests", "mr"},
-		{"gitlab", gitlab, "merge_requests?state=all", "mr,locked"},
+		{"gitlab", gitlab, "merge_requests", "a"},
+		{"gitlab", gitlab, "merge_requests?state=all", "a,locked"},
 	} {
 		t.Run(tc.provider+" "+tc.query, func(t *testing.T) {
 			forgeServer(t, tc.provider, "git.example", "https://git.example", "fp", answerList(tc.body, ""))
@@ -291,6 +290,48 @@ func TestForgeListKeepsOnlyWhatTheQueryAsksFor(t *testing.T) {
 				t.Errorf("rows = %v, want %s (errs %v)", got, tc.want, errs)
 			}
 		})
+	}
+}
+
+// One entry that is no match of the query makes the whole list an error: a success replaces the
+// cached rows, and the row that could not be read would go missing without a word.
+func TestForgeListWithAnEntryThatDoesNotFitIsAnError(t *testing.T) {
+	good := map[string]string{
+		"gitlab": `{"iid":1,"title":"a","state":"opened","references":{"full":"acme/web#1"}}`,
+		"gitea":  `{"number":1,"title":"a","state":"open","repository":{"full_name":"acme/web"}}`,
+	}
+	for _, tc := range []struct{ provider, name, entry string }{
+		{"gitlab", "no reference", `{"iid":2,"title":"x","state":"opened"}`},
+		{"gitlab", "other kind", `{"iid":2,"title":"x","state":"opened","references":{"full":"acme/web!2"}}`},
+		{"gitlab", "other repository", `{"iid":2,"title":"x","state":"opened","references":{"full":"acme/api#2"}}`},
+		{"gitlab", "unknown state", `{"iid":2,"title":"x","state":"?","references":{"full":"acme/web#2"}}`},
+		{"gitea", "no repository", `{"number":2,"title":"x","state":"open"}`},
+		{"gitea", "other kind", `{"number":2,"title":"x","state":"open","pull_request":{"merged":false},"repository":{"full_name":"acme/web"}}`},
+		{"gitea", "other repository", `{"number":2,"title":"x","state":"open","repository":{"full_name":"acme/api"}}`},
+		{"gitea", "unknown state", `{"number":2,"title":"x","repository":{"full_name":"acme/web"}}`},
+	} {
+		forgeServer(t, tc.provider, "git.example", "https://git.example", "fp", answerList("["+good[tc.provider]+","+tc.entry+"]", ""))
+		if rows, errs, _ := listOne(tc.provider, "git.example/acme/web issues"); len(rows) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Message, "unreadable list") {
+			t.Errorf("%s, %s: rows=%v errs=%v", tc.provider, tc.name, rows, errs)
+		}
+	}
+}
+
+// The connection comes from the store the refresh read at its start. A second read could wait on the
+// store's lock with no deadline, and the other providers' rows with it.
+func TestForgeListReadsNoStoreOfItsOwn(t *testing.T) {
+	hits := forgeServer(t, "gitea", "git.example", "https://git.example", "fp", answerList("[]", ""))
+	old := forgeListConn
+	t.Cleanup(func() { forgeListConn = old })
+	forgeListConn = gitx.ForgeConnFrom
+	forgeConnFor = func(string) (gitx.ForgeConn, error) {
+		t.Error("the list read the store again")
+		return gitx.ForgeConn{}, errors.New("locked")
+	}
+	s := &secrets.Data{Git: map[string]secrets.GitEntry{"git.example": {Kind: "gitea", BaseURL: "http://127.0.0.1:1", Token: "t"}}}
+	_, errs, _ := fetchWorkItems(context.Background(), s, []workItemQueryIn{{ID: "q1", Provider: "gitea", Query: "git.example issues"}})
+	if len(errs) != 1 || strings.Contains(errs[0].Message, "connected") || len(hits()) != 0 {
+		t.Errorf("errs = %v", errs)
 	}
 }
 
@@ -312,7 +353,11 @@ func TestForgeListGiteaNamesAreExactAndMilestonesHaveIDs(t *testing.T) {
 	for q, ok := range map[string]bool{
 		"git.example/acme/web issues?milestones=42":    true,
 		"git.example/acme/web issues?milestones=v1":    true,
+		"git.example/acme/web issues?milestones=042":   true, // read as a number
 		"git.example/acme/web issues?milestones=43":    false,
+		"git.example issues?labels=%20bug":             true, // the search trims the filter
+		"git.example issues?milestones=%20v1":          true,
+		"git.example/acme/web issues?labels=%20bug":    false,
 		"git.example issues?milestones=42":             false, // the search takes names only
 		"git.example/acme/web issues?labels=other,bug": true,
 		"git.example/acme/web issues?labels=BUG":       false,

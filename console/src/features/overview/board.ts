@@ -252,7 +252,8 @@ const onCard = (pr: BoardPR): boolean => isOpenPR(pr) || pr.state === "merged";
 export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] {
   const entries = new Map<string, Entry>();
   // A GitLab or Gitea / Forgejo key names its server by host only. The server the inbox read last
-  // has the plain id; an item known to be of another one (a link made, or a row left, under the
+  // has the plain id (with no row, the first by name of those the links name, whatever the
+  // sessions' order); an item known to be of another one (a link made, or a row left, under the
   // host's previous connection) is a card of its own.
   const serverOf = new Map<string, { at: number; base: string }>();
   for (const row of items) {
@@ -260,6 +261,12 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
     const id = itemId(row.provider, row.key);
     const cur = serverOf.get(id);
     if (base && (!cur || rowAt(row) > cur.at)) serverOf.set(id, { at: rowAt(row), base });
+  }
+  for (const link of sessions.flatMap((s) => s.links ?? [])) {
+    const base = forgePageBase(link.provider, link.key, link.url || "");
+    const id = itemId(link.provider, link.key);
+    const cur = serverOf.get(id);
+    if (base && (!cur || (cur.at < 0 && base < cur.base))) serverOf.set(id, { at: -1, base });
   }
   const entry = (provider: string, key: string, url: string): Entry => {
     const plain = itemId(provider, key);

@@ -196,7 +196,10 @@ export function boardItemURL(card: BoardCard, items: WorkItem[]): string | null 
   if (card.type === "session") return null;
   if (card.type === "pr") return boardPRURL(card);
   const url = card.item ? card.item.url : resolveWorkItemRef({ provider: card.provider, key: card.key }, items).item.url;
-  return workItemPageURL(card.provider, card.key, url) || null;
+  // A GitLab or Gitea / Forgejo row of the same key can be another server's item. The link's own
+  // page is checked against the key, and is the only thing that names the server.
+  const linked = card.item ? "" : forgeItemPageURL(card.provider, card.key, card.url);
+  return linked || workItemPageURL(card.provider, card.key, url) || null;
 }
 
 /** "hh:mm" for today, with the date for any other day: a stale fact must not read as this

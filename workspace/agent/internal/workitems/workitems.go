@@ -289,7 +289,7 @@ func fetchWorkItemQuery(ctx context.Context, s *secrets.Data, q workItemQueryIn,
 		rows, err := bitbucketSearchWorkItems(s, q.ID, query, bitbucketListLimited)
 		return rows, 0, err
 	case session.LinkGitLab, session.LinkGitea:
-		return forgeListWorkItems(ctx, strings.TrimSpace(q.Provider), q.ID, query)
+		return forgeListWorkItems(ctx, s, strings.TrimSpace(q.Provider), q.ID, query)
 	default:
 		return nil, 0, fmt.Errorf("unsupported provider: %s", q.Provider)
 	}

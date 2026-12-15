@@ -778,6 +778,43 @@ describe("WorkItemsSection", () => {
     expect(host.querySelector(".wi-remote")).toBeNull();
   });
 
+  it("offers the tracker search only when a saved query can be searched", async () => {
+    const forge = { ...query, id: "q2", provider: "gitlab", query: "gitlab.com issues", matchTotal: 90 };
+    const show = async (...queries: object[]) => {
+      workItemList.mockResolvedValue({ items: jiraRows(41), queries, sessions: [], fetchedAt: query.fetchedAt, running: true });
+      await act(async () => useWorkItemStore.getState().refresh());
+    };
+    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge], sessions: [], fetchedAt: query.fetchedAt, running: true });
+    await render();
+    const input = host.querySelector<HTMLInputElement>(".wi-filter input")!;
+    await act(async () => typeInto(input, "1028"));
+    const search = () => host.querySelector(".wi-search") !== null;
+    expect([rows(), search()]).toEqual([0, false]);
+    await show(forge, { ...query, enabled: false });
+    expect(search()).toBe(false);
+    await show(forge, query);
+    expect(search()).toBe(true);
+  });
+
+  // #6297: a forge's key names its server by host only, so both rows have one key and kind.
+  it("starts the panel over for the same key on another server, and drops the read in flight", async () => {
+    const of = (base: string) =>
+      item({ id: base, provider: "gitlab", kind: "issue", key: "git.example/a/b#7", title: `listed${base}`, labelColors: {}, url: `https://git.example${base}/a/b/-/issues/7` });
+    workItemList.mockResolvedValue({ items: [of("/old"), of("/new")], queries: [query], sessions: [], fetchedAt: "", running: true });
+    await render();
+    expect(rows()).toBe(2);
+    const answers: ((v: unknown) => void)[] = [];
+    workItemDetail.mockImplementation(() => new Promise((r) => answers.push(r)));
+    await act(async () => useWorkItemModal.getState().openDetail(of("/old") as never));
+    await act(async () => useWorkItemModal.getState().openDetail(of("/new") as never));
+    expect(answers).toHaveLength(2);
+    const live = (base: string) => ({ ...of(base), title: `live${base}`, queryId: undefined });
+    await act(async () => answers[0](live("/old")));
+    expect(document.querySelector(".wi-dhead")?.textContent).not.toContain("live/old");
+    await act(async () => answers[1](live("/new")));
+    expect(document.querySelector(".wi-dhead")?.textContent).toContain("live/new");
+  });
+
   it("shows the Jira type in tracker results and live detail for a direct reference", async () => {
     const bug = item({ provider: "jira", key: "PROJ-123", title: "Search result", type: "Bug" });
     workItemList.mockResolvedValue({ items: jiraRows(40), queries: [query], sessions: [], fetchedAt: query.fetchedAt, running: true });
@@ -1117,8 +1154,8 @@ describe("WorkItemsSection", () => {
 
   // --- #6297: a GitLab or Gitea / Forgejo query is assembled from the connected servers ---
 
-  const openForge = async (name: string, forges: unknown[] | null) => {
-    workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+  const openForge = async (name: string, forges: unknown[] | null, queries: object[] = []) => {
+    workItemList.mockResolvedValue({ items: [item()], queries: [query, ...queries], sessions: [], fetchedAt: "", running: true });
     if (forges) clientApi.mockImplementation(async (url: string) => (url === "api/connections" ? { forges } : Promise.reject(new Error(url))));
     await render();
     const modal = await openQueries();
@@ -1203,21 +1240,58 @@ describe("WorkItemsSection", () => {
     expect(preview(modal)).toEqual([]);
   });
 
-  it("re-reads the saved queries after a half failed add, and sends only what is missing", async () => {
-    const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+  describe("a half failed add", () => {
     const [mine, review] = ["gitlab.com issues?scope=assigned_to_me", "gitlab.com merge_requests?scope=all&reviewer_username=@me"];
-    workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockRejectedValueOnce(new Error("network"));
-    workItemList.mockResolvedValue({
-      items: [], queries: [query, { ...query, id: "n1", provider: "gitlab", label: mine, query: mine }], sessions: [], fetchedAt: "", running: true,
+    const saved = (id: string, q: string, over = {}) => ({ ...query, id, provider: "gitlab", label: q, query: q, ...over });
+    const listed = (...queries: object[]) => ({ items: [], queries: [query, ...queries], sessions: [], fetchedAt: "", running: true });
+    const sent = () => workItemQueryCreate.mock.calls.map((c) => (c[0] as { query: string }).query);
+    const press = async (modal: Element) => {
+      await act(async () => addButton(modal).click());
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+
+    it("re-reads the saved queries, and sends only what is missing on the next press", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", mine)));
+      await press(modal);
+      expect([...modal.querySelectorAll(".wi-qrow")].some((r) => r.textContent?.includes(mine))).toBe(true);
+      workItemQueryCreate.mockClear();
+      await press(modal);
+      expect(sent()).toEqual([review]);
     });
-    await act(async () => addButton(modal).click());
-    await act(async () => {
-      await Promise.resolve();
+
+    it("sends no saved one again before the list has been read", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockResolvedValueOnce({ error: { message: "refused" } });
+      workItemList.mockReturnValue(new Promise(() => {}));
+      await press(modal);
+      workItemQueryCreate.mockClear();
+      await press(modal);
+      expect(sent()).toEqual([review]);
     });
-    expect([...modal.querySelectorAll(".wi-qrow")].some((r) => r.textContent?.includes(mine))).toBe(true);
-    workItemQueryCreate.mockClear();
-    await act(async () => addButton(modal).click());
-    expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { query: string }).query)).toEqual([review]);
+
+    it("waits for the list when an answer was lost, and keeps the query that had been saved", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      workItemQueryCreate.mockResolvedValueOnce({ error: { message: "refused" } }).mockRejectedValueOnce(new Error("network"));
+      let answer: (v: unknown) => void = () => {};
+      workItemList.mockReturnValue(new Promise((r) => (answer = r)));
+      await press(modal);
+      expect(addButton(modal).disabled).toBe(true);
+      await act(async () => answer(listed(saved("n2", review))));
+      expect(addButton(modal).disabled).toBe(false);
+      workItemQueryCreate.mockClear();
+      await press(modal);
+      expect(sent()).toEqual([mine]);
+    });
+
+    it("does not take a query that was there before, switched off, for one it saved", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")], [saved("off", mine, { enabled: false })]);
+      await press(modal);
+      expect(sent()).toEqual([mine, review]);
+    });
   });
 
   it("falls back to free text when no server can be listed, and says why", async () => {

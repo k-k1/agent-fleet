@@ -874,7 +874,8 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
 - **Only known filters are accepted.** Both forges ignore a parameter they do not know (measured on gitlab.com, Gitea 28.4 and Forgejo
   17.0.3), so a misspelt filter would list everything as if it had matched. The Agent refuses the query and names the filter.
   Gitea also drops a label or milestone name it does not know; the Agent checks the rows and reports the name instead.
-  A row of another kind, state or repository than the query names is left out, and a list follows no redirect, since the new
+  A row in another state than the query names is left out (a search index can lag). A row of another kind or repository, or
+  one that names no item, fails the query, so the cached rows stay. A list follows no redirect, since the new
   address may have lost the filters.
 - **`@me` is the account name recorded at connect time**, since GitLab's username filters and Gitea's per-repository ones take a
   name. After a rename on the server the connection has to be made again.
@@ -882,8 +883,8 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
   reads them. Its live read corrects the cached row's title, state and labels only, because nothing would refresh a check
   result written there after the next push.
 - **The row's page is built from the connection, never from the answer**, and the live read writes into a cached row only when
-  both name the same page. A forge key names its server by host only (first note above). The rail and the board keep two servers'
-  items of one key apart for the same reason.
+  both name the same page. A forge key names its server by host only (first note above). The rail, its unread
+  marks, the panel and the board keep two servers' items of one key apart for the same reason.
 - **Forge queries of one refresh run at the same time, beside the other sources, 15 s each.** A private server that cannot be reached would otherwise use up
   the 30 s the Control Plane gives the whole refresh, and the other sources' rows with it.
 - **Gitea lists pull requests through its issue API**, so both kinds need `read:issue`, which the connection does not require.

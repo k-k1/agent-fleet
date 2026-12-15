@@ -96,16 +96,16 @@ func newForgeReader(provider, key string) (forgeReader, error) {
 	if !ok {
 		return forgeReader{}, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
 	}
-	c, err := forgeConnOf(provider, fk.Host)
+	c, err := forgeConnOf(provider, fk.Host, forgeConnFor)
 	if err != nil {
 		return forgeReader{}, err
 	}
 	return forgeReader{c: c, provider: provider, key: key, fk: fk, redirected: new(bool)}, nil
 }
 
-// forgeConnOf is the connection of kind provider at host.
-func forgeConnOf(provider, host string) (gitx.ForgeConn, error) {
-	c, err := forgeConnFor(host)
+// forgeConnOf is the connection of kind provider at host, as connFor reads it.
+func forgeConnOf(provider, host string, connFor func(string) (gitx.ForgeConn, error)) (gitx.ForgeConn, error) {
+	c, err := connFor(host)
 	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
 		return gitx.ForgeConn{}, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), host)
 	}

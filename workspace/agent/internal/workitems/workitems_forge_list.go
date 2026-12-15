@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -222,14 +224,19 @@ func (q forgeListQuery) path(provider, login string) (string, error) {
 	return base + "?" + p.Encode(), nil
 }
 
+// forgeListConn is replaced in tests, as forgeConnFor is.
+var forgeListConn = gitx.ForgeConnFrom
+
 // forgeListWorkItems resolves one saved query. The second result is the forge's count of matches,
 // or 0 when it does not say (GitLab leaves it out above 10,000).
-func forgeListWorkItems(ctx context.Context, provider, queryID, query string) ([]workItemOut, int, error) {
+func forgeListWorkItems(ctx context.Context, s *secrets.Data, provider, queryID, query string) ([]workItemOut, int, error) {
 	q, err := parseForgeListQuery(provider, query)
 	if err != nil {
 		return nil, 0, err
 	}
-	c, err := forgeConnOf(provider, q.host)
+	// From the store the refresh has read: reading it again could wait for its lock, outside
+	// forgeListTimeout, and hold up the other providers' rows.
+	c, err := forgeConnOf(provider, q.host, func(h string) (gitx.ForgeConn, error) { return forgeListConn(s, h) })
 	if err != nil {
 		return nil, 0, err
 	}
@@ -258,7 +265,9 @@ func forgeListWorkItems(ctx context.Context, provider, queryID, query string) ([
 	if err != nil {
 		return nil, 0, err
 	}
-	if n > 0 && len(rows) == 0 {
+	// An entry that names no item, or one the query cannot match, means the list is not the query's
+	// answer. Its other rows must not stand for it: they would replace the cached ones.
+	if len(rows) != n {
 		return nil, 0, fmt.Errorf("%s answered an unreadable list for %s", forgeName(provider), f.key)
 	}
 	for i := range rows {
@@ -276,10 +285,6 @@ func (f forgeReader) listError(status int, body []byte, q forgeListQuery) error 
 	name := forgeName(f.provider)
 	switch status {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		if f.provider == session.LinkGitLab && q.repo == "" && q.list == "issues" && q.params.Get("scope") == "all" {
-			// GitLab.com refuses it; a self-managed GitLab does not.
-			return fmt.Errorf("GitLab rejected the query: GitLab.com does not list every issue (scope=all). Use scope=assigned_to_me or scope=created_by_me, or name a project")
-		}
 		var e struct {
 			Error string `json:"error"`
 		}
@@ -287,6 +292,10 @@ func (f forgeReader) listError(status int, body []byte, q forgeListQuery) error 
 			if m := gitlabBadParamRe.FindStringSubmatch(e.Error); m != nil {
 				return fmt.Errorf("GitLab rejected the value of %q", m[1])
 			}
+		}
+		if f.provider == session.LinkGitLab && q.host == "gitlab.com" && q.repo == "" && q.list == "issues" && q.params.Get("scope") == "all" {
+			// A self-managed GitLab takes it.
+			return fmt.Errorf("GitLab rejected the query: GitLab.com does not list every issue (scope=all). Use scope=assigned_to_me or scope=created_by_me, or name a project")
 		}
 		return fmt.Errorf("%s rejected the query: check the values of its filters", name)
 	case http.StatusNotFound, http.StatusGone:
@@ -410,36 +419,24 @@ func (f forgeReader) giteaRows(body []byte, q forgeListQuery) ([]workItemOut, in
 			d.State = forgePRState(it.State == "open", giteaDraft(pr.Draft, it.Title))
 		}
 		// Gitea drops a label or a milestone name it does not know from the filter, and then lists
-		// items that have none of them.
-		if !forgeNameListed(q.params.Get("labels"), d.Labels) {
-			return nil, 0, fmt.Errorf("Gitea / Forgejo has no label named %q (names are case-sensitive)", q.params.Get("labels"))
+		// items that have none of them. The comparison is exact, as Gitea's is on most databases:
+		// folding case would take a page of "bug" items for a match of the unknown name "BUG".
+		labels, milestones := q.params.Get("labels"), q.params.Get("milestones")
+		milestoneID := it.Milestone.ID
+		if q.repo == "" {
+			// The search trims each filter as a whole, and takes no milestone id.
+			labels, milestones, milestoneID = strings.TrimSpace(labels), strings.TrimSpace(milestones), 0
 		}
-		milestone := []string{it.Milestone.Title}
-		if q.repo != "" && it.Milestone.ID > 0 {
-			// A repository's list also takes a milestone by its id.
-			milestone = append(milestone, strconv.FormatInt(it.Milestone.ID, 10))
+		if labels != "" && !slices.ContainsFunc(strings.Split(labels, ","), func(want string) bool { return slices.Contains(d.Labels, want) }) {
+			return nil, 0, fmt.Errorf("Gitea / Forgejo has no label named %q (names are case-sensitive)", labels)
 		}
-		if !forgeNameListed(q.params.Get("milestones"), milestone) {
-			return nil, 0, fmt.Errorf("Gitea / Forgejo has no milestone named %q (names are case-sensitive)", q.params.Get("milestones"))
+		if milestones != "" && !slices.ContainsFunc(strings.Split(milestones, ","), func(want string) bool {
+			id, err := strconv.ParseInt(want, 10, 64)
+			return want == it.Milestone.Title || err == nil && id > 0 && id == milestoneID
+		}) {
+			return nil, 0, fmt.Errorf("Gitea / Forgejo has no milestone named %q (names are case-sensitive)", milestones)
 		}
 		rows = append(rows, r.row(d))
 	}
 	return rows, n, nil
-}
-
-// forgeNameListed reports whether one of the comma-separated names of filter is in have. An empty
-// filter asks for nothing. The comparison is exact, as Gitea's is on most databases: folding case
-// would take a page of "bug" items for a match of the unknown name "BUG".
-func forgeNameListed(filter string, have []string) bool {
-	if filter == "" {
-		return true
-	}
-	for _, want := range strings.Split(filter, ",") {
-		for _, h := range have {
-			if want == h {
-				return true
-			}
-		}
-	}
-	return false
 }

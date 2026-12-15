@@ -6,7 +6,7 @@
 // dialect the member already writes but a shape af invented (the leading "where to look",
 // `reviewers.uuid="@me"`), so it is assembled from the connection's own lists instead of typed.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -64,7 +64,8 @@ function useBranchPreview(template: string): string[] | null {
 interface Props {
   queries: WorkItemQuery[];
   onClose(): void;
-  onChanged(): void;
+  /** Reads the saved queries again; settles once they are read. */
+  onChanged(): void | Promise<void>;
   onSaved(): void;
 }
 
@@ -158,6 +159,8 @@ const FORGE_DESC = {
   },
 } as const satisfies Record<ForgeQueryProvider, Record<ForgeIntent, string>>;
 
+const savedKey = (provider: string, query: string) => `${provider} ${query}`;
+
 export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Props) {
   const tr = useT();
   const toast = useToast();
@@ -170,6 +173,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [query, setQuery] = useState(queries.length ? "" : DEFAULT_QUERY.github);
   const [repoHint, setRepoHint] = useState("");
   const [busy, setBusy] = useState(false);
+  // An add of several that has not gone through yet: the rows there were before it, and what it saved.
+  const attempt = useRef<{ before: Set<string>; saved: Set<string> } | null>(null);
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
   // back to free text.
@@ -283,22 +288,35 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
     setBusy(true);
     try {
       const one = effQueries.length === 1;
-      // Of several, one that is saved already is not saved twice: the press that repeats a half
-      // failed one sends what is missing.
-      const todo = one ? effQueries : effQueries.filter((q) => !queries.some((s) => s.provider === provider && s.query === q));
+      // The press that repeats a half failed add sends only what is missing: not a query this add
+      // has saved, nor one that turned up in the list since, whose answer was lost. One that was
+      // there before is no part of it, and is added as always (it may be switched off).
+      const at = (attempt.current ??= { before: new Set(queries.map((s) => s.id)), saved: new Set() });
+      const todo = one
+        ? effQueries
+        : effQueries.filter(
+            (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
+          );
       let failed = "";
+      let unknown = false;
       for (const q of todo) {
         const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(() => null);
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
-        if (!res) failed = t("wi.query_save_failed");
-        else if (typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
+        if (!res) {
+          failed = t("wi.query_save_failed");
+          unknown = true;
+        } else if (typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
+        else at.saved.add(savedKey(provider, q));
       }
       if (failed) {
         toast(failed, { kind: "warn" });
-        onChanged();
+        // No answer does not say the query was not saved; the list does, so the next press waits.
+        const read = onChanged();
+        if (unknown) await read;
         return;
       }
+      attempt.current = null;
       setLabel("");
       setQuery("");
       setRepoHint("");
@@ -337,6 +355,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         toast(t("common.delete_failed"), { kind: "warn" });
         return;
       }
+      attempt.current?.saved.delete(savedKey(q.provider, q.query));
       onChanged();
     } catch {
       toast(t("common.delete_failed"), { kind: "warn" });

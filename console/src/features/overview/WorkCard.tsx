@@ -71,7 +71,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
       {title !== card.key && <div className="ovw-wkey">{card.key}</div>}
       {card.prs.map((pr) => (
         <PRRow
-          key={`${pr.provider}:${pr.key}`.toLowerCase()}
+          key={`${pr.provider}:${pr.key}:${pr.url}`.toLowerCase()}
           pr={pr}
           own={card.type === "pr"}
           merge={verdict.lane === "ready" && pr.ready}

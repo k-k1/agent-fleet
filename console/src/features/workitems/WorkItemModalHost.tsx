@@ -24,6 +24,7 @@ import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
 import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { forgePageBase } from "./pageUrl.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -157,8 +158,9 @@ export function WorkItemModalHost() {
     return (
       <WorkItemDetailModal
         // A second link clicked while the panel is open re-points it; the key resets the launch
-        // choices, which belong to the previous ticket.
-        key={`${item.provider}:${item.key}`}
+        // choices, which belong to the previous ticket. A GitLab or Gitea / Forgejo key can be two
+        // servers' item, and the live read of one must not stay on the other's panel.
+        key={`${item.provider}:${item.key}:${forgePageBase(item.provider, item.key, item.url)}`}
         item={item}
         reference={detail.reference}
         repos={repos}

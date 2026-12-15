@@ -466,6 +466,16 @@ describe("a forge key on two servers", () => {
     ]);
   });
 
+  it("keeps two servers apart with no row to say which is current, whatever the sessions' order", () => {
+    const both = [linked("old", page("/old")), linked("now", page("/new")), linked("plain")];
+    const by = (list: Session[]) => drivers(boardCards(list, [])).map(([id, names]) => [id, [...(names as string[])].sort()]).sort();
+    expect(by(both)).toEqual([
+      [`gitlab:${KEY}`, ["now", "plain"]],
+      [`gitlab:${KEY}@https://git.example/old`, ["old"]],
+    ]);
+    expect(by([...both].reverse())).toEqual(by(both));
+  });
+
   it("gives a row the previous connection left a card of its own", () => {
     const cards = boardCards([], [of("/old", { title: "old" }, 8), of("/new", { title: "new" }, 9)]);
     expect(cards.map((c) => c.title).sort()).toEqual(["new", "old"]);

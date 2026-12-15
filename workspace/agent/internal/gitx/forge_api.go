@@ -107,6 +107,11 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
+	return ForgeConnFrom(s, host)
+}
+
+// ForgeConnFrom is ForgeConnFor on a store the caller has already read: it waits for nothing.
+func ForgeConnFrom(s *secrets.Data, host string) (ForgeConn, error) {
 	e, ok := forgeEntry(s, strings.ToLower(host))
 	if !ok || e.Token == "" {
 		return ForgeConn{}, ErrForgeNotConnected
