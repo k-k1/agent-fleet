@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -813,9 +814,15 @@ func TestV2HungDaemonCostsOneTimeoutNotOnePerSlot(t *testing.T) {
 	d := newV2Daemon(t)
 	d.addSession(t, "ses_a", "", "1000", "")
 	inner := d.f.srv.Config.Handler
+	var hits atomic.Int32 // requests that reached the hung endpoint
 	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/active") {
-			time.Sleep(400 * time.Millisecond)
+			hits.Add(1)
+			// Hang until the client gives up; the cap only bounds a broken client.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -823,14 +830,15 @@ func TestV2HungDaemonCostsOneTimeoutNotOnePerSlot(t *testing.T) {
 	v2StateTimeout, v2DownFor = 80*time.Millisecond, time.Minute
 	t.Cleanup(func() { v2StateTimeout, v2DownFor = pt, pd })
 	m := v2Meta(t, "ses_a")
-	start := time.Now()
+	// Count requests instead of elapsed time: the first read pays the timeout and marks the daemon
+	// down, the other four must not reach it. Wall clock would depend on the host's speed.
 	for i := 0; i < 5; i++ {
 		if got := LiveState(m); got != "" {
 			t.Fatalf("hung daemon read %q, want unknown", got)
 		}
 	}
-	if el := time.Since(start); el > 250*time.Millisecond {
-		t.Fatalf("5 readers took %v: each paid the timeout", el)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("%d requests reached the hung endpoint over 5 reads, want 1: each reader paid the timeout", n)
 	}
 }
 
