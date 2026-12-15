@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,6 +424,50 @@ func TestOverrideRunningSecsSQLite(t *testing.T) {
 	}
 	defer st.Close()
 	checkOverrideRunningSecs(t, st)
+}
+
+// The tenant-wide read starts from the tenant's memberships, so its rows follow that tenant's
+// history and not the deployment's boosted launches. SQLite keeps the (override, started_at)
+// launch index unless the join order is fixed, which is what this pins.
+func TestTenantOverrideRunningSecsPlanSQLite(t *testing.T) {
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tenantOverrideRunningSecsSQL, "t", "boost", 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "\n")
+	for _, want := range []string{
+		"USING INDEX idx_membership_tenant (tenant_id=?)",
+		"USING INDEX idx_workspace_launch_member_override (membership_id=? AND override=? AND started_at<?)",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("plan lacks %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "idx_workspace_launch_override ") {
+		t.Fatalf("plan reads the launches of every tenant:\n%s", joined)
+	}
 }
 
 func TestOverrideRunningSecsPostgres(t *testing.T) {

@@ -264,18 +264,25 @@ type MemberRunningSecs struct {
 	Secs                         int64
 }
 
+// tenantOverrideRunningSecsSQL starts from the tenant's memberships and reads each one's boosted
+// launches. The rows read then follow that tenant's own history: starting from the launch index on
+// (override, started_at) instead read every tenant's boosted launches of the retention window
+// (measured on SQLite with 20 members a tenant: 2 ms at 3 tenants, 28 ms at 30, 206 ms at 150, for
+// the same 26 matching launches). CROSS JOIN fixes that order on SQLite, which otherwise keeps the
+// override index when it has no statistics, and is an inner join on Postgres. A test pins the plan.
+const tenantOverrideRunningSecsSQL = `SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
+		 FROM membership m
+		 CROSS JOIN workspace_launch l
+		 LEFT JOIN identity i ON i.id = m.identity_id
+		 WHERE l.membership_id = m.id AND m.tenant_id=? AND l.override=? AND l.started_at < ? AND COALESCE(l.stopped_at, l.last_seen_at) > ?`
+
 // TenantOverrideRunningSecs scopes by the membership's tenant, not the launch row's: a membership
 // belongs to exactly one tenant, and its launches are its own wherever the row says it ran.
 func (s *SQL) TenantOverrideRunningSecs(ctx context.Context, tenantID, override string, from, to int64) ([]MemberRunningSecs, error) {
 	if to <= from {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
-		 FROM workspace_launch l
-		 JOIN membership m ON m.id = l.membership_id
-		 LEFT JOIN identity i ON i.id = m.identity_id
-		 WHERE m.tenant_id=? AND l.override=? AND l.started_at < ? AND COALESCE(l.stopped_at, l.last_seen_at) > ?`,
+	rows, err := s.db.QueryContext(ctx, tenantOverrideRunningSecsSQL,
 		tenantID, override, to, from)
 	if err != nil {
 		return nil, err
