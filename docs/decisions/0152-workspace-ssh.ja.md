@@ -96,3 +96,11 @@ Windows クライアントから、Systems Manager のポート転送を通し�
 | VS Code Remote - SSH（ソケットモード） | `AllowTcpForwarding local` | プロジェクトを開き、編集し、テストを実行（exit 0）し、再接続できた | `session`（`exec`）、`direct-streamlocal@openssh.com`。`direct-tcpip` は無し | 2 接続、各 1 セッション |
 
 つまり VS Code のソケットモードはクライアントからの Unix ソケット転送を必要とし、この実行では TCP 転送を要求しなかった。素の sshd でこれに応えるには TCP 転送も受け入れることになる。TCP 転送なしで応えるには、接続先がチャネル種別を自分で絞る必要がある。リモート側のサーバーは `~/.vscode-server` に 561 MB を使った。ログに SFTP や `scp` の転送は無いので、ホストが自分の外向き通信で取得している。
+
+## 検証結果（2026-12-15）— Claude Code Desktop のチャネルと残るプロセス
+
+同じ参照ホストと Windows クライアントで、転送をすべて拒否した状態で実施した。Claude Code Desktop は接続し、合成ファイルを編集してテストを実行し（exit 0）、アプリを完全に再起動した後も再接続して編集後のファイルを読めた。
+
+使ったのは `session` チャネル（`exec` と `sftp` サブシステム）だけで、転送は要求せず、`keepalive@openssh.com` を送ってきた。同時接続は 2 で、各 1 セッション。`~/.claude` に 312 MB を入れた（CLI 2.1.345）。
+
+リモート側の `server` プロセスは sshd から切り離され（親 PID が 1）、接続が切れても生き続ける。アプリの再起動後も `server` と前の CLI プロセスは動いたままで、その横で 2 つ目の CLI プロセスが起動した。つまり SSH のストリームを閉じても、Workspace の計算資源への外部アクセスは終わらない。上の設計が求めるとおり、失効と Workspace の停止はこれらのプロセスを見つけて終了させる必要がある。

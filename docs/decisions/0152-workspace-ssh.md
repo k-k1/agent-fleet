@@ -96,3 +96,11 @@ A Windows client reached the reference host (Workspace image 0.56.0, `linux/amd6
 | VS Code Remote - SSH, socket mode | `AllowTcpForwarding local` | opened the project, edited, ran the test (exit 0), reconnected | `session` (`exec`), `direct-streamlocal@openssh.com`; no `direct-tcpip` | 2 connections, one session each |
 
 So VS Code socket mode requires client-side Unix socket forwarding, and in this run it asked for no TCP forwarding. With stock sshd, serving it means also accepting TCP forwarding; serving it without TCP forwarding means the endpoint filters channel types itself. The remote server took 561 MB under `~/.vscode-server`, and no SFTP or `scp` transfer appeared in the log, so the host fetched it over its own outbound connection.
+
+## Evidence (2026-12-15) — Claude Code Desktop channels and leftover processes
+
+The same reference host and Windows client, with all forwarding refused. Claude Code Desktop connected, edited the synthetic file, ran the test (exit 0), and after a full restart of the app reconnected and read the edited file.
+
+It used `session` channels only (`exec` and the `sftp` subsystem), asked for no forwarding, and sent `keepalive@openssh.com` requests. It held 2 concurrent connections with one session each. It installed 312 MB under `~/.claude` (CLI 2.1.345).
+
+Its remote `server` process detaches from sshd (parent PID 1) and outlives the connection. After the app restart, the `server` and the earlier CLI process were still running, and a second CLI process started beside them. Closing the SSH stream therefore does not end external access to the Workspace's compute; revocation and Workspace stop have to find and end these processes, as the access design above requires.
