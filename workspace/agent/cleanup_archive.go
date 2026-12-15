@@ -354,7 +354,11 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 		return nil, nil, err
 	}
 	got, err := f.Stat()
-	if err != nil || !os.SameFile(want, got) {
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err // as it is: archivedSessions tells an I/O fault by its type
+	}
+	if !os.SameFile(want, got) {
 		_ = f.Close()
 		return nil, nil, fmt.Errorf("trash file %s changed while opening", name)
 	}
@@ -448,7 +452,8 @@ var errRestoreIncomplete = errors.New("a restore of this archive did not finish;
 func restoringMarkerName(id string) string { return id + ".restoring" }
 
 // manifestAtHead reads manifest.json, the first entry writeCleanupArchive writes, from the
-// archive's tarball and stops there.
+// archive's tarball and stops there. It accepts every manifest a restore does (readCleanupTar):
+// a smaller limit would make an archive that can be restored look empty.
 func manifestAtHead(root *os.Root, id string) (cleanupManifest, error) {
 	var m cleanupManifest
 	f, _, err := openArchiveFile(root, id+".tar.gz")
@@ -461,7 +466,7 @@ func manifestAtHead(root *os.Root, id string) (cleanupManifest, error) {
 		return m, err
 	}
 	defer gr.Close()
-	return readTarManifest(tar.NewReader(gr), id, 4<<20)
+	return readTarManifest(tar.NewReader(gr), id, maxCleanupEntryBytes)
 }
 
 func readTarManifest(tr *tar.Reader, id string, limit int64) (cleanupManifest, error) {
@@ -640,34 +645,101 @@ func unpinPurged(man cleanupManifest) {
 // ledger, and so does one that another archive still holds (deleted, restored, deleted again):
 // restoring that archive must find its ledger, or a resumed managed session could run a
 // message it had already run. The remaining archives are read once for the whole batch.
+//
+// Both checks and the removal run under the name locks trash and restore take. Without them a
+// session deleted again between the two checks is missed by both: its new archive is written
+// after the listing, its meta is gone before the read. The locks are waited for, not tried: the
+// holder may fail (a restore of the purged archive does) and leave the ledger to this call. Not
+// for use under the cleanup lock, which a trash or restore takes while it holds its name.
+//
+// What cannot be read is no evidence of absence, and the ledger stays: losing it can repeat a
+// message, keeping it leaves a small file behind.
 func dropPurgedLedgers(purged []cleanupManifest) {
-	held := map[string]bool{}
-	var trashed []session.Meta
-	for _, a := range listCleanupArchives() {
-		for _, s := range a.Sessions {
-			held[s.Name] = true
-			var meta session.Meta
-			if json.Unmarshal([]byte(s.Meta), &meta) == nil && meta.Name != "" {
-				trashed = append(trashed, meta)
-			}
-		}
-	}
+	var gone []session.Meta
+	var names []string
 	for _, man := range purged {
-		dropLedgersOf(man, held, trashed)
-	}
-}
-
-func dropLedgersOf(man cleanupManifest, held map[string]bool, trashed []session.Meta) {
-	for _, s := range man.Sessions {
-		var meta session.Meta
-		if json.Unmarshal([]byte(s.Meta), &meta) != nil || meta.Name == "" {
-			continue
+		for _, s := range man.Sessions {
+			var meta session.Meta
+			if json.Unmarshal([]byte(s.Meta), &meta) != nil || meta.Name == "" {
+				continue
+			}
+			gone = append(gone, meta)
+			names = append(names, meta.Name)
 		}
-		if _, ok := session.ReadMeta(meta.Name); ok || held[meta.Name] {
+	}
+	if len(gone) == 0 {
+		return
+	}
+	defer lockTrashNames(names)()
+	held, trashed, err := archivedSessions()
+	if err != nil {
+		log.Printf("purge: the remaining archives could not be read, keeping the session ledgers: %v", err)
+		return
+	}
+	if ledgerDropAfterList != nil {
+		ledgerDropAfterList()
+	}
+	for _, meta := range gone {
+		if _, st := session.ReadMetaState(meta.Name); st != session.MetaAbsent || held[meta.Name] {
 			continue
 		}
 		sessionx.RemoveManagedLedger(meta, trashed)
 	}
+}
+
+// ledgerDropAfterList is a test seam between dropPurgedLedgers' two checks, where a session
+// deleted again used to slip past both. Nil in production.
+var ledgerDropAfterList func()
+
+// archivedSessions returns the sessions the trash still holds, by name and as metas. Unlike
+// listCleanupArchives it counts every archive a restore could use: the tarball alone is enough
+// for one, so a missing or broken sidecar falls back to the manifest inside it. An archive with
+// no readable manifest in either cannot be restored and holds nothing, but one that failed to
+// read for another reason (I/O, permissions) is an error: what it holds is unknown.
+func archivedSessions() (names map[string]bool, metas []session.Meta, err error) {
+	names = map[string]bool{}
+	root, err := os.OpenRoot(cleanupStoreDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return names, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".tar.gz")
+		if !ok {
+			id, ok = strings.CutSuffix(e.Name(), ".json")
+		}
+		if !ok || e.IsDir() || !validArchiveID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		man, err := readArchiveSidecar(root, id)
+		if err != nil {
+			man, err = manifestAtHead(root, id)
+		}
+		if err != nil {
+			var fault *fs.PathError
+			if errors.As(err, &fault) && !errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, fmt.Errorf("archive %s: %w", id, err)
+			}
+			continue
+		}
+		for _, s := range man.Sessions {
+			names[s.Name] = true
+			var meta session.Meta
+			if json.Unmarshal([]byte(s.Meta), &meta) == nil && meta.Name != "" {
+				metas = append(metas, meta)
+			}
+		}
+	}
+	return names, metas, nil
 }
 
 // restoreCleanupArchive replays an archive: re-create each branch ref (name→sha, if
