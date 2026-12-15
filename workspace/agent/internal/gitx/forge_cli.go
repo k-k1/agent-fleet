@@ -125,9 +125,10 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 //   - glab: the repository's origin, else the one connected forge its other remotes are on.
 //     glab then works only with the remotes on that host (GITLAB_HOST), so another remote never
 //     receives the token.
-//   - tea: the one connected forge all its remotes on connected forges agree on. tea picks its
-//     remote by an order of its own (a configured default, the tracked remote of main, master
-//     or trunk, upstream, origin), so remotes on two servers leave it undecided.
+//   - tea: the remote tea itself picks (teaRemote), and only when it is on a connected forge.
+//     tea takes the repository from that remote, so when it picks one on another server while a
+//     remote on a connected forge exists, an OWNER/NAME the member gives would be looked up on
+//     the wrong server: no target.
 //
 // With no remote on a connected forge, the only connection of that kind is used.
 func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secrets.GitEntry) (string, bool) {
@@ -148,19 +149,21 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 	}
 	switch cli {
 	case "glab":
-		// glab's -R takes a URL, an SSH remote, or [HOST/]GROUP/.../NAME. In the last form glab
-		// reads the first segment as a host when it is gitlab.com, the default host or a host
-		// of its config (glrepo matchFullNameHost); the config here lists the target alone, so
-		// any other first segment is a group on the target found below. A host-qualified name
-		// is not stripped of a sub-path by glab, so only its host is matched.
+		// glab's -R takes a URL, an SSH remote, or [HOST/]GROUP/.../NAME. OWNER/NAME (two
+		// segments) is always a project on the default host; from three segments on glab reads
+		// the first as a host when it is gitlab.com, the default host or a host of its config
+		// (glrepo matchFullNameHost). The config here lists the target alone, so any other first
+		// segment is a group on the target found below. A host-qualified name is not stripped of
+		// a sub-path by glab, so only its host is matched.
 		if strings.Contains(repo, "://") || strings.HasPrefix(repo, "git@") {
 			return match(repo)
 		}
-		if first, _, ok := strings.Cut(repo, "/"); ok {
-			if e, connected := conns[strings.ToLower(first)]; connected {
-				return strings.ToLower(first), e.Kind == kind
+		if parts := strings.Split(repo, "/"); len(parts) >= 3 {
+			first := strings.ToLower(parts[0])
+			if e, connected := conns[first]; connected {
+				return first, e.Kind == kind
 			}
-			if strings.EqualFold(first, "gitlab.com") {
+			if first == "gitlab.com" {
 				return "", false
 			}
 		}
@@ -170,19 +173,49 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		if st, err := os.Stat(repo); repo != "" && err == nil && st.IsDir() {
 			dir = repo
 		}
+		remotes := gitRemoteURLs(dir)
+		named := remote != ""
+		if !named {
+			remote = teaDefaultRemote()
+			named = remote != ""
+		}
+		if !named {
+			remote = teaRemote(dir, remotes)
+		}
 		if remote != "" {
-			out, err := Run(dir, "remote", "get-url", remote)
-			if err != nil {
+			u, ok := remotes[remote]
+			if !ok {
 				return "", false
 			}
-			return match(strings.TrimSpace(out))
+			if h, ok := match(u); h != "" || named {
+				return h, ok
+			}
+			for _, u := range remotes {
+				if h, _ := match(u); h != "" {
+					return "", false
+				}
+			}
+		} else if len(remotes) > 1 {
+			// tea takes any one of them: only one server for every remote is certain.
+			hosts := map[string]bool{}
+			for _, u := range remotes {
+				h, ok := match(u)
+				hosts[h] = ok
+			}
+			if len(hosts) > 1 {
+				return "", false
+			}
+			for h, ok := range hosts {
+				if h != "" {
+					return h, ok
+				}
+			}
 		}
+		return forgeOnlyConnection(kind, conns)
 	}
 	remotes := gitRemoteURLs(dir)
-	if cli == "glab" {
-		if h, ok := match(remotes["origin"]); h != "" {
-			return h, ok
-		}
+	if h, ok := match(remotes["origin"]); h != "" {
+		return h, ok
 	}
 	onForge := map[string]bool{}
 	for _, u := range remotes {
@@ -196,6 +229,11 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 	for h, ok := range onForge {
 		return h, ok
 	}
+	return forgeOnlyConnection(kind, conns)
+}
+
+// forgeOnlyConnection is the one connection of kind, if there is exactly one.
+func forgeOnlyConnection(kind string, conns map[string]secrets.GitEntry) (string, bool) {
 	host := ""
 	for h, e := range conns {
 		if e.Kind == kind {
@@ -206,6 +244,67 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		}
 	}
 	return host, host != ""
+}
+
+// teaRemote is the remote tea 0.16 picks when none is named (modules/context/context_repo.go):
+// with one remote, that one; with more, the remote main, master or trunk tracks (the first of
+// them with a branch section decides, even with no remote set), else upstream, else origin.
+// "" means none of these: tea then takes any of them.
+func teaRemote(dir string, remotes map[string]string) string {
+	if len(remotes) == 1 {
+		for n := range remotes {
+			return n
+		}
+	}
+	if len(remotes) < 2 {
+		return ""
+	}
+	for _, b := range []string{"main", "master", "trunk"} {
+		out, err := Run(dir, "config", "--get-regexp", `^branch\.`+b+`\.`)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if r, ok := strings.CutPrefix(line, "branch."+b+".remote "); ok && r != "" {
+				return r
+			}
+		}
+		break
+	}
+	for _, n := range []string{"upstream", "origin"} {
+		if _, ok := remotes[n]; ok {
+			return n
+		}
+	}
+	return ""
+}
+
+// teaDefaultRemote is the remote tea's preferences name for every command
+// (preferences.flag_defaults.remote) in the config tea reads: config.yml, or the legacy tea.yml
+// when there is no config.yml.
+func teaDefaultRemote() string {
+	cfg := os.Getenv("XDG_CONFIG_HOME")
+	if cfg == "" {
+		cfg = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	b, err := os.ReadFile(filepath.Join(cfg, "tea", "config.yml"))
+	if os.IsNotExist(err) {
+		b, err = os.ReadFile(filepath.Join(os.Getenv("HOME"), ".tea", "tea.yml"))
+	}
+	if err != nil {
+		return ""
+	}
+	var c struct {
+		Preferences struct {
+			FlagDefaults struct {
+				Remote string `yaml:"remote"`
+			} `yaml:"flag_defaults"`
+		} `yaml:"preferences"`
+	}
+	if yaml.Unmarshal(b, &c) != nil {
+		return ""
+	}
+	return c.Preferences.FlagDefaults.Remote
 }
 
 // gitRemoteURLs is the fetch URL of every remote of the repository at dir, by name, as git
@@ -273,7 +372,8 @@ func forgeCLIHasOwnLogin(cli string) bool {
 var glabCredentialKeys = map[string]bool{"token": true, "job_token": true, "oauth2_refresh_token": true, "oauth2_access_token": true}
 
 // glabConfigHasCredential reports a credential anywhere in a parsed glab config: a credential key
-// with a non-empty value, a token kept in the keyring, or a command that produces a value.
+// with a non-empty value, a token kept in the keyring, a value taken from a command or a
+// variable, or any custom header (a header given as a plain value can authenticate as well).
 func glabConfigHasCredential(doc any) bool {
 	switch v := doc.(type) {
 	case map[string]any:
@@ -283,8 +383,12 @@ func glabConfigHasCredential(doc any) bool {
 				return true
 			case k == "use_keyring" && (x == true || strings.EqualFold(fmt.Sprint(x), "true")):
 				return true
-			case k == "valueFromCommand":
+			case k == "valueFromCommand" || k == "valueFromEnv":
 				return true
+			case k == "custom_headers":
+				if l, ok := x.([]any); (ok && len(l) > 0) || (!ok && yamlSet(x)) {
+					return true
+				}
 			case glabConfigHasCredential(x):
 				return true
 			}
@@ -370,7 +474,7 @@ func glabConfigDir(host, base string) (string, error) {
 	}
 	want += "check_update: false\n"
 	sum := sha256.Sum256([]byte(base))
-	name := strings.NewReplacer(":", "_", "[", "", "]", "").Replace(host) + "-" + hex.EncodeToString(sum[:4])
+	name := strings.NewReplacer(":", "_", "[", "", "]", "").Replace(host) + "-" + hex.EncodeToString(sum[:])
 	dir := filepath.Join(paths.AgentStateDir(), "forge-glab", name)
 	// glab adds keys of its own as it runs; the file is put back whenever it differs, which also
 	// drops any host glab may have added.

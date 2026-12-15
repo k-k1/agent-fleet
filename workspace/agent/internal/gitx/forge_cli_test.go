@@ -2,6 +2,8 @@ package gitx
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,9 +135,15 @@ func TestForgeCredNamesTheServerOfTheRepository(t *testing.T) {
 			t.Errorf("glab -R %s: %v", r, got)
 		}
 	}
-	// glab reads gitlab.com as a host whatever its config says: not connected, no token.
+	// From three segments on glab reads gitlab.com as a host whatever its config says: not
+	// connected, no token. Two segments are OWNER/NAME on the default host.
 	if got := forgeCred(t, root, "glab", "--repo", "gitlab.com/o/r"); len(got) != 0 {
-		t.Errorf("glab -R gitlab.com/o/r: %v, want nothing", got)
+		t.Fatalf("glab -R gitlab.com/o/r: %v, want nothing", got)
+	}
+	for _, r := range []string{"gitlab.com/project", "sub.example:8443/proj"} {
+		if got := forgeCred(t, root, "glab", "--repo", r); got["host"] != "git.example" {
+			t.Errorf("glab -R %s is OWNER/NAME on the origin's server: %v", r, got)
+		}
 	}
 	// Any other first segment glab's config does not list is a group on the default host.
 	for _, r := range []string{"my.group/sub/proj", "other.example:22/grp/proj", "grp/proj"} {
@@ -171,8 +179,8 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// tea picks its remote by an order of its own, so its remotes on connected forges must agree;
-// glab works with the remotes on GITLAB_HOST only, so its origin decides first.
+// tea is given the remote tea itself would pick; glab works with the remotes on GITLAB_HOST
+// only, so its origin decides first.
 func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	conns := threeForges()
 	conns["tea2.example"] = secrets.GitEntry{Kind: ForgeGitea, BaseURL: "https://tea2.example", Token: "fake-gt2"}
@@ -184,8 +192,76 @@ func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	}
 	both := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
 	git(t, both, "remote", "add", "upstream", "https://tea2.example/own/demo.git")
+	if got := forgeCred(t, both, "tea"); got["host"] != "tea2.example" {
+		t.Fatalf("tea takes upstream before origin: %v", got)
+	}
+	// The remote main tracks comes first, connected or not: one on an unconnected server while
+	// another remote is on a connected Gitea leaves tea without a target.
+	git(t, both, "config", "branch.main.remote", "origin")
+	if got := forgeCred(t, both, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("main tracks origin: %v", got)
+	}
+	git(t, both, "remote", "add", "fork", "https://unconnected.example/own/demo.git")
+	git(t, both, "config", "branch.main.remote", "fork")
 	if got := forgeCred(t, both, "tea"); len(got) != 0 {
-		t.Fatalf("tea with remotes on two giteas: %v, want nothing", got)
+		t.Fatalf("main tracks an unconnected server: %v, want nothing", got)
+	}
+	// The first of main, master and trunk with a section decides, even without a remote.
+	git(t, both, "config", "--unset", "branch.main.remote")
+	git(t, both, "config", "branch.main.merge", "refs/heads/main")
+	git(t, both, "config", "branch.master.remote", "fork")
+	if got := forgeCred(t, both, "tea"); got["host"] != "tea2.example" {
+		t.Fatalf("main has a section, master is not read: %v", got)
+	}
+	// Without upstream or origin tea takes any remote: all of them must be on one server.
+	anyRemote := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, anyRemote, "remote", "rename", "origin", "a")
+	git(t, anyRemote, "remote", "add", "b", "https://unconnected.example/own/demo.git")
+	if got := forgeCred(t, anyRemote, "tea"); len(got) != 0 {
+		t.Fatalf("tea with an arbitrary remote: %v, want nothing", got)
+	}
+	git(t, anyRemote, "remote", "set-url", "b", "https://tea.example/tea/own/other.git")
+	if got := forgeCred(t, anyRemote, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("every remote on one gitea: %v", got)
+	}
+	// tea's preferences name a remote for every command, as --remote does.
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	pref := filepath.Join(xdg, "tea", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(pref), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pref, []byte("preferences:\n  flag_defaults:\n    remote: fork\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := forgeCred(t, both, "tea"); len(got) != 0 {
+		t.Fatalf("preferred remote on an unconnected server: %v, want nothing", got)
+	}
+	if err := os.WriteFile(pref, []byte("preferences:\n  flag_defaults:\n    remote: origin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := forgeCred(t, both, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("preferred remote origin: %v", got)
+	}
+	// The legacy tea.yml is read only while config.yml does not exist.
+	legacy := filepath.Join(os.Getenv("HOME"), ".tea", "tea.yml")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("preferences:\n  flag_defaults:\n    remote: fork\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := forgeCred(t, both, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("legacy file read next to config.yml: %v", got)
+	}
+	if err := os.Remove(pref); err != nil {
+		t.Fatal(err)
+	}
+	if got := forgeCred(t, both, "tea"); len(got) != 0 {
+		t.Fatalf("legacy preferred remote on an unconnected server: %v, want nothing", got)
+	}
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
 	}
 	if got := forgeCred(t, both, "tea", "--remote", "upstream"); got["host"] != "tea2.example" {
 		t.Fatalf("tea --remote upstream: %v", got)
@@ -235,6 +311,13 @@ func TestForgeCredFallsBackToTheOnlyServerOfItsKind(t *testing.T) {
 	if got := forgeCred(t, t.TempDir(), "tea"); got["host"] != "tea.example" {
 		t.Fatalf("no repository: %v", got)
 	}
+	// tea takes upstream, on a server that is not connected, while origin is on the one Gitea:
+	// the repository it works on is not the connection's, so no fallback either.
+	fork := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, fork, "remote", "add", "upstream", "https://unconnected.example/own/demo.git")
+	if got := forgeCred(t, fork, "tea"); len(got) != 0 {
+		t.Fatalf("tea on an unconnected upstream: %v, want nothing", got)
+	}
 }
 
 // A login the member made with the CLI itself, for any server, is their setup: nothing is
@@ -274,6 +357,9 @@ func TestForgeCredLeavesTheMembersOwnLoginAlone(t *testing.T) {
 		"hosts: {gitlab.com: {token: glpat-flow}}\n",
 		"hosts:\n  gitlab.com:\n    token:\n      valueFromCommand: token-helper\n",
 		"hosts:\n  gitlab.com:\n    custom_headers:\n      - name: Authorization\n        valueFromCommand: token-helper\n",
+		"hosts:\n  gitlab.com:\n    custom_headers:\n      - name: Authorization\n        valueFromEnv: MY_GL_AUTH\n",
+		"hosts:\n  gitlab.com:\n    custom_headers:\n      - name: X-Proxy-Auth\n        value: static\n",
+		"hosts:\n  gitlab.com:\n    future_credential:\n      valueFromEnv: MY_GL_AUTH\n",
 		"hosts: [unclosed\n",
 	}
 	for _, f := range glabFiles {
@@ -331,6 +417,10 @@ func TestGlabConfigDirIsPutBack(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != string(want) {
 		t.Fatalf("a host glab added survived: %q", b)
+	}
+	sum := sha256.Sum256([]byte("https://sub.example:8443/forge"))
+	if !strings.HasSuffix(dir, "-"+hex.EncodeToString(sum[:])) {
+		t.Fatalf("directory %q is not keyed by the whole digest of its base", dir)
 	}
 	other, err := glabConfigDir("sub.example:8443", "https://sub.example:8443/new-forge")
 	if err != nil || other == dir {

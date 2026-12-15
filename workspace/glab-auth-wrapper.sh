@@ -11,7 +11,10 @@
 #   it runs here on GLAB_CONFIG_DIR, a config of forge-cred's that lists the one server (with its
 #   API host when it is under a sub-path) and no credential, and GITLAB_HOST names that server.
 # - `glab api` takes a full URL, --hostname or a --placeholder value that can expand into one,
-#   and then sends the token wherever they point, so such a call runs without it.
+#   and then sends the token wherever they point, so such a call runs without it. So does one
+#   with a placeholder glab fills with text (:fullpath, :repo, :branch…): the text can carry a
+#   `:` that, next to a `//` of the endpoint, makes the URL glab tells by its `://`. :id is a
+#   number and stays.
 # - `--` is left alone: which command it ends the flags of is cobra's to decide, and a word after
 #   it the scan below cannot place could be any of the cases above.
 # - A private CA reaches glab as SSL_CERT_FILE: the system roots plus the connection's pinned CA.
@@ -63,7 +66,10 @@ case "$sub" in
   auth | config | alias) exec "$real" "$@" ;;
   api)
     for a in "$@"; do
-      case "$a" in *://*) api_target=1 ;; esac
+      case "$a" in
+        *://*) api_target=1 ;;
+        *:fullpath* | *:user* | *:group* | *:namespace* | *:repo* | *:branch*) api_target=1 ;;
+      esac
     done
     [ -z "$api_target" ] || exec "$real" "$@"
     ;;

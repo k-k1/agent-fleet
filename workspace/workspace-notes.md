@@ -175,7 +175,7 @@ directory belongs to someone else.
   a Data Center host is the user's own `BKT_HOST` / `BKT_TOKEN`. `glab` (GitLab) and `tea`
   (Gitea / Forgejo) are pre-authenticated the same way for a connected server: run them inside
   the repository (or name it with `-R` / `--remote`), since that picks the server, and give
-  `glab api` / `tea api` a path, not a full URL (a URL, `--placeholder`, `tea api --repo`, `--`,
+  `glab api` / `tea api` a path, not a full URL (a URL, `--placeholder`, text placeholders, `tea api --repo`, `--`,
   `tea clone` / `pr checkout` / `pr clean` and `--debug` run without the token). No login is needed; a member's own `glab` / `tea`
   login replaces the connection, so do not create one for them. Other
   commands are shims too: when output looks impossible, check `type <cmd>` and re-run the real

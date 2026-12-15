@@ -116,7 +116,9 @@ done
 for args in "auth login" "config set editor vim" "--version" "version" \
   "api https://other.example/api/v4/user" "api --hostname other.example user" \
   "api --hostname=other.example user" "api projects --paginate -X GET http://git.example/x" \
-  "api :u --placeholder u=https://other.example/x" "api :u --placeholder=u=https:x" "alias list"; do
+  "api :u --placeholder u=https://other.example/x" "api :u --placeholder=u=https:x" "alias list" \
+  "api :fullpath//other.example/x" "api projects/:repo" "api group/:namespace/:repo" "api x/:branch" \
+  "api users/:username" "api groups/:group"; do
   reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
   # shellcheck disable=SC2086 # split on purpose
   run glab -- $args
@@ -145,6 +147,9 @@ done
 reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
 run glab -- api projects/1
 expect glab-api-path GITLAB_TOKEN fake-gl-tok
+reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
+run glab -- api projects/:id/merge_requests
+expect glab-api-id GITLAB_TOKEN fake-gl-tok
 
 # 6. An inherited xtrace never echoes the token, and the injection still happens.
 reset; answer git.example https://git.example fake-gl-tok "" /state/forge-glab/git
@@ -190,6 +195,20 @@ done
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- api /repos/own/demo
 expect tea-api-path GITEA_TOKEN fake-gt-tok
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- api "/repos/{owner}/{repo}/pulls"
+expect tea-api-placeholders GITEA_TOKEN fake-gt-tok
+
+# 8b. urfave/cli trims every argument before reading it: so does the scan, one argv element each.
+for odd in " --debug" "--debug " " -- " "	--vvv" " --login=mine" " checkout" "clean " " api" ; do
+  reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+  case "$odd" in *api*) run tea -- "$odd" https://other.example/x ;; *) run tea -- pr list "$odd" ;; esac
+  [ ! -f "$T/agent.calls" ] || fail "tea [$odd]: forge-cred asked"
+  expect "tea [$odd]" GITEA_TOKEN '<unset>'
+done
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- pr list " --remote" up
+asked tea-trimmed-flag 'forge-cred|tea|--remote|up|'
 
 # 9. The member's own setup and tea login: nothing asked, nothing injected.
 for e in GITEA_TOKEN=mine GITEA_INSTANCE_URL=https://mine.example; do
@@ -201,7 +220,8 @@ for args in "pr list --login mine" "pr list -l mine" "pr list --login=mine" "pr 
   "clone own/demo" "C own/demo" "pr checkout 3" "pulls co 3" "pr clean" "pr create --agit --title t" \
   "pr list --debug" "pr list -vvv" "--vvv pr list" \
   "api https://tea.example/tea/api/v1/user" "api http://tea.example/api/v1/user" \
-  "api /repos/{owner}/{repo} --repo http:/x" "api -r=o/r /repos/{owner}/{repo}"; do
+  "api /repos/{owner}/{repo} --repo http:/x" "api -r=o/r /repos/{owner}/{repo}" \
+  "api {owner}" "api h{repo}//other.example/x" "api repos/{owner}/{repo}" "api x{branch}"; do
   reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
   # shellcheck disable=SC2086 # split on purpose
   run tea -- $args

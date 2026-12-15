@@ -195,11 +195,13 @@ Neither CLI reads git's credential helper, so each wrapper asks
 `workspace-agent forge-cred <glab|tea>` (`internal/gitx/forge_cli.go`) which server the command
 is about and exports the answer into the one exec'd process:
 
-- **Which server**: the repository the command names (glab `-R`, of whose `HOST/…` form only the
-  host is matched, as glab keeps the whole path; tea `--remote`, or `--repo` as a local path, whose
-  remotes `--remote` then names), else the directory's remotes as `git remote -v` resolves them:
-  glab takes `origin` first, tea needs its remotes on connected forges to agree on one (it picks
-  its remote by an order of its own), matched with the same rule as the session-row
+- **Which server**: the repository the command names (glab `-R`, whose `HOST/…` form counts from
+  three segments, as glab's does, and is matched by host only, as glab keeps the whole path; tea
+  `--remote` or its preferences' default remote, or `--repo` as a local path, whose remotes
+  `--remote` then names), else the directory's remotes as `git remote -v` resolves them: glab
+  takes `origin` first; tea gets the remote tea 0.16 picks (the remote main / master / trunk
+  tracks, upstream, origin, else any, in which case all must agree), and nothing when that
+  remote is unconnected while another is on a connected forge, matched with the same rule as the session-row
   chips (`forgeOriginMatchIn`, against one snapshot of the store read with a 30 s bound). With no
   remote on a connected forge the only connection of the CLI's kind is used; with two, none. A
   named repository on a host that is not such a connection gets nothing.
@@ -210,22 +212,26 @@ is about and exports the answer into the one exec'd process:
   config (which lists gitlab.com by default) must not be in play. One directory per base URL, so
   a connection moving paths never pairs one base's token with the other's config; a base path
   outside `[A-Za-z0-9._~/-]` is refused (glab joins it into the URL as text, so `%3F` would become
-  a query). `glab api` with a full URL, `--hostname` or `--placeholder` (whose value can expand
-  into a full URL) builds its own request with the token, so the wrapper leaves those calls
+  a query). `glab api` with a full URL, `--hostname`, `--placeholder` or a text placeholder
+  (`:fullpath`, `:repo`, `:branch`…; glab tells a full URL by `://` anywhere after filling them,
+  and their text keeps `:`) builds its own request with the token, so the wrapper leaves those calls
   alone, as it does `glab alias`, any `--`, and any variable that moves glab's server, API, TLS
   or credential.
 - **tea**: its environment login, `GITEA_INSTANCE_URL=<base URL>` and `GITEA_TOKEN`; tea sends it
   only to that URL. `GITEA_INSTANCE_INSECURE` is cleared. Left alone: `clone`, `pulls checkout`,
   `pulls clean` and `pulls create --agit`, whose git backend passes the token as
   `-c http.extraHeader=…` in git's argv and prints that argv when git fails; `--debug` / `--vvv`,
-  which print the login; `api` with a full URL, which tea checks by host only, or with `--repo`,
-  whose OWNER/NAME goes into the endpoint unescaped; and any `--`, which urfave/cli ends one
-  command level's flags with before the subcommand parses the rest again.
+  which print the login; `api` with a full URL, which tea checks by host only, with `--repo`,
+  or with `{owner}` / `{repo}` / `{branch}` in an endpoint not starting with `/` (tea fills them
+  unescaped and then tells a full URL by its `http(s)://` start); and any `--`, which urfave/cli
+  ends one command level's flags with before the subcommand parses the rest again. The scan
+  reads each argument trimmed, as urfave/cli does.
 - **Pinned CA**: `SSL_CERT_FILE` at `AgentStateDir/forge-ca/<host>.bundle.pem`, the system roots
   plus the connection's certificate (Go replaces its whole trust list with that file).
 - **The member's own setup wins**: an explicit variable or tea's `--login` skips the helper, and
   forge-cred answers nothing when any glab config glab could read holds a credential (token, job
-  token, OAuth token, `valueFromCommand`, keyring) or any tea config a login, for any host, read
+  token, OAuth token, `valueFromCommand` / `valueFromEnv`, keyring, any custom header) or any tea
+  config a login, for any host, read
   as YAML (a file that does not parse counts as a login). glab writes a
   default config on first run, so the file existing means nothing. `glab auth` / `glab config`
   and `tea login` / `logout` run unchanged.

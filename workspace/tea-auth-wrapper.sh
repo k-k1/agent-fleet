@@ -17,6 +17,9 @@
 # - `api` with a full URL checks only its host, so an http:// URL or another path on that host
 #   would still get the token; with --repo, the OWNER/NAME it names is put into the endpoint
 #   unescaped, which can turn it into such a URL.
+# - `api` puts the repository's owner, name and branch into {owner}, {repo} and {branch}
+#   unescaped and only then tells a full URL by its http(s):// start, so an endpoint with one of
+#   them gets the token only when it starts with `/` and can therefore never become such a URL.
 # - `--` ends the flags of one command level only (urfave/cli hands the rest to the subcommand to
 #   parse again), so a call with one is left alone rather than guessed at.
 #
@@ -44,12 +47,15 @@ fi
 
 # Words are the non-flag arguments; --remote names a git remote, --repo a local path or an
 # OWNER/NAME slug, --login one of the member's own logins. urfave/cli takes -f VAL, -f=VAL and
-# the long names with one dash or two.
+# the long names with one dash or two. urfave/cli trims the spaces around every argument before
+# it reads it, so the scan reads a trimmed copy too; tea still gets the arguments as given.
 words=()
 repo=""
 remote=""
 want=""
-for a in "$@"; do
+for raw in "$@"; do
+  a="${raw#"${raw%%[![:space:]]*}"}"
+  a="${a%"${a##*[![:space:]]}"}"
   case "$want" in
     repo) repo="$a"; want=""; continue ;;
     remote) remote="$a"; want=""; continue ;;
@@ -72,7 +78,11 @@ case "${words[0]:-}" in
   api)
     [ -z "$repo" ] || exec "$real" "$@"
     for a in "$@"; do
-      case "$a" in *://*) exec "$real" "$@" ;; esac
+      case "$a" in
+        *://*) exec "$real" "$@" ;;
+        /*) ;;
+        *"{owner}"* | *"{repo}"* | *"{branch}"*) exec "$real" "$@" ;;
+      esac
     done
     ;;
 esac
