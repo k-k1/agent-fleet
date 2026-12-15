@@ -52,7 +52,11 @@ func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 	return cat, true
 }
 
-// getWhole decodes the JSON of a 200 whose body arrived to its end. status is 0 without an answer.
+// wholeBodyMax bounds one answer in memory. A listing of several hundred models is a few MiB at
+// most.
+const wholeBodyMax = 16 << 20
+
+// getWhole decodes the JSON of a 200 whose body arrived to its end within wholeBodyMax. status is 0 without an answer.
 func getWhole(ctx context.Context, u string, out any) (status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -66,9 +70,12 @@ func getWhole(ctx context.Context, u string, out any) (status int, err error) {
 	if res.StatusCode != http.StatusOK {
 		return res.StatusCode, fmt.Errorf("opencode serve GET %s: %s", u, res.Status)
 	}
-	b, err := io.ReadAll(res.Body)
+	b, err := io.ReadAll(io.LimitReader(res.Body, wholeBodyMax+1))
 	if err != nil {
 		return res.StatusCode, err
+	}
+	if len(b) > wholeBodyMax {
+		return res.StatusCode, fmt.Errorf("opencode serve GET %s: the answer is larger than %d bytes", u, wholeBodyMax)
 	}
 	return res.StatusCode, json.Unmarshal(b, out)
 }

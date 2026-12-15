@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -193,6 +195,52 @@ func TestWholeModelsNeedsWholeBodies(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A body is read up to a limit, so a serve that never stops sending cannot fill the memory.
+func TestWholeModelsBoundsABody(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ClearPendingRestart()
+	serve := &bootingServe{}
+	serve.start(t)
+	wholeAt(t, serve.addr)
+	useListing(t, 3, nil)
+	serve.set(bootPlugins, `[`+wholeModel+`]`)
+	res, err := http.Get(serve.addr + "/api/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	room := wholeBodyMax - int(res.ContentLength)
+	for pad, want := range map[int]bool{room: true, room + 1: false} {
+		serve.set(bootPlugins, `[`+wholeModel+strings.Repeat(" ", pad)+`]`) // the JSON stays valid
+		if cat, ok := WholeModels(context.Background()); ok != want {
+			t.Errorf("a body %d bytes from the limit: %+v, %v", pad-room, cat, ok)
+		}
+	}
+
+	var sent atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/model" {
+			_, _ = w.Write([]byte(`{"data":` + bootPlugins + `}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[` + wholeModel + `]}`))
+		for chunk := make([]byte, 1<<20); sent.Load() < 8*wholeBodyMax; {
+			n, err := w.Write(chunk)
+			if sent.Add(int64(n)); err != nil {
+				return
+			}
+		}
+	}))
+	wholeAt(t, srv.URL)
+	if cat, ok := WholeModels(context.Background()); ok {
+		t.Errorf("an endless body was vouched for: %+v", cat)
+	}
+	srv.Close() // waits for the handler
+	if n := sent.Load(); n >= 8*wholeBodyMax {
+		t.Errorf("read on for %d bytes", n)
 	}
 }
 
