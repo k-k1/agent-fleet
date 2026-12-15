@@ -3,7 +3,6 @@ package sessionx
 import (
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,7 +29,7 @@ type forgePRCacheEntry struct {
 // The check is made again under the lock that installs a cache: a poll that matched its rows
 // before a change and runs late must not replace the cache a newer poll made for the new one.
 func forgePRCache(host, fp string) *branchpr.Cache {
-	host = strings.ToLower(host)
+	host = gitx.ForgeStoreKey(host) // a watch can name the host in another spelling than the rows
 	forgePRs.Lock()
 	defer forgePRs.Unlock()
 	if fp == "" || fp != gitx.ForgeFingerprint(host) {

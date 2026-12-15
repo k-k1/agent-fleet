@@ -1,7 +1,7 @@
 // sessionLinks — what a session row's link line says about its branch's pull request (#1062).
 // Pure, so the wording and the tones are pinned by node tests; SessionLinks.tsx draws it.
 import { browserTarget } from "../browser/target.ts";
-import { FORGE_SEG, isForgeProvider } from "../workitems/pageUrl.ts";
+import { FORGE_SEG, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { Session, SessionPR, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 
 export type PRStateKey = "open" | "draft" | "merged" | "closed";
@@ -159,7 +159,7 @@ export function linkPRState(l: Pick<SessionWorkLink, "state">): PRStateKey | nul
 
 /** Whether a link names provider/key, ignoring case on both, as the Agent does. */
 export function sameWorkItem(l: { provider: string; key: string }, provider: string, key: string): boolean {
-  return l.provider.toLowerCase() === provider.toLowerCase() && l.key.toLowerCase() === key.toLowerCase();
+  return l.provider.toLowerCase() === provider.toLowerCase() && workItemKeyId(provider, l.key) === workItemKeyId(provider, key);
 }
 
 const ROLE_RANK: Record<SessionWorkLinkRole, number> = { started: 5, created: 4, working: 3, reviewing: 2, watching: 1 };

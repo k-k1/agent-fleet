@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -434,6 +435,9 @@ func gitRemotePath(remote string) string {
 	} else if strings.ContainsRune(u, '@') {
 		u = u[strings.IndexByte(u, '@')+1:]
 	}
+	if strings.HasPrefix(u, "[") { // past an IPv6 host, whose colons do not end it
+		u = u[strings.IndexByte(u, ']')+1:]
+	}
 	i := strings.IndexAny(u, "/:")
 	if i < 0 {
 		return "" // host only, no path
@@ -484,9 +488,11 @@ func gitProviderHost(remote string) (string, string) {
 	if i := strings.IndexByte(hostport, '/'); i >= 0 {
 		hostport = hostport[:i]
 	}
-	hostport = strings.ToLower(strings.TrimSpace(hostport))
+	hostport = forgehost.Canon(hostport)
 	host := hostport
-	if i := strings.IndexByte(host, ':'); i >= 0 {
+	if v6 := strings.IndexByte(host, ']'); strings.HasPrefix(host, "[") && v6 >= 0 {
+		host = host[:v6+1] // the colons of an IPv6 address are not a port's
+	} else if i := strings.IndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
 	if host == "" {
@@ -494,7 +500,7 @@ func gitProviderHost(remote string) (string, string) {
 	}
 	// A connected GitLab or Gitea / Forgejo recorded its kind: that, not the host name, says
 	// what it is. The lookup carries the port, which is part of the connection's key.
-	if k := forgeKindOf(strings.TrimSuffix(hostport, ":443")); k != "" {
+	if k := forgeKindOf(hostport); k != "" {
 		return k, host
 	}
 	// The tenant's self-hosted git (docs/reference/internal-git-provider) has a
@@ -520,6 +526,7 @@ func gitProviderHost(remote string) (string, string) {
 // workspace listener (ADR 0106 decision 8) — the listener's, which is what
 // `git remote get-url` reports once url.<base>.insteadOf applies.
 func isInternalGitHostName(host string) bool {
+	host = strings.Trim(host, "[]")
 	if ih := internalGitHostName(); ih == "" {
 		return false
 	} else if strings.EqualFold(host, ih) {
@@ -535,11 +542,11 @@ func isInternalGitHostName(host string) bool {
 // carries the port (it is the credential key, matching git's `host=`), while
 // gitProviderHost reduces every remote to its bare host name.
 func internalGitHostName() string {
-	ih := internalGitHost()
+	ih := forgehost.Canon(internalGitHost())
 	if h, _, err := net.SplitHostPort(ih); err == nil {
 		return h
 	}
-	return ih
+	return strings.Trim(ih, "[]")
 }
 
 // RepoStatus mirrors docs/06 §6.4's status response shape.
@@ -1830,9 +1837,9 @@ func rewriteSubmoduleSSHURLs(dir string) {
 var (
 	// scp-like form: user@host:owner/repo(.git). "https://…" is not matched because
 	// it contains '/' before any ':', which [^@/] rejects.
-	scpURLRe = regexp.MustCompile(`^[^@/\s]+@([^:/\s]+):(.+)$`)
+	scpURLRe = regexp.MustCompile(`^[^@/\s]+@(\[[0-9A-Fa-f:.]+\]|[^:/\s]+):(.+)$`)
 	// ssh://[user@]host[:port]/owner/repo(.git)
-	sshURLRe = regexp.MustCompile(`^ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/(.+)$`)
+	sshURLRe = regexp.MustCompile(`^ssh://(?:[^@/\s]+@)?(\[[0-9A-Fa-f:.]+\]|[^:/\s]+)(?::\d+)?/(.+)$`)
 )
 
 // SSHToHTTPS converts an SSH git URL to HTTPS (returns the input unchanged if it is

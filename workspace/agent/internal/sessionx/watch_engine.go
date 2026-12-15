@@ -202,7 +202,7 @@ func watchForgePR(kind string) func(ctx context.Context, host, baseID, repo stri
 			return nil, err
 		case k != kind:
 			return nil, watch.ErrForgeNotConnected
-		case watch.ForgeBaseID(base) != baseID:
+		case !watch.SameForgeBase(host, base, baseID):
 			return nil, watch.ErrForgeMoved
 		}
 		c := forgePRCache(host, fp)

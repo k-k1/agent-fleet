@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 )
 
 // The connected forges: GitLab at git.example (served under /forge), Gitea at tea.example:3443
@@ -17,7 +18,8 @@ func (s fakeSites) site(host string) (string, string, error) {
 	if host == "broken.example" {
 		return "", "", errors.New("store locked")
 	}
-	e := s[host]
+	key, _ := forgehost.Find(s, host, func([2]string) bool { return true }) // as gitx.ForgeIdentity does
+	e := s[key]
 	return e[0], e[1], nil
 }
 
@@ -27,9 +29,10 @@ func newSites() fakeSites {
 		"tea.example:3443":   {"gitea", "https://tea.example:3443"},
 		"[2001:db8::1]:8443": {"gitea", "https://[2001:db8::1]:8443"},
 		"moved-tea.example":  {"gitea", "https://moved-tea.example/old"},
-		"tea.example:003443": {"gitea", "https://tea.example:003443"},
+		"old.example:08443":  {"gitea", "https://old.example:08443/Sub"},
 		"case.example":       {"gitea", "https://case.example/Team"},
 		"tea_x.example":      {"gitea", "https://tea_x.example"},
+		"_ab_":               {"gitea", "https://_ab_"},
 	}
 }
 
@@ -50,7 +53,7 @@ func forgeSource(kind string, sites fakeSites, pr **branchpr.PR, calls *[]forgeC
 			return nil, err
 		case k != kind:
 			return nil, ErrForgeNotConnected
-		case ForgeBaseID(base) != baseID:
+		case !SameForgeBase(host, base, baseID):
 			return nil, ErrForgeMoved
 		}
 		if n != 7 {
@@ -70,6 +73,7 @@ func TestForgeResolveRefs(t *testing.T) {
 	sites := newSites()
 	gl, gt := forgeSource("gitlab", sites, &pr, nil), forgeSource("gitea", sites, &pr, nil)
 	glID, gtID := ForgeBaseID("https://git.example/forge"), ForgeBaseID("https://tea.example:3443")
+	oldID, v6ID := ForgeBaseID("https://old.example:8443/Sub"), ForgeBaseID("https://[2001:db8::1]:8443")
 	cases := []struct {
 		src         *Forge
 		ref, defRep string
@@ -89,6 +93,15 @@ func TestForgeResolveRefs(t *testing.T) {
 		{gt, "tea.example:3443/own/demo#7", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
 		// A repository named "pulls".
 		{gt, "https://tea.example:3443/own/pulls/pulls/7", "", "gitea:tea.example:3443/own/pulls#7:" + gtID},
+		// One server, however the host is written or stored, is one subject.
+		{gt, "https://tea.example:003443/own/demo/pulls/7", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
+		{gt, "tea.example:00003443/own/demo#7", "", "gitea:tea.example:3443/own/demo#7:" + gtID},
+		{gt, "https://old.example:8443/Sub/own/demo/pulls/7", "", "gitea:old.example:8443/own/demo#7:" + oldID},
+		{gt, "old.example:08443/own/demo#7", "", "gitea:old.example:8443/own/demo#7:" + oldID},
+		{gt, "#7", ForgeDefaultRepo("old.example:08443", "own/demo", "https://old.example:08443/Sub"), "gitea:old.example:8443/own/demo#7:" + oldID},
+		// A notice header has no brackets.
+		{gt, "https://[2001:DB8:0::1]:8443/own/demo/pulls/7", "", "gitea:_2001:db8::1_:8443/own/demo#7:" + v6ID},
+		{gt, "[2001:db8::1]:08443/own/demo#7", "", "gitea:_2001:db8::1_:8443/own/demo#7:" + v6ID},
 	}
 	for _, c := range cases {
 		got, err := c.src.Resolve(context.Background(), c.ref, c.defRep)
@@ -144,7 +157,10 @@ func TestForgeResolveRefusals(t *testing.T) {
 		{gt, "https://tea.example:3443/own//demo/pulls/7", "", "not a Gitea / Forgejo pull request page"},
 		// A host Poll could not read back is refused before any read.
 		{gt, "https://tea_x.example/own/demo/pulls/7", "", "cannot be named in a watch notice"},
-		{gt, "https://tea.example:003443/own/demo/pulls/7", "", "cannot be named in a watch notice"},
+		{gt, "https://_ab_/own/demo/pulls/7", "", "cannot be named in a watch notice"},
+		// An IPv6 zone, or brackets around no address, is no server's name.
+		{gt, "[fe80::1%25eth0]:8443/own/demo#7", "", "give a Gitea / Forgejo pull request as its URL"},
+		{gt, "[::::]/own/demo#7", "", "no Gitea / Forgejo is connected"},
 		// A host connected as the other kind, or not at all.
 		{gt, "git.example/grp/proj#7", "", "no Gitea / Forgejo is connected"},
 		{gl, "nowhere.example/grp/proj!7", "", "no GitLab is connected"},
@@ -152,7 +168,6 @@ func TestForgeResolveRefusals(t *testing.T) {
 		{gt, "tea.example:3443/a/b/c#7", "", "repository path"},
 		{gl, "git.example/grp/../proj!7", "", "repository path"},
 		// A host or path that cannot go into a notice header is refused before any read.
-		{gt, "https://[2001:db8::1]:8443/own/demo/pulls/7", "", "cannot be named in a watch notice"},
 		{gl, "git.example/" + strings.Repeat("g/", 20) + strings.Repeat("x", 150) + "!7", "", "cannot be named in a watch notice"},
 		// The number names nothing the connection can read.
 		{gl, "!8", "git.example/grp/proj", "not a merge request your GitLab connection can read"},
@@ -218,6 +233,34 @@ func TestForgePollReadsItsSubject(t *testing.T) {
 	_, _, _, err = gt.Poll(context.Background(), SubjectID("gitea:gone.example/own/demo#7:"+ForgeBaseID("https://gone.example")), nil, nil)
 	if !errors.As(err, new(*ErrRefused)) || errors.As(err, new(*ErrGone)) {
 		t.Fatalf("disconnected: %v", err)
+	}
+}
+
+// A watch made before hosts were spelled one way names its host, and hashes its base, as they were
+// typed. It is read as long as the same server is connected, saved again under the one spelling or not.
+func TestForgePollReadsASubjectWithTheHostAsTyped(t *testing.T) {
+	pr := forgeOpen()
+	sites := newSites()
+	gt := forgeSource("gitea", sites, &pr, nil)
+	sub := SubjectID("gitea:old.example:08443/own/demo#7:" + forgeBaseHash("https://old.example:08443/Sub"))
+	read := func() error {
+		_, _, _, err := gt.Poll(context.Background(), sub, nil, nil)
+		return err
+	}
+	if err := read(); err != nil {
+		t.Fatalf("stored as typed: %v", err)
+	}
+	delete(sites, "old.example:08443")
+	sites["old.example:8443"] = [2]string{"gitea", "https://old.example:8443/Sub"}
+	if err := read(); err != nil {
+		t.Fatalf("saved again: %v", err)
+	}
+	sites["old.example:8443"] = [2]string{"gitea", "https://old.example:8443/other"}
+	if err := read(); err == nil || !strings.Contains(err.Error(), "another server URL") {
+		t.Fatalf("another base: %v", err)
+	}
+	if SameForgeBase("other.example:08443", "https://old.example:8443/Sub", forgeBaseHash("https://other.example:08443/Sub")) {
+		t.Fatal("another host's base is taken for this one")
 	}
 }
 

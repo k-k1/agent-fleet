@@ -57,7 +57,8 @@ func runCredHelper(args []string) {
 
 // credHelperGet answers one `get` request read from r, writing the credential to w.
 // The store key is git's `host=` value verbatim, which carries the port whenever the
-// remote URL does.
+// remote URL does. A forge's is found however git spells the host: the remote has it as the member
+// typed it, the store in one spelling (gitx.ForgeKeyIn).
 func credHelperGet(r io.Reader, w io.Writer) {
 	host, protocol := credHelperHost(r)
 	// git waits on this process: a store held by a wedged writer must not hold git with it.
@@ -87,6 +88,11 @@ func credHelperGet(r io.Reader, w io.Writer) {
 		}
 		fmt.Fprintf(w, "username=%s\npassword=%s\n", s.Git[host].User, tok)
 		return
+	}
+	if _, ok := s.Git[host]; !ok {
+		if key, ok := gitx.ForgeKeyIn(s, host); ok {
+			host = key
+		}
 	}
 	if e, ok := s.Git[host]; ok {
 		// A forge's token was verified over https only. A remote spelled http:// for the same

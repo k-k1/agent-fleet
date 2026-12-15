@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 )
 
 // Forge watches the merge requests of a connected GitLab, or the pull requests of a connected
@@ -48,18 +49,35 @@ func NewForge(kind string, site func(string) (string, string, error),
 }
 
 // ForgeBaseID names a connection's base URL in a subject: a watch made under one base URL is
-// never read under another, while a new token or CA for the same base keeps it. Scheme and host
-// match without case; the path keeps its case, as the server and the connection's URL match do
-// (/Team and /team can be two servers).
+// never read under another, while a new token or CA for the same base keeps it. The host matches in
+// any spelling (forgehost.Canon); the path keeps its case, as the server and the connection's URL
+// match do (/Team and /team can be two servers).
 func ForgeBaseID(base string) string {
+	scheme, host, path := splitForgeBase(base)
+	return forgeBaseHash(scheme + forgehost.Canon(host) + path)
+}
+
+// SameForgeBase reports whether id, of a subject that names host, is base's. A watch made before
+// hosts were spelled one way has the ID of the base as it was typed, with the host its subject still
+// spells that way.
+func SameForgeBase(host, base, id string) bool {
+	scheme, baseHost, path := splitForgeBase(base)
+	return id == ForgeBaseID(base) || forgehost.Same(host, baseHost) && id == forgeBaseHash(scheme+strings.ToLower(host)+path)
+}
+
+// splitForgeBase cuts a base URL into "https://", its host and its path.
+func splitForgeBase(base string) (scheme, host, path string) {
 	base = strings.TrimRight(base, "/")
 	if i := strings.Index(base, "://"); i >= 0 {
-		end := len(base)
-		if j := strings.IndexByte(base[i+3:], '/'); j >= 0 {
-			end = i + 3 + j
-		}
-		base = strings.ToLower(base[:end]) + base[end:]
+		scheme, base = strings.ToLower(base[:i+3]), base[i+3:]
 	}
+	if j := strings.IndexByte(base, '/'); j >= 0 {
+		return scheme, base[:j], base[j:]
+	}
+	return scheme, base, ""
+}
+
+func forgeBaseHash(base string) string {
 	sum := sha256.Sum256([]byte(base))
 	return hex.EncodeToString(sum[:4])
 }
@@ -102,14 +120,15 @@ func (f *Forge) label() string {
 
 var (
 	// host/path!N (GitLab) or host/path#N (Gitea), a ref's short form. The host may carry a
-	// port; the path is checked by validForgeRepo.
-	forgeShortRE = regexp.MustCompile(`^([a-z0-9.-]+(?::[0-9]{1,5})?)/([A-Za-z0-9._/-]+)([!#])([1-9][0-9]{0,9})$`)
+	// port or be a bracketed IPv6 address; the path is checked by validForgeRepo.
+	forgeShortRE = regexp.MustCompile(`^(` + forgehost.Pattern + `)/([A-Za-z0-9._/-]+)([!#])([1-9][0-9]{0,9})$`)
 	forgeBareRE  = regexp.MustCompile(`^([!#])?([1-9][0-9]{0,9})$`)
 	forgeNumRE   = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	forgeSegRE   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	// The subject: <kind>:<host>/<path>#N:<base id>. #N for GitLab too: a subject goes into the
-	// notice header, whose character set (TokenOK, ADR 0133 §5) has no "!".
-	forgeSubjectRE = regexp.MustCompile(`^([a-z]+):([a-z0-9.-]+(?::[0-9]{1,5})?)/([a-z0-9._/-]+)#([1-9][0-9]{0,9}):([0-9a-f]{8})$`)
+	// notice header, whose character set (TokenOK, ADR 0133 §5) has no "!" and no brackets: an IPv6
+	// address stands between underscores there (forgeSubjectHost).
+	forgeSubjectRE = regexp.MustCompile(`^([a-z]+):((?:[a-z0-9.-]+|_[0-9a-f:.]+_)(?::[0-9]{1,5})?)/([a-z0-9._/-]+)#([1-9][0-9]{0,9}):([0-9a-f]{8})$`)
 )
 
 // validForgeRepo mirrors gitx.ValidForgeRepo: owner/name on Gitea, group[/subgroup…]/name (up to
@@ -137,10 +156,23 @@ type forgeRef struct {
 	n                  int
 }
 
+// forgeSubjectHost is host as a subject spells it, and forgeHostOfSubject the way back. No host
+// forgeShortRE or a page passes has an underscore.
+func forgeSubjectHost(host string) string {
+	return strings.NewReplacer("[", "_", "]", "_").Replace(host)
+}
+
+func forgeHostOfSubject(s string) string {
+	if addr, port, ok := strings.Cut(strings.TrimPrefix(s, "_"), "_"); ok && strings.HasPrefix(s, "_") {
+		return "[" + addr + "]" + port
+	}
+	return s
+}
+
 // subject is lower-cased so one MR / PR is one subject: both forges match repository paths
 // without case.
 func (f *Forge) subject(r forgeRef) SubjectID {
-	return SubjectID(fmt.Sprintf("%s:%s/%s#%d:%s", f.ForgeKind, strings.ToLower(r.host), strings.ToLower(r.repo), r.n, r.baseID))
+	return SubjectID(fmt.Sprintf("%s:%s/%s#%d:%s", f.ForgeKind, forgeSubjectHost(strings.ToLower(r.host)), strings.ToLower(r.repo), r.n, r.baseID))
 }
 
 func (f *Forge) parseSubject(id SubjectID) (forgeRef, bool) {
@@ -148,8 +180,12 @@ func (f *Forge) parseSubject(id SubjectID) (forgeRef, bool) {
 	if m == nil || m[1] != f.ForgeKind || !validForgeRepo(f.ForgeKind, m[3]) {
 		return forgeRef{}, false
 	}
+	host := forgeHostOfSubject(m[2])
+	if !forgehost.Valid(host) {
+		return forgeRef{}, false
+	}
 	n, _ := strconv.Atoi(m[4])
-	return forgeRef{host: m[2], repo: m[3], n: n, baseID: m[5]}, true
+	return forgeRef{host: host, repo: m[3], n: n, baseID: m[5]}, true
 }
 
 // site is the base URL host is connected at as this source's kind.
@@ -198,7 +234,7 @@ func (f *Forge) prPage(raw string) (r forgeRef, ok bool, err error) {
 	if !marker {
 		return forgeRef{}, false, nil
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	host := forgehost.Canon(u.Host)
 	kind, base, err := f.Site(host)
 	if err != nil || kind != f.ForgeKind {
 		return forgeRef{}, false, err
@@ -285,7 +321,11 @@ func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
 		r.host, r.repo, r.baseID = h, repo, id
 		r.n, _ = strconv.Atoi(m[2])
 	} else {
-		m := forgeShortRE.FindStringSubmatch(strings.ToLower(ref))
+		short := strings.ToLower(ref)
+		if host, rest, ok := strings.Cut(short, "/"); ok {
+			short = forgehost.Canon(host) + "/" + rest
+		}
+		m := forgeShortRE.FindStringSubmatch(short)
 		if m == nil || m[3] != f.mark() {
 			return forgeRef{}, &ErrRefused{fmt.Sprintf("give a %s %s as its URL, %sN in this session's repository, or <host>/<path>%sN", f.label(), f.noun(), f.mark(), f.mark())}
 		}
@@ -301,7 +341,7 @@ func (f *Forge) parseRef(ref, defaultRepo string) (forgeRef, error) {
 	}
 	// The origin's path is relative to the base it was matched under: under another, the same
 	// path may be another repository.
-	if r.baseID != "" && r.baseID != ForgeBaseID(base) {
+	if r.baseID != "" && !SameForgeBase(r.host, base, r.baseID) {
 		return forgeRef{}, &ErrRefused{fmt.Sprintf("the %s connection at %s changed while the watch was made; try again", f.label(), r.host)}
 	}
 	r.baseID = ForgeBaseID(base)
@@ -330,12 +370,12 @@ func (f *Forge) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved,
 	if err != nil {
 		return Resolved{}, err
 	}
-	r.host, r.repo = strings.ToLower(r.host), strings.ToLower(r.repo)
+	r.host, r.repo = forgehost.Canon(r.host), strings.ToLower(r.repo)
 	sub := f.subject(r)
 	if back, ok := f.parseSubject(sub); !ok || back != r || !TokenOK(string(sub)) {
-		// An IPv6 host, a host or port Poll cannot read back, or a path past the notice
-		// header's 200 characters: refused before any read, never a watch that cannot be polled.
-		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an IPv6 address, an unusual host or port, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
+		// A host Poll cannot read back, or a path past the notice header's 200 characters: refused
+		// before any read, never a watch that cannot be polled.
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s/%s cannot be named in a watch notice (an unusual host, or longer than the 200 characters a notice header holds)", r.host, r.repo)}
 	}
 	pr, err := f.read(ctx, r)
 	if err != nil {

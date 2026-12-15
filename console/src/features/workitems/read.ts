@@ -10,7 +10,7 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -712,7 +712,7 @@ export function sortWorkItems(items: WorkItem[]): WorkItem[] {
  * names its server by host only, so there the server is part of the identifier: a row left by the
  * host's previous connection must not hide the current server's item. */
 export function dedupeWorkItems(items: WorkItem[]): WorkItem[] {
-  const idOf = (it: WorkItem) => [it.provider, it.key, forgePageBase(it.provider, it.key, it.url)].join("\u0000");
+  const idOf = (it: WorkItem) => [it.provider, workItemKeyId(it.provider, it.key), forgePageBase(it.provider, it.key, it.url)].join("\u0000");
   const rank = (s: string) => (s === "done" ? 1 : 0);
   const best = new Map<string, number>();
   items.forEach((it, i) => {

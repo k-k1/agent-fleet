@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -150,5 +151,55 @@ func TestForgeConnectionChangeDropsDerivedCaches(t *testing.T) {
 	warmOrigins([]string{"/w"}, now)
 	if o, _ := freshOrigin("/w", now); reads != 2 || o.repo != "" {
 		t.Fatalf("after the change: %d reads, origin %+v; /old is no longer the forge's", reads, o)
+	}
+}
+
+// The store holds a connection as it was typed before hosts were spelled one way. Rows, watches and
+// links that spell its host either way are on one server: one PR cache, one key, one page.
+func TestForgeStoredUnderAnotherSpellingIsOneServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Cleanup(gitx.ForgeKindsChanged)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Git["old.example:08443"] = secrets.GitEntry{Kind: gitx.ForgeGitea, BaseURL: "https://old.example:08443/tea", Token: "fake"}
+		s.Git["[2001:db8::1]:8443"] = secrets.GitEntry{Kind: gitx.ForgeGitLab, BaseURL: "https://[2001:db8::1]:8443", Token: "fake"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeConnChanged("old.example:08443")
+	fp := gitx.ForgeFingerprint("old.example:8443")
+	if c := forgePRCache("old.example:08443", fp); c == nil || forgePRCache("old.example:8443", fp) != c {
+		t.Fatal("one connection, two PR caches")
+	}
+
+	const key, page = "old.example:8443/o/r#5", "https://old.example:08443/tea/o/r/issues/5"
+	session.WriteMeta(session.Meta{Name: "sp1", Dir: "/wt/sp1", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitea", Key: "old.example:08443/o/r#5", URL: page, Role: session.LinkWatching},
+	}})
+	// Linked again by the one spelling, by the old one, and with the page as the Console shows it.
+	for _, body := range []string{
+		`{"provider":"gitea","key":"old.example:8443/o/r#5","role":"reviewing"}`,
+		`{"provider":"gitea","key":"old.example:08443/o/r#5","role":"working"}`,
+		`{"provider":"gitea","key":"old.example:8443/o/r#5","url":"https://old.example:8443/tea/o/r/issues/5"}`,
+	} {
+		w, links := postLink(t, "sp1", body)
+		if w.Code != http.StatusOK || len(links) != 1 || links[0].Key != key || links[0].URL != page {
+			t.Fatalf("%s: %d %+v %s", body, w.Code, links, w.Body)
+		}
+	}
+	// A bare number, after the connection is gone, from an origin that spells the host either way.
+	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://old.example:8443/tea/o/r.git")
+	if w, links := postLink(t, "sp1", `{"provider":"gitea","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 0 {
+		t.Fatalf("bare removal: %d %+v %s", w.Code, links, w.Body)
+	}
+
+	w, links := postLink(t, "sp1", `{"provider":"gitlab","key":"[2001:DB8:0::1]:08443/g/p!7","url":"https://[2001:db8::1]:8443/g/p/-/merge_requests/7"}`)
+	if w.Code != http.StatusOK || len(links) != 1 || links[0].Key != "[2001:db8::1]:8443/g/p!7" || links[0].URL != "https://[2001:db8::1]:8443/g/p/-/merge_requests/7" {
+		t.Fatalf("IPv6: %d %+v %s", w.Code, links, w.Body)
+	}
+	if w, links := postLink(t, "sp1", `{"provider":"gitlab","key":"[2001:db8::1]:8443/g/p!7","remove":true}`); w.Code != http.StatusOK || len(links) != 0 {
+		t.Fatalf("IPv6 removal: %d %+v %s", w.Code, links, w.Body)
 	}
 }

@@ -910,3 +910,21 @@ the server connected at `/team-b` later. The link's page tells them apart, since
 - **The Console still does not offer a session that holds the key on another server.** An older Agent would keep the old link and
   raise its role, and the Console cannot tell which Agent it talks to before the write.
 - **A link whose page says nothing counts as the key's.**
+
+## Note (2026-12-15, #6340): one spelling of a forge's host
+
+`git.example:08443` and `git.example:8443` are one server, and so are two ways of writing an IPv6 address. The Agent spells a host
+the way a browser's URL parser does (`internal/forgehost`): lower case, no `:443`, no leading zeros in a port, an IPv6 address in its
+short form in brackets. The Console gets the same text from the browser itself, and both test suites hold the same table.
+
+- **New connections, link keys, details and watches use that spelling.** An IPv6 address with a zone (`fe80::1%eth0`) stays refused:
+  a zone means something on one machine only, and browsers do not read it.
+- **A connection stored under another spelling keeps working where it is.** A lookup takes the exact host first, then any spelling of
+  it. The store is not rewritten on start, because an older Agent started after a rollback reads it by the text. Saving the
+  connection again moves it, its commit identity and its certificate to the one spelling.
+- **A session's link and a watch from before are read, not rewritten.** Links are compared and shown in the one spelling. A watch's
+  name holds a hash of its server URL as it was typed, so both hashes count as the same server.
+- **git matches a pinned certificate by the text of an IPv6 address** (a port it reads as a number), so a remote has to write the
+  address in its short form when the server's certificate is pinned.
+- **`glab` and `tea` are given the host as the repository's remote has it**, because both compare the two as text.
+- **A watch names an IPv6 server `_2001:db8::1_:8443`**: a notice header does not allow brackets.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -87,8 +88,7 @@ func (f forgeReader) detail(ctx context.Context, kind string) (*workItemDetailOu
 
 // newForgeReader resolves key to the connection that serves it now.
 func newForgeReader(provider, key string) (forgeReader, error) {
-	// The key as a link records it (host lower-cased, no :443), so the connection lookup sees the
-	// host the store keys.
+	// The key as a link records it, so the answer names the item as the row and the link do.
 	if k, ok := session.NormalizeLinkKey(provider, key, ""); ok {
 		key = k
 	}
@@ -241,9 +241,8 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 // names a project by its encoded full path.
 func forgeInAPI(u *url.URL, api string) bool {
 	b, err := url.Parse(api)
-	// The origin with its default port either written or not, as a server may write it in Location.
-	origin := func(v *url.URL) string { return strings.TrimSuffix(strings.ToLower(v.Host), ":443") }
-	if err != nil || u.Scheme != b.Scheme || origin(u) != origin(b) || u.User != nil {
+	// The host in any spelling, as a server may write it in Location.
+	if err != nil || u.Scheme != b.Scheme || !forgehost.Same(u.Host, b.Host) || u.User != nil {
 		return false
 	}
 	p := u.EscapedPath()

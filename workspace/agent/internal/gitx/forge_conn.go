@@ -2,10 +2,13 @@ package gitx
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -43,13 +46,13 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_base_url", err.Error())
 		return
 	}
-	if key != strings.ToLower(host) {
+	if key != forgehost.Canon(host) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "the path's host must be the base URL's host: "+key)
 		return
 	}
 	// github.com and bitbucket.org have their own connections, and the internal git's
 	// credential is the Control Plane's: a forge entry under either key would shadow it.
-	if _, builtin := gitHosts[key]; builtin || strings.EqualFold(key, internalGitHost()) {
+	if _, builtin := gitHosts[key]; builtin || forgehost.Same(key, internalGitHost()) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "this host has its own connection: "+key)
 		return
 	}
@@ -85,8 +88,28 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 	entry.User, entry.Login, entry.Email = login, login, email
 
 	var prev secrets.GitEntry
+	respelled := map[string]secrets.GitEntry{} // the connections this one replaces under another spelling of key
 	if err := secrets.Update(func(s *secrets.Data) error {
 		prev = s.Git[key]
+		clear(respelled)
+		for h, e := range s.Git {
+			if h == key || e.Kind == "" || !forgehost.Same(h, key) {
+				continue
+			}
+			respelled[h] = e
+			delete(s.Git, h)
+		}
+		// Apart from the connections: an identity outlives its connection's removal, for the next one
+		// to the server. The first by name wins, since map order is random.
+		for _, h := range slices.Sorted(maps.Keys(s.GitIdentity)) {
+			if _, held := s.Git[h]; held || h == key || !forgehost.Same(h, key) {
+				continue
+			}
+			if _, set := s.GitIdentity[key]; !set {
+				s.GitIdentity[key] = s.GitIdentity[h]
+			}
+			delete(s.GitIdentity, h)
+		}
 		s.Git[key] = entry
 		return nil
 	}); err != nil {
@@ -100,6 +123,9 @@ func PutForgeConn(w http.ResponseWriter, host string, req ForgeConnReq) {
 	}
 	if prev.BaseURL != "" && prev.BaseURL != base {
 		RemoveForgeCA(key, prev)
+	}
+	for h, e := range respelled {
+		RemoveForgeCA(h, e)
 	}
 	if err := ApplyForgeCA(key, entry); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "ca_failed", err.Error())
@@ -117,6 +143,9 @@ type forgeDisconnectResp struct {
 func DeleteForgeConn(w http.ResponseWriter, host string) {
 	var prev secrets.GitEntry
 	if err := secrets.Update(func(s *secrets.Data) error {
+		if key, ok := ForgeKeyIn(s, host); ok {
+			host = key
+		}
 		prev = s.Git[host]
 		delete(s.Git, host)
 		return nil

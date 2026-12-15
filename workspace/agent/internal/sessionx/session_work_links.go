@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -254,7 +255,7 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 	if origin == "" || err != nil || u.Scheme != "https" || u.Host == "" {
 		return "", "", false
 	}
-	originHost := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	originHost := forgehost.Canon(u.Host)
 	bare = strings.TrimSpace(bare)
 	if !strings.HasPrefix(bare, "#") && !strings.HasPrefix(bare, "!") {
 		bare = "#" + bare
@@ -289,7 +290,7 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 // under; ok is false when page is not the page of fk under some base on fk's host.
 func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base string, ok bool) {
 	u, err := url.Parse(page)
-	if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimSuffix(strings.ToLower(u.Host), ":443") != fk.Host {
+	if err != nil || u.Scheme != "https" || u.User != nil || forgehost.Canon(u.Host) != fk.Host {
 		return "", false
 	}
 	// The page's path under an empty base: "/<repo>/-/issues/N" and the like. The Console names a

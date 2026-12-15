@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -93,33 +94,51 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 	conns := map[string]secrets.GitEntry{}
 	for h, e := range s.Git {
 		if e.Kind != "" && e.BaseURL != "" {
-			conns[strings.ToLower(h)] = e
+			conns[h] = e
 		}
 	}
-	host, ok := forgeCLITarget(cli, kind, repo, remote, dir, conns)
+	t, ok := forgeCLITarget(cli, kind, repo, remote, dir, conns)
 	if !ok {
 		return
 	}
-	e := conns[host]
+	e, host := conns[t.key], t.host
+	base := respellForgeBase(e.BaseURL, t)
 	if e.Kind != kind || e.Token == "" || strings.ContainsAny(e.Token, "\r\n") {
 		return
 	}
 	caFile := ""
 	if e.CAPEM != "" {
-		if caFile, err = forgeCABundle(host, e.CAPEM); err != nil {
+		if caFile, err = forgeCABundle(t.key, e.CAPEM); err != nil {
 			return
 		}
 	}
 	configDir := ""
 	if cli == "glab" {
-		if configDir, err = glabConfigDir(host, e.BaseURL); err != nil {
+		if configDir, err = glabConfigDir(host, base); err != nil {
 			return
 		}
 	}
-	fmt.Fprintf(w, "host=%s\nbase=%s\ntoken=%s\nca_file=%s\nconfig_dir=%s\n", host, e.BaseURL, e.Token, caFile, configDir)
+	fmt.Fprintf(w, "host=%s\nbase=%s\ntoken=%s\nca_file=%s\nconfig_dir=%s\n", host, base, e.Token, caFile, configDir)
 }
 
-// forgeCLITarget is the credential host (a key of conns) of the connected forge of kind the
+// forgeTarget is the server a command is about: the key its connection is stored under, and the host
+// as the command's remote or flag spells it. Both CLIs compare the server they are given with a
+// remote as text, so a remote at "h:08443" needs that spelling whatever the connection's is.
+type forgeTarget struct{ key, host string }
+
+// respellForgeBase is base with the host t's remote has.
+func respellForgeBase(base string, t forgeTarget) string {
+	if t.host == t.key {
+		return base
+	}
+	rest := strings.TrimPrefix(base, "https://")
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		return "https://" + t.host + rest[i:]
+	}
+	return "https://" + t.host
+}
+
+// forgeCLITarget is the connected forge of kind (its key is one of conns) the
 // command is about. A repository the flags name decides alone: on a host that is not such a
 // forge it names no target, so the token of another server never follows it. Otherwise:
 //   - glab: the repository's origin, else the one connected forge its other remotes are on.
@@ -132,21 +151,25 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 //     the wrong server: no target.
 //
 // With no remote on a connected forge, the only connection of that kind is used.
-func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secrets.GitEntry) (string, bool) {
+func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secrets.GitEntry) (forgeTarget, bool) {
+	none := forgeTarget{}
+	find := func(host string) (string, bool) {
+		return forgehost.Find(conns, host, func(secrets.GitEntry) bool { return true })
+	}
 	lookup := func(hostport string) (forgeSite, error) {
-		e, ok := conns[strings.ToLower(hostport)]
+		key, ok := find(hostport)
 		if !ok {
 			return forgeSite{}, nil
 		}
-		return forgeSite{kind: e.Kind, base: e.BaseURL}, nil
+		return forgeSite{key: key, kind: conns[key].Kind, base: conns[key].BaseURL}, nil
 	}
-	// match is the connected forge an URL is on ("" for none) and whether it is of kind.
-	match := func(u string) (string, bool) {
+	// match is the connected forge an URL is on (none for no forge) and whether it is of kind.
+	match := func(u string) (forgeTarget, bool) {
 		site, h, path, err := forgeOriginMatchIn(u, lookup)
 		if err != nil || path == "" {
-			return "", false
+			return none, false
 		}
-		return h, site.kind == kind
+		return forgeTarget{key: site.key, host: h}, site.kind == kind
 	}
 	switch cli {
 	case "glab":
@@ -161,11 +184,11 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		}
 		if parts := strings.Split(repo, "/"); len(parts) >= 3 {
 			first := strings.ToLower(parts[0])
-			if e, connected := conns[first]; connected {
-				return first, e.Kind == kind
+			if key, connected := find(first); connected {
+				return forgeTarget{key: key, host: first}, conns[key].Kind == kind
 			}
 			if first == "gitlab.com" {
-				return "", false
+				return none, false
 			}
 		}
 	case "tea":
@@ -180,16 +203,16 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		// on a forge only when every URL of it is, and a URL that passes that prefix test without
 		// matching the connection leaves the answer open.
 		remotes := teaRemoteURLs(dir)
-		on := func(urls []string) (string, bool, bool) { // host, of kind, unambiguous
-			hosts := map[string]bool{}
+		on := func(urls []string) (forgeTarget, bool, bool) { // target, of kind, unambiguous
+			hosts := map[forgeTarget]bool{}
 			stray := false
 			for _, u := range urls {
 				h, ok := match(u)
-				if h == "" {
+				if h == none {
 					stray = true
 					for _, e := range conns {
 						if e.Kind == kind && strings.HasPrefix(u, e.BaseURL) {
-							return "", false, false
+							return none, false, false
 						}
 					}
 					continue
@@ -199,7 +222,7 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 			for h, ok := range hosts {
 				return h, ok, len(hosts) == 1 && !stray
 			}
-			return "", false, true
+			return none, false, true
 		}
 		named := remote != ""
 		if !named {
@@ -212,35 +235,35 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		if remote != "" {
 			urls, ok := remotes[remote]
 			if !ok {
-				return "", false
+				return none, false
 			}
 			h, ok, one := on(urls)
 			if !one {
-				return "", false
+				return none, false
 			}
-			if h != "" || named {
+			if h != none || named {
 				return h, ok
 			}
 			for _, urls := range remotes {
-				if h, _, one := on(urls); h != "" || !one {
-					return "", false
+				if h, _, one := on(urls); h != none || !one {
+					return none, false
 				}
 			}
 		} else if len(remotes) > 1 {
 			// tea takes any one of them: only one server for every remote is certain.
-			hosts := map[string]bool{}
+			hosts := map[forgeTarget]bool{}
 			for _, urls := range remotes {
 				h, ok, one := on(urls)
 				if !one {
-					return "", false
+					return none, false
 				}
 				hosts[h] = ok
 			}
 			if len(hosts) > 1 {
-				return "", false
+				return none, false
 			}
 			for h, ok := range hosts {
-				if h != "" {
+				if h != none {
 					return h, ok
 				}
 			}
@@ -248,36 +271,42 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		return forgeOnlyConnection(kind, conns)
 	}
 	remotes := gitRemoteURLs(dir)
-	if h, ok := match(remotes["origin"]); h != "" {
+	if h, ok := match(remotes["origin"]); h != none {
 		return h, ok
 	}
-	onForge := map[string]bool{}
+	onForge := map[string]string{} // store key -> the remotes' spelling of it
 	for _, u := range remotes {
-		if h, ok := match(u); h != "" {
-			onForge[h] = ok
+		h, _ := match(u)
+		if h == none {
+			continue
+		}
+		// glab sees only the remotes spelled like the host it is given: of several spellings the
+		// connection's own, else the first by name.
+		if cur, ok := onForge[h.key]; !ok || cur != h.key && (h.host == h.key || h.host < cur) {
+			onForge[h.key] = h.host
 		}
 	}
 	if len(onForge) > 1 {
-		return "", false
+		return none, false
 	}
-	for h, ok := range onForge {
-		return h, ok
+	for key, host := range onForge {
+		return forgeTarget{key: key, host: host}, conns[key].Kind == kind
 	}
 	return forgeOnlyConnection(kind, conns)
 }
 
 // forgeOnlyConnection is the one connection of kind, if there is exactly one.
-func forgeOnlyConnection(kind string, conns map[string]secrets.GitEntry) (string, bool) {
+func forgeOnlyConnection(kind string, conns map[string]secrets.GitEntry) (forgeTarget, bool) {
 	host := ""
 	for h, e := range conns {
 		if e.Kind == kind {
 			if host != "" {
-				return "", false
+				return forgeTarget{}, false
 			}
 			host = h
 		}
 	}
-	return host, host != ""
+	return forgeTarget{key: host, host: host}, host != ""
 }
 
 // teaRemote is the remote tea 0.16 picks when none is named (modules/context/context_repo.go):

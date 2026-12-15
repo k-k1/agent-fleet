@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -32,7 +34,10 @@ import (
 // GitLab (gitlab.com or self-managed) and Gitea / Forgejo. Unlike github.com and bitbucket.org
 // their host says nothing about what they are, so the kind is recorded with the connection and
 // every API call is built from the stored base URL. The credential key is still git's `host=`
-// (host[:port]), which is why two forges on one host are out of scope.
+// (host[:port]), which is why two forges on one host are out of scope. That key is spelled one way
+// (forgehost.Canon) and looked up in any (ForgeKeyIn): git asks with the host as the remote has it,
+// its port as a number (measured: "host:08443" asks for "host:8443"), and a store from before the
+// key was spelled can hold "host:08443".
 
 const (
 	ForgeGitLab = "gitlab"
@@ -50,7 +55,7 @@ var (
 )
 
 // ParseForgeBaseURL normalises a member-typed base URL and returns it with the credential key
-// git will ask for (`host=`: lower-case host, port only when not 443). Only https is accepted:
+// it is stored under (forgehost.Canon: lower-case host, port only when not 443). Only https is accepted:
 // the token rides on every git request. Userinfo, a query or a fragment are refused rather than
 // dropped, because a URL that silently loses parts is not the one the member checked.
 func ParseForgeBaseURL(kind, raw string) (base, host string, err error) {
@@ -84,13 +89,10 @@ func ParseForgeBaseURL(kind, raw string) (base, host string, err error) {
 			return "", "", errors.New("base URL has a bad port")
 		}
 	}
-	host = hostname
-	if strings.Contains(hostname, ":") {
-		host = "[" + hostname + "]"
+	if !forgehost.Valid(u.Host) {
+		return "", "", errors.New("base URL's host is not an IPv6 address, or has a zone")
 	}
-	if port != "" && port != "443" {
-		host += ":" + port
-	}
+	host = forgehost.Canon(u.Host)
 	p := strings.TrimRight(u.EscapedPath(), "/")
 	if !ValidForgeBasePath(p) {
 		return "", "", errors.New("base URL path must not contain empty, . or .. segments, or an encoded slash, backslash or dot")
@@ -622,8 +624,9 @@ var forgeKinds struct {
 }
 
 // forgeSite is the part of a forge connection that names it: no token, so the cache holds
-// nothing secret between store reads. fp is forgeFingerprint of the entry.
-type forgeSite struct{ kind, base, fp string }
+// nothing secret between store reads. key is what it is stored under, fp forgeFingerprint of the
+// entry.
+type forgeSite struct{ key, kind, base, fp string }
 
 // forgeFingerprint identifies one saved state of a forge connection: it changes when its kind,
 // base URL, token or CA does, and with nothing else. A one-way digest, so holding it in memory
@@ -639,7 +642,6 @@ func forgeFingerprint(e secrets.GitEntry) string {
 // connection leaves it alone. The version is what tells a reconnection with the same settings
 // from the connection removed before it, whose answers and holds must not come back.
 func ForgeFingerprint(host string) string {
-	host = strings.ToLower(host)
 	site := forgeSiteOf(host)
 	if site.kind == "" {
 		return ""
@@ -649,13 +651,14 @@ func ForgeFingerprint(host string) string {
 
 func forgeIdentity(host, fp string) string {
 	forgeVersions.Lock()
-	v := forgeVersions.m[strings.ToLower(host)]
+	v := forgeVersions.m[forgehost.Canon(host)]
 	forgeVersions.Unlock()
 	return strconv.FormatUint(v, 10) + ":" + fp
 }
 
-// forgeVersions counts, per host, the saves and removals of its forge connection in this
-// process (the only writer of forge entries).
+// forgeVersions counts, per host (forgehost.Canon: a save can move a connection from another
+// spelling of its key), the saves and removals of its forge connection in this process (the only
+// writer of forge entries).
 var forgeVersions struct {
 	sync.Mutex
 	m map[string]uint64
@@ -669,7 +672,7 @@ func ForgeConnChanged(host string) {
 	if forgeVersions.m == nil {
 		forgeVersions.m = map[string]uint64{}
 	}
-	forgeVersions.m[strings.ToLower(host)]++
+	forgeVersions.m[forgehost.Canon(host)]++
 	forgeVersions.Unlock()
 	forgeKindsReset()
 }
@@ -722,22 +725,32 @@ func forgeSiteOrErr(hostport string) (forgeSite, error) {
 		m := map[string]forgeSite{}
 		for h, e := range s.Git {
 			if e.Kind != "" && e.BaseURL != "" {
-				m[strings.ToLower(h)] = forgeSite{kind: e.Kind, base: e.BaseURL, fp: forgeFingerprint(e)}
+				m[h] = forgeSite{key: h, kind: e.Kind, base: e.BaseURL, fp: forgeFingerprint(e)}
 			}
 		}
 		forgeKinds.m, forgeKinds.loaded = m, true
 	}
-	return forgeKinds.m[strings.ToLower(hostport)], nil
+	key, _ := forgehost.Find(forgeKinds.m, hostport, func(forgeSite) bool { return true })
+	return forgeKinds.m[key], nil
 }
 
-// ForgeConnected reports whether a forge connection is stored under host.
+// ForgeStoreKey is the key the forge connected at host is stored under, which can be another
+// spelling of it, and host's one spelling (forgehost.Canon) when none is connected there or the
+// store cannot be read.
+func ForgeStoreKey(host string) string { return cmp.Or(forgeSiteOf(host).key, forgehost.Canon(host)) }
+
+// ForgeKeyIn is ForgeStoreKey on a store the caller has read; ok is false when none is connected.
+func ForgeKeyIn(s *secrets.Data, host string) (key string, ok bool) {
+	return forgehost.Find(s.Git, host, func(e secrets.GitEntry) bool { return e.Kind != "" && e.BaseURL != "" })
+}
+
+// ForgeConnected reports whether a forge is connected at host, however either is spelled.
 func ForgeConnected(host string) bool { return forgeKindOf(host) != "" }
 
 // ForgeIdentity is the kind, ForgeFingerprint and web base URL (sub-path included) of the forge
 // connected at host, read in one lookup; empty when none is. err is a store that cannot be read
 // just now, which is not "not connected".
 func ForgeIdentity(host string) (kind, fp, base string, err error) {
-	host = strings.ToLower(host)
 	site, err := forgeSiteOrErr(host)
 	if err != nil || site.kind == "" {
 		return "", "", "", err
@@ -745,11 +758,8 @@ func ForgeIdentity(host string) (kind, fp, base string, err error) {
 	return site.kind, forgeIdentity(host, site.fp), site.base, nil
 }
 
-// forgeEntry loads the forge connection stored under host.
+// forgeEntry loads the forge connection of host (ForgeKeyIn).
 func forgeEntry(s *secrets.Data, host string) (secrets.GitEntry, bool) {
-	e, ok := s.Git[host]
-	if !ok || e.Kind == "" || e.BaseURL == "" {
-		return secrets.GitEntry{}, false
-	}
-	return e, true
+	key, ok := ForgeKeyIn(s, host)
+	return s.Git[key], ok
 }

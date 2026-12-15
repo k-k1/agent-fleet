@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -139,15 +140,8 @@ func sameForgePage(a, b string) bool {
 	if err != nil {
 		return false
 	}
-	port := func(u *url.URL) int {
-		if u.Port() == "" {
-			return 443
-		}
-		n, _ := strconv.Atoi(u.Port())
-		return n
-	}
 	return u.Scheme == "https" && v.Scheme == "https" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
-		strings.EqualFold(u.Hostname(), v.Hostname()) && port(u) == port(v) && u.EscapedPath() == v.EscapedPath()
+		forgehost.Same(u.Host, v.Host) && u.EscapedPath() == v.EscapedPath()
 }
 
 // commentPath is where a comment on item number is posted. Gitea keeps a pull request's under its

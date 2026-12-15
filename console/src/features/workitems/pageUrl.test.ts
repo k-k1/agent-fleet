@@ -1,6 +1,6 @@
 // A cached row's URL is linked only when it is that item's own page.
 import { describe, expect, it } from "vitest";
-import { forgeItemPageURL, forgePageBase, workItemPageURL } from "./pageUrl.ts";
+import { canonForgeHost, forgeItemPageURL, forgePageBase, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 import { promptForItem, readWorkItemDetail, readWorkItems } from "./read.ts";
 
 describe("forgeItemPageURL", () => {
@@ -22,6 +22,21 @@ describe("forgeItemPageURL", () => {
     );
     expect(forgeItemPageURL("gitlab", "git.example/g/p#1", "https://git.example:443/g/p/-/issues/1")).toBe("https://git.example/g/p/-/issues/1");
     expect(forgeItemPageURL("gitlab", "git.example:8443/g/p#1", "https://git.example/g/p/-/issues/1")).toBe("");
+  });
+
+  it("keeps the page of a server at an IPv6 address, however the key spells it", () => {
+    const page = "https://[2001:db8::1]:8443/team/o/r/pulls/6";
+    expect(forgeItemPageURL("gitea", "[2001:db8::1]:8443/o/r#6", page)).toBe(page);
+    expect(forgeItemPageURL("gitea", "[2001:db8:0:0::1]:08443/o/r#6", "https://[2001:DB8::1]:8443/team/o/r/pulls/6?x=1")).toBe(page);
+    expect(forgePageBase("gitlab", "[2001:db8::1]/g/p!3", "https://[2001:db8::1]/g/p/-/merge_requests/3")).toBe("https://[2001:db8::1]");
+    for (const [key, url] of [
+      ["[2001:db8::1]:8443/o/r#6", "https://[2001:db8::2]:8443/o/r/pulls/6"],
+      ["[2001:db8::1]:8443/o/r#6", "https://[2001:db8::1]/o/r/pulls/6"],
+      ["[fe80::1%25eth0]/o/r#6", "https://[fe80::1]/o/r/pulls/6"],
+      ["[::::]/o/r#6", "https://[::]/o/r/pulls/6"],
+    ]) {
+      expect(forgeItemPageURL("gitea", key, url), `${key} ${url}`).toBe("");
+    }
   });
 
   it("names the server a page is under, so two bases of one key differ", () => {
@@ -52,6 +67,46 @@ describe("forgeItemPageURL", () => {
     ]) {
       expect(forgeItemPageURL(provider, key, url), `${provider} ${key} ${url}`).toBe("");
     }
+  });
+});
+
+// The Agent's forgehost.Canon must give the browser's spelling: its TestCanon has these same rows.
+describe("canonForgeHost", () => {
+  it("spells a host as the Agent does", () => {
+    for (const [host, want] of [
+      ["Git.Example", "git.example"],
+      ["git.example:443", "git.example"],
+      ["git.example:0443", "git.example"],
+      ["git.example:08443", "git.example:8443"],
+      ["git.example:00008443", "git.example:8443"],
+      ["[2001:DB8:0:0::1]:08443", "[2001:db8::1]:8443"],
+      ["[2001:db8:0:1:0:0:0:1]", "[2001:db8:0:1::1]"],
+      ["[2001:db8:0:1:1:1:1:1]", "[2001:db8:0:1:1:1:1:1]"],
+      ["[::1]:443", "[::1]"],
+      ["[::ffff:192.0.2.1]", "[::ffff:c000:201]"],
+      ["[0:0:0:0:0:ffff:0:0]:8443", "[::ffff:0:0]:8443"],
+      // not a host and a port, or a name the browser would change
+      ["git.example:65536", "git.example:65536"],
+      ["git.example:00", "git.example:00"],
+      ["[2001:DB8:0::1]:0", "[2001:db8:0::1]:0"],
+      ["[::1]?", "[::1]?"],
+      ["[::1]:443#", "[::1]:443#"],
+      ["[::1]/", "[::1]/"],
+      ["u@git.example", "u@git.example"],
+      ["a:b:1", "a:b:1"],
+      ["[2001:db8::1", "[2001:db8::1"],
+      ["1.2", "1.2"],
+    ]) {
+      expect(canonForgeHost(host), host).toBe(want);
+    }
+  });
+
+  it("compares keys by the server they name", () => {
+    expect(workItemKeyId("gitea", "Git.example:08443/O/R#5")).toBe("git.example:8443/o/r#5");
+    expect(workItemKeyId("gitlab", "[2001:DB8:0::1]/g/p!5")).toBe("[2001:db8::1]/g/p!5");
+    // Only a forge's key starts with a host.
+    expect(workItemKeyId("github", "1:08443/R#5")).toBe("1:08443/r#5");
+    expect(workItemKeyId("jira", "PROJ-1")).toBe("proj-1");
   });
 });
 
