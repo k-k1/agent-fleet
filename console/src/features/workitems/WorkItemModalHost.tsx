@@ -4,7 +4,7 @@
 // the mirror has to reach the same panel — with the rail collapsed, on a phone, or in a layout
 // where the section never mounted — so the state moved to a store (modal.ts) and the launch
 // hand-off moved here with it. Mounted once, next to StartHost.
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { api, errText, raw, sessionLinkItem, sessionUnlinkItem } from "../../core/api/client.ts";
@@ -23,8 +23,8 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
-import { forgePageBase, isForgeProvider } from "./pageUrl.ts";
+import { branchForItem, dedupeWorkItems, launchKind, launchRepoFor, linkChoices, promptForItem, reportSessions, reviewBranchForItem, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
+import { forgeItemPage, forgePageBase, isForgeProvider } from "./pageUrl.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -99,7 +99,6 @@ export function WorkItemModalHost() {
   useEffect(() => close, [tenant, close]);
 
   const ledger = payload?.sessions || [];
-  const folders = useMemo(() => repos.map((r) => r.name), [repos]);
 
   // The ledger names a slug; what the modals show for it is looked up here (#1108). The shelf is
   // read only while a modal lists a slug that is not on the live list.
@@ -110,11 +109,14 @@ export function WorkItemModalHost() {
 
   // reviewBranch: the PR's head branch, when the detail modal's live read resolved one and the
   // launch is landing in a fresh worktree (WorkItemDetailModal only sets it in that case).
-  const seedFor = (item: WorkItem, reviewBranch = "") => {
-    seed(promptForItem(item, undefined, reviewBranch), titleForItem(item), "", "", "", {
+  // headRef: set instead of it when that branch is in another repository; a new branch starts there.
+  const seedFor = (item: WorkItem, reviewBranch = "", headRef = "", taken: (string | undefined)[] = []) => {
+    seed(promptForItem(item, undefined, reviewBranch, headRef), titleForItem(item), "", "", "", {
       provider: item.provider,
       key: item.key,
-      branch: branchForItem(item, settings.workItemBranchTemplate),
+      url: forgeItemPage(item),
+      base: headRef,
+      branch: headRef ? reviewBranchForItem(item, taken) : branchForItem(item, settings.workItemBranchTemplate),
       title: item.title,
       type: item.type || "",
       labels: item.labels ?? [],
@@ -132,8 +134,9 @@ export function WorkItemModalHost() {
   // it already has, not starting a new branch from it. It is dropped for inPlace: the user
   // picked that existing copy by hand, and launching it on a DIFFERENT branch than the one they
   // saw in the picker would be a silent switch under them.
-  const pickTarget = (item: WorkItem, target: Repo, inPlace: boolean, reviewBranch: string) => {
-    seedFor(item, reviewBranch);
+  const pickTarget = (item: WorkItem, target: Repo, inPlace: boolean, reviewBranch: string, headRef: string) => {
+    // An existing copy stays on its own branch, so the prompt names the review's only where it is that.
+    seedFor(item, inPlace && target.branch !== reviewBranch ? "" : reviewBranch, inPlace ? "" : headRef, repos.filter((r) => r.name === target.name || r.parent === target.name).map((r) => r.branch));
     close();
     openLaunch(target, inPlace ? "" : reviewBranch, inPlace);
   };
@@ -154,7 +157,7 @@ export function WorkItemModalHost() {
       : undefined;
     const item = cached ?? opened;
     const queryHint = payload?.queries.find((q) => q.id === item.queryId)?.repoHint || "";
-    const launch = resolveLaunchRepo(item, { link: detail.repoHint, query: queryHint, map: liveRepoMap(settings.workItemRepoMap) }, folders);
+    const launch = launchRepoFor(item, { link: detail.repoHint, query: queryHint, map: liveRepoMap(settings.workItemRepoMap) }, repos);
     return (
       <WorkItemDetailModal
         // A second link clicked while the panel is open re-points it; the key resets the launch
@@ -173,7 +176,7 @@ export function WorkItemModalHost() {
         onForget={(scope) => setSetting("workItemRepoMap", withRepoEntry(getSettings().workItemRepoMap, scope, ""))}
         started={startedOnServer(sessionsOnItem(ledger, sessions, item.provider, item.key), item)}
         onClose={close}
-        onPick={(target, inPlace, reviewBranch, resolved) => pickTarget(resolved, target, inPlace, reviewBranch)}
+        onPick={(target, inPlace, reviewBranch, resolved, headRef) => pickTarget(resolved, target, inPlace, reviewBranch, headRef)}
         onStartHub={(resolved) => toStartHub(resolved)}
         sessionRef={sessionRef}
         onOpenSession={(name) => {

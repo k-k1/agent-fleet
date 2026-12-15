@@ -404,12 +404,18 @@ func createIdempotencyKey(r *CreateReq) string {
 		h.Write([]byte(f))
 		h.Write([]byte{0})
 	}
+	if r.BranchFromOrigin {
+		h.Write([]byte("branch_from_origin\x00"))
+	}
 	// Only when present, so every fingerprint without a work item stays what it was: the same
 	// launch for another ticket is another session (#3134).
 	if wi := r.WorkItem; wi != nil && strings.TrimSpace(wi.Key) != "" {
 		for _, f := range []string{"work_item", wi.Provider, wi.Key} {
 			h.Write([]byte(f))
 			h.Write([]byte{0})
+		}
+		if wi.URL != "" { // a forge key alone does not say which server of its host
+			h.Write([]byte(wi.URL + "\x00"))
 		}
 	}
 	// Likewise for the route: the same launch on another route is another session, and a

@@ -899,7 +899,7 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
   searched. Gitea finds nothing for `#12`, so it is sent `12`. Digits without a mark stay a word on GitLab, as in "404".
   These searches read descriptions too, so a found item is left out only when the filter already shows it, not whenever it is listed.
 
-Not included: starting a session from such an item, and sending it to auto-run (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
+Starting a session from such an item is in the note on it below. Not included: sending one to auto-run (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
 
 ## Note (2026-12-15, #6340): a session link and the two servers of one host
 
@@ -935,3 +935,27 @@ short form in brackets. The Console gets the same text from the browser itself, 
   address in its short form when the server's certificate is pinned.
 - **`glab` and `tea` are given the host as the repository's remote has it**, because both compare the two as text.
 - **A watch names an IPv6 server `_2001:db8::1_:8443`**: a notice header does not allow brackets.
+
+## Note (2026-12-15, #6351): starting a session from a GitLab or Gitea / Forgejo item
+
+The panel and the lane view's To do card offer a start under the same rules as for the other providers, with these differences.
+
+- **The working copy is matched by server and path, never by folder name.** The Agent's repository list names the connection an
+  origin belongs to (`forge`: kind, base, path), and the Console compares it with the item's page, which the Agent built from the
+  connection. `web` cloned from another server, or from the same host under another base path, is not offered. With no match nothing is
+  offered, because no CLI in another copy could read the item. A stopped Workspace has no repository list, so it offers nothing either.
+- **The link and the ledger keep the item's page**, since the key names the server by host only. The launch item carries it as
+  `url`, the ledger row as `item_url`. A started badge and the report-back count a launch only for the item of its own server. A row
+  without a page (from an older version) still counts for the key.
+- **The launch item is never replaced.** Linking an item whose key is the launch item's of another server is refused with
+  409 `other_server`: what a session was started for does not change.
+- **A review's source branch comes from origin.** The matched copy's origin is the target project, so a branch in the same project is
+  fetched from there, and another remote's branch of that name is not taken for it. A branch in another project (a fork) is not on
+  origin at all, or worse, is another branch of the same name, such as `main`. The detail then names the head ref the server keeps on the target
+  project (`refs/merge-requests/N/head`, `refs/pull/N/head`), and the launch cuts a new branch from it, `mr-N` or `pr-N`. That branch
+  has no upstream: pushing to a fork is not offered. A review in a new worktree never starts on other commits than the request's: a failed fetch or a
+  local branch that diverged from origin's refuses the launch, and the panel waits until its live read names the source. An existing copy
+  stays on its own branch, as for every provider. Any launch for such an item is refused when the copy's origin is no longer the item's
+  repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree named `mr-N` is never
+  pre-selected: nothing records which commit it was made from. GitLab drops the head ref 14 days after the request is closed; the launch then says so.
+- **The first prompt names `glab` or `tea`.** `glab` gets `-R` with the project's URL and `tea` gets `--remote origin`, because both prefer a remote named `upstream`.

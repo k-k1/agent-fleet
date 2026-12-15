@@ -663,6 +663,7 @@ export const sessions = {
   "launch.branch_ph": "自動（暫定名 temp/…）",
   "launch.wc_created_note": "ワークツリーは <0>{folder}</0> に作成します。後でブランチ名は変更できます。",
   "launch.branch_empty_note": "空なら暫定名（temp/…）で始めます。ブランチ名は後で変更できます。",
+  "launch.branch_name_taken": "同名のブランチ <0>{branch}</0> がすでにあります。別の名前にしてください。",
   "launch.local_branch_exists": "同名のローカルブランチ <0>{branch}</0> がすでにあります。別の名前にしてください。",
   "launch.remote_branch_exists":
     "リモートに同名ブランチ <0>{branch}</0> があります（過去のブランチ）。別名にするか、その既存ブランチで作業できます。",

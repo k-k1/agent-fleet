@@ -1107,6 +1107,9 @@ type WorkItemRef struct {
 	// launch item carries no URL, so without this a PR is not read until a session reaches its
 	// branch.
 	Kind string `json:"kind,omitempty"`
+	// URL is a GitLab or Gitea / Forgejo item's page, "" for any other provider. Their keys name
+	// the server by host only, and the page is what tells two servers of one host apart.
+	URL string `json:"url,omitempty"`
 }
 
 // The values of Meta.InitialPromptState.

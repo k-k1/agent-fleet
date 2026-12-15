@@ -289,10 +289,14 @@ func placeholders(item *Item) map[string]string {
 		return v
 	}
 	key := strings.TrimSpace(item.Key)
-	if i := strings.LastIndex(key, "#"); i >= 0 {
-		// GitHub / Bitbucket `owner/repo#N`: the working copy already says which repo it is.
+	if i := strings.LastIndexAny(key, "#!"); i >= 0 {
+		// `owner/repo#N`, a forge's `host/path#N`, or `host/path!N` for a GitLab merge request: the
+		// working copy already says which repo it is.
 		ref := key[i+1:]
 		v["ref"], v["num"], v["key"] = ref, ref, "issue-"+ref
+		if key[i] == '!' {
+			v["key"] = "mr-" + ref
+		}
 	} else {
 		v["ref"], v["key"] = key, key
 		if m := jiraKeyRe.FindStringSubmatch(key); m != nil {

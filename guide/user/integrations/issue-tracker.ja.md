@@ -96,9 +96,9 @@ OAuth 接続では、Atlassian アプリに許可されたスコープに応じ�
 
 ## 一覧からセッションを始める
 
-GitLab や Gitea / Forgejo の項目からは、セッションを開始できません。詳細画面では、内容の確認、セッションの紐づけ、コメント、マージができます。
+GitLab や Gitea / Forgejo の項目からセッションを開始するには、その項目のリポジトリをワークスペースにクローンしておきます（[GitLab、Gitea、Forgejo の項目](../sessions/from-issues.ja.md#gitlabgiteaforgejo-の項目)）。
 
-一覧の見方と項目からセッションを開始する手順は [Issue やチケットから始める](../sessions/from-issues.ja.md)を参照してください。最初のプロンプトには課題のキー、タイトル、URL が含まれ、エージェントは本文とコメントを `jira`、`gh`、`bkt` で読み取ります。
+一覧の見方と項目からセッションを開始する手順は [Issue やチケットから始める](../sessions/from-issues.ja.md)を参照してください。最初のプロンプトには課題のキー、タイトル、URL が含まれ、エージェントは本文とコメントを `jira`、`gh`、`bkt`、`glab`、`tea` で読み取ります。
 
 ## トラブルシューティング
 

@@ -602,6 +602,8 @@ describe("WorkItemsSection", () => {
       type: "",
       labels: ["bug"],
       kind: "issue",
+      url: "",
+      base: "",
     });
     expect(useLaunchTarget.getState().target?.name).toBe("web");
     expect(useLaunchTarget.getState().inPlace).toBe(false);
@@ -826,6 +828,20 @@ describe("WorkItemsSection", () => {
     expect(rows()).toBe(1 + 1); // the listed /old and the found /new
     expect(remote).toContain("found/new");
     expect(remote).not.toContain("found/old");
+  });
+
+  it("marks a forge row started only for a launch on its own server", async () => {
+    const of = (base: string) => item({ id: base, provider: "gitlab", key: "git.example/a/b#7", title: `at${base}`, url: `https://git.example${base}/a/b/-/issues/7` });
+    const launch = { id: "l1", provider: "gitlab", itemKey: "git.example/a/b#7", sessionName: "sold", repo: "b", branch: "", createdAt: "", itemUrl: "https://git.example/old/a/b/-/issues/7" };
+    const marks = async (base: string) => {
+      workItemList.mockResolvedValue({ items: [of(base)], queries: [query], sessions: [launch], fetchedAt: "", running: true });
+      await act(async () => useWorkItemStore.getState().refresh());
+      return host.textContent!.includes("sold") || !!host.querySelector('[title*="sold"]');
+    };
+    workItemList.mockResolvedValue({ items: [of("/new")], queries: [query], sessions: [launch], fetchedAt: "", running: true });
+    await render();
+    expect(await marks("/new")).toBe(false);
+    expect(await marks("/old")).toBe(true);
   });
 
   it("shows a found item the list has but the filter hides", async () => {
@@ -1472,7 +1488,7 @@ describe("WorkItemsSection", () => {
     expect(modal.querySelectorAll(".wi-qchecks").length).toBe(1);
   });
 
-  // A cached forge issue is read live, which a GitHub one is not, and its panel starts no session.
+  // A cached forge issue is read live, which a GitHub one is not.
   it("lists a forge's rows by their short key and reads one live when it is opened", async () => {
     const issue = { provider: "gitlab", key: "gitlab.com/grp/sub/web#7", url: "https://gitlab.com/grp/sub/web/-/issues/7", repo: "gitlab.com/grp/sub/web" };
     const mr = { id: "2", provider: "gitlab", kind: "pr", key: "gitlab.com/grp/sub/web!8", url: "https://gitlab.com/grp/sub/web/-/merge_requests/8", repo: "gitlab.com/grp/sub/web" };

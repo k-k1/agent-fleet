@@ -1,6 +1,6 @@
 // A cached row's URL is linked only when it is that item's own page.
 import { describe, expect, it } from "vitest";
-import { canonForgeHost, forgeItemPageURL, forgePageBase, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
+import { canonForgeHost, forgeItemPageURL, forgePageBase, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 import { promptForItem, readWorkItemDetail, readWorkItems } from "./read.ts";
 
 describe("forgeItemPageURL", () => {
@@ -189,5 +189,31 @@ describe("the rows and the detail read through it", () => {
   it("leaves the URL line out of a launch prompt when there is none", () => {
     const { payload } = readWorkItems({ items: [raw("https://evil.example/x")], queries: [] });
     expect(promptForItem(payload!.items[0])).not.toMatch(/evil|https?:/);
+  });
+});
+
+describe("reposOfForgeItem", () => {
+  const item = { provider: "gitea", key: "git.example:8443/O/web#5", url: "https://git.example:8443/team-a/O/web/issues/5" };
+  type Copy = { name: string; forge?: { kind: string; base: string; repo: string } };
+  const copy = (name: string, base: string, repo = "o/Web", kind = "gitea"): Copy => ({ name, forge: { kind, base, repo } });
+
+  it("takes the copies of the item's repository on the item's server, whatever their folder", () => {
+    const repos: Copy[] = [
+      copy("site", "https://git.example:8443/team-a/"),
+      copy("web", "https://git.example:8443/team-b"), // the same host and path under another base
+      copy("web2", "https://other.example/team-a"),
+      copy("web3", "https://git.example/team-a"),
+      copy("web4", "https://git.example:8443/team-a", "o/web2"),
+      copy("web5", "https://git.example:8443/team-a", "o/web", "gitlab"),
+      { name: "web6" }, // an older Agent, or no connection
+    ];
+    expect(reposOfForgeItem(item, repos).map((r) => r.name)).toEqual(["site"]);
+  });
+
+  it("takes none when the item's page is not known", () => {
+    const repos = [copy("web", "https://git.example:8443/team-a"), copy("bad", "not a url")];
+    expect(reposOfForgeItem({ ...item, url: "" }, repos)).toEqual([]);
+    expect(reposOfForgeItem({ ...item, url: "https://git.example:8443/team-a/O/web/issues/6" }, repos)).toEqual([]);
+    expect(reposOfForgeItem({ provider: "github", key: "o/web#5", url: "https://github.com/o/web/issues/5" }, repos)).toEqual([]);
   });
 });

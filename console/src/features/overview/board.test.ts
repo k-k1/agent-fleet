@@ -166,6 +166,10 @@ describe("laneOf: Ready to merge, In review, In progress, To do", () => {
       const other = sess("s3", [link(PR, "working", { url: wrong })]);
       expect(card(boardCards([other, launched], []), `github:${PR}`).url).toBe("https://github.com/o/r/pull/2");
     }
+    // A forge's page cannot be built from the key: the link's own is the only one there is.
+    const mr = { provider: "gitlab", kind: "pull_request" as const, url: "https://git.example/g/web/-/merge_requests/12" };
+    const forge = boardCards([sess("s4", [link("git.example/g/web!12", "started", mr)])], []);
+    expect(forge.map((x) => [x.type, x.url])).toEqual([["pr", mr.url]]);
     const issue = sess("s2", [link(TICKET, "started", { kind: "issue" })]);
     expect(card(boardCards([issue], []), `github:${TICKET}`).type).toBe("item");
   });

@@ -96,9 +96,9 @@ Select "**Write the query myself**" to add filters the picker does not offer. A 
 
 ## Start a session from the list
 
-You cannot start a session from a GitLab or Gitea / Forgejo item. Its detail shows the item and lets you link a session, comment and merge.
+A GitLab or Gitea / Forgejo item can start a session once you have cloned its repository into the workspace ([Items from GitLab, Gitea or Forgejo](../sessions/from-issues.md#items-from-gitlab-gitea-or-forgejo)).
 
-See [Start from an issue or a ticket](../sessions/from-issues.md) for how to read the list and start a session from an item. The initial prompt includes the issue key, title, and URL, and the agent reads the description and comments using `jira`, `gh`, or `bkt`.
+See [Start from an issue or a ticket](../sessions/from-issues.md) for how to read the list and start a session from an item. The initial prompt includes the issue key, title, and URL, and the agent reads the description and comments using `jira`, `gh`, `bkt`, `glab`, or `tea`.
 
 ## Troubleshooting
 

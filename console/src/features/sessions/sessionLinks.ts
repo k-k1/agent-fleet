@@ -1,7 +1,7 @@
 // sessionLinks — what a session row's link line says about its branch's pull request (#1062).
 // Pure, so the wording and the tones are pinned by node tests; SessionLinks.tsx draws it.
 import { browserTarget } from "../browser/target.ts";
-import { FORGE_SEG, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
+import { FORGE_SEG, forgePageBase, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { Session, SessionPR, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 
 export type PRStateKey = "open" | "draft" | "merged" | "closed";
@@ -121,8 +121,13 @@ export function rowPorts(ports: number[] | undefined): number[] {
  * (owner/repo names are). */
 export function rowWorkLinks(s: Pick<Session, "links" | "pr">): SessionWorkLink[] {
   const pr = s.pr ? prItemOf(s.pr.url) : null;
+  const isRowPR = (l: SessionWorkLink): boolean => {
+    if (!isForgeProvider(l.provider)) return !!pr && sameWorkItem(l, pr.provider, pr.key);
+    const base = s.pr?.provider === l.provider ? forgePageBase(l.provider, l.key, s.pr.url) : "";
+    return !!base && base === forgePageBase(l.provider, l.key, l.url || "");
+  };
   return (s.links || [])
-    .filter((l) => l.key && !(pr && sameWorkItem(l, pr.provider, pr.key)))
+    .filter((l) => l.key && !isRowPR(l))
     .map((l, i) => ({ l, i }))
     .sort(
       (a, b) =>
@@ -216,7 +221,8 @@ export function prsAllMerged(s: Pick<Session, "links" | "pr">): boolean {
   for (const l of s.links || []) {
     if (!OWN_PR_ROLES.has(l.role)) continue;
     if (!l.state) {
-      if (linkNamesPR(l)) return false;
+      // Nothing records a GitLab or Gitea / Forgejo link's state, so waiting for it would never end.
+      if (linkNamesPR(l) && !isForgeProvider(l.provider)) return false;
       continue;
     }
     if (l.state === "open" || l.state === "draft") return false;

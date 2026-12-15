@@ -10,11 +10,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -500,6 +502,41 @@ func TestWorkItemSessionLedgerIdempotent(t *testing.T) {
 	rows, _ := env.st.ListWorkItemSessions(context.Background(), env.mid)
 	if len(rows) != 1 {
 		t.Errorf("ledger rows = %d, want 1", len(rows))
+	}
+}
+
+// The ledger keeps the page of a GitLab or Gitea / Forgejo item, whose key names the server by host
+// only, and the list carries it back. Nothing else is stored in its place.
+func TestWorkItemSessionLedgerKeepsTheForgeItemsPage(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	long := "https://git.example/" + strings.Repeat("g", 1024) + "/-/issues/5"
+	for i, c := range []struct{ provider, url, want string }{
+		{"gitea", "https://git.example/team-a/o/r/issues/5?x=1#c", "https://git.example/team-a/o/r/issues/5"},
+		{"gitlab", "https://git.example/g/p/-/issues/5", "https://git.example/g/p/-/issues/5"},
+		{"gitlab", "http://git.example/g/p/-/issues/5", ""},
+		{"gitlab", "https://u:p@git.example/g/p/-/issues/5", ""},
+		{"gitlab", long, ""},
+		{"github", "https://github.com/o/r/issues/5", ""},
+		{"gitea", "", ""},
+	} {
+		name := fmt.Sprintf("s%d", i)
+		body, _ := json.Marshal(workItemSessionDTO{Provider: c.provider, ItemKey: "k#5", SessionName: name, ItemURL: c.url})
+		w := httptest.NewRecorder()
+		env.api.createSession(w, httptest.NewRequest("POST", "/api/work-item-sessions", bytes.NewReader(body)), store.Identity{}, store.MembershipView{MembershipID: env.mid})
+		var got workItemSessionDTO
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.ItemURL != c.want {
+			t.Errorf("%s %q: code=%d itemUrl=%q, want %q", c.provider, c.url, w.Code, got.ItemURL, c.want)
+		}
+		rows, err := env.st.ListWorkItemSessions(context.Background(), env.mid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.SessionName == name && workItemSessionToDTO(r).ItemURL != c.want {
+				t.Errorf("%s %q: stored %q, want %q", c.provider, c.url, r.ItemURL, c.want)
+			}
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package workitems
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -149,6 +150,36 @@ func TestForgeDetailReadsAGiteaNumberAsWhatItIs(t *testing.T) {
 	// A token without read:issue is told what it lacks.
 	if code, _, raw := postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#9"}`); code != http.StatusBadGateway || !strings.Contains(raw, "read:issue") {
 		t.Fatalf("issue without read:issue: %d %s", code, raw)
+	}
+}
+
+// A source branch that is no branch of the item's own repository is answered with the ref that
+// repository keeps the head under; a branch of the repository itself with none.
+func TestForgeDetailNamesTheHeadRefOfASourceElsewhere(t *testing.T) {
+	const mr = `{"title":"t","state":"opened","source_branch":"main","target_branch":"main","sha":"abc",%s}`
+	fakeForge(t, "gitlab", "git.example", "https://git.example", map[string]string{
+		"/api/projects/g%2Fp/merge_requests/1": fmt.Sprintf(mr, `"source_project_id":7,"target_project_id":7`),
+		"/api/projects/g%2Fp/merge_requests/2": fmt.Sprintf(mr, `"source_project_id":8,"target_project_id":7`),
+		"/api/projects/g%2Fp/merge_requests/3": fmt.Sprintf(mr, `"source_project_id":null,"target_project_id":7`),
+		"/api/projects/g%2Fp/merge_requests/4": strings.Replace(fmt.Sprintf(mr, `"source_project_id":7,"target_project_id":7`), "opened", "merged", 1),
+	})
+	for key, want := range map[string]string{"!1": "", "!2": "refs/merge-requests/2/head", "!3": "refs/merge-requests/3/head", "!4": "refs/merge-requests/4/head"} {
+		if _, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"git.example/g/p`+key+`"}`); out.HeadRef != want || out.HeadBranch != "main" {
+			t.Errorf("GitLab %s: headRef = %q, want %q (%s)", key, out.HeadRef, want, raw)
+		}
+	}
+	const pr = `{"title":"t","state":"open","head":{"label":"x","ref":"%s","repo_id":%d},"base":{"ref":"main","repo_id":7}}`
+	fakeForge(t, "gitea", "git.example", "https://git.example", map[string]string{
+		"/api/repos/o/r/pulls/1": fmt.Sprintf(pr, "x", 7),
+		"/api/repos/o/r/pulls/2": fmt.Sprintf(pr, "x", 8),
+		// Pushed to refs/for/…: the source is the repository itself, and there is no branch.
+		"/api/repos/o/r/pulls/3": fmt.Sprintf(pr, "refs/pull/3/head", 7),
+		"/api/repos/o/r/pulls/4": strings.Replace(fmt.Sprintf(pr, "x", 7), "open", "closed", 1),
+	})
+	for key, want := range map[string]string{"#1": "", "#2": "refs/pull/2/head", "#3": "refs/pull/3/head", "#4": "refs/pull/4/head"} {
+		if _, out, raw := postForgeDetail(t, `{"provider":"gitea","key":"git.example/o/r`+key+`"}`); out.HeadRef != want || out.HeadBranch != "x" {
+			t.Errorf("Gitea %s: headRef = %q, want %q (%s)", key, out.HeadRef, want, raw)
+		}
 	}
 }
 

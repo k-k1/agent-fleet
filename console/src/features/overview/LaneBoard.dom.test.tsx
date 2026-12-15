@@ -284,13 +284,25 @@ describe("the overview grouped by lane", () => {
     expect(useWorkItemModal.getState().detail?.reference).toBe(false);
   });
 
-  // The panel starts no session from a GitLab or Gitea / Forgejo item, so the card promises none.
-  it("offers no start on a forge's To do card, which still opens and links", async () => {
+  // The panel starts a GitLab or Gitea / Forgejo item only in a working copy of its own repository, so
+  // the card promises a start only with one.
+  it("offers a forge's To do card a start only with a working copy of its repository", async () => {
     const page = "https://gitlab.com/grp/web/-/issues/1";
-    await render([], [row("gitlab.com/grp/web#1", { provider: "gitlab", url: page })]);
-    expect(cards()).toHaveLength(1);
-    expect(button(t("ovw.board.start"))).toBeUndefined();
-    expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe(page);
+    const items = [row("gitlab.com/grp/web#1", { provider: "gitlab", url: page })];
+    const before = useReposStore.getState().repos;
+    const other = { name: "web", forge: { kind: "gitlab", base: "https://git.example", repo: "grp/web" } };
+    try {
+      useReposStore.setState({ repos: [other] });
+      await render([], items);
+      expect(cards()).toHaveLength(1);
+      expect(button(t("ovw.board.start"))).toBeUndefined();
+      expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe(page);
+      await act(async () => useReposStore.setState({ repos: [other, { name: "site", forge: { kind: "gitlab", base: "https://gitlab.com", repo: "grp/web" } }] }));
+      await click(button(t("ovw.board.start"))!);
+      expect(useWorkItemModal.getState().detail?.item.key).toBe("gitlab.com/grp/web#1");
+    } finally {
+      useReposStore.setState({ repos: before });
+    }
   });
 
   it("shows no time when no fact has one", async () => {

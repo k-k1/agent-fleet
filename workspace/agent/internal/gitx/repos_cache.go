@@ -30,6 +30,8 @@ import (
 //	                               git metadata at all
 //	provider, remote, remotePath   origin URL after url.*.insteadOf: the repo config and the
 //	                               global git configs                      -> identFP
+//	forge                          that origin against the forge connections, matched on every
+//	                               call: a connection can be replaced with no git file changed
 //	worktree, parent               where the .git gitfile points           -> identFP
 //	createdAt                      mtime of the .git gitfile               -> identFP (it stats it)
 //	integration                    worktree HEAD vs the parent's upstream  -> refsFP of BOTH
@@ -640,6 +642,7 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 // repoIdent is the slow-moving part of a Repo.
 type repoIdent struct {
 	provider, host, remotePath string
+	forgeOrigin                string // originPage of the origin; matched to a connection on every list
 	worktree                   bool
 	parent                     string // folder name of the main working copy; "" when none is confirmed
 	parentDir                  string
@@ -799,6 +802,7 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 		origin := strings.TrimSpace(string(out))
 		id.provider, id.host = gitProviderHost(origin)
 		id.remotePath = gitRemotePath(origin)
+		id.forgeOrigin = originPage(origin)
 	case !isNoSuchRemote(err):
 		complete = false
 	}
@@ -975,6 +979,7 @@ func fillGitFacts(c *repoCache, repos []Repo, idx []int, global gitGlobals) {
 		repos[i].Branch, repos[i].Dirty, repos[i].Ahead, repos[i].Behind, repos[i].Unborn = st.Branch, st.Dirty, st.Ahead, st.Behind, st.Unborn
 		repos[i].Pushed = id.worktree && st.OnRemote
 		repos[i].Provider, repos[i].Remote, repos[i].RemotePath = id.provider, id.host, id.remotePath
+		repos[i].Forge = repoForgeOf(id.forgeOrigin)
 		if id.worktree {
 			repos[i].Worktree, repos[i].Parent, repos[i].CreatedAt = true, id.parent, id.createdAt
 			repos[i].CreatedBy, repos[i].CreatedByState = ReadWorktreeCreatorState(dir)

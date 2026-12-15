@@ -8,7 +8,7 @@ import { workItemSessionCreate } from "./api.ts";
 import { useWorkItemStore } from "./store.ts";
 
 export async function recordWorkItemLaunch(
-  item: { provider: string; key: string },
+  item: { provider: string; key: string; url?: string },
   sessionName: string,
   repo: string,
   branch: string,
@@ -20,6 +20,7 @@ export async function recordWorkItemLaunch(
       sessionName,
       repo,
       branch,
+      ...(item.url ? { itemUrl: item.url } : {}),
     });
   } catch {
     return;

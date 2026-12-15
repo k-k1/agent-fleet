@@ -53,7 +53,7 @@ source_of_truth: "この表（手で保守。コードに単一のプロバイ�
 
 ⁹ 個人アクセストークンを使って HTTPS で [GitLab・Gitea・Forgejo を接続](../user/code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)します。接続したサーバーごとにリポジトリ選択画面にタブが表示されます。
 
-¹⁰ 保存したクエリ 1 つが、接続したサーバー 1 つを一覧にします。Gitea / Forgejo では、プルリクエストの一覧にもトークンの `read:issue` が必要です。これらの項目からセッションは開始できません。[課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md#一覧に出すものを決める)を参照してください。
+¹⁰ 保存したクエリ 1 つが、接続したサーバー 1 つを一覧にします。Gitea / Forgejo では、プルリクエストの一覧にもトークンの `read:issue` が必要です。項目のリポジトリをワークスペースにクローンしてあれば、その項目からセッションを開始できます。自動実行には追加できません。[課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md#一覧に出すものを決める)を参照してください。
 
 ¹¹ トークンに `api`（GitLab）または `write:issue`（Gitea / Forgejo）が必要です。コメントボタンは、トークンにその権限があると確認できた場合にだけ表示されます。
 

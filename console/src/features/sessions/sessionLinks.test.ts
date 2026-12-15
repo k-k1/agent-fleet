@@ -151,6 +151,21 @@ describe("sessionLinks", () => {
   });
 });
 
+describe("rowWorkLinks for a GitLab or Gitea / Forgejo session", () => {
+  const key = "git.example/g/web!12";
+  const at = (base: string) => `https://git.example${base}/g/web/-/merge_requests/12`;
+  const started = (url?: string) => ({ provider: "gitlab", key, role: "started" as const, url });
+  const pr = { number: 12, url: at(""), state: "open" as const, provider: "gitlab" };
+
+  it("does not repeat the merge request the PR chip names", () => {
+    expect(rowWorkLinks({ links: [started(at(""))], pr })).toEqual([]);
+    // Another merge request, another server's of the same key, and one whose page is not known stay.
+    for (const l of [{ ...started(at("").replace("12", "13")), key: "git.example/g/web!13" }, started(at("/old")), started()]) {
+      expect(rowWorkLinks({ links: [l], pr })).toHaveLength(1);
+    }
+  });
+});
+
 describe("prsAllMerged (#3131)", () => {
   const pr = (key: string, role: string, state?: string) => ({ provider: "github", key, role, state }) as never;
   it("counts the PRs the session started from, worked on or created", () => {
@@ -194,6 +209,9 @@ describe("prsAllMerged (#3131)", () => {
     const launched = (kind: string) => ({ provider: "github", key: "o/r#2", role: "started", kind }) as never;
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("pull_request")] })).toBe(false);
     expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), launched("issue")] })).toBe(true);
+    // Nothing records a forge link's state, so its launch item cannot be waited for.
+    const forge = { provider: "gitea", key: "git.example/o/r#7", role: "started" as const, kind: "pull_request" as const };
+    expect(prsAllMerged({ links: [pr("o/r#1", "working", "merged"), forge] })).toBe(true);
   });
 
   it("offers the tidy only while nothing is going on in the session", () => {

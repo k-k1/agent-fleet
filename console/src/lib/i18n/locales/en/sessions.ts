@@ -653,6 +653,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.branch_ph": "auto (temporary name temp/…)",
   "launch.wc_created_note": "The working copy is created at <0>{folder}</0>. You can rename the branch later.",
   "launch.branch_empty_note": "If empty, it starts with a temporary name (temp/…). You can rename the branch later.",
+  "launch.branch_name_taken": "A branch named <0>{branch}</0> already exists. Please choose another name.",
   "launch.local_branch_exists": "A local branch named <0>{branch}</0> already exists. Please choose another name.",
   "launch.remote_branch_exists":
     "A remote branch named <0>{branch}</0> exists (a past branch). Choose another name, or work on that existing branch.",

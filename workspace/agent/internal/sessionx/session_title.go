@@ -636,10 +636,11 @@ func withWorkItemKey(title string, item *session.WorkItemRef) string {
 }
 
 // workItemShortKey mirrors the Console's shortKey (console/src/features/workitems/read.ts):
-// "owner/name#45" -> "#45", and a key without "#" (Jira) is already short.
+// "owner/name#45" -> "#45", a GitLab merge request's "host/path!45" -> "!45", and a key with
+// neither (Jira) is already short.
 func workItemShortKey(key string) string {
 	key = strings.TrimSpace(key)
-	if i := strings.Index(key, "#"); i > 0 {
+	if i := strings.IndexAny(key, "#!"); i > 0 {
 		return key[i:]
 	}
 	return key

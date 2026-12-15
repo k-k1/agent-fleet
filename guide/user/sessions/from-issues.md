@@ -37,7 +37,7 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 - Relative update timestamps appear only on rows unchanged for 24 hours or longer.
 - Seen state is stored per browser; opening an item's detail marks it as read, and items appearing for the first time carry no unread dot.
 - All matching rows are listed; scroll the left pane for long lists.
-- GitLab and Gitea / Forgejo rows have no **"Start this ticket"** and no **"Add to auto-run"** in their detail.
+- The detail of a GitLab or Gitea / Forgejo row has no **"Add to auto-run"**, and shows **"Start this ticket"** only when its repository is cloned in the workspace ([Items from GitLab, Gitea or Forgejo](#items-from-gitlab-gitea-or-forgejo)).
 
 ### Search within the list
 
@@ -81,6 +81,8 @@ The initial prompt contains only the key, title, URL, and the CLI command to fet
 | GitHub | `gh issue view` (`gh pr view` for a pull request) |
 | Jira | `jira issue view` |
 | Bitbucket | `bkt pr view` and `bkt pr comments` |
+| GitLab | `glab issue view` (`glab mr view` for a merge request) |
+| Gitea / Forgejo | `tea issues` (`tea pulls` for a pull request) |
 
 The detail view does not display the body either; the agent inside the session reads it directly.
 
@@ -95,6 +97,17 @@ Starting from an issue fills the launch dialog with a generated branch name and 
 - Customize the template via "Branch name template" under Saved queries ([Choose the branch name](../integrations/issue-tracker.md#choose-the-branch-name)). Repository rules and your personal template take precedence over any team default set by a tenant administrator.
 
 Agents follow the same rules via the `branch_name` af tool, so branch-creating skills produce the same branch names as the dialog.
+
+### Items from GitLab, Gitea or Forgejo
+
+- **"Start this ticket"** appears when the workspace is running and holds a clone of the item's repository from the item's own server. Only those clones are offered under **"Repository"**; a folder of the same name cloned from elsewhere is not.
+- To get the section, connect the server and clone the repository ([Connect a Git service](../code/connect-git.md), [Clone a repository](../code/clone.md)). When you have several clones of it, pick one yourself.
+- Starting a review of a merge request or pull request with **"Create a new working copy (worktree)"** checks its source branch out there. When the source branch is in another repository (a fork), or the request is merged or closed, the worktree gets a new branch `mr-‹number›` or `pr-‹number›` that starts at the submitted changes. Pushing that branch does not update the merge request.
+- With **"Create a new working copy (worktree)"** selected, the review button stays disabled until the server has answered with the source branch.
+- A review that starts at the submitted changes needs the reference the server keeps to them (the head ref). GitLab removes it 14 days after a merge request is merged or closed; after that, start the review in an existing working copy.
+- For Gitea and Forgejo, the URL of `origin` has to name the item's repository itself. The launch is refused when only a git `insteadOf` setting leads there, because `tea` does not read that setting.
+- An existing working copy stays on the branch it is on. Nothing is fetched into it.
+- The launch is refused when your local branch of the source branch's name has diverged from the server's. Rename or delete the local branch, then start again.
 
 ### Add it to auto-run instead
 

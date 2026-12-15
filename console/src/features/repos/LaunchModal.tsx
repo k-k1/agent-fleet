@@ -121,6 +121,9 @@ export interface LaunchOpts {
   base: string;
   newBranch: string;
   useExisting?: boolean; // check out the existing branch instead of creating one
+  /** base is a merge / pull request's source taken from origin, whatever other ref has its name: the
+   * branch to check out (useExisting), or the head ref the new branch starts at. */
+  fromOrigin?: boolean;
   /** The session's spend budget in USD (#1054). undefined = the user's default, which the Agent
    *  applies; 0 = none. Only for kinds with a transcript to price. */
   spendCapUsd?: number;
@@ -230,6 +233,8 @@ interface LaunchModalProps {
    * branchForItem for a work-item launch, kept when the Agent has no branch-name resolver.
    * Only a suggestion — clearing the field falls back to the server-minted temp/<slug>. */
   initialNewBranch?: string;
+  /** Start point prefilled into the base field, in place of the working copy's current branch. */
+  initialBase?: string;
   /** The work item this launch came from. The Agent's resolver then names the branch and
    * picks the base (ADR 0103 decision 8), replacing initialNewBranch and the base unless the
    * person has already edited them. */
@@ -377,7 +382,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -553,7 +558,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // this repo was last launched in, since a monorepo user keeps returning to the same
   // package — the field shows the value, so a remembered folder is never silent.
   const [subdir, setSubdir] = useState(() => resolveSubdir(repo));
-  const [base, setBase] = useState(branch || "");
+  const [base, setBase] = useState(initialBase || branch || "");
   // "" => the server mints temp/<slug>. A launch that came from a work item (docs/log/80)
   // prefills the resolver's name, e.g. feature/45-empty-list, as a suggestion — clearing it
   // restores the usual behaviour.
@@ -577,7 +582,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const existingMode = worktree && branchMode === "existing";
   // A name collision leaves one way to launch: the panel's retry, which checks that branch out.
   // Not once the name has changed: an answer can land after that, about the old name.
-  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
+  // Nor for a launch with a start point of its own (a review's head): a branch that only has the
+  // name is other work, so the name has to change.
+  const ownBase = !!initialBase && base.trim() === initialBase;
+  const retryExisting = worktree && !existingMode && !ownBase && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
   // Folding (launchPrefs): reopen in whatever state this device left it in. Arriving from the
   // SCM view's "work on this branch" always opens the location section — not seeing which
   // branch was picked is unsettling.
@@ -1850,6 +1858,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                           components={[<code />, <code />]}
                         />
                       </span>
+                    ) : ownBase ? (
+                      <span>
+                        <Trans k="launch.branch_name_taken" vars={{ branch: newBranch }} components={[<code />]} />
+                      </span>
                     ) : conflict === "local" ? (
                       <span>
                         <Trans k="launch.local_branch_exists" vars={{ branch: newBranch }} components={[<code />]} />
@@ -1862,7 +1874,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                     {/* Both collisions resolve the same way — check the existing branch
                         out instead of forking a divergent one. A LOCAL clash used to
                         dead-end here even though the worktree path handles it fine. */}
-                    {(conflict === "local" || conflict === "remote") && (
+                    {(conflict === "local" || conflict === "remote") && !ownBase && (
                       <>
                         {/* The same gate as the start button: start() ignores the click while the
                             launch is blocked, so the button must not look usable. The strip says

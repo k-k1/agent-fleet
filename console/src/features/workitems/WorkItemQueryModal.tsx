@@ -603,7 +603,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
               )}
             </>
           )}
-          {/* No session starts from a GitLab or Gitea / Forgejo item, so it has no use for one. */}
+          {/* A GitLab or Gitea / Forgejo item starts only in a working copy of its own repository, which
+              is matched by server and path, so it has no use for a default. */}
           {!isForgeProvider(provider) && (
             <label>
               {/* A Jira issue is not tied to a repository, so this is the only hint for where to
