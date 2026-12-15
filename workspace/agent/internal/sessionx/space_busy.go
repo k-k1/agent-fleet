@@ -7,6 +7,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // errCodeSpaceBusy answers a launch into an existing space where an AI session is running. The
@@ -70,6 +71,24 @@ func sessionRootKey(m session.Meta) string {
 		}
 	}
 	return workingCopyKey(m.Dir)
+}
+
+// spaceFolderOf is the space m runs in, as the Console marks it, or "" when it is none. It is
+// spacex.FolderOf, which refuses a symlink and so misses a session started through an alias
+// (~/alias -> ~/spaces/<f>), and then the place the process really entered (sessionRootKey), the
+// identity spaceBusySession already judges by. Without the second step the busy check refuses a
+// launch into a space whose Running badge the Console never shows.
+//
+// Only the wire rows ask this. Whatever decides what a session may do (memory, spawn, paste, place)
+// keeps spacex.FolderOf, which never follows a link.
+func spaceFolderOf(m session.Meta) string {
+	if f := spacex.FolderOf(m.Dir); f != "" {
+		return f
+	}
+	if m.Dir == "" || !filepath.IsAbs(m.Dir) {
+		return ""
+	}
+	return spacex.FolderOfReal(sessionRootKey(m))
 }
 
 // writeSpaceBusy answers 409 space_busy naming m, with hint as the next step.
