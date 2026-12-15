@@ -7,10 +7,11 @@ import { matchesSearchText, type SearchTerm } from "../../lib/searchQuery.ts";
 import { knownRole, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 import type { ApiError } from "../../core/api/client.ts";
+import type { Repo } from "../repos/store.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { forgePageBase, isForgeProvider, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -40,7 +41,7 @@ export interface WorkItem {
    * is drawn in a colour derived from its name. */
   labelColors: Record<string, string>;
   /** "owner/name" when the provider has one — seeds the launch target. A forge's carries its host
-   * and launches nothing. */
+   * and is never matched against folder names (launchRepoFor). */
   repo: string;
   updatedAt: string;
   /** Comment count from the provider's list response (GitHub, Bitbucket). null = unknown: Jira, an
@@ -108,8 +109,11 @@ export interface WorkItemSessionRef {
   role?: SessionWorkLinkRole;
   /** Last state seen when the item is a pull request (#3166). */
   state?: SessionWorkLink["state"];
-  /** The server of a GitLab or Gitea / Forgejo link (forgePageBase). Absent on a ledger row. */
+  /** The server of a GitLab or Gitea / Forgejo item (forgePageBase), from the link's page or the
+   * ledger row's. Absent when neither says. */
   server?: string;
+  /** The item's page on a ledger row, for a GitLab or Gitea / Forgejo item only. */
+  itemUrl?: string;
 }
 
 export interface WorkItemPayload {
@@ -138,11 +142,17 @@ export function readWorkItems(res: unknown): { payload: WorkItemPayload | null; 
       items: (d.items as unknown[]).map(normalizeItem),
       // An older CP sends no matchTotal; "nothing left out" is what it used to mean.
       queries: (d.queries as WorkItemQuery[]).map((q) => ({ ...q, matchTotal: typeof q.matchTotal === "number" ? q.matchTotal : 0 })),
-      sessions: Array.isArray(d.sessions) ? (d.sessions as WorkItemSessionRef[]) : [],
+      sessions: Array.isArray(d.sessions) ? (d.sessions as WorkItemSessionRef[]).map(withServer) : [],
       fetchedAt: typeof d.fetchedAt === "string" ? d.fetchedAt : "",
       running: !!d.running,
     },
   };
+}
+
+/** A ledger row with the server its page names. */
+function withServer(s: WorkItemSessionRef): WorkItemSessionRef {
+  const server = typeof s?.itemUrl === "string" ? forgePageBase(s.provider, s.itemKey, s.itemUrl) : "";
+  return server ? { ...s, server } : s;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -289,6 +299,9 @@ export interface WorkItemDetail {
   mergeable: string;
   baseBranch: string;
   headBranch: string;
+  /** GitLab and Gitea / Forgejo: the ref the item's own repository keeps the head commit under, set
+   * only when the source branch is no branch of that repository (a fork's, a deleted one). */
+  headRef: string;
   additions: number;
   deletions: number;
   changedFiles: number;
@@ -346,6 +359,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       mergeable: str(d.mergeable) || "unknown",
       baseBranch: str(d.baseBranch),
       headBranch: str(d.headBranch),
+      headRef: str(d.headRef),
       additions: num(d.additions),
       deletions: num(d.deletions),
       changedFiles: num(d.changedFiles),
@@ -908,7 +922,7 @@ export function titleSlug(title: string, max = 32): string {
 /** The default branch template when the Agent has no branch-name resolver; the resolver's own
  * default is {prefix}{ref}-{slug} (ADR 0103 decision 6). `{key}` is the item key with the
  * owner/name prefix dropped (the working copy already says which repo it is) and "#" turned into
- * "issue-" — "#" cannot appear in a git ref. The key keeps the case it was written in:
+ * "issue-", a GitLab merge request's "!" into "mr-" — "#" cannot appear in a git ref. The key keeps the case it was written in:
  * G3-1234 is how the ticket, the commit message and the PR title all spell it, so
  * lower-casing it to g3-1234 only made the branch the odd one out. `{slug}` is the ASCII
  * slug of the title and is available, but NOT in the default: the key already identifies
@@ -925,12 +939,18 @@ export const DEFAULT_BRANCH_TEMPLATE = "feature/{key}";
  * an empty `{slug}` (every Japanese title) must not leave a trailing separator behind —
  * "feature/issue-45-" is not a name anyone typed on purpose. */
 export function branchForItem(item: { key: string; title: string }, template?: string): string {
-  const key = shortKey(item.key).replace(/^#/, "issue-").replace(/[^A-Za-z0-9._-]+/g, "-");
+  const key = shortKey(item.key).replace(/^#/, "issue-").replace(/^!/, "mr-").replace(/[^A-Za-z0-9._-]+/g, "-");
   const slug = titleSlug(item.title);
   const raw = (template && template.trim() ? template.trim() : DEFAULT_BRANCH_TEMPLATE)
     .replace(/\{key\}/g, key)
     .replace(/\{slug\}/g, slug);
   return sanitizeBranch(raw) || `feature/${key}`;
+}
+
+/** The new branch a review starts on when the source branch is in another repository: named for the
+ * request, since the source's own name ("main", often) is a local branch here already. */
+export function reviewBranchForItem(item: { provider: string; key: string }): string {
+  return (item.provider === "gitlab" ? "mr-" : "pr-") + shortKey(item.key).slice(1);
 }
 
 /** Trim a rendered template into something git accepts. Kept separate so the settings
@@ -959,9 +979,11 @@ export function sanitizeBranch(raw: string): string {
  * then propose a plan" — the work here is reading someone else's diff, not writing one.
  * `reviewBranch` is the PR's head branch, named only when the launch actually resolved to
  * it (the caller already checked it out for this working copy, docs/log/80 §80.24), so the
- * prompt never claims a checkout that did not happen. */
-export function promptForItem(item: WorkItem, body?: string, reviewBranch?: string): string {
+ * prompt never claims a checkout that did not happen. `headRef` is the same for a source branch
+ * in another repository: the new branch starts at that ref. */
+export function promptForItem(item: WorkItem, body?: string, reviewBranch?: string, headRef?: string): string {
   const isPR = item.kind === "pr";
+  const mr = item.provider === "gitlab";
   const lines = [
     // A ticket opened from a link in the mirror may have no cached title (#1659).
     item.title ? t("wi.prompt_target", { key: item.key, title: item.title }) : t("wi.prompt_target_key", { key: item.key }),
@@ -970,8 +992,9 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
     readLine(item),
   ];
   if (isPR) {
-    if (reviewBranch) lines.push(t("wi.prompt_review_branch", { branch: reviewBranch }));
-    lines.push(t("wi.prompt_review"));
+    if (headRef) lines.push(t("wi.prompt_review_head", { ref: headRef }));
+    else if (reviewBranch) lines.push(t("wi.prompt_review_branch", { branch: reviewBranch }));
+    lines.push(t(mr ? "wi.prompt_review_mr" : "wi.prompt_review"));
   } else {
     lines.push(t("wi.prompt_investigate"));
   }
@@ -993,6 +1016,12 @@ function readLine(item: WorkItem): string {
     case "bitbucket":
       // `bkt` ships in the Workspace image, so Bitbucket names a CLI the way GitHub and Jira do.
       return t("wi.prompt_read_bitbucket", { id: shortKey(item.key).replace("#", "") });
+    case "gitlab":
+      return t(item.kind === "pr" ? "wi.prompt_read_gitlab_mr" : "wi.prompt_read_gitlab", { id: shortKey(item.key).slice(1) });
+    case "gitea":
+      // --remote, because tea prefers a remote named upstream to origin, and the working copy was
+      // matched by its origin.
+      return t(item.kind === "pr" ? "wi.prompt_read_gitea_pr" : "wi.prompt_read_gitea", { id: shortKey(item.key).slice(1) });
     default:
       // An unknown provider has no CLI to name, so the URL is all this can point at
       // (docs/log/80 §80.19.5). The point is not to name a tool that is absent.
@@ -1077,9 +1106,25 @@ export function resolveLaunchRepo(
   return { repo: "", source: "" };
 }
 
+/** resolveLaunchRepo over the working copies an item may be started in: a GitLab or Gitea / Forgejo
+ * item's own (reposOfForgeItem), any other item's all of them. Matched by folder name alone, a forge
+ * item would open on a repository of the same name on another server. Its only clone is
+ * pre-selected whatever its folder is called; of several, the member picks. */
+export function launchRepoFor(
+  item: WorkItem,
+  hints: Parameters<typeof resolveLaunchRepo>[1],
+  repos: Pick<Repo, "name" | "worktree" | "forge">[],
+): { repo: string; source: LaunchRepoSource } {
+  const forge = isForgeProvider(item.provider);
+  const own = forge ? reposOfForgeItem(item, repos) : repos;
+  const hit = resolveLaunchRepo(item, hints, own.map((x) => x.name));
+  const bases = own.filter((x) => !x.worktree);
+  return forge && !hit.repo && bases.length === 1 ? { repo: bases[0].name, source: "item" } : hit;
+}
+
 /** Ledger lookup: the sessions already started for an item key. */
 export function sessionsForItem(sessions: WorkItemSessionRef[], key: string): WorkItemSessionRef[] {
-  return sessions.filter((s) => s.itemKey === key);
+  return sessions.filter((s) => s.itemKey === key || (isForgeProvider(s.provider) && workItemKeyId(s.provider, s.itemKey) === workItemKeyId(s.provider, key)));
 }
 
 /** The ledger's sessions for an item, then the sessions on the live list linked to it (#3134):
@@ -1092,11 +1137,17 @@ export function sessionsOnItem(
   provider: string,
   key: string,
 ): WorkItemSessionRef[] {
-  const out = sessionsForItem(ledger, key);
+  // A row from before the ledger kept the item's page takes the server its session's own link names.
+  const linkOf = (s: (typeof sessions)[number]) => (s.links || []).find((l) => sameWorkItem(l, provider, key));
+  const out = sessionsForItem(ledger, key).map((r) => {
+    const link = r.server || !isForgeProvider(provider) ? undefined : sessions.filter((s) => s.name === r.sessionName).map(linkOf)[0];
+    const server = link ? forgePageBase(provider, link.key, link.url || "") : "";
+    return server ? { ...r, server } : r;
+  });
   const named = new Set(out.map((r) => r.sessionName));
   for (const s of sessions) {
     if (named.has(s.name)) continue;
-    const link = (s.links || []).find((l) => sameWorkItem(l, provider, key));
+    const link = linkOf(s);
     if (!link) continue;
     named.add(s.name);
     out.push({

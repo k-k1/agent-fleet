@@ -26,7 +26,8 @@ import { isOpenPR } from "./board.ts";
 import type { BoardOnlooker, BoardPR } from "./board.ts";
 import { asOfText, boardItemURL, boardPRURL } from "./laneView.ts";
 import type { LaneEntry } from "./laneView.ts";
-import { isForgeProvider } from "../workitems/pageUrl.ts";
+import { isForgeProvider, reposOfForgeItem } from "../workitems/pageUrl.ts";
+import { useReposStore } from "../repos/store.ts";
 import { shortKey } from "../workitems/read.ts";
 import type { WorkItem } from "../workitems/read.ts";
 import type { Session } from "../../types/session.ts";
@@ -52,6 +53,12 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
   const url = boardItemURL(card, items);
   const open = () => openWorkItemRef({ provider: card.provider, key: card.key }, url ?? "");
   const title = card.title || card.key;
+  // Offered only where the panel it opens can start one: a GitLab or Gitea / Forgejo item needs a
+  // working copy of its own repository.
+  const repos = useReposStore((s) => s.repos);
+  const startable =
+    !isForgeProvider(card.provider) ||
+    reposOfForgeItem({ provider: card.provider, key: card.key, url: url ?? "" }, repos).some((r) => !r.worktree);
   return (
     <article
       className={"ui-card ovw-card ovw-wcard" + (verdict.lane === "needs_you" ? " ovw-wcard--needs" : "")}
@@ -89,8 +96,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
       )}
       {(verdict.lane === "todo" || verdict.asOf !== null) && (
         <footer className="ovw-wfoot">
-          {/* The panel starts no session from a GitLab or Gitea / Forgejo item. */}
-          {verdict.lane === "todo" && !isForgeProvider(card.provider) && (
+          {verdict.lane === "todo" && startable && (
             <Button small title={tr("ovw.board.start_hint")} onClick={open}>
               {tr("ovw.board.start")}
             </Button>

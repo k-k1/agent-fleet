@@ -53,7 +53,7 @@ This page lists supported repository sources and the operations available in the
 
 ⁹ [Connect GitLab, Gitea or Forgejo](../user/code/connect-git.md#connect-gitlab-gitea-or-forgejo) with a personal access token over HTTPS. Each connected server gets a repository picker tab.
 
-¹⁰ A saved query lists one connected server. On Gitea / Forgejo the token needs `read:issue`, for pull requests too. No session can be started from these items. See [Connect an issue tracker](../user/integrations/issue-tracker.md#choose-what-the-list-shows).
+¹⁰ A saved query lists one connected server. On Gitea / Forgejo the token needs `read:issue`, for pull requests too. A session can be started from an item when its repository is cloned in the workspace; these items cannot be added to auto-run. See [Connect an issue tracker](../user/integrations/issue-tracker.md#choose-what-the-list-shows).
 
 ¹¹ The token needs `api` (GitLab) or `write:issue` (Gitea / Forgejo). The comment button appears only when the token is known to have it.
 

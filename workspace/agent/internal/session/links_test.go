@@ -140,6 +140,10 @@ func TestPRsAllMergedIgnoresAForgeMergeRequestWithNoState(t *testing.T) {
 	if !PRsAllMerged(m) {
 		t.Fatal("a forge merge request nothing reads kept the merged offer away")
 	}
+	m = Meta{WorkItem: &WorkItemRef{Provider: "gitea", Key: "git.example/o/r#7", Kind: ItemKindPR}, Links: m.Links[:1]}
+	if !PRsAllMerged(m) {
+		t.Fatal("a forge pull request the session was launched from kept the merged offer away")
+	}
 }
 
 func TestAddLinkKeepsOneLinkPerItemAndTheStrongerRole(t *testing.T) {

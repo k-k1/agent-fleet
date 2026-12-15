@@ -70,7 +70,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
   const refreshRepos = useReposStore((s) => s.refresh);
   const refreshSessions = useSessionsStore((s) => s.refresh);
 
-  return async ({ dir, repo, seedless = false, inboxItem = "" }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, spendCapUsd, space }, take) => {
+  return async ({ dir, repo, seedless = false, inboxItem = "" }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
     const hasModel = agentOf(kind).caps.model;
     // With attachments the first prompt's text cannot be fixed until the session exists,
     // because the saved paths have to be woven into it and the upload target IS that
@@ -143,7 +143,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // create decodes leniently), so it needs no fallback.
     const { workItem } = launchSeed;
     if (workItem) {
-      body.work_item = { provider: workItem.provider, key: workItem.key, title: workItem.title, type: workItem.type, labels: workItem.labels, kind: workItem.kind };
+      body.work_item = { provider: workItem.provider, key: workItem.key, title: workItem.title, type: workItem.type, labels: workItem.labels, kind: workItem.kind, ...(workItem.url ? { url: workItem.url } : {}) };
     }
     // A launch from another member's offer carries its take (#2020). The CP confirms it
     // immediately before the Agent is asked and strips it from the body, so a take that was
@@ -154,6 +154,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       body.branch = base;
       body.new_branch = newBranch;
       if (useExisting) body.use_existing = true;
+      if (useExisting && fromOrigin) body.branch_from_origin = true;
     }
     // A launch from an inbox request goes through the CP's request launch: the same create
     // body, but the CP checks the claim first and records the session on the request.

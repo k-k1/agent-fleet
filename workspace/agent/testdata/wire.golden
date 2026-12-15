@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 277
+# count: 281
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -9,6 +9,9 @@ Repo.createdAt string,omitempty
 Repo.createdBy string,omitempty
 Repo.createdByState string,omitempty
 Repo.dirty bool
+Repo.forge.base string
+Repo.forge.kind string
+Repo.forge.repo string
 Repo.integration.relation string
 Repo.integration.targetBranch string,omitempty
 Repo.integration.targetUnique number

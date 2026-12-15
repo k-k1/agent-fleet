@@ -307,7 +307,10 @@ type gitlabItem struct {
 	SourceBranch   string `json:"source_branch"`
 	TargetBranch   string `json:"target_branch"`
 	SHA            string `json:"sha"`
-	HasConflicts   bool   `json:"has_conflicts"`
+	// The source project is null once a fork was deleted.
+	SourceProjectID int64 `json:"source_project_id"`
+	TargetProjectID int64 `json:"target_project_id"`
+	HasConflicts    bool  `json:"has_conflicts"`
 	// Only "mergeable" says a merge would go through; every other value is a reason it would not
 	// yet, or GitLab still checking.
 	DetailedMergeStatus string `json:"detailed_merge_status"`
@@ -363,6 +366,9 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 	}
 	out := f.gitlabMRFields(it)
 	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.TargetBranch, it.SourceBranch, it.SHA
+	if it.SourceProjectID != it.TargetProjectID {
+		out.HeadRef = "refs/merge-requests/" + strconv.Itoa(f.fk.Number) + "/head"
+	}
 	switch {
 	case it.HasConflicts:
 		out.Mergeable = "conflict"
@@ -435,11 +441,14 @@ type giteaItem struct {
 		Label string `json:"label"`
 		Ref   string `json:"ref"`
 		SHA   string `json:"sha"`
+		// The source repository, the base's own id when the branch is in it.
+		RepoID int64 `json:"repo_id"`
 	} `json:"head"`
 	Base struct {
-		Ref  string        `json:"ref"`
-		SHA  string        `json:"sha"` // the target branch's tip
-		Repo giteaBaseRepo `json:"repo"`
+		Ref    string        `json:"ref"`
+		SHA    string        `json:"sha"` // the target branch's tip
+		Repo   giteaBaseRepo `json:"repo"`
+		RepoID int64         `json:"repo_id"`
 	} `json:"base"`
 	MergeBase string `json:"merge_base"`
 }
@@ -490,6 +499,11 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.Base.Ref, it.Head.Label, it.Head.SHA
 	if out.HeadBranch == "" {
 		out.HeadBranch = it.Head.Ref
+	}
+	// A Ref that is not the branch's name says the branch is gone, or never was one (a pull request
+	// pushed to refs/for/…).
+	if it.Head.RepoID != it.Base.RepoID || strings.HasPrefix(it.Head.Ref, "refs/") {
+		out.HeadRef = "refs/pull/" + strconv.Itoa(f.fk.Number) + "/head"
 	}
 	out.Additions, out.Deletions, out.ChangedFiles = it.Additions, it.Deletions, it.ChangedFiles
 	// mergeable false also means a status check is running or failed, not only a conflict, so

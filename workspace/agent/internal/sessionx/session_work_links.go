@@ -134,6 +134,7 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changed, found := false, false
+	launched := ""    // the page of the launch item, when that is another server's item of this key
 	outdated := false // an addition whose connection was replaced before it could replace a link
 	elsewhere := ""   // the page of a link a removal left alone: it is to another server's item
 	m, _ = UpdateSessionMeta(name, func(m *session.Meta) bool {
@@ -149,6 +150,13 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 			}
 			changed = session.RemoveLink(m, provider, key)
 			return changed
+		}
+		if m.WorkItem != nil && len(bases) > 0 {
+			// What the session was started for is never replaced, and one key is one link.
+			if launch := session.LinksOf(*m)[:1]; otherServerLink(launch, provider, key, bases[0]) == 0 {
+				launched = launch[0].URL
+				return false
+			}
 		}
 		if moved >= 0 && gitx.ForgeGeneration() != generation {
 			// The held link may be the newer one, made after the connection this page was built from was
@@ -180,6 +188,11 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 	if outdated {
 		httpx.WriteErr(w, http.StatusConflict, "forge_changed",
 			"nothing was changed: a forge connection was changed while the link was made; try again")
+		return
+	}
+	if launched != "" {
+		httpx.WriteErr(w, http.StatusConflict, "other_server",
+			"nothing was changed: this session was started for the item "+key+" of another server ("+launched+")")
 		return
 	}
 	if elsewhere != "" {

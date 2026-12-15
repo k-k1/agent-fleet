@@ -600,11 +600,19 @@ func (c *createRun) resolveWorkingCopy() bool {
 				slug := randSlug()
 				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 			} else {
-				gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
-				dir, err = c.ensureWorktree(parent, base, "", "")
+				if c.req.BranchFromOrigin {
+					err = gitx.EnsureOriginBranch(parent, base)
+				} else {
+					gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
+				}
+				if err == nil {
+					dir, err = c.ensureWorktree(parent, base, "", "")
+				}
 			}
 			if occ == "" {
-				if err == nil {
+				if err == nil && c.req.BranchFromOrigin {
+					gitx.FastForwardNewWorktreeToOrigin(dir, base) // the local branch can track another remote
+				} else if err == nil {
 					gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
 				} else if c.queueNamed {
 					slug := randSlug()
@@ -641,7 +649,12 @@ func (c *createRun) resolveWorkingCopy() bool {
 				return false
 			}
 			var start string
-			start, err = gitx.NewWorktreeStartPoint(parent, c.req.Branch) // base pushed since our last fetch => fetch once
+			reviewHead := gitx.IsReviewHeadRef(c.req.Branch)
+			if reviewHead {
+				start, err = gitx.FetchReviewHead(parent, c.req.Branch)
+			} else {
+				start, err = gitx.NewWorktreeStartPoint(parent, c.req.Branch) // base pushed since our last fetch => fetch once
+			}
 			if err == nil && strings.TrimSpace(c.req.NewBranch) != "" {
 				// The fetch above may have just brought in a same-named remote branch the
 				// check before it could not see; ask again (local refs only, no network).
@@ -664,7 +677,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 					dir, err = c.ensureWorktree(parent, start, "temp/"+slug, "wip-"+slug)
 				}
 			}
-			if err == nil {
+			if err == nil && !reviewHead { // a review's head was fetched just now
 				// Start at origin's tip, the same intent as fastForwardWorktree on the
 				// existing-branch path. An empty base means the parent's HEAD is the start
 				// point, so pull using the parent's current branch name.

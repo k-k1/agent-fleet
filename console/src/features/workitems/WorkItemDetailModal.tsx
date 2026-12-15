@@ -94,6 +94,7 @@ import {
   repoMapProject,
   repoMapScope,
   reportSessions,
+  reviewBranchForItem,
   reviewCounts,
   stateBadge,
   stateLabel,
@@ -107,7 +108,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { forgePageBase, isForgeProvider, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -388,8 +389,9 @@ interface Props {
    * (so the launch dialog must not re-default to "new worktree"). reviewBranch = the pull
    * request's head branch, when the live read resolved one — the caller checks it out in a
    * fresh worktree instead of cutting a new branch from it ("" = nothing to check out, or
-   * not a pull request: the usual new-branch flow applies). */
-  onPick(target: Repo, inPlace: boolean, reviewBranch: string, resolved: WorkItem): void;
+   * not a pull request: the usual new-branch flow applies). headRef = where that new branch
+   * starts instead, when the pull request's source branch is in another repository. */
+  onPick(target: Repo, inPlace: boolean, reviewBranch: string, resolved: WorkItem, headRef: string): void;
   /** Called when there is no working copy at all: defer to the start hub, which has the clone
    * path. */
   onStartHub(resolved: WorkItem): void;
@@ -412,7 +414,7 @@ interface Props {
 export function WorkItemDetailModal({
   item,
   reference = false,
-  repos,
+  repos: allRepos,
   defaultRepo,
   defaultSource = "",
   onRemember,
@@ -442,8 +444,6 @@ export function WorkItemDetailModal({
   // review launch flow), exactly as for a cached row.
   // Gitea numbers its issues and pull requests from one sequence too.
   const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
-  // No session is launched from a GitLab or Gitea / Forgejo item; it is read, linked, commented on
-  // and merged.
   const forge = isForgeProvider(item.provider);
   // GitLab calls its pull requests merge requests.
   const gitlab = item.provider === "gitlab";
@@ -460,7 +460,11 @@ export function WorkItemDetailModal({
   // type covers the wait and an older Agent whose detail carries none. A pull request never shows one.
   const issueType = shownPR ? "" : live.detail?.type || item.type || "";
   const providerName = PROVIDER_NAMES[item.provider] || item.provider;
+  // A GitLab or Gitea / Forgejo item is started in a working copy of its own repository alone. With
+  // none, nothing is offered: the start hub would lead to any repository.
+  const repos = useMemo(() => (forge ? reposOfForgeItem(item, allRepos) : allRepos), [forge, item, allRepos]);
   const bases = useMemo(() => repos.filter((r) => !r.worktree), [repos]);
+  const canStart = !forge || bases.length > 0;
   // Default repository as resolved by the caller (resolveLaunchRepo). A worktree as the default
   // resolves to its parent; where to launch is chosen on the row below. Nothing resolved stays
   // unselected: falling back to the first repository looked like a decision and sent sessions to
@@ -618,7 +622,11 @@ export function WorkItemDetailModal({
   // hand keeps whatever branch it is already on (§80.24.4: never launch off a value the user
   // cannot see). "" when the live read never resolved one (stopped, failed, or not a PR).
   // A merged or closed pull request's branch is usually deleted, and checking it out would fail.
-  const reviewBranch = isPR && d?.state !== "done" ? d?.headBranch || "" : "";
+  // A forge's answer counts only from the server the item is on (forgeRead).
+  const open = isPR && d?.state !== "done" && (!forge || forgeRead) ? d : null;
+  const headRef = open?.headRef || "";
+  // A fork's branch name says nothing here: a local branch of that name is another one.
+  const reviewBranch = headRef ? "" : open?.headBranch || "";
   // What the launch is seeded from: a stand-in carries only the key, so once the live read has
   // resolved it the resolved fields go with it (kind, title, url, ...).
   const launchItem: WorkItem =
@@ -651,10 +659,11 @@ export function WorkItemDetailModal({
   // git refuses (one working copy per branch) and the failure would only surface after a round
   // trip through the Agent. Only overrides the untouched default, never a choice the user made.
   useEffect(() => {
-    if (!reviewBranch) return;
-    const existing = worktrees.find((r) => r.branch === reviewBranch);
+    const at = headRef ? reviewBranchForItem(item) : reviewBranch;
+    if (!at) return;
+    const existing = worktrees.find((r) => r.branch === at);
     if (existing) setWhere((w) => (w === NEW_WORKTREE ? existing.name : w));
-  }, [reviewBranch, worktrees]);
+  }, [reviewBranch, headRef, item, worktrees]);
 
   const go = () => {
     // With no working copy yet there is nothing to choose here, so hand over to the start hub,
@@ -668,11 +677,11 @@ export function WorkItemDetailModal({
     if (scope && remember && !remembered) onRemember?.(scope, baseRepo.name);
     else if (scope && !remember && remembered) onForget?.(scope);
     if (where === NEW_WORKTREE && canWorktree) {
-      onPick(baseRepo, false, reviewBranch, launchItem);
+      onPick(baseRepo, false, reviewBranch, launchItem, headRef);
       return;
     }
     const chosen = repos.find((r) => r.name === where) || baseRepo;
-    onPick(chosen, true, reviewBranch, launchItem);
+    onPick(chosen, true, reviewBranch, launchItem, headRef);
   };
 
   // Keep an unavailable Git verdict distinct from a definite conflict-free result.
@@ -959,7 +968,7 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && !forge && pageUrl && (
+        {!neutral && !isPR && canStart && pageUrl && (
           <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
@@ -1046,7 +1055,7 @@ export function WorkItemDetailModal({
             it conflict, who has approved it — and reviewing it locally is the less common half,
             so it folds away rather than disappearing: a review still needs a working copy, and
             the started ledger under it is what stops two people picking up the same review. */}
-        {forge ? null : neutral ? (
+        {!canStart ? null : neutral ? (
           // Holds the room the start section will take (the issue layout's, which is the taller
           // one), without committing to its heading, its controls or the PR's folded form.
           <div className="wi-dstart wi-dstart-pending" aria-hidden="true">
@@ -1105,7 +1114,7 @@ export function WorkItemDetailModal({
               </label>
               <p className="wi-shint">
                 {shownWhere === NEW_WORKTREE
-                  ? tr(isPR ? "wi.start_new_worktree_hint_pr" : "wi.start_new_worktree_hint")
+                  ? tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
                   : tr("wi.start_existing_hint")}
               </p>
             </>
@@ -1161,9 +1170,9 @@ export function WorkItemDetailModal({
         {neutral ? (
           // No label: "Start" and "Open in GitHub" are both wrong for half of the answers.
           <Button disabled>{tr("common.loading")}</Button>
-        ) : isPR || forge ? (
+        ) : isPR || !canStart ? (
           // The main act for a pull request is going and reading it where it lives, and so it is
-          // for a forge's issue, which nothing here can start a session from. af holds no
+          // for a forge's issue that has no working copy to start a session in. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
           // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
           pageUrl ? (

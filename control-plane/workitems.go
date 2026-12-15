@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -149,6 +150,9 @@ type workItemSessionDTO struct {
 	Repo        string `json:"repo"`
 	Branch      string `json:"branch"`
 	CreatedAt   string `json:"createdAt"`
+	// ItemURL is the page of a GitLab or Gitea / Forgejo item, absent for any other provider: their
+	// keys name the server by host only, and the page is what tells two servers of one host apart.
+	ItemURL string `json:"itemUrl,omitempty"`
 }
 
 // store.WorkItem.Comments is -1 when the count is unknown; the wire carries null.
@@ -183,7 +187,23 @@ func workItemQueryToDTO(q store.WorkItemQuery) workItemQueryDTO {
 
 func workItemSessionToDTO(s store.WorkItemSession) workItemSessionDTO {
 	return workItemSessionDTO{ID: s.ID, Provider: s.Provider, ItemKey: s.ItemKey,
-		SessionName: s.SessionName, Repo: s.Repo, Branch: s.Branch, CreatedAt: s.CreatedAt}
+		SessionName: s.SessionName, Repo: s.Repo, Branch: s.Branch, CreatedAt: s.CreatedAt, ItemURL: s.ItemURL}
+}
+
+// ledgerItemURL is the page a ledger row keeps for a launch from a GitLab or Gitea / Forgejo item, ""
+// for any other provider or a URL that cannot be such a page. Whether it is the key's own page is
+// for the Console to judge when it reads the row, as it does for every URL it draws. A page too long
+// to store is dropped whole, since cut off it would name another item.
+func ledgerItemURL(provider, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if (provider != "gitlab" && provider != "gitea") || len(raw) > 1024 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return "https://" + u.Host + u.EscapedPath()
 }
 
 // encodeLabelColors is the stored form of a row's label colours: "" when there are none, so a
@@ -1114,6 +1134,7 @@ func (a workItemsAPI) createSession(w http.ResponseWriter, r *http.Request, _ st
 	if rec.Provider == "" {
 		rec.Provider = "github"
 	}
+	rec.ItemURL = ledgerItemURL(rec.Provider, in.ItemURL)
 	rows, err := a.store.ListWorkItemSessions(r.Context(), mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))

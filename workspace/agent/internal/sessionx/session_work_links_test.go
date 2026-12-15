@@ -317,6 +317,12 @@ func TestCreateFingerprintCountsTheWorkItemOnlyWhenPresent(t *testing.T) {
 	if ka == plain || ka == kb {
 		t.Fatalf("fingerprints plain=%s PROJ-1=%s PROJ-2=%s: a work item must change it", plain, ka, kb)
 	}
+	u, v := base, base
+	u.WorkItem = &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#1", URL: "https://git.example/a/o/r/issues/1"}
+	v.WorkItem = &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#1", URL: "https://git.example/b/o/r/issues/1"}
+	if createIdempotencyKey(&u) == createIdempotencyKey(&v) {
+		t.Fatal("one key on two servers of a host gave one fingerprint")
+	}
 	empty := base
 	empty.WorkItem = &session.WorkItemRef{}
 	if createIdempotencyKey(&empty) != plain {
@@ -376,6 +382,49 @@ func TestCleanWorkItemRefKeysJiraAsLinksDo(t *testing.T) {
 	}
 	if got := cleanWorkItemRef(&session.WorkItemRef{Provider: "github", Key: "#45"}); got.Key != "#45" {
 		t.Fatalf("a bare GitHub number became %q; {ref} renders from it", got.Key)
+	}
+}
+
+// A launch from a forge item keeps the page of that very item: its key names the server by host only.
+func TestCleanWorkItemRefKeepsTheServerOfAForgeItem(t *testing.T) {
+	long := "git.example/" + strings.Repeat(strings.Repeat("g", 80)+"/", 3) + "p#5"
+	for _, c := range []struct{ name, provider, key, url, wantKey, want string }{
+		{"issue under a base path", "gitea", "Git.Example:443/o/r#5", "https://git.example/team-a/o/r/issues/5?x=1#c", "git.example/o/r#5", "https://git.example/team-a/o/r/issues/5"},
+		{"a pull request's own page", "gitea", "git.example/o/r#5", "https://git.example/o/r/pulls/5", "git.example/o/r#5", "https://git.example/o/r/pulls/5"},
+		{"merge request", "gitlab", "git.example/g/p!5", "https://git.example/g/p/-/merge_requests/5", "git.example/g/p!5", "https://git.example/g/p/-/merge_requests/5"},
+		{"another item's page", "gitea", "git.example/o/r#5", "https://git.example/o/r/issues/6", "git.example/o/r#5", ""},
+		{"another host's page", "gitea", "git.example/o/r#5", "https://evil.example/o/r/issues/5", "git.example/o/r#5", ""},
+		{"not https", "gitea", "git.example/o/r#5", "http://git.example/o/r/issues/5", "git.example/o/r#5", ""},
+		{"a key past the clip keeps its number", "gitlab", long, "", long, ""},
+		{"no URL for a hosted tracker", "github", "o/r#5", "https://github.com/o/r/issues/5", "o/r#5", ""},
+	} {
+		got := cleanWorkItemRef(&session.WorkItemRef{Provider: c.provider, Key: c.key, URL: c.url})
+		if got.Key != c.wantKey || got.URL != c.want {
+			t.Errorf("%s: key=%q url=%q, want %q %q", c.name, got.Key, got.URL, c.wantKey, c.want)
+		}
+	}
+	m := session.Meta{WorkItem: &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#5", URL: "https://git.example/team-a/o/r/issues/5"}}
+	if l := session.LinksOf(m); len(l) != 1 || l[0].Role != session.LinkStarted || l[0].URL != m.WorkItem.URL {
+		t.Fatalf("launch link = %+v, want the item's page on it", l)
+	}
+}
+
+// The item a session was started for is never replaced, so the same key on another server is refused
+// instead of answered as linked.
+func TestSessionLinkRefusesTheLaunchKeyOfAnotherServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/team-b"}}, nil)
+	start := func(page string) {
+		session.WriteMeta(session.Meta{Name: "lk1", Dir: "/wt/lk1", Kind: session.KindClaude,
+			WorkItem: &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#5", URL: page}})
+	}
+	start("https://git.example/team-a/o/r/issues/5")
+	if w, _ := postLink(t, "lk1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+		t.Fatalf("another server: status=%d body=%s, want 409 other_server", w.Code, w.Body)
+	}
+	start("https://git.example/team-b/o/r/issues/5")
+	if w, links := postLink(t, "lk1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusOK || len(links) != 1 || links[0].Role != session.LinkStarted {
+		t.Fatalf("the launch item itself: status=%d links=%+v", w.Code, links)
 	}
 }
 

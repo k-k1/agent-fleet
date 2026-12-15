@@ -106,9 +106,13 @@ type workItemDetailOut struct {
 	// answers null while it is still thinking, and Bitbucket answers it only through the
 	// mergeability-checks endpoint — a missing or unevaluated answer is "unknown", because
 	// claiming "clean" from a missing field is how a member is sent to a conflicted branch.
-	Mergeable    string              `json:"mergeable"`
-	BaseBranch   string              `json:"baseBranch"`
-	HeadBranch   string              `json:"headBranch"`
+	Mergeable  string `json:"mergeable"`
+	BaseBranch string `json:"baseBranch"`
+	HeadBranch string `json:"headBranch"`
+	// HeadRef is set for a GitLab or Gitea / Forgejo item whose source branch is no branch of the
+	// repository it was opened on (a fork's, a deleted one): the ref that repository keeps the source's head
+	// commit under, which is what a review checks out then.
+	HeadRef      string              `json:"headRef,omitempty"`
 	Additions    int                 `json:"additions"`
 	Deletions    int                 `json:"deletions"`
 	ChangedFiles int                 `json:"changedFiles"`

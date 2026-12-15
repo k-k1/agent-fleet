@@ -142,6 +142,9 @@ type WorkItemSession struct {
 	ID, MembershipID, Provider, ItemKey string
 	SessionName, Repo, Branch           string
 	CreatedAt                           string
+	// ItemURL is the item's page for a GitLab or Gitea / Forgejo item, "" for any other provider and
+	// for a row written before it was kept.
+	ItemURL string
 }
 
 // WorkItemStore is the work item inbox (docs/log/80 / ADR 0061), personal scope. The CP
@@ -884,7 +887,7 @@ func (s *SQL) ClearWorkItemCanComment(ctx context.Context, membershipID string, 
 
 func (s *SQL) ListWorkItemSessions(ctx context.Context, membershipID string) ([]WorkItemSession, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, membership_id, provider, item_key, session_name, repo, branch, created_at
+		`SELECT id, membership_id, provider, item_key, session_name, repo, branch, created_at, item_url
 		 FROM work_item_session WHERE membership_id=? ORDER BY created_at DESC`, membershipID)
 	if err != nil {
 		return nil, err
@@ -894,7 +897,7 @@ func (s *SQL) ListWorkItemSessions(ctx context.Context, membershipID string) ([]
 	for rows.Next() {
 		var s WorkItemSession
 		if err := rows.Scan(&s.ID, &s.MembershipID, &s.Provider, &s.ItemKey,
-			&s.SessionName, &s.Repo, &s.Branch, &s.CreatedAt); err != nil {
+			&s.SessionName, &s.Repo, &s.Branch, &s.CreatedAt, &s.ItemURL); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -905,8 +908,8 @@ func (s *SQL) ListWorkItemSessions(ctx context.Context, membershipID string) ([]
 func (s *SQL) CreateWorkItemSession(ctx context.Context, w WorkItemSession) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO work_item_session(id, membership_id, provider, item_key, session_name,
-		 repo, branch, created_at) VALUES(?,?,?,?,?,?,?,?)`,
-		w.ID, w.MembershipID, w.Provider, w.ItemKey, w.SessionName, w.Repo, w.Branch, w.CreatedAt)
+		 repo, branch, created_at, item_url) VALUES(?,?,?,?,?,?,?,?,?)`,
+		w.ID, w.MembershipID, w.Provider, w.ItemKey, w.SessionName, w.Repo, w.Branch, w.CreatedAt, w.ItemURL)
 	return err
 }
 

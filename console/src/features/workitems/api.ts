@@ -95,6 +95,8 @@ export function workItemSessionCreate(rec: {
   sessionName: string;
   repo?: string;
   branch?: string;
+  /** The item's page, for a GitLab or Gitea / Forgejo item only. */
+  itemUrl?: string;
 }): Promise<unknown> {
   return apiJSON("api/work-item-sessions", "POST", rec);
 }

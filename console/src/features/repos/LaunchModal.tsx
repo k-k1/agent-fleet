@@ -121,6 +121,8 @@ export interface LaunchOpts {
   base: string;
   newBranch: string;
   useExisting?: boolean; // check out the existing branch instead of creating one
+  /** With useExisting: the branch is origin's, whatever other remote has one of that name. */
+  fromOrigin?: boolean;
   /** The session's spend budget in USD (#1054). undefined = the user's default, which the Agent
    *  applies; 0 = none. Only for kinds with a transcript to price. */
   spendCapUsd?: number;
@@ -230,6 +232,8 @@ interface LaunchModalProps {
    * branchForItem for a work-item launch, kept when the Agent has no branch-name resolver.
    * Only a suggestion — clearing the field falls back to the server-minted temp/<slug>. */
   initialNewBranch?: string;
+  /** Start point prefilled into the base field, in place of the working copy's current branch. */
+  initialBase?: string;
   /** The work item this launch came from. The Agent's resolver then names the branch and
    * picks the base (ADR 0103 decision 8), replacing initialNewBranch and the base unless the
    * person has already edited them. */
@@ -377,7 +381,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -553,7 +557,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // this repo was last launched in, since a monorepo user keeps returning to the same
   // package — the field shows the value, so a remembered folder is never silent.
   const [subdir, setSubdir] = useState(() => resolveSubdir(repo));
-  const [base, setBase] = useState(branch || "");
+  const [base, setBase] = useState(initialBase || branch || "");
   // "" => the server mints temp/<slug>. A launch that came from a work item (docs/log/80)
   // prefills the resolver's name, e.g. feature/45-empty-list, as a suggestion — clearing it
   // restores the usual behaviour.

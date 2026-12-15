@@ -1,0 +1,136 @@
+package sessionx
+
+import (
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+)
+
+// reviewProbe is a create probe whose app repo has two remotes holding a branch of one name:
+// origin, the repository the request was opened on, and the fork the current branch tracks, so a
+// plain `git fetch` asks the fork. tip is the commit of each.
+func reviewProbe(t *testing.T) (p *createProbe, originTip, forkTip, headTip string) {
+	t.Helper()
+	p = newCreateProbe(t)
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := gitx.Run(dir, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	work := filepath.Join(p.home, "work")
+	remote := func(name string) string {
+		bare := filepath.Join(p.home, name+".git")
+		git(p.repo, "clone", "--quiet", "--bare", p.repo, bare)
+		git(p.repo, "remote", "add", name, bare)
+		return bare
+	}
+	origin, fork := remote("origin"), remote("fork")
+	git(p.repo, "clone", "--quiet", origin, work)
+	git(work, "config", "user.email", "t@example.com")
+	git(work, "config", "user.name", "t")
+	commit := func(msg string) string {
+		git(work, "commit", "--quiet", "--allow-empty", "-m", msg)
+		return git(work, "rev-parse", "HEAD")
+	}
+	forkTip = commit("on the fork")
+	git(work, "push", "--quiet", fork, "HEAD:refs/heads/topic")
+	headTip = commit("the request's head")
+	git(work, "push", "--quiet", origin, "HEAD:refs/merge-requests/12/head", "HEAD:refs/pull/7/head")
+	originTip = commit("on origin")
+	git(work, "push", "--quiet", origin, "HEAD:refs/heads/topic")
+	// The fork's branch is known here already; origin's is not.
+	git(p.repo, "fetch", "--quiet", "fork")
+	git(p.repo, "config", "branch.main.remote", "fork")
+	git(p.repo, "config", "branch.main.merge", "refs/heads/main")
+	return p, originTip, forkTip, headTip
+}
+
+// probeHead is the branch and commit of the worktree app@<seg>.
+func probeHead(p *createProbe, seg string) (branch, head string) {
+	dir := filepath.Join(p.home, "repos", "app@"+seg)
+	branch, _ = gitx.Run(dir, "rev-parse", "--abbrev-ref", "HEAD")
+	head, _ = gitx.Run(dir, "rev-parse", "HEAD")
+	return branch, head
+}
+
+func TestReviewChecksOutTheSourceBranchFromOrigin(t *testing.T) {
+	p, originTip, forkTip, _ := reviewProbe(t)
+	p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+		"branch": "topic", "branch_from_origin": true}, "")
+	if branch, head := probeHead(p, "topic"); branch != "topic" || head != originTip {
+		t.Fatalf("worktree is %q at %s, want topic at origin's %s (the fork's is %s)", branch, head, originTip, forkTip)
+	}
+	if up, _ := gitx.Run(p.repo, "rev-parse", "--abbrev-ref", "topic@{upstream}"); up != "origin/topic" {
+		t.Fatalf("topic tracks %q, want origin/topic", up)
+	}
+}
+
+// A local branch that is behind origin starts at origin's tip even when it tracks another remote.
+func TestReviewFastForwardsALocalBranchFromOrigin(t *testing.T) {
+	p, originTip, _, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "branch", "--track", "topic", "fork/topic")
+	p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+		"branch": "topic", "branch_from_origin": true}, "")
+	if _, head := probeHead(p, "topic"); head != originTip {
+		t.Fatalf("worktree starts at %s, want origin's %s", head, originTip)
+	}
+}
+
+func TestReviewRefusesASourceBranchOriginDoesNotHave(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "update-ref", "refs/remotes/fork/only-fork", "refs/remotes/fork/topic")
+	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+		"branch": "only-fork", "branch_from_origin": true}, "")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "worktree_failed") {
+		t.Fatalf("create = %d %s, want worktree_failed", rec.Code, rec.Body)
+	}
+	if _, head := probeHead(p, "only-fork"); head != "" {
+		t.Fatalf("the fork's branch of that name was checked out at %s", head)
+	}
+}
+
+// A fork's merge / pull request is no branch of origin: a new branch starts at the head ref.
+func TestReviewStartsANewBranchAtTheRequestsHead(t *testing.T) {
+	for ref, name := range map[string]string{"refs/merge-requests/12/head": "mr-12", "refs/pull/7/head": "pr-7"} {
+		p, _, _, headTip := reviewProbe(t)
+		p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": ref, "new_branch": name}, "")
+		if branch, head := probeHead(p, name); branch != name || head != headTip {
+			t.Errorf("%s: worktree is %q at %s, want %s at %s", ref, branch, head, name, headTip)
+		}
+		if left, _ := gitx.Run(p.repo, "for-each-ref", "refs/agent-fleet/"); left != "" {
+			t.Errorf("%s: the fetch left %s", ref, left)
+		}
+	}
+	p, _, _, _ := reviewProbe(t)
+	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/pull/99/head", "new_branch": "pr-99"}, "")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "refs/pull/99/head") {
+		t.Fatalf("a head origin does not have: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReviewHeadRefShapes(t *testing.T) {
+	for ref, want := range map[string]bool{
+		"refs/pull/7/head": true, "refs/merge-requests/12/head": true,
+		"refs/pull/7/merge": false, "refs/pull/0/head": false, "refs/heads/main": false, "main": false,
+		"refs/pull/7/head:refs/heads/main": false, "x/refs/pull/7/head": false, "": false,
+	} {
+		if got := gitx.IsReviewHeadRef(ref); got != want {
+			t.Errorf("IsReviewHeadRef(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}
+
+func TestCreateFingerprintCountsTheOriginBranch(t *testing.T) {
+	a := CreateReq{ReportTo: "c", Dir: "/r", Branch: "topic", UseExisting: true}
+	b := a
+	b.BranchFromOrigin = true
+	if createIdempotencyKey(&a) == createIdempotencyKey(&b) {
+		t.Fatal("a review of origin's branch has the fingerprint of any branch of that name")
+	}
+}

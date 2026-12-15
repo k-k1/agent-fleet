@@ -4,7 +4,7 @@
 import { needsAttention } from "../../lib/sessionview.ts";
 import { knownRole, linkNamesPR, linkPRState, prItemOf, prURLOf, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
-import { forgePageBase, workItemKeyId } from "../workitems/pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
 /** "" = never observed, which counts as open. "ended" = an inbox row says it is over without
@@ -156,6 +156,7 @@ const identityOf = (e: Entry) => {
   // of this very PR, or one built from the key. An agent may link the key with any address (an
   // issue page, another PR's), and the card draws no link for one of those (boardPRURL).
   const isThisPR = (u: string) => {
+    if (isForgeProvider(provider)) return !!forgePageBase(provider, key, u);
     const named = prItemOf(u);
     return !!named && sameWorkItem(named, provider, key);
   };

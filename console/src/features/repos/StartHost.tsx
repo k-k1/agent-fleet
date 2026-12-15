@@ -19,6 +19,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
+import { isForgeProvider } from "../workitems/pageUrl.ts";
 import { stashStoredDraft } from "../memo/launchStash.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { draftHasContent, useHubDraft, type HubDraft } from "./hubDraft.ts";
@@ -319,7 +320,10 @@ export function StartHost() {
           initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}
           initialNewBranch={seedWorkItem?.branch || undefined}
-          workItem={seedWorkItem && !launchExisting ? branchItemOf(seedWorkItem) : undefined}
+          // A launch with a base of its own (a review of another repository's branch) keeps it and
+          // its name: the resolver answers with the base new work starts from.
+          workItem={seedWorkItem && !launchExisting && !seedWorkItem.base ? branchItemOf(seedWorkItem) : undefined}
+          initialBase={seedWorkItem?.base || undefined}
           initialWorktree={launchInPlace ? false : undefined}
           initialExistingBranch={launchExisting || undefined}
           initialKind={launchKind || undefined}
@@ -334,7 +338,10 @@ export function StartHost() {
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
             // Over the hub without its draft, the seed (a memo) never reached this session.
-            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, o, take);
+            // A forge review's branch is taken from origin, which the working copy was matched by. Any
+            // other branch picked in the dialog is looked up as usual.
+            const fromOrigin = !!seedWorkItem && isForgeProvider(seedWorkItem.provider) && !!o.useExisting && !!launchExisting && o.base === launchExisting;
+            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, { ...o, fromOrigin }, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
             // is created and given back if the launch fails, so a just-withdrawn offer is never
             // launched (#2020).

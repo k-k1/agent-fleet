@@ -71,6 +71,34 @@ export function workItemKeyId(provider: string, key: string): string {
   return isForgeProvider(provider.toLowerCase()) && slash > 0 ? canonForgeHost(low.slice(0, slash)) + low.slice(slash) : low;
 }
 
+/** The page an item is kept by beside its key, "" where the key says it all (see forgePageBase). */
+export function forgeItemPage(item: { provider: string; key: string; url: string }): string {
+  return isForgeProvider(item.provider) ? forgeItemPageURL(item.provider, item.key, item.url) : "";
+}
+
+/** The working copies of a GitLab or Gitea / Forgejo item's own repository: on the item's server,
+ * by its whole base URL, and at the key's path. A copy of the same name on another server is not one,
+ * and neither is any copy when the item's page or the copy's server is not known. */
+export function reposOfForgeItem<T extends { forge?: { kind: string; base: string; repo: string } }>(
+  item: { provider: string; key: string; url: string },
+  repos: T[],
+): T[] {
+  const base = forgePageBase(item.provider, item.key, item.url);
+  const path = FORGE_KEY.exec(item.key)?.[2].toLowerCase();
+  if (!base || !path) return [];
+  return repos.filter((r) => r.forge?.kind === item.provider && r.forge.repo.toLowerCase() === path && plainBase(r.forge.base) === base);
+}
+
+/** A connection's base URL as forgePageBase spells one, "" when it is not one. */
+function plainBase(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" ? `https://${u.host}${u.pathname.replace(/\/+$/, "")}` : "";
+  } catch {
+    return "";
+  }
+}
+
 function forgePage(provider: string, key: string, url: string): { page: string; base: string } | null {
   const k = FORGE_KEY.exec(key);
   if (!k || !isForgeProvider(provider)) return null;

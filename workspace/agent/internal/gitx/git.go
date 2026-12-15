@@ -81,6 +81,10 @@ type Repo struct {
 	// either. The Console groups the sessions overview by it (ADR 0078). Empty for a remote
 	// with no path and for a working copy with no origin at all.
 	RemotePath string `json:"remotePath,omitempty"`
+	// Forge is the connected GitLab or Gitea / Forgejo origin is a repository of (RepoForge), absent
+	// for any other origin. Remote and RemotePath cannot say it: they carry neither the port nor
+	// where the server's base path ends.
+	Forge *RepoForge `json:"forge,omitempty"`
 	// Vcs discriminates the working-copy kind: "git" (default/omitted) or "svn"
 	// (docs/log/41). SVN copies are flat — no branches/ahead/behind/worktree — so the
 	// Console gates git-only actions on it; Revision/URL carry the svn-side facts.

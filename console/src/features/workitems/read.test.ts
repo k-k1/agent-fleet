@@ -19,6 +19,9 @@ import {
   checksPending,
   mergePending,
   promptForItem,
+  launchRepoFor,
+  reviewBranchForItem,
+  startedOnServer,
   readMergeResult,
   readWorkItemDetail,
   readWorkItems,
@@ -1108,5 +1111,70 @@ describe("querySaveOutcome", () => {
     [200, null, "unknown"],
   ])("reads %i %j as %s", (status, res, outcome) => {
     expect(querySaveOutcome(status, res).outcome).toBe(outcome);
+  });
+});
+
+describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
+  const gl = (over: Partial<WorkItem> = {}) =>
+    item({ provider: "gitlab", key: "git.example/g/web#5", url: "https://git.example/g/web/-/issues/5", repo: "git.example/g/web", ...over });
+  const mr = gl({ kind: "pr", key: "git.example/g/web!12", url: "https://git.example/g/web/-/merge_requests/12" });
+  const tea = gl({ provider: "gitea", key: "git.example/o/web#7", url: "https://git.example/o/web/issues/7" });
+
+  it("names the CLI that reads the item", () => {
+    expect(promptForItem(gl())).toContain("`glab issue view --comments 5`");
+    expect(promptForItem(mr)).toContain("`glab mr view --comments 12`");
+    expect(promptForItem(mr)).toContain(t("wi.prompt_review_mr"));
+    expect(promptForItem(tea)).toContain("`tea issues --comments --remote origin 7`");
+    expect(promptForItem({ ...tea, kind: "pr" })).toContain("`tea pulls --comments --remote origin 7`");
+  });
+
+  it("says which ref a review of another repository's branch starts at", () => {
+    const p = promptForItem(mr, undefined, "", "refs/merge-requests/12/head");
+    expect(p).toContain(t("wi.prompt_review_head", { ref: "refs/merge-requests/12/head" }));
+    expect(p).not.toContain(t("wi.prompt_review_branch", { branch: "" }));
+  });
+
+  it("names a branch git accepts", () => {
+    expect(branchForItem({ key: mr.key, title: "" })).toBe("feature/mr-12");
+    expect(branchForItem({ key: tea.key, title: "" })).toBe("feature/issue-7");
+    expect(reviewBranchForItem(mr)).toBe("mr-12");
+    expect(reviewBranchForItem(tea)).toBe("pr-7");
+  });
+
+  it("pre-selects only among the working copies of the item's repository", () => {
+    const at = (name: string, base: string) => ({ name, forge: { kind: "gitlab", base, repo: "g/web" } });
+    const elsewhere = at("web", "https://other.example");
+    const own = at("site", "https://git.example");
+    expect(launchRepoFor(gl(), { link: "web", query: "web" }, [elsewhere])).toEqual({ repo: "", source: "" });
+    expect(launchRepoFor(gl(), { link: "web" }, [elsewhere, own])).toEqual({ repo: "site", source: "item" });
+    // Of two clones the member picks, unless a hint names one.
+    const second = at("site2", "https://git.example");
+    expect(launchRepoFor(gl(), {}, [own, second]).repo).toBe("");
+    expect(launchRepoFor(gl(), { query: "site2" }, [own, second])).toEqual({ repo: "site2", source: "query" });
+    // Any other provider is matched by folder name, as ever.
+    expect(launchRepoFor(item({ repo: "g/web" }), {}, [elsewhere]).repo).toBe("web");
+  });
+
+  it("reads the ref of a source branch in another repository", () => {
+    const raw = { provider: "gitlab", key: mr.key, kind: "pr", url: mr.url, headBranch: "main", headRef: "refs/merge-requests/12/head" };
+    expect(readWorkItemDetail(raw).detail?.headRef).toBe("refs/merge-requests/12/head");
+    expect(readWorkItemDetail({ ...raw, headRef: undefined }).detail?.headRef).toBe("");
+  });
+
+  it("keeps the server of a launch the ledger recorded, with no live session to ask", () => {
+    const led = (id: string, itemUrl?: string) => ({ id, provider: "gitea", itemKey: "git.example/o/web#7", sessionName: id, repo: "web", branch: "", createdAt: "", itemUrl });
+    const read = readWorkItems({
+      items: [],
+      queries: [],
+      sessions: [led("a", "https://git.example/team-a/o/web/issues/7"), led("b", "https://git.example/team-b/o/web/pulls/7"), led("old"), led("bad", "https://evil.example/o/web/issues/7")],
+    }).payload!.sessions;
+    expect(read.map((s) => s.server)).toEqual(["https://git.example/team-a", "https://git.example/team-b", undefined, undefined]);
+    const here = { provider: "gitea", key: "git.example/o/web#7", url: "https://git.example/team-a/o/web/issues/7" };
+    const on = sessionsOnItem(read, [], here.provider, here.key);
+    expect(reportSessions(on, here).map((s) => s.sessionName)).toEqual(["a"]);
+    expect(startedOnServer(on, here).map((s) => s.sessionName)).toEqual(["a", "old", "bad"]);
+    // A row that does not say takes its own session's link's word.
+    const live = [{ name: "old", links: [{ provider: "gitea", key: "git.example/o/web#7", role: "started" as const, url: "https://git.example/team-b/o/web/issues/7" }] }];
+    expect(startedOnServer(sessionsOnItem(read, live, here.provider, here.key), here).map((s) => s.sessionName)).toEqual(["a", "bad"]);
   });
 });

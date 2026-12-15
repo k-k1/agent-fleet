@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -556,6 +557,11 @@ type CreateReq struct {
 	// worktree instead of creating a new one — the "work on the existing branch" answer
 	// to a name collision. NewBranch is ignored; a remote-only branch is DWIM-tracked.
 	UseExisting bool `json:"use_existing"`
+	// BranchFromOrigin (with UseExisting) takes Branch from origin, whatever other remote has a
+	// branch of that name: the launch is a review of a merge / pull request opened on origin's
+	// repository. A source branch in a fork is no branch of origin; the launch then names the
+	// request's head ref as Branch and makes a new branch from it (gitx.IsReviewHeadRef).
+	BranchFromOrigin bool `json:"branch_from_origin,omitempty"`
 	// Folder (worktree only) overrides the ~/repos/<repo>@<seg> folder segment so it can
 	// diverge from the branch — e.g. an auto branch temp/<x> in a wip-<x> folder. Empty
 	// => the folder is derived from the branch name.
@@ -738,15 +744,22 @@ func cleanWorkItemRef(in *session.WorkItemRef) *session.WorkItemRef {
 	// item matches the same item linked any other way. A bare GitHub number is left bare: {ref}
 	// renders from it.
 	provider := strings.ToLower(clipRunes(strings.TrimSpace(in.Provider), 32))
-	key := clipRunes(strings.TrimSpace(in.Key), 200)
+	key, page := clipRunes(strings.TrimSpace(in.Key), 200), ""
 	if provider == "jira" {
 		key = strings.ToUpper(key)
+	}
+	if session.IsForgeLinkProvider(provider) {
+		// A forge key carries its host and can be longer than the clip, which would cut off its number.
+		if k, ok := session.NormalizeLinkKey(provider, in.Key, ""); ok {
+			key, page = k, forgeLaunchPage(provider, k, in.URL)
+		}
 	}
 	out := &session.WorkItemRef{
 		Provider: provider,
 		Key:      key,
 		Title:    clipRunes(strings.TrimSpace(in.Title), 300),
 		Type:     clipRunes(strings.TrimSpace(in.Type), 64),
+		URL:      page,
 	}
 	// Only the two known spellings: a reader must not have to guess what an unknown one means.
 	switch in.Kind {
@@ -762,6 +775,31 @@ func cleanWorkItemRef(in *session.WorkItemRef) *session.WorkItemRef {
 		}
 	}
 	return out
+}
+
+// maxForgePage bounds a launch item's page. A longer one is dropped whole: cut off, it would name
+// another item.
+const maxForgePage = 1024
+
+// forgeLaunchPage is the page a launch from a GitLab or Gitea / Forgejo item records: raw without its
+// query and fragment, or "" when it is not that item's page under some base path of the key's host.
+// Unlike a link made by hand it is not built from the connection. The session was started for the
+// item the member was looking at, and a connection replaced since must not turn it into another
+// server's item of the same key.
+func forgeLaunchPage(provider, key, raw string) string {
+	raw = strings.TrimSpace(raw)
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok || raw == "" || len(raw) > maxForgePage {
+		return ""
+	}
+	if _, placed := forgeLinkBase(provider, fk, raw); !placed {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return "https://" + fk.Host + u.EscapedPath()
 }
 
 func clipRunes(s string, n int) string {

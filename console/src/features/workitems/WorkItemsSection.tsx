@@ -54,6 +54,7 @@ import {
   railLabels,
   railWhen,
   sessionsForItem,
+  startedOnServer,
   shortKey,
   shortLocal,
   sortWorkItems,
@@ -314,8 +315,9 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   };
   const labelOf = (id: string) => payload?.queries.find((x) => x.id === id)?.label || id;
 
+  const startedFor = (item: WorkItem) => startedOnServer(sessionsForItem(ledger, item.key), item);
   const startedNameFor = (item: WorkItem) => {
-    const first = sessionsForItem(ledger, item.key)[0];
+    const first = startedFor(item)[0];
     return first ? resolveSessionRef(first.sessionName, sessions, null).title || first.sessionName : "";
   };
 
@@ -446,7 +448,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
               <WorkItemRow
                 key={item.id}
                 item={item}
-                started={sessionsForItem(ledger, item.key)}
+                started={startedFor(item)}
                 startedName={startedNameFor(item)}
                 uniform={uniform[item.queryId] || { repo: false, assignee: false }}
                 unread={unreadOf(seen, item)}
@@ -484,7 +486,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                 <WorkItemRow
                   key={item.id}
                   item={item}
-                  started={sessionsForItem(ledger, item.key)}
+                  started={startedFor(item)}
                   startedName={startedNameFor(item)}
                   uniform={{ repo: false, assignee: false }}
                   unread=""

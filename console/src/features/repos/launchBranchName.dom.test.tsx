@@ -174,6 +174,23 @@ afterEach(() => {
   root = null;
 });
 
+describe("a launch with a start point of its own", () => {
+  it("opens on that base and launches from it", async () => {
+    const base = "refs/merge-requests/12/head";
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <LaunchModal access={ACCESS} repo="web" branch="main" kinds={["claude"]} initialBase={base} initialNewBranch="mr-12" onClose={() => {}} onLaunch={onLaunch} />
+        </ToastProvider>,
+      );
+    });
+    await click(secHead());
+    expect(baseField().value).toBe(base);
+    await click(byText("Start"));
+    expect(onLaunch.mock.calls[0][0]).toMatchObject({ newBranch: "mr-12", base });
+  });
+});
+
 describe("work-item launch through the branch-name resolver", () => {
   it("prefills the resolver's name and base, says where the base came from, and launches with them", async () => {
     await render();
