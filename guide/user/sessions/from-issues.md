@@ -104,6 +104,7 @@ Once work has started, **"Comment the work back"** appears in the detail view.
 - The draft prefills only the branch name and changed files; no summary is generated, so describe your work before posting.
 - Press **"Post"** to publish the comment directly to the ticket.
 - On Bitbucket pull requests, this section appears only when the connection is confirmed to have the `pullrequest:write` scope ([Bitbucket scopes](../integrations/bitbucket-cli.md#scopes)).
+- It also appears in the detail of a GitLab or Gitea / Forgejo item linked to a session, when the connection's token may comment ([Merge requests on session rows](../code/connect-git.md#merge-requests-on-session-rows)).
 
 ## How sessions and tickets are linked
 

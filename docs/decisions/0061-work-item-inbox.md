@@ -11,6 +11,7 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-10-08: decision 27 added** — the same read for a Jira key and a Bitbucket number that are not in the inbox (#1661). Follow-ups: #1661.
   **2026-10-08: decision 28 added** — the Jira connection's project keys let a key link without a cached row of its project (#1899). Not checked against a real Jira site.
   **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
+  **2026-12-15: note added** — the report-back comment (decision 6) reaches GitLab and Gitea / Forgejo items (#6297).
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -806,3 +807,22 @@ detail panel's own parsers.
   The list is never lost to any of it.
 
 Out of scope: Jira, Bitbucket Data Center (which has a bulk endpoint) and the detail panel.
+
+## Note (2026-12-15, #6297): the report-back comment on GitLab and Gitea / Forgejo items
+
+Decision 6's one write, a comment a person has read and pressed Post on, also works from the detail of a linked GitLab
+issue or merge request and Gitea / Forgejo issue or pull request. The same gate applies (member-origin mark, no MCP tool,
+one send and no retry). Three things differ, because the forge is the member's own server:
+
+- **The page is part of the request.** A forge key names its server by host only, and one host can serve a forge under a
+  sub-path. The Console sends the page the draft was opened from, and the Agent answers 409 without sending anything when
+  the connection no longer serves that page.
+- **The button appears only for a token known to hold the scope** (`api`, `write:issue`), since the connection's required
+  scopes do not include it. GitLab says so in `GET /personal_access_tokens/self`. Gitea has no read of a token's own
+  scopes, so the Agent sends a comment that cannot be created (item number 0, no body): measured on Gitea 28.4, the scope
+  is checked first (403), and the missing body is refused only after it (422). A yes is kept for that connection; anything
+  else counts as "no".
+- **GitLab quick actions are posted as text.** GitLab runs a line such as `/close` or `/merge` in a comment. The Agent
+  escapes the slash, so this path still changes no state.
+
+Saved queries and merge for these forges are open in #6297.

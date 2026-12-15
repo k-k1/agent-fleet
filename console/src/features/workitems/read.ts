@@ -292,6 +292,9 @@ export interface WorkItemDetail {
    * classic token's `repo` scope). Absent or false — including every token that reports no
    * scopes — means no Merge button is drawn. */
   canMerge: boolean;
+  /** GitLab and Gitea / Forgejo only: the Agent's word that the connection's token holds the scope
+   * a comment needs. Absent or false (an unreadable scope, an older Agent) offers no comment. */
+  canComment: boolean;
   /** Bitbucket only: the pull request's own "close source branch" setting, the checkbox's start. */
   closeSourceBranch: boolean;
 }
@@ -345,6 +348,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       defaultMergeMethod: oneOf(d.defaultMergeMethod, MERGE_METHODS),
       // Only a literal true: a truthy string from a confused proxy must not draw a button.
       canMerge: d.canMerge === true,
+      canComment: d.canComment === true,
       closeSourceBranch: d.closeSourceBranch === true,
     },
   };
@@ -966,7 +970,8 @@ export function workItemLaunchBranch(o: { useExisting?: boolean; base: string; n
  * would always be refused once pressed (#2709). */
 export function canComment(item: WorkItem): boolean {
   if (item.provider === "bitbucket") return item.canComment === true;
-  // The Agent posts to neither forge yet (#6297).
+  // Only a live read says whether a forge's token may comment (WorkItemDetail.canComment); the row
+  // never does.
   if (isForgeProvider(item.provider)) return false;
   return true;
 }

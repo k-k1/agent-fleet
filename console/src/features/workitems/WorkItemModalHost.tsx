@@ -179,7 +179,7 @@ export function WorkItemModalHost() {
           void openSession(name);
         }}
         // openReport closes the detail modal in the same update: never stack two modals.
-        onReport={() => openReport(item)}
+        onReport={openReport}
         linkChoices={linkChoices(sessions, item.provider, item.key, displayName)}
         // Only while the Workspace runs: the Agent holds the links, and a stopped one would turn
         // every Link or Remove into an error after the confirmation.

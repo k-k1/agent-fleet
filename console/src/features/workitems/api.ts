@@ -46,8 +46,9 @@ export function workItemQueryDelete(id: string): Promise<Response> {
 
 /** Post a human-approved draft back to the ticket (docs/log/80 §80.10). The CP relays it to
  * the Agent, which holds the tokens; a stopped workspace answers 409 rather than being
- * started for it. */
-export function workItemComment(rec: { provider: string; key: string; body: string }): Promise<unknown> {
+ * started for it. `url` is the item's page as the panel showed it; a GitLab or Gitea / Forgejo
+ * item needs it, because its key names the server only by host (#6297). */
+export function workItemComment(rec: { provider: string; key: string; body: string; url?: string }): Promise<unknown> {
   return apiJSON("api/work-items/comment", "POST", rec);
 }
 

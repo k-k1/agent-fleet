@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 const workItemDetail = vi.fn();
 const workItemList = vi.fn();
+const onReport = vi.fn();
 let pushUp = false;
 vi.mock("../../core/push/events.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/push/events.ts")>()),
@@ -63,6 +64,7 @@ const render = async (
   await act(async () => {
     root!.render(
       <WorkItemDetailModal
+        key={row.id}
         item={row}
         reference={reference}
         repos={[]}
@@ -73,7 +75,7 @@ const render = async (
         onStartHub={() => {}}
         sessionRef={() => ({ state: "live", title: "" })}
         onOpenSession={() => {}}
-        onReport={() => {}}
+        onReport={onReport}
         onUnlink={onUnlink}
       />,
     );
@@ -252,7 +254,7 @@ describe("WorkItemDetailModal live read and the rail", () => {
   });
 });
 
-// #6296: a GitLab or Gitea / Forgejo item is read and linked only.
+// #6296, #6297: a GitLab or Gitea / Forgejo item is read, linked and commented on only.
 describe("WorkItemDetailModal for a forge item", () => {
   const forgeRef: WorkItem = {
     ...item,
@@ -268,7 +270,7 @@ describe("WorkItemDetailModal for a forge item", () => {
     updatedAt: "",
   };
 
-  it("shows the live title and state and links the forge's page, with nothing to start, run or post", async () => {
+  it("shows the live title and state and links the forge's page, with nothing to start or run", async () => {
     workItemDetail.mockReset();
     workItemDetail.mockResolvedValue({
       provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Broken login", state: "done",
@@ -285,9 +287,32 @@ describe("WorkItemDetailModal for a forge item", () => {
     const footer = [...document.querySelectorAll(".ui-modal-foot button")].map((b) => b.textContent);
     expect(footer).not.toContain(t("memo.addrun_action"));
     expect(footer).not.toContain(t("wi.start"));
-    // The session linked to it is listed, but nothing reports back to a forge yet.
     expect(rows()).toHaveLength(1);
-    expect([...document.querySelectorAll(".wi-dstarted button")].map((b) => b.textContent)).not.toContain(t("wi.report_title"));
+  });
+
+  const reportButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".wi-dstarted button")].find((b) => b.textContent?.includes(t("wi.report_title")));
+
+  it("offers the report-back comment only on the Agent's word that the token may post it", async () => {
+    const linked = [ref("s1", { provider: "gitlab", itemKey: "git.example/grp/proj#3", role: "working" })];
+    const answer = { provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Broken login", state: "open", url: forgeRef.url };
+    const cases: [Record<string, unknown>, boolean][] = [
+      [{}, false],
+      [{ canComment: false }, false],
+      [{ canComment: "true" }, false],
+      [{ canComment: true, url: "" }, false], // which server answered is not known
+      [{ canComment: true }, true],
+    ];
+    for (const [patch, offered] of cases) {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValue({ ...answer, ...patch });
+      onReport.mockClear();
+      await render(linked, undefined, { ...forgeRef, id: JSON.stringify(patch) }, true);
+      expect(!!reportButton(), JSON.stringify(patch)).toBe(offered);
+    }
+    // The draft is opened for the item as read: its title, and the page it was read from.
+    act(() => reportButton()!.click());
+    expect(onReport).toHaveBeenCalledWith(expect.objectContaining({ key: "git.example/grp/proj#3", title: "Broken login", url: forgeRef.url }));
   });
 
   it("drops a live page that is not the item's", async () => {

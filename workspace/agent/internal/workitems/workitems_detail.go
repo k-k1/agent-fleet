@@ -140,6 +140,10 @@ type workItemDetailOut struct {
 	// not report scopes is false unless it is a GitHub App user token that githubAppUserCanMerge
 	// positively shows to hold Contents: write; a fine-grained token cannot be read back.
 	CanMerge bool `json:"canMerge"`
+	// CanComment is set for a GitLab or Gitea / Forgejo item only, when the connection's token was
+	// read to hold the scope a comment needs (forgeReader.canComment). The other providers' rows
+	// answer that themselves (workItemOut.CanComment).
+	CanComment bool `json:"canComment,omitempty"`
 	// CloseSourceBranch is a Bitbucket pull request's own "close source branch" setting, the
 	// default for the merge dialog's checkbox. False elsewhere.
 	CloseSourceBranch bool `json:"closeSourceBranch"`

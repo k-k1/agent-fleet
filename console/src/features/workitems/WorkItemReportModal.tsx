@@ -17,6 +17,7 @@ import { api, errText } from "../../core/api/client.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import type { SessionFile } from "../mirror/sessionFiles.ts";
 import { workItemComment } from "./api.ts";
+import { isForgeProvider } from "./pageUrl.ts";
 import { composeReportDraft, reportTarget } from "./report.ts";
 import type { WorkItem, WorkItemSessionRef } from "./read.ts";
 import type { ResolvedSessionRef } from "./sessionRefs.ts";
@@ -80,7 +81,12 @@ export function WorkItemReportModal({ item, sessions, sessionRef, onClose }: Pro
     if (!body.trim() || busy) return;
     setBusy(true);
     try {
-      const res = (await workItemComment({ provider: item.provider, key: item.key, body: body.trim() })) as {
+      const res = (await workItemComment({
+        provider: item.provider,
+        key: item.key,
+        body: body.trim(),
+        ...(isForgeProvider(item.provider) ? { url: item.url } : {}),
+      })) as {
         error?: unknown;
         url?: string;
       };

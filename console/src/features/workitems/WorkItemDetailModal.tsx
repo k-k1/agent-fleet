@@ -390,7 +390,8 @@ interface Props {
    * (#1108). */
   sessionRef(name: string): ResolvedSessionRef;
   onOpenSession(name: string): void;
-  onReport(): void;
+  /** `resolved` is the item as the launch would get it. */
+  onReport(resolved: WorkItem): void;
   /** Drops a session's link to this item (#3166); resolves to an error text, "" on success.
    * Absent: no Remove buttons. */
   onUnlink?(sessionName: string): Promise<string>;
@@ -434,8 +435,8 @@ export function WorkItemDetailModal({
   // review launch flow), exactly as for a cached row.
   // Gitea numbers its issues and pull requests from one sequence too.
   const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
-  // A GitLab or Gitea / Forgejo item is read and linked only (#6296): no session is launched from
-  // one, and nothing is posted to it.
+  // A GitLab or Gitea / Forgejo item is read, linked and commented on (#6296, #6297): no session
+  // is launched from one, and it is not merged.
   const forge = isForgeProvider(item.provider);
   // GitLab calls its pull requests merge requests.
   const prKindKey = item.provider === "gitlab" ? "wi.kind_mr" : "wi.kind_pr";
@@ -534,11 +535,11 @@ export function WorkItemDetailModal({
   // base it was linked with (forgeSameServer): the Agent links a forge key to whatever its
   // connection serves now, which after the host's connection was replaced is another server's
   // item, and a disconnected forge refuses the link anyway.
-  const canLink =
-    !!onLink &&
-    kindKnown &&
-    linkable.length > 0 &&
-    (!forge || (!!live.detail && forgeSameServer(item.provider, item.key, item.url, live.detail.url)));
+  const forgeRead = forge && !!live.detail && forgeSameServer(item.provider, item.key, item.url, live.detail.url);
+  const canLink = !!onLink && kindKnown && linkable.length > 0 && (!forge || forgeRead);
+  // A comment on a forge item goes to the server this read answered for, with a token that read
+  // was told may comment.
+  const mayComment = forge ? forgeRead && !!live.detail?.canComment : canComment(item);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -1016,8 +1017,8 @@ export function WorkItemDetailModal({
             )}
             {/* Reporting back. Pressing this posts nothing: it opens a modal for reading the
                 draft, and posting is a separate step inside it (ADR 0061 decision 6). */}
-            {shownStarted.length > 0 && canComment(item) && (
-              <Button variant="ghost" onClick={onReport}>
+            {shownStarted.length > 0 && mayComment && (
+              <Button variant="ghost" onClick={() => onReport(launchItem)}>
                 <Icon name="comment" />
                 {tr("wi.report_title")}
               </Button>

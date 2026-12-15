@@ -9,9 +9,11 @@ vi.mock("../../core/api/client.ts", async (original) => ({
   api: async () => ({ files: [] }),
   apiJSON: async () => ({}),
 }));
-vi.mock("./api.ts", () => ({ workItemComment: async () => ({}) }));
+const workItemComment = vi.fn(async (_rec: unknown) => ({}));
+vi.mock("./api.ts", () => ({ workItemComment: (rec: unknown) => workItemComment(rec) }));
 
 const { WorkItemReportModal } = await import("./WorkItemReportModal.tsx");
+const { t } = await import("../../lib/i18n/index.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 type WorkItem = import("./read.ts").WorkItem;
 
@@ -66,5 +68,32 @@ describe("WorkItemReportModal — the destination", () => {
     const target = await render(item(""));
     expect(target.querySelector("a")).toBeNull();
     expect(target.textContent).toContain("acme/web#45");
+  });
+});
+
+describe("WorkItemReportModal — what is sent", () => {
+  const post = async () => {
+    const area = document.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "done");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const button = [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("wi.report_post"))!;
+    await act(async () => button.click());
+  };
+
+  it("names the page for a GitLab item, whose key does not say which server it is", async () => {
+    workItemComment.mockClear();
+    const url = "https://git.example/gitlab/grp/proj/-/issues/3";
+    await render({ ...item(url), provider: "gitlab", key: "git.example/grp/proj#3" });
+    await post();
+    expect(workItemComment.mock.calls).toEqual([[{ provider: "gitlab", key: "git.example/grp/proj#3", body: "done", url }]]);
+  });
+
+  it("sends a GitHub item as before", async () => {
+    workItemComment.mockClear();
+    await render(item("https://github.com/acme/web/issues/45"));
+    await post();
+    expect(workItemComment.mock.calls).toEqual([[{ provider: "github", key: "acme/web#45", body: "done" }]]);
   });
 });

@@ -1,6 +1,7 @@
 package workitems
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,14 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-// One GitLab or Gitea / Forgejo item, read for the panel a session row's link opens (#6296). Read
-// only, like the rest of this file's siblings: the same no-body field set, no merge gate (Merge is
-// never offered for a forge), and nothing written to the CP's cache, which holds no forge rows.
+// One GitLab or Gitea / Forgejo item, read for the panel a session row's link opens (#6296): the
+// same no-body field set as this file's siblings, no merge gate (Merge is never offered for a
+// forge), and nothing written to the CP's cache, which holds no forge rows. The one write, the
+// report-back comment, is in workitems_forge_comment.go.
 // Every URL, the page included, is built from the connection's base URL: neither the key nor the
 // forge's answer names the server a request goes to.
 
@@ -42,25 +45,21 @@ const forgeMaxBody = 16 << 20
 // number as a pull request at once; otherwise the issue read says which it is (Gitea numbers both
 // from one sequence). A GitLab key says it by its mark.
 func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*workItemDetailOut, error) {
-	// The key as a link records it (host lower-cased, no :443), so the connection lookup sees the
-	// host the store keys.
-	if k, ok := session.NormalizeLinkKey(provider, key, ""); ok {
-		key = k
-	}
-	fk, ok := session.ParseForgeLinkKey(provider, key)
-	if !ok {
-		return nil, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
-	}
-	c, err := forgeConnFor(fk.Host)
-	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
-		return nil, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), fk.Host)
-	}
+	f, err := newForgeReader(provider, key)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), fk.Host)
+		return nil, err
 	}
-	f := forgeReader{c: c, provider: provider, key: key, fk: fk}
-	if provider == session.LinkGitLab {
-		if fk.MR {
+	out, err := f.detail(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	out.CanComment = f.canComment(ctx)
+	return out, nil
+}
+
+func (f forgeReader) detail(ctx context.Context, kind string) (*workItemDetailOut, error) {
+	if f.provider == session.LinkGitLab {
+		if f.fk.MR {
 			return f.gitlabMR(ctx)
 		}
 		return f.gitlabIssue(ctx)
@@ -72,6 +71,27 @@ func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*wor
 		return out, err
 	}
 	return f.giteaIssue(ctx)
+}
+
+// newForgeReader resolves key to the connection that serves it now.
+func newForgeReader(provider, key string) (forgeReader, error) {
+	// The key as a link records it (host lower-cased, no :443), so the connection lookup sees the
+	// host the store keys.
+	if k, ok := session.NormalizeLinkKey(provider, key, ""); ok {
+		key = k
+	}
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok {
+		return forgeReader{}, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
+	}
+	c, err := forgeConnFor(fk.Host)
+	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
+		return forgeReader{}, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), fk.Host)
+	}
+	if err != nil {
+		return forgeReader{}, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), fk.Host)
+	}
+	return forgeReader{c: c, provider: provider, key: key, fk: fk}, nil
 }
 
 func forgeName(provider string) string {
@@ -95,44 +115,63 @@ func (f forgeReader) page(segment string) string {
 	return strings.TrimRight(f.c.BaseURL, "/") + "/" + f.fk.Repo + "/" + segment + "/" + strconv.Itoa(f.fk.Number)
 }
 
-// get reads one API path under the connection's API base. The forge's error body is never
-// forwarded: it can echo the request, and the status says what the panel needs.
-func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.c.APIBase+path, nil)
+// forgeNoAnswer is a request nothing answered, or not readably. Its outcome is unknown: a write that
+// ends this way may have gone through.
+type forgeNoAnswer struct{ msg string }
+
+func (e *forgeNoAnswer) Error() string { return e.msg }
+
+// do sends one request under the connection's API base and returns its status and body. Every call
+// to a forge goes through it, so the credential follows no redirect out of the API whatever the
+// method (a write follows none at all: redirectpolicy.SameOriginReadOnly).
+func (f forgeReader) do(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, f.c.APIBase+path, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	f.c.Authorize(req)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	// The connection's client follows a redirect within the same origin, which for a forge under a
 	// sub-path can be another application on that origin: the credential must not follow it there.
 	client := *f.c.Client
 	api := strings.TrimRight(f.c.APIBase, "/") + "/"
-	next := client.CheckRedirect
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if !forgeInAPI(r.URL, api) {
 			return errForgeRedirect
 		}
-		if next != nil {
-			return next(r, via)
-		}
-		return nil
+		return redirectpolicy.SameOriginReadOnly(r, via)
 	}
 	resp, err := client.Do(req)
+	if errors.Is(err, redirectpolicy.ErrRefused) {
+		return 0, nil, fmt.Errorf("%s redirected the request for %s, which is not followed", forgeName(f.provider), f.key)
+	}
 	if errors.Is(err, errForgeRedirect) {
-		return nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)
+		return 0, nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)
+		return 0, nil, &forgeNoAnswer{fmt.Sprintf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, forgeMaxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)
+		return resp.StatusCode, nil, &forgeNoAnswer{fmt.Sprintf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)}
 	}
 	if len(body) > forgeMaxBody {
-		return nil, fmt.Errorf("%s answered more than %d MiB for %s", forgeName(f.provider), forgeMaxBody>>20, f.key)
+		return resp.StatusCode, nil, &forgeNoAnswer{fmt.Sprintf("%s answered more than %d MiB for %s", forgeName(f.provider), forgeMaxBody>>20, f.key)}
 	}
-	switch resp.StatusCode {
+	return resp.StatusCode, body, nil
+}
+
+// get reads one API path. The forge's error body is never forwarded: it can echo the request, and
+// the status says what the panel needs.
+func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
+	status, body, err := f.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
 	case http.StatusOK:
 		return body, nil
 	case http.StatusNotFound, http.StatusGone:
@@ -147,7 +186,7 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 	case http.StatusTooManyRequests:
 		return nil, fmt.Errorf("%s rate limit reached", forgeName(f.provider))
 	}
-	return nil, fmt.Errorf("%s answered %d for %s", forgeName(f.provider), resp.StatusCode, f.key)
+	return nil, fmt.Errorf("%s answered %d for %s", forgeName(f.provider), status, f.key)
 }
 
 // forgeInAPI reports whether u is under api (the API base with a trailing slash) however a server
