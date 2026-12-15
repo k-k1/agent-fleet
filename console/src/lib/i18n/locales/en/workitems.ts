@@ -60,6 +60,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.report_post": "Post",
   "wi.report_posting": "Posting…",
   "wi.report_posted": "Comment posted",
+  "wi.report_unknown": "Couldn't confirm whether the comment was posted. Check the item's page before posting again.",
   "wi.report_failed": "Couldn't post the comment",
   "wi.report_worked_on": "Worked on {key}.",
   "wi.report_branch": "Branch: {branch}",

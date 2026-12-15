@@ -7,6 +7,7 @@ import {
   branchForItem,
   checksText,
   canComment,
+  reportSessions,
   canReadLive,
   detailStateLabel,
   checksTone,
@@ -455,6 +456,21 @@ describe("repoMapScope", () => {
     expect(repoMapScope({ provider: "jira", key: "A_B2-10" })).toBe("jira:A_B2");
     expect(repoMapScope({ provider: "jira", key: "not a key" })).toBe("");
     expect(repoMapScope({ provider: "github", key: "acme/web#3" })).toBe("");
+  });
+});
+
+describe("reportSessions", () => {
+  const started = (name: string, url?: string) => ({ id: name, provider: "", itemKey: "", sessionName: name, repo: "", branch: "", createdAt: "", url });
+  it("leaves out a session linked to the same key on another server", () => {
+    const b = { provider: "gitea", key: "git.example/o/r#5", url: "https://git.example/b/o/r/pulls/5" };
+    const refs = [
+      started("a", "https://git.example/a/o/r/issues/5"),
+      started("b", "https://git.example/b/o/r/issues/5"), // linked before the read said it is a pull request
+      started("ledger"),
+    ];
+    expect(reportSessions(refs, b).map((r) => r.sessionName)).toEqual(["b"]);
+    expect(reportSessions(refs, { ...b, url: "" })).toEqual([]);
+    expect(reportSessions(refs, { provider: "github", key: "o/r#5", url: "" })).toBe(refs);
   });
 });
 

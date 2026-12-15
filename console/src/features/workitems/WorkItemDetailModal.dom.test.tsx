@@ -294,7 +294,7 @@ describe("WorkItemDetailModal for a forge item", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".wi-dstarted button")].find((b) => b.textContent?.includes(t("wi.report_title")));
 
   it("offers the report-back comment only on the Agent's word that the token may post it", async () => {
-    const linked = [ref("s1", { provider: "gitlab", itemKey: "git.example/grp/proj#3", role: "working" })];
+    const linked = [ref("s1", { provider: "gitlab", itemKey: "git.example/grp/proj#3", role: "working", url: forgeRef.url })];
     const answer = { provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Broken login", state: "open", url: forgeRef.url };
     const cases: [Record<string, unknown>, boolean][] = [
       [{}, false],
@@ -310,6 +310,11 @@ describe("WorkItemDetailModal for a forge item", () => {
       await render(linked, undefined, { ...forgeRef, id: JSON.stringify(patch) }, true);
       expect(!!reportButton(), JSON.stringify(patch)).toBe(offered);
     }
+    // A session linked under the host's previous connection worked on another server's item.
+    workItemDetail.mockResolvedValue({ ...answer, canComment: true });
+    await render([ref("s2", { ...linked[0], id: "link:s2", url: "https://git.example/old/grp/proj/-/issues/3" })], undefined, { ...forgeRef, id: "old" }, true);
+    expect(!!reportButton()).toBe(false);
+    await render(linked, undefined, { ...forgeRef, id: "again" }, true);
     // The draft is opened for the item as read: its title, and the page it was read from.
     act(() => reportButton()!.click());
     expect(onReport).toHaveBeenCalledWith(expect.objectContaining({ key: "git.example/grp/proj#3", title: "Broken login", url: forgeRef.url }));

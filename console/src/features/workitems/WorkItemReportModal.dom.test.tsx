@@ -9,7 +9,7 @@ vi.mock("../../core/api/client.ts", async (original) => ({
   api: async () => ({ files: [] }),
   apiJSON: async () => ({}),
 }));
-const workItemComment = vi.fn(async (_rec: unknown) => ({}));
+const workItemComment = vi.fn(async (_rec: unknown): Promise<unknown> => ({ url: "u" }));
 vi.mock("./api.ts", () => ({ workItemComment: (rec: unknown) => workItemComment(rec) }));
 
 const { WorkItemReportModal } = await import("./WorkItemReportModal.tsx");
@@ -35,6 +35,7 @@ const item = (url: string): WorkItem => ({
   mergeable: "",
 });
 
+const onClose = vi.fn();
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
@@ -51,7 +52,7 @@ const render = async (it: WorkItem) => {
   await act(async () => {
     root.render(
       <ToastProvider>
-        <WorkItemReportModal item={it} sessions={[]} sessionRef={() => ({}) as never} onClose={() => {}} />
+        <WorkItemReportModal item={it} sessions={[]} sessionRef={() => ({}) as never} onClose={onClose} />
       </ToastProvider>,
     );
   });
@@ -95,5 +96,32 @@ describe("WorkItemReportModal — what is sent", () => {
     await render(item("https://github.com/acme/web/issues/45"));
     await post();
     expect(workItemComment.mock.calls).toEqual([[{ provider: "github", key: "acme/web#45", body: "done" }]]);
+  });
+
+  it("keeps the draft and sends the reader to the page when the outcome is not known", async () => {
+    const url = "https://git.example/grp/proj/-/issues/3";
+    const unknown = t("wi.report_unknown");
+    const cases: [string, () => Promise<unknown>, string][] = [
+      ["the Agent's answer was lost", async () => ({ error: { code: "agent_unreachable", message: "EOF" } }), unknown],
+      ["a relay's own page", async () => ({ error: { code: "http_504", message: "" } }), unknown],
+      ["a relay's JSON", async () => ({ message: "Bad Gateway" }), unknown],
+      ["no body", async () => null, unknown],
+      ["the connection broke", async () => Promise.reject(new TypeError("Failed to fetch")), unknown],
+      ["a refusal", async () => ({ error: { code: "provider_error", message: "GitLab refused the comment" } }), "GitLab refused the comment"],
+    ];
+    for (const [name, answer, shown] of cases) {
+      onClose.mockClear();
+      workItemComment.mockImplementationOnce(answer);
+      await render({ ...item(url), provider: "gitlab", key: "git.example/grp/proj#3" });
+      await post();
+      expect(document.body.textContent, name).toContain(shown);
+      expect(onClose, name).not.toHaveBeenCalled();
+      expect(document.querySelector("textarea")!.value, name).toBe("done");
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+    await render({ ...item(url), provider: "gitlab", key: "git.example/grp/proj#3" });
+    await post();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

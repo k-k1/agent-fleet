@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
@@ -144,8 +145,8 @@ func TestForgeCommentRefusals(t *testing.T) {
 		{"gitlab", 404, "visible to this connection", false},
 		{"gitea", 423, "locked", false},
 		{"gitlab", 429, "rate limit", false},
-		// GitLab answers 202 for a note that held only quick actions: no comment was made.
-		{"gitlab", 202, "answered 202", false},
+		// Not a comment's creation, and not a refusal either.
+		{"gitlab", 202, "answered 202", true},
 		{"gitlab", 504, "answered 504", true},
 		{"gitea", 307, "not followed", false},
 	} {
@@ -169,6 +170,16 @@ func TestForgeCommentRefusals(t *testing.T) {
 			t.Errorf("%s %d: %d requests, want one", tc.provider, tc.status, n)
 		}
 	}
+	// A refusal whose body breaks off is still that refusal.
+	forgeServer(t, "gitea", "git.example", "https://git.example", "", func(w http.ResponseWriter, _ forgeHit) {
+		w.Header().Set("Content-Length", "500")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"mess`))
+	})
+	if w := postComment(t, s, commentJSON("gitea", "git.example/o/r#5", "https://git.example/o/r/issues/5", "x")); !strings.Contains(w.Body.String(), "write:issue") ||
+		strings.Contains(w.Body.String(), "may have been posted") {
+		t.Errorf("403 cut short: %d %s", w.Code, w.Body.String())
+	}
 	// A connection cut before an answer says nothing about the comment, and is not retried.
 	hits := forgeServer(t, "gitea", "git.example", "https://git.example", "", func(http.ResponseWriter, forgeHit) { panic(http.ErrAbortHandler) })
 	w := postComment(t, s, commentJSON("gitea", "git.example/o/r#5", "https://git.example/o/r/issues/5", "x"))
@@ -185,6 +196,9 @@ func TestGitLabCommentRunsNoQuickAction(t *testing.T) {
 		"a\r\n/close\r\nb":                   "a\n" + `\/close` + "\nb",
 		"a\n\r/Close":                        "a\n\n" + `\/Close`,
 		"/label ~bug":                        `\/label ~bug`,
+		"a\n/close\v\nb":                     "a\n" + `\/close` + "\nb",
+		"a\n/close\f\n\x00/merge\n":          "a\n" + `\/close` + "\n" + `\/merge` + "\n",
+		"a\tb\n/close\tnow":                  "a\tb\n" + `\/close` + "\tnow",
 		"see /close and src/close\n - /x":    "see /close and src/close\n - /x",
 		"/home/dev/x.go changed\n/usr/bin/x": "/home/dev/x.go changed\n/usr/bin/x",
 	} {
@@ -214,7 +228,10 @@ func TestForgeDetailSaysWhetherTheTokenMayComment(t *testing.T) {
 		{"gitlab too old to say", "gitlab", 404, `{"message":"404"}`, false},
 		{"gitea write:issue", "gitea", 422, `{"message":"[Body]: Required"}`, true},
 		{"gitea without it", "gitea", 403, `{"message":"token does not have at least one of required scope(s)"}`, false},
-		{"gitea unknown", "gitea", 404, `{}`, false},
+		{"forgejo write:issue", "gitea", 404, `{"message":"IsErrIssueNotExist","errors":["issue does not exist [id: 0, repo_id: 1, index: 0]"]}`, true},
+		{"gitea hidden repository", "gitea", 404, `{"message":"The target couldn't be found.","errors":[]}`, false},
+		{"gitea behind a proxy that refuses", "gitea", 422, `{"message":"request blocked"}`, false},
+		{"gitea behind a proxy's own page", "gitea", 422, `<html>[Body]:</html>`, false},
 		{"gitea server error", "gitea", 500, `{}`, false},
 	} {
 		fp := "test:" + tc.name
@@ -252,6 +269,62 @@ func TestForgeDetailSaysWhetherTheTokenMayComment(t *testing.T) {
 		// A yes holds for the connection; anything else is asked again.
 		if n := ask(); n != map[bool]int{true: 0, false: 1}[tc.want] {
 			t.Errorf("%s: %d scope checks on the second read", tc.name, n)
+		}
+	}
+}
+
+// An item read through a redirect is not known to be the one a comment on its key would reach.
+func TestForgeDetailOffersNoCommentOnAMovedItem(t *testing.T) {
+	hits := forgeServer(t, "gitlab", "git.example", "https://git.example", "test:moved", func(w http.ResponseWriter, h forgeHit) {
+		switch h.path {
+		case "/api/projects/g%2Fp/issues/2":
+			w.Header().Set("Location", "/api/projects/g%2Fq/issues/2")
+			w.WriteHeader(http.StatusFound)
+		case "/api/projects/g%2Fq/issues/2":
+			_, _ = w.Write([]byte(`{"title":"moved","state":"opened"}`))
+		case "/api/personal_access_tokens/self":
+			_, _ = w.Write([]byte(`{"scopes":["api"]}`))
+		}
+	})
+	for key, want := range map[string]bool{"git.example/g/p#2": false, "git.example/g/q#2": true} {
+		if code, out, raw := postForgeDetail(t, commentJSON("gitlab", key, "", "")); code != http.StatusOK || out.Title != "moved" || out.CanComment != want {
+			t.Errorf("%s: %d %s, want canComment %v", key, code, raw, want)
+		}
+	}
+	hits()
+}
+
+// A forge that stalls on the scope check does not hold back an item already read, and its late yes
+// counts for the next read.
+func TestForgeDetailDoesNotWaitForAStalledScopeCheck(t *testing.T) {
+	old := forgeScopeWait
+	t.Cleanup(func() { forgeScopeWait = old })
+	forgeScopeWait = 10 * time.Millisecond
+	release := make(chan struct{})
+	forgeServer(t, "gitlab", "git.example", "https://git.example", "test:stalled", func(w http.ResponseWriter, h forgeHit) {
+		if h.path == "/api/personal_access_tokens/self" {
+			<-release
+			_, _ = w.Write([]byte(`{"scopes":["api"]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"title":"t","state":"opened"}`))
+	})
+	began := time.Now()
+	code, out, raw := postForgeDetail(t, commentJSON("gitlab", "git.example/g/p#2", "", ""))
+	waited := time.Since(began)
+	close(release)
+	if waited >= forgeScopeTimeout {
+		t.Errorf("the read waited %v for the scope check", waited)
+	}
+	if code != http.StatusOK || out.Title != "t" || out.CanComment {
+		t.Fatalf("stalled check: %d %s", code, raw)
+	}
+	for deadline := time.Now().Add(forgeScopeTimeout); ; time.Sleep(5 * time.Millisecond) {
+		if _, out, _ := postForgeDetail(t, commentJSON("gitlab", "git.example/g/p#2", "", "")); out.CanComment {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the late yes was never remembered")
 		}
 	}
 }

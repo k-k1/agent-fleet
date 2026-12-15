@@ -23,7 +23,7 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
+import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, titleForItem, type WorkItem } from "./read.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -221,7 +221,7 @@ export function WorkItemModalHost() {
     return (
       <WorkItemReportModal
         item={report}
-        sessions={sessionsOnItem(ledger, sessions, report.provider, report.key)}
+        sessions={reportSessions(sessionsOnItem(ledger, sessions, report.provider, report.key), report)}
         sessionRef={sessionRef}
         onClose={close}
       />

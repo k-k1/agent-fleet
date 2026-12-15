@@ -812,17 +812,21 @@ Out of scope: Jira, Bitbucket Data Center (which has a bulk endpoint) and the de
 
 Decision 6's one write, a comment a person has read and pressed Post on, also works from the detail of a linked GitLab
 issue or merge request and Gitea / Forgejo issue or pull request. The same gate applies (member-origin mark, no MCP tool,
-one send and no retry). Three things differ, because the forge is the member's own server:
+one send and no retry). Four things differ, because the forge is the member's own server:
 
 - **The page is part of the request.** A forge key names its server by host only, and one host can serve a forge under a
   sub-path. The Console sends the page the draft was opened from, and the Agent answers 409 without sending anything when
   the connection no longer serves that page.
 - **The button appears only for a token known to hold the scope** (`api`, `write:issue`), since the connection's required
   scopes do not include it. GitLab says so in `GET /personal_access_tokens/self`. Gitea has no read of a token's own
-  scopes, so the Agent sends a comment that cannot be created (item number 0, no body): measured on Gitea 28.4, the scope
-  is checked first (403), and the missing body is refused only after it (422). A yes is kept for that connection; anything
-  else counts as "no".
+  scopes, so the Agent sends a comment that cannot be created (item number 0, no body). Measured: both check the scope
+  first (403); past it Gitea 28.4 refuses the missing body (422) and Forgejo 17.0.3 the missing item (404). A yes is kept
+  for that connection; anything else counts as "no". An item already read waits for this check one second at most. An item
+  read through a redirect (a moved project) gets no button, because neither forge redirects a write.
 - **GitLab quick actions are posted as text.** GitLab runs a line such as `/close` or `/merge` in a comment. The Agent
-  escapes the slash, so this path still changes no state.
+  escapes the slash, so this path still changes no state. It does so inside a code block as well, where the backslash
+  shows: telling the two apart needs GitLab's own Markdown parser, and a fence judged wrong would close someone's item.
+- **Only sessions linked on that server are offered for the draft.** A link made under the host's previous connection can
+  carry the same key, and its branch and file names must not go out to another server.
 
 Saved queries and merge for these forges are open in #6297.

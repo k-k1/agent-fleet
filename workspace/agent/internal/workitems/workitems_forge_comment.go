@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -73,17 +74,18 @@ func forgePostComment(ctx context.Context, provider, key, body, shown string) (s
 		}
 		return page, nil
 	}
+	// The status alone settles a refusal, whatever became of its body.
+	if status >= 400 && status < 500 {
+		return "", f.commentRefusal(status)
+	}
 	var none *forgeNoAnswer
-	if errors.As(err, &none) || status >= 500 {
+	if err == nil || errors.As(err, &none) {
 		if err == nil {
 			err = fmt.Errorf("%s answered %d for %s", forgeName(provider), status, f.key)
 		}
 		return "", fmt.Errorf("%w; the comment may have been posted all the same, so check the page before posting again", err)
 	}
-	if err != nil {
-		return "", err
-	}
-	return "", f.commentRefusal(status)
+	return "", err
 }
 
 // commentRefusal words a refused comment. The forge's own body is never forwarded (forgeReader.get).
@@ -167,19 +169,33 @@ var gitlabQuickAction = regexp.MustCompile(`(?m)^/([A-Za-z0-9_]+(?:\s|$))`)
 
 // gitlabLiteralText makes every quick action line plain text: this comment changes no state, merges
 // nothing and assigns nobody (ADR 0061 decision 6), and a draft can hold text pasted from anywhere.
-// "\/" is a Markdown escape that renders as "/". Carriage returns go first, since GitLab drops them
-// before it looks for line starts. A path with a second slash is not a command and is left alone.
+// "\/" is a Markdown escape that renders as "/". Control characters go first: GitLab drops carriage
+// returns before it looks for line starts, and its Ruby takes a vertical tab for the space after a
+// command, which RE2 does not. A path with a second slash is not a command and is left alone.
+//
+// A command line inside a code block is escaped too, and shows the backslash there. GitLab would not
+// run that one, but telling it apart means parsing the Markdown exactly as GitLab does: a fence
+// judged wrong closes or merges somebody's item.
 func gitlabLiteralText(body string) string {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	body = strings.ReplaceAll(body, "\r", "\n")
+	body = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, body)
 	return gitlabQuickAction.ReplaceAllString(body, `\/$1`)
 }
 
 // --- may this token comment? ----------------------------------------------------
 
-// forgeScopeTimeout bounds the scope check: the panel's answer waits for it, and a slow one costs
-// the panel its comment button, not its answer.
+// The scope check has forgeScopeTimeout to answer, but an item already read waits for it only
+// forgeScopeWait: a forge that stalls on it costs the panel its comment button this time, not its
+// answer. The check goes on meanwhile, so the next read finds a yes remembered.
 const forgeScopeTimeout = 5 * time.Second
+
+var forgeScopeWait = time.Second // replaced in tests
 
 // forgeCommentScope remembers the connections (by gitx.ForgeConn.Fingerprint, which moves with the
 // token) whose token holds the scope. Neither forge lets a token's scopes be edited. Only a yes is
@@ -194,18 +210,29 @@ func (f forgeReader) canComment(ctx context.Context) bool {
 	if _, ok := forgeCommentScope.Load(fp); ok && fp != "" {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, forgeScopeTimeout)
-	defer cancel()
-	ok := false
-	if f.provider == session.LinkGitLab {
-		ok = f.gitlabTokenWrites(ctx)
-	} else {
-		ok = f.giteaTokenComments(ctx)
+	answer := make(chan bool, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgeScopeTimeout)
+		defer cancel()
+		ok := false
+		if f.provider == session.LinkGitLab {
+			ok = f.gitlabTokenWrites(ctx)
+		} else {
+			ok = f.giteaTokenComments(ctx)
+		}
+		if ok && fp != "" {
+			forgeCommentScope.Store(fp, struct{}{})
+		}
+		answer <- ok
+	}()
+	wait := time.NewTimer(forgeScopeWait)
+	defer wait.Stop()
+	select {
+	case ok := <-answer:
+		return ok
+	case <-wait.C:
+		return false
 	}
-	if ok && fp != "" {
-		forgeCommentScope.Store(fp, struct{}{})
-	}
-	return ok
 }
 
 func (f forgeReader) gitlabTokenWrites(ctx context.Context) bool {
@@ -227,11 +254,27 @@ func (f forgeReader) gitlabTokenWrites(ctx context.Context) bool {
 	return false
 }
 
-// giteaTokenComments asks with a comment that cannot be created: Gitea has no read of a token's own
-// scopes. The body is missing and no item is numbered 0, and Gitea checks the scope before either
-// (measured on 28.4: 403 without write:issue, 422 "[Body]: Required" with it), so only the 422
-// says yes.
+// giteaTokenComments asks with a comment that cannot be created: Gitea and Forgejo have no read of a
+// token's own scopes. The body is missing and no item is numbered 0, and both check the scope before
+// either. Measured: 403 without write:issue on both; with it Gitea 28.4 refuses the missing body
+// (422) and Forgejo 17.0.3 the missing item (404). Only those two refusals say yes, known by their
+// text: a proxy's 422 or the 404 of a hidden repository says nothing about the token.
 func (f forgeReader) giteaTokenComments(ctx context.Context) bool {
-	status, _, err := f.do(ctx, http.MethodPost, f.commentPath(0), []byte("{}"))
-	return err == nil && status == http.StatusUnprocessableEntity
+	status, body, err := f.do(ctx, http.MethodPost, f.commentPath(0), []byte("{}"))
+	if err != nil {
+		return false
+	}
+	var refusal struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &refusal) != nil {
+		return false
+	}
+	switch status {
+	case http.StatusUnprocessableEntity:
+		return strings.HasPrefix(refusal.Message, "[Body]:")
+	case http.StatusNotFound:
+		return refusal.Message == "IsErrIssueNotExist"
+	}
+	return false
 }

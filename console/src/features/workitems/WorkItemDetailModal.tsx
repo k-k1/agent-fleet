@@ -92,6 +92,7 @@ import {
   relTime,
   repoMapProject,
   repoMapScope,
+  reportSessions,
   reviewCounts,
   stateBadge,
   stateLabel,
@@ -1017,7 +1018,7 @@ export function WorkItemDetailModal({
             )}
             {/* Reporting back. Pressing this posts nothing: it opens a modal for reading the
                 draft, and posting is a separate step inside it (ADR 0061 decision 6). */}
-            {shownStarted.length > 0 && mayComment && (
+            {mayComment && reportSessions(shownStarted, launchItem).length > 0 && (
               <Button variant="ghost" onClick={() => onReport(launchItem)}>
                 <Icon name="comment" />
                 {tr("wi.report_title")}

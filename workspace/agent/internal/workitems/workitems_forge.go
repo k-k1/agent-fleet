@@ -53,7 +53,11 @@ func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*wor
 	if err != nil {
 		return nil, err
 	}
-	out.CanComment = f.canComment(ctx)
+	// An item read through a redirect (a project that moved) can be another than the one a write to
+	// this key would reach, and neither forge redirects a write: no comment is offered on it.
+	if !*f.redirected {
+		out.CanComment = f.canComment(ctx)
+	}
 	return out, nil
 }
 
@@ -91,7 +95,7 @@ func newForgeReader(provider, key string) (forgeReader, error) {
 	if err != nil {
 		return forgeReader{}, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), fk.Host)
 	}
-	return forgeReader{c: c, provider: provider, key: key, fk: fk}, nil
+	return forgeReader{c: c, provider: provider, key: key, fk: fk, redirected: new(bool)}, nil
 }
 
 func forgeName(provider string) string {
@@ -106,6 +110,8 @@ type forgeReader struct {
 	provider string
 	key      string
 	fk       session.ForgeLinkKey
+	// redirected is set once any request of this reader was answered from another URL.
+	redirected *bool
 }
 
 // page is the item's web page under the connection's base URL (see sessionx.forgeItemPage, which
@@ -141,7 +147,11 @@ func (f forgeReader) do(ctx context.Context, method, path string, payload []byte
 		if !forgeInAPI(r.URL, api) {
 			return errForgeRedirect
 		}
-		return redirectpolicy.SameOriginReadOnly(r, via)
+		if err := redirectpolicy.SameOriginReadOnly(r, via); err != nil {
+			return err
+		}
+		*f.redirected = true
+		return nil
 	}
 	resp, err := client.Do(req)
 	if errors.Is(err, redirectpolicy.ErrRefused) {

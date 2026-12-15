@@ -10,7 +10,7 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { isForgeProvider, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -93,6 +93,8 @@ export interface WorkItemSessionRef {
   role?: SessionWorkLinkRole;
   /** Last state seen when the item is a pull request (#3166). */
   state?: SessionWorkLink["state"];
+  /** The item's page as the link recorded it. Absent on a ledger row. */
+  url?: string;
 }
 
 export interface WorkItemPayload {
@@ -1061,9 +1063,20 @@ export function sessionsOnItem(
       createdAt: link.at || s.createdAt || "",
       role: knownRole(link.role) ?? undefined,
       state: link.state,
+      url: link.url,
     });
   }
   return out;
+}
+
+/** The sessions whose work may be reported on an item: the started ones, and for a GitLab or
+ * Gitea / Forgejo item only those linked to it on the server it was read from. Its key names the
+ * host alone, so a link made under the host's previous connection carries the same key for another
+ * server's item, and that session's branch and files must not go out to this one. */
+export function reportSessions(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
+  if (!isForgeProvider(item.provider)) return started;
+  const base = forgePageBase(item.provider, item.key, item.url);
+  return base ? started.filter((s) => forgePageBase(item.provider, item.key, s.url || "") === base) : [];
 }
 
 /** The roles a person can give a link (#6060). `started` is a launch's record and `created` the
