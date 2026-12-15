@@ -27,6 +27,7 @@ vi.mock("../../lib/device.ts", async (orig) => ({
 const { SessionMenu } = await import("./SessionMenu.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { setPopoutMode } = await import("../../lib/popoutMode.ts");
+const { setSetting } = await import("../../lib/settings.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 type Session = import("../../types/session.ts").Session;
 type Repo = import("../repos/store.ts").Repo;
@@ -73,6 +74,8 @@ afterEach(() => {
   host.remove();
   document.body.innerHTML = "";
   setPopoutMode(null);
+  setSetting("workingSetActive", "");
+  setSetting("workingSets", []);
 });
 
 describe("session menu → session folders", () => {
@@ -108,5 +111,16 @@ describe("session menu → session folders", () => {
     await render();
     await press(workdir());
     expect(toasts).toEqual([t("srow.folder_gone", { path: "~/.af-work/sk7f3q9" })]);
+  });
+
+  it("does not reveal a working copy the active working set hides, and says why", async () => {
+    setSetting("workingSets", [{ id: "w1", name: "other", repos: ["lib"], convs: [], sessions: [], schedules: [] }]);
+    setSetting("workingSetActive", "w1");
+    await render();
+    await press(workcopy());
+    expect(opened).toEqual([]);
+    expect(toasts).toEqual([t("srow.repo_menu_outside_wset", { name: "app@wip-sab" })]);
+    await press(workdir()); // the home tree is not filtered by the set
+    expect(opened).toEqual([".af-work/sk7f3q9"]);
   });
 });

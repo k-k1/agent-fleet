@@ -204,6 +204,13 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const workDirRel = sessionWorkDirRel(s.name);
   const openFolder = (path: string, label: string) => {
     onClose();
+    // The repos tree only lists the active working set's folders, so a working copy outside it
+    // would be "revealed" into a row that is not there; the repository menu says the same.
+    const wset = activeWorkingSet(getSettings());
+    if (path.startsWith("repos/") && wset && copy && !repoInSet(wset, copy)) {
+      toast(tr("srow.repo_menu_outside_wset", { name: folder! }));
+      return;
+    }
     void openSessionFolder(path).then((ok) => {
       if (!ok) toast(tr("srow.folder_gone", { path: label }));
     });
