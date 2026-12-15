@@ -85,6 +85,10 @@ describe("readDeliveries", () => {
     expect(readDeliveries({ error: {} })).toBeNull();
     expect(readDeliveries("x")).toBeNull();
   });
+  it("reads a refusal, and null for a run without one", () => {
+    const out = readDeliveries([{ id: "d1", refusal: { status: 400, code: "bad_model", message: "m" } }, { id: "d2" }, { id: "d3", refusal: "x" }]);
+    expect(out!.map((d) => d.refusal)).toEqual([{ status: 400, code: "bad_model", message: "m" }, null, null]);
+  });
   it("drops rows without an id and a null messageIds", () => {
     const out = readDeliveries([{ id: "d1", messageIds: null }, { state: "open" }]);
     expect(out).toHaveLength(1);

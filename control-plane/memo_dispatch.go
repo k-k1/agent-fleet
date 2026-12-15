@@ -226,11 +226,12 @@ func (r *memoQueueRunner) wakeQueue(ctx context.Context, views map[string]*memoM
 // notSentBackoff is how long a queue waits after deliveries that closed as not sent: the Agent
 // refused, the wake failed or a quota held. It doubles with each one in a row, from five
 // minutes to four hours, so a refusing Agent does not use up the day's fires a minute at a time
-// (ADR 0137 section 6: the queue backs off, it is not a failure).
+// (ADR 0137 section 6: the queue backs off, it is not a failure). A create the Agent refused
+// for good ends the run: its messages went to held, and the next ones may well be sent.
 func notSentBackoff(ds []store.MemoDelivery) (time.Time, bool) {
 	n := 0
 	for _, d := range ds {
-		if d.State != store.DeliveryClosed || d.Outcome != store.DeliveryNotSent {
+		if d.State != store.DeliveryClosed || d.Outcome != store.DeliveryNotSent || d.Refusal != "" {
 			break
 		}
 		n++

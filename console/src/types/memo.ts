@@ -75,7 +75,8 @@ export interface Memo {
   afterStatus?: MemoAfterItem[];
   /** Set on a note the Control Plane sent back for approval because one of the notes it waits for
    *  can no longer finish well. */
-  heldReason?: { after: string; reason: string; at?: string };
+  /** code and message: the Agent's error when it refused to create the run (reason create_refused). */
+  heldReason?: { after: string; reason: string; at?: string; code?: string; message?: string };
   /** A note its run handed back (ADR 0137, addendum 2026-11-19, part B): when it may run again,
    *  how many times it was handed back since it was last approved or returned, and those hand-backs
    *  with the sessions' reasons (the Console's list only). */
@@ -410,6 +411,9 @@ export interface MemoDelivery {
   returnBlocked: { id: string; by: string }[];
   /** When a person returned the run's notes to the queue; "" for never. */
   returnedAt: string;
+  /** The Agent's error for a create it refused for good: the run closed as not_sent and its notes
+   *  went back for approval instead of waiting to run. Null for any other run. */
+  refusal: { status: number; code: string; message: string } | null;
 }
 
 // Body sent to POST /api/memo-categories.

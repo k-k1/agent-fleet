@@ -177,6 +177,9 @@ type memoDeliveryDTO struct {
 	Defer         *memoDeferDTO             `json:"defer,omitempty"`
 	ReturnBlocked []store.MemoReturnBlocked `json:"returnBlocked,omitempty"`
 	ReturnedAt    string                    `json:"returnedAt,omitempty"`
+	// Refusal is the Agent's error for a create it refused for good (a delivery closed as not
+	// sent whose messages went to held), absent for any other delivery.
+	Refusal *store.DeliveryRefusal `json:"refusal,omitempty"`
 }
 
 // memoDeferDTO is a delivery's hand-back request: the session's reason, the time it asked to wait
@@ -223,6 +226,7 @@ func memoDeliveryToDTOAt(d store.MemoDelivery, now time.Time) memoDeliveryDTO {
 	}
 	out.ReturnBlocked, out.ReturnedAt = store.ParseReturnBlocked(d.ReturnBlocked), d.ReturnedAt
 	out.Retire = d.RetireResult
+	out.Refusal = store.ParseDeliveryRefusal(d.Refusal)
 	if d.RetirePending || (d.State == store.DeliveryClosed && d.Outcome == store.DeliveryClean && d.Reported && d.RetireResult == "") {
 		out.Retire = "pending"
 	}
@@ -2906,6 +2910,52 @@ func (r *memoQueueRunner) closeNotSent(ctx context.Context, d store.MemoDelivery
 	}
 }
 
+// memoHeldCreateRefused is memo.held_reason's reason for a message whose run the Agent refused to
+// create for good (closeRefused).
+const memoHeldCreateRefused = "create_refused"
+
+// memoRefusalMessageMax bounds the Agent's error message kept with a refusal.
+const memoRefusalMessageMax = 300
+
+// lastingCreateRefusal reads a create the Agent refused under the delivery's own key: a 400 is the
+// request itself (a model the agent kind does not offer, a bad title or body), and the same request
+// is refused the same way every time it is sent. Nil for any other status: a 409, a 404 for a space
+// or a 503 may pass on the next try, and keep today's retry under the back-off.
+func lastingCreateRefusal(status int, body []byte) *store.DeliveryRefusal {
+	if status != http.StatusBadRequest {
+		return nil
+	}
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	code := strings.TrimSpace(e.Error.Code)
+	if code == "" {
+		code = "bad_request"
+	}
+	return &store.DeliveryRefusal{Status: status, Code: clipRunes(code, memoHeldDetailFieldN),
+		Message: clipRunes(strings.TrimSpace(e.Error.Message), memoRefusalMessageMax)}
+}
+
+// closeRefused closes a delivery whose create the Agent refused for good. Its messages go to held
+// with the Agent's reason, for the member to change and approve again: returned to pending they
+// would be claimed and refused again, and the not-sent back-off would stop every other message of
+// the queue behind them. The delivery keeps the refusal, which also keeps it out of that back-off.
+func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery, ref store.DeliveryRefusal) {
+	raw, _ := json.Marshal(ref)
+	held, _ := json.Marshal(memoafter.HeldReason{Reason: memoHeldCreateRefused, At: store.DeliveryTS(time.Now()),
+		Code: ref.Code, Message: ref.Message})
+	if _, err := memoDeliveryMove(ctx, r.mgr.store, d, store.DeliverySending, store.DeliveryClosed, "", store.DeliveryNotSent,
+		func(tx store.MemoTxOps, _ string) error {
+			return tx.RefuseDeliveryMessages(d.ID, string(raw), string(held))
+		}); err != nil {
+		log.Printf("memo queue: delivery %s: close as refused: %v", d.ID, err)
+	}
+}
+
 // closeUnknown closes a delivery whose create may or may not have happened and whose session
 // cannot be found: its messages become unconfirmed, shown to the person and never fired again
 // by themselves. A duplicate would do the work twice.
@@ -3073,6 +3123,10 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 		r.open(ctx, d, sessionNameOf(body))
 	case outcome == "refused" && (status < 200 || status >= 300):
 		log.Printf("memo queue: delivery %s: the Agent refused the create (%d %s)", d.ID, status, strings.TrimSpace(string(body)))
+		if ref := lastingCreateRefusal(status, body); ref != nil {
+			r.closeRefused(ctx, d, *ref)
+			return
+		}
 		r.closeNotSent(ctx, d, store.DeliverySending)
 	default:
 		// An answer that does not carry the create's outcome: the Agent's own refusal of the

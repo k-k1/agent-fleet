@@ -151,6 +151,9 @@ type fakeQueueAgent struct {
 	// body before the key (400, no headers), "refuse" refuses it (503, outcome refused),
 	// "noreserve" has no reserve route (an older Agent).
 	createMode string
+	// badModel, when set, is a model the Agent refuses under the create's own key with 400
+	// bad_model, as sessionx resolveLiveCatalogModel does for a model the kind does not offer.
+	badModel string
 	// abandonOverride, when set, is answered to every abandon instead of the record's state.
 	abandonOverride func(w http.ResponseWriter, key string)
 	// sessionsDown makes GET /sessions fail, and sessionsFailNext that many of the next ones.
@@ -599,6 +602,15 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(createKeyHeader, key)
 			w.Header().Set(createOutcomeHeader, "refused")
 			agentErr(w, http.StatusNotFound, "space_not_found")
+			return
+		}
+		if m, _ := body["model"].(string); a.badModel != "" && m == a.badModel {
+			a.keys[key] = "refused"
+			w.Header().Set(createKeyHeader, key)
+			w.Header().Set(createOutcomeHeader, "refused")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"bad_model","message":"unknown model `+m+` for codex"}}`)
 			return
 		}
 		if a.keys[key] == "abandoned" || a.createMode == "refuse" {

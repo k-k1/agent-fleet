@@ -14,7 +14,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import type { MemoDelivery } from "../../types/memo.ts";
 import { memoQueueDeliveries } from "./api.ts";
 import { canEndRun, confirmEndRun, refocusAfterEnd } from "./runEnd.ts";
-import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries } from "./queues.ts";
+import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries, refusalText } from "./queues.ts";
 
 const POLL_MS = 30000;
 const SHOWN = 5;
@@ -108,11 +108,13 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
         const openable = !!d.session;
         const open = () => openSessionChat(d.session);
         const deferred = deferWords(d);
+        const refused = d.refusal ? tr("memo.d_refused", { why: refusalText(d.refusal.code, d.refusal.message) }) : "";
         const tip = [
           openable ? tr("memo.d_open_session", { name: d.session }) : "",
           turn ? tr(turn) : "",
           answer ? tr(answer.key) + (answer.head ? ": " + answer.head : "") : "",
           deferred && d.defer ? tr(deferred) + ": " + d.defer.reason : "",
+          refused,
         ]
           .filter(Boolean)
           .join(" · ");
@@ -143,6 +145,11 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
             <span className="memo-run-time">{fmtDateTime(d.createdAt)}</span>
             <span className="memo-d-tag">{tr(d.auto ? "memo.d_auto_short" : "memo.d_manual_short")}</span>
             {why && <span className="memo-run-held" title={heldText}>{heldText}</span>}
+            {refused && (
+              <span className="memo-run-held memo-run-refused" title={refused}>
+                {refused}
+              </span>
+            )}
             {canEndRun(d) && (
               <button
                 type="button"
