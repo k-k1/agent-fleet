@@ -27,7 +27,7 @@
   justify-content: start;
   padding: 8px 0;
   font-family: var(--viewer-font, var(--mono));
-  font-size: var(--viewer-size, 12px);
+  font-size: var(--viewer-size, var(--fs-12));
   line-height: 1.55;
   tab-size: var(--viewer-tab, 4);
   /* read-only caret browsing: contentEditable gives a real caret for keyboard reading

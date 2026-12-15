@@ -234,11 +234,22 @@ describe("font-size tokens across the stylesheets (#4785)", () => {
     const defined = new Set([...rule(ui, ":root").matchAll(/(--fs-[\w-]+):/g)].map((m) => m[1]!));
     expect(used.filter((t) => !defined.has(t))).toEqual([]);
   });
-  // pdf:check and doc:check load viewer.css without ui.css, so a token there is undefined and the
-  // whole declaration drops (for the `font:` shorthand, the family with it).
-  it("keeps tokens out of the viewer sheets", () => {
-    const viewer = sheets.filter(([f]) => f.startsWith("features/viewer/"));
-    expect(viewer.length).toBeGreaterThan(10);
-    expect(viewer.filter(([, css]) => css.includes("var(--fs-")).map(([f]) => f)).toEqual([]);
+  // A literal that has a token is rejected wherever it sits in the value, so a `font:` shorthand
+  // and a var() fallback count too.
+  const literals = (css: string) =>
+    [...css.matchAll(/(?<![-\w])font(?:-size)?\s*:[^;{}]*/gi)]
+      .map((m) => m[0].trim())
+      // In the shorthand, what follows "/" is the line height, not a size.
+      .filter((d) => {
+        const sizes = /^font\s*:/i.test(d) ? d.replace(/\/\s*(?:[\w-]*\((?:[^()]|\([^()]*\))*\)|[\w.%]+)/g, "") : d;
+        return /(?<![\w.])1[0-3](?:\.0+)?px/i.test(sizes);
+      });
+  it("has no 10-13px font-size literal in any sheet", () => {
+    // Positive and negative controls: an empty result must not come from a matcher that sees nothing.
+    expect(literals("a{font-size:12px} b{ font: 11px/1.4 var(--mono) } c{font-size: var(--x, 13px)}").length).toBe(3);
+    expect(literals("a{font-size: 12.5px} b{font-size: 110px} c{font-size: 9px} d{--fs-10: 10px}")).toEqual([]);
+    expect(literals("a{font: 14px/12px var(--mono)} b{font: var(--fs-12) / var(--lh, 12px) var(--mono)} c{font: 9px/calc(10px + 2px) x}")).toEqual([]);
+    expect(literals("a{font: var(--x, 12px)/1.4 var(--mono)} b{font: 700 13px/12px x}").length).toBe(2);
+    expect(sheets.flatMap(([f, css]) => literals(css).map((d) => `${f}: ${d}`))).toEqual([]);
   });
 });

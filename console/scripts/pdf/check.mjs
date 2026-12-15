@@ -249,11 +249,14 @@ async function bundle() {
   fs.writeFileSync(
     path.join(www, "index.html"),
     `<!doctype html><meta charset="utf-8"><title>pdfcheck</title>
+     <link rel="stylesheet" href="/ui.css">
      <link rel="stylesheet" href="/viewer.css">
      <style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}
        body{background:#1e1e1e;--border:#444;--bar:#252526;--fg:#ddd;--muted:#999;--mono:monospace}</style>
      <div id="root"></div><script type="module" src="/app.js"></script>`,
   );
+  // ui.css defines the --fs-* tokens the viewer sheets use; the app imports it before viewer.css too.
+  fs.copyFileSync(path.join(CONSOLE, "src/ui/ui.css"), path.join(www, "ui.css"));
   fs.copyFileSync(path.join(CONSOLE, "src/features/viewer/viewer.css"), path.join(www, "viewer.css"));
   fs.cpSync(path.join(CONSOLE, "src/features/viewer/parts"), path.join(www, "parts"), { recursive: true, filter: (src) => !src.endsWith(".tsx") && !src.endsWith(".ts") }); // viewer.css is an index of @import only (without parts the shot comes out unstyled)
 }
@@ -297,6 +300,9 @@ try {
   // computed style that differs from the default, so this does not depend on looking at it.
   const styled = await b.evaluate("getComputedStyle(document.querySelector('.pdfview')).display");
   check(styled === "flex", "the parts of viewer.css apply", `.pdfview display=${styled}`);
+  // Without the token sheet every var(--fs-*) declaration drops and the other checks stay green.
+  const fs12 = await b.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fs-12').trim()");
+  check(fs12 === "12px", "the font-size tokens resolve", `--fs-12=${fs12 || "(undefined)"}`);
 
   // 2. The first page really shows a picture (share of non-white pixels).
   // Do not raise the lower bound (0.001): the value moves with the moment it is measured, since
