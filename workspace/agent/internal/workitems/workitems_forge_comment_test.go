@@ -15,7 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 )
 
-type forgeHit struct{ method, path, body string }
+type forgeHit struct{ method, path, body, query string }
 
 // forgeServer answers every request of the connection at host with answer, and records them.
 func forgeServer(t *testing.T, kind, host, base, fingerprint string, answer func(w http.ResponseWriter, h forgeHit)) func() []forgeHit {
@@ -24,7 +24,7 @@ func forgeServer(t *testing.T, kind, host, base, fingerprint string, answer func
 	var hits []forgeHit
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		h := forgeHit{r.Method, r.URL.EscapedPath(), string(b)}
+		h := forgeHit{r.Method, r.URL.EscapedPath(), string(b), r.URL.RawQuery}
 		mu.Lock()
 		hits = append(hits, h)
 		mu.Unlock()

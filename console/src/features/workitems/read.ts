@@ -375,7 +375,24 @@ export function readMergeResult(res: unknown): MergeResult {
   return { ok: false, code, message };
 }
 
-/** GitHub's three methods, then Bitbucket Cloud's six strategies ("squash" is shared). */
+// The Agent's own 5xx answers that say nothing was merged (a lost merge is "merge_unknown").
+const REFUSED_5XX = ["provider_error", "store_failed"];
+
+/** The body of a GitLab or Gitea / Forgejo merge for readMergeResult, replaced by "merge_unknown"
+ * when something on the way answered instead of the Agent: the merge may have been made, and "could
+ * not merge" would invite a second one. */
+export function forgeMergeAnswer(status: number, res: unknown): unknown {
+  const { ok, code } = readMergeResult(res);
+  const accepted = ok || code === "merge_pending";
+  const known =
+    status >= 200 && status < 300
+      ? accepted
+      : !accepted && ((status >= 400 && status < 500) || (status >= 500 && REFUSED_5XX.includes(code)));
+  return known ? res : { error: { code: "merge_unknown", message: "" } };
+}
+
+/** GitHub's three methods, then Bitbucket Cloud's six strategies ("squash" is shared). GitLab and
+ * Gitea / Forgejo answer in the same words. */
 export const MERGE_METHODS: readonly string[] = [
   "merge", "squash", "rebase",
   "merge_commit", "fast_forward", "squash_fast_forward", "rebase_fast_forward", "rebase_merge",
@@ -384,6 +401,9 @@ export const MERGE_METHODS: readonly string[] = [
 /** `mergeable_state` values GitHub accepts a merge for, and that are also green: `unstable` (a
  * non-required check is failing) would be accepted too but is deliberately not offered. */
 const MERGEABLE_STATES = ["clean", "has_hooks"];
+
+/** The trackers whose pull / merge requests are merged from the panel: every one that has them. */
+export const MERGE_PROVIDERS: readonly string[] = ["github", "bitbucket", "gitlab", "gitea"];
 
 export interface MergeGate {
   /** Draw the Merge button at all. False for issues, a merged or closed pull request, a
@@ -414,10 +434,10 @@ const MERGE_WHY: Record<string, MergeWhyKey> = {
 };
 
 /** Whether, and how, the detail modal offers Merge. Pure so the rule is tested on its own: the
- * button is a write against GitHub, and "when in doubt, do not draw it" is the whole policy. */
+ * button is a write against the tracker, and "when in doubt, do not draw it" is the whole policy. */
 export function mergeGate(d: WorkItemDetail | null): MergeGate {
   const none: MergeGate = { show: false, enabled: false, whyKey: "" };
-  if (!d || (d.provider !== "github" && d.provider !== "bitbucket") || d.kind !== "pr") return none;
+  if (!d || !MERGE_PROVIDERS.includes(d.provider) || d.kind !== "pr") return none;
   if (d.merged || d.state === "done") return none;
   if (!d.canMerge || !d.headSha || d.mergeMethods.length === 0) return none;
   if (d.draft) return { show: true, enabled: false, whyKey: "wi.merge_why_draft" };
@@ -443,11 +463,15 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
 /** Whether GitHub is still computing this pull request's mergeability, so the panel should read
  * it again by itself. GitHub answers `mergeable: null` / `mergeable_state: "unknown"` for a few
  * seconds after the base moves (another pull request merged into it) and only starts computing on
- * that read, so a panel that reads once stays on "cannot tell" until it is reopened. Never for
- * Bitbucket: it never answers, and polling it would only spend calls. */
+ * that read, so a panel that reads once stays on "cannot tell" until it is reopened. GitLab checks
+ * the same way and says so in its state alone (its `mergeable` stays unknown for other reasons).
+ * Never for Bitbucket and Gitea / Forgejo: the first never answers, the second does not tell checking
+ * from a conflict, and polling them would only spend calls. */
 export function mergePending(d: WorkItemDetail | null): boolean {
-  if (!d || d.provider !== "github" || d.kind !== "pr") return false;
+  if (!d || d.kind !== "pr") return false;
   if (d.merged || d.state === "done" || d.draft) return false;
+  if (d.provider === "gitlab") return d.mergeableState === "unknown";
+  if (d.provider !== "github") return false;
   return d.mergeable === "unknown" || d.mergeableState === "unknown";
 }
 
@@ -459,10 +483,10 @@ export const MERGE_RECHECK_DELAYS_MS: readonly number[] = [2000, 3000, 5000, 800
 /** Whether the head commit's checks are still running on an open pull request, so the panel
  * should read it again by itself: without that its "latest state" falls behind the watch bar
  * within a minute while CI runs. Never for a closed or merged pull request (its checks are
- * final) and never for an issue. Unlike `mergePending` this covers Bitbucket too: its pipelines
- * report a pending state that does change. */
+ * final) and never for an issue. Unlike `mergePending` this covers every provider: their pipelines
+ * and statuses report a pending state that does change. */
 export function checksPending(d: WorkItemDetail | null): boolean {
-  if (!d || d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket")) return false;
+  if (!d || d.kind !== "pr" || !MERGE_PROVIDERS.includes(d.provider)) return false;
   if (d.merged || d.state === "done") return false;
   return d.checks.state === "pending";
 }

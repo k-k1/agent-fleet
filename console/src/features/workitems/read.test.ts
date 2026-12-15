@@ -12,6 +12,7 @@ import {
   detailStateLabel,
   checksTone,
   dedupeWorkItems,
+  forgeMergeAnswer,
   matchWorkItem,
   mergeGate,
   checksPending,
@@ -893,6 +894,15 @@ describe("mergeGate", () => {
     expect(mergeGate(pr({ provider: "bitbucket", mergeMethods: ["merge_commit"], mergeableState: "dirty" })).whyKey).toBe("wi.merge_why_dirty");
   });
 
+  it.each(["gitlab", "gitea"])("offers Merge on a %s request on the same terms as GitHub", (provider) => {
+    expect(mergeGate(pr({ provider, mergeMethods: ["fast_forward"] })).enabled).toBe(true);
+    expect(mergeGate(pr({ provider, canMerge: false })).show).toBe(false);
+    expect(mergeGate(pr({ provider, mergeableState: "not_mergeable" })).whyKey).toBe("wi.merge_why_other");
+    expect(mergeGate(pr({ provider, mergeableState: "unstable", checks: { state: "failure", total: 1, failed: 1, pending: 0 } })).whyKey).toBe(
+      "wi.merge_why_unstable",
+    );
+  });
+
   it("draws nothing without the Agent's word, a head SHA or an allowed method", () => {
     expect(mergeGate(pr({ canMerge: false })).show).toBe(false);
     expect(mergeGate(pr({ canMerge: "true" })).show).toBe(false); // only a literal true
@@ -928,8 +938,16 @@ describe("mergePending", () => {
     expect(mergePending(pr({ mergeable: "clean", mergeableState: "blocked" }))).toBe(false);
   });
 
+  it("holds for GitLab only while its state says it is checking", () => {
+    expect(mergePending(pr({ provider: "gitlab" }))).toBe(true);
+    // Not approved: `mergeable` stays unknown, and reading again would not change it.
+    expect(mergePending(pr({ provider: "gitlab", mergeableState: "blocked" }))).toBe(false);
+    expect(mergePending(pr({ provider: "gitlab", mergeableState: "" }))).toBe(false);
+  });
+
   it("never polls for Bitbucket, an issue, a draft or a finished pull request", () => {
     expect(mergePending(null)).toBe(false);
+    expect(mergePending(pr({ provider: "gitea" }))).toBe(false);
     expect(mergePending(pr({ provider: "bitbucket" }))).toBe(false);
     expect(mergePending(pr({ kind: "issue" }))).toBe(false);
     expect(mergePending(pr({ draft: true }))).toBe(false);
@@ -965,9 +983,10 @@ describe("checksPending", () => {
       ...over,
     }).detail;
 
-  it("holds while the checks run, for GitHub and Bitbucket", () => {
+  it("holds while the checks run, whatever the tracker", () => {
     expect(checksPending(pr())).toBe(true);
-    expect(checksPending(pr({ provider: "bitbucket" }))).toBe(true);
+    for (const provider of ["bitbucket", "gitlab", "gitea"]) expect(checksPending(pr({ provider })), provider).toBe(true);
+    expect(checksPending(pr({ provider: "jira" }))).toBe(false);
     expect(checksPending(pr({ draft: true }))).toBe(true);
   });
 
@@ -1024,6 +1043,29 @@ describe("stateBadge for a forge issue", () => {
     for (const provider of ["gitlab", "gitea"]) {
       const d = { kind: "issue", state: "done", merged: false, draft: false, stateReason: "", provider };
       expect(stateBadge({ kind: "issue", state: "done", provider }, d)).toEqual({ tone: "grey", icon: "issue-closed" });
+    }
+  });
+});
+
+describe("forgeMergeAnswer", () => {
+  const err = (code: string) => ({ error: { code, message: "m" } });
+  const codeOf = (status: number, res: unknown) => readMergeResult(forgeMergeAnswer(status, res)).code;
+  it("passes on what the Agent or the Control Plane said", () => {
+    expect(readMergeResult(forgeMergeAnswer(200, { merged: true, sha: "" })).ok).toBe(true);
+    for (const [status, code] of [
+      [202, "merge_pending"], [409, "head_changed"], [409, "workspace_stopped"], [400, "bad_request"], [502, "provider_error"], [500, "store_failed"],
+    ] as const) {
+      expect(codeOf(status, err(code)), code).toBe(code);
+    }
+  });
+
+  it("is unknown when something on the way answered instead, or the answer broke off", () => {
+    for (const [status, res] of [
+      [502, err("merge_unknown")], [502, err("agent_unreachable")], [504, { error: "gateway timeout" }], [503, null],
+      [200, null], [200, {}], [200, "ok"], [502, { merged: true }],
+      [409, { merged: true }], [409, err("merge_pending")],
+    ] as const) {
+      expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
     }
   });
 });

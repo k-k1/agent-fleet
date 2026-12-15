@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 const workItemDetail = vi.fn();
 const workItemList = vi.fn();
+const workItemMerge = vi.fn();
 const onReport = vi.fn();
 let pushUp = false;
 vi.mock("../../core/push/events.ts", async (orig) => ({
@@ -16,6 +17,7 @@ vi.mock("./api.ts", async (orig) => ({
   ...(await orig<typeof import("./api.ts")>()),
   workItemDetail: (...a: unknown[]) => workItemDetail(...a),
   workItemList: (...a: unknown[]) => workItemList(...a),
+  workItemMerge: (...a: unknown[]) => workItemMerge(...a),
 }));
 
 const { WorkItemDetailModal } = await import("./WorkItemDetailModal.tsx");
@@ -254,7 +256,7 @@ describe("WorkItemDetailModal live read and the rail", () => {
   });
 });
 
-// #6296, #6297: a GitLab or Gitea / Forgejo item is read, linked and commented on only.
+// #6296, #6297: a GitLab or Gitea / Forgejo item is read, linked, commented on and merged.
 describe("WorkItemDetailModal for a forge item", () => {
   const forgeRef: WorkItem = {
     ...item,
@@ -349,16 +351,120 @@ describe("WorkItemDetailModal for a forge item", () => {
     expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
   });
 
-  it("calls a GitLab merge request a merge request and offers no Merge for an open one", async () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const mrRef: WorkItem = { ...forgeRef, kind: "pr", key: "git.example/grp/proj!12", url: "https://git.example/grp/proj/-/merge_requests/12" };
+  const mr = {
+    provider: "gitlab", key: mrRef.key, kind: "pr", title: "Fix", state: "open", mergeable: "clean", url: mrRef.url, baseBranch: "main",
+    headBranch: "fix", headSha: SHA, mergeableState: "clean", canMerge: true, mergeMethods: ["squash"], defaultMergeMethod: "squash",
+  };
+  const mergeButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button:not([aria-hidden])")].find((b) => b.textContent?.includes(t("wi.merge")));
+  const confirmMerge = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".confirm-actions button")].find((b) => b.textContent === t("wi.merge_confirm"))!;
+
+  it("calls a GitLab merge request a merge request and merges it with the page and the head it showed", async () => {
     workItemDetail.mockReset();
-    workItemDetail.mockResolvedValue({
-      provider: "gitlab", key: "git.example/grp/proj!12", kind: "pr", title: "Fix", state: "open", mergeable: "clean",
-      url: "https://git.example/grp/proj/-/merge_requests/12", canMerge: true, mergeMethods: ["merge"],
-    });
-    await render([], undefined, { ...forgeRef, kind: "pr", key: "git.example/grp/proj!12", url: "https://git.example/grp/proj/-/merge_requests/12" }, true);
+    workItemMerge.mockReset();
+    workItemDetail.mockResolvedValue(mr);
+    workItemMerge.mockResolvedValue({ merged: true, sha: "feedface" });
+    await render([], undefined, mrRef, true);
     expect(document.querySelector(".ui-modal h2, .ui-modal-head")?.textContent).toContain(t("wi.kind_mr"));
-    expect([...document.querySelectorAll(".ui-modal-foot button")].map((b) => b.textContent)).not.toContain(t("wi.merge"));
-    expect(document.querySelector(".ui-modal-foot .wi-dmergehold")).toBeNull();
+    await act(async () => mergeButton()!.click());
+    expect(workItemMerge).not.toHaveBeenCalled();
+    const dialog = confirmMerge().closest("[role=dialog], .confirm-overlay, .ui-modal")!;
+    expect(dialog.textContent).toContain(t("wi.merge_title_mr"));
+    expect(dialog.textContent).toContain(t("wi.merge_method_squash"));
+    expect(dialog.textContent).toContain(t("wi.merge_note_mr", { name: "GitLab", sha: SHA.slice(0, 7) }));
+    expect(dialog.querySelector(".wi-mclose")).toBeNull();
+    workItemDetail.mockResolvedValue({ ...mr, state: "done", merged: true });
+    await act(async () => confirmMerge().click());
+    expect(workItemMerge).toHaveBeenCalledTimes(1);
+    expect(workItemMerge).toHaveBeenCalledWith({ provider: "gitlab", key: mrRef.key, sha: SHA, method: "squash", url: mrRef.url, base: "main" });
+    expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_done"));
+    expect(mergeButton()).toBeUndefined();
+  });
+
+  it("says a GitLab merge request moved, and that nothing was merged", async () => {
+    workItemDetail.mockReset();
+    workItemMerge.mockReset();
+    workItemDetail.mockResolvedValue(mr);
+    workItemMerge.mockResolvedValue({ error: { code: "head_changed", message: "moved" } });
+    await render([], undefined, mrRef, true);
+    await act(async () => mergeButton()!.click());
+    await act(async () => confirmMerge().click());
+    expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_head_changed_mr"));
+  });
+
+  it("does not call a lost answer a failure, and takes the confirm away", async () => {
+    for (const lost of [() => Promise.resolve({ error: { code: "merge_unknown", message: "answered 502" } }), () => Promise.reject(new Error("cut"))]) {
+      workItemDetail.mockReset();
+      workItemMerge.mockReset();
+      workItemDetail.mockResolvedValue(mr);
+      workItemMerge.mockImplementation(lost);
+      await render([], undefined, { ...mrRef, id: String(lost) }, true);
+      await act(async () => mergeButton()!.click());
+      await act(async () => confirmMerge().click());
+      expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_unknown", { name: "GitLab" }));
+      expect(confirmMerge()).toBeUndefined();
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("keeps the dialog and says why when the forge refused", async () => {
+    workItemDetail.mockReset();
+    workItemMerge.mockReset();
+    workItemDetail.mockResolvedValue(mr);
+    workItemMerge.mockResolvedValue({ error: { code: "not_mergeable", message: "nope" } });
+    await render([], undefined, mrRef, true);
+    await act(async () => mergeButton()!.click());
+    await act(async () => confirmMerge().click());
+    expect(confirmMerge().closest("[role=dialog], .confirm-overlay, .ui-modal")!.textContent).toContain(t("wi.merge_failed", { message: "nope" }));
+  });
+
+  it("shows no other server's item when an automatic re-read finds the connection replaced", async () => {
+    vi.useFakeTimers();
+    try {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValueOnce({ ...mr, mergeableState: "unstable", checks: { state: "pending", total: 1, failed: 0, pending: 1 } });
+      workItemDetail.mockResolvedValue({ ...mr, title: "Not this one", url: "https://git.example/sub/grp/proj/-/merge_requests/12" });
+      await render([], undefined, mrRef, true);
+      expect(document.querySelector(".wi-dtitle")?.textContent).toBe("Fix");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+      expect(document.body.textContent).not.toContain("Not this one");
+      expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "GitLab" }));
+      expect(mergeButton()?.disabled ?? true).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers no Merge without the Agent's word, or on an answer whose page is not the item's", async () => {
+    for (const over of [{ canMerge: false }, { canMerge: undefined }, { url: "" }, { url: "https://git.example/grp/other/-/merge_requests/12" }]) {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValue({ ...mr, ...over });
+      await render([], undefined, { ...mrRef, id: JSON.stringify(over) }, true);
+      expect(document.querySelector(".wi-dtitle")?.textContent, JSON.stringify(over)).toBe("Fix");
+      expect(mergeButton(), JSON.stringify(over)).toBeUndefined();
+    }
+  });
+
+  it("offers a Gitea pull request's merge methods, and says why a red one cannot be merged", async () => {
+    const gitea: WorkItem = { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#6", url: "https://gitea.example/o/r/pulls/6", repo: "gitea.example/o/r" };
+    const pr = {
+      ...mr, provider: "gitea", key: gitea.key, url: gitea.url, mergeMethods: ["merge", "rebase_merge", "fast_forward"], defaultMergeMethod: "rebase_merge",
+    };
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue(pr);
+    await render([], undefined, gitea, true);
+    await act(async () => mergeButton()!.click());
+    const sel = document.querySelector<HTMLSelectElement>(".wi-dfacts select")!;
+    expect([...sel.options].map((o) => o.value)).toEqual(["merge", "rebase_merge", "fast_forward"]);
+    expect(sel.value).toBe("rebase_merge");
+    workItemDetail.mockResolvedValue({ ...pr, mergeableState: "unstable", checks: { state: "failure", total: 2, failed: 1, pending: 0 } });
+    await render([], undefined, { ...gitea, id: "red" }, true);
+    expect(mergeButton()!.disabled).toBe(true);
+    expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_why_unstable"));
   });
 
   it("waits for the read to tell a Gitea issue from a pull request", async () => {
@@ -372,6 +478,5 @@ describe("WorkItemDetailModal for a forge item", () => {
       answer({ provider: "gitea", key: "gitea.example/o/r#6", kind: "pr", title: "Add CI", state: "open", url: "https://gitea.example/o/r/pulls/6" }),
     );
     expect(document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://gitea.example/o/r/pulls/6");
-    expect(document.querySelector(".ui-modal-foot .wi-dmergehold")).toBeNull();
   });
 });

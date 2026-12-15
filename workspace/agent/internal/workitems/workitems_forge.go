@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
@@ -18,9 +19,9 @@ import (
 )
 
 // One GitLab or Gitea / Forgejo item, read for the panel a session row's link opens (#6296): the
-// same no-body field set as this file's siblings, no merge gate (Merge is never offered for a
-// forge), and nothing written to the CP's cache, which holds no forge rows. The one write, the
-// report-back comment, is in workitems_forge_comment.go.
+// same no-body field set as this file's siblings, and nothing written to the CP's cache, which holds
+// no forge rows. The two writes are in workitems_forge_comment.go (the report-back comment) and
+// workitems_forge_merge.go.
 // Every URL, the page included, is built from the connection's base URL: neither the key nor the
 // forge's answer names the server a request goes to.
 
@@ -54,10 +55,15 @@ func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*wor
 		return nil, err
 	}
 	// An item read through a redirect (a project that moved) can be another than the one a write to
-	// this key would reach, and do follows no redirect of a write: no comment is offered on it.
-	if !*f.redirected {
-		out.CanComment = f.canComment(ctx)
+	// this key would reach, and do follows no redirect of a write: neither is offered on it.
+	if *f.redirected {
+		out.CanMerge = false
+		return out, nil
 	}
+	canComment, canMerge := f.askScopes(ctx, out)
+	f.readMergeGate(ctx, out)
+	out.CanComment = canComment()
+	out.CanMerge = out.CanMerge && canMerge() && !*f.redirected
 	return out, nil
 }
 
@@ -112,6 +118,8 @@ type forgeReader struct {
 	fk       session.ForgeLinkKey
 	// redirected is set once any request of this reader was answered from another URL.
 	redirected *bool
+	// timeout replaces the connection's own for one call that may take longer (a merge).
+	timeout time.Duration
 }
 
 // page is the item's web page under the connection's base URL (see sessionx.forgeItemPage, which
@@ -142,6 +150,9 @@ func (f forgeReader) do(ctx context.Context, method, path string, payload []byte
 	// The connection's client follows a redirect within the same origin, which for a forge under a
 	// sub-path can be another application on that origin: the credential must not follow it there.
 	client := *f.c.Client
+	if f.timeout > 0 {
+		client.Timeout = f.timeout
+	}
 	api := strings.TrimRight(f.c.APIBase, "/") + "/"
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if !forgeInAPI(r.URL, api) {
@@ -276,6 +287,15 @@ type gitlabItem struct {
 	// Only "mergeable" says a merge would go through; every other value is a reason it would not
 	// yet, or GitLab still checking.
 	DetailedMergeStatus string `json:"detailed_merge_status"`
+	// SquashOnMerge is what a merge would do, the project's and the branch's rules applied; absent
+	// on an older GitLab, where Squash is the merge request's own option alone.
+	SquashOnMerge *bool `json:"squash_on_merge"`
+	Squash        bool  `json:"squash"`
+	User          struct {
+		CanMerge bool `json:"can_merge"` // this account, into the target branch
+	} `json:"user"`
+	// HeadPipeline is null when there is none, and absent for an account that may not see pipelines.
+	HeadPipeline json.RawMessage `json:"head_pipeline"`
 }
 
 func (f forgeReader) gitlabProject() string {
@@ -324,6 +344,12 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 		out.Mergeable = "conflict"
 	case it.DetailedMergeStatus == "mergeable":
 		out.Mergeable = "clean"
+	}
+	if out.State != "done" {
+		out.MergeableState = gitlabMergeState(it.DetailedMergeStatus) // the checks are added in readMergeGate
+		// "locked" is a merge GitLab is already making.
+		out.CanMerge = it.User.CanMerge && it.State == "opened"
+		out.gitlab = &it
 	}
 	f.fillGitLab(out, it)
 	return out, nil
@@ -376,8 +402,11 @@ type giteaItem struct {
 		SHA   string `json:"sha"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
+		Ref  string        `json:"ref"`
+		SHA  string        `json:"sha"` // the target branch's tip
+		Repo giteaBaseRepo `json:"repo"`
 	} `json:"base"`
+	MergeBase string `json:"merge_base"`
 }
 
 func (f forgeReader) giteaRepo() string {
@@ -427,6 +456,14 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 	// it is never read as one here.
 	if it.Mergeable && it.State == "open" {
 		out.Mergeable = "clean"
+	}
+	if out.State != "done" {
+		out.MergeableState = "not_mergeable"
+		if out.Mergeable == "clean" {
+			out.MergeableState = "clean" // until the checks are read (giteaMergeGate)
+		}
+		out.MergeMethods, out.DefaultMergeMethod = it.Base.Repo.methods(it.MergeBase != "" && it.MergeBase == it.Base.SHA)
+		out.CanMerge = !it.Base.Repo.Archived && len(out.MergeMethods) > 0
 	}
 	f.fillGitea(out, it)
 	return out, nil

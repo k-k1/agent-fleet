@@ -138,10 +138,11 @@ type workItemDetailOut struct {
 	// CanMerge is true only when the repository reports push access for the connection's user
 	// AND the token is a classic one whose scopes include what a merge needs. A token that does
 	// not report scopes is false unless it is a GitHub App user token that githubAppUserCanMerge
-	// positively shows to hold Contents: write; a fine-grained token cannot be read back.
+	// positively shows to hold Contents: write; a fine-grained token cannot be read back. GitLab and
+	// Gitea / Forgejo answer both for the account and the token (workitems_forge_merge.go).
 	CanMerge bool `json:"canMerge"`
 	// CanComment is set for a GitLab or Gitea / Forgejo item only, when the connection's token was
-	// read to hold the scope a comment needs (forgeReader.canComment). The other providers' rows
+	// read to hold the scope a comment needs (forgeReader.askScopes). The other providers' rows
 	// answer that themselves (workItemOut.CanComment).
 	CanComment bool `json:"canComment,omitempty"`
 	// CloseSourceBranch is a Bitbucket pull request's own "close source branch" setting, the
@@ -152,6 +153,8 @@ type workItemDetailOut struct {
 	// headCommitURL is the API link of a Bitbucket pull request's source commit, kept only to
 	// resolve the abbreviated head the payload carries into a full commit id.
 	headCommitURL string
+	// gitlab is an open GitLab merge request as answered, kept only for forgeReader.gitlabMergeGate.
+	gitlab *gitlabItem
 }
 
 // githubRepoMerge is what the Agent reads of a repository to decide whether Merge is offered. It
