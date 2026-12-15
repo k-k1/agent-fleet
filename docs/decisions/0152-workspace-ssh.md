@@ -84,3 +84,15 @@ A non-root `sshd -i` (OpenSSH 10.0p2, the version in the Workspace image's distr
 So configuration alone cannot give the combination this ADR names for VS Code socket mode: Unix socket forwarding allowed, generic TCP forwarding disabled. If a client needs the former, the endpoint has to filter channel types itself (an SSH server inside the Agent), or the preview has to accept TCP forwarding, which goes back to review. The reference run of 2026-12-12 had Unix socket forwarding enabled and TCP disabled, so its desktop results do not show that either client used a Unix socket forward.
 
 The reference host for the next run is in [`scripts/workspace-ssh-reference/`](../../scripts/workspace-ssh-reference/README.md).
+
+## Evidence (2026-12-15) — Windows OpenSSH and VS Code on the reference host
+
+A Windows client reached the reference host (Workspace image 0.56.0, `linux/amd64`, OpenSSH 10.0p2) through Systems Manager port forwarding. The client was `OpenSSH_for_Windows_9.5p2`.
+
+| Client | Server setting | Result | Channels | Concurrency |
+|---|---|---|---|---|
+| `ssh`, `sftp` | all forwarding refused | exec as UID 1000, exit status 7 returned, interactive shell, SFTP round trip | `session` only (`exec`, `pty-req`, `shell`, `sftp`) | one connection at a time, one session each |
+| VS Code Remote - SSH, socket mode | all forwarding refused | connection failed with `read ECONNRESET` | `direct-streamlocal@openssh.com` refused | 2 connections, one session each |
+| VS Code Remote - SSH, socket mode | `AllowTcpForwarding local` | opened the project, edited, ran the test (exit 0), reconnected | `session` (`exec`), `direct-streamlocal@openssh.com`; no `direct-tcpip` | 2 connections, one session each |
+
+So VS Code socket mode requires client-side Unix socket forwarding, and in this run it asked for no TCP forwarding. With stock sshd, serving it means also accepting TCP forwarding; serving it without TCP forwarding means the endpoint filters channel types itself. The remote server took 561 MB under `~/.vscode-server`, and no SFTP or `scp` transfer appeared in the log, so the host fetched it over its own outbound connection.

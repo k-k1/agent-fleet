@@ -84,3 +84,15 @@ root でない `sshd -i`（OpenSSH 10.0p2。Workspace イメージのディス�
 したがって、この ADR が VS Code のソケットモード向けに挙げた「Unix ソケット転送は許可し、汎用の TCP 転送は無効」という組み合わせは、設定だけでは作れない。クライアントが前者を必要とするなら、接続先がチャネル種別を自分で絞る（Agent に組み込む SSH サーバー）か、プレビューで TCP 転送を受け入れる（これはレビューに戻す）。2026-12-12 の参照ホストの実行は Unix ソケット転送が有効・TCP 転送が無効だったので、そのときのデスクトップアプリの結果は、どちらかが Unix ソケット転送を使ったことを示さない。
 
 次の実行に使う参照ホストは [`scripts/workspace-ssh-reference/`](../../scripts/workspace-ssh-reference/README.md) にある。
+
+## 検証結果（2026-12-15）— 参照ホストでの Windows OpenSSH と VS Code
+
+Windows クライアントから、Systems Manager のポート転送を通して参照ホスト（Workspace イメージ 0.56.0、`linux/amd64`、OpenSSH 10.0p2）に接続した。クライアントは `OpenSSH_for_Windows_9.5p2`。
+
+| クライアント | サーバー設定 | 結果 | チャネル | 同時接続 |
+|---|---|---|---|---|
+| `ssh`、`sftp` | 転送をすべて拒否 | UID 1000 で実行、終了コード 7 が返る、対話シェル、SFTP の往復 | `session` のみ（`exec`、`pty-req`、`shell`、`sftp`） | 同時に 1 接続、各 1 セッション |
+| VS Code Remote - SSH（ソケットモード） | 転送をすべて拒否 | `read ECONNRESET` で接続に失敗 | `direct-streamlocal@openssh.com` を拒否 | 2 接続、各 1 セッション |
+| VS Code Remote - SSH（ソケットモード） | `AllowTcpForwarding local` | プロジェクトを開き、編集し、テストを実行（exit 0）し、再接続できた | `session`（`exec`）、`direct-streamlocal@openssh.com`。`direct-tcpip` は無し | 2 接続、各 1 セッション |
+
+つまり VS Code のソケットモードはクライアントからの Unix ソケット転送を必要とし、この実行では TCP 転送を要求しなかった。素の sshd でこれに応えるには TCP 転送も受け入れることになる。TCP 転送なしで応えるには、接続先がチャネル種別を自分で絞る必要がある。リモート側のサーバーは `~/.vscode-server` に 561 MB を使った。ログに SFTP や `scp` の転送は無いので、ホストが自分の外向き通信で取得している。
