@@ -30,7 +30,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -407,8 +406,27 @@ func agentMemProposeScrubCands(paths map[string]string) []agentMemProposeScrubCa
 		}
 		*list = append(*list, agentMemProposeScrubCand{p, k.label})
 	}
-	sort.SliceStable(files, func(i, j int) bool { return len(files[i].s) > len(files[j].s) })
-	return append(files, dirs...)
+	return append(agentMemProposeLongerFirst(files), dirs...)
+}
+
+// agentMemProposeLongerFirst keeps the order given, except that a string goes ahead of any earlier
+// one it begins with: only strings that start at the same place compete, so a match that starts
+// elsewhere is replaced in the order it always was.
+func agentMemProposeLongerFirst(in []agentMemProposeScrubCand) []agentMemProposeScrubCand {
+	var out []agentMemProposeScrubCand
+	for _, c := range in {
+		at := len(out)
+		for i, e := range out {
+			if len(c.s) > len(e.s) && strings.HasPrefix(c.s, e.s) {
+				at = i
+				break
+			}
+		}
+		out = append(out, agentMemProposeScrubCand{})
+		copy(out[at+1:], out[at:])
+		out[at] = c
+	}
+	return out
 }
 
 // agentMemProposeScrub takes the local paths out of what the answer carries: the script a linked

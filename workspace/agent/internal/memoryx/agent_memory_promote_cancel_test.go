@@ -259,7 +259,7 @@ func TestAgentMemoryPromoteProposalScrubsARepointedHookLink(t *testing.T) {
 	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\necho \"before $(realpath \"$0\")\" >&2\nln -sfn '" + second + "' \"$0\"\n" +
+	script := "#!/bin/sh\necho \"before $(realpath \"$0\")\" >&2\nln -sfn '" + strings.ReplaceAll(second, "'", `'\''`) + "' \"$0\"\n" +
 		"echo \"after $(realpath \"$0\") via $(readlink \"$0\")\" >&2\nexit 1\n"
 	if err := os.WriteFile(first, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -340,6 +340,17 @@ func TestAgentMemoryProposeShowOutputScrubsEachCutTail(t *testing.T) {
 // Directories whose paths overlap are replaced in key order, as they always were; only the hook's
 // own files are replaced longest first.
 func TestAgentMemoryProposeScrubKeepsTheDirectoryOrder(t *testing.T) {
+	// The hook's files keep their key order too; only a path that begins another goes first. The
+	// target "/srv/private/opt/task" is replaced before the link text "/opt/task-tools/..." that
+	// starts inside it, as it always was; and at one start the longer path wins.
+	hook := map[string]string{"hook": "/srv/private/opt/task", "hooklink": "/opt/task-tools/current/pre-commit.sh"}
+	if got := agentMemProposeShowOutput(hook, nil, []byte("/srv/private/opt/task-tools/current/pre-commit.sh"), false, false); got != "<hook>-tools/current/pre-commit.sh" {
+		t.Errorf("files that start apart: %q", got)
+	}
+	same := map[string]string{"hook": "/opt/hooks/scan", "hook-after": "/opt/hooks/scan-v2"}
+	if got := agentMemProposeShowOutput(same, nil, []byte("/opt/hooks/scan-v2 /opt/hooks/scan"), false, false); got != "<hook> <hook>" {
+		t.Errorf("files that start together: %q", got)
+	}
 	// A line end is dropped before whole paths are matched, as it always was.
 	if got := agentMemProposeShowOutput(map[string]string{"hook": "/opt/hooks/scan\n"}, []byte("x /opt/hooks/scan\n"), nil, false, false); got != "x /opt/hooks/scan" {
 		t.Errorf("a candidate with a line end: %q", got)
@@ -358,7 +369,7 @@ func TestAgentMemoryPromoteProposalOutputExactlyAtTheBoundIsNotCut(t *testing.T)
 	clone, a, b := promoteRepo(t)
 	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
 	promoteConfirm(t, "release-steps", 1, a, b)
-	promoteSetHook(t, clone, "#!/bin/sh\ntmp=${PWD%/repo}\nhead -c $(( "+strconv.Itoa(agentMemProposeOutputMax)+" - ${#tmp} )) /dev/zero | tr '\\0' x\nprintf '%s' \"$tmp\"\nexit 1\n")
+	promoteSetHook(t, clone, "#!/bin/sh\ntmp=${PWD%/repo}\nn=$(printf '%s' \"$tmp\" | wc -c)\nhead -c $(( "+strconv.Itoa(agentMemProposeOutputMax)+" - n )) /dev/zero | tr '\\0' x\nprintf '%s' \"$tmp\"\nexit 1\n")
 	code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
 	if out := w.Scans.PreCommit.Output; code != http.StatusOK || !strings.HasSuffix(out, "x<tmp>") || strings.Contains(raw, "af-memory-promote") {
 		t.Errorf("%d %.100s ... %.300s", code, out, raw[max(0, len(raw)-300):])
