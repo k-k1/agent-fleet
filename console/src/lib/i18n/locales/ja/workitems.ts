@@ -26,6 +26,7 @@ export const workitems = {
   "wi.search_tracker": "トラッカーで「{q}」を探す",
   "wi.searching": "探しています…",
   "wi.search_head": "トラッカーで「{q}」に一致（一覧には保存されません）",
+  "wi.search_all_shown": "見つかった項目はすべて上の一覧に出ています",
   "wi.search_none": "トラッカーにも一致する項目はありません",
   "wi.search_failed": "トラッカーを探せませんでした",
   "wi.search_stopped": "トラッカーを探せるのはワークスペースの起動中だけです",

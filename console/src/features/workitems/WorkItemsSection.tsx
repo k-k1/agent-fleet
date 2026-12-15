@@ -292,8 +292,6 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
     const onScreen = new Set(matched.map(seenId));
     return remote.result.items.filter((i) => !onScreen.has(seenId(i)));
   }, [remote, q, matched]);
-  // With every query skipped nothing was asked, so "nothing matches" would be a guess.
-  const searched = remote ? (payload?.queries || []).some((x) => x.enabled && !remote.result.skipped.includes(x.id)) : false;
   const searchTracker = () => {
     if (!canSearch || remoteBusy || !payload?.running) return;
     const asked = q;
@@ -494,7 +492,11 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                   onOpenSession={openSession}
                 />
               ))}
-              {remoteRows.length === 0 && searched && remote.result.errors.length === 0 && (
+              {/* Nothing is claimed about the tracker when no query was asked or one failed. */}
+              {remoteRows.length === 0 && remote.result.items.length > 0 && (
+                <div className="pane-empty">{tr("wi.search_all_shown")}</div>
+              )}
+              {remote.result.items.length === 0 && remote.result.searched > 0 && remote.result.errors.length === 0 && (
                 <div className="pane-empty">{tr("wi.search_none")}</div>
               )}
               {remote.result.errors.map((e) => (

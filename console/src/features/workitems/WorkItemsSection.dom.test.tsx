@@ -838,17 +838,32 @@ describe("WorkItemsSection", () => {
     expect(remote).not.toContain(t("wi.search_none"));
   });
 
-  it("does not say nothing matches when every query was skipped", async () => {
+  it("says nothing matches only when a query was asked, whatever the saved queries are later", async () => {
     const forge = { ...query, id: "gl", provider: "gitlab", label: "My MRs", query: "gitlab.com merge_requests" };
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge, { ...query, id: "off", enabled: false }], sessions: [], fetchedAt: "", running: true });
-    workItemSearch.mockResolvedValue({ items: [], errors: [], skipped: ["gl"] });
+    const show = (...queries: object[]) =>
+      workItemList.mockResolvedValue({ items: jiraRows(41), queries, sessions: [], fetchedAt: "", running: true });
+    const remote = () => host.querySelector(".wi-remote")!.textContent;
+    show(forge);
+    workItemSearch.mockResolvedValue({ items: [], errors: [], skipped: ["gl"], searched: 0 });
     await render();
-    const remote = await searchFor("!99999");
-    expect(remote).toContain(t("wi.search_skipped", { labels: "My MRs" }));
-    expect(remote).not.toContain(t("wi.search_none"));
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge, query], sessions: [], fetchedAt: "", running: true });
+    expect(await searchFor("!99999")).toContain(t("wi.search_skipped", { labels: "My MRs" }));
+    expect(remote()).not.toContain(t("wi.search_none"));
+    // Another query enabled afterwards was not part of that search.
+    show(forge, query);
     await act(async () => useWorkItemStore.getState().refresh());
-    expect(host.querySelector(".wi-remote")!.textContent).toContain(t("wi.search_none"));
+    expect(remote()).not.toContain(t("wi.search_none"));
+    workItemSearch.mockResolvedValue({ items: [], errors: [], skipped: ["gl"], searched: 1 });
+    expect(await searchFor("zzz")).toContain(t("wi.search_none"));
+  });
+
+  it("says so when every found item is already on screen", async () => {
+    const listed = jiraRows(41);
+    workItemList.mockResolvedValue({ items: listed, queries: [{ ...query, matchTotal: 90 }], sessions: [], fetchedAt: "", running: true });
+    workItemSearch.mockResolvedValue({ items: [listed[0]], errors: [], skipped: [], searched: 1 });
+    await render();
+    const remote = await searchFor(listed[0].title);
+    expect(remote).toContain(t("wi.search_all_shown"));
+    expect(remote).not.toContain(t("wi.search_none"));
   });
 
   // #6297: a forge's key names its server by host only, so both rows have one key and kind.

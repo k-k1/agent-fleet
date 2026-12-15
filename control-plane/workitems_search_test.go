@@ -148,7 +148,27 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 	if !slices.Equal(out.Skipped, []string{"bb", "gl2"}) {
 		t.Errorf("skipped = %v, want [bb gl2]", out.Skipped)
 	}
+	if out.Searched != 4 {
+		t.Errorf("searched = %d, want 4", out.Searched)
+	}
 	if items, _ := env.st.ListWorkItems(ctx, env.mid); len(items) != 0 {
 		t.Errorf("the search wrote %d rows into the cache", len(items))
+	}
+}
+
+// With every query skipped the Agent is not asked, and the answer says so.
+func TestWorkItemSearchAllSkipped(t *testing.T) {
+	env := newWorkItemEnv(t, "running")
+	if err := env.st.CreateWorkItemQuery(context.Background(), store.WorkItemQuery{ID: "gl", MembershipID: env.mid,
+		Provider: "gitlab", Label: "gl", Query: "gitlab.com merge_requests?scope=all", Enabled: true, CreatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	w := searchReq(env, `{"q":"!12"}`)
+	var out workItemSearchWire
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if *env.hits != 0 || out.Searched != 0 || !slices.Equal(out.Skipped, []string{"gl"}) {
+		t.Errorf("hits=%d answer=%+v, want no call and gl skipped", *env.hits, out)
 	}
 }

@@ -30,6 +30,9 @@ type workItemSearchWire struct {
 	// narrowed from here (narrowWorkItemQuery).
 	Errors  []workItemSearchErr `json:"errors"`
 	Skipped []string            `json:"skipped"`
+	// Searched counts the queries the Agent was asked. At 0 an empty Items says nothing about the
+	// tracker.
+	Searched int `json:"searched"`
 }
 
 type workItemSearchErr struct {
@@ -87,6 +90,7 @@ func (a workItemsAPI) search(w http.ResponseWriter, r *http.Request, res *resolv
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
 		return
 	}
+	out.Searched = len(narrowed)
 	seen := map[string]bool{}
 	for _, q := range narrowed {
 		if msg := errs[q.ID]; msg != "" {

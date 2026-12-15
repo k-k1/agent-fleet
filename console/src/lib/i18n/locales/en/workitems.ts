@@ -28,6 +28,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.search_tracker": "Search the tracker for “{q}”",
   "wi.searching": "Searching…",
   "wi.search_head": "Matches for “{q}” in the tracker (not kept in the list)",
+  "wi.search_all_shown": "Everything found is already in the list above",
   "wi.search_none": "Nothing in the tracker matches either",
   "wi.search_failed": "Couldn't search the tracker",
   "wi.search_stopped": "The tracker can only be searched while the workspace is running",
