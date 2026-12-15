@@ -368,6 +368,11 @@ export const apiJSON = (path: string, method: string, body?: unknown, headers?: 
     body: JSON.stringify(body),
   });
 
+// apiJSONStatus is apiJSON for a caller that must tell the statuses apart whatever the body says:
+// api() marks a failure's status only inside an `error` object.
+export const apiJSONStatus = (path: string, method: string, body?: unknown): Promise<{ status: number; res: unknown }> =>
+  rawJSON(path, method, body).then(async (r) => ({ status: r.status, res: apiResult(r.status, r.statusText, await r.text()) }));
+
 // raw() returns the Response (not parsed) for callers that need r.ok / status.
 export const raw = (path: string, opts?: RequestInit): Promise<Response> => fetch(rel(path), opts);
 export const rawJSON = (path: string, method: string, body?: unknown): Promise<Response> =>

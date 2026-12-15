@@ -163,15 +163,18 @@ func (f forgeReader) commentPath(number int) string {
 	return f.giteaRepo() + "/issues/" + n + "/comments"
 }
 
-// gitlabQuickAction is a line GitLab would run as a quick action ("/close", "/merge", "/assign @x")
-// instead of posting it.
-var gitlabQuickAction = regexp.MustCompile(`(?m)^/([A-Za-z0-9_]+(?:\s|$))`)
+// gitlabSlashLine is the start of a line GitLab could run as a quick action ("/close", "/merge",
+// "/assign @x"): its slash, and with it an ASCII first path segment, which rules a command out.
+var gitlabSlashLine = regexp.MustCompile(`(?m)^/(?:[A-Za-z0-9_.-]+/)?`)
 
 // gitlabLiteralText makes every quick action line plain text: this comment changes no state, merges
 // nothing and assigns nobody (ADR 0061 decision 6), and a draft can hold text pasted from anywhere.
-// "\/" is a Markdown escape that renders as "/". Control characters go first: GitLab drops carriage
-// returns before it looks for line starts, and its Ruby takes a vertical tab for the space after a
-// command, which RE2 does not. A path with a second slash is not a command and is left alone.
+// "\/" is a Markdown escape that renders as "/". Carriage returns go first: GitLab drops them before
+// it looks for line starts.
+//
+// Every leading slash is escaped but that of a path ("/home/dev"), whatever follows it. Never match
+// the command instead: GitLab's Ruby folds case over Unicode, so a Kelvin sign (U+212A) is the k of
+// "/lock", and it takes more characters for the space after a command than RE2's \s.
 //
 // A command line inside a code block is escaped too, and shows the backslash there. GitLab would not
 // run that one, but telling it apart means parsing the Markdown exactly as GitLab does: a fence
@@ -185,7 +188,12 @@ func gitlabLiteralText(body string) string {
 		}
 		return r
 	}, body)
-	return gitlabQuickAction.ReplaceAllString(body, `\/$1`)
+	return gitlabSlashLine.ReplaceAllStringFunc(body, func(start string) string {
+		if start == "/" {
+			return `\/`
+		}
+		return start
+	})
 }
 
 // --- may this token comment? ----------------------------------------------------
@@ -220,6 +228,8 @@ func (f forgeReader) canComment(ctx context.Context) bool {
 		} else {
 			ok = f.giteaTokenComments(ctx)
 		}
+		// An answer from another URL can be about another token.
+		ok = ok && !*f.redirected
 		if ok && fp != "" {
 			forgeCommentScope.Store(fp, struct{}{})
 		}

@@ -7,10 +7,11 @@ import { createRoot, type Root } from "react-dom/client";
 vi.mock("../../core/api/client.ts", async (original) => ({
   ...(await original<typeof import("../../core/api/client.ts")>()),
   api: async () => ({ files: [] }),
-  apiJSON: async () => ({}),
 }));
-const workItemComment = vi.fn(async (_rec: unknown): Promise<unknown> => ({ url: "u" }));
-vi.mock("./api.ts", () => ({ workItemComment: (rec: unknown) => workItemComment(rec) }));
+// client.ts binds window.fetch when it loads, so the answers run through the real client.
+const fetchSpy = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response('{"url":"u"}'));
+window.fetch = fetchSpy as unknown as typeof window.fetch;
+const sent = () => fetchSpy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
 
 const { WorkItemReportModal } = await import("./WorkItemReportModal.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -84,34 +85,36 @@ describe("WorkItemReportModal — what is sent", () => {
   };
 
   it("names the page for a GitLab item, whose key does not say which server it is", async () => {
-    workItemComment.mockClear();
+    fetchSpy.mockClear();
     const url = "https://git.example/gitlab/grp/proj/-/issues/3";
     await render({ ...item(url), provider: "gitlab", key: "git.example/grp/proj#3" });
     await post();
-    expect(workItemComment.mock.calls).toEqual([[{ provider: "gitlab", key: "git.example/grp/proj#3", body: "done", url }]]);
+    expect(sent()).toEqual([{ provider: "gitlab", key: "git.example/grp/proj#3", body: "done", url }]);
   });
 
   it("sends a GitHub item as before", async () => {
-    workItemComment.mockClear();
+    fetchSpy.mockClear();
     await render(item("https://github.com/acme/web/issues/45"));
     await post();
-    expect(workItemComment.mock.calls).toEqual([[{ provider: "github", key: "acme/web#45", body: "done" }]]);
+    expect(sent()).toEqual([{ provider: "github", key: "acme/web#45", body: "done" }]);
   });
 
   it("keeps the draft and sends the reader to the page when the outcome is not known", async () => {
     const url = "https://git.example/grp/proj/-/issues/3";
     const unknown = t("wi.report_unknown");
-    const cases: [string, () => Promise<unknown>, string][] = [
-      ["the Agent's answer was lost", async () => ({ error: { code: "agent_unreachable", message: "EOF" } }), unknown],
-      ["a relay's own page", async () => ({ error: { code: "http_504", message: "" } }), unknown],
-      ["a relay's JSON", async () => ({ message: "Bad Gateway" }), unknown],
-      ["no body", async () => null, unknown],
+    const answered = (status: number, body: string) => async () => new Response(body, { status });
+    const cases: [string, () => Promise<Response>, string][] = [
+      ["the Agent's answer was lost", answered(502, '{"error":{"code":"agent_unreachable","message":"EOF"}}'), unknown],
+      ["a relay's own page", answered(504, "<html>"), unknown],
+      ["a relay's own code", answered(504, '{"error":{"code":"upstream_timeout","message":"late"}}'), unknown],
+      ["a relay's JSON with a url", answered(502, '{"message":"Bad Gateway","url":"https://proxy.example/help"}'), unknown],
+      ["no body", answered(200, ""), unknown],
       ["the connection broke", async () => Promise.reject(new TypeError("Failed to fetch")), unknown],
-      ["a refusal", async () => ({ error: { code: "provider_error", message: "GitLab refused the comment" } }), "GitLab refused the comment"],
+      ["a refusal", answered(502, '{"error":{"code":"provider_error","message":"GitLab refused the comment"}}'), "GitLab refused the comment"],
     ];
     for (const [name, answer, shown] of cases) {
       onClose.mockClear();
-      workItemComment.mockImplementationOnce(answer);
+      fetchSpy.mockImplementationOnce(answer);
       await render({ ...item(url), provider: "gitlab", key: "git.example/grp/proj#3" });
       await post();
       expect(document.body.textContent, name).toContain(shown);

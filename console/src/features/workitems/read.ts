@@ -93,8 +93,8 @@ export interface WorkItemSessionRef {
   role?: SessionWorkLinkRole;
   /** Last state seen when the item is a pull request (#3166). */
   state?: SessionWorkLink["state"];
-  /** The item's page as the link recorded it. Absent on a ledger row. */
-  url?: string;
+  /** The server of a GitLab or Gitea / Forgejo link (forgePageBase). Absent on a ledger row. */
+  server?: string;
 }
 
 export interface WorkItemPayload {
@@ -1063,7 +1063,8 @@ export function sessionsOnItem(
       createdAt: link.at || s.createdAt || "",
       role: knownRole(link.role) ?? undefined,
       state: link.state,
-      url: link.url,
+      // Read with the link's own key: its repository can be spelled in another case than this one.
+      server: forgePageBase(provider, link.key, link.url || ""),
     });
   }
   return out;
@@ -1076,7 +1077,7 @@ export function sessionsOnItem(
 export function reportSessions(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
   if (!isForgeProvider(item.provider)) return started;
   const base = forgePageBase(item.provider, item.key, item.url);
-  return base ? started.filter((s) => forgePageBase(item.provider, item.key, s.url || "") === base) : [];
+  return base ? started.filter((s) => s.server === base) : [];
 }
 
 /** The roles a person can give a link (#6060). `started` is a launch's record and `created` the

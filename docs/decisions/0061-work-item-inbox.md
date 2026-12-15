@@ -824,7 +824,8 @@ one send and no retry). Four things differ, because the forge is the member's ow
   for that connection; anything else counts as "no". An item already read waits for this check one second at most. An item
   read through a redirect (a moved project) gets no button, because neither forge redirects a write.
 - **GitLab quick actions are posted as text.** GitLab runs a line such as `/close` or `/merge` in a comment. The Agent
-  escapes the slash, so this path still changes no state. It does so inside a code block as well, where the backslash
+  escapes the slash that starts a line, unless it starts a path such as `/home/dev`, so this path still changes no state.
+  It does not match command names: GitLab folds case over Unicode, so `/lock` has more spellings than ASCII ones. It does so inside a code block as well, where the backslash
   shows: telling the two apart needs GitLab's own Markdown parser, and a fence judged wrong would close someone's item.
 - **Only sessions linked on that server are offered for the draft.** A link made under the host's previous connection can
   carry the same key, and its branch and file names must not go out to another server.

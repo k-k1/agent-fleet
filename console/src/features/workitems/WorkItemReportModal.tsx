@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { api, errText, type ApiError } from "../../core/api/client.ts";
+import { api, errText } from "../../core/api/client.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import type { SessionFile } from "../mirror/sessionFiles.ts";
 import { workItemComment } from "./api.ts";
@@ -25,15 +25,6 @@ import type { ResolvedSessionRef } from "./sessionRefs.ts";
 // "title · slug (branch)", or "slug (branch)" when the title is not known.
 const optionLabel = (s: WorkItemSessionRef, title: string) =>
   (title ? `${title} · ${s.sessionName}` : s.sessionName) + (s.branch ? ` (${s.branch})` : "");
-
-/** Whether an answer leaves open if the comment was posted: the link to the Agent broke, something
- * on the way answered instead of it, or the answer is neither its {url} nor an error. Posting again
- * then may duplicate the comment, so the draft is kept and the reader sent to the page. */
-function outcomeUnknown(res: { error?: ApiError | string; url?: unknown } | null | undefined): boolean {
-  if (!res?.error) return typeof res?.url !== "string";
-  const code = typeof res.error === "object" ? res.error.code || "" : "";
-  return code === "agent_unreachable" || /^http_5\d\d$/.test(code);
-}
 
 interface Props {
   item: WorkItem;
@@ -90,20 +81,17 @@ export function WorkItemReportModal({ item, sessions, sessionRef, onClose }: Pro
     if (!body.trim() || busy) return;
     setBusy(true);
     try {
-      const res = (await workItemComment({
+      const res = await workItemComment({
         provider: item.provider,
         key: item.key,
         body: body.trim(),
         ...(isForgeProvider(item.provider) ? { url: item.url } : {}),
-      })) as {
-        error?: ApiError | string;
-        url?: unknown;
-      };
-      if (outcomeUnknown(res)) {
+      });
+      if (res.outcome === "unknown") {
         toast(t("wi.report_unknown"), { kind: "warn", duration: 8000 });
         return;
       }
-      if (res.error) {
+      if (res.outcome === "refused") {
         toast(errText(res.error) || t("wi.report_failed"), { kind: "warn", duration: 8000 });
         return;
       }

@@ -1,6 +1,7 @@
 package workitems
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -191,16 +192,18 @@ func TestForgeCommentRefusals(t *testing.T) {
 // A comment must not close, merge or assign anything, whatever the draft holds.
 func TestGitLabCommentRunsNoQuickAction(t *testing.T) {
 	for in, want := range map[string]string{
-		"/close":                             `\/close`,
-		"done\n/close\n/merge\n/assign @x":   "done\n" + `\/close` + "\n" + `\/merge` + "\n" + `\/assign @x`,
-		"a\r\n/close\r\nb":                   "a\n" + `\/close` + "\nb",
-		"a\n\r/Close":                        "a\n\n" + `\/Close`,
-		"/label ~bug":                        `\/label ~bug`,
-		"a\n/close\v\nb":                     "a\n" + `\/close` + "\nb",
-		"a\n/close\f\n\x00/merge\n":          "a\n" + `\/close` + "\n" + `\/merge` + "\n",
-		"a\tb\n/close\tnow":                  "a\tb\n" + `\/close` + "\tnow",
-		"see /close and src/close\n - /x":    "see /close and src/close\n - /x",
-		"/home/dev/x.go changed\n/usr/bin/x": "/home/dev/x.go changed\n/usr/bin/x",
+		"/close":                               `\/close`,
+		"done\n/close\n/merge\n/assign @x":     "done\n" + `\/close` + "\n" + `\/merge` + "\n" + `\/assign @x`,
+		"a\r\n/close\r\nb":                     "a\n" + `\/close` + "\nb",
+		"a\n\r/Close":                          "a\n\n" + `\/Close`,
+		"/label ~bug":                          `\/label ~bug`,
+		"a\n/close\v\nb":                       "a\n" + `\/close` + "\nb",
+		"a\n/close\f\n\x00/merge\n":            "a\n" + `\/close` + "\n" + `\/merge` + "\n",
+		"a\tb\n/close\tnow":                    "a\tb\n" + `\/close` + "\tnow",
+		"a\n/loc\u212a\n/\u017fubscribe\u3000": "a\n" + `\/loc` + "\u212a\n" + `\/` + "\u017fubscribe\u3000",
+		"/close\u00a0/x\n/ x\n//x":             `\/close` + "\u00a0/x\n" + `\/ x` + "\n" + `\//x`,
+		"see /close and src/close\n - /x":      "see /close and src/close\n - /x",
+		"/home/dev/x.go changed\n/usr/bin/x":   "/home/dev/x.go changed\n/usr/bin/x",
 	} {
 		if got := gitlabLiteralText(in); got != want {
 			t.Errorf("gitlabLiteralText(%q) = %q, want %q", in, got, want)
@@ -294,14 +297,35 @@ func TestForgeDetailOffersNoCommentOnAMovedItem(t *testing.T) {
 	hits()
 }
 
-// A forge that stalls on the scope check does not hold back an item already read, and its late yes
-// counts for the next read.
+// The scope check's answer counts only from the URL asked: a redirect can end at another token's.
+func TestForgeDetailTrustsNoRedirectedScopeCheck(t *testing.T) {
+	forgeServer(t, "gitlab", "git.example", "https://git.example", "test:redirected-scope", func(w http.ResponseWriter, h forgeHit) {
+		switch h.path {
+		case "/api/personal_access_tokens/self":
+			w.Header().Set("Location", "/api/personal_access_tokens/7")
+			w.WriteHeader(http.StatusFound)
+		case "/api/personal_access_tokens/7":
+			_, _ = w.Write([]byte(`{"scopes":["api"]}`))
+		default:
+			_, _ = w.Write([]byte(`{"title":"t","state":"opened"}`))
+		}
+	})
+	for range 2 { // the second read would find a yes remembered
+		if code, out, raw := postForgeDetail(t, commentJSON("gitlab", "git.example/g/p#2", "", "")); code != http.StatusOK || out.Title != "t" || out.CanComment {
+			t.Fatalf("redirected scope check: %d %s", code, raw)
+		}
+	}
+}
+
+// A forge that stalls on the scope check does not hold back an item already read. That very check
+// goes on after the read's request is over, and its late yes counts for the next read.
 func TestForgeDetailDoesNotWaitForAStalledScopeCheck(t *testing.T) {
 	old := forgeScopeWait
 	t.Cleanup(func() { forgeScopeWait = old })
 	forgeScopeWait = 10 * time.Millisecond
+	const fp, body = "test:stalled", `{"provider":"gitlab","key":"git.example/g/p#2"}`
 	release := make(chan struct{})
-	forgeServer(t, "gitlab", "git.example", "https://git.example", "test:stalled", func(w http.ResponseWriter, h forgeHit) {
+	hits := forgeServer(t, "gitlab", "git.example", "https://git.example", fp, func(w http.ResponseWriter, h forgeHit) {
 		if h.path == "/api/personal_access_tokens/self" {
 			<-release
 			_, _ = w.Write([]byte(`{"scopes":["api"]}`))
@@ -309,22 +333,38 @@ func TestForgeDetailDoesNotWaitForAStalledScopeCheck(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"title":"t","state":"opened"}`))
 	})
+	t.Setenv("HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
 	began := time.Now()
-	code, out, raw := postForgeDetail(t, commentJSON("gitlab", "git.example/g/p#2", "", ""))
+	w := httptest.NewRecorder()
+	HandleWorkItemsDetail(w, httptest.NewRequestWithContext(ctx, "POST", "/work-items/detail", strings.NewReader(body)))
 	waited := time.Since(began)
+	cancel() // as the server does once the handler has returned
 	close(release)
 	if waited >= forgeScopeTimeout {
 		t.Errorf("the read waited %v for the scope check", waited)
 	}
-	if code != http.StatusOK || out.Title != "t" || out.CanComment {
-		t.Fatalf("stalled check: %d %s", code, raw)
+	if raw := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(raw, `"title":"t"`) || strings.Contains(raw, "canComment") {
+		t.Fatalf("stalled check: %d %s", w.Code, raw)
 	}
 	for deadline := time.Now().Add(forgeScopeTimeout); ; time.Sleep(5 * time.Millisecond) {
-		if _, out, _ := postForgeDetail(t, commentJSON("gitlab", "git.example/g/p#2", "", "")); out.CanComment {
-			return
+		if _, ok := forgeCommentScope.Load(fp); ok {
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the late yes was never remembered")
 		}
+	}
+	if code, out, raw := postForgeDetail(t, body); code != http.StatusOK || !out.CanComment {
+		t.Fatalf("next read: %d %s", code, raw)
+	}
+	checks := 0
+	for _, h := range hits() {
+		if h.path == "/api/personal_access_tokens/self" {
+			checks++
+		}
+	}
+	if checks != 1 {
+		t.Errorf("%d scope checks, want the first one's answer reused", checks)
 	}
 }
