@@ -773,21 +773,24 @@ func (c *createRun) resolveWorkingCopy() bool {
 					// Start at the branch's current tip, not a stale one. A review must hold origin's
 					// commit, and its branch's upstream can be another remote.
 					if c.req.BranchFromOrigin {
-						if err = gitx.FastForwardToCommit(dir, tip); err != nil {
-							left = c.undoWorktree()
-						}
+						err = gitx.FastForwardToCommit(dir, tip)
 					} else if remote, ref := gitx.UpstreamBranch(dir, base); forge && remote == "origin" {
 						// Like the origin, the upstream can be another one here than in the parent.
 						if ref != tipOf {
-							tip, err = gitx.FetchOriginBranch(dir, ref, func() error { return checkOrigin(dir, c.req.WorkItem) })
+							here := func() error { return checkOrigin(dir, c.req.WorkItem) }
+							if tip, err = gitx.FetchOriginBranch(dir, ref, here); err == nil {
+								err = here() // a fetch that failed has not asked
+							}
 						}
-						if err != nil {
-							left = c.undoWorktree()
-						} else {
+						if err == nil {
 							bringForward(dir, tip)
 						}
 					} else {
 						gitx.FastForwardWorktree(dir)
+						err = checkOrigin(dir, c.req.WorkItem) // the pull took its time
+					}
+					if err != nil {
+						left = c.undoWorktree()
 					}
 				}
 			}

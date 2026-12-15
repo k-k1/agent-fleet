@@ -447,6 +447,44 @@ func TestForgeLaunchReadsTheUpstreamInTheNewWorktree(t *testing.T) {
 	}
 }
 
+// The network is asked once more in the new worktree after its origin was checked: by a fetch that
+// fails, when the branch follows another one there, and by a pull from another remote. An origin that
+// changed meanwhile still refuses the launch.
+func TestForgeLaunchChecksTheOriginAfterTheLastFetch(t *testing.T) {
+	for _, remote := range []string{"origin", "fork"} {
+		t.Run("follows "+remote, func(t *testing.T) {
+			p, item, _ := forgeOriginProbe(t)
+			runIntegrationGit(t, p.repo, "branch", "topic", "main")
+			runIntegrationGit(t, p.repo, "config", "branch.topic.remote", remote)
+			runIntegrationGit(t, p.repo, "config", "branch.topic.merge", "refs/heads/topic")
+			if remote == "origin" {
+				// In the new worktree it follows a branch that the repository origin becomes does not have.
+				runIntegrationGit(t, p.repo, "push", "--quiet", "origin", "fork/topic:refs/heads/older")
+				inc := filepath.Join(p.home, "only-the-parent")
+				runIntegrationGit(t, p.repo, "config", "branch.topic.merge", "refs/heads/older")
+				runIntegrationGit(t, p.repo, "config", "--file", inc, "branch.topic.merge", "refs/heads/topic")
+				runIntegrationGit(t, p.repo, "config", "includeIf.gitdir:"+filepath.Join(p.repo, ".git")+".path", inc)
+			}
+			real, changed := originForge, false
+			originForge = func(dir string) *gitx.RepoForge {
+				at := real(dir)
+				if !changed && !sameDir(dir, p.repo) {
+					changed = true
+					runIntegrationGit(t, p.repo, "remote", "set-url", "origin", filepath.Join(p.home, "fork.git"))
+				}
+				return at
+			}
+			rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true, "branch": "topic", "work_item": item}, "")
+			if !changed || rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
+				t.Fatalf("create = %d %s, want origin_changed", rec.Code, rec.Body)
+			}
+			if _, head := probeHead(p, "topic"); head != "" {
+				t.Errorf("the refused launch left its worktree at %s", head)
+			}
+		})
+	}
+}
+
 // tea reads origin's URL as it is written. With a rewrite to another repository of the same server
 // it would show that one's item of the same number.
 func TestGiteaLaunchRefusesAnOriginOnlyGitRewrites(t *testing.T) {
