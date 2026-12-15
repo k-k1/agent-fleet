@@ -17,7 +17,7 @@ GitLab、Gitea、Forgejo のサーバーを接続しておくと、エージェ�
 
 - `glab` は **GitLab**の接続を、`tea` は **Gitea / Forgejo**の接続を使います。
 - コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの remote です。glab は `origin` を優先します。
-- tea は tea 自身が選ぶ remote を使います（`main`、`master`、`trunk` が追跡する remote、なければ `upstream`、なければ `origin`）。その remote が接続していないサーバーにあり、別の remote が接続先のサーバーにあるときは、tea は接続を使わずに動きます。`--remote` で remote を指定します。
+- tea は tea 自身が選ぶ remote を使います（`--remote` で指定したもの、なければ tea の設定のデフォルトの remote、なければ `main`、`master`、`trunk` が追跡する remote、なければ `upstream`、なければ `origin`）。remote の URL は git の `insteadOf` で書き換える前のものを読みます。その remote が接続していないサーバーにあり、別の remote が接続先のサーバーにあるときは、tea は接続を使わずに動きます。`--remote` で remote を指定します。
 - そうしたリポジトリの外では、その種類で接続している唯一のサーバーを使います。2 つ以上あるときは、リポジトリの中で実行するか、リポジトリを指定します。
 - トークンがほかのサーバーに送られることはありません。接続していないサーバーのリポジトリについてのコマンドは、トークンなしで実行されます。
 

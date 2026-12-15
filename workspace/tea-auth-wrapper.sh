@@ -47,19 +47,36 @@ fi
 
 # Words are the non-flag arguments; --remote names a git remote, --repo a local path or an
 # OWNER/NAME slug, --login one of the member's own logins. urfave/cli takes -f VAL, -f=VAL and
-# the long names with one dash or two. urfave/cli trims the spaces around every argument before
-# it reads it, so the scan reads a trimmed copy too; tea still gets the arguments as given.
+# the long names with one dash or two. urfave/cli trims every argument with Go's
+# strings.TrimSpace before it reads it as a flag or a word, so the scan reads a copy trimmed of
+# the same characters (unicode.IsSpace, as UTF-8 bytes so the locale does not matter: bash's
+# [[:space:]] leaves out U+00A0 and the rest). A value given as the next argument is taken as it
+# is, as urfave/cli takes it; tea always gets the arguments as given.
+ws=(' ' $'\t' $'\n' $'\v' $'\f' $'\r' $'\xc2\x85' $'\xc2\xa0' $'\xe1\x9a\x80'
+  $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85'
+  $'\xe2\x80\x86' $'\xe2\x80\x87' $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a'
+  $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80')
+trim() {
+  local s="$1" w more=1
+  while [ -n "$more" ]; do
+    more=""
+    for w in "${ws[@]}"; do
+      case "$s" in "$w"*) s="${s#"$w"}"; more=1 ;; esac
+      case "$s" in *"$w") s="${s%"$w"}"; more=1 ;; esac
+    done
+  done
+  printf '%s' "$s"
+}
 words=()
 repo=""
 remote=""
 want=""
 for raw in "$@"; do
-  a="${raw#"${raw%%[![:space:]]*}"}"
-  a="${a%"${a##*[![:space:]]}"}"
   case "$want" in
-    repo) repo="$a"; want=""; continue ;;
-    remote) remote="$a"; want=""; continue ;;
+    repo) repo="$raw"; want=""; continue ;;
+    remote) remote="$raw"; want=""; continue ;;
   esac
+  a="$(trim "$raw")"
   case "$a" in
     --) exec "$real" "$@" ;;
     -r | --repo | -repo) want=repo ;;

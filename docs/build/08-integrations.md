@@ -198,13 +198,17 @@ is about and exports the answer into the one exec'd process:
 - **Which server**: the repository the command names (glab `-R`, whose `HOST/…` form counts from
   three segments, as glab's does, and is matched by host only, as glab keeps the whole path; tea
   `--remote` or its preferences' default remote, or `--repo` as a local path, whose remotes
-  `--remote` then names), else the directory's remotes as `git remote -v` resolves them: glab
-  takes `origin` first; tea gets the remote tea 0.16 picks (the remote main / master / trunk
-  tracks, upstream, origin, else any, in which case all must agree), and nothing when that
-  remote is unconnected while another is on a connected forge, matched with the same rule as the session-row
-  chips (`forgeOriginMatchIn`, against one snapshot of the store read with a 30 s bound). With no
-  remote on a connected forge the only connection of the CLI's kind is used; with two, none. A
-  named repository on a host that is not such a connection gets nothing.
+  `--remote` then names), else the directory's remotes. glab reads them as `git remote -v`
+  resolves them and takes `origin` first. tea gets the remote tea 0.16 picks (the remote main /
+  master / trunk tracks, judged by their `remote` / `merge` keys only, then upstream, origin,
+  else any, in which case all must agree) with its raw URLs (`git config --get-all`, no
+  insteadOf, all of them on one forge), and nothing when that remote is unconnected while
+  another is on a connected forge. The tea wrapper trims arguments with Go's `unicode.IsSpace`
+  set, as urfave/cli does, and keeps a value given as the next argument untrimmed. URLs are
+  matched with the same rule as the session-row chips (`forgeOriginMatchIn`, against one
+  snapshot of the store read with a 30 s bound). With no remote on a connected forge the only
+  connection of the CLI's kind is used; with two, none. A named repository on a host that is
+  not such a connection gets nothing.
 - **glab**: `GITLAB_TOKEN`, `GITLAB_HOST=<host[:port]>` and always `GLAB_CONFIG_DIR`, a token-free
   `config.yml` under `AgentStateDir/forge-glab/<host>` that lists that host alone (plus
   `api_host: <host>/<path>` for a sub-path, which glab has no variable for). glab sends an

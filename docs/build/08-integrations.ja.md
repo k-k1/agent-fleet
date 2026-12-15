@@ -185,9 +185,12 @@ GitLab の接続（`glab`、gitlab-org/cli）と Gitea / Forgejo の接続（`te
 - **どのサーバーか**: コマンドが指定したリポジトリ（glab の `-R`。`HOST/…` 形式は glab と同じく 3 要素
   以上で数え、glab がパス全体をプロジェクトとして扱うのでホストだけ照合する。tea の `--remote` か設定の
   既定 remote、またはローカルパスの `--repo`。このとき `--remote` はそのディレクトリの remote）、なければ
-  `git remote -v` が解決したディレクトリの remote。glab は `origin` を優先する。tea には tea 0.16 が選ぶ
-  remote（main / master / trunk が追跡する remote、upstream、origin、なければ任意の 1 つで、そのときは
-  全部がそろう必要がある）を使い、その remote が未接続で別の remote が接続済み forge にあれば何も渡さない。照合はセッション行の
+  ディレクトリの remote。glab は `git remote -v` が解決したものを読み、`origin` を優先する。tea には tea 0.16 が選ぶ
+  remote（main / master / trunk が追跡する remote。判定は `remote` / `merge` キーだけ。次に upstream、
+  origin、なければ任意の 1 つで、そのときは全部がそろう必要がある）を、生の URL（`git config --get-all`。
+  insteadOf は適用しない。すべて 1 つの forge にそろうこと）で使い、その remote が未接続で別の remote が
+  接続済み forge にあれば何も渡さない。tea のラッパーは urfave/cli と同じく Go の `unicode.IsSpace` の
+  文字で引数の前後を除き、次の引数で渡された値は除かずに使う。照合はセッション行の
   チップと同じ規則（`forgeOriginMatchIn`）で、30 秒を上限に 1 回読んだストアのスナップショットに対して
   行う。接続済みの forge に remote がなければ、CLI の種類の接続が 1 つだけのときそれを使い、2 つ以上なら
   使わない。接続でないホストのリポジトリを指定したコマンドには何も渡さない。

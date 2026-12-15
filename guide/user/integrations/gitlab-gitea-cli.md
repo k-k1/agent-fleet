@@ -17,7 +17,7 @@ Connect the server in **⚙ Settings → "Git hosting"** ([Connect GitLab, Gitea
 
 - `glab` uses a **GitLab** connection, `tea` a **Gitea / Forgejo** connection.
 - The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's remotes. glab uses `origin` first.
-- tea uses the remote tea itself picks: the remote `main` (or `master`, `trunk`) tracks, else `upstream`, else `origin`. When that remote is on a server you have not connected while another remote is on a connected one, tea runs without the connection; name the remote with `--remote`.
+- tea uses the remote tea itself picks: the one `--remote` names, else the default remote in tea's own settings, else the remote `main` (or `master`, `trunk`) tracks, else `upstream`, else `origin`. It reads the remote's URL as written, without git's `insteadOf` rewriting. When that remote is on a server you have not connected while another remote is on a connected one, tea runs without the connection; name the remote with `--remote`.
 - Outside such a repository, the CLI uses your only connected server of its kind. With two or more, run it inside a repository or name one.
 - The token never goes to another server. A command about a repository on a server you have not connected runs without it.
 

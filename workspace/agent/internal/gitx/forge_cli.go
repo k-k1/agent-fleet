@@ -125,7 +125,8 @@ func ForgeCredGet(w io.Writer, args []string, dir string) {
 //   - glab: the repository's origin, else the one connected forge its other remotes are on.
 //     glab then works only with the remotes on that host (GITLAB_HOST), so another remote never
 //     receives the token.
-//   - tea: the remote tea itself picks (teaRemote), and only when it is on a connected forge.
+//   - tea: the remote tea itself picks (a named or preferred remote, else teaRemote), read as
+//     tea reads it (teaRemoteURLs), and only when its URLs are on one connected forge.
 //     tea takes the repository from that remote, so when it picks one on another server while a
 //     remote on a connected forge exists, an OWNER/NAME the member gives would be looked up on
 //     the wrong server: no target.
@@ -173,7 +174,21 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 		if st, err := os.Stat(repo); repo != "" && err == nil && st.IsDir() {
 			dir = repo
 		}
-		remotes := gitRemoteURLs(dir)
+		// tea reads the raw URLs (`git config --get-all`, no insteadOf) and takes the repository
+		// from the first one a login matches, so every URL of the remote is weighed.
+		remotes := teaRemoteURLs(dir)
+		on := func(urls []string) (string, bool, bool) { // host, of kind, unambiguous
+			hosts := map[string]bool{}
+			for _, u := range urls {
+				if h, ok := match(u); h != "" {
+					hosts[h] = ok
+				}
+			}
+			for h, ok := range hosts {
+				return h, ok, len(hosts) == 1
+			}
+			return "", false, true
+		}
 		named := remote != ""
 		if !named {
 			remote = teaDefaultRemote()
@@ -183,23 +198,30 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 			remote = teaRemote(dir, remotes)
 		}
 		if remote != "" {
-			u, ok := remotes[remote]
+			urls, ok := remotes[remote]
 			if !ok {
 				return "", false
 			}
-			if h, ok := match(u); h != "" || named {
+			h, ok, one := on(urls)
+			if !one {
+				return "", false
+			}
+			if h != "" || named {
 				return h, ok
 			}
-			for _, u := range remotes {
-				if h, _ := match(u); h != "" {
+			for _, urls := range remotes {
+				if h, _, _ := on(urls); h != "" {
 					return "", false
 				}
 			}
 		} else if len(remotes) > 1 {
 			// tea takes any one of them: only one server for every remote is certain.
 			hosts := map[string]bool{}
-			for _, u := range remotes {
-				h, ok := match(u)
+			for _, urls := range remotes {
+				h, ok, one := on(urls)
+				if !one {
+					return "", false
+				}
 				hosts[h] = ok
 			}
 			if len(hosts) > 1 {
@@ -248,9 +270,10 @@ func forgeOnlyConnection(kind string, conns map[string]secrets.GitEntry) (string
 
 // teaRemote is the remote tea 0.16 picks when none is named (modules/context/context_repo.go):
 // with one remote, that one; with more, the remote main, master or trunk tracks (the first of
-// them with a branch section decides, even with no remote set), else upstream, else origin.
-// "" means none of these: tea then takes any of them.
-func teaRemote(dir string, remotes map[string]string) string {
+// them with a remote or merge key decides, even with no remote set; tea reads only those two
+// keys, and the last of a repeated key), else upstream, else origin. "" means none of these: tea
+// then takes any of them.
+func teaRemote(dir string, remotes map[string][]string) string {
 	if len(remotes) == 1 {
 		for n := range remotes {
 			return n
@@ -259,17 +282,39 @@ func teaRemote(dir string, remotes map[string]string) string {
 	if len(remotes) < 2 {
 		return ""
 	}
-	for _, b := range []string{"main", "master", "trunk"} {
-		out, err := Run(dir, "config", "--get-regexp", `^branch\.`+b+`\.`)
-		if err != nil {
+	type branch struct{ remote string }
+	branches := map[string]*branch{}
+	out, _ := Run(dir, "config", "--get-regexp", `^branch\..*\.(remote|merge)$`)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || !strings.HasPrefix(key, "branch.") {
 			continue
 		}
-		for _, line := range strings.Split(out, "\n") {
-			if r, ok := strings.CutPrefix(line, "branch."+b+".remote "); ok && r != "" {
-				return r
-			}
+		name, field := strings.TrimPrefix(key, "branch."), ""
+		switch {
+		case strings.HasSuffix(name, ".remote"):
+			name, field = strings.TrimSuffix(name, ".remote"), "remote"
+		case strings.HasSuffix(name, ".merge"):
+			name, field = strings.TrimSuffix(name, ".merge"), "merge"
+		default:
+			continue
 		}
-		break
+		b := branches[name]
+		if b == nil {
+			b = &branch{}
+			branches[name] = b
+		}
+		if field == "remote" {
+			b.remote = val
+		}
+	}
+	for _, n := range []string{"main", "master", "trunk"} {
+		if b, ok := branches[n]; ok {
+			if b.remote != "" {
+				return b.remote
+			}
+			break
+		}
 	}
 	for _, n := range []string{"upstream", "origin"} {
 		if _, ok := remotes[n]; ok {
@@ -277,6 +322,27 @@ func teaRemote(dir string, remotes map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// teaRemoteURLs is every remote's URLs as tea 0.16 reads them: the names from `git remote`, the
+// raw values of remote.<name>.url, insteadOf not applied.
+func teaRemoteURLs(dir string) map[string][]string {
+	m := map[string][]string{}
+	out, err := Run(dir, "remote")
+	if err != nil {
+		return m
+	}
+	for _, name := range strings.Fields(out) {
+		urls, _ := Run(dir, "config", "--get-all", "remote."+name+".url")
+		var l []string
+		for _, u := range strings.Split(strings.TrimSpace(urls), "\n") {
+			if u = strings.TrimSpace(u); u != "" {
+				l = append(l, u)
+			}
+		}
+		m[name] = l
+	}
+	return m
 }
 
 // teaDefaultRemote is the remote tea's preferences name for every command
@@ -307,9 +373,9 @@ func teaDefaultRemote() string {
 	return c.Preferences.FlagDefaults.Remote
 }
 
-// gitRemoteURLs is the fetch URL of every remote of the repository at dir, by name, as git
-// resolves it (url.<base>.insteadOf applied, which `git config` would not do); empty outside a
-// repository.
+// gitRemoteURLs is the fetch URL of every remote of the repository at dir, by name, as git and
+// glab resolve it (url.<base>.insteadOf applied, which `git config` would not do); empty outside
+// a repository.
 func gitRemoteURLs(dir string) map[string]string {
 	m := map[string]string{}
 	out, err := Run(dir, "remote", "-v")

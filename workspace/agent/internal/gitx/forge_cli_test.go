@@ -283,11 +283,42 @@ func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	if got := forgeCred(t, pushElsewhere, "tea"); got["host"] != "tea2.example" {
 		t.Fatalf("origin with a push URL on another gitea: %v", got)
 	}
-	// Remotes are read as git resolves them, url.<base>.insteadOf included.
+	// glab reads remotes as git resolves them, url.<base>.insteadOf included; tea reads the raw
+	// URL and matches its logins against that.
+	moved := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, moved, "config", "url.https://tea2.example/.insteadOf", "https://tea.example/tea/")
+	if got := forgeCred(t, moved, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("tea reads the raw URL, not the insteadOf one: %v", got)
+	}
 	short := cliRepoAt(t, "tt:own/demo.git")
 	git(t, short, "config", "url.https://tea2.example/.insteadOf", "tt:")
-	if got := forgeCred(t, short, "tea"); got["host"] != "tea2.example" {
-		t.Fatalf("insteadOf origin: %v", got)
+	if got := forgeCred(t, short, "tea"); len(got) != 0 {
+		t.Fatalf("tea on a raw URL no login matches: %v, want nothing", got)
+	}
+	glShort := cliRepoAt(t, "gl:grp/proj.git")
+	git(t, glShort, "config", "url.https://git.example/.insteadOf", "gl:")
+	if got := forgeCred(t, glShort, "glab"); got["host"] != "git.example" {
+		t.Fatalf("glab on an insteadOf origin: %v", got)
+	}
+	// A remote whose URLs are on two connected servers leaves tea's choice open.
+	twoURLs := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, twoURLs, "config", "--add", "remote.origin.url", "https://tea2.example/own/demo.git")
+	if got := forgeCred(t, twoURLs, "tea"); len(got) != 0 {
+		t.Fatalf("tea remote with URLs on two giteas: %v, want nothing", got)
+	}
+	// tea finds main, master or trunk by their remote and merge keys only, and the last of a
+	// repeated key wins.
+	keys := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, keys, "remote", "add", "upstream", "https://tea2.example/own/demo.git")
+	git(t, keys, "remote", "add", "third", "https://tea.example/tea/own/third.git")
+	git(t, keys, "config", "branch.main.rebase", "true")
+	git(t, keys, "config", "branch.master.remote", "origin")
+	if got := forgeCred(t, keys, "tea"); got["host"] != "tea.example" {
+		t.Fatalf("main with only rebase: master decides: %v", got)
+	}
+	git(t, keys, "config", "--add", "branch.master.remote", "upstream")
+	if got := forgeCred(t, keys, "tea"); got["host"] != "tea2.example" {
+		t.Fatalf("the last of a repeated remote key: %v", got)
 	}
 }
 

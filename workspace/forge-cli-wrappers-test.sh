@@ -200,7 +200,8 @@ run tea -- api "/repos/{owner}/{repo}/pulls"
 expect tea-api-placeholders GITEA_TOKEN fake-gt-tok
 
 # 8b. urfave/cli trims every argument before reading it: so does the scan, one argv element each.
-for odd in " --debug" "--debug " " -- " "	--vvv" " --login=mine" " checkout" "clean " " api" ; do
+for odd in " --debug" "--debug " " -- " "	--vvv" " --login=mine" " checkout" "clean " " api" \
+  $'\xc2\xa0--debug' $'--debug\xe3\x80\x80' $'\xe2\x80\x83--\xc2\x85' $'\xe2\x80\xa8checkout'; do
   reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
   case "$odd" in *api*) run tea -- "$odd" https://other.example/x ;; *) run tea -- pr list "$odd" ;; esac
   [ ! -f "$T/agent.calls" ] || fail "tea [$odd]: forge-cred asked"
@@ -209,6 +210,16 @@ done
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- pr list " --remote" up
 asked tea-trimmed-flag 'forge-cred|tea|--remote|up|'
+# A value given as the next argument is urfave/cli's as it is: never trimmed on its way to
+# forge-cred, and tea gets every argument unchanged.
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- pr list --repo "/work/demo " -R $'up\xc2\xa0'
+asked tea-raw-values $'forge-cred|tea|--repo|/work/demo |--remote|up\xc2\xa0|'
+[ "$(sed -n 's/^ARG=//p' "$T/cli.seen")" = "$(printf '%s\n' pr list --repo "/work/demo " -R $'up\xc2\xa0')" ] \
+  || fail "tea argv changed: $(sed -n 's/^ARG=//p' "$T/cli.seen")"
+reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+run tea -- pr list $'\xc2\xa0--remote\xc2\xa0' up
+grep -qx $'ARG=\xc2\xa0--remote\xc2\xa0' "$T/cli.seen" || fail "tea: a trimmed flag reached tea trimmed"
 
 # 9. The member's own setup and tea login: nothing asked, nothing injected.
 for e in GITEA_TOKEN=mine GITEA_INSTANCE_URL=https://mine.example; do
