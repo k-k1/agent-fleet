@@ -521,9 +521,24 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 // errOriginChanged: the working copy's origin is not the repository of the item the create is for.
 var errOriginChanged = errors.New("the origin is not the work item's repository")
 
-func writeOriginChanged(w http.ResponseWriter) {
+// left is undoWorktree's.
+func writeOriginChanged(w http.ResponseWriter, left string) {
 	httpx.WriteErr(w, http.StatusConflict, "origin_changed",
-		"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again")
+		"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again"+left)
+}
+
+// undoWorktree removes the worktree this create made at dir, and newBranch it made with it. It
+// returns what to add to the refusal: "" when nothing is left, else the copy that stays.
+func (c *createRun) undoWorktree(parent, dir, newBranch string) string {
+	if c.createdWorktree == "" {
+		return ""
+	}
+	c.createdWorktree = ""
+	if err := gitx.UndoNewWorktree(parent, dir, newBranch); err != nil {
+		log.Printf("worktree %s: not removed after a refused create: %v", filepath.Base(dir), err)
+		return fmt.Sprintf(" (the working copy %q made for this launch could not be removed; delete it first)", filepath.Base(dir))
+	}
+	return ""
 }
 
 // originForge and afterOriginFetch are seams: a test has no server its origin could be on, and plants
@@ -622,6 +637,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 		var err error
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
 		c.nameQueueBranch(parent)
+		left := "" // what an undone launch could not remove, for its answer
 		// Checked again once a review's commits are here: the remote can be changed between the two.
 		still := func() error {
 			afterOriginFetch()
@@ -631,7 +647,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			return nil
 		}
 		if !originHasItem(parent, c.req.WorkItem) {
-			writeOriginChanged(c.w)
+			writeOriginChanged(c.w, "")
 			return false
 		}
 		if c.req.UseExisting {
@@ -663,7 +679,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 					dir, err = c.ensureWorktree(parent, base, "", "")
 				}
 				if err == nil && tip != "" {
-					err = gitx.FastForwardToCommit(dir, tip)
+					if err = gitx.FastForwardToCommit(dir, tip); err != nil {
+						left = c.undoWorktree(parent, dir, "")
+					}
 				}
 			}
 			if occ == "" {
@@ -754,6 +772,14 @@ func (c *createRun) resolveWorkingCopy() bool {
 				gitx.FastForwardNewWorktreeToOrigin(dir, base)
 			}
 		}
+		// Any fetch above may have asked a remote changed since the first check.
+		if err == nil && !originHasItem(parent, c.req.WorkItem) {
+			made := ""
+			if !c.req.UseExisting {
+				made = gitx.GitCurrentBranch(dir)
+			}
+			left, err = c.undoWorktree(parent, dir, made), errOriginChanged
+		}
 		if errors.Is(err, errWorktreeTaken) {
 			// The same answers the branch checks give, had the rival been there for them.
 			if c.req.UseExisting {
@@ -765,16 +791,21 @@ func (c *createRun) resolveWorkingCopy() bool {
 			return false
 		}
 		if errors.Is(err, errOriginChanged) {
-			writeOriginChanged(c.w)
+			writeOriginChanged(c.w, left)
+			return false
+		}
+		if errors.Is(err, gitx.ErrReviewHeadGone) {
+			httpx.WriteErr(c.w, http.StatusConflict, "review_head_gone",
+				fmt.Sprintf("origin no longer has %s; GitLab removes it 14 days after a merge request is merged or closed. Start in an existing working copy instead", strings.TrimSpace(c.req.Branch)))
 			return false
 		}
 		if errors.Is(err, gitx.ErrBranchDiverged) {
 			httpx.WriteErr(c.w, http.StatusConflict, "branch_diverged",
-				fmt.Sprintf("the local branch %q has commits that origin's does not, and is missing some of origin's; rename or delete the local branch, then start again", strings.TrimSpace(c.req.Branch)))
+				fmt.Sprintf("the local branch %q has commits that origin's does not, and is missing some of origin's; rename or delete the local branch, then start again%s", strings.TrimSpace(c.req.Branch), left))
 			return false
 		}
 		if err != nil {
-			httpx.WriteErr(c.w, http.StatusBadGateway, "worktree_failed", err.Error())
+			httpx.WriteErr(c.w, http.StatusBadGateway, "worktree_failed", err.Error()+left)
 			return false
 		}
 		c.req.Dir = dir
@@ -802,7 +833,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 		return false
 	}
 	if !c.req.Worktree && !originHasItem(c.req.Dir, c.req.WorkItem) {
-		writeOriginChanged(c.w)
+		writeOriginChanged(c.w, "")
 		return false
 	}
 	// Two agents in one working copy (ADR 0073 decision 7). Checked HERE, against the resolved

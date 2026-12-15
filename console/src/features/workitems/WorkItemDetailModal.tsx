@@ -94,7 +94,6 @@ import {
   repoMapProject,
   repoMapScope,
   reportSessions,
-  reviewWorktreeOf,
   reviewCounts,
   stateBadge,
   stateLabel,
@@ -661,10 +660,9 @@ export function WorkItemDetailModal({
   // worktree" (the initial default), "start" would try to check the branch out a second time —
   // git refuses (one working copy per branch) and the failure would only surface after a round
   // trip through the Agent. Only overrides the untouched default, never a choice the user made.
-  // For another repository's branch, the copy to go back to is the one an earlier review made.
-  const reviewCopy = headRef
-    ? reviewWorktreeOf(item, started, baseRepo?.name || "", worktrees)
-    : (reviewBranch && worktrees.find((r) => r.branch === reviewBranch)?.name) || "";
+  // A review at a head ref gets no such default: nothing recorded says that a copy on a branch named
+  // mr-N was made from it, and the new branch takes another name.
+  const reviewCopy = (reviewBranch && worktrees.find((r) => r.branch === reviewBranch)?.name) || "";
   useEffect(() => {
     if (reviewCopy) setWhere((w) => (w === NEW_WORKTREE ? reviewCopy : w));
   }, [reviewCopy]);

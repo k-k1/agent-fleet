@@ -956,5 +956,6 @@ The panel and the lane view's To do card offer a start under the same rules as f
   has no upstream: pushing to a fork is not offered. A review in a new worktree never starts on other commits than the request's: a failed fetch or a
   local branch that diverged from origin's refuses the launch, and the panel waits until its live read names the source. An existing copy
   stays on its own branch, as for every provider. Any launch for such an item is refused when the copy's origin is no longer the item's
-  repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree that only has the name `mr-N` is not taken for an earlier review; a recorded session has to say so.
+  repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree named `mr-N` is never
+  pre-selected: nothing records which commit it was made from. GitLab drops the head ref 14 days after the request is closed; the launch then says so.
 - **The first prompt names `glab` or `tea`.** `glab` gets `-R` with the project's URL and `tea` gets `--remote origin`, because both prefer a remote named `upstream`.

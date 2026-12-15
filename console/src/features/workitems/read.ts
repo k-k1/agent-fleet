@@ -957,21 +957,6 @@ export function reviewBranchForItem(item: { provider: string; key: string }, tak
   return free;
 }
 
-/** The worktree an earlier review of the same request made, "" without one: it is on a branch
- * reviewBranchForItem names, and a session recorded for the item was started on that branch of this
- * repository. The name alone can be the member's own branch, and a link made by hand says nothing
- * about what the session's branch is. */
-export function reviewWorktreeOf(
-  item: { provider: string; key: string },
-  started: Pick<WorkItemSessionRef, "repo" | "branch" | "role">[],
-  repo: string,
-  worktrees: Pick<Repo, "name" | "branch">[],
-): string {
-  const name = reviewBranchForItem(item);
-  const ours = (b: string | undefined) => !!b && (b === name || (b.startsWith(`${name}-`) && /^\d+$/.test(b.slice(name.length + 1))));
-  return worktrees.find((w) => ours(w.branch) && started.some((s) => (!s.role || s.role === "started") && s.branch === w.branch && (s.repo === repo || s.repo === w.name)))?.name || "";
-}
-
 /** Trim a rendered template into something git accepts. Kept separate so the settings
  * field can show the user what their template actually produces. */
 export function sanitizeBranch(raw: string): string {

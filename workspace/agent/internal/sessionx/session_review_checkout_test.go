@@ -1,8 +1,10 @@
 package sessionx
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -164,20 +166,47 @@ func TestReviewsOfOneBranchAtOnce(t *testing.T) {
 // A commit made on the local branch while the review is being prepared stays: the branch is moved only
 // in the worktree that has it checked out.
 func TestReviewKeepsACommitMadeMeanwhile(t *testing.T) {
-	p, _, _, _ := reviewProbe(t)
+	p, originTip, _, _ := reviewProbe(t)
 	runIntegrationGit(t, p.repo, "branch", "topic", "fork/topic") // behind origin's
 	mine := ""
 	plantRivalOnce(t, func() {
 		mine, _ = gitx.Run(p.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "topic^{tree}", "-p", "topic", "-m", "mine")
 		runIntegrationGit(t, p.repo, "update-ref", "refs/heads/topic", mine)
 	})
-	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
-		"branch": "topic", "branch_from_origin": true}, "")
+	body := map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+		"branch": "topic", "branch_from_origin": true}
+	rec := p.post(body, "")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "branch_diverged") {
 		t.Fatalf("create = %d %s, want branch_diverged", rec.Code, rec.Body)
 	}
 	if at, _ := gitx.Run(p.repo, "rev-parse", "refs/heads/topic"); mine == "" || at != mine {
 		t.Fatalf("topic is at %s, want the member's %s", at, mine)
+	}
+	// What the answer asks for can be done: no working copy holds the branch.
+	runIntegrationGit(t, p.repo, "branch", "-m", "topic", "mine")
+	p.post(body, "")
+	if _, head := probeHead(p, "topic"); head != originTip {
+		t.Fatalf("the next try starts at %q, want origin's %s", head, originTip)
+	}
+}
+
+// Only a branch that has diverged is called so.
+func TestFastForwardToCommitTellsAFailureFromADivergence(t *testing.T) {
+	p, originTip, _, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "fetch", "--quiet", "origin")
+	runIntegrationGit(t, p.repo, "reset", "--quiet", "--hard", "fork/topic")
+	lock := filepath.Join(p.repo, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.FastForwardToCommit(p.repo, originTip); err == nil || errors.Is(err, gitx.ErrBranchDiverged) {
+		t.Fatalf("a locked index: %v, want git's own failure", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.FastForwardToCommit(p.repo, originTip); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -263,6 +292,24 @@ func TestReviewRefusesAnOriginChangedDuringTheFetch(t *testing.T) {
 	if left, _ := gitx.Run(p.repo, "for-each-ref", "refs/heads/topic", "refs/heads/mr-12", "refs/agent-fleet/"); left != "" {
 		t.Errorf("the other repository's commits were kept: %s", left)
 	}
+	// An ordinary new branch pulls its base from origin too, after its worktree is made.
+	calls := 0
+	originForge = func(string) *gitx.RepoForge {
+		if calls++; calls > 1 {
+			return &gitx.RepoForge{Kind: "gitlab", Base: "https://git.example", Repo: "g/other"}
+		}
+		return &gitx.RepoForge{Kind: "gitlab", Base: "https://git.example", Repo: "g/web"}
+	}
+	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "main", "new_branch": "fix-5", "work_item": item}, "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
+		t.Errorf("an ordinary launch: %d %s, want origin_changed", rec.Code, rec.Body)
+	}
+	if _, head := probeHead(p, "fix-5"); head != "" {
+		t.Error("the refused launch left its worktree")
+	}
+	if left, _ := gitx.Run(p.repo, "for-each-ref", "refs/heads/fix-5"); left != "" {
+		t.Errorf("the refused launch left %s", left)
+	}
 	// Unchanged, the same creates go through.
 	at := gitx.RepoForge{Kind: "gitlab", Base: "https://git.example", Repo: "g/web"}
 	originForge, afterOriginFetch = func(string) *gitx.RepoForge { return &at }, oldFetch
@@ -300,7 +347,7 @@ func TestReviewStartsANewBranchAtTheRequestsHead(t *testing.T) {
 	}
 	p, _, _, _ := reviewProbe(t)
 	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/pull/99/head", "new_branch": "pr-99", "branch_from_origin": true}, "")
-	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "refs/pull/99/head") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "review_head_gone") || !strings.Contains(rec.Body.String(), "refs/pull/99/head") {
 		t.Fatalf("a head origin does not have: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -167,7 +167,7 @@ describe("reviewing a forge's merge request", () => {
     expect(useLaunchSeed.getState().workItem).toMatchObject({ base: "refs/merge-requests/12/head", branch: "mr-12" });
   });
 
-  it("goes back to the worktree an earlier review made, and to no other of that name", async () => {
+  it("takes no worktree for this review's by its name, even one a session of the item ran in", async () => {
     workItemDetail.mockResolvedValue({ ...mrAnswer, headBranch: "main", headRef: "refs/merge-requests/12/head" });
     const copies = [own, copy("site@mr-12", undefined, { worktree: true, parent: "site", branch: "mr-12" })];
     await open(mr, copies);
@@ -176,13 +176,12 @@ describe("reviewing a forge's merge request", () => {
     expect(launched().target?.name).toBe("site");
     expect(useLaunchSeed.getState().workItem).toMatchObject({ base: "refs/merge-requests/12/head", branch: "mr-12-2" });
 
-    const earlier = { id: "l1", provider: "gitlab", itemKey: mr.key, sessionName: "sold", repo: "site", branch: "mr-12", createdAt: "", server: "https://git.example" };
-    useWorkItemStore.setState({ payload: { items: [], queries: [], sessions: [earlier], fetchedAt: "", running: true } });
+    const ran = { id: "l1", provider: "gitlab", itemKey: mr.key, sessionName: "sold", repo: "site@mr-12", branch: "mr-12", createdAt: "", server: "https://git.example" };
+    useWorkItemStore.setState({ payload: { items: [], queries: [], sessions: [ran], fetchedAt: "", running: true } });
     await open(mr, copies);
     await press(t("wi.start_review"));
-    expect(launched().target?.name).toBe("site@mr-12");
-    expect(launched().inPlace).toBe(true);
-    expect(useLaunchSeed.getState().workItem?.base).toBe("");
+    expect(launched().target?.name).toBe("site");
+    expect(useLaunchSeed.getState().workItem).toMatchObject({ base: "refs/merge-requests/12/head", branch: "mr-12-2" });
   });
 
   it("does not say a branch is checked out in a copy that is on another", async () => {

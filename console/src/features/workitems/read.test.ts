@@ -21,7 +21,6 @@ import {
   promptForItem,
   launchRepoFor,
   reviewBranchForItem,
-  reviewWorktreeOf,
   startedOnServer,
   readMergeResult,
   readWorkItemDetail,
@@ -1150,21 +1149,6 @@ describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
     expect(reviewBranchForItem(mr)).toBe("mr-12");
     expect(reviewBranchForItem(tea)).toBe("pr-7");
     expect(reviewBranchForItem(tea, ["main", "pr-7", undefined, "pr-7-2"])).toBe("pr-7-3");
-  });
-
-  it("goes back only to a worktree a session of the item was started on", () => {
-    const wt = (name: string, branch: string) => ({ name, branch });
-    const row = (repo: string, branch: string) => ({ repo, branch });
-    const copies = [wt("site@x", "feature/x"), wt("site@mr-12", "mr-12")];
-    expect(reviewWorktreeOf(mr, [row("site", "mr-12")], "site", copies)).toBe("site@mr-12");
-    expect(reviewWorktreeOf(mr, [row("site@mr-12", "mr-12")], "site", copies)).toBe("site@mr-12");
-    expect(reviewWorktreeOf(mr, [row("site", "mr-12-2")], "site", [wt("site@mr-12-2", "mr-12-2"), ...copies])).toBe("site@mr-12-2");
-    expect(reviewWorktreeOf(mr, [{ ...row("site", "mr-12"), role: "started" }], "site", copies)).toBe("site@mr-12");
-    expect(reviewWorktreeOf(mr, [{ ...row("site", "mr-12"), role: "watching" }], "site", copies)).toBe("");
-    // Only the name matches, another clone's, or a session that ran on other work.
-    expect(reviewWorktreeOf(mr, [], "site", copies)).toBe("");
-    expect(reviewWorktreeOf(mr, [row("other", "mr-12")], "site", copies)).toBe("");
-    expect(reviewWorktreeOf(mr, [row("site", "feature/x")], "site", copies)).toBe("");
   });
 
   it("pre-selects only among the working copies of the item's repository", () => {

@@ -23,6 +23,13 @@ var reviewHeadRef = regexp.MustCompile(`^refs/(?:merge-requests|pull)/[1-9][0-9]
 // IsReviewHeadRef reports whether base names a merge / pull request's head instead of a branch.
 func IsReviewHeadRef(base string) bool { return reviewHeadRef.MatchString(strings.TrimSpace(base)) }
 
+// ErrReviewHeadGone is a request's head ref origin does not have. GitLab removes it 14 days after a
+// merge request is merged or closed.
+var ErrReviewHeadGone = errors.New("origin does not have the request's head")
+
+// errNoRemoteRef is a ref the fetch asked for and origin does not have.
+var errNoRemoteRef = errors.New("no such ref")
+
 // FetchReviewHead fetches the head commit ref (IsReviewHeadRef) names from origin and returns its
 // id, a start point for a new branch. still is fetchFromOrigin's.
 func FetchReviewHead(dir, ref string, still func() error) (string, error) {
@@ -30,7 +37,11 @@ func FetchReviewHead(dir, ref string, still func() error) (string, error) {
 	if !IsReviewHeadRef(ref) {
 		return "", fmt.Errorf("not a merge / pull request head: %q", ref)
 	}
-	return fetchFromOrigin(dir, ref, still)
+	tip, err := fetchFromOrigin(dir, ref, still)
+	if errors.Is(err, errNoRemoteRef) {
+		return "", fmt.Errorf("%w: %s", ErrReviewHeadGone, ref)
+	}
+	return tip, err
 }
 
 // fetchFromOrigin fetches the commit a full ref of origin is at now. It goes through a ref of this
@@ -44,8 +55,13 @@ func fetchFromOrigin(dir, ref string, still func() error) (string, error) {
 	tmp := "refs/agent-fleet/review/" + hex.EncodeToString(id)
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	out, err := CmdContext(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", "+"+ref+":"+tmp).CombinedOutput()
+	cmd := CmdContext(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", "+"+ref+":"+tmp)
+	cmd.Env = append(cmd.Env, "LC_ALL=C") // the message below is read
+	out, err := cmd.CombinedOutput()
 	defer func() { _, _ = Run(dir, "update-ref", "-d", tmp) }()
+	if err != nil && strings.Contains(string(out), "couldn't find remote ref") {
+		return "", fmt.Errorf("cannot fetch %s from origin: %w", ref, errNoRemoteRef)
+	}
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch %s from origin: %v: %s", ref, err, strings.TrimSpace(string(out)))
 	}
@@ -93,14 +109,37 @@ func EnsureOriginBranch(dir, branch string, still func() error) (tip string, err
 }
 
 // FastForwardToCommit moves the branch checked out in dir forward to commit, and does nothing when
-// it holds it already. It never drops a commit: a branch that has diverged is ErrBranchDiverged.
+// it holds it already. It never drops a commit: a branch that has diverged is ErrBranchDiverged,
+// and any other failure is git's own.
 func FastForwardToCommit(dir, commit string) error {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	if out, err := Combined(dir, "merge", "--ff-only", commit); err != nil {
-		return fmt.Errorf("%w: %v: %s", ErrBranchDiverged, err, out)
+		if !OK(dir, "merge-base", "--is-ancestor", "HEAD", commit) {
+			return ErrBranchDiverged
+		}
+		return fmt.Errorf("cannot fast-forward to origin's commit: %v: %s", err, out)
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
+	}
+	return nil
+}
+
+// UndoNewWorktree removes the worktree a create has just added at dir and then could not use, so the
+// branch it has checked out is free for the next try. Not forced: whatever was put there meanwhile
+// makes git refuse, and the copy stays. newBranch, when set, is the branch that create made with it;
+// it goes too while it is still where it was.
+func UndoNewWorktree(parent, dir, newBranch string) error {
+	tip, _ := Run(dir, "rev-parse", "HEAD")
+	l := parentLock(parent)
+	l.RLock()
+	out, err := Combined(parent, "worktree", "remove", dir)
+	l.RUnlock()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, out)
+	}
+	if newBranch != "" && tip != "" {
+		_, _ = Run(parent, "update-ref", "-d", "refs/heads/"+newBranch, tip)
 	}
 	return nil
 }
