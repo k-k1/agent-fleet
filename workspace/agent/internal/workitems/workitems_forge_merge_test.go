@@ -263,6 +263,7 @@ func TestGitLabMergeHeedsTheLastRead(t *testing.T) {
 		"a draft now":        {green + `,"draft":true`, 0},
 		"squash on":          {green + `,"squash_on_merge":true`, 0},
 		"closed":             {green + `,"state":"closed"`, 0},
+		"merge right lost":   {green + `,"user":{"can_merge":false}`, 0},
 	} {
 		hits := forgeServer(t, "gitlab", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
 			switch {
@@ -285,6 +286,32 @@ func TestGitLabMergeHeedsTheLastRead(t *testing.T) {
 		}
 		if sent != tc.sent || (w.Code == http.StatusOK) != (tc.sent == 1) {
 			t.Errorf("%s: %d %s, %d sent", name, w.Code, w.Body.String(), sent)
+		}
+	}
+}
+
+// An account that loses the right to merge between the two reads gets no enabled Merge button.
+func TestGitLabDetailHeedsTheMergeRightOfTheLastRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		name, last, state string
+	}{
+		{"kept", gitlabMRJSON(""), "clean"},
+		{"lost", gitlabMRJSON(`,"user":{"can_merge":false}`), "unknown"},
+	} {
+		forgeServer(t, "gitlab", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
+			switch {
+			case h.path == gitlabMRPath && h.query != "":
+				_, _ = w.Write([]byte(tc.last))
+			case h.path == gitlabMRPath:
+				_, _ = w.Write([]byte(gitlabMRJSON("")))
+			default:
+				_, _ = w.Write([]byte(`{"merge_method":"ff"}`))
+			}
+		})
+		code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"git.example/g/p!7"}`)
+		if code != http.StatusOK || out.MergeableState != tc.state {
+			t.Errorf("%s: %d state=%q, want %q\n%s", tc.name, code, out.MergeableState, tc.state, raw)
 		}
 	}
 }

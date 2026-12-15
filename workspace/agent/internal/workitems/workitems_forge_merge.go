@@ -144,7 +144,7 @@ func (f forgeReader) gitlabUpToDate(ctx context.Context, out *workItemDetailOut)
 	// This answer is newer than out: when the two differ, out is not what would be merged.
 	type verdict struct {
 		base, sha, state, status string
-		draft, squash            bool
+		draft, squash, canMerge  bool
 		onMerge, pipeline        string
 	}
 	of := func(it gitlabItem) verdict {
@@ -163,7 +163,7 @@ func (f forgeReader) gitlabUpToDate(ctx context.Context, out *workItemDetailOut)
 			onMerge = strconv.FormatBool(*it.SquashOnMerge)
 		}
 		return verdict{it.TargetBranch, it.SHA, it.State, it.DetailedMergeStatus, it.Draft || it.WorkInProgress,
-			it.Squash, onMerge, pipeline}
+			it.Squash, it.User.CanMerge, onMerge, pipeline}
 	}
 	if of(now.gitlabItem) != of(*out.gitlab) {
 		return "unknown" // the panel reads again
