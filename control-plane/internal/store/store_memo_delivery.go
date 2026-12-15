@@ -69,10 +69,12 @@ type MemoDelivery struct {
 	// source only, never a payload), "" when none was listed. An old row and an Agent that lists
 	// none both read "".
 	HeldDetail string
-	// Refusal is the Agent's answer to a create it refused for good (DeliveryRefusal as JSON), ""
-	// for every other delivery. Such a delivery closed as not sent held its messages for the
-	// member and does not back its queue off.
-	Refusal string
+	// Refusal is the Agent's answer to a create it refused because of the run's recipe
+	// (DeliveryRefusal as JSON), "" for every other delivery. RefusalHeld is set when the refusal
+	// repeated one the queue already retried: the delivery held its messages for the member and
+	// does not back its queue off.
+	Refusal     string
+	RefusalHeld bool
 	// ReadGen is the last read reserved for the delivery, HeldGen the one behind the kept report.
 	ReadGen, HeldGen int64
 	// ActMark is the Agent's actMark of the kept report (0: it carried none). A retire sends it
@@ -269,10 +271,13 @@ type MemoDeliveryTxOps interface {
 	DeliverDeliveryMessages(delivery, at string) error
 	// UnconfirmDeliveryMessages marks them unconfirmed: never fired again by themselves.
 	UnconfirmDeliveryMessages(delivery string) error
-	// RefuseDeliveryMessages ends a delivery whose create the Agent refused for good: it keeps
-	// refusal on the delivery, and its claimed messages go to held with heldReason, their release
-	// dropped as every return to held does, so that a person approves them again.
-	RefuseDeliveryMessages(delivery, refusal, heldReason string) error
+	// SetDeliveryRefusal keeps the Agent's refusal of a delivery's create, and whether the
+	// delivery held its messages for it.
+	SetDeliveryRefusal(id, refusal string, held bool) error
+	// HoldDeliveryMessages moves the messages a delivery still holds claimed to held with
+	// heldReason, their release dropped as every return to held does, so that a person approves
+	// them again.
+	HoldDeliveryMessages(delivery, heldReason string) error
 	// ReserveDeliveryReads hands out, for each open delivery of the membership, the number of
 	// the read about to begin. Call it before the Agent is asked.
 	ReserveDeliveryReads() (map[string]int64, error)
@@ -300,9 +305,8 @@ type MemoDeliveryTxOps interface {
 	SetDeliveryRetireForced(id string) error
 }
 
-// DeliveryRefusal is memo_delivery.refusal: the Agent's answer to a create it refused for a
-// reason that sending it again cannot change. Status is the HTTP status, Code and Message the
-// error the Agent wrote.
+// DeliveryRefusal is memo_delivery.refusal: the Agent's answer to a create it refused because of
+// the run's recipe. Status is the HTTP status, Code and Message the error the Agent wrote.
 type DeliveryRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`
@@ -326,19 +330,19 @@ const memoDeliveryCols = `SELECT id, membership_id, queue_id, state, outcome, se
 	held_by, held_session, held_seen_at, progress_seen_at, read_gen, held_gen, reported, overdue_at, retire_pending, retired_at, retire_result,
 	turn_outcome, turn_ms, turn_ended_at, auto, limit_kinds, drain, act_mark, retire_act_mark, retire_gen, act_incarnation, retire_act_incarnation, held_detail,
 	pr_snapshot, pr_state, pr_read_at, pr_tried_at, pr_changed_at, answer_head, answer_class, answer_tried_at, close_turn_end_at, close_turn_gen,
-	defer_reason, defer_not_before, defer_at, defer_result, return_blocked, returned_at, run_session, run_move_key, defer_session, defer_move_key, refusal FROM memo_delivery`
+	defer_reason, defer_not_before, defer_at, defer_result, return_blocked, returned_at, run_session, run_move_key, defer_session, defer_move_key, refusal, refusal_held FROM memo_delivery`
 
 func scanMemoDelivery(row scanner) (MemoDelivery, error) {
 	var d MemoDelivery
 	var ids string
-	var reported, retire, auto, drain int
+	var reported, retire, auto, drain, refusalHeld int
 	err := row.Scan(&d.ID, &d.MembershipID, &d.QueueID, &d.State, &d.Outcome, &d.Session, &ids, &d.IdleTicks,
 		&d.CreatedAt, &d.SentAt, &d.OpenedAt, &d.ClosedAt, &d.UpdatedAt,
 		&d.HeldBy, &d.HeldSession, &d.HeldSeenAt, &d.ProgressSeenAt, &d.ReadGen, &d.HeldGen, &reported, &d.OverdueAt, &retire, &d.RetiredAt, &d.RetireResult,
 		&d.TurnOutcome, &d.TurnMs, &d.TurnEndedAt, &auto, &d.LimitKinds, &drain, &d.ActMark, &d.RetireActMark, &d.RetireGen, &d.ActIncarnation, &d.RetireActIncarnation, &d.HeldDetail,
 		&d.PRSnapshot, &d.PRState, &d.PRReadAt, &d.PRTriedAt, &d.PRChangedAt, &d.AnswerHead, &d.AnswerClass, &d.AnswerTriedAt, &d.CloseTurnEndAt, &d.CloseTurnGen,
-		&d.DeferReason, &d.DeferNotBefore, &d.DeferAt, &d.DeferResult, &d.ReturnBlocked, &d.ReturnedAt, &d.RunSession, &d.RunMoveKey, &d.DeferSession, &d.DeferMoveKey, &d.Refusal)
-	d.Reported, d.RetirePending, d.Auto, d.Drain = reported != 0, retire != 0, auto != 0, drain != 0
+		&d.DeferReason, &d.DeferNotBefore, &d.DeferAt, &d.DeferResult, &d.ReturnBlocked, &d.ReturnedAt, &d.RunSession, &d.RunMoveKey, &d.DeferSession, &d.DeferMoveKey, &d.Refusal, &refusalHeld)
+	d.Reported, d.RetirePending, d.Auto, d.Drain, d.RefusalHeld = reported != 0, retire != 0, auto != 0, drain != 0, refusalHeld != 0
 	d.MessageIDs = []string{}
 	if err == nil && ids != "" {
 		_ = json.Unmarshal([]byte(ids), &d.MessageIDs)
@@ -410,7 +414,7 @@ func (t memoTx) queryDeliveries(q string, args ...any) ([]MemoDelivery, error) {
 }
 
 func (t memoTx) RecentQueueDeliveries(queueID string, limit int) ([]MemoDelivery, error) {
-	return t.queryDeliveries(memoDeliveryCols+` WHERE membership_id=? AND queue_id=? AND outcome<>?
+	return t.queryDeliveries(memoDeliveryCols+` WHERE membership_id=? AND queue_id=? AND outcome<>? AND refusal_held=0
 		ORDER BY created_at DESC, id DESC LIMIT ?`, t.mid, queueID, DeliveryWake, limit)
 }
 
@@ -746,11 +750,13 @@ func (t memoTx) DeliverDeliveryMessages(delivery, at string) error {
 	return err
 }
 
-func (t memoTx) RefuseDeliveryMessages(delivery, refusal, heldReason string) error {
-	if _, err := t.q.ExecContext(t.ctx, `UPDATE memo_delivery SET refusal=? WHERE id=? AND membership_id=?`,
-		refusal, delivery, t.mid); err != nil {
-		return err
-	}
+func (t memoTx) SetDeliveryRefusal(id, refusal string, held bool) error {
+	_, err := t.q.ExecContext(t.ctx, `UPDATE memo_delivery SET refusal=?, refusal_held=? WHERE id=? AND membership_id=?`,
+		refusal, b2i(held), id, t.mid)
+	return err
+}
+
+func (t memoTx) HoldDeliveryMessages(delivery, heldReason string) error {
 	_, err := t.q.ExecContext(t.ctx, `UPDATE memo SET state=?, delivery_id='',
 		  release_hash='', released_at='', released_by='', held_reason=?,
 		  release_repo='', release_category='', release_kind='', release_body='', release_ref_path='', release_attachments='',

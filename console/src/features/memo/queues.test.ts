@@ -86,8 +86,18 @@ describe("readDeliveries", () => {
     expect(readDeliveries("x")).toBeNull();
   });
   it("reads a refusal, and null for a run without one", () => {
-    const out = readDeliveries([{ id: "d1", refusal: { status: 400, code: "bad_model", message: "m" } }, { id: "d2" }, { id: "d3", refusal: "x" }]);
-    expect(out!.map((d) => d.refusal)).toEqual([{ status: 400, code: "bad_model", message: "m" }, null, null]);
+    const out = readDeliveries([
+      { id: "d1", refusal: { status: 400, code: "bad_model", message: "m", held: true } },
+      { id: "d2", refusal: { status: 400, code: "bad_model", message: "m" } },
+      { id: "d3" },
+      { id: "d4", refusal: "x" },
+    ]);
+    expect(out!.map((d) => d.refusal)).toEqual([
+      { status: 400, code: "bad_model", message: "m", held: true },
+      { status: 400, code: "bad_model", message: "m", held: false },
+      null,
+      null,
+    ]);
   });
   it("drops rows without an id and a null messageIds", () => {
     const out = readDeliveries([{ id: "d1", messageIds: null }, { state: "open" }]);

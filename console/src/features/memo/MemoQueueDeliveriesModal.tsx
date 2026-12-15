@@ -36,7 +36,7 @@ import {
   heldWords,
   readDeliveries,
   readTidyRuns,
-  refusalText,
+  refusalWords,
   tidyBlockedGroups,
   tidyCountMarks,
   tidyReasonKey,
@@ -392,7 +392,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
                   )}
                   {d.returnedAt && <span className="memo-d-tag">{tr("memo.d_returned", { at: at(d.returnedAt) })}</span>}
                   {d.refusal && (
-                    <span className="memo-d-held memo-d-refusal">{tr("memo.d_refused", { why: refusalText(d.refusal.code, d.refusal.message) })}</span>
+                    <span className="memo-d-held memo-d-refusal">{tr(refusalWords(d.refusal).key, refusalWords(d.refusal).params)}</span>
                   )}
                 </li>
               );

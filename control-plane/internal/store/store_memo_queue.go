@@ -219,7 +219,9 @@ type MemoTxOps interface {
 	// CountLimitedDeliveries counts the member's open deliveries whose last kept report showed a
 	// session of the tree waiting for a usage limit under agent kind kind.
 	CountLimitedDeliveries(kind string) (int, error)
-	// RecentQueueDeliveries returns a queue's newest deliveries, wakes left out.
+	// RecentQueueDeliveries returns a queue's newest deliveries, wakes and held refusals left out:
+	// the back-off reads them, and a held refusal must not push the not-sent closes it waits for
+	// out of the limit.
 	RecentQueueDeliveries(queueID string, limit int) ([]MemoDelivery, error)
 	// LiveQueueDeliveries returns the deliveries of a queue that are not closed.
 	LiveQueueDeliveries(queueID string) ([]MemoDelivery, error)

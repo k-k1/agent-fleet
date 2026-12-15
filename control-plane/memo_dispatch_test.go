@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -757,10 +758,11 @@ func TestMemoDispatchBacksOffAfterNotSent(t *testing.T) {
 	}
 }
 
-// A create the Agent refuses for good (400 bad_model: a model the kind does not offer) holds its
-// message with the Agent's reason instead of returning it, keeps the refusal on the delivery, and
-// leaves the queue without back-off: the next message is fired at the next tick.
-func TestMemoDispatchLastingRefusalHoldsTheMessageNotTheQueue(t *testing.T) {
+// A create the Agent refuses because of the recipe (400 bad_model: a model the kind does not offer)
+// keeps the refusal on the delivery. The first one returns the message under the back-off; the
+// same refusal on the retry holds it with the Agent's reason, and that held refusal does not back
+// the queue off: the next message is fired at the next tick.
+func TestMemoDispatchRecipeRefusalHoldsOnTheRetry(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		q := e.queueWith("app", "impl", map[string]any{"enabled": true, "maxActive": 1, "agentKind": "codex"})
 		bad := decode[memoDTO](t, e.recipeMemo("app", "impl", "bad", map[string]any{"model": "opus"}))
@@ -770,16 +772,48 @@ func TestMemoDispatchLastingRefusalHoldsTheMessageNotTheQueue(t *testing.T) {
 		agent.mu.Lock()
 		agent.report, agent.badModel = true, "opus"
 		agent.mu.Unlock()
+		of := func(id string) store.MemoDelivery {
+			for _, d := range e.allDeliveries(q) {
+				if d.ID == id {
+					return d
+				}
+			}
+			t.Fatalf("no delivery %s", id)
+			return store.MemoDelivery{}
+		}
+		var seen []string
+		newest := func(ids ...string) store.MemoDelivery {
+			// The bubble's clock does not move between fires, so their order in the list ties.
+			for _, d := range e.allDeliveries(q) {
+				if sameIDs(d.MessageIDs, ids...) && !slices.Contains(seen, d.ID) {
+					seen = append(seen, d.ID)
+					return d
+				}
+			}
+			t.Fatalf("no new delivery of %v: %+v", ids, e.allDeliveries(q))
+			return store.MemoDelivery{}
+		}
 
 		now := time.Now()
 		e.autoTick(now)
-		ds := e.allDeliveries(q)
-		if len(ds) != 1 || !sameIDs(ds[0].MessageIDs, bad.ID) || ds[0].Outcome != store.DeliveryNotSent {
-			t.Fatalf("first fire: %+v", ds)
+		first := newest(bad.ID)
+		ref := store.ParseDeliveryRefusal(first.Refusal)
+		if first.Outcome != store.DeliveryNotSent || first.RefusalHeld || ref == nil || ref.Status != http.StatusBadRequest ||
+			ref.Code != "bad_model" || !strings.Contains(ref.Message, "opus") {
+			t.Fatalf("first refusal: %+v", first)
 		}
-		ref := store.ParseDeliveryRefusal(ds[0].Refusal)
-		if ref == nil || ref.Status != http.StatusBadRequest || ref.Code != "bad_model" || !strings.Contains(ref.Message, "opus") {
-			t.Fatalf("refusal kept with the delivery: %q", ds[0].Refusal)
+		if row := e.memoRow(bad.ID); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+			t.Fatalf("the first refusal must keep the approval: %+v", row)
+		}
+		e.autoTick(now.Add(time.Minute))
+		if n := len(e.allDeliveries(q)); n != 1 {
+			t.Fatalf("fired inside the back-off: %d", n)
+		}
+
+		e.autoTick(now.Add(6 * time.Minute)) // the retry
+		second := newest(bad.ID)
+		if second.Outcome != store.DeliveryNotSent || !second.RefusalHeld {
+			t.Fatalf("second refusal: %+v", second)
 		}
 		row := e.memoRow(bad.ID)
 		held := memoafter.ParseHeldReason(row.HeldReason)
@@ -788,25 +822,25 @@ func TestMemoDispatchLastingRefusalHoldsTheMessageNotTheQueue(t *testing.T) {
 			t.Fatalf("refused message: %+v", row)
 		}
 		e.assertPendingReleaseMatches()
-
-		e.autoTick(now.Add(time.Minute)) // inside the five minutes a not-sent close would wait
-		// The bubble's clock does not move between the two fires, so their order in the list ties.
-		ds = e.allDeliveries(q)
-		fired := false
-		for _, d := range ds {
-			fired = fired || (sameIDs(d.MessageIDs, good.ID) && d.State == store.DeliveryOpen)
+		if of(first.ID).RefusalHeld {
+			t.Fatal("the first refusal changed")
 		}
-		if len(ds) != 2 || !fired {
-			t.Fatalf("the next message waited behind the refusal: %+v", ds)
+
+		e.autoTick(now.Add(7 * time.Minute)) // inside the five minutes a not-sent close would wait
+		if d := newest(good.ID); d.State != store.DeliveryOpen {
+			t.Fatalf("the next message waited behind the held refusal: %+v", d)
 		}
 		if row := e.memoRow(bad.ID); row.State != store.MemoStateHeld {
 			t.Fatalf("the held message was fired again: %+v", row)
 		}
 
-		// The run history names the reason, and the held message carries it.
+		// The run history names the reason and whether it held, and the held message carries it.
 		rec := e.do("a", "GET", "/api/memo-queues/"+q+"/deliveries", nil)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex"}`) {
-			t.Fatalf("deliveries: %d %s", rec.Code, rec.Body.String())
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK ||
+			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":true}`) ||
+			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":false}`) {
+			t.Fatalf("deliveries: %d %s", rec.Code, body)
 		}
 		if m := e.listed(bad.ID); m.HeldReason == nil || m.HeldReason.Reason != memoHeldCreateRefused || m.HeldReason.Code != "bad_model" {
 			t.Fatalf("listed: %+v", m.HeldReason)
@@ -814,40 +848,81 @@ func TestMemoDispatchLastingRefusalHoldsTheMessageNotTheQueue(t *testing.T) {
 	})
 }
 
-// A 400 the Agent answers under the create's own key for anything but the recipe (a working copy
-// being cloned again) may pass later: the message goes back to pending under the back-off, keeps its
-// approval, and is sent once the Agent takes it, without a person.
-func TestMemoDispatchOtherRefusalKeepsTheApproval(t *testing.T) {
+// A refusal that passes on the next try (bad_dir: a working copy being cloned again; bad_model from
+// a catalogue that was not complete yet) returns the message under the back-off with its approval,
+// and it is sent once the Agent takes it, without a person.
+func TestMemoDispatchPassingRefusalKeepsTheApproval(t *testing.T) {
+	for _, code := range []string{"bad_dir", "bad_model"} {
+		t.Run(code, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				agent, q := e.autoQueue("app", "impl", map[string]any{"maxActive": 1}, 1)
+				agent.mu.Lock()
+				agent.refuse400Once = code
+				agent.mu.Unlock()
+				now := time.Now()
+				e.autoTick(now)
+				ds := e.allDeliveries(q)
+				if len(ds) != 1 || ds[0].Outcome != store.DeliveryNotSent || ds[0].RefusalHeld || (ds[0].Refusal != "") != (code == "bad_model") {
+					t.Fatalf("first fire: %+v", ds)
+				}
+				m := e.memoRow(ds[0].MessageIDs[0])
+				if m.State != store.MemoStatePending || m.ReleaseHash == "" {
+					t.Fatalf("the message lost its approval: %+v", m)
+				}
+				e.autoTick(now.Add(time.Minute))
+				if len(e.allDeliveries(q)) != 1 {
+					t.Fatal("fired again inside the back-off")
+				}
+				e.autoTick(now.Add(6 * time.Minute))
+				ds = e.allDeliveries(q)
+				if len(ds) != 2 || e.memoRow(m.ID).State != store.MemoStateDelivered {
+					t.Fatalf("not sent once the Agent took it: %+v, %+v", ds, e.memoRow(m.ID))
+				}
+			})
+		})
+	}
+}
+
+// Held refusals do not push a not-sent close out of the rows the back-off reads: eight of them
+// after a 503 still leave the queue waiting from the 503.
+func TestMemoDispatchHeldRefusalsKeepTheBackoffInSight(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
-		agent, q := e.autoQueue("app", "impl", map[string]any{"maxActive": 1}, 1)
+		agent, q := e.autoQueue("app", "impl", map[string]any{"maxActive": 1}, 2)
 		agent.mu.Lock()
-		agent.refuse400Once = "bad_dir"
+		agent.createMode = "refuse"
 		agent.mu.Unlock()
 		now := time.Now()
 		e.autoTick(now)
 		ds := e.allDeliveries(q)
-		if len(ds) != 1 || ds[0].Outcome != store.DeliveryNotSent || ds[0].Refusal != "" {
+		if len(ds) != 1 || ds[0].Outcome != store.DeliveryNotSent {
 			t.Fatalf("first fire: %+v", ds)
 		}
-		m := e.memoRow(ds[0].MessageIDs[0])
-		if m.State != store.MemoStatePending || m.ReleaseHash == "" {
-			t.Fatalf("the message lost its approval: %+v", m)
+		agent.mu.Lock()
+		agent.createMode = ""
+		agent.mu.Unlock()
+		later := store.DeliveryTS(time.Now().Add(time.Second))
+		for i := 0; i < 8; i++ {
+			if _, err := e.st.DB().ExecContext(context.Background(), `INSERT INTO memo_delivery
+				(id, membership_id, queue_id, state, outcome, created_at, closed_at, updated_at, refusal, refusal_held)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+				fmt.Sprintf("held-%d", i), e.members["a"], q, store.DeliveryClosed, store.DeliveryNotSent, later, later, later,
+				`{"status":400,"code":"bad_model","message":"m"}`); err != nil {
+				t.Fatal(err)
+			}
 		}
 		e.autoTick(now.Add(time.Minute))
-		if len(e.allDeliveries(q)) != 1 {
-			t.Fatal("fired again inside the back-off")
+		if n := len(e.allDeliveries(q)); n != 9 {
+			t.Fatalf("fired inside the 503's back-off: %d deliveries", n)
 		}
 		e.autoTick(now.Add(6 * time.Minute))
-		ds = e.allDeliveries(q)
-		if len(ds) != 2 || e.memoRow(m.ID).State != store.MemoStateDelivered {
-			t.Fatalf("not sent once the Agent took it: %+v, %+v", ds, e.memoRow(m.ID))
+		if n := len(e.allDeliveries(q)); n != 10 {
+			t.Fatalf("did not fire after the back-off: %d deliveries", n)
 		}
 	})
 }
 
-// Only a 400 about the recipe is a lasting refusal: any other answer may pass on the next try and
-// keeps the back-off.
-func TestLastingCreateRefusal(t *testing.T) {
+// Only a 400 about the recipe is kept as a refusal; any other answer takes the plain not-sent path.
+func TestRecipeCreateRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		status     int
 		body, code string
@@ -862,30 +937,51 @@ func TestLastingCreateRefusal(t *testing.T) {
 		{409, `{"error":{"code":"spawn_budget","message":"m"}}`, ""},
 		{503, `{"error":{"code":"memory_pressure","message":"m"}}`, ""},
 	} {
-		got := lastingCreateRefusal(tc.status, []byte(tc.body))
+		got := recipeCreateRefusal(tc.status, []byte(tc.body))
 		if (got == nil) != (tc.code == "") || (got != nil && got.Code != tc.code) {
 			t.Errorf("%d %s: %+v", tc.status, tc.body, got)
 		}
 	}
-	long := lastingCreateRefusal(400, []byte(`{"error":{"code":"bad_model","message":"`+strings.Repeat("x", 1000)+`"}}`))
+	long := recipeCreateRefusal(400, []byte(`{"error":{"code":"bad_model","message":"`+strings.Repeat("x", 1000)+`"}}`))
 	if n := len([]rune(long.Message)); n > memoRefusalMessageMax {
 		t.Errorf("message not clipped: %d runes", n)
 	}
-	now := time.Now()
-	d := func(refusal string, closed time.Time) store.MemoDelivery {
-		return store.MemoDelivery{State: store.DeliveryClosed, Outcome: store.DeliveryNotSent, ClosedAt: store.DeliveryTS(closed), Refusal: refusal}
+
+	refused := func(id, code string, ids ...string) store.MemoDelivery {
+		return store.MemoDelivery{ID: id, MessageIDs: ids, Refusal: `{"status":400,"code":"` + code + `"}`}
 	}
-	if _, ok := notSentBackoff([]store.MemoDelivery{d(`{"status":400}`, now)}); ok {
-		t.Fatal("a lasting refusal alone backs the queue off")
+	d := store.MemoDelivery{ID: "d", MessageIDs: []string{"a", "b"}}
+	for _, tc := range []struct {
+		recent []store.MemoDelivery
+		want   bool
+	}{
+		{nil, false},
+		{[]store.MemoDelivery{refused("d", "bad_model", "a")}, false}, // itself
+		{[]store.MemoDelivery{refused("p", "bad_model", "c")}, false}, // another message
+		{[]store.MemoDelivery{refused("p", "bad_route", "a")}, false}, // another reason
+		{[]store.MemoDelivery{{ID: "p", MessageIDs: []string{"a"}}}, false},
+		{[]store.MemoDelivery{refused("p", "bad_model", "b")}, true},
+	} {
+		if got := refusedBefore(tc.recent, d, "bad_model"); got != tc.want {
+			t.Errorf("%+v: %v", tc.recent, got)
+		}
+	}
+
+	now := time.Now()
+	nd := func(held bool, closed time.Time) store.MemoDelivery {
+		return store.MemoDelivery{State: store.DeliveryClosed, Outcome: store.DeliveryNotSent, ClosedAt: store.DeliveryTS(closed), RefusalHeld: held}
+	}
+	if _, ok := notSentBackoff([]store.MemoDelivery{nd(true, now)}); ok {
+		t.Fatal("a held refusal alone backs the queue off")
 	}
 	// Newest first by creation. A delivery created first but closed last as not sent, beside a
-	// later one refused for good, still starts the wait, from its own close.
-	until, ok := notSentBackoff([]store.MemoDelivery{d(`{"status":400}`, now.Add(-time.Minute)), d("", now)})
+	// later held refusal, still starts the wait, from its own close.
+	until, ok := notSentBackoff([]store.MemoDelivery{nd(true, now.Add(-time.Minute)), nd(false, now)})
 	if !ok || until.Sub(now) < 4*time.Minute {
-		t.Fatalf("a not-sent close beside a refusal: %v %v", until.Sub(now), ok)
+		t.Fatalf("a not-sent close beside a held refusal: %v %v", until.Sub(now), ok)
 	}
-	if until, ok := notSentBackoff([]store.MemoDelivery{d("", now), d(`{"status":400}`, now), d("", now)}); !ok || until.Sub(now) < 9*time.Minute {
-		t.Fatalf("a refusal between two not-sent closes neither counts nor ends the run: %v %v", until.Sub(now), ok)
+	if until, ok := notSentBackoff([]store.MemoDelivery{nd(false, now), nd(true, now), nd(false, now)}); !ok || until.Sub(now) < 9*time.Minute {
+		t.Fatalf("a held refusal between two not-sent closes neither counts nor ends the run: %v %v", until.Sub(now), ok)
 	}
 }
 

@@ -14,7 +14,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import type { MemoDelivery } from "../../types/memo.ts";
 import { memoQueueDeliveries } from "./api.ts";
 import { canEndRun, confirmEndRun, refocusAfterEnd } from "./runEnd.ts";
-import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries, refusalText } from "./queues.ts";
+import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries, refusalWords } from "./queues.ts";
 
 const POLL_MS = 30000;
 const SHOWN = 5;
@@ -108,7 +108,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
         const openable = !!d.session;
         const open = () => openSessionChat(d.session);
         const deferred = deferWords(d);
-        const refused = d.refusal ? tr("memo.d_refused", { why: refusalText(d.refusal.code, d.refusal.message) }) : "";
+        const refused = d.refusal ? tr(refusalWords(d.refusal).key, refusalWords(d.refusal).params) : "";
         const tip = [
           openable ? tr("memo.d_open_session", { name: d.session }) : "",
           turn ? tr(turn) : "",
