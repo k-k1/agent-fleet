@@ -87,7 +87,7 @@ root でない `sshd -i`（OpenSSH 10.0p2。Workspace イメージのディス�
 
 ## 検証結果（2026-12-15）— 参照ホストでの Windows OpenSSH と VS Code
 
-Windows クライアントから、Systems Manager のポート転送を通して参照ホスト（Workspace イメージ 0.56.0、`linux/amd64`、OpenSSH 10.0p2）に接続した。クライアントの OS は Windows 10.0.26300 x64 で、`OpenSSH_for_Windows_9.5p2` と VS Code 1.150.0（コミット `c1c08d4bc39acf595a956a93846b9cd257d466af`。リモート側のサーバーも同じ）を使った。
+Windows クライアントから、Systems Manager のポート転送を通して参照ホスト（Workspace イメージ 0.56.0、`linux/amd64`、OpenSSH 10.0p2）に接続した。クライアントの OS は Windows 10.0.26300 x64 で、`OpenSSH_for_Windows_9.5p2` と VS Code 1.150.0（コミット `c1c08d4bc39acf595a956a93846b9cd257d466af`。リモート側のサーバーも同じ）、Remote - SSH 0.128.0 を使った。
 
 | クライアント | サーバー設定 | 結果 | チャネル | 同時接続 |
 |---|---|---|---|---|
