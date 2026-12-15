@@ -500,14 +500,56 @@ func TestForgeGiteaBranchListTooLongForTheWindowYields(t *testing.T) {
 			t.Fatal("#5 was never read behind a list that never fits")
 		}
 	})
-	// The list that was never sent keeps the branch where it was.
+	// The first page itself refused is a list that was sent and cut too.
+	t.Run("first page refused", func(t *testing.T) {
+		stub, keys := newStub()
+		stub.codes = map[string]int{gtList("1"): http.StatusTooManyRequests}
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+		w.keeps(false)
+		wantCalls(t, "window 1", w.next(10), gtList("1"))
+		wantCalls(t, "window 2", w.next(10), gtBase+"/pulls/5")
+	})
+	// A list that the hold kept from being sent at all keeps the branch where it was.
 	t.Run("not sent", func(t *testing.T) {
 		stub, keys := newStub()
-		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{keys[1], keys[0]}}
+		x := keys[0]
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{keys[1], gtNumbered(stub, 6), x}}
 		w.keeps(false)
-		wantCalls(t, "window 1", w.next(1), gtBase+"/pulls/5", gtList("1"))
-		wantCalls(t, "window 2", w.next(1), gtList("1"))
+		if asked := w.next(1); !slices.Equal(asked, []string{gtBase + "/pulls/5", gtBase + "/pulls/6"}) {
+			t.Fatalf("window 1 asked %v, want the two bodies and no list", asked)
+		}
+		w.c.mu.Lock()
+		defer w.c.mu.Unlock()
+		if e := w.c.entries[x]; !e.tried.IsZero() || !e.place.IsZero() {
+			t.Fatalf("x = %+v, want it left as it was", e)
+		}
 	})
+}
+
+// A PR read by its own GET and again by the list, with the same commits, costs one GET whichever
+// came first: the merge check the first one started is not started again.
+func TestForgeGiteaOwnGetAndListReadOnePRWithOneGet(t *testing.T) {
+	x, n := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	for name, keys := range map[string][]Key{"number first": {n, x}, "branch first": {x, n}} {
+		t.Run(name, func(t *testing.T) {
+			stub := gtTwoStub(true, false) // PR 2 says it cannot merge
+			w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+			asked := w.next(4)
+			own := gtBase + "/pulls/2"
+			want := []string{own, gtList("1"), gtReviews(2), gtStatuses(2)}
+			if keys[0] == x {
+				want[0], want[1] = want[1], want[0]
+			}
+			if !slices.Equal(asked, want) {
+				t.Fatalf("asked %v, want %v: one GET of the PR, the list and both follow-ups", asked, want)
+			}
+			for _, k := range keys {
+				if p := w.pr(k); p.ReviewUnread || p.Checks != "success" {
+					t.Fatalf("%v = %+v, want read whole", k, p)
+				}
+			}
+		})
+	}
 }
 
 // Two bodies of one PR, by its branch and by its number: the later read answers both keys.
