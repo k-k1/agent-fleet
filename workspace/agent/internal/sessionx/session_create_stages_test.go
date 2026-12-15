@@ -29,6 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -240,7 +241,7 @@ func createRefusalCases() []createRefusalCase {
 			body: inRepo(map[string]any{"idempotency_key": "k-run"}), code: "create_in_progress"},
 		{name: "abandoned", setup: func(p *createProbe) { reserveDurable(p, "k-ab"); createLedger.abandon("k-ab") },
 			body: inRepo(map[string]any{"idempotency_key": "k-ab", "idempotency_durable": true}), code: "create_abandoned"},
-		{name: "refused_durable", setup: func(p *createProbe) { createLedger.begin("k-ref", true); createLedger.fail("k-ref") },
+		{name: "refused_durable", setup: func(p *createProbe) { createLedger.begin("k-ref", true); createLedger.fail("k-ref", nil) },
 			body: inRepo(map[string]any{"idempotency_key": "k-ref", "idempotency_durable": true}), code: "create_refused"},
 		{name: "outcome_unknown", setup: func(p *createProbe) {
 			if err := writeCreateOutcome("k-unk", createOutcomeRecord{State: "bogus"}); err != nil {
@@ -574,6 +575,155 @@ func TestCreateRefusedKindLeavesNoLedgerEntry(t *testing.T) {
 	}
 	if e, _ := createLedger.lookup("k-dur"); e.state != createRefused {
 		t.Fatalf("control: the key is %+v, want refused", e)
+	}
+}
+
+// A queue's durable create that is refused because of its recipe keeps the answer and the recipe
+// the request named with the key, and the abandon answer carries them after a restart too: a Control
+// Plane that lost the create's answer reads the reason there. The recipe is the request's own even
+// when the create had resolved the member's default route by then, since the Control Plane compares
+// it with the recipe it sent. Every other refused key answers without it, and leaves nothing of the
+// refusal on disk: a handoff's, whatever it was refused for, and a queue's for another reason.
+func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
+	p := newCreateProbe(t)
+	usePolicy(t, noSubscriptions)
+	setAnthropicKey(t, "sk-ant-api03-test")
+	writeCreatePrefs(t, map[string]any{
+		"hiddenModels":        map[string]any{"claude": []string{"opus"}},
+		"agentLaunchDefaults": map[string]any{"claude": map[string]any{"route": map[string]any{"route": "anthropic-api"}}},
+	})
+	const notCreated = `{"error":{"code":"not_created","message":"no session was or will be created under this key"}`
+	abandon := func(key string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/sessions-idempotency/"+key+"/abandon", nil)
+		r.SetPathValue("key", key)
+		HandleIdempotencyAbandon(rec, r)
+		if rec.Code != http.StatusNotFound || rec.Header().Get(createKeyHeader) != key {
+			t.Fatalf("abandon of %s = %d %v", key, rec.Code, rec.Header())
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+	long := strings.Repeat("e", refusedCreateRecipeMax)
+	for _, tc := range []struct {
+		name    string
+		set     map[string]any
+		handoff bool
+		code    string
+		recipe  string // "" keeps nothing
+		catalog string // codex's one model, "gpt-x" when empty
+	}{
+		{name: "bad_model", set: map[string]any{"kind": "codex", "model": "opus", "effort": "high"}, code: "bad_model",
+			recipe: `"kind":"codex","model":"opus","effort":"high","route":""`},
+		{name: "a message longer than what is kept of it", set: map[string]any{"kind": "codex", "model": "opus"}, code: "bad_model",
+			recipe: `"kind":"codex","model":"opus","effort":"","route":""`, catalog: "gpt-" + strings.Repeat("y", 200<<10)},
+		{name: "refused after the default route was filled in", set: map[string]any{"model": "opus"}, code: "model_hidden",
+			recipe: `"kind":"claude","model":"opus","effort":"","route":""`},
+		{name: "not about the recipe", set: map[string]any{"model": "haiku", "dir": filepath.Join(p.home, "absent")}, code: "bad_dir"},
+		{name: "recipe past the bound", set: map[string]any{"kind": "codex", "model": "opus", "effort": long}, code: "bad_model"},
+		{name: "a handoff's create", set: map[string]any{"kind": "codex", "model": "opus"}, handoff: true, code: "bad_model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "k-" + strings.ReplaceAll(strings.ReplaceAll(tc.name, " ", "-"), "'", "")
+			body := queueBody(p, []map[string]any{{"id": "m-1", "kind": "text", "body": "do it", "provenance": "member"}})
+			if tc.handoff {
+				body = map[string]any{"dir": p.repo, "idempotency_durable": true}
+			}
+			body["idempotency_key"] = key
+			for k, v := range tc.set {
+				body[k] = v
+			}
+			catalog := tc.catalog
+			if catalog == "" {
+				catalog = "gpt-x"
+			}
+			codexModelsFn = func() []agents.ModelChoice { return []agents.ModelChoice{{ID: catalog}} }
+			reserveDurable(p, key)
+			rec := p.post(body, "")
+			if len(rec.Body.String()) < len(tc.catalog) {
+				t.Fatalf("the answer is %d bytes: it does not list the long id", rec.Body.Len())
+			}
+			var sent struct {
+				Error struct{ Code, Message string } `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil || rec.Code != http.StatusBadRequest ||
+				sent.Error.Code != tc.code || rec.Header().Get(createOutcomeHeader) != "refused" {
+				t.Fatalf("create = %d %s", rec.Code, rec.Body)
+			}
+			want := notCreated + "}"
+			if tc.recipe != "" {
+				msg, _ := json.Marshal(clipRunes(sent.Error.Message, refusedCreateMessageMax))
+				want = notCreated + `,"refused":{"status":400,"code":"` + tc.code + `","message":` + string(msg) + `,` + tc.recipe + `}}`
+			}
+			for _, when := range []string{"same process", "after a restart"} {
+				if got := abandon(key); got != want {
+					t.Fatalf("%s: abandon = %s\nwant %s", when, got, want)
+				}
+				createLedger = &createSessionLedger{m: map[string]*createLedgerEntry{}}
+			}
+			raw, err := os.ReadFile(createOutcomePath(key))
+			if err != nil || strings.Contains(string(raw), `"refusal"`) != (tc.recipe != "") {
+				t.Fatalf("record on disk: %s (%v)", raw, err)
+			}
+		})
+	}
+
+	reserveDurable(p, "k-ab")
+	if got := abandon("k-ab"); got != notCreated+"}" {
+		t.Fatalf("abandoned key: %s", got)
+	}
+	if err := os.WriteFile(createOutcomePath("k-old"), []byte(`{"key":"k-old","state":"refused","at":"2026-12-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := abandon("k-old"); got != notCreated+"}" {
+		t.Fatalf("a refusal an earlier Agent recorded: %s", got)
+	}
+}
+
+// What is kept of a refused create's answer: a 400 about the recipe, its message clipped.
+func TestRefusedCreateAnswered(t *testing.T) {
+	asked := recipeOfCreate(&CreateReq{Kind: "opencode", Model: "m", Effort: "low", Route: &routes.Selection{Route: "bedrock", Connection: "p@r"}})
+	if want := (refusedCreate{Kind: "opencode", Model: "m", Effort: "low", Route: "bedrock"}); asked != want {
+		t.Fatalf("recipe = %+v", asked)
+	}
+	for _, code := range []string{"bad_model", "model_hidden", "bad_route", "route_unsupported", "route_model_mismatch"} {
+		got := asked.answered(400, []byte(`{"error":{"code":"`+code+`","message":"`+strings.Repeat("x", 5000)+`"}}`))
+		if got == nil || got.Status != 400 || got.Code != code || got.Model != "m" || len(got.Message) > refusedCreateMessageMax+len("…") {
+			t.Fatalf("%s kept as %+v", code, got)
+		}
+	}
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{{0, ""}, {400, "not json"}, {400, `{"error":{"message":"m"}}`}, {400, `{"error":{"code":"clone_failed","message":"m"}}`},
+		{500, `{"error":{"code":"bad_model"}}`}} {
+		if got := asked.answered(tc.status, []byte(tc.body)); got != nil {
+			t.Errorf("%d %q kept %+v", tc.status, tc.body, got)
+		}
+	}
+	// A body past the bound is cut, not held: the key is refused without its answer.
+	w := &createOutcomeWriter{ResponseWriter: httptest.NewRecorder(), key: "k", keep: true}
+	w.WriteHeader(http.StatusBadRequest)
+	for range 3 {
+		if n, err := w.Write(make([]byte, refusedCreateBodyMax/2+1)); n != refusedCreateBodyMax/2+1 || err != nil {
+			t.Fatalf("write = %d %v", n, err)
+		}
+	}
+	if w.refusal.Len() != refusedCreateBodyMax {
+		t.Fatalf("held %d bytes", w.refusal.Len())
+	}
+	// Nothing is held of an answer that is never kept.
+	for _, w := range []*createOutcomeWriter{{key: "not a queue's"}, {key: "another status", keep: true}} {
+		w.ResponseWriter = httptest.NewRecorder()
+		status := http.StatusBadRequest
+		if w.keep {
+			status = http.StatusBadGateway
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("x"))
+		if w.refusal.Len() != 0 || w.Header().Get(createOutcomeHeader) != "refused" {
+			t.Errorf("%s: held %d bytes, headers %v", w.key, w.refusal.Len(), w.Header())
+		}
 	}
 }
 

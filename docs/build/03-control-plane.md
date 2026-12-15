@@ -603,7 +603,9 @@ disables.
   seconds: a `claimed` delivery older than a fire's budget (the wake timeout plus 10
   minutes) closes as `not_sent`; a `sending` one that old is settled by the Agent's
   `POST /sessions-idempotency/{key}/abandon` (200 open, 202 keep, 404 `not_created` close
-  as `not_sent`, 503 look for a session with that `queueDelivery`: found open, not found
+  as `not_sent`, and when the answer's `refused` says the create was refused because of its
+  recipe, as if the create's own answer had been read: the refusal is kept, and a repeated one
+  holds its messages (#6341), 503 look for a session with that `queueDelivery`: found open, not found
   close as `unknown` with its messages `unconfirmed`, no answer keep); an `open`
   one is decided by the **occupancy rule** (below). While the workspace is stopped a
   `sending` delivery keeps its slot. A running workspace whose Agent does not answer, or

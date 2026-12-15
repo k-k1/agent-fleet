@@ -43,6 +43,10 @@ type createRun struct {
 	// committed says its answer has been recorded under it.
 	idemKey   string
 	committed bool
+	// outcome is the writer that saw the answer under idemKey, and asked the recipe the request
+	// named: settleClaim keeps both with a refused durable key.
+	outcome *createOutcomeWriter
+	asked   refusedCreate
 
 	// slot is this create's claim on one of the parent's child slots. Empty for every route
 	// that is not a spawn, and then every method is a plain meta write.
@@ -132,7 +136,11 @@ func (c *createRun) claim() bool {
 	c.idemKey = idemKey
 	// This request owns the key, so its answer is the outcome under it: say so in headers
 	// a proxy in between would not write (createOutcomeWriter).
-	c.w = &createOutcomeWriter{ResponseWriter: c.w, key: idemKey}
+	// Only a queue's delivery is asked about its refusal (the Control Plane's reconcileSending).
+	c.outcome = &createOutcomeWriter{ResponseWriter: c.w, key: idemKey, keep: durable && c.req.QueueDelivery != nil}
+	c.w = c.outcome
+	// Read here: the later stages write the resolved model and the default route into the request.
+	c.asked = recipeOfCreate(c.req)
 	return true
 }
 
@@ -169,7 +177,7 @@ func writeLedgerAnswer(w http.ResponseWriter, idemKey string, prev createLedgerE
 // failure doesn't wedge the key (a completed entry is kept for replay by ledger.fail).
 func (c *createRun) settleClaim() {
 	if c.idemKey != "" && !c.committed {
-		createLedger.fail(c.idemKey)
+		createLedger.fail(c.idemKey, c.asked.answered(c.outcome.status, c.outcome.refusal.Bytes()))
 	}
 }
 
