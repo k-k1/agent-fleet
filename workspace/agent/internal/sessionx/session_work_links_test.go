@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -847,6 +848,12 @@ func TestSessionLinkRefusesARequestThatNamesTwoServers(t *testing.T) {
 	refused("a removal whose number and url disagree",
 		`{"provider":"gitea","key":"#5","remove":true,"url":"`+page("/team-b")+`"}`, "/team-a")
 
+	// The repository part of a page may be escaped too.
+	for _, action := range []string{`,"remove":true`, ""} {
+		refused("another server's page with an escaped repository"+action,
+			`{"provider":"gitea","key":"git.example/o/r#5","url":"https://git.example/team-b/%6F/r/issues/5"`+action+`}`, "/team-a")
+	}
+
 	// A page longer than the 500 characters a link keeps still names its server.
 	long := strings.Repeat("/"+strings.Repeat("b", 100), 5)
 	refused("a removal from a page under a long base",
@@ -880,9 +887,35 @@ func TestSessionLinkReadsAnEscapedBaseAsTheSameServer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want bool
-	}{{"/Team", "/team", false}, {"/a%2Bb", "/a+b", false}, {"/a%2bb", "/a%2Bb", true}, {"", "", true}, {"", "/a", false}} {
-		if got := sameForgeBase(c.a, c.b); got != c.want {
-			t.Errorf("sameForgeBase(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+	}{{"/Team", "/team", false}, {"/a%2Bb", "/a+b", false}, {"/a%2bb", "/a%2Bb", true}, {"/%2E", "/.", false}, {"/a%2Fb", "/a/b", false}} {
+		if got := plainEscapes(c.a) == plainEscapes(c.b); got != c.want {
+			t.Errorf("plainEscapes(%q) == plainEscapes(%q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+// An addition that read the connection before it was replaced must not undo one made after.
+func TestSessionLinkKeepsTheNewerLinkWhenTheConnectionChangedMeanwhile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const newer = "https://git.example/team-b/o/r/issues/5"
+	seed := func(url string) {
+		session.WriteMeta(session.Meta{Name: "nw1", Dir: "/wt/nw1", Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitea", Key: "git.example/o/r#5", URL: url, Role: session.LinkReviewing, Title: "Newer"},
+		}})
+	}
+	old := linkForgeSite
+	t.Cleanup(func() { linkForgeSite = old })
+	seed("https://git.example/team-a/o/r/issues/5")
+	linkForgeSite = func(string) (string, string, error) {
+		// The connection is replaced and another request links team-b's item right after this read.
+		gitx.ForgeConnChanged("git.example")
+		seed(newer)
+		return "gitea", "https://git.example/team-a", nil
+	}
+	if w, _ := postLink(t, "nw1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+		t.Fatalf("status=%d body=%s, want 409 other_server", w.Code, w.Body.String())
+	}
+	if m, _ := session.ReadMeta("nw1"); len(m.Links) != 1 || m.Links[0].URL != newer || m.Links[0].Title != "Newer" || m.Links[0].Role != session.LinkReviewing {
+		t.Fatalf("links=%+v, want the newer link", m.Links)
 	}
 }
