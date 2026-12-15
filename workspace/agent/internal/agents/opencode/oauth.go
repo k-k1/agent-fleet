@@ -30,7 +30,6 @@ package opencode
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,10 +155,6 @@ type envelope[T any] struct {
 }
 
 func daemonJSON[T any](method, addr, path string, body any, out *envelope[T]) error {
-	return daemonJSONContext(context.Background(), method, addr, path, body, out)
-}
-
-func daemonJSONContext[T any](ctx context.Context, method, addr, path string, body any, out *envelope[T]) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -168,7 +163,7 @@ func daemonJSONContext[T any](ctx context.Context, method, addr, path string, bo
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, addr+path, rd)
+	req, err := http.NewRequest(method, addr+path, rd)
 	if err != nil {
 		return err
 	}

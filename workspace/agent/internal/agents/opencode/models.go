@@ -175,7 +175,7 @@ var modelsFromDaemon = func() daemonRead {
 		return daemonRead{}
 	}
 	// Asked before the listing, so a settled answer vouches for the listing read after it.
-	settled := daemonSettled(context.Background(), addr)
+	settled := daemonSettled(addr)
 	var env envelope[[]daemonModel]
 	if err := daemonJSON("GET", addr, "/api/model", nil, &env); err != nil {
 		return daemonRead{up: true}
@@ -209,8 +209,8 @@ var modelsFromDaemon = func() daemonRead {
 // When in doubt this answers false, which costs one more HTTP read on the next refresh. A 404
 // is the exception: a serve without the endpoint gives no signal, and treating it as unsettled
 // would stop caching for good.
-func daemonSettled(ctx context.Context, addr string) bool {
-	req, err := http.NewRequestWithContext(ctx, "GET", addr+"/api/plugin", nil)
+func daemonSettled(addr string) bool {
+	req, err := http.NewRequest("GET", addr+"/api/plugin", nil)
 	if err != nil {
 		return false
 	}

@@ -2,6 +2,10 @@ package opencode
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"time"
 )
 
@@ -28,11 +32,14 @@ func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 	}
 	epoch := listingStart()
 	addr := Serve().Addr()
-	if !daemonSettled(ctx, addr) {
+	// daemonSettled's rule, asked before the listing for the same reason.
+	var plugins envelope[[]json.RawMessage]
+	status, err := getWhole(ctx, addr+"/api/plugin", &plugins)
+	if status != http.StatusNotFound && (err != nil || len(plugins.Data) == 0) {
 		return WholeCatalog{}, false
 	}
 	var env envelope[[]daemonModel]
-	if err := daemonJSONContext(ctx, "GET", addr, "/api/model", nil, &env); err != nil {
+	if _, err := getWhole(ctx, addr+"/api/model", &env); err != nil {
 		return WholeCatalog{}, false
 	}
 	cat = WholeCatalog{IDs: filterDaemonModels(env.Data), Retired: retiredOf(env.Data)}
@@ -43,6 +50,27 @@ func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 		return WholeCatalog{}, false
 	}
 	return cat, true
+}
+
+// getWhole decodes the JSON of a 200 whose body arrived to its end. status is 0 without an answer.
+func getWhole(ctx context.Context, u string, out any) (status int, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, err
+	}
+	res, err := oauthClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return res.StatusCode, fmt.Errorf("opencode serve GET %s: %s", u, res.Status)
+	}
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		return res.StatusCode, err
+	}
+	return res.StatusCode, json.Unmarshal(b, out)
 }
 
 // HeldModels is the list Models would answer from its cache now, without waiting. held is false

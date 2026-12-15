@@ -1,7 +1,6 @@
 package opencode
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 )
@@ -175,7 +174,7 @@ func readServeListing() {
 	gen, _ := Serve().liveGen() // not live: noteServeListing drops the read
 	epoch := listingStart()
 	addr, up := oauthProbe()
-	if !up || !daemonSettled(context.Background(), addr) {
+	if !up || !daemonSettled(addr) {
 		return
 	}
 	var env envelope[[]daemonModel]

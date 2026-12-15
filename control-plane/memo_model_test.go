@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -393,6 +394,12 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 				w.Header().Set("Content-Length", strconv.Itoa(len(refusal)+10))
 			}
 			_, _ = w.Write([]byte(refusal))
+			switch mode.Load() {
+			case "under the limit":
+				_, _ = w.Write(bytes.Repeat([]byte(" "), agentTextMax-len(refusal)-1))
+			case "over the limit": // what is read of it parses, the whole does not
+				_, _ = w.Write(append(bytes.Repeat([]byte(" "), agentTextMax-len(refusal)), 'x'))
+			}
 			if mode.Load() == "hangs" {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
@@ -414,7 +421,11 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "" {
 			t.Errorf("a cut off answer refused the model: %q", why)
 		}
-		mode.Store("whole")
+		mode.Store("over the limit")
+		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "" {
+			t.Errorf("an answer longer than what is read refused the model: %q", why)
+		}
+		mode.Store("under the limit")
 		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "no model opus" {
 			t.Errorf("control: %q", why)
 		}

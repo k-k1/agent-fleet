@@ -1,7 +1,6 @@
 package opencode
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -257,7 +256,7 @@ func TestDaemonSettled(t *testing.T) {
 			w.WriteHeader(c.status)
 			_, _ = w.Write([]byte(c.body))
 		}))
-		if got := daemonSettled(context.Background(), srv.URL); got != c.want {
+		if got := daemonSettled(srv.URL); got != c.want {
 			t.Errorf("%s: daemonSettled = %v, want %v", c.name, got, c.want)
 		}
 		srv.Close()

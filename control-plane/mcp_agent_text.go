@@ -30,8 +30,12 @@ func agentText(ctx context.Context, rt runtime.Runtime, method, path string, bod
 	return text, err
 }
 
+// agentTextMax is how much of a body agentText reads.
+const agentTextMax = 1 << 20
+
 // agentTextWhole is agentText that also says whether the body arrived to its end. What was read of
-// one that was cut off may still parse.
+// one that was cut off may still parse. One that fills agentTextMax counts as cut off: nothing
+// tells whether more followed.
 func agentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (text string, whole bool, err error) {
 	var r io.Reader
 	if body != nil {
@@ -52,11 +56,11 @@ func agentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string
 		return "", false, fmt.Errorf("workspace agent unreachable (is the workspace running?)")
 	}
 	defer resp.Body.Close()
-	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, readErr := io.ReadAll(io.LimitReader(resp.Body, agentTextMax))
 	if resp.StatusCode >= 400 {
 		return "", false, &agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
 	}
-	return string(b), readErr == nil, nil
+	return string(b), readErr == nil && len(b) < agentTextMax, nil
 }
 
 // agentHTTPError keeps the Agent's status/body inspectable by callers that need

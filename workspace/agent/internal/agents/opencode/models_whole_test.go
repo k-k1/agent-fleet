@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -156,6 +157,56 @@ func TestWholeModelsEndsWithItsCaller(t *testing.T) {
 				t.Error("the CLI ran")
 			}
 		})
+	}
+}
+
+// An answer that was cut off, or whose end does not come, is no answer, although its JSON parses.
+func TestWholeModelsNeedsWholeBodies(t *testing.T) {
+	bodies := map[string]string{"/api/plugin": `{"data":` + bootPlugins + `}`, "/api/model": `{"data":[` + wholeModel + `]}`}
+	for _, path := range []string{"", "/api/plugin", "/api/model"} {
+		for _, how := range []string{"cut", "open"} {
+			t.Run(how+path, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				ClearPendingRestart()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body := bodies[r.URL.Path]
+					if r.URL.Path == path && how == "cut" {
+						w.Header().Set("Content-Length", strconv.Itoa(len(body)+10))
+					}
+					_, _ = w.Write([]byte(body))
+					if r.URL.Path == path && how == "open" {
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+					}
+				}))
+				defer srv.Close()
+				wholeAt(t, srv.URL)
+				useListing(t, 3, nil)
+				wait := 10 * time.Second
+				if how == "open" && path != "" {
+					wait = 200 * time.Millisecond
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), wait)
+				defer cancel()
+				if cat, ok := WholeModels(ctx); ok != (path == "") {
+					t.Errorf("WholeModels = %+v, %v", cat, ok)
+				}
+			})
+		}
+	}
+}
+
+// A serve without the plugin endpoint gives no signal to wait for (daemonSettled).
+func TestWholeModelsWithoutThePluginEndpoint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ClearPendingRestart()
+	serve := &bootingServe{}
+	serve.start(t)
+	wholeAt(t, serve.addr)
+	useListing(t, 3, nil)
+	serve.set("", `[`+wholeModel+`]`) // "" answers 404
+	if cat, ok := WholeModels(context.Background()); !ok || len(cat.IDs) != 1 {
+		t.Fatalf("WholeModels = %+v, %v", cat, ok)
 	}
 }
 
