@@ -12,7 +12,7 @@ import { Button, IconButton } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
-import { api, errText, isTransientErr } from "../../core/api/client.ts";
+import { api, errText } from "../../core/api/client.ts";
 import { forgeConns } from "../settings/connect/ForgeCards.tsx";
 import { useReposStore } from "../repos/store.ts";
 import { setSetting, useSettings } from "../../lib/settings.ts";
@@ -23,7 +23,7 @@ import { FORGE_INTENTS, forgeNeedsRepo, forgeQueries } from "./forgeQuery.ts";
 import type { ForgeIntent, ForgeQueryProvider } from "./forgeQuery.ts";
 import { isForgeProvider } from "./pageUrl.ts";
 import { DEFAULT_BRANCH_TEMPLATE, PROVIDER_NAMES, branchForItem } from "./read.ts";
-import type { WorkItemQuery } from "./read.ts";
+import type { QuerySaveOutcome, WorkItemQuery } from "./read.ts";
 import { previewBranchNames } from "../repos/branchRule.ts";
 import type { BranchItem } from "../repos/branchRule.ts";
 
@@ -298,18 +298,17 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       let failed = "";
       let unknown = false;
       for (const q of todo) {
-        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(() => null);
+        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(
+          (): QuerySaveOutcome => ({ outcome: "unknown" }),
+        );
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
-        if (res && "error" in res && res.error) {
-          failed = errText(res.error) || t("wi.query_save_failed");
-          // A 5xx can come from a gateway that lost the answer to a saved query.
-          unknown ||= isTransientErr(res);
-        } else if (!res || !("id" in res) || !res.id) {
-          // Only the saved row says it was saved: a gateway's own JSON arrives here with no error.
-          failed = t("wi.query_save_failed");
-          unknown = true;
-        } else at.saved.add(savedKey(provider, q));
+        if (res.outcome === "saved") {
+          at.saved.add(savedKey(provider, q));
+          continue;
+        }
+        failed = (res.error && errText(res.error)) || t("wi.query_save_failed");
+        unknown ||= res.outcome === "unknown";
       }
       if (failed) {
         toast(failed, { kind: "warn" });

@@ -7,6 +7,7 @@ import {
   branchForItem,
   checksText,
   canComment,
+  querySaveOutcome,
   reportSessions,
   canReadLive,
   detailStateLabel,
@@ -1083,5 +1084,23 @@ describe("forgeMergeAnswer", () => {
     ] as const) {
       expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
     }
+  });
+});
+
+describe("querySaveOutcome", () => {
+  const row = { id: "q1", provider: "gitlab", query: "gitlab.com issues" };
+  it.each([
+    [200, row, "saved"],
+    [409, { error: { code: "too_many_queries" } }, "refused"],
+    [400, "bad request", "refused"],
+    [500, { error: { code: "internal" } }, "unknown"],
+    [504, "gateway timeout", "unknown"],
+    [504, { id: "req-1" }, "unknown"],
+    [504, row, "unknown"],
+    [200, { id: "req-1" }, "unknown"],
+    [200, {}, "unknown"],
+    [200, null, "unknown"],
+  ])("reads %i %j as %s", (status, res, outcome) => {
+    expect(querySaveOutcome(status, res).outcome).toBe(outcome);
   });
 });

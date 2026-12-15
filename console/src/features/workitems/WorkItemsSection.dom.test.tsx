@@ -22,20 +22,27 @@ const workItemDetail = vi.fn();
 const workItemSearch = vi.fn();
 const workItemQueryDelete = vi.fn();
 const workItemMerge = vi.fn();
-vi.mock("./api.ts", () => ({
-  workItemMerge: (...a: unknown[]) => workItemMerge(...a),
-  workItemSearch: (...a: unknown[]) => workItemSearch(...a),
-  workItemList: (...a: unknown[]) => workItemList(...a),
-  workItemDetail: (...a: unknown[]) => workItemDetail(...a),
-  workItemRefresh: (...a: unknown[]) => workItemRefresh(...a),
-  workItemQueryCreate: (...a: unknown[]) => workItemQueryCreate(...a),
-  workItemQueryUpdate: vi.fn(),
-  workItemQueryDelete: (...a: unknown[]) => workItemQueryDelete(...a),
-  workItemSessionCreate: vi.fn(),
-  workItemSessionDelete: vi.fn(),
-  bitbucketRepoList: (...a: unknown[]) => bitbucketRepoList(...a),
-  forgeRepoList: (...a: unknown[]) => forgeRepoList(...a),
-}));
+/** The answers workItemQueryCreate is given, as the Control Plane sends them. */
+const savedAs = (id: string) => ({ status: 200, res: { id, query: "q" } });
+const refusal = { status: 400, res: { error: { message: "refused" } } };
+vi.mock("./api.ts", async () => {
+  const { querySaveOutcome } = await import("./read.ts");
+  return {
+    workItemMerge: (...a: unknown[]) => workItemMerge(...a),
+    workItemSearch: (...a: unknown[]) => workItemSearch(...a),
+    workItemList: (...a: unknown[]) => workItemList(...a),
+    workItemDetail: (...a: unknown[]) => workItemDetail(...a),
+    workItemRefresh: (...a: unknown[]) => workItemRefresh(...a),
+    workItemQueryCreate: (...a: unknown[]) =>
+      workItemQueryCreate(...a).then((r: { status: number; res: unknown }) => querySaveOutcome(r.status, r.res)),
+    workItemQueryUpdate: vi.fn(),
+    workItemQueryDelete: (...a: unknown[]) => workItemQueryDelete(...a),
+    workItemSessionCreate: vi.fn(),
+    workItemSessionDelete: vi.fn(),
+    bitbucketRepoList: (...a: unknown[]) => bitbucketRepoList(...a),
+    forgeRepoList: (...a: unknown[]) => forgeRepoList(...a),
+  };
+});
 
 // The session side (#1108): the archived shelf and restore go through the plain client, and
 // opening a session is observed rather than performed. By default the shelf cannot be read,
@@ -153,7 +160,7 @@ beforeEach(() => {
   workItemMerge.mockReset();
   workItemSearch.mockReset();
   workItemQueryCreate.mockReset();
-  workItemQueryCreate.mockResolvedValue({ id: "new" });
+  workItemQueryCreate.mockResolvedValue(savedAs("new"));
   bitbucketRepoList.mockReset();
   bitbucketRepoList.mockResolvedValue({ repos: [] });
   forgeRepoList.mockReset();
@@ -1255,7 +1262,7 @@ describe("WorkItemsSection", () => {
 
     it("re-reads the saved queries, and sends only what is missing on the next press", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
-      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockRejectedValueOnce(new Error("network"));
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1")).mockRejectedValueOnce(new Error("network"));
       workItemList.mockResolvedValue(listed(saved("n1", mine)));
       await press(modal);
       expect([...modal.querySelectorAll(".wi-qrow")].some((r) => r.textContent?.includes(mine))).toBe(true);
@@ -1266,7 +1273,7 @@ describe("WorkItemsSection", () => {
 
     it("sends no saved one again before the list has been read", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
-      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockResolvedValueOnce({ error: { message: "refused" } });
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1")).mockResolvedValueOnce(refusal);
       workItemList.mockReturnValue(new Promise(() => {}));
       await press(modal);
       workItemQueryCreate.mockClear();
@@ -1276,11 +1283,13 @@ describe("WorkItemsSection", () => {
 
     it.each([
       ["the network", () => Promise.reject(new Error("network"))],
-      ["a gateway", () => Promise.resolve({ error: { code: "http_504", message: "504" } })],
-      ["a gateway that answers JSON of its own", () => Promise.resolve({ message: "gateway timeout" })],
+      ["a gateway", () => Promise.resolve({ status: 504, res: { error: { code: "http_504", message: "504" } } })],
+      ["a gateway with JSON of its own", () => Promise.resolve({ status: 504, res: { message: "gateway timeout" } })],
+      ["a gateway with a JSON string", () => Promise.resolve({ status: 504, res: "gateway timeout" })],
+      ["a gateway with an id of its own", () => Promise.resolve({ status: 504, res: { id: "req-1" } })],
     ])("waits for the list when %s lost the answer, and keeps the query that had been saved", async (_, lost) => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
-      workItemQueryCreate.mockResolvedValueOnce({ error: { message: "refused" } }).mockImplementationOnce(lost);
+      workItemQueryCreate.mockResolvedValueOnce(refusal).mockImplementationOnce(lost);
       let answer: (v: unknown) => void = () => {};
       workItemList.mockReturnValue(new Promise((r) => (answer = r)));
       await press(modal);
@@ -1309,7 +1318,7 @@ describe("WorkItemsSection", () => {
 
     it("saves again one deleted since, though the list still shows it", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
-      workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockResolvedValueOnce({ error: { message: "refused" } });
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1")).mockResolvedValueOnce(refusal);
       workItemList.mockResolvedValue(listed(saved("n1", mine)));
       await press(modal);
       workItemList.mockReturnValue(new Promise(() => {}));
