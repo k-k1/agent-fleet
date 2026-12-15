@@ -840,8 +840,9 @@ tool), from the same detail. Both forges take the expected head with the merge a
 is GitHub's, not Bitbucket's read-then-merge. As for the comment, the page the member saw is part of the request. What differs:
 
 - **The item is read again before the merge is sent.** A moved, closed or draft item, another target branch, a check that is no
-  longer green, or a merge method that is no longer the one confirmed, sends nothing. Neither API takes the target branch or a
-  method to refuse on, so a change in the moment between that read and the merge is not caught. An item answered through a redirect is refused: its old address may be another project's.
+  longer green, or a merge method that is no longer the one confirmed, sends nothing. Neither API takes the target branch, a
+  method or the checks to refuse on, so a change in the moment between those reads and the merge is caught only where the forge
+  refuses it itself (a required check). An item answered through a redirect is refused: its old address may be another project's.
 - **GitLab shows one method, the one it would use.** The project decides between a merge commit and a fast-forward. Squash is the
   merge request's option, and the merge API can only switch it on (`squash: false` is ignored), so the Agent names
   `squash_on_merge`'s answer and sends the option only where it is on. A project with merge trains gets no button, because the API merges past

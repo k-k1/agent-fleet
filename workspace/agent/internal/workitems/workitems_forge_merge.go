@@ -95,7 +95,7 @@ func gitlabPipelineChecks(status string) workItemChecksOut {
 // the merge request when a new commit has none yet, and hides it from an account that may not see
 // pipelines: neither says anything about this head.
 func (f forgeReader) gitlabHeadChecks(ctx context.Context, out *workItemDetailOut) (workItemChecksOut, bool) {
-	if string(out.headPipeline) == "null" {
+	if string(out.gitlab.HeadPipeline) == "null" {
 		return workItemChecksOut{}, true // no pipeline
 	}
 	var p struct {
@@ -103,7 +103,7 @@ func (f forgeReader) gitlabHeadChecks(ctx context.Context, out *workItemDetailOu
 		SHA    string `json:"sha"`
 		Ref    string `json:"ref"`
 	}
-	if json.Unmarshal(out.headPipeline, &p) != nil || p.Status == "" || !workItemMergeSHARe.MatchString(p.SHA) || out.HeadSHA == "" {
+	if json.Unmarshal(out.gitlab.HeadPipeline, &p) != nil || p.Status == "" || !workItemMergeSHARe.MatchString(p.SHA) || out.HeadSHA == "" {
 		return workItemChecksOut{}, false
 	}
 	if strings.EqualFold(p.SHA, out.HeadSHA) {
@@ -126,17 +126,44 @@ func (f forgeReader) gitlabHeadChecks(ctx context.Context, out *workItemDetailOu
 	return gitlabPipelineChecks(p.Status), true
 }
 
-// gitlabUpToDate reports whether the source branch is known to contain its target's tip. GitLab counts
-// commits for it before it answers, so it is asked here, under the gate's timeout, and not with the item.
-func (f forgeReader) gitlabUpToDate(ctx context.Context) bool {
+// gitlabUpToDate is the state of a mergeable out whose project wants a branch that contains its target's
+// tip: "clean" only when it is known to. GitLab counts commits for it before it answers, so it is asked
+// here, under the gate's timeout, and not with the item.
+func (f forgeReader) gitlabUpToDate(ctx context.Context, out *workItemDetailOut) string {
 	body, err := f.get(ctx, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number)+"?include_diverged_commits_count=true")
 	if err != nil {
-		return false
+		return "behind"
 	}
-	var mr struct {
+	var now struct {
+		gitlabItem
 		Diverged *int `json:"diverged_commits_count"`
 	}
-	return json.Unmarshal(body, &mr) == nil && mr.Diverged != nil && *mr.Diverged == 0
+	if json.Unmarshal(body, &now) != nil || now.Diverged == nil || *now.Diverged != 0 {
+		return "behind"
+	}
+	// This answer is newer than out: when the two differ, out is not what would be merged.
+	type verdict struct {
+		base, sha, state, status string
+		draft, squash            bool
+		onMerge, pipeline        string
+	}
+	of := func(it gitlabItem) verdict {
+		var p struct {
+			Status string `json:"status"`
+			SHA    string `json:"sha"`
+		}
+		_ = json.Unmarshal(it.HeadPipeline, &p)
+		onMerge := ""
+		if it.SquashOnMerge != nil {
+			onMerge = strconv.FormatBool(*it.SquashOnMerge)
+		}
+		return verdict{it.TargetBranch, it.SHA, it.State, it.DetailedMergeStatus, it.Draft || it.WorkInProgress,
+			it.Squash, onMerge, p.Status + " " + p.SHA}
+	}
+	if of(now.gitlabItem) != of(*out.gitlab) {
+		return "unknown" // the panel reads again
+	}
+	return "clean"
 }
 
 // gitlabMergeGate reads the head's CI and names the one way GitLab would merge out. The project decides
@@ -162,23 +189,23 @@ func (f forgeReader) gitlabMergeGate(ctx context.Context, out *workItemDetailOut
 	if json.Unmarshal(body, &p) != nil || p.MergeTrains {
 		return
 	}
-	if out.headPipeline == nil && p.Builds == "disabled" {
+	if out.gitlab.HeadPipeline == nil && p.Builds == "disabled" {
 		out.ChecksRead = true // hidden because the project has no CI/CD
 	}
 	// These two methods need a branch that contains its target's tip. On one that does not, "mergeable"
 	// means the project's automatic rebase: GitLab would merge commits nobody has seen, past their CI.
 	// The setting itself is in the API only from GitLab 19.4 on.
-	if p.MergeMethod != "merge" && out.MergeableState == "clean" && !f.gitlabUpToDate(ctx) {
-		out.MergeableState = "behind"
+	if p.MergeMethod != "merge" && out.MergeableState == "clean" {
+		out.MergeableState = f.gitlabUpToDate(ctx, out)
 	}
 	squash := false
 	switch {
-	case out.squashOnMerge != nil:
-		squash = *out.squashOnMerge
+	case out.gitlab.SquashOnMerge != nil:
+		squash = *out.gitlab.SquashOnMerge
 	case p.SquashOption == "always":
 		squash = true
 	case p.SquashOption != "never":
-		squash = out.squash
+		squash = out.gitlab.Squash
 	}
 	method := ""
 	switch {

@@ -245,6 +245,50 @@ func TestGiteaMergeSendsNothingWhenAStatusMovesBetweenPages(t *testing.T) {
 	}
 }
 
+// The read that counts the commits a branch is behind is the newest one: what it shows changed is not
+// merged on the strength of the read before it.
+func TestGitLabMergeHeedsTheLastRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := memberorigintest.Install(t)
+	green := glPipe("success", mergeSHA, "x")
+	for name, tc := range map[string]struct {
+		last string
+		sent int
+	}{
+		"nothing changed":    {green, 1},
+		"retargeted":         {green + `,"target_branch":"release"`, 0},
+		"pushed":             {green + `,"sha":"` + otherSHA + `"`, 0},
+		"pipeline failed":    {glPipe("failed", mergeSHA, "x"), 0},
+		"approval withdrawn": {green + `,"detailed_merge_status":"not_approved"`, 0},
+		"a draft now":        {green + `,"draft":true`, 0},
+		"squash on":          {green + `,"squash_on_merge":true`, 0},
+		"closed":             {green + `,"state":"closed"`, 0},
+	} {
+		hits := forgeServer(t, "gitlab", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
+			switch {
+			case h.method != "GET":
+				_, _ = w.Write([]byte(`{"state":"merged"}`))
+			case h.path == gitlabMRPath && h.query != "":
+				_, _ = w.Write([]byte(gitlabMRJSON(tc.last)))
+			case h.path == gitlabMRPath:
+				_, _ = w.Write([]byte(gitlabMRJSON(green)))
+			default:
+				_, _ = w.Write([]byte(`{"merge_method":"ff"}`))
+			}
+		})
+		w := postMerge(t, s, mergeJSON("gitlab", "git.example/g/p!7", gitlabMRPage, mergeSHA, "fast_forward"))
+		sent := 0
+		for _, h := range hits() {
+			if h.method != "GET" {
+				sent++
+			}
+		}
+		if sent != tc.sent || (w.Code == http.StatusOK) != (tc.sent == 1) {
+			t.Errorf("%s: %d %s, %d sent", name, w.Code, w.Body.String(), sent)
+		}
+	}
+}
+
 // Counting the commits a branch is behind can stall on its own: the item and the comment stay.
 func TestGitLabDetailDoesNotWaitForAStalledCommitCount(t *testing.T) {
 	old := forgeGateTimeout

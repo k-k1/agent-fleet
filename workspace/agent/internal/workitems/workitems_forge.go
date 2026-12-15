@@ -349,8 +349,7 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 		out.MergeableState = gitlabMergeState(it.DetailedMergeStatus) // the checks are added in readMergeGate
 		// "locked" is a merge GitLab is already making.
 		out.CanMerge = it.User.CanMerge && it.State == "opened"
-		out.squash, out.squashOnMerge = it.Squash, it.SquashOnMerge
-		out.headPipeline = it.HeadPipeline
+		out.gitlab = &it
 	}
 	f.fillGitLab(out, it)
 	return out, nil

@@ -153,12 +153,8 @@ type workItemDetailOut struct {
 	// headCommitURL is the API link of a Bitbucket pull request's source commit, kept only to
 	// resolve the abbreviated head the payload carries into a full commit id.
 	headCommitURL string
-	// squash and squashOnMerge are a GitLab merge request's own squash option and what a merge would
-	// do, kept only to name the merge method (forgeReader.gitlabMergeGate), as
-	// is its head pipeline as answered.
-	squash        bool
-	squashOnMerge *bool
-	headPipeline  json.RawMessage
+	// gitlab is an open GitLab merge request as answered, kept only for forgeReader.gitlabMergeGate.
+	gitlab *gitlabItem
 }
 
 // githubRepoMerge is what the Agent reads of a repository to decide whether Merge is offered. It
