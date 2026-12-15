@@ -287,9 +287,13 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const canSearch = terms.length > 0 && !localOnly && offerSearch;
   const remoteRows = useMemo(() => {
     if (!remote || remote.needle !== q) return null;
-    const onRail = new Set(items.map(seenId));
-    return remote.result.items.filter((i) => !onRail.has(seenId(i)));
-  }, [remote, q, items]);
+    // Against the rows the filter left on screen, not the whole rail: the tracker also matches a
+    // description, and a listed item found that way is in neither place otherwise.
+    const onScreen = new Set(matched.map(seenId));
+    return remote.result.items.filter((i) => !onScreen.has(seenId(i)));
+  }, [remote, q, matched]);
+  // With every query skipped nothing was asked, so "nothing matches" would be a guess.
+  const searched = remote ? (payload?.queries || []).some((x) => x.enabled && !remote.result.skipped.includes(x.id)) : false;
   const searchTracker = () => {
     if (!canSearch || remoteBusy || !payload?.running) return;
     const asked = q;
@@ -490,7 +494,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                   onOpenSession={openSession}
                 />
               ))}
-              {remoteRows.length === 0 && remote.result.errors.length === 0 && (
+              {remoteRows.length === 0 && searched && remote.result.errors.length === 0 && (
                 <div className="pane-empty">{tr("wi.search_none")}</div>
               )}
               {remote.result.errors.map((e) => (

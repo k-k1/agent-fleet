@@ -753,12 +753,10 @@ describe("WorkItemsSection", () => {
   });
 
   // #1095: a ticket past the rail's cut is found by asking the tracker, on a press only.
-  it("searches the tracker when the filter finds nothing, showing only rows not on the rail", async () => {
-    const rail = [...jiraRows(40), item({ id: "gh", key: "acme/web#45" })];
-    workItemList.mockResolvedValue({ items: rail, queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
+  it("searches the tracker when the filter finds nothing", async () => {
+    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [query], sessions: [], fetchedAt: "2026-08-26T09:00:00Z", running: true });
     workItemSearch.mockResolvedValue({
       items: [
-        item({ id: "github:acme/web#45", key: "acme/web#45" }), // already on the rail
         item({ id: "github:acme/web#1028", key: "acme/web#1028", title: "SSM login", state: "in_progress" }),
       ],
       errors: [],
@@ -809,19 +807,48 @@ describe("WorkItemsSection", () => {
     expect(search()).toBe(true);
   });
 
+  const searchFor = async (word: string) => {
+    await act(async () => typeInto(host.querySelector<HTMLInputElement>(".wi-filter input")!, word));
+    await act(async () => host.querySelector<HTMLButtonElement>(".wi-search")!.click());
+    return host.querySelector(".wi-remote")!.textContent;
+  };
+
   // A forge's key names its server by host only: a row kept from the server connected before does not
   // stand for the one found now.
-  it("shows a found forge item whose key a row of another server on that host has", async () => {
+  it("leaves out a found item only when that very item is on screen", async () => {
     const of = (base: string) =>
       item({ id: base, provider: "gitlab", key: "git.example/a/b#7", title: `found${base}`, labelColors: {}, url: `https://git.example${base}/a/b/-/issues/7` });
-    workItemList.mockResolvedValue({ items: [...jiraRows(41), { ...of("/old"), title: "listed" }], queries: [query], sessions: [], fetchedAt: "", running: true });
+    const partial = { ...query, matchTotal: 90 };
+    workItemList.mockResolvedValue({ items: [...jiraRows(41), of("/old")], queries: [partial], sessions: [], fetchedAt: "", running: true });
     workItemSearch.mockResolvedValue({ items: [of("/new"), of("/old")], errors: [], skipped: [] });
     await render();
-    await act(async () => typeInto(host.querySelector<HTMLInputElement>(".wi-filter input")!, "found"));
-    await act(async () => host.querySelector<HTMLButtonElement>(".wi-search")!.click());
-    const remote = host.querySelector(".wi-remote")!.textContent;
+    const remote = await searchFor("found");
+    expect(rows()).toBe(1 + 1); // the listed /old and the found /new
     expect(remote).toContain("found/new");
     expect(remote).not.toContain("found/old");
+  });
+
+  it("shows a found item the list has but the filter hides", async () => {
+    const listed = jiraRows(41);
+    workItemList.mockResolvedValue({ items: listed, queries: [query], sessions: [], fetchedAt: "", running: true });
+    workItemSearch.mockResolvedValue({ items: [listed[0]], errors: [], skipped: [] });
+    await render();
+    const remote = await searchFor("only-in-the-description");
+    expect(remote).toContain(listed[0].title);
+    expect(remote).not.toContain(t("wi.search_none"));
+  });
+
+  it("does not say nothing matches when every query was skipped", async () => {
+    const forge = { ...query, id: "gl", provider: "gitlab", label: "My MRs", query: "gitlab.com merge_requests" };
+    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge, { ...query, id: "off", enabled: false }], sessions: [], fetchedAt: "", running: true });
+    workItemSearch.mockResolvedValue({ items: [], errors: [], skipped: ["gl"] });
+    await render();
+    const remote = await searchFor("!99999");
+    expect(remote).toContain(t("wi.search_skipped", { labels: "My MRs" }));
+    expect(remote).not.toContain(t("wi.search_none"));
+    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge, query], sessions: [], fetchedAt: "", running: true });
+    await act(async () => useWorkItemStore.getState().refresh());
+    expect(host.querySelector(".wi-remote")!.textContent).toContain(t("wi.search_none"));
   });
 
   // #6297: a forge's key names its server by host only, so both rows have one key and kind.

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -43,6 +42,7 @@ func TestNarrowWorkItemQuery(t *testing.T) {
 		// GitLab ignores iids[] across the server, which would list every merge request as a match.
 		{"gitlab", "gitlab.com merge_requests?scope=all", "!12", "", false},
 		{"gitlab", "gitlab.com/ merge_requests?scope=all", "!12", "", false},
+		{"gitlab", "gitlab.com// merge_requests?scope=all", "!12", "", false},
 		// A list takes one search term, and the saved query has it.
 		{"gitlab", "gitlab.com issues?search=login", "logout", "", false},
 		{"gitlab", "gitlab.com issues?%73earch=login", "logout", "", false},
@@ -99,9 +99,12 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 		Provider: "bitbucket", Label: "bb", Query: "acme/web", Enabled: true, CreatedAt: store.NowTS()}); err != nil {
 		t.Fatal(err)
 	}
-	for id, query := range map[string]string{"gl": "gitlab.com issues?scope=assigned_to_me", "gl2": "gitlab.com issues?search=ssm"} {
-		if err := env.st.CreateWorkItemQuery(ctx, store.WorkItemQuery{ID: id, MembershipID: env.mid,
-			Provider: "gitlab", Label: id, Query: query, Enabled: true, CreatedAt: store.NowTS()}); err != nil {
+	for _, q := range [][3]string{
+		{"gl", "gitlab", "gitlab.com issues?scope=assigned_to_me"}, {"gl2", "gitlab", "gitlab.com issues?search=ssm"},
+		{"gt", "gitea", "git.example/acme/web issues?labels=bug"},
+	} {
+		if err := env.st.CreateWorkItemQuery(ctx, store.WorkItemQuery{ID: q[0], MembershipID: env.mid,
+			Provider: q[1], Label: q[0], Query: q[2], Enabled: true, CreatedAt: store.NowTS()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,14 +120,20 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 	if err := json.Unmarshal([]byte(*env.sent), &sent); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
+	got := []string{}
 	for _, q := range sent.Queries {
-		got[q.ID] = q.Query
+		got = append(got, q.ID+" "+q.Provider+" "+q.Query)
 	}
-	want := map[string]string{"a": "is:open involves:@me 1028", "b": "is:open review-requested:@me 1028",
-		"gl": "gitlab.com issues?scope=assigned_to_me&iids%5B%5D=1028"}
-	if !maps.Equal(got, want) {
-		t.Errorf("agent got %v, want %v", got, want)
+	slices.Sort(got)
+	// One request per query, each with its own provider.
+	want := []string{
+		"a github is:open involves:@me 1028",
+		"b github is:open review-requested:@me 1028",
+		"gl gitlab gitlab.com issues?scope=assigned_to_me&iids%5B%5D=1028",
+		"gt gitea git.example/acme/web issues?labels=bug&q=1028",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("agent got %q, want %q", got, want)
 	}
 	var out workItemSearchWire
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {

@@ -897,6 +897,7 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
   gitlab.com, Gitea 29 and Forgejo 17). GitLab's search never reads the number, so `#12` becomes `iids[]=12` in an issue list and `!12` in a
   project's merge request list. The server-wide merge request list ignores `iids[]` and would list everything, so it is named as not
   searched. Gitea finds nothing for `#12`, so it is sent `12`. Digits without a mark stay a word on GitLab, as in "404".
+  These searches read descriptions too, so a found item is left out only when the filter already shows it, not whenever it is listed.
 
 Not included: starting a session from such an item, and sending it to auto-run (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
 

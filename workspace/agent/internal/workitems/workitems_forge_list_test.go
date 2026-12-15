@@ -106,23 +106,33 @@ func TestForgeListGitLabIssuesOfAProject(t *testing.T) {
 	}
 }
 
-// The query "Search the tracker" makes of "#7" and "!7" (narrowForgeQuery, control-plane).
-func TestForgeListGitLabByNumber(t *testing.T) {
-	hits := forgeServer(t, "gitlab", "gitlab.com", "https://gitlab.com", "fp", answerList("[]", ""))
-	for _, query := range []string{
-		"gitlab.com issues?scope=all&iids%5B%5D=7", "gitlab.com/grp/web issues?iids%5B%5D=7", "gitlab.com/grp/web merge_requests?iids%5B%5D=7",
+// The queries "Search the tracker" makes (narrowForgeQuery, control-plane): the typed text reaches
+// the forge unchanged, beside the saved filters, in one call to the saved query's own list.
+func TestForgeListSearchedQueries(t *testing.T) {
+	const typed = `日本語 & # + % "引用"`
+	text := url.QueryEscape(typed)
+	for _, c := range []struct{ provider, query, path, param, value, kept string }{
+		{"gitlab", "git.example issues?scope=all&search=" + text, "/api/issues", "search", typed, "scope=all"},
+		{"gitlab", "git.example/grp/web merge_requests?target_branch=main&search=" + text, "/api/projects/grp%2Fweb/merge_requests", "search", typed, "target_branch=main"},
+		{"gitlab", "git.example issues?scope=all&iids%5B%5D=7", "/api/issues", "iids[]", "7", "scope=all"},
+		{"gitlab", "git.example/grp/web issues?labels=bug&iids%5B%5D=7", "/api/projects/grp%2Fweb/issues", "iids[]", "7", "labels=bug"},
+		{"gitlab", "git.example/grp/web merge_requests?labels=bug&iids%5B%5D=7", "/api/projects/grp%2Fweb/merge_requests", "iids[]", "7", "labels=bug"},
+		{"gitea", "git.example pulls?created=true&q=" + text, "/api/repos/issues/search", "q", typed, "created=true"},
+		{"gitea", "git.example/grp/web issues?mentioned_by=ann&q=7", "/api/repos/grp/web/issues", "q", "7", "mentioned_by=ann"},
 	} {
-		if _, errs, _ := listOne("gitlab", query); len(errs) != 0 {
-			t.Errorf("%s: %v", query, errs)
+		hits := forgeServer(t, c.provider, "git.example", "https://git.example", "fp", answerList("[]", ""))
+		if _, errs, _ := listOne(c.provider, c.query); len(errs) != 0 {
+			t.Errorf("%s: %v", c.query, errs)
 		}
-	}
-	calls := hits()
-	if len(calls) != 3 {
-		t.Errorf("%d calls, want 3", len(calls))
-	}
-	for _, h := range calls {
-		if q, _ := url.ParseQuery(h.query); q.Get("iids[]") != "7" {
-			t.Errorf("call = %+v", h)
+		calls := hits()
+		if len(calls) != 1 || calls[0].path != c.path {
+			t.Errorf("%s: calls = %+v, want one to %s", c.query, calls, c.path)
+			continue
+		}
+		q, err := url.ParseQuery(calls[0].query)
+		name, value, _ := strings.Cut(c.kept, "=")
+		if err != nil || q.Get(c.param) != c.value || q.Get(name) != value {
+			t.Errorf("%s: sent %s (%v), want %s=%s and %s", c.query, calls[0].query, err, c.param, c.value, c.kept)
 		}
 	}
 }

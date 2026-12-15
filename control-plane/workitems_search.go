@@ -173,7 +173,9 @@ func narrowForgeQuery(provider, query, needle string) (string, bool) {
 			value = m[2]
 		case provider == "gitlab" && (m[1] == "#" && list == "issues" || m[1] == "!" && list == "merge_requests"):
 			// GitLab's search= reads titles and descriptions only, never the number.
-			if list == "merge_requests" && !strings.Contains(strings.TrimSuffix(where, "/"), "/") {
+			// Taken apart as the Agent does (parseForgeListQuery), so both see the same repository.
+			_, repo, _ := strings.Cut(strings.TrimSuffix(where, "/"), "/")
+			if list == "merge_requests" && repo == "" {
 				// The server-wide list ignores iids[] and would answer with every merge request.
 				return "", false
 			}
