@@ -678,9 +678,15 @@ func ForgeConnChanged(host string) {
 // is saved or removed in this process (the only writer of forge entries).
 func forgeKindsReset() {
 	forgeKinds.Lock()
-	forgeKinds.loaded = false
-	forgeKinds.Unlock()
+	defer forgeKinds.Unlock()
+	forgeKindsDropLocked()
+}
+
+// forgeKindsDropLocked drops the cache and moves the generation as one step of the caller's lock on
+// forgeKinds: whoever reads the new connection through the cache must see the new generation.
+func forgeKindsDropLocked() {
 	forgeGen.Add(1)
+	forgeKinds.loaded = false
 }
 
 // forgeGen counts forge connection changes in this process.

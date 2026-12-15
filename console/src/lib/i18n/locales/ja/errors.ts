@@ -488,6 +488,7 @@ export const errors = {
   "err.cancel_failed": "エンジンに取消が届きませんでした。",
   "err.no_browse_root": "ワークスペースのファイル領域を読めませんでした。",
   "err.not_found": "見つかりませんでした。",
+  "err.forge_changed": "変更しませんでした。ちょうど同じときにサーバーの接続が変更されました。もう一度お試しください。",
   "err.other_server": "変更しませんでした。この項目のサーバーが、いま接続しているサーバー、またはセッションの紐づけ先のサーバーと一致しません。",
   "err.imagegen_no_provider": "この要求を処理できる画像エンジンがありません。",
   "err.imagegen_unknown_provider": "その画像エンジンはこのデプロイメントにありません。",

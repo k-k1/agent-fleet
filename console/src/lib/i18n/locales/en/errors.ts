@@ -492,6 +492,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.cancel_failed": "The cancel did not reach the engine.",
   "err.no_browse_root": "The workspace's file area could not be read.",
   "err.not_found": "Not found.",
+  "err.forge_changed": "Nothing was changed: a server connection was changed at the same moment. Try again.",
   "err.other_server": "Nothing was changed: the item is on another server than the one connected now, or than the one the session's link is to.",
   "err.imagegen_no_provider": "No image engine can serve this request.",
   "err.imagegen_unknown_provider": "This deployment has no such image engine.",

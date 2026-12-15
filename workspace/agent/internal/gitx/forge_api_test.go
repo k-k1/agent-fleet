@@ -117,3 +117,19 @@ func TestForgeGenerationMovesOnChange(t *testing.T) {
 		t.Fatalf("the old base URL still classifies: %q", r)
 	}
 }
+
+// Whoever can read a new connection must see the new generation: a reader that got the new one
+// under the old number would pass for a reader of the connection before it. Checked with the lock
+// held, where nobody else can read yet; the window itself is too short to hit by racing for it.
+func TestForgeGenerationMovesBeforeTheNewConnectionCanBeRead(t *testing.T) {
+	t.Cleanup(forgeKindsReset)
+	forgeKinds.Lock()
+	defer forgeKinds.Unlock()
+	forgeKinds.loaded = true
+	before := ForgeGeneration()
+	forgeKindsDropLocked()
+	if forgeKinds.loaded || ForgeGeneration() == before {
+		t.Fatalf("loaded=%v generation %d -> %d, want the cache dropped and the generation moved under one lock",
+			forgeKinds.loaded, before, ForgeGeneration())
+	}
+}

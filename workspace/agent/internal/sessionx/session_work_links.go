@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,7 +125,7 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, base := range bases {
-		if base != bases[0] {
+		if !sameForgeBase(base, bases[0]) {
 			httpx.WriteErr(w, http.StatusConflict, "other_server",
 				"nothing was changed: the request names "+key+" on two servers ("+bases[0]+"/ and "+base+"/ on "+fk.Host+"); "+
 					"the host's connection may have changed, so read the item again, or give the full key without a url")
@@ -176,8 +177,8 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if outdated {
-		httpx.WriteErr(w, http.StatusConflict, "other_server",
-			"nothing was changed: a forge connection changed while the link was made; read the item again")
+		httpx.WriteErr(w, http.StatusConflict, "forge_changed",
+			"nothing was changed: a forge connection was changed while the link was made; try again")
 		return
 	}
 	if elsewhere != "" {
@@ -272,7 +273,7 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 		if !placed {
 			continue
 		}
-		repo, under := gitx.ForgeRepoPath(base, plainEscapes(u.EscapedPath()))
+		repo, under := gitx.ForgeRepoPath(base, u.EscapedPath())
 		if !under || !strings.EqualFold(repo, fk.Repo) {
 			continue
 		}
@@ -284,8 +285,8 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 	return key, linkBase, key != ""
 }
 
-// forgeLinkBase is the escaped base path ("" or "/gl", spelt as plainEscapes does) a forge link's
-// page is under; ok is false when page is not the page of fk under some base on fk's host.
+// forgeLinkBase is the escaped base path ("" or "/gl", as the page spells it) a forge link's page is
+// under; ok is false when page is not the page of fk under some base on fk's host.
 func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base string, ok bool) {
 	u, err := url.Parse(page)
 	if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimSuffix(strings.ToLower(u.Host), ":443") != fk.Host {
@@ -297,10 +298,21 @@ func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base 
 	if provider == session.LinkGitea {
 		tails = append(tails, "/"+fk.Repo+"/pulls/"+strconv.Itoa(fk.Number))
 	}
-	p := plainEscapes(u.EscapedPath())
+	// Segment by segment, each decoded on its own: an escaped character of the repository is that
+	// character, while an escaped slash never makes two segments. The base is cut off as written, so
+	// what ValidForgeBasePath refuses in it stays refused.
+	segs := strings.Split(u.EscapedPath(), "/")
 	for _, tail := range tails {
-		if len(p) >= len(tail) && strings.EqualFold(p[len(p)-len(tail):], tail) {
-			base = p[:len(p)-len(tail)]
+		want := strings.Split(tail, "/")[1:]
+		cut := len(segs) - len(want)
+		if cut < 1 {
+			continue
+		}
+		if slices.EqualFunc(segs[cut:], want, func(seg, w string) bool {
+			dec, err := url.PathUnescape(seg)
+			return err == nil && strings.EqualFold(dec, w)
+		}) {
+			base = strings.Join(segs[:cut], "/")
 			return base, gitx.ValidForgeBasePath(base)
 		}
 	}
@@ -313,18 +325,21 @@ func forgeBasePath(base string) (path string, ok bool) {
 	if err != nil || u.Host == "" {
 		return "", false
 	}
-	path = strings.TrimRight(plainEscapes(u.EscapedPath()), "/")
+	path = strings.TrimRight(u.EscapedPath(), "/")
 	return path, gitx.ValidForgeBasePath(path)
 }
 
-// plainEscapes spells an escaped path one way, so two spellings of one path compare equal: an
-// unreserved character written as a percent-escape is that character (RFC 3986 6.2.2), and an
-// escape's digits are upper case. An escaped dot stays escaped: gitx.ValidForgeBasePath refuses it,
-// as a server may read it as a dot segment.
+// sameForgeBase compares two base paths (valid ones, see gitx.ValidForgeBasePath) as a server reads
+// them: however they are escaped, and with the path's own case.
+func sameForgeBase(a, b string) bool { return plainEscapes(a) == plainEscapes(b) }
+
+// plainEscapes spells an escaped path one way: an unreserved character written as a percent-escape
+// is that character (RFC 3986 6.2.2), and an escape's digits are upper case. For comparing only: the
+// connection matches an origin to the base as it is written.
 func plainEscapes(path string) string {
 	return pathEscapeRe.ReplaceAllStringFunc(path, func(esc string) string {
 		n, _ := strconv.ParseUint(esc[1:], 16, 8)
-		if c := byte(n); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '~' {
+		if c := byte(n); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~' {
 			return string(rune(c))
 		}
 		return strings.ToUpper(esc)
@@ -346,7 +361,7 @@ func otherServerLink(links []session.WorkItemLink, provider, key, base string) i
 		if !ok {
 			return -1
 		}
-		if held, placed := forgeLinkBase(provider, fk, l.URL); placed && held != base {
+		if held, placed := forgeLinkBase(provider, fk, l.URL); placed && !sameForgeBase(held, base) {
 			return i
 		}
 		return -1

@@ -887,9 +887,9 @@ func TestSessionLinkReadsAnEscapedBaseAsTheSameServer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want bool
-	}{{"/Team", "/team", false}, {"/a%2Bb", "/a+b", false}, {"/a%2bb", "/a%2Bb", true}, {"/%2E", "/.", false}, {"/a%2Fb", "/a/b", false}} {
-		if got := plainEscapes(c.a) == plainEscapes(c.b); got != c.want {
-			t.Errorf("plainEscapes(%q) == plainEscapes(%q) = %v, want %v", c.a, c.b, got, c.want)
+	}{{"/Team", "/team", false}, {"/a%2Bb", "/a+b", false}, {"/a%2bb", "/a%2Bb", true}, {"/a%2eb", "/a.b", true}, {"/a%2Fb", "/a/b", false}} {
+		if got := sameForgeBase(c.a, c.b); got != c.want {
+			t.Errorf("sameForgeBase(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
 	}
 }
@@ -912,10 +912,51 @@ func TestSessionLinkKeepsTheNewerLinkWhenTheConnectionChangedMeanwhile(t *testin
 		seed(newer)
 		return "gitea", "https://git.example/team-a", nil
 	}
-	if w, _ := postLink(t, "nw1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
-		t.Fatalf("status=%d body=%s, want 409 other_server", w.Code, w.Body.String())
+	if w, _ := postLink(t, "nw1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "forge_changed") {
+		t.Fatalf("status=%d body=%s, want 409 forge_changed", w.Code, w.Body.String())
 	}
 	if m, _ := session.ReadMeta("nw1"); len(m.Links) != 1 || m.Links[0].URL != newer || m.Links[0].Title != "Newer" || m.Links[0].Role != session.LinkReviewing {
 		t.Fatalf("links=%+v, want the newer link", m.Links)
+	}
+}
+
+func TestForgeLinkBaseReadsAPageAsItsServerDoes(t *testing.T) {
+	for _, c := range []struct {
+		page, base string
+		placed     bool
+	}{
+		{"https://git.example/team/o/widget.js/issues/5", "/team", true},
+		{"https://git.example/team/o/widget%2Ejs/pulls/5", "/team", true},
+		{"https://git.example/%74eam/%6F/WIDGET.js/issues/5", "/%74eam", true},
+		{"https://git.example/o/widget.js/issues/5", "", true},
+		// An escaped slash is no separator, and what a base may not hold is still refused.
+		{"https://git.example/team%2Fo/widget.js/issues/5", "", false},
+		{"https://git.example/team/o%2Fwidget.js/issues/5", "", false},
+		{"https://git.example/te%2Eam/o/widget.js/issues/5", "", false},
+		{"https://git.example/%2E%2E/o/widget.js/issues/5", "", false},
+		{"https://git.example/xo/widget.js/issues/5", "", false},
+		{"https://git.example/team/o/widget.js/issues/6", "", false},
+	} {
+		fk := session.ForgeLinkKey{Host: "git.example", Repo: "o/widget.js", Number: 5}
+		base, placed := forgeLinkBase("gitea", fk, c.page)
+		if placed != c.placed || placed && base != c.base {
+			t.Errorf("%s: base=%q placed=%v, want %q %v", c.page, base, placed, c.base, c.placed)
+		}
+	}
+}
+
+// An origin the connected match does not take must not name a link once the fallback reads it.
+func TestSessionLinkBareRemovalTakesNoOriginTheConnectionRefuses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://git.example/t%65am/o/r.git")
+	session.WriteMeta(session.Meta{Name: "fg6", Dir: "/wt/fg6", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/o/r#5", URL: "https://git.example/team/o/r/-/issues/5", Role: session.LinkWorking},
+	}})
+	if w, _ := postLink(t, "fg6", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", w.Code)
+	}
+	if m, _ := session.ReadMeta("fg6"); len(m.Links) != 1 || len(m.Unlinked) != 0 {
+		t.Fatalf("links=%+v unlinked=%v, want the old link kept", m.Links, m.Unlinked)
 	}
 }
