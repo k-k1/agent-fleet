@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,12 +185,14 @@ type memoDeliveryDTO struct {
 }
 
 // memoRefusalDTO is the Agent's refusal of a delivery's create: its HTTP status and error, and
-// whether the delivery held its messages for it (false: they went back to wait for a retry).
+// the messages the refusal held for the member (HeldIDs, never null; Held when that is all of
+// them). The others went back to wait for a retry.
 type memoRefusalDTO struct {
-	Status  int    `json:"status"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Held    bool   `json:"held"`
+	Status  int      `json:"status"`
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Held    bool     `json:"held"`
+	HeldIDs []string `json:"heldIds"`
 }
 
 // memoDeferDTO is a delivery's hand-back request: the session's reason, the time it asked to wait
@@ -237,7 +240,10 @@ func memoDeliveryToDTOAt(d store.MemoDelivery, now time.Time) memoDeliveryDTO {
 	out.ReturnBlocked, out.ReturnedAt = store.ParseReturnBlocked(d.ReturnBlocked), d.ReturnedAt
 	out.Retire = d.RetireResult
 	if ref := store.ParseDeliveryRefusal(d.Refusal); ref != nil {
-		out.Refusal = &memoRefusalDTO{Status: ref.Status, Code: ref.Code, Message: ref.Message, Held: d.RefusalHeld}
+		out.Refusal = &memoRefusalDTO{Status: ref.Status, Code: ref.Code, Message: ref.Message, Held: d.RefusalHeld, HeldIDs: ref.Held}
+		if out.Refusal.HeldIDs == nil {
+			out.Refusal.HeldIDs = []string{}
+		}
 	}
 	if d.RetirePending || (d.State == store.DeliveryClosed && d.Outcome == store.DeliveryClean && d.Reported && d.RetireResult == "") {
 		out.Retire = "pending"
@@ -2960,39 +2966,45 @@ func recipeCreateRefusal(status int, body []byte) *store.DeliveryRefusal {
 		Message: clipRunes(strings.TrimSpace(e.Error.Message), memoRefusalMessageMax)}
 }
 
-// refusedBefore says whether a recent delivery of the queue other than d, that shared a message with
-// it, was refused with the same code and retried. recent comes from RecentQueueDeliveries, which
-// leaves held refusals out.
-func refusedBefore(recent []store.MemoDelivery, d store.MemoDelivery, code string) bool {
-	mine := map[string]bool{}
-	for _, id := range d.MessageIDs {
-		mine[id] = true
-	}
+// memoRefusalRecipe is the effective recipe a delivery's create is sent with, as a refusal keeps it.
+func memoRefusalRecipe(q store.MemoQueue) string {
+	return strings.Join([]string{scheduleInjectKind(q.AgentKind), q.Model, q.Effort, q.Route}, "|")
+}
+
+// refusedBefore says whether message id was refused already under its current release: a recent
+// delivery of the queue other than d that held it was refused with the same code and the same
+// effective recipe, after the message was last approved. A person's new approval, or a change of
+// the message's or the category's recipe, starts the count again. recent comes from
+// RecentQueueDeliveries, which leaves held refusals out.
+func refusedBefore(recent []store.MemoDelivery, d store.MemoDelivery, id string, ref store.DeliveryRefusal, releasedAt string) bool {
+	// A close is stamped to the microsecond (store.DeliveryTS), a release to the nanosecond.
+	released, _ := time.Parse(time.RFC3339Nano, releasedAt)
+	released = released.Truncate(time.Microsecond)
 	for _, p := range recent {
-		if p.ID == d.ID || p.Refusal == "" {
+		if p.ID == d.ID || p.Refusal == "" || !slices.Contains(p.MessageIDs, id) {
 			continue
 		}
-		if ref := store.ParseDeliveryRefusal(p.Refusal); ref == nil || ref.Code != code {
+		prev := store.ParseDeliveryRefusal(p.Refusal)
+		if prev == nil || prev.Code != ref.Code || prev.Recipe != ref.Recipe {
 			continue
 		}
-		for _, id := range p.MessageIDs {
-			if mine[id] {
-				return true
-			}
+		if closed, err := time.Parse(time.RFC3339Nano, p.ClosedAt); err == nil && !closed.Before(released) {
+			return true
 		}
 	}
 	return false
 }
 
 // closeRefused closes as not sent a delivery whose create the Agent refused because of its recipe,
-// and keeps the refusal with it. The first such refusal returns the messages to pending under the
-// back-off, as any not-sent close: an answer from a catalogue that was not complete yet (an
-// OpenCode daemon still starting, a Codex list that could not be read) passes on the next try. The
-// same refusal again for a message of that retry holds the messages for the member with the
-// Agent's reason, and the held refusal leaves the back-off: returned to pending, they would be
-// refused on every fire and the back-off would stop every other message of the queue behind them.
-func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery, ref store.DeliveryRefusal) {
-	raw, _ := json.Marshal(ref)
+// and keeps the refusal with it. A message refused for the first time under its current approval
+// and recipe goes back to pending under the back-off, as on any not-sent close: an answer from a
+// catalogue that was not complete yet (an OpenCode daemon still starting, a Codex list that could
+// not be read) passes on the next try. A message refused the same way again is held for the member
+// with the Agent's reason: returned to pending, it would be refused on every fire. A delivery that
+// held all of its messages leaves the back-off, which would otherwise stop every other message of
+// the queue behind them.
+func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery, plan memoSendPlan, ref store.DeliveryRefusal) {
+	ref.Recipe = memoRefusalRecipe(plan.q)
 	held, _ := json.Marshal(memoafter.HeldReason{Reason: memoHeldCreateRefused, At: store.DeliveryTS(time.Now()),
 		Code: ref.Code, Message: ref.Message})
 	then := func(tx store.MemoTxOps, _ string) error {
@@ -3000,12 +3012,26 @@ func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery
 		if err != nil {
 			return err
 		}
-		hold := refusedBefore(recent, d, ref.Code)
-		if err := tx.SetDeliveryRefusal(d.ID, string(raw), hold); err != nil {
+		ref.Held = nil
+		for _, id := range d.MessageIDs {
+			m, ok, err := tx.GetMemo(id)
+			if err != nil {
+				return err
+			}
+			if ok && m.State == store.MemoStateClaimed && m.DeliveryID == d.ID && refusedBefore(recent, d, id, ref, m.ReleasedAt) {
+				ref.Held = append(ref.Held, id)
+			}
+		}
+		raw, _ := json.Marshal(ref)
+		all := len(ref.Held) > 0 && len(ref.Held) == len(d.MessageIDs)
+		if err := tx.SetDeliveryRefusal(d.ID, string(raw), all); err != nil {
 			return err
 		}
-		if hold {
-			return tx.HoldDeliveryMessages(d.ID, string(held))
+		if err := tx.HoldDeliveryMessages(d.ID, ref.Held, string(held)); err != nil {
+			return err
+		}
+		if all {
+			return nil
 		}
 		return tx.ReturnDeliveryMessages(d.ID)
 	}
@@ -3186,7 +3212,7 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 	case outcome == "refused" && (status < 200 || status >= 300):
 		log.Printf("memo queue: delivery %s: the Agent refused the create (%d %s)", d.ID, status, strings.TrimSpace(string(body)))
 		if ref := recipeCreateRefusal(status, body); ref != nil {
-			r.closeRefused(ctx, d, *ref)
+			r.closeRefused(ctx, d, plan, *ref)
 			return
 		}
 		r.closeNotSent(ctx, d, store.DeliverySending)

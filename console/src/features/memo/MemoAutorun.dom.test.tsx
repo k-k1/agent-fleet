@@ -705,22 +705,27 @@ describe("deliveries and Run now", () => {
     servedDeliveries = [
       {
         id: "d1", state: "closed", outcome: "not_sent", session: "", messageIds: ["a"], createdAt: "t1", sentAt: "t1", closedAt: "t1",
-        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true },
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true, heldIds: ["a"] },
       },
       {
         id: "d2", state: "closed", outcome: "not_sent", session: "", messageIds: ["a"], createdAt: "t0", sentAt: "t0", closedAt: "t0",
-        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: false },
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: false, heldIds: [] },
       },
       { id: "d3", state: "closed", outcome: "not_sent", session: "", messageIds: ["b"], createdAt: "t0", sentAt: "", closedAt: "t0" },
+      {
+        id: "d4", state: "closed", outcome: "not_sent", session: "", messageIds: ["a", "c"], createdAt: "t0", sentAt: "t0", closedAt: "t0",
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: false, heldIds: ["a"] },
+      },
     ];
     await render();
     await openDeliveries();
     const rows = dialog().querySelectorAll(".memo-d-row");
     const why = { why: "bad_model: unknown model opus for codex" };
     expect(rows[0].textContent).toContain(t("memo.d_state_not_sent"));
-    expect(rows[0].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused", why));
+    expect(rows[0].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused", { ...why, count: 1 }));
     expect(rows[1].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused_retry", why));
     expect(rows[2].querySelector(".memo-d-refusal")).toBeNull();
+    expect(rows[3].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused_some", { ...why, count: 1 }));
     expect([...rows[0].querySelectorAll("button")].some((b) => b.textContent === t("memo.d_return"))).toBe(false);
   });
 
@@ -1815,7 +1820,7 @@ describe("inline run list under a category", () => {
 
   it("shows the Agent's refusal on a run it refused to start (#6335)", async () => {
     servedDeliveries = [
-      run("d1", { outcome: "not_sent", session: "", refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true } }),
+      run("d1", { outcome: "not_sent", session: "", refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true, heldIds: ["a"] } }),
       run("d2", { outcome: "not_sent", session: "" }),
     ];
     await render();

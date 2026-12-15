@@ -224,7 +224,13 @@ export function readDeliveries(raw: unknown): MemoDelivery[] | null {
         : [],
       returnedAt: str(d.returnedAt),
       refusal: isObj(d.refusal)
-        ? { status: num(d.refusal.status, 0), code: str(d.refusal.code), message: str(d.refusal.message), held: d.refusal.held === true }
+        ? {
+            status: num(d.refusal.status, 0),
+            code: str(d.refusal.code),
+            message: str(d.refusal.message),
+            held: d.refusal.held === true,
+            heldIds: Array.isArray(d.refusal.heldIds) ? d.refusal.heldIds.filter((x): x is string => typeof x === "string") : [],
+          }
         : null,
     });
   }
@@ -385,10 +391,11 @@ export function heldRecipeParams(h: Pick<NonNullable<Memo["heldReason"]>, "code"
   return { why: refusalText(h?.code ?? "", h?.message ?? "") };
 }
 
-/** The words for a run the Agent refused to start: its notes held for approval, or waiting for the
- *  one retry. */
-export function refusalWords(r: NonNullable<MemoDelivery["refusal"]>): { key: MsgKey; params: { why: string } } {
-  return { key: r.held ? "memo.d_refused" : "memo.d_refused_retry", params: { why: refusalText(r.code, r.message) } };
+/** The words for what a run the Agent refused to start did with its notes, as it happened then:
+ *  all held for approval, some held and the rest returned for a retry, or all returned. */
+export function refusalWords(r: NonNullable<MemoDelivery["refusal"]>): { key: MsgKey; params: { why: string; count: number } } {
+  const key: MsgKey = r.held ? "memo.d_refused" : r.heldIds.length > 0 ? "memo.d_refused_some" : "memo.d_refused_retry";
+  return { key, params: { why: refusalText(r.code, r.message), count: r.heldIds.length } };
 }
 
 /** A refusal of the Agent as one line: its error code, and its message when it has one. */

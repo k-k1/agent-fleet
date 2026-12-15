@@ -87,14 +87,14 @@ describe("readDeliveries", () => {
   });
   it("reads a refusal, and null for a run without one", () => {
     const out = readDeliveries([
-      { id: "d1", refusal: { status: 400, code: "bad_model", message: "m", held: true } },
+      { id: "d1", refusal: { status: 400, code: "bad_model", message: "m", held: true, heldIds: ["a", 3] } },
       { id: "d2", refusal: { status: 400, code: "bad_model", message: "m" } },
       { id: "d3" },
       { id: "d4", refusal: "x" },
     ]);
     expect(out!.map((d) => d.refusal)).toEqual([
-      { status: 400, code: "bad_model", message: "m", held: true },
-      { status: 400, code: "bad_model", message: "m", held: false },
+      { status: 400, code: "bad_model", message: "m", held: true, heldIds: ["a"] },
+      { status: 400, code: "bad_model", message: "m", held: false, heldIds: [] },
       null,
       null,
     ]);

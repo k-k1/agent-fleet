@@ -412,9 +412,10 @@ export interface MemoDelivery {
   /** When a person returned the run's notes to the queue; "" for never. */
   returnedAt: string;
   /** The Agent's error for a create it refused because of the run's agent, model or route: the run
-   *  closed as not_sent. held: the same refusal came again on the retry, and its notes went back
-   *  for approval; false: they went back to wait for one retry. Null for any other run. */
-  refusal: { status: number; code: string; message: string; held: boolean } | null;
+   *  closed as not_sent. heldIds: the notes refused the same way before, which went back for
+   *  approval (held: all of them); the others went back to wait for one retry. Null for any other
+   *  run. */
+  refusal: { status: number; code: string; message: string; held: boolean; heldIds: string[] } | null;
 }
 
 // Body sent to POST /api/memo-categories.

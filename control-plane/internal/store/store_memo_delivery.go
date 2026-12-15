@@ -272,12 +272,12 @@ type MemoDeliveryTxOps interface {
 	// UnconfirmDeliveryMessages marks them unconfirmed: never fired again by themselves.
 	UnconfirmDeliveryMessages(delivery string) error
 	// SetDeliveryRefusal keeps the Agent's refusal of a delivery's create, and whether the
-	// delivery held its messages for it.
+	// delivery held every one of its messages for it.
 	SetDeliveryRefusal(id, refusal string, held bool) error
-	// HoldDeliveryMessages moves the messages a delivery still holds claimed to held with
-	// heldReason, their release dropped as every return to held does, so that a person approves
-	// them again.
-	HoldDeliveryMessages(delivery, heldReason string) error
+	// HoldDeliveryMessages moves the messages ids that the delivery still holds claimed to held
+	// with heldReason, their release dropped as every return to held does, so that a person
+	// approves them again.
+	HoldDeliveryMessages(delivery string, ids []string, heldReason string) error
 	// ReserveDeliveryReads hands out, for each open delivery of the membership, the number of
 	// the read about to begin. Call it before the Agent is asked.
 	ReserveDeliveryReads() (map[string]int64, error)
@@ -311,6 +311,12 @@ type DeliveryRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Recipe is the effective recipe the create was sent with (kind, model, effort and route), so
+	// that a refusal of one recipe is never taken for a repeat of another's.
+	Recipe string `json:"recipe,omitempty"`
+	// Held lists the delivery's messages the refusal held for the member; the others went back
+	// to pending for a retry.
+	Held []string `json:"held,omitempty"`
 }
 
 // ParseDeliveryRefusal reads memo_delivery.refusal, nil for none or one that does not parse.
@@ -756,14 +762,18 @@ func (t memoTx) SetDeliveryRefusal(id, refusal string, held bool) error {
 	return err
 }
 
-func (t memoTx) HoldDeliveryMessages(delivery, heldReason string) error {
-	_, err := t.q.ExecContext(t.ctx, `UPDATE memo SET state=?, delivery_id='',
-		  release_hash='', released_at='', released_by='', held_reason=?,
-		  release_repo='', release_category='', release_kind='', release_body='', release_ref_path='', release_attachments='',
-		  release_ref_provider='', release_ref_key='', release_ref_url='', release_after_ids='', release_start_after='', release_recipe=''
-		WHERE membership_id=? AND delivery_id=? AND state=?`,
-		MemoStateHeld, heldReason, t.mid, delivery, MemoStateClaimed)
-	return err
+func (t memoTx) HoldDeliveryMessages(delivery string, ids []string, heldReason string) error {
+	for _, id := range ids {
+		if _, err := t.q.ExecContext(t.ctx, `UPDATE memo SET state=?, delivery_id='',
+			  release_hash='', released_at='', released_by='', held_reason=?,
+			  release_repo='', release_category='', release_kind='', release_body='', release_ref_path='', release_attachments='',
+			  release_ref_provider='', release_ref_key='', release_ref_url='', release_after_ids='', release_start_after='', release_recipe=''
+			WHERE id=? AND membership_id=? AND delivery_id=? AND state=?`,
+			MemoStateHeld, heldReason, id, t.mid, delivery, MemoStateClaimed); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t memoTx) UnconfirmDeliveryMessages(delivery string) error {

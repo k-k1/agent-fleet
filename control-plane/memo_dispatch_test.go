@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -838,8 +839,8 @@ func TestMemoDispatchRecipeRefusalHoldsOnTheRetry(t *testing.T) {
 		rec := e.do("a", "GET", "/api/memo-queues/"+q+"/deliveries", nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK ||
-			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":true}`) ||
-			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":false}`) {
+			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":true,"heldIds":["`+bad.ID+`"]}`) ||
+			!strings.Contains(body, `"refusal":{"status":400,"code":"bad_model","message":"unknown model opus for codex","held":false,"heldIds":[]}`) {
 			t.Fatalf("deliveries: %d %s", rec.Code, body)
 		}
 		if m := e.listed(bad.ID); m.HeldReason == nil || m.HeldReason.Reason != memoHeldCreateRefused || m.HeldReason.Code != "bad_model" {
@@ -881,6 +882,80 @@ func TestMemoDispatchPassingRefusalKeepsTheApproval(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A refusal of one recipe is not the repeat of another's: after the category's model is fixed, a
+// once-only refusal of the new model returns the message with its approval, and it is sent.
+func TestMemoDispatchRefusalOfAnotherRecipeIsAFirst(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		settings := map[string]any{"enabled": true, "maxActive": 1, "model": "x"}
+		agent, q := e.autoQueue("app", "impl", settings, 1)
+		agent.mu.Lock()
+		agent.badModel = "x"
+		agent.mu.Unlock()
+		now := time.Now()
+		e.autoTick(now)
+		ds := e.allDeliveries(q)
+		if len(ds) != 1 || ds[0].Refusal == "" || ds[0].RefusalHeld {
+			t.Fatalf("first refusal: %+v", ds)
+		}
+		m := ds[0].MessageIDs[0]
+		settings["model"] = "y"
+		settings["instruction"] = "implement it and open a PR"
+		if rec := e.do("a", "PUT", "/api/memo-queues/"+q, settings); rec.Code != http.StatusOK {
+			t.Fatalf("put queue: %d %s", rec.Code, rec.Body.String())
+		}
+		agent.mu.Lock()
+		agent.refuse400Once = "bad_model"
+		agent.mu.Unlock()
+		e.autoTick(now.Add(6 * time.Minute))
+		if row := e.memoRow(m); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+			t.Fatalf("the first refusal of model y held the message: %+v", row)
+		}
+		e.autoTick(now.Add(11 * time.Minute))
+		if row := e.memoRow(m); row.State != store.MemoStateDelivered {
+			t.Fatalf("not sent on model y: %+v, %+v", row, e.allDeliveries(q))
+		}
+	})
+}
+
+// A batch holds only the messages refused again: one that joined after the first refusal keeps its
+// approval and waits for its own retry.
+func TestMemoDispatchRefusalHoldsOnlyTheRepeatedMessages(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		agent, q := e.autoQueue("app", "impl", map[string]any{"enabled": true, "maxActive": 1, "batch": 2, "model": "x"}, 1)
+		agent.mu.Lock()
+		agent.badModel = "x"
+		agent.mu.Unlock()
+		now := time.Now()
+		e.autoTick(now)
+		ds := e.allDeliveries(q)
+		if len(ds) != 1 || len(ds[0].MessageIDs) != 1 {
+			t.Fatalf("first fire: %+v", ds)
+		}
+		a := ds[0].MessageIDs[0]
+		b := e.pending("app", "impl", "joined later").ID
+		e.autoTick(now.Add(6 * time.Minute))
+		var second store.MemoDelivery
+		for _, d := range e.allDeliveries(q) {
+			if d.ID != ds[0].ID {
+				second = d
+			}
+		}
+		if !sameIDs(second.MessageIDs, a, b) || second.RefusalHeld {
+			t.Fatalf("second fire: %+v", second)
+		}
+		if ref := store.ParseDeliveryRefusal(second.Refusal); ref == nil || !slices.Equal(ref.Held, []string{a}) {
+			t.Fatalf("held ids: %q", second.Refusal)
+		}
+		if row := e.memoRow(a); row.State != store.MemoStateHeld {
+			t.Fatalf("the repeated message: %+v", row)
+		}
+		if row := e.memoRow(b); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+			t.Fatalf("the message refused once lost its approval: %+v", row)
+		}
+		e.assertPendingReleaseMatches()
+	})
 }
 
 // Held refusals do not push a not-sent close out of the rows the back-off reads: eight of them
@@ -947,23 +1022,31 @@ func TestRecipeCreateRefusal(t *testing.T) {
 		t.Errorf("message not clipped: %d runes", n)
 	}
 
-	refused := func(id, code string, ids ...string) store.MemoDelivery {
-		return store.MemoDelivery{ID: id, MessageIDs: ids, Refusal: `{"status":400,"code":"` + code + `"}`}
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	refused := func(id, code, recipe string, closed time.Time, ids ...string) store.MemoDelivery {
+		raw, _ := json.Marshal(store.DeliveryRefusal{Status: 400, Code: code, Recipe: recipe})
+		return store.MemoDelivery{ID: id, MessageIDs: ids, Refusal: string(raw), ClosedAt: store.DeliveryTS(closed)}
 	}
 	d := store.MemoDelivery{ID: "d", MessageIDs: []string{"a", "b"}}
+	ref := store.DeliveryRefusal{Code: "bad_model", Recipe: "codex|x||"}
+	released := at.Add(-time.Hour).Format(time.RFC3339Nano)
 	for _, tc := range []struct {
-		recent []store.MemoDelivery
-		want   bool
+		name     string
+		recent   []store.MemoDelivery
+		released string
+		want     bool
 	}{
-		{nil, false},
-		{[]store.MemoDelivery{refused("d", "bad_model", "a")}, false}, // itself
-		{[]store.MemoDelivery{refused("p", "bad_model", "c")}, false}, // another message
-		{[]store.MemoDelivery{refused("p", "bad_route", "a")}, false}, // another reason
-		{[]store.MemoDelivery{{ID: "p", MessageIDs: []string{"a"}}}, false},
-		{[]store.MemoDelivery{refused("p", "bad_model", "b")}, true},
+		{"none", nil, released, false},
+		{"itself", []store.MemoDelivery{refused("d", "bad_model", "codex|x||", at, "a")}, released, false},
+		{"another message", []store.MemoDelivery{refused("p", "bad_model", "codex|x||", at, "c")}, released, false},
+		{"another reason", []store.MemoDelivery{refused("p", "bad_route", "codex|x||", at, "a")}, released, false},
+		{"another recipe", []store.MemoDelivery{refused("p", "bad_model", "codex|y||", at, "a")}, released, false},
+		{"not refused", []store.MemoDelivery{{ID: "p", MessageIDs: []string{"a"}, ClosedAt: store.DeliveryTS(at)}}, released, false},
+		{"approved again since", []store.MemoDelivery{refused("p", "bad_model", "codex|x||", at, "a")}, at.Add(time.Minute).Format(time.RFC3339Nano), false},
+		{"repeated", []store.MemoDelivery{refused("p", "bad_model", "codex|x||", at, "a")}, released, true},
 	} {
-		if got := refusedBefore(tc.recent, d, "bad_model"); got != tc.want {
-			t.Errorf("%+v: %v", tc.recent, got)
+		if got := refusedBefore(tc.recent, d, "a", ref, tc.released); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 
