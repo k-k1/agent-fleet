@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/autorunfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -658,7 +659,8 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		return
 	}
 	var out memoQueueDTO
-	err := a.store.MemoTxSwitch(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
+	models := memomodel.New(a.mgr.memoModelAsk(ctx, res.mv.MembershipID))
+	approve := func(tx store.MemoTxOps) error {
 		// Read again behind the tenant row's lock: the switch may have been turned off while the
 		// workspace read the file, and turning it off waits for this transaction.
 		if on, err := tx.LockTenantSwitch(); err != nil {
@@ -720,7 +722,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		if len(part.Errors) > 0 {
 			return memoTxFail(badQueueSettings(part.Errors[0].Reason))
 		}
-		saved, err := memoPutQueueTx(tx, c, res.mv.MembershipID, part.Next, part.In, cur.TidyDestinations)
+		saved, err := memoPutQueueTx(tx, c, res.mv.MembershipID, part.Next, part.In, cur.TidyDestinations, models)
 		if err != nil {
 			return err
 		}
@@ -729,7 +731,8 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		}
 		out = memoQueueToDTO(saved, c)
 		return nil
-	})
+	}
+	err := models.Do(func() error { return a.store.MemoTxSwitch(ctx, res.mv.MembershipID, approve) })
 	if aerr := memoTxResult(err); aerr != nil {
 		writeAPIErr(w, aerr)
 		return

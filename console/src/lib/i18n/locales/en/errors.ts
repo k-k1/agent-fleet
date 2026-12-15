@@ -554,6 +554,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memo_after_invalid": "These prerequisites cannot be used. A prerequisite must be a note of the same auto-run category, and must not itself wait for this note, directly or through others.",
   "err.memo_start_after_invalid": "This start time cannot be used. Give a date and time no more than 60 days ahead.",
   "err.memo_recipe_invalid": "This agent, model, effort or route cannot be used for a memo. Check the value, and that the memo is in an auto-run category.",
+  "err.memo_model_unavailable": "This agent cannot run this model: it is not in the agent's model list, or you turned it off in Settings. Pick a model that belongs to the agent, or change the agent.",
   "err.memo_run_next_invalid": "“Run next” is only for a memo added to an auto-run category.",
   "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
   "err.session_archived": "This session is archived. Restore it before starting it.",

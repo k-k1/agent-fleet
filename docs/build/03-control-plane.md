@@ -490,6 +490,12 @@ Memos you accumulate and send to a session in one go (the tables are
   is appended to `memoContentHash` only when set and copied to `release_recipe` under a CHECK. The claim batches only
   messages with the same effective recipe (the oldest eligible fixes it), the delivery's create body uses it, a tidy run
   never merges messages with different stored recipes, and a continuation inherits it unless it names its own.
+  A create or an update that names a model, and a settings write (the Console's PUT or the approval of a settings file)
+  that changes the agent, model or route, is refused with `400 memo_model_unavailable` when the member's Agent says the
+  effective agent cannot run that model (`internal/memomodel`, #6335). The Control Plane holds no model list: it asks the
+  running Agent (`GET /agents/{kind}/models/check`), outside the transaction and for at most 6 s. A stopped workspace, an
+  older Agent or no answer lets the write through, and so does a catalog the Agent cannot vouch for as whole (only
+  Codex's fresh catalog and a settled OpenCode serve are). The create then decides, and a message it refuses twice is held.
 
 - **Typed references** ([decisions/0137](../decisions/0137-message-queues.md) §4, step 3, Control Plane half). A message
   may carry a pointer to a work item, never a copy of it. This is the contract the Agent (step 3b, built) and the Console

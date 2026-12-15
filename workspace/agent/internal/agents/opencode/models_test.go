@@ -450,3 +450,34 @@ func TestCLIListDropsThePreviousDaemonsPriceTable(t *testing.T) {
 		t.Errorf("free route = %v (route=%s), want the CLI's id on the free route", idsOf(list), route)
 	}
 }
+
+// WholeModels vouches only for a list read from a settled daemon: not for one taken while the serve
+// boots, not for the CLI's stand-in, and never without a daemon (which must not run the CLI).
+func TestWholeModels(t *testing.T) {
+	const model = `[{"id":"kimi-k3","providerID":"opencode-go","status":"active"}]`
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no opencode to fall back to
+	serve := &bootingServe{}
+	serve.start(t)
+
+	serve.set(`[]`, model)
+	if ids, ok := WholeModels(); ok {
+		t.Fatalf("a booting serve's list %v was vouched for", ids)
+	}
+	serve.set(`[{"id":"p"}]`, model)
+	for _, read := range []string{"fresh", "cached"} {
+		if ids, ok := WholeModels(); !ok || !reflect.DeepEqual(ids, []string{"opencode-go/kimi-k3"}) {
+			t.Fatalf("%s: WholeModels = %v, %v", read, ids, ok)
+		}
+	}
+	// The daemon stops listing: what is left is the expired list, still offered by Models.
+	InvalidateModels()
+	serve.set(`[{"id":"p"}]`, `[]`)
+	if ids, ok := WholeModels(); ok {
+		t.Fatalf("a list kept after a failed read (%v) was vouched for", ids)
+	}
+	oauthProbe = func() (string, bool) { return "", false } // serve.start's cleanup puts it back
+	if ids, ok := WholeModels(); ok || ids != nil {
+		t.Fatalf("no daemon: WholeModels = %v, %v", ids, ok)
+	}
+}

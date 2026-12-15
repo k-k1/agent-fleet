@@ -383,6 +383,12 @@ Workspace を起こさない。
   `memoContentHash` に足し、`release_recipe` に CHECK 付きで写す。取り出しは実効レシピが同じメッセージだけを
   バッチにし（最も古い対象が決める）、配信の作成本体はそれを使い、整理は保存されたレシピの違うメッセージをマージせず、
   継続は自分で書かなければ引き継ぐ。
+  モデルを指定した作成と更新、エージェント・モデル・route を変える設定の保存（Console の PUT と、設定ファイルの承認）は、
+  実効のエージェントがそのモデルを動かせないと利用者の Agent が答えたとき `400 memo_model_unavailable` で断る
+  （`internal/memomodel`、#6335）。Control Plane はモデル一覧を持たず、動いている Agent に
+  `GET /agents/{kind}/models/check` で聞く（トランザクションの外で、最長 6 秒）。停止中のワークスペース、古い Agent、
+  答えが返らないときは保存を通す。Agent が全部そろっていると言えない一覧も同じ（言えるのは、取得したばかりの
+  Codex の一覧と、起動し終えた OpenCode の一覧だけ）。その場合は作成時に決まり、2 回断られたメッセージは承認待ちに戻る。
 
 - **型付きの参照**（[decisions/0137](../decisions/0137-message-queues.ja.md) §4、step 3 の Control Plane 側）。
   メッセージは作業項目への指し先を持てる。本文は写さない。Agent（step 3b、実装済み）と Console（step 3c）はこの契約の上に作る。

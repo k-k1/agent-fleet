@@ -54,6 +54,9 @@ var (
 	copilotModelsFn   = copilot.Models
 	opencodeModelsFn  = opencode.Models
 	opencodeRetiredFn = opencode.Retired
+	// The same catalogs, only when known to be whole and current (model_check.go).
+	codexFreshCatalogFn   = codex.FreshCatalog
+	opencodeWholeModelsFn = opencode.WholeModels
 )
 
 // managedRuntimeOf resolves a kind's Managed runtime (agents.ManagedRuntime). The match is

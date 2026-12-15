@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -397,7 +398,8 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 	}
 	m.Provenance, m.Producer, m.ProducerOrigin = via.provenance(), clipProducer(via.producer), clipProducer(via.producerOrigin)
 	created := true
-	err := st.MemoTx(ctx, mv.MembershipID, func(tx store.MemoTxOps) error {
+	models := memomodel.New(via.askModel)
+	create := func(tx store.MemoTxOps) error {
 		q, inQ, err := tx.QueueOf(m.Repo, m.Category)
 		if err != nil {
 			return err
@@ -414,6 +416,11 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 				return memoTxFail(memoRecipeOutside())
 			}
 			if aerr := memoRecipeCheck(memorecipe.Of(m), q.AgentKind); aerr != nil {
+				return memoTxFail(aerr)
+			}
+			if aerr, err := memoRecipeModelRefused(models, q, m); err != nil {
+				return err
+			} else if aerr != nil {
 				return memoTxFail(aerr)
 			}
 		}
@@ -489,7 +496,8 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 			return err
 		}
 		return tx.InsertMemo(m)
-	})
+	}
+	err := models.Do(func() error { return st.MemoTx(ctx, mv.MembershipID, create) })
 	if aerr := memoTxResult(err); aerr != nil {
 		return memoDTO{}, false, aerr
 	}
@@ -506,6 +514,7 @@ func (a memoAPI) create(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
+		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
 		if v.face == memoFaceToken {
 			v.producer, v.producerOrigin = in.Producer, in.ProducerOrigin
 			v.continuation, v.queueDelivery = in.Continuation, in.QueueDelivery
@@ -553,7 +562,8 @@ type memoPatch struct {
 // message's state by the rules of the face it arrived by (memoQueueMove).
 func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id string, in memoPatch, via memoVia) (memoDTO, *apiError) {
 	var out store.Memo
-	err := st.MemoTx(ctx, membershipID, func(tx store.MemoTxOps) error {
+	models := memomodel.New(via.askModel)
+	update := func(tx store.MemoTxOps) error {
 		cur, found, err := tx.GetMemo(id)
 		if err != nil {
 			return err
@@ -589,6 +599,15 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			}
 			if aerr := memoRecipeCheck(memorecipe.Of(next), nq.AgentKind); aerr != nil {
 				return memoTxFail(aerr)
+			}
+			// An edit that leaves the agent, model and route as they were (the effort alone) is not
+			// held up by what the Agent says of them now.
+			if moved || memoRecipeRun(nq, next) != memoRecipeRun(nq, cur) {
+				if aerr, err := memoRecipeModelRefused(models, nq, next); err != nil {
+					return err
+				} else if aerr != nil {
+					return memoTxFail(aerr)
+				}
 			}
 		}
 		switch {
@@ -667,7 +686,8 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			out.RunNext = false
 		}
 		return nil
-	})
+	}
+	err := models.Do(func() error { return st.MemoTx(ctx, membershipID, update) })
 	if aerr := memoTxResult(err); aerr != nil {
 		return memoDTO{}, aerr
 	}
@@ -732,7 +752,9 @@ func (a memoAPI) update(via memoVia) func(http.ResponseWriter, *http.Request, st
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 			return
 		}
-		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, via)
+		v := via
+		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
+		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, v)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return

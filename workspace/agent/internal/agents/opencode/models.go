@@ -27,9 +27,31 @@ var modelsAt time.Time
 var modelsList []string
 var modelsEnvKey [sha256.Size]byte
 
+// modelsWhole says modelsList is a settled daemon listing: every model this login can run. A CLI
+// list, a listing taken while the serve boots and an expired one kept after an error are not.
+var modelsWhole bool
+
 func Models() []string {
 	modelsMu.Lock()
 	defer modelsMu.Unlock()
+	return readModels()
+}
+
+// WholeModels is Models when the answer is known to be whole: a settled daemon is running and the
+// list came from it. ok is false otherwise, and the caller then has no verdict on a model the list
+// lacks. No daemon means no CLI run either, since that list could not be vouched for.
+func WholeModels() (ids []string, ok bool) {
+	if _, up := oauthProbe(); !up {
+		return nil, false
+	}
+	modelsMu.Lock()
+	defer modelsMu.Unlock()
+	ids = readModels()
+	return ids, modelsWhole && len(ids) > 0
+}
+
+// readModels is Models' read. Called with modelsMu held.
+func readModels() []string {
 	// The Agent itself does not inherit provider credentials: they live in the
 	// encrypted connection store and are normally injected only into launched
 	// sessions. Give the catalog command the same environment, otherwise an
@@ -40,6 +62,7 @@ func Models() []string {
 	if modelsList != nil && modelsEnvKey == envKey && time.Since(modelsAt) < time.Minute {
 		return modelsList
 	}
+	modelsWhole = false
 	// Prefer the running daemon: `opencode models` is a one-shot process that does NOT
 	// see a Console-account login — measured with a Console credential and no
 	// OPENCODE_API_KEY, the CLI printed the 8 zero-auth models while a serve reading the
@@ -58,6 +81,7 @@ func Models() []string {
 			modelsAt = time.Time{}
 		}
 		modelsEnvKey = envKey
+		modelsWhole = read.settled
 		return modelsList
 	}
 	if err := PrepareStart(spec); err != nil {

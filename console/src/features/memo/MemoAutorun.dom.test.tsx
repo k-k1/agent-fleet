@@ -1180,6 +1180,7 @@ describe("the memo auto-run error codes have a text of their own", () => {
   const codes = [
     "memo_locked", "memo_sending", "memo_in_queue", "memo_queue_category", "memo_inbox_in_queue", "memo_release_stale",
     "memo_too_large", "memo_envelope", "memo_rate_limited", "memo_queue_no_instruction", "memo_queue_bad_settings",
+    "memo_recipe_invalid", "memo_model_unavailable",
     "memo_queues_disabled", "memo_queue_nothing_pending", "memo_queue_no_slot", "memo_queue_member_limit", "memo_queue_bad_repo",
     "session_retired",
   ];

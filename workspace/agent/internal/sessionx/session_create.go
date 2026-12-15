@@ -381,6 +381,17 @@ type liveCatalog struct {
 	retired func(id string) bool
 }
 
+// refusalText is what a create says of a model that does not resolve against choices (err is
+// resolveLiveModel's). A retired model needs its own wording: with the typo message the user never
+// reaches the cause, since the id and the billing route are both right and only the vendor stopped
+// offering it (opencode's models.go Retired).
+func (cat liveCatalog) refusalText(requested string, choices []agents.ModelChoice, err error) string {
+	if requested = strings.TrimSpace(requested); cat.retired != nil && cat.retired(requested) {
+		return retiredModelError(requested, choices)
+	}
+	return err.Error()
+}
+
 // liveCatalogs is keyed by exact normalized kind; a kind without a row (claude, agy, cursor,
 // muse, ...) passes its model through unchecked. A package-local table rather than an agents
 // capability: every row reads a test seam owned by this package (codexModelsFn,
@@ -458,14 +469,7 @@ func (c *createRun) resolveLiveCatalogModel() bool {
 		choices := cat.choices(c)
 		model, err := resolveLiveModel(c.req.Model, choices)
 		if err != nil {
-			// A retired model needs its own wording: with the typo message the user never
-			// reaches the cause, since the id and the billing route are both right and
-			// only the vendor stopped offering it (opencode's models.go Retired).
-			if requested := strings.TrimSpace(c.req.Model); cat.retired != nil && cat.retired(requested) {
-				httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", retiredModelError(requested, choices))
-				return false
-			}
-			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", err.Error())
+			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_model", cat.refusalText(c.req.Model, choices, err))
 			return false
 		}
 		c.req.Model = model

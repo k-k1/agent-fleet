@@ -141,6 +141,8 @@ func eachPostgresDelivery(t *testing.T, f func(t *testing.T, e *deliveryEnv)) {
 type fakeQueueAgent struct {
 	mu  sync.Mutex
 	srv *inMemAgentSrv
+	// models answers GET /agents/{kind}/models/check (memo_model_test.go); nil is an Agent without it.
+	models *fakeModelCheck
 	// keys is each durable key's record: reserved, inflight, done, abandoned, refused.
 	keys    map[string]string
 	bodies  map[string]string // done key -> the create's answer
@@ -475,6 +477,10 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 	if b := a.reserveBarrier; b != nil && strings.HasSuffix(path, "/reserve") {
 		b.Done()
 		b.Wait()
+	}
+	if r.Method == "GET" && strings.HasSuffix(path, "/models/check") {
+		a.serveModelCheck(w, r)
+		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -1,0 +1,286 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+// The model a queue message or a queue's settings name, checked against the agent when it is
+// saved (#6335).
+
+// fakeModelCheck is the Agent's model check: it refuses every model of codex that does not start
+// with "gpt-", and nothing of the other kinds.
+type fakeModelCheck struct {
+	mu    sync.Mutex
+	asked []string // "kind model route"
+	// hang makes it answer only once the caller has given up.
+	hang bool
+	// onAsk runs before each answer, outside the lock.
+	onAsk func()
+}
+
+func (a *fakeQueueAgent) serveModelCheck(w http.ResponseWriter, r *http.Request) {
+	c := a.models
+	if c == nil {
+		http.NotFound(w, r)
+		return
+	}
+	kind := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/agents/"), "/models/check")
+	model := r.URL.Query().Get("model")
+	c.mu.Lock()
+	c.asked = append(c.asked, strings.TrimSpace(kind+" "+model+" "+r.URL.Query().Get("route")))
+	hang, onAsk := c.hang, c.onAsk
+	c.mu.Unlock()
+	if hang {
+		<-r.Context().Done()
+		return
+	}
+	if onAsk != nil {
+		onAsk()
+	}
+	out := map[string]any{"refused": false}
+	if kind == "codex" && !strings.HasPrefix(model, "gpt-") {
+		out = map[string]any{"refused": true, "code": "bad_model", "message": "no model " + model}
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// takeAsked returns what was asked since the last call.
+func (c *fakeModelCheck) takeAsked() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.asked
+	c.asked = nil
+	return out
+}
+
+func (e *deliveryEnv) useModelCheck(state string) *fakeModelCheck {
+	e.t.Helper()
+	a := e.useQueueAgent(state)
+	a.models = &fakeModelCheck{}
+	return a.models
+}
+
+func (e *deliveryEnv) wantModelRefused(what string, rec *httptest.ResponseRecorder) {
+	e.t.Helper()
+	if rec.Code != http.StatusBadRequest || deliveryErrCode(e.t, rec) != errCodeMemoModelUnavailable {
+		e.t.Errorf("%s: %d %s", what, rec.Code, rec.Body.String())
+		return
+	}
+	if !strings.Contains(rec.Body.String(), "no model opus") {
+		e.t.Errorf("%s: the agent's reason is missing: %s", what, rec.Body.String())
+	}
+}
+
+func TestMemoModelRefusedOnCreate(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		c := e.useModelCheck("")
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "claudeq", nil)
+		c.takeAsked()
+		// The case of #6335: the message names a model and inherits the category's agent.
+		e.wantModelRefused("codex + opus", e.recipeMemo("app", "codexq", "x", map[string]any{"model": "opus"}))
+		e.wantModelRefused("its own agent", e.recipeMemo("app", "claudeq", "x", map[string]any{"agentKind": "codex", "model": "opus"}))
+		body := textMemo("app", "codexq", "x")
+		body["model"] = "opus"
+		e.wantModelRefused("from a session", e.memoTokenDo("a", "POST", "/internal/memos", body))
+		model := "opus"
+		_, err := cpDeps{e.mgr}.MemoCreate(context.Background(), store.MembershipView{MembershipID: e.members["a"]}, "conn-1",
+			"app", "codexq", "text", "x", "", nil, nil, "", mcpsrv.MemoRecipe{Model: &model}, false)
+		if err == nil || !strings.Contains(err.Error(), "no model opus") {
+			t.Errorf("/mcp: %v", err)
+		}
+		if got := c.takeAsked(); !slices.Equal(got, []string{"codex opus", "codex opus", "codex opus", "codex opus"}) {
+			t.Errorf("asked %q", got)
+		}
+		if rows, _ := e.st.ListMemos(context.Background(), e.members["a"], ""); len(rows) != 0 {
+			t.Fatalf("a refused create stored %d rows", len(rows))
+		}
+		for _, tc := range []struct {
+			name, category string
+			extra          map[string]any
+			asked          []string
+		}{
+			{"a model of the agent", "codexq", map[string]any{"model": "gpt-9"}, []string{"codex gpt-9"}},
+			{"its own agent fits the model", "codexq", map[string]any{"agentKind": "claude", "model": "opus"}, []string{"claude opus"}},
+			{"no model of its own", "codexq", map[string]any{"effort": "low"}, nil},
+			{"no recipe", "codexq", nil, nil},
+		} {
+			if rec := e.recipeMemo("app", tc.category, tc.name, tc.extra); rec.Code != http.StatusCreated {
+				t.Errorf("%s: %d %s", tc.name, rec.Code, rec.Body.String())
+			}
+			if got := c.takeAsked(); !slices.Equal(got, tc.asked) {
+				t.Errorf("%s: asked %q, want %q", tc.name, got, tc.asked)
+			}
+		}
+		rows, _ := e.st.ListMemos(context.Background(), e.members["a"], "")
+		seen := map[int]bool{}
+		for _, m := range rows {
+			if seen[m.Position] {
+				t.Errorf("two messages at position %d", m.Position)
+			}
+			seen[m.Position] = true
+		}
+		if len(rows) != 4 {
+			t.Errorf("%d rows, want one for each create", len(rows))
+		}
+	})
+}
+
+func TestMemoModelRefusedOnEdit(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		c := e.useModelCheck("")
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "claudeq", nil)
+		m := e.pending("app", "codexq", "one")
+		patch := func(body map[string]any) *httptest.ResponseRecorder {
+			return e.do("a", "PATCH", "/api/memos/"+m.ID, body)
+		}
+		c.takeAsked()
+		e.wantModelRefused("model", patch(map[string]any{"body": "two", "model": "opus"}))
+		if row := e.memoRow(m.ID); row.Recipe != "" || row.Body != "one" || row.State != store.MemoStatePending {
+			t.Fatalf("a refused edit changed the message: %+v", row)
+		}
+		if rec := patch(map[string]any{"agentKind": "claude", "model": "opus"}); rec.Code != http.StatusOK {
+			t.Fatalf("claude + opus: %d %s", rec.Code, rec.Body.String())
+		}
+		e.wantModelRefused("the agent alone", patch(map[string]any{"agentKind": ""}))
+		c.takeAsked()
+		// Neither an edit of the text nor one of the effort asks about a model that did not change.
+		for _, body := range []map[string]any{{"body": "three"}, {"effort": "low"}} {
+			if rec := patch(body); rec.Code != http.StatusOK {
+				t.Errorf("%v: %d %s", body, rec.Code, rec.Body.String())
+			}
+		}
+		if got := c.takeAsked(); got != nil {
+			t.Errorf("asked %q", got)
+		}
+		// A move with the recipe is judged under the category it goes to.
+		if rec := patch(map[string]any{"category": "claudeq", "agentKind": "", "model": "opus"}); rec.Code != http.StatusOK {
+			t.Fatalf("move to claude: %d %s", rec.Code, rec.Body.String())
+		}
+		e.wantModelRefused("move back", patch(map[string]any{"category": "codexq", "model": "opus"}))
+		if row := e.memoRow(m.ID); row.Category != "claudeq" {
+			t.Errorf("a refused move moved the message to %q", row.Category)
+		}
+	})
+}
+
+func TestMemoModelRefusedInQueueSettings(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		c := e.useModelCheck("")
+		id := e.category("app", "impl")
+		put := func(body map[string]any) *httptest.ResponseRecorder {
+			body["instruction"] = "do it"
+			return e.do("a", "PUT", "/api/memo-queues/"+id, body)
+		}
+		e.wantModelRefused("new settings", put(map[string]any{"agentKind": "codex", "model": "opus"}))
+		if _, ok := e.queueOf(id); ok {
+			t.Fatal("refused settings made the category a queue")
+		}
+		if rec := put(map[string]any{"agentKind": "codex", "model": "gpt-9"}); rec.Code != http.StatusOK {
+			t.Fatalf("codex + gpt-9: %d %s", rec.Code, rec.Body.String())
+		}
+		e.wantModelRefused("edited model", put(map[string]any{"agentKind": "codex", "model": "opus"}))
+		if rec := put(map[string]any{"model": "opus"}); rec.Code != http.StatusOK {
+			t.Fatalf("claude + opus: %d %s", rec.Code, rec.Body.String())
+		}
+		e.wantModelRefused("edited agent", put(map[string]any{"agentKind": "codex", "model": "opus"}))
+		if q := e.queueRow(id); q.AgentKind != "claude" || q.Model != "opus" {
+			t.Fatalf("refused settings were saved: %+v", q)
+		}
+		// Settings whose model the Agent stopped accepting can still be changed, or turned off.
+		if _, err := e.st.DB().Exec(`UPDATE memo_queue SET agent_kind='codex'`); err != nil {
+			t.Fatal(err)
+		}
+		c.takeAsked()
+		if rec := put(map[string]any{"agentKind": "codex", "model": "opus", "enabled": false, "batch": 2}); rec.Code != http.StatusOK {
+			t.Errorf("settings with the model unchanged: %d %s", rec.Code, rec.Body.String())
+		}
+		if got := c.takeAsked(); got != nil {
+			t.Errorf("asked %q about a model that did not change", got)
+		}
+	})
+}
+
+// Where nobody can say, the write goes through and the run's own create decides.
+func TestMemoModelCheckIsSilentWithoutAnAnswer(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		create := func(name string) {
+			t.Helper()
+			if rec := e.recipeMemo("app", "codexq", name, map[string]any{"model": "opus"}); rec.Code != http.StatusCreated {
+				t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+			}
+		}
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		create("no workspace")
+		a := e.useQueueAgent("")
+		create("an agent without the check")
+		a.models = &fakeModelCheck{}
+		e.setRuntime(a, "stopped")
+		create("a stopped workspace")
+		if got := a.models.takeAsked(); got != nil {
+			t.Errorf("a stopped workspace was asked %q", got)
+		}
+		e.setRuntime(a, "")
+		if e.virtual { // in real time this would wait memoModelAskWait out
+			a.models.hang = true
+			start := time.Now()
+			create("no answer in time")
+			if took := time.Since(start); took != memoModelAskWait {
+				t.Errorf("waited %v, want %v", took, memoModelAskWait)
+			}
+			a.models.hang = false
+		}
+		e.wantModelRefused("control", e.recipeMemo("app", "codexq", "x", map[string]any{"model": "opus"}))
+	})
+}
+
+// The question is asked with no transaction open, and the write then judges the settings it reads
+// itself: here the category changes its agent while the first question is out.
+func TestMemoModelJudgedUnderTheSettingsOfTheWrite(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		c := e.useModelCheck("")
+		id := e.queueWith("app", "impl", nil)
+		var once sync.Once
+		c.onAsk = func() {
+			once.Do(func() {
+				if _, err := e.st.DB().Exec(`UPDATE memo_queue SET agent_kind='codex' WHERE category_id='` + id + `'`); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		e.wantModelRefused("changed meanwhile", e.recipeMemo("app", "impl", "x", map[string]any{"model": "opus"}))
+		if got := c.takeAsked(); !slices.Equal(got, []string{"claude opus", "codex opus"}) {
+			t.Errorf("asked %q", got)
+		}
+	})
+}
+
+// A recipe already stored is never judged by the check: the claim sends it and the create decides.
+func TestMemoModelStoredRecipeStillFires(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		a := e.useQueueAgent("")
+		id := e.queueWith("app", "impl", map[string]any{"agentKind": "codex"})
+		if rec := e.recipeMemo("app", "impl", "x", map[string]any{"model": "opus"}); rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+		}
+		a.models = &fakeModelCheck{}
+		d := e.fired(id)
+		row := e.memoRow(d.MessageIDs[0])
+		if memorecipe.Of(row).Model != "opus" || row.State != store.MemoStateClaimed || a.models.takeAsked() != nil {
+			t.Fatalf("the fire asked about the model or held the message: %+v", row)
+		}
+	})
+}

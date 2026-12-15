@@ -61,6 +61,26 @@ func approveEnv(t *testing.T) (*inboxEnv, *fakeAutorunAgent, string) {
 	return e, a, id
 }
 
+// An approval saves settings as the Console does, so a model the agent cannot run is refused there
+// too, and the other settings of the file can still be approved without it.
+func TestMemoRepoApproveChecksTheModel(t *testing.T) {
+	e, a, id := approveEnv(t)
+	a.file(strings.Replace(approveFile, "model: claude-opus-5-5", "model: gpt-9", 1))
+	a.mu.Lock()
+	a.refuseModel = "gpt-9"
+	a.mu.Unlock()
+	_, out := e.repoSettings(id)
+	if rec := e.approve(id, approveBody(out)); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), errCodeMemoModelUnavailable) {
+		t.Fatalf("approve with the model: %d %s", rec.Code, rec.Body.String())
+	}
+	if q, _ := e.queueOf(id); q.Model != "claude-opus-5-5" || q.Batch == 2 {
+		t.Fatalf("a refused approval was saved: %+v", q)
+	}
+	if rec := e.approve(id, approveBody(out, "batch")); rec.Code != http.StatusOK {
+		t.Fatalf("approve without the model: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // Approving every difference saves the file's values, keeps what only the Console sets, and
 // records the file's commit; the difference is gone afterwards and a later Console save keeps the
 // record.
