@@ -29,7 +29,7 @@ export const workitems = {
   "wi.search_none": "トラッカーにも一致する項目はありません",
   "wi.search_failed": "トラッカーを探せませんでした",
   "wi.search_stopped": "トラッカーを探せるのはワークスペースの起動中だけです",
-  "wi.search_skipped": "「{labels}」は語で絞り込めないため探していません",
+  "wi.search_skipped": "「{labels}」はこの検索では絞り込めないため探していません",
   "wi.rel_now": "たった今",
   "wi.rel_min": "{n} 分前",
   "wi.rel_hour": "{n} 時間前",

@@ -45,7 +45,9 @@ When more than 10 rows are listed, a **"Find in this list"** box appears to filt
 
 - Separate required terms with half-width or full-width spaces. For example, `login 日本語 -draft` requires both positive terms and excludes matches for `draft` from the list.
 - Clear the filter with `×` or `Escape`.
-- When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running). GitLab and Gitea / Forgejo queries are skipped there.
+- When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running).
+- That search runs your saved queries with your words added. Queries it cannot narrow are named as not searched: Bitbucket's, and GitLab or Gitea / Forgejo queries that already set `search` or `q`.
+- To find a GitLab item by its number, type `#12` for an issue or `!12` for a merge request. `!12` needs a saved `merge_requests` query that names the project. On Gitea / Forgejo, `#12` finds issues and pull requests.
 
 ### When it refreshes
 

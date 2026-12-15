@@ -787,21 +787,41 @@ describe("WorkItemsSection", () => {
   });
 
   it("offers the tracker search only when a saved query can be searched", async () => {
-    const forge = { ...query, id: "q2", provider: "gitlab", query: "gitlab.com issues", matchTotal: 90 };
+    const bitbucket = { ...query, id: "q2", provider: "bitbucket", query: "acme/web", matchTotal: 90 };
+    const own = { ...query, id: "q3", provider: "gitlab", query: "gitlab.com issues?search=login" };
     const show = async (...queries: object[]) => {
       workItemList.mockResolvedValue({ items: jiraRows(41), queries, sessions: [], fetchedAt: query.fetchedAt, running: true });
       await act(async () => useWorkItemStore.getState().refresh());
     };
-    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [forge], sessions: [], fetchedAt: query.fetchedAt, running: true });
+    workItemList.mockResolvedValue({ items: jiraRows(41), queries: [bitbucket], sessions: [], fetchedAt: query.fetchedAt, running: true });
     await render();
     const input = host.querySelector<HTMLInputElement>(".wi-filter input")!;
     await act(async () => typeInto(input, "1028"));
     const search = () => host.querySelector(".wi-search") !== null;
     expect([rows(), search()]).toEqual([0, false]);
-    await show(forge, { ...query, enabled: false });
+    await show(bitbucket, own, { ...query, enabled: false });
     expect(search()).toBe(false);
-    await show(forge, query);
+    await show(bitbucket, query);
     expect(search()).toBe(true);
+    await show(bitbucket, { ...own, query: "gitlab.com issues" });
+    expect(search()).toBe(true);
+    await show(bitbucket, { ...own, provider: "gitea", query: "git.example pulls" });
+    expect(search()).toBe(true);
+  });
+
+  // A forge's key names its server by host only: a row kept from the server connected before does not
+  // stand for the one found now.
+  it("shows a found forge item whose key a row of another server on that host has", async () => {
+    const of = (base: string) =>
+      item({ id: base, provider: "gitlab", key: "git.example/a/b#7", title: `found${base}`, labelColors: {}, url: `https://git.example${base}/a/b/-/issues/7` });
+    workItemList.mockResolvedValue({ items: [...jiraRows(41), { ...of("/old"), title: "listed" }], queries: [query], sessions: [], fetchedAt: "", running: true });
+    workItemSearch.mockResolvedValue({ items: [of("/new"), of("/old")], errors: [], skipped: [] });
+    await render();
+    await act(async () => typeInto(host.querySelector<HTMLInputElement>(".wi-filter input")!, "found"));
+    await act(async () => host.querySelector<HTMLButtonElement>(".wi-search")!.click());
+    const remote = host.querySelector(".wi-remote")!.textContent;
+    expect(remote).toContain("found/new");
+    expect(remote).not.toContain("found/old");
   });
 
   // #6297: a forge's key names its server by host only, so both rows have one key and kind.

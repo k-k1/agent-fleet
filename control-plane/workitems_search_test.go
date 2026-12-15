@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +31,27 @@ func TestNarrowWorkItemQuery(t *testing.T) {
 			`(project = WEB) AND key = "WEB-12" ORDER BY priority DESC`, true},
 		{"jira", "", `say "hi"`, `text ~ "say \"hi\""`, true},
 		{"bitbucket", "acme/web", "x", "", false},
+		{"gitlab", "gitlab.com issues", "login & logout", "gitlab.com issues?search=login+%26+logout", true},
+		{"gitlab", " gitlab.com/acme/web  merge_requests?target_branch=main ", "login",
+			"gitlab.com/acme/web merge_requests?target_branch=main&search=login", true},
+		// search= never finds a number, so "#12" and "!12" ask for it, each in its own list only.
+		{"gitlab", "gitlab.com issues?scope=all", "#12", "gitlab.com issues?scope=all&iids%5B%5D=12", true},
+		{"gitlab", "gitlab.com/acme/web merge_requests", "!12", "gitlab.com/acme/web merge_requests?iids%5B%5D=12", true},
+		{"gitlab", "gitlab.com/acme/web merge_requests", "#12", "gitlab.com/acme/web merge_requests?search=%2312", true},
+		{"gitlab", "gitlab.com/acme/web issues", "!12", "gitlab.com/acme/web issues?search=%2112", true},
+		{"gitlab", "gitlab.com issues", "404", "gitlab.com issues?search=404", true},
+		// GitLab ignores iids[] across the server, which would list every merge request as a match.
+		{"gitlab", "gitlab.com merge_requests?scope=all", "!12", "", false},
+		{"gitlab", "gitlab.com/ merge_requests?scope=all", "!12", "", false},
+		// A list takes one search term, and the saved query has it.
+		{"gitlab", "gitlab.com issues?search=login", "logout", "", false},
+		{"gitlab", "gitlab.com issues?%73earch=login", "logout", "", false},
+		{"gitlab", "gitlab.com issues?search=login", "#12", "", false},
+		{"gitlab", "gitlab.com/a/b issues?iids[]=7", "#12", "", false},
+		{"gitlab", "gitlab.com issues?labels=%zz", "login", "", false},
+		{"gitea", "git.example pulls?created=true", "login", "git.example pulls?created=true&q=login", true},
+		{"gitea", "git.example/acme/web issues", "#12", "git.example/acme/web issues?q=12", true},
+		{"gitea", "git.example issues?q=login", "logout", "", false},
 	} {
 		got, ok := narrowWorkItemQuery(tc.provider, tc.query, tc.needle)
 		if got != tc.want || ok != tc.ok {
@@ -76,6 +99,12 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 		Provider: "bitbucket", Label: "bb", Query: "acme/web", Enabled: true, CreatedAt: store.NowTS()}); err != nil {
 		t.Fatal(err)
 	}
+	for id, query := range map[string]string{"gl": "gitlab.com issues?scope=assigned_to_me", "gl2": "gitlab.com issues?search=ssm"} {
+		if err := env.st.CreateWorkItemQuery(ctx, store.WorkItemQuery{ID: id, MembershipID: env.mid,
+			Provider: "gitlab", Label: id, Query: query, Enabled: true, CreatedAt: store.NowTS()}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	row := `{"queryId":"%s","provider":"github","kind":"issue","key":"k-k1/agent-fleet#1028","title":"SSM login","state":"in_progress","labels":[],"labelColors":{}}`
 	env.body = func() string {
 		return `{"items":[` + strings.Replace(row, "%s", "a", 1) + `,` + strings.Replace(row, "%s", "b", 1) + `],"errors":[]}`
@@ -92,8 +121,9 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 	for _, q := range sent.Queries {
 		got[q.ID] = q.Query
 	}
-	want := map[string]string{"a": "is:open involves:@me 1028", "b": "is:open review-requested:@me 1028"}
-	if len(got) != len(want) || got["a"] != want["a"] || got["b"] != want["b"] {
+	want := map[string]string{"a": "is:open involves:@me 1028", "b": "is:open review-requested:@me 1028",
+		"gl": "gitlab.com issues?scope=assigned_to_me&iids%5B%5D=1028"}
+	if !maps.Equal(got, want) {
 		t.Errorf("agent got %v, want %v", got, want)
 	}
 	var out workItemSearchWire
@@ -105,8 +135,9 @@ func TestWorkItemSearchNarrowsAndDoesNotCache(t *testing.T) {
 	} else if out.Items[0].State != "in_progress" {
 		t.Errorf("issue state through search = %q, want in_progress", out.Items[0].State)
 	}
-	if len(out.Skipped) != 1 || out.Skipped[0] != "bb" {
-		t.Errorf("skipped = %v, want [bb]", out.Skipped)
+	slices.Sort(out.Skipped)
+	if !slices.Equal(out.Skipped, []string{"bb", "gl2"}) {
+		t.Errorf("skipped = %v, want [bb gl2]", out.Skipped)
 	}
 	if items, _ := env.st.ListWorkItems(ctx, env.mid); len(items) != 0 {
 		t.Errorf("the search wrote %d rows into the cache", len(items))

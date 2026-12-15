@@ -516,7 +516,7 @@ export interface WorkItemSearchResult {
   items: WorkItem[];
   /** Per-query failures, named on the rail the same way a refresh failure is. */
   errors: { queryId: string; message: string }[];
-  /** Queries whose provider cannot be narrowed by free text (Bitbucket). */
+  /** Queries that could not be narrowed by the typed text (narrowWorkItemQuery, control-plane). */
   skipped: string[];
 }
 

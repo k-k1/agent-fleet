@@ -56,7 +56,7 @@ func (q forgeListQuery) target() string {
 // account without them ignores them.
 var (
 	gitlabIssueParams = []string{
-		"scope", "state", "search", "in", "labels", "milestone", "assignee_id", "assignee_username",
+		"scope", "state", "search", "in", "iids[]", "labels", "milestone", "assignee_id", "assignee_username",
 		"author_id", "author_username", "confidential", "issue_type", "due_date",
 		"created_after", "created_before", "updated_after", "updated_before",
 		"not[labels]", "not[milestone]", "not[author_username]", "not[assignee_username]",
@@ -68,6 +68,8 @@ var (
 		"created_after", "created_before", "updated_after", "updated_before",
 		"not[labels]", "not[milestone]", "not[author_username]", "not[reviewer_username]",
 	}
+	// The server-wide GET /merge_requests ignores iids[] (measured on gitlab.com); GET /issues does not.
+	gitlabProjectMRParams = append([]string{"iids[]"}, gitlabMRParams...)
 	// GET /repos/issues/search reads the account from the token. created_by is absent because
 	// Forgejo ignores it there.
 	giteaSearchParams = []string{
@@ -94,10 +96,14 @@ var giteaFlagParams = map[string]bool{
 	"assigned": true, "created": true, "mentioned": true, "review_requested": true, "reviewed": true,
 }
 
+var forgeNumberRe = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+
 func (q forgeListQuery) allowed(provider string) []string {
 	switch {
 	case provider == session.LinkGitLab && q.list == "issues":
 		return gitlabIssueParams
+	case provider == session.LinkGitLab && q.repo != "":
+		return gitlabProjectMRParams
 	case provider == session.LinkGitLab:
 		return gitlabMRParams
 	case q.repo != "":
@@ -175,6 +181,9 @@ func (q forgeListQuery) checkParams(provider string) error {
 		case forgeUserParams[name] && strings.Contains(v[0], ","):
 			// GitLab takes the whole value as one name, so this would match nobody.
 			return fmt.Errorf("%q takes one username", name)
+		case name == "iids[]" && !forgeNumberRe.MatchString(v[0]):
+			// GitLab reads anything else as 0 and matches nothing, without saying so.
+			return fmt.Errorf("%q takes one item's number", name)
 		case provider == session.LinkGitea && giteaFlagParams[name] && v[0] != "true":
 			return fmt.Errorf("%q takes only true", name)
 		case provider == session.LinkGitea && name == "state" && !knownState(v[0], "open", "closed", "all"):

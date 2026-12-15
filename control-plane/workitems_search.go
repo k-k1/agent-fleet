@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -25,8 +26,8 @@ const workItemSearchMaxNeedle = 200
 
 type workItemSearchWire struct {
 	Items []workItemDTO `json:"items"`
-	// Errors carries per-query failures ({queryId, message}); Skipped the queries whose
-	// provider cannot be narrowed from here (Bitbucket's filter language has no free text).
+	// Errors carries per-query failures ({queryId, message}); Skipped the queries that cannot be
+	// narrowed from here (narrowWorkItemQuery).
 	Errors  []workItemSearchErr `json:"errors"`
 	Skipped []string            `json:"skipped"`
 }
@@ -108,7 +109,8 @@ func (a workItemsAPI) search(w http.ResponseWriter, r *http.Request, res *resolv
 }
 
 // narrowWorkItemQuery adds what was typed to a saved query in the provider's own language.
-// ok=false when the provider cannot be narrowed by free text.
+// ok=false when the query cannot be narrowed by it: Bitbucket's filter language has no free text,
+// and a GitLab or Gitea / Forgejo list takes one search term, which the saved query may already set.
 func narrowWorkItemQuery(provider, query, needle string) (string, bool) {
 	switch strings.TrimSpace(provider) {
 	case "", "github":
@@ -143,14 +145,56 @@ func narrowWorkItemQuery(provider, query, needle string) (string, bool) {
 			return cond + order, true
 		}
 		return "(" + base + ") AND " + cond + order, true
+	case "gitlab", "gitea":
+		return narrowForgeQuery(strings.TrimSpace(provider), query, needle)
 	}
 	return "", false
+}
+
+// narrowForgeQuery adds the needle to a "<host>[/<repository>] <list>[?<filters>]" query as one more
+// filter, so it stays one list call. The Agent parses the result (workitems_forge_list.go).
+func narrowForgeQuery(provider, query, needle string) (string, bool) {
+	where, rest, _ := strings.Cut(strings.TrimSpace(query), " ")
+	list, filters, _ := strings.Cut(strings.TrimSpace(rest), "?")
+	list = strings.TrimSpace(list)
+	set, err := url.ParseQuery(filters)
+	if err != nil {
+		return "", false
+	}
+	text := "search"
+	if provider == "gitea" {
+		text = "q"
+	}
+	name, value := text, needle
+	if m := forgeItemNumber.FindStringSubmatch(needle); m != nil {
+		switch {
+		case provider == "gitea" && m[1] == "#":
+			// Gitea 29 finds an item by its bare number and nothing by "#1028"; Forgejo takes both.
+			value = m[2]
+		case provider == "gitlab" && (m[1] == "#" && list == "issues" || m[1] == "!" && list == "merge_requests"):
+			// GitLab's search= reads titles and descriptions only, never the number.
+			if list == "merge_requests" && !strings.Contains(strings.TrimSuffix(where, "/"), "/") {
+				// The server-wide list ignores iids[] and would answer with every merge request.
+				return "", false
+			}
+			name, value = "iids[]", m[2]
+		}
+	}
+	if set.Has(text) || set.Has(name) {
+		return "", false
+	}
+	if filters != "" {
+		filters += "&"
+	}
+	return where + " " + list + "?" + filters + url.Values{name: {value}}.Encode(), true
 }
 
 var (
 	githubBoolOps = regexp.MustCompile(`\b(OR|AND|NOT)\b|[()]`)
 	jiraOrderBy   = regexp.MustCompile(`(?i)\border\s+by\b`)
 	jiraIssueKey  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-[0-9]+$`)
+	// forgeItemNumber is an item's number as people write it: #12, or !12 for a GitLab merge request.
+	forgeItemNumber = regexp.MustCompile(`^([#!])([1-9][0-9]{0,9})$`)
 )
 
 // jqlEscape makes s safe inside a double-quoted JQL string.

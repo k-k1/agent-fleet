@@ -106,6 +106,27 @@ func TestForgeListGitLabIssuesOfAProject(t *testing.T) {
 	}
 }
 
+// The query "Search the tracker" makes of "#7" and "!7" (narrowForgeQuery, control-plane).
+func TestForgeListGitLabByNumber(t *testing.T) {
+	hits := forgeServer(t, "gitlab", "gitlab.com", "https://gitlab.com", "fp", answerList("[]", ""))
+	for _, query := range []string{
+		"gitlab.com issues?scope=all&iids%5B%5D=7", "gitlab.com/grp/web issues?iids%5B%5D=7", "gitlab.com/grp/web merge_requests?iids%5B%5D=7",
+	} {
+		if _, errs, _ := listOne("gitlab", query); len(errs) != 0 {
+			t.Errorf("%s: %v", query, errs)
+		}
+	}
+	calls := hits()
+	if len(calls) != 3 {
+		t.Errorf("%d calls, want 3", len(calls))
+	}
+	for _, h := range calls {
+		if q, _ := url.ParseQuery(h.query); q.Get("iids[]") != "7" {
+			t.Errorf("call = %+v", h)
+		}
+	}
+}
+
 func TestForgeListGitea(t *testing.T) {
 	body := `[
 	 {"number":4,"title":"WIP: two","body":"secret body","state":"open","updated_at":"2026-12-15T15:44:34+09:00","comments":0,"assignees":null,"labels":[{"name":"bug","color":"EE0701"}],
@@ -183,6 +204,8 @@ func TestForgeListRefusesWhatTheForgeWouldIgnore(t *testing.T) {
 	check("gitea", "gitlab.com issues?assigned=yes", "takes only true")
 	check("gitea", "gitlab.com issues?state=opened", "open, closed or all")
 	check("gitlab", "gitlab.com issues?labels=", "has no value")
+	check("gitlab", "gitlab.com merge_requests?iids[]=7", `"iids[]" is not a filter`)
+	check("gitlab", "gitlab.com issues?iids[]=seven", "takes one item's number")
 	check("gitlab", "gitlab.com issues?assignee_username=ann,@me", "takes one username")
 	check("gitlab", "gitlab.com issues?labels=a&labels=b", "more than once")
 	check("gitlab", "gitlab.com issues?labels=%zz", "cannot be read")

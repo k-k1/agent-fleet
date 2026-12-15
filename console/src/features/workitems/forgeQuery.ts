@@ -42,3 +42,10 @@ export function forgeQueries(provider: ForgeQueryProvider, host: string, intents
     (i) => `${forgeNeedsRepo(i) ? `${host}/${repo}` : host} ${QUERY[provider][i]}`,
   );
 }
+
+/** Whether the query's own filters already hold the one search term its list takes, so the tracker
+ * search has nowhere to add what was typed (narrowForgeQuery, control-plane). */
+export function forgeQueryHasSearch(provider: string, query: string): boolean {
+  const cut = query.indexOf("?");
+  return cut >= 0 && new URLSearchParams(query.slice(cut + 1)).has(provider === "gitea" ? "q" : "search");
+}

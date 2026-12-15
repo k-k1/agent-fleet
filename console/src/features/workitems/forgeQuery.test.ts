@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { forgeQueries } from "./forgeQuery.ts";
+import { forgeQueries, forgeQueryHasSearch } from "./forgeQuery.ts";
 
 describe("forgeQueries", () => {
   it("writes the lists the Agent parses, in one order", () => {
@@ -23,5 +23,14 @@ describe("forgeQueries", () => {
     expect(forgeQueries("gitlab", "", ["assigned"], "")).toEqual([]);
     expect(forgeQueries("gitlab", "gitlab.com", ["assigned", "repo_issues"], "")).toEqual([]);
     expect(forgeQueries("gitlab", "gitlab.com", [], "")).toEqual([]);
+  });
+});
+
+describe("forgeQueryHasSearch", () => {
+  it("reads the search term of the query's own forge only", () => {
+    expect(forgeQueryHasSearch("gitlab", "gitlab.com issues?scope=all&search=login")).toBe(true);
+    expect(forgeQueryHasSearch("gitea", "git.example issues?q=login")).toBe(true);
+    expect(forgeQueryHasSearch("gitlab", "gitlab.com issues?labels=search")).toBe(false);
+    expect(forgeQueryHasSearch("gitlab", "gitlab.com/acme/search issues")).toBe(false);
   });
 });
