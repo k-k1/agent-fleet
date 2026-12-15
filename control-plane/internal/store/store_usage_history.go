@@ -264,26 +264,75 @@ type MemberRunningSecs struct {
 	Secs                         int64
 }
 
-// tenantOverrideRunningSecsSQL starts from the tenant's memberships and reads each one's boosted
-// launches. The rows read then follow that tenant's own history: starting from the launch index on
-// (override, started_at) instead read every tenant's boosted launches of the retention window
-// (measured on SQLite with 20 members a tenant: 2 ms at 3 tenants, 28 ms at 30, 206 ms at 150, for
-// the same 26 matching launches). CROSS JOIN fixes that order on SQLite, which otherwise keeps the
-// override index when it has no statistics, and is an inner join on Postgres. A test pins the plan.
-const tenantOverrideRunningSecsSQL = `SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
+// The tenant-wide read has two shapes, and which one is cheaper depends on the history.
+//
+// By launch starts from the launch index on (override, started_at): it reads every tenant's boosted
+// launches of the retention window and filters them by tenant afterwards. By member starts from the
+// tenant's memberships and reads each one's boosted launches, so its cost follows the tenant's own
+// size. Measured on SQLite (median of 17, 20 members a tenant, 26 matching launches), by launch took
+// 1.1 ms at 3 tenants, 13 ms at 30 and 65 ms at 150 while by member took 0.3 ms at each. With 3000
+// members in one tenant and a single boosted launch in the whole deployment, by launch took 0.25 ms
+// and by member 17 ms.
+//
+// tenantBoostProbeLimit picks between them: when the deployment has at most that many boosted
+// launches before the window's end, by launch reads at most that many rows; above it, by member.
+// A tenant with many members and a sparse deployment is then never sent to the slower shape.
+const tenantBoostProbeLimit = 256
+
+const tenantOverrideByLaunchSQL = `SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
+		 FROM workspace_launch l
+		 JOIN membership m ON m.id = l.membership_id
+		 LEFT JOIN identity i ON i.id = m.identity_id
+		 WHERE m.tenant_id=? AND l.override=? AND l.started_at < ? AND COALESCE(l.stopped_at, l.last_seen_at) > ?`
+
+// CROSS JOIN fixes the order on SQLite, which otherwise keeps the override index when it has no
+// statistics, and is an inner join on Postgres. A test pins the SQLite plan.
+const tenantOverrideByMemberSQL = `SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
 		 FROM membership m
 		 CROSS JOIN workspace_launch l
 		 LEFT JOIN identity i ON i.id = m.identity_id
 		 WHERE l.membership_id = m.id AND m.tenant_id=? AND l.override=? AND l.started_at < ? AND COALESCE(l.stopped_at, l.last_seen_at) > ?`
 
+// tenantOverrideProbeSQL counts (up to a limit) the boosted launches the by-launch shape would read.
+const tenantOverrideProbeSQL = `SELECT 1 FROM workspace_launch WHERE override=? AND started_at < ? LIMIT ?`
+
+// tenantOverrideQuery returns the shape to read with: by launch while the deployment has at most
+// probeLimit boosted launches before the window's end, by member above that.
+func (s *SQL) tenantOverrideQuery(ctx context.Context, override string, to int64, probeLimit int) (string, error) {
+	probe, err := s.db.QueryContext(ctx, tenantOverrideProbeSQL, override, to, probeLimit+1)
+	if err != nil {
+		return "", err
+	}
+	candidates := 0
+	for probe.Next() {
+		candidates++
+	}
+	err = probe.Err()
+	probe.Close()
+	if err != nil {
+		return "", err
+	}
+	if candidates > probeLimit {
+		return tenantOverrideByMemberSQL, nil
+	}
+	return tenantOverrideByLaunchSQL, nil
+}
+
 // TenantOverrideRunningSecs scopes by the membership's tenant, not the launch row's: a membership
 // belongs to exactly one tenant, and its launches are its own wherever the row says it ran.
 func (s *SQL) TenantOverrideRunningSecs(ctx context.Context, tenantID, override string, from, to int64) ([]MemberRunningSecs, error) {
+	return s.tenantOverrideRunningSecs(ctx, tenantID, override, from, to, tenantBoostProbeLimit)
+}
+
+func (s *SQL) tenantOverrideRunningSecs(ctx context.Context, tenantID, override string, from, to int64, probeLimit int) ([]MemberRunningSecs, error) {
 	if to <= from {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, tenantOverrideRunningSecsSQL,
-		tenantID, override, to, from)
+	query, err := s.tenantOverrideQuery(ctx, override, to, probeLimit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, query, tenantID, override, to, from)
 	if err != nil {
 		return nil, err
 	}
