@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 )
@@ -36,15 +37,16 @@ func listingStart() int64 { return listingEpoch.Load() }
 // noteServeListing records ids as the settled listing of serve generation gen, read in epoch. It is
 // dropped unless that serve is still the live one (up, not stopping, same generation) and the
 // epoch has not moved; the checks run under listingMu, so a read that passed them cannot land
-// after a newer one, nor after invalidateListing.
-func noteServeListing(gen, epoch int64, ids []string) {
+// after a newer one, nor after invalidateListing. It reports whether ids was recorded.
+func noteServeListing(gen, epoch int64, ids []string) bool {
 	listingMu.Lock()
 	defer listingMu.Unlock()
 	live, ok := Serve().liveGen()
 	if !ok || live != gen || listingEpoch.Load() != epoch {
-		return
+		return false
 	}
 	lastListing = serveListing{gen: gen, ids: append([]string(nil), ids...), ok: true}
+	return true
 }
 
 // invalidateListing forgets the recorded listing and moves the epoch, so a read in flight is
@@ -168,7 +170,7 @@ func readServeListing() {
 	gen, _ := Serve().liveGen() // not live: noteServeListing drops the read
 	epoch := listingStart()
 	addr, up := oauthProbe()
-	if !up || !daemonSettled(addr) {
+	if !up || !daemonSettled(context.Background(), addr) {
 		return
 	}
 	var env envelope[[]daemonModel]

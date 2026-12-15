@@ -1189,7 +1189,9 @@ func (m *manager) memoModelAsk(ctx context.Context, membershipID string) memomod
 			return ""
 		}
 		body, err := agentText(ctx, rt, http.MethodGet, run.Path(), nil)
-		if err != nil {
+		// agentText hands over what it read of a body that was cut off: past the deadline that is
+		// no answer, whatever it parses as.
+		if err != nil || ctx.Err() != nil {
 			return ""
 		}
 		return memomodel.Refusal(body)

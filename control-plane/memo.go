@@ -399,7 +399,10 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 	m.Provenance, m.Producer, m.ProducerOrigin = via.provenance(), clipProducer(via.producer), clipProducer(via.producerOrigin)
 	created := true
 	models := memomodel.New(via.askModel)
+	given := m
 	create := func(tx store.MemoTxOps) error {
+		// The transaction may run again (models): an attempt that was rolled back leaves nothing.
+		m, created = given, true
 		q, inQ, err := tx.QueueOf(m.Repo, m.Category)
 		if err != nil {
 			return err
@@ -416,11 +419,6 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 				return memoTxFail(memoRecipeOutside())
 			}
 			if aerr := memoRecipeCheck(memorecipe.Of(m), q.AgentKind); aerr != nil {
-				return memoTxFail(aerr)
-			}
-			if aerr, err := memoRecipeModelRefused(models, q, m); err != nil {
-				return err
-			} else if aerr != nil {
 				return memoTxFail(aerr)
 			}
 		}
@@ -475,6 +473,15 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 		m.CreatedAt = now
 		if m, aerr = memoQueueMove(m, m, false, inQ, accept, via); aerr != nil {
 			return memoTxFail(aerr)
+		}
+		// Last of the checks: a create that is answered with a waiting message, or refused by a check
+		// made here, asks the Agent nothing.
+		if inQ {
+			if aerr, err := memoRecipeModelRefused(models, q, m); err != nil {
+				return err
+			} else if aerr != nil {
+				return memoTxFail(aerr)
+			}
 		}
 		// The mark rides on the new row only. The token face may set it too: it puts this message
 		// ahead of the others, never one already waiting (the duplicate answers above return first).
@@ -578,7 +585,7 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if aerr != nil {
 			return memoTxFail(aerr)
 		}
-		inPrev, err := memoInQueue(tx, cur.Repo, cur.Category)
+		pq, inPrev, err := tx.QueueOf(cur.Repo, cur.Category)
 		if err != nil {
 			return err
 		}
@@ -599,15 +606,6 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			}
 			if aerr := memoRecipeCheck(memorecipe.Of(next), nq.AgentKind); aerr != nil {
 				return memoTxFail(aerr)
-			}
-			// An edit that leaves the agent, model and route as they were (the effort alone) is not
-			// held up by what the Agent says of them now.
-			if moved || memoRecipeRun(nq, next) != memoRecipeRun(nq, cur) {
-				if aerr, err := memoRecipeModelRefused(models, nq, next); err != nil {
-					return err
-				} else if aerr != nil {
-					return memoTxFail(aerr)
-				}
 			}
 		}
 		switch {
@@ -648,10 +646,6 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if moved && cur.ChainID != "" {
 			// A continuation belongs to the queue it was added to. A move to another queue ends the
 			// chain, and what admitted the message stays as it was, so it is no root over there.
-			pq, _, err := tx.QueueOf(cur.Repo, cur.Category)
-			if err != nil {
-				return err
-			}
 			if pq.CategoryID != nq.CategoryID {
 				next.ChainID, next.ChainSeq, next.ChainDelivery = "", 0, ""
 			}
@@ -666,6 +660,18 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			}
 			if dup, ok := memoOpenRefIn(rows, next); ok {
 				return memoTxFail(memoRefDuplicate(dup))
+			}
+		}
+		// An edit of the recipe that leaves the run on the agent, model and route it had (the effort
+		// alone, also with a move to a category that runs the same) is not held up by what the Agent
+		// says of them now. A model the message names for the first time is checked although it was
+		// the category's: from here on it stays with the message.
+		if in.recipeGiven() && next.Recipe != "" &&
+			(memoRecipeRun(pq, cur) != memoRecipeRun(nq, next) || memorecipe.Of(cur).Model == "") {
+			if aerr, err := memoRecipeModelRefused(models, nq, next); err != nil {
+				return err
+			} else if aerr != nil {
+				return memoTxFail(aerr)
 			}
 		}
 		out = next

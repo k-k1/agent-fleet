@@ -8,23 +8,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // plantWholeCatalogs makes codex's and opencode's catalogs the ones of plantCatalogs, vouched for
-// while *ok is true.
+// while *ok is true. The create's caches hold nothing.
 func plantWholeCatalogs(p *createProbe) (ok *bool) {
 	plantCatalogs(p)
 	ok = new(bool)
 	*ok = true
 	prevCodex, prevOpencode := codexFreshCatalogFn, opencodeWholeModelsFn
+	prevHeldCodex, prevHeldOpencode := codexHeldModelsFn, opencodeHeldModelsFn
+	codexHeldModelsFn = func() ([]agents.ModelChoice, bool) { return nil, true }
+	opencodeHeldModelsFn = func() ([]string, bool) { return nil, true }
 	codexFreshCatalogFn = func(context.Context) (codex.CatalogSnapshot, bool) {
 		return codex.CatalogSnapshot{List: codexModelsFn()}, *ok
 	}
-	opencodeWholeModelsFn = func() ([]string, bool) { return opencodeModelsFn(), *ok }
-	p.t.Cleanup(func() { codexFreshCatalogFn, opencodeWholeModelsFn = prevCodex, prevOpencode })
+	opencodeWholeModelsFn = func(context.Context) (opencode.WholeCatalog, bool) {
+		return opencode.WholeCatalog{IDs: opencodeModelsFn(), Retired: map[string]bool{"opencode/old-free": true}}, *ok
+	}
+	p.t.Cleanup(func() {
+		codexFreshCatalogFn, opencodeWholeModelsFn = prevCodex, prevOpencode
+		codexHeldModelsFn, opencodeHeldModelsFn = prevHeldCodex, prevHeldOpencode
+	})
 	return ok
 }
 
@@ -63,6 +72,40 @@ func TestCheckModelFits(t *testing.T) {
 	for _, kind := range []string{session.KindCodex, session.KindOpencode} {
 		if got := checkModelFits(context.Background(), kind, "opus", ""); got.Refused {
 			t.Errorf("%s: refused from a catalog that is not known to be whole: %+v", kind, got)
+		}
+	}
+}
+
+// The create reads a list cached for a minute, so for that long it takes a model a newer list
+// refuses. The check does not refuse what a create made now would accept.
+func TestCheckModelFitsWhatACreateStillAccepts(t *testing.T) {
+	p := newCreateProbe(t)
+	plantWholeCatalogs(p)
+	sol := agents.ModelChoice{ID: "gpt-5.6-sol", Label: "GPT-5.6 Sol"}
+	codexFreshCatalogFn = func(context.Context) (codex.CatalogSnapshot, bool) {
+		return codex.CatalogSnapshot{List: []agents.ModelChoice{sol, {ID: "gpt-6-sol", Label: "GPT-6 Sol"}}}, true
+	}
+	opencodeWholeModelsFn = func(context.Context) (opencode.WholeCatalog, bool) {
+		return opencode.WholeCatalog{IDs: []string{"opencode/grok-code"}}, true
+	}
+	for _, tc := range []struct {
+		name    string
+		held    []string
+		known   bool
+		refused bool
+	}{
+		{"nothing cached", nil, true, true},
+		{"the cached list takes it", []string{"gpt-5.6-sol"}, true, false},
+		{"the cached list refuses it too", []string{"gpt-9"}, true, true},
+		{"the cache is being read", nil, false, false},
+	} {
+		codexHeldModelsFn = func() ([]agents.ModelChoice, bool) { return modelIDChoices(tc.held), tc.known }
+		opencodeHeldModelsFn = func() ([]string, bool) { return tc.held, tc.known }
+		if got := checkModelFits(context.Background(), session.KindCodex, "sol", ""); got.Refused != tc.refused {
+			t.Errorf("codex, %s: %+v, want refused %v", tc.name, got, tc.refused)
+		}
+		if got := checkModelFits(context.Background(), session.KindOpencode, "gpt-5.6-sol", ""); got.Refused != tc.refused {
+			t.Errorf("opencode, %s: %+v, want refused %v", tc.name, got, tc.refused)
 		}
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -177,6 +179,91 @@ func TestMemoModelRefusedOnEdit(t *testing.T) {
 	})
 }
 
+// A create that stores no new message asks nothing: the one already waiting is the answer, and a
+// refusal made here needs no Agent.
+func TestMemoModelNotAskedWithoutANewMessage(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		a := e.useQueueAgent("")
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		ref := map[string]any{"model": "opus", "reference": map[string]any{"provider": "github", "key": "acme/app#7", "url": "https://example.test/acme/app#7"}}
+		session := textMemo("app", "codexq", "from a session")
+		session["model"] = "opus"
+		// Both are stored while the Agent has no check, as if the model had been retired since.
+		first := decode[memoDTO](t, e.recipeMemo("app", "codexq", "x", ref))
+		if rec := e.memoTokenDo("a", "POST", "/internal/memos", session); rec.Code != http.StatusCreated {
+			t.Fatalf("session: %d %s", rec.Code, rec.Body.String())
+		}
+		a.models = &fakeModelCheck{}
+		if rec := e.recipeMemo("app", "codexq", "another text", ref); rec.Code != http.StatusOK || decode[memoDTO](t, rec).ID != first.ID {
+			t.Errorf("the same reference: %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := e.memoTokenDo("a", "POST", "/internal/memos", session); rec.Code != http.StatusOK {
+			t.Errorf("sent again by a session: %d %s", rec.Code, rec.Body.String())
+		}
+		session["body"] = memoEnvelopePrefix + " x"
+		if rec := e.memoTokenDo("a", "POST", "/internal/memos", session); deliveryErrCode(t, rec) != errCodeMemoEnvelope {
+			t.Errorf("a reserved prefix: %d %s", rec.Code, rec.Body.String())
+		}
+		if got := a.models.takeAsked(); got != nil {
+			t.Errorf("asked %q", got)
+		}
+		e.wantModelRefused("control", e.recipeMemo("app", "codexq", "new", map[string]any{"model": "opus"}))
+	})
+}
+
+// What an edit changes is the run before it against the run after it, each under the settings of
+// the category the message was in and is in.
+func TestMemoModelOnAnEditThatMoves(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		a := e.useQueueAgent("")
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "codexq2", map[string]any{"agentKind": "codex"})
+		e.queueWith("app", "opusq", map[string]any{"agentKind": "codex", "model": "opus"})
+		e.queueWith("app", "claudeq", nil)
+		own := decode[memoDTO](t, e.recipeMemo("app", "codexq", "own", map[string]any{"model": "opus"}))
+		under := decode[memoDTO](t, e.recipeMemo("app", "claudeq", "under claude", map[string]any{"model": "opus"}))
+		inherits := e.pending("app", "opusq", "inherits")
+		a.models = &fakeModelCheck{}
+		patch := func(id string, body map[string]any) *httptest.ResponseRecorder {
+			return e.do("a", "PATCH", "/api/memos/"+id, body)
+		}
+		if rec := patch(own.ID, map[string]any{"category": "codexq2", "effort": "low"}); rec.Code != http.StatusOK || e.memoRow(own.ID).Category != "codexq2" {
+			t.Errorf("a move to the same agent with an effort: %d %s", rec.Code, rec.Body.String())
+		}
+		if got := a.models.takeAsked(); got != nil {
+			t.Errorf("asked %q about a run that did not change", got)
+		}
+		e.wantModelRefused("a move to another agent", patch(under.ID, map[string]any{"category": "codexq", "effort": "low"}))
+		e.wantModelRefused("the category's model, named by the message", patch(inherits.ID, map[string]any{"model": "opus"}))
+		if row := e.memoRow(inherits.ID); row.Recipe != "" {
+			t.Errorf("a refused edit stored %q", row.Recipe)
+		}
+	})
+}
+
+func TestMemoModelRefusedOnMCPUpdate(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		e.useModelCheck("")
+		e.queueWith("app", "codexq", map[string]any{"agentKind": "codex"})
+		id := e.pending("app", "codexq", "one").ID
+		before := e.memoRow(id)
+		update := func(model string) error {
+			body := "two"
+			_, err := cpDeps{e.mgr}.MemoUpdate(context.Background(), e.members["a"], id, nil, nil, &body, nil, nil, nil, nil, nil, mcpsrv.MemoRecipe{Model: &model})
+			return err
+		}
+		if err := update("opus"); err == nil || !strings.Contains(err.Error(), "no model opus") {
+			t.Errorf("codex + opus: %v", err)
+		}
+		if row := e.memoRow(id); row.Body != before.Body || row.Recipe != before.Recipe || row.State != before.State {
+			t.Errorf("a refused edit changed the message: %+v", row)
+		}
+		if err := update("gpt-9"); err != nil {
+			t.Errorf("codex + gpt-9: %v", err)
+		}
+	})
+}
+
 func TestMemoModelRefusedInQueueSettings(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		c := e.useModelCheck("")
@@ -281,6 +368,38 @@ func TestMemoModelStoredRecipeStillFires(t *testing.T) {
 		row := e.memoRow(d.MessageIDs[0])
 		if memorecipe.Of(row).Model != "opus" || row.State != store.MemoStateClaimed || a.models.takeAsked() != nil {
 			t.Fatalf("the fire asked about the model or held the message: %+v", row)
+		}
+	})
+}
+
+// A refusal whose body was still open when the time ran out is no answer, although what arrived of
+// it parses. Real time: the in-memory Agent hands over whole answers only.
+func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
+	eachDeliveryDialectRealTime(t, func(t *testing.T, e *deliveryEnv) {
+		a := e.useQueueAgent("")
+		var whole atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"refused":true,"code":"bad_model","message":"no model opus"}`))
+			if !whole.Load() {
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}
+		}))
+		defer srv.Close()
+		ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members["a"])
+		e.mgr.mu.Lock()
+		e.mgr.rts[e.members["a"]] = cachedRT{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: ""}, ws: ws}
+		e.mgr.mu.Unlock()
+		defer e.setRuntime(a, "")
+		run := memomodel.Run{Kind: "codex", Model: "opus"}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		if why := e.mgr.memoModelAsk(ctx, e.members["a"])(run); why != "" {
+			t.Errorf("a cut off answer refused the model: %q", why)
+		}
+		whole.Store(true)
+		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "no model opus" {
+			t.Errorf("control: %q", why)
 		}
 	})
 }

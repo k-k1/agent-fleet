@@ -27,23 +27,38 @@ func HandleModelCheck(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, checkModelFits(r.Context(), r.PathValue("kind"), q.Get("model"), q.Get("route")))
 }
 
-// wholeCatalogs are the live catalogs that can be vouched for as whole and current, by exact
-// normalized kind; ok false is "cannot tell". Every row has one in liveCatalogs too. Without a row:
-// copilot, whose list is scraped from the part of a terminal picker that was drawn; lcpp, whose
-// server may have loaded another model by the time a queue runs; and the kinds whose create takes
-// any model.
-var wholeCatalogs = map[string]func(context.Context) (choices []agents.ModelChoice, ok bool){
-	session.KindCodex: func(ctx context.Context) ([]agents.ModelChoice, bool) {
-		snap, ok := codexFreshCatalogFn(ctx)
-		return snap.List, ok
+// wholeCatalog is a live catalog that can be vouched for as whole and current.
+type wholeCatalog struct {
+	// read gives the catalog now; ok false is "cannot tell". retired is liveCatalog's, of the same
+	// read, or nil.
+	read func(context.Context) (choices []agents.ModelChoice, retired func(id string) bool, ok bool)
+	// held is what a create made now would read instead of read's answer: the create's catalogs
+	// are cached for a minute. nil choices when it would read again, known false when it cannot be
+	// told without waiting.
+	held func() (choices []agents.ModelChoice, known bool)
+}
+
+// wholeCatalogs is keyed by exact normalized kind. Every row has one in liveCatalogs too. Without
+// a row: copilot, whose list is scraped from the part of a terminal picker that was drawn; lcpp,
+// whose server may have loaded another model by the time a queue runs; and the kinds whose create
+// takes any model.
+var wholeCatalogs = map[string]wholeCatalog{
+	session.KindCodex: {
+		read: func(ctx context.Context) ([]agents.ModelChoice, func(string) bool, bool) {
+			snap, ok := codexFreshCatalogFn(ctx)
+			return snap.List, nil, ok
+		},
+		held: func() ([]agents.ModelChoice, bool) { return codexHeldModelsFn() },
 	},
-	session.KindOpencode: func(context.Context) ([]agents.ModelChoice, bool) {
-		ids, ok := opencodeWholeModelsFn()
-		choices := make([]agents.ModelChoice, 0, len(ids))
-		for _, id := range ids {
-			choices = append(choices, agents.ModelChoice{ID: id, Label: id})
-		}
-		return choices, ok
+	session.KindOpencode: {
+		read: func(ctx context.Context) ([]agents.ModelChoice, func(string) bool, bool) {
+			cat, ok := opencodeWholeModelsFn(ctx)
+			return modelIDChoices(cat.IDs), func(id string) bool { return cat.Retired[id] }, ok
+		},
+		held: func() ([]agents.ModelChoice, bool) {
+			ids, known := opencodeHeldModelsFn()
+			return modelIDChoices(ids), known
+		},
 	},
 }
 
@@ -68,13 +83,25 @@ func checkModelFits(ctx context.Context, kind, model, route string) modelCheckWi
 	if !ok || routeOwnsModels(kind, sel) {
 		return modelCheckWire{}
 	}
-	choices, ok := whole(ctx)
+	choices, retired, ok := whole.read(ctx)
 	if !ok {
 		return modelCheckWire{}
 	}
 	choices = FilterVisibleModels(kind, choices)
-	if _, err := resolveLiveModel(model, choices); err != nil {
-		return modelCheckWire{Refused: true, Code: "bad_model", Message: liveCatalogs[kind].refusalText(model, choices, err)}
+	_, err := resolveLiveModel(model, choices)
+	if err == nil {
+		return modelCheckWire{}
 	}
-	return modelCheckWire{}
+	// A create made now may still take the model from the list it holds (a short name that a newer
+	// list made ambiguous): what it would accept is not refused here.
+	held, known := whole.held()
+	if !known {
+		return modelCheckWire{}
+	}
+	if held = FilterVisibleModels(kind, held); len(held) > 0 {
+		if _, herr := resolveLiveModel(model, held); herr == nil {
+			return modelCheckWire{}
+		}
+	}
+	return modelCheckWire{Refused: true, Code: "bad_model", Message: refusalText(model, choices, err, retired)}
 }

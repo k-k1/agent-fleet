@@ -55,6 +55,19 @@ func Models() []agents.ModelChoice {
 	return modelsList
 }
 
+// HeldModels is the list Models would answer from its cache now, without waiting: nil when it
+// would read again. known is false while a read holds the cache.
+func HeldModels() (list []agents.ModelChoice, known bool) {
+	if !modelsMu.TryLock() {
+		return nil, false
+	}
+	defer modelsMu.Unlock()
+	if time.Since(modelsAt) >= time.Minute {
+		return nil, true
+	}
+	return modelsList, true
+}
+
 const catalogTimeout = 15 * time.Second
 
 // catalogCommand runs `codex debug models`. A variable so tests can stand in a catalog, or hold
