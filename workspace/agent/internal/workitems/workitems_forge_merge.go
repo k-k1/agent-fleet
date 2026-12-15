@@ -148,17 +148,22 @@ func (f forgeReader) gitlabUpToDate(ctx context.Context, out *workItemDetailOut)
 		onMerge, pipeline        string
 	}
 	of := func(it gitlabItem) verdict {
+		// As gitlabHeadChecks reads it: none (null), hidden (absent) and unreadable are three answers.
+		pipeline := string(it.HeadPipeline)
 		var p struct {
 			Status string `json:"status"`
 			SHA    string `json:"sha"`
+			Ref    string `json:"ref"`
 		}
-		_ = json.Unmarshal(it.HeadPipeline, &p)
+		if json.Unmarshal(it.HeadPipeline, &p) == nil && p.Status != "" {
+			pipeline = p.Status + " " + p.SHA + " " + p.Ref
+		}
 		onMerge := ""
 		if it.SquashOnMerge != nil {
 			onMerge = strconv.FormatBool(*it.SquashOnMerge)
 		}
 		return verdict{it.TargetBranch, it.SHA, it.State, it.DetailedMergeStatus, it.Draft || it.WorkInProgress,
-			it.Squash, onMerge, p.Status + " " + p.SHA}
+			it.Squash, onMerge, pipeline}
 	}
 	if of(now.gitlabItem) != of(*out.gitlab) {
 		return "unknown" // the panel reads again

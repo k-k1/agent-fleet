@@ -289,6 +289,52 @@ func TestGitLabMergeHeedsTheLastRead(t *testing.T) {
 	}
 }
 
+// No pipeline, a hidden one and an unreadable one are different answers, and a merged-results pipeline
+// is known by its ref.
+func TestGitLabMergeHeedsThePipelineOfTheLastRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := memberorigintest.Install(t)
+	none := gitlabMRJSON("")
+	hidden := strings.Replace(none, `"head_pipeline":null,`, "", 1)
+	merged := gitlabMRJSON(glPipe("success", mergedSHA, glMergedRef))
+	for _, tc := range []struct {
+		name, first, last, builds string
+		sent                      int
+	}{
+		{"none twice", none, none, "enabled", 1},
+		{"hidden now", none, hidden, "enabled", 0},
+		{"unreadable now", none, gitlabMRJSON(`,"head_pipeline":{}`), "enabled", 0},
+		{"hidden twice, no CI/CD", hidden, hidden, "disabled", 1},
+		{"merged results twice", merged, merged, "enabled", 1},
+		{"another ref now", merged, gitlabMRJSON(glPipe("success", mergedSHA, "x")), "enabled", 0},
+	} {
+		hits := forgeServer(t, "gitlab", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
+			switch {
+			case h.method != "GET":
+				_, _ = w.Write([]byte(`{"state":"merged"}`))
+			case h.path == gitlabMRPath && h.query != "":
+				_, _ = w.Write([]byte(tc.last))
+			case h.path == gitlabMRPath:
+				_, _ = w.Write([]byte(tc.first))
+			case strings.Contains(h.path, "/repository/commits/"):
+				_, _ = w.Write([]byte(`{"parent_ids":["b1","` + mergeSHA + `"]}`))
+			default:
+				_, _ = w.Write([]byte(`{"merge_method":"ff","builds_access_level":"` + tc.builds + `"}`))
+			}
+		})
+		w := postMerge(t, s, mergeJSON("gitlab", "git.example/g/p!7", gitlabMRPage, mergeSHA, "fast_forward"))
+		sent := 0
+		for _, h := range hits() {
+			if h.method != "GET" {
+				sent++
+			}
+		}
+		if sent != tc.sent || (w.Code == http.StatusOK) != (tc.sent == 1) {
+			t.Errorf("%s: %d %s, %d sent", tc.name, w.Code, w.Body.String(), sent)
+		}
+	}
+}
+
 // Counting the commits a branch is behind can stall on its own: the item and the comment stay.
 func TestGitLabDetailDoesNotWaitForAStalledCommitCount(t *testing.T) {
 	old := forgeGateTimeout
