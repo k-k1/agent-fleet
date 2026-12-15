@@ -267,17 +267,19 @@ type MemberRunningSecs struct {
 // The tenant-wide read has two shapes, and which one is cheaper depends on the history.
 //
 // By launch starts from the launch index on (override, started_at): it reads every tenant's boosted
-// launches of the retention window and filters them by tenant afterwards. By member starts from the
-// tenant's memberships and reads each one's boosted launches, so its cost follows the tenant's own
-// size. Measured on SQLite (median of 17, 20 members a tenant, 26 matching launches), by launch took
-// 1.1 ms at 3 tenants, 13 ms at 30 and 65 ms at 150 while by member took 0.3 ms at each. With 3000
-// members in one tenant and a single boosted launch in the whole deployment, by launch took 0.25 ms
-// and by member 17 ms.
+// launches of the retention window (C of them) and filters them by tenant afterwards. By member
+// starts from the tenant's memberships (M of them) and reads each one's boosted launches. Measured
+// on SQLite (median of 17, 20 members a tenant, 26 matching launches), by launch took 1.1 ms at 3
+// tenants, 13 ms at 30 and 65 ms at 150 (C = 304, 3,214 and 15,942) while by member took 0.3 ms at
+// each. With 3000 members in one tenant and C = 1, by launch took 0.25 ms and by member 17 ms.
 //
-// tenantBoostProbeLimit picks between them: when the deployment has at most that many boosted
-// launches before the window's end, by launch reads at most that many rows; above it, by member.
-// A tenant with many members and a sparse deployment is then never sent to the slower shape.
-const tenantBoostProbeLimit = 256
+// So the cost of one shape follows C and the other's follows M. Per unit, by member costs about 5-10 us
+// a membership and by launch 0.9 us a candidate that is the tenant's own and 2.8 us one that is not
+// (3000 members with C up to 12,000, and 30 tenants). The read takes by launch while C <= 3 * M and
+// by member above that. At the switch either choice costs at most about 2.6 times the other shape
+// (3000 members, C = 9001, all the tenant's own: 28 ms against 11 ms). The probe never reads more
+// than 3 * M + 1 index entries.
+const tenantBoostCandidatesPerMember = 3
 
 const tenantOverrideByLaunchSQL = `SELECT l.membership_id, COALESCE(i.user_key,''), COALESCE(i.email,''), l.started_at, COALESCE(l.stopped_at, l.last_seen_at)
 		 FROM workspace_launch l
@@ -293,26 +295,30 @@ const tenantOverrideByMemberSQL = `SELECT l.membership_id, COALESCE(i.user_key,'
 		 LEFT JOIN identity i ON i.id = m.identity_id
 		 WHERE l.membership_id = m.id AND m.tenant_id=? AND l.override=? AND l.started_at < ? AND COALESCE(l.stopped_at, l.last_seen_at) > ?`
 
-// tenantOverrideProbeSQL counts (up to a limit) the boosted launches the by-launch shape would read.
-const tenantOverrideProbeSQL = `SELECT 1 FROM workspace_launch WHERE override=? AND started_at < ? LIMIT ?`
+// boostedLaunchesBefore is min(C, limit): C is the boosted launches that started before to, which
+// is what the by-launch shape would read.
+func (s *SQL) boostedLaunchesBefore(ctx context.Context, override string, to int64, limit int) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM (SELECT 1 FROM workspace_launch WHERE override=? AND started_at < ? LIMIT ?) c`,
+		override, to, limit).Scan(&n)
+	return n, err
+}
 
-// tenantOverrideQuery returns the shape to read with: by launch while the deployment has at most
-// probeLimit boosted launches before the window's end, by member above that.
-func (s *SQL) tenantOverrideQuery(ctx context.Context, override string, to int64, probeLimit int) (string, error) {
-	probe, err := s.db.QueryContext(ctx, tenantOverrideProbeSQL, override, to, probeLimit+1)
+// tenantOverrideQuery picks the shape for one read: by member when C > 3 * M. The probe only chooses: both shapes hold the
+// same predicate, so a boosted launch that starts between the probe and the read changes the cost
+// and never the answer.
+func (s *SQL) tenantOverrideQuery(ctx context.Context, tenantID, override string, to int64) (string, error) {
+	var members int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM membership WHERE tenant_id=?`, tenantID).Scan(&members); err != nil {
+		return "", err
+	}
+	limit := tenantBoostCandidatesPerMember * members
+	candidates, err := s.boostedLaunchesBefore(ctx, override, to, limit+1)
 	if err != nil {
 		return "", err
 	}
-	candidates := 0
-	for probe.Next() {
-		candidates++
-	}
-	err = probe.Err()
-	probe.Close()
-	if err != nil {
-		return "", err
-	}
-	if candidates > probeLimit {
+	if candidates > limit {
 		return tenantOverrideByMemberSQL, nil
 	}
 	return tenantOverrideByLaunchSQL, nil
@@ -321,16 +327,19 @@ func (s *SQL) tenantOverrideQuery(ctx context.Context, override string, to int64
 // TenantOverrideRunningSecs scopes by the membership's tenant, not the launch row's: a membership
 // belongs to exactly one tenant, and its launches are its own wherever the row says it ran.
 func (s *SQL) TenantOverrideRunningSecs(ctx context.Context, tenantID, override string, from, to int64) ([]MemberRunningSecs, error) {
-	return s.tenantOverrideRunningSecs(ctx, tenantID, override, from, to, tenantBoostProbeLimit)
-}
-
-func (s *SQL) tenantOverrideRunningSecs(ctx context.Context, tenantID, override string, from, to int64, probeLimit int) ([]MemberRunningSecs, error) {
 	if to <= from {
 		return nil, nil
 	}
-	query, err := s.tenantOverrideQuery(ctx, override, to, probeLimit)
+	query, err := s.tenantOverrideQuery(ctx, tenantID, override, to)
 	if err != nil {
 		return nil, err
+	}
+	return s.readTenantOverride(ctx, query, tenantID, override, from, to)
+}
+
+func (s *SQL) readTenantOverride(ctx context.Context, query, tenantID, override string, from, to int64) ([]MemberRunningSecs, error) {
+	if to <= from {
+		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, query, tenantID, override, to, from)
 	if err != nil {
