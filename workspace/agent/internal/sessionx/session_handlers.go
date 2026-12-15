@@ -4,6 +4,7 @@ package sessionx
 // restore / recreate.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -1062,6 +1063,16 @@ func HandleIdempotencyAbandon(w http.ResponseWriter, r *http.Request) {
 	writeCreateState(w, key, createLedger.abandon(key))
 }
 
+// createNotCreated is the 404 not_created answer. Refused is what the create under the key was
+// answered, when it was a queue delivery's and refused because of its recipe; absent otherwise.
+type createNotCreated struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Refused *refusedCreate `json:"refused,omitempty"`
+}
+
 func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	w.Header().Set(createKeyHeader, key)
 	switch e.state {
@@ -1072,7 +1083,9 @@ func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	case createInflight:
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"status": "creating"})
 	case createAbandoned, createRefused:
-		httpx.WriteErr(w, http.StatusNotFound, "not_created", "no session was or will be created under this key")
+		ans := createNotCreated{Refused: e.refusal}
+		ans.Error.Code, ans.Error.Message = "not_created", "no session was or will be created under this key"
+		httpx.WriteJSON(w, http.StatusNotFound, ans)
 	default:
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "create_outcome_unknown", "the outcome of the create under this key is unknown")
 	}
@@ -1092,11 +1105,23 @@ type createOutcomeWriter struct {
 	http.ResponseWriter
 	key   string
 	wrote bool
+	// keep is set for a queue delivery's create, whose refusal may be kept with its key
+	// (refusedCreate.answered): refusal then holds a 400's body, up to refusedCreateBodyMax.
+	// status is the answer's.
+	keep    bool
+	status  int
+	refusal bytes.Buffer
 }
+
+// refusedCreateBodyMax bounds the refusal body the outcome writer holds in memory. It is what the
+// Control Plane reads of a create's answer (memoQueueRunner.create), so a refusal it could read there
+// is kept here too: a bad_model message lists catalogue ids, whose length nothing bounds. A longer
+// body is cut, does not parse, and is recorded as a refusal without its answer.
+const refusedCreateBodyMax = 1 << 20
 
 func (c *createOutcomeWriter) WriteHeader(status int) {
 	if !c.wrote {
-		c.wrote = true
+		c.wrote, c.status = true, status
 		outcome := "refused"
 		if status >= 200 && status < 300 {
 			outcome = "created"
@@ -1110,6 +1135,9 @@ func (c *createOutcomeWriter) WriteHeader(status int) {
 func (c *createOutcomeWriter) Write(b []byte) (int, error) {
 	if !c.wrote {
 		c.WriteHeader(http.StatusOK)
+	}
+	if c.keep && c.status == http.StatusBadRequest {
+		c.refusal.Write(b[:min(len(b), refusedCreateBodyMax-c.refusal.Len())])
 	}
 	return c.ResponseWriter.Write(b)
 }

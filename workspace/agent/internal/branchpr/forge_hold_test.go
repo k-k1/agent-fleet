@@ -378,6 +378,252 @@ func TestForgeGiteaKeyBehindAnotherRepositoryGoesFirst(t *testing.T) {
 	}
 }
 
+// gtNumbered serves PR n of own/demo by its number only, approved with a green status.
+func gtNumbered(stub *forgeStub, n int) Key {
+	i := strconv.Itoa(n)
+	stub.routes[gtBase+"/pulls/"+i] = `{"id":` + i + `,"number":` + i + `,"state":"open","draft":false,"mergeable":true,` +
+		`"head":{"ref":"n` + i + `","sha":"abc` + i + `","repo":{"full_name":"own/demo"}}}`
+	stub.routes[gtReviews(n)] = `[{"id":1,"state":"APPROVED","user":{"id":7}}]`
+	stub.header[gtReviews(n)] = http.Header{"X-Total-Count": {"1"}}
+	stub.routes[gtStatuses(n)] = `{"statuses":[{"status":"success","context":"ci"}]}`
+	return Key{Repo: "own/demo", Number: n}
+}
+
+// The branch list is read at the place of the first branch in the refresh order, not after every
+// PR asked by number: a window no larger than their number still reaches a branch that is due.
+func TestForgeGiteaBranchListTakesItsPlaceAmongNumbers(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	y := gtBranch("y")
+	keys := []Key{y, gtNumbered(stub, 2), gtNumbered(stub, 5), gtNumbered(stub, 6)}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+	wantCalls(t, "window 1", w.next(2), gtList("1"), gtBase+"/pulls/2")
+	if p := w.pr(y); p.Number != 3 {
+		t.Fatalf("y = %+v, want PR 3 from the list", p)
+	}
+}
+
+// With the list in the middle of the order, every key is reached in turn although no window holds
+// the bodies of all the numbers.
+func TestForgeGiteaBranchListAndNumbersTakeTurns(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	y := gtBranch("y")
+	keys := []Key{gtNumbered(stub, 2), y, gtNumbered(stub, 5), gtNumbered(stub, 6)}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+	w.keeps(false)
+	wantCalls(t, "window 1", w.next(2), gtBase+"/pulls/2", gtList("1"))
+	// The two keys the first window never reached go first.
+	wantCalls(t, "window 2", w.next(2), gtBase+"/pulls/5", gtBase+"/pulls/6")
+	for _, k := range keys {
+		if w.c.Peek([]Key{k})[k] == nil {
+			t.Fatalf("%v: no answer after the %d keys were each read", k, len(keys))
+		}
+	}
+}
+
+// A refresh that a hold cut does not apply its follow-up order to a PR that a newer read answered
+// while it ran.
+func TestForgeGiteaHeldRefreshSkipsTheOrderOfANewerRead(t *testing.T) {
+	stub := gtTwoStub(false, true)
+	x := gtBranch("x")
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	settings := "/sub/api/v1/settings/api"
+	fetch := w.c.fetch
+	w.c.fetch = func(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		got, failed, wait, err := fetch(ctx, token, keys)
+		// A watch reads PR 2 by its number and stores it after this call was sent.
+		time.Sleep(time.Millisecond)
+		number := Key{Repo: "own/demo", Number: 2}
+		w.c.mu.Lock()
+		w.c.entries[number] = &entry{asked: time.Now()}
+		w.c.storeLocked(number, w.c.entries[number], &PR{Number: 2, State: "open"}, time.Now())
+		w.c.mu.Unlock()
+		return got, failed, wait, err
+	}
+	// The statuses are cut: without the newer read the next window would start with them.
+	wantCalls(t, "window 1", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
+	w.c.fetch = fetch
+	wantCalls(t, "window 2", w.next(3), gtList("1"), gtReviews(2))
+}
+
+// A PR left statuses-first stays so while the hold is already on, even when its body has no head SHA
+// and the statuses send nothing.
+func TestForgeGiteaHeldBeforeThePRKeepsTheOrder(t *testing.T) {
+	f := &forge{statusesFirst: map[string]bool{"own/demo#3": true}, keepFront: func() bool { return false }}
+	r := &forgeRun{f: f, held: errForgeHeld, failed: map[Key]bool{}}
+	p := &gtPull{Number: 3, State: "open"}
+	r.giteaFollowUps("own/demo", p, &PR{Number: 3})
+	r.keepOrder(nil)
+	if !f.statusesFirst["own/demo#3"] {
+		t.Fatal("the order went back to the default with no read of the PR at all")
+	}
+}
+
+// gtOtherPull is a PR of own/demo on branch ref that no key asks about.
+func gtOtherPull(n int, ref string) string {
+	i := strconv.Itoa(n)
+	return `{"id":` + i + `,"number":` + i + `,"state":"open","draft":false,"mergeable":true,` +
+		`"head":{"ref":"` + ref + `","sha":"abc` + i + `","repo":{"full_name":"own/demo"}}}`
+}
+
+// A branch list too long for the window (its second page is always refused) does not keep the keys
+// behind it from being read: cut after a page got through, it yields the front like a cut key.
+func TestForgeGiteaBranchListTooLongForTheWindowYields(t *testing.T) {
+	newStub := func() (*forgeStub, []Key) {
+		stub := gtTwoStub(false, false)
+		stub.routes[gtList("1")] = `[` + gtOtherPull(9, "o") + `]`
+		stub.header[gtList("1")] = http.Header{"X-Total-Count": {"2"}}
+		stub.routes[gtList("2")] = `[` + gtOtherPull(2, "x") + `]`
+		return stub, []Key{gtBranch("x"), gtNumbered(stub, 5)}
+	}
+	t.Run("yields", func(t *testing.T) {
+		stub, keys := newStub()
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+		w.keeps(false)
+		wantCalls(t, "window 1", w.next(1), gtList("1"), gtList("2"))
+		wantCalls(t, "window 2", w.next(1), gtBase+"/pulls/5")
+		if p := w.pr(keys[1]); p.Number != 5 {
+			t.Fatalf("#5 = %+v, want its body read", p)
+		}
+	})
+	t.Run("random", func(t *testing.T) {
+		stub, keys := newStub()
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+		rng := rand.New(rand.NewPCG(3, 4))
+		w.c.keepFront = func() bool { return rng.IntN(2) == 0 }
+		read := 0
+		for range 20 {
+			if slices.Contains(w.next(1), gtBase+"/pulls/5") {
+				read++
+			}
+		}
+		if read == 0 {
+			t.Fatal("#5 was never read behind a list that never fits")
+		}
+	})
+	// The first page itself refused is a list that was sent and cut too.
+	t.Run("first page refused", func(t *testing.T) {
+		stub, keys := newStub()
+		stub.codes = map[string]int{gtList("1"): http.StatusTooManyRequests}
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+		w.keeps(false)
+		wantCalls(t, "window 1", w.next(10), gtList("1"))
+		wantCalls(t, "window 2", w.next(10), gtBase+"/pulls/5")
+	})
+	// A list that the hold kept from being sent at all keeps the branch where it was.
+	t.Run("not sent", func(t *testing.T) {
+		stub, keys := newStub()
+		x := keys[0]
+		w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{keys[1], gtNumbered(stub, 6), x}}
+		w.keeps(false)
+		if asked := w.next(1); !slices.Equal(asked, []string{gtBase + "/pulls/5", gtBase + "/pulls/6"}) {
+			t.Fatalf("window 1 asked %v, want the two bodies and no list", asked)
+		}
+		w.c.mu.Lock()
+		defer w.c.mu.Unlock()
+		if e := w.c.entries[x]; !e.tried.IsZero() || !e.place.IsZero() {
+			t.Fatalf("x = %+v, want it left as it was", e)
+		}
+	})
+}
+
+// A PR read by its own GET and again by the list, with the same commits, costs one GET whichever
+// came first: the merge check the first one started is not started again.
+func TestForgeGiteaOwnGetAndListReadOnePRWithOneGet(t *testing.T) {
+	x, n := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	for name, keys := range map[string][]Key{"number first": {n, x}, "branch first": {x, n}} {
+		t.Run(name, func(t *testing.T) {
+			stub := gtTwoStub(true, false) // PR 2 says it cannot merge
+			w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+			asked := w.next(4)
+			own := gtBase + "/pulls/2"
+			want := []string{own, gtList("1"), gtReviews(2), gtStatuses(2)}
+			if keys[0] == x {
+				want[0], want[1] = want[1], want[0]
+			}
+			if !slices.Equal(asked, want) {
+				t.Fatalf("asked %v, want %v: one GET of the PR, the list and both follow-ups", asked, want)
+			}
+			for _, k := range keys {
+				if p := w.pr(k); p.ReviewUnread || p.Checks != "success" {
+					t.Fatalf("%v = %+v, want read whole", k, p)
+				}
+			}
+		})
+	}
+}
+
+// A PR whose own GET said it can merge keeps that when the list, read later, still says false: the
+// list's false may be a check not yet run, and no GET is spent to ask again.
+func TestForgeGiteaOwnGetTrueStandsOverALaterListFalse(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	stub.routes[gtList("1")] = `[` + gtOtherPull(3, "y") + `,` +
+		strings.Replace(gtOtherPull(2, "x"), `"mergeable":true`, `"mergeable":false`, 1) + `]`
+	x, n := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{n, x}}
+	// Twice: a false that two reads agree on is taken as a conflict.
+	for window := 1; window <= 2; window++ {
+		asked := w.next(4)
+		want := []string{gtBase + "/pulls/2", gtList("1"), gtReviews(2), gtStatuses(2)}
+		if !slices.Equal(asked, want) {
+			t.Fatalf("window %d asked %v, want %v", window, asked, want)
+		}
+		for _, k := range []Key{n, x} {
+			if p := w.pr(k); p.Mergeable != "MERGEABLE" || p.Conflict {
+				t.Fatalf("window %d: %v = %+v, want MERGEABLE", window, k, p)
+			}
+		}
+	}
+}
+
+// Two bodies of one PR, by its branch and by its number: the later read answers both keys.
+func TestForgeGiteaTheLaterBodyOfAPRAnswersBothKeys(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	// The PR is merged between the list and its own GET.
+	stub.onAsk = map[string]func(){gtList("1"): func() {
+		stub.routes[gtBase+"/pulls/2"] = `{"id":2,"number":2,"state":"closed","merged":true,` +
+			`"head":{"ref":"x","sha":"abc2","repo":{"full_name":"own/demo"}}}`
+	}}
+	x, n := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x, n}}
+	w.next(20)
+	for _, k := range []Key{x, n} {
+		if p := w.pr(k); p.State != "merged" {
+			t.Fatalf("%v = %+v, want the later read, merged", k, p)
+		}
+	}
+}
+
+// The order a refresh learned stands when its answer for the PR was kept by a sibling key, although
+// a newer read of the refreshed key itself stored another answer.
+func TestForgeGiteaHeldRefreshKeepsTheOrderWhenASiblingHoldsTheAnswer(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	x, number := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	w.c.mu.Lock()
+	// Asked later than any window of the test, so the cache does not forget it.
+	w.c.entries[number] = &entry{asked: time.Now().Add(100 * time.Hour)}
+	w.c.mu.Unlock()
+	fetch := w.c.fetch
+	w.c.fetch = func(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		got, failed, wait, err := fetch(ctx, token, keys)
+		// A direct read of the branch, sent after this call, finds no PR.
+		time.Sleep(time.Millisecond)
+		w.c.mu.Lock()
+		w.c.storeLocked(x, w.c.entries[x], nil, time.Now())
+		w.c.mu.Unlock()
+		return got, failed, wait, err
+	}
+	wantCalls(t, "window 1", w.next(2), gtList("1"), gtReviews(2), gtStatuses(2))
+	w.c.fetch = fetch
+	w.c.mu.Lock()
+	handed := w.c.entries[number].pr
+	w.c.mu.Unlock()
+	if handed == nil || handed.Number != 2 {
+		t.Fatalf("#2 = %+v, want the refresh's answer handed to it", handed)
+	}
+	wantCalls(t, "window 2", w.next(2), gtList("1"), gtStatuses(2))
+}
+
 func glMRPath(n int) string { return glBase + "/merge_requests/" + strconv.Itoa(n) }
 
 func glJobs(n int) string {

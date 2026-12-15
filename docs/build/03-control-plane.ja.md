@@ -477,7 +477,9 @@ Workspace を起こさない。
   `AF_SCHEDULER_INTERVAL=0` ならキューの送信も止まる。各 tick はまず 60 秒以内で片付ける:
   発火の持ち時間（起動待ちのタイムアウト + 10 分）より古い `claimed` は `not_sent` で閉じる。
   同じく古い `sending` は Agent の `POST /sessions-idempotency/{key}/abandon` の答えで決める
-  （200 は open、202 は保持、404 `not_created` は `not_sent` で閉じる、503 はその `queueDelivery`
+  （200 は open、202 は保持、404 `not_created` は `not_sent` で閉じる。その応答の
+  `refused` がレシピを理由にした作成の拒否を示すなら、作成の応答を読めたときと同じに扱い、拒否を
+  残して、繰り返しならメッセージを保留にする（#6341）。503 はその `queueDelivery`
   を持つセッションを探し、あれば open、無ければ `unknown` で閉じてメッセージは `unconfirmed`、
   答えが無ければ保持）。`open` は**占有の規則**（下）で決める。
   Workspace が止まっている間、`sending` は枠を保持する。

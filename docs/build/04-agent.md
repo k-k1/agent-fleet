@@ -36,7 +36,13 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   **The agent's own conversation id is stored separately.**
 - **The name is allocated by the server** (`allocSessionName`); a name in the create
   request is ignored. A caller that must not create twice sends an `idempotency_key`
-  and can look it up with `GET /sessions-idempotency/{key}`.
+  and can look it up with `GET /sessions-idempotency/{key}`. When a message
+  queue's create took its durable key and was then refused because of its recipe (400
+  `bad_model`, `model_hidden`, `bad_route`, `route_unsupported`, `route_model_mismatch`), the key
+  keeps that answer, and the 404 `not_created` of the lookup and of `POST .../abandon` carries it
+  as `refused` (`status`, `code`, `message`, and the `kind`, `model`, `effort` and `route` the
+  request named). Any other refused key answers without it: one refused for another reason, one
+  whose recipe is past 4 KiB or whose answer is past 1 MiB, or one an older Agent recorded.
 
 ### Metadata and the list
 

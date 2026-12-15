@@ -914,6 +914,10 @@ func (r *memoQueueRunner) reconcileSending(ctx context.Context, v *memoMemberVie
 	case status == http.StatusAccepted:
 		// A create is in flight: the slot stays, and the next tick asks again.
 	case status == http.StatusNotFound && agentErrCode(body) == "not_created":
+		if ref := abandonedCreateRefusal(body); ref != nil {
+			r.closeRefused(ctx, d, *ref)
+			return
+		}
 		r.closeNotSent(ctx, d, store.DeliverySending)
 	case status == http.StatusServiceUnavailable && agentErrCode(body) == "create_outcome_unknown":
 		// No record, an unreadable one, or a create cut off by a restart: the session may
@@ -2938,6 +2942,7 @@ const memoRefusalMessageMax = 300
 // memoRecipeRefusalCodes are the Agent's 400 codes (sessionx create, agentroutes) about the run's
 // recipe. Any other 400 after the key was taken (bad_dir for a working copy being cloned again,
 // driver_unsupported from an Agent not updated yet) is not kept and takes the plain not-sent path.
+// The Agent keeps the same codes with a refused key (sessionx keptRefusalCodes): keep them in step.
 var memoRecipeRefusalCodes = map[string]bool{
 	"bad_model":                      true,
 	"model_hidden":                   true,
@@ -2959,16 +2964,52 @@ func recipeCreateRefusal(status int, body []byte) *store.DeliveryRefusal {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(body, &e) != nil || !memoRecipeRefusalCodes[e.Error.Code] {
+	if json.Unmarshal(body, &e) != nil {
 		return nil
 	}
-	return &store.DeliveryRefusal{Status: status, Code: e.Error.Code,
-		Message: clipRunes(strings.TrimSpace(e.Error.Message), memoRefusalMessageMax)}
+	return recipeRefusal(status, e.Error.Code, e.Error.Message)
+}
+
+// recipeRefusal is the refusal kept for a create answered with status, code and message, nil when
+// the answer is not about the recipe.
+func recipeRefusal(status int, code, message string) *store.DeliveryRefusal {
+	if status != http.StatusBadRequest || !memoRecipeRefusalCodes[code] {
+		return nil
+	}
+	return &store.DeliveryRefusal{Status: status, Code: code,
+		Message: clipRunes(strings.TrimSpace(message), memoRefusalMessageMax)}
+}
+
+// abandonedCreateRefusal reads the recipe refusal in a not_created abandon answer: what the Agent
+// answered a create whose answer this Control Plane lost (a restart before it was written down).
+// The recipe comes from the answer too, as the create named it: the category's settings may have
+// changed since. Nil for an abandoned key, a refusal about something else, and an older Agent,
+// which answers without it.
+func abandonedCreateRefusal(body []byte) *store.DeliveryRefusal {
+	var e struct {
+		Refused *struct {
+			Status  int    `json:"status"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Kind    string `json:"kind"`
+			Model   string `json:"model"`
+			Effort  string `json:"effort"`
+			Route   string `json:"route"`
+		} `json:"refused"`
+	}
+	if json.Unmarshal(body, &e) != nil || e.Refused == nil {
+		return nil
+	}
+	ref := recipeRefusal(e.Refused.Status, e.Refused.Code, e.Refused.Message)
+	if ref != nil {
+		ref.Recipe = memoRefusalRecipe(e.Refused.Kind, e.Refused.Model, e.Refused.Effort, e.Refused.Route)
+	}
+	return ref
 }
 
 // memoRefusalRecipe is the effective recipe a delivery's create is sent with, as a refusal keeps it.
-func memoRefusalRecipe(q store.MemoQueue) string {
-	return strings.Join([]string{scheduleInjectKind(q.AgentKind), q.Model, q.Effort, q.Route}, "|")
+func memoRefusalRecipe(kind, model, effort, route string) string {
+	return strings.Join([]string{scheduleInjectKind(kind), model, effort, route}, "|")
 }
 
 // refusedBefore says whether message id was refused already under its current release: the
@@ -3002,9 +3043,8 @@ func refusedBefore(recent []store.MemoDelivery, d store.MemoDelivery, id string,
 // not be read) passes on the next try. A message refused the same way again is held for the member
 // with the Agent's reason: returned to pending, it would be refused on every fire. A delivery that
 // held all of its messages leaves the back-off, which would otherwise stop every other message of
-// the queue behind them.
-func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery, plan memoSendPlan, ref store.DeliveryRefusal) {
-	ref.Recipe = memoRefusalRecipe(plan.q)
+// the queue behind them. ref names the recipe the create was sent with.
+func (r *memoQueueRunner) closeRefused(ctx context.Context, d store.MemoDelivery, ref store.DeliveryRefusal) {
 	held, _ := json.Marshal(memoafter.HeldReason{Reason: memoHeldCreateRefused, At: store.DeliveryTS(time.Now()),
 		Code: ref.Code, Message: ref.Message})
 	then := func(tx store.MemoTxOps, _ string) error {
@@ -3212,7 +3252,8 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 	case outcome == "refused" && (status < 200 || status >= 300):
 		log.Printf("memo queue: delivery %s: the Agent refused the create (%d %s)", d.ID, status, strings.TrimSpace(string(body)))
 		if ref := recipeCreateRefusal(status, body); ref != nil {
-			r.closeRefused(ctx, d, plan, *ref)
+			ref.Recipe = memoRefusalRecipe(plan.q.AgentKind, plan.q.Model, plan.q.Effort, plan.q.Route)
+			r.closeRefused(ctx, d, *ref)
 			return
 		}
 		r.closeNotSent(ctx, d, store.DeliverySending)

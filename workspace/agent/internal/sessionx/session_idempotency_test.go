@@ -40,7 +40,7 @@ func TestCreateLedger(t *testing.T) {
 	}
 
 	// fail must NOT drop a completed entry (replay must survive a later errored retry).
-	l.fail("k1")
+	l.fail("k1", nil)
 	if _, ok := l.lookup("k1"); !ok {
 		t.Fatal("completed entry was wrongly dropped by fail")
 	}
@@ -49,7 +49,7 @@ func TestCreateLedger(t *testing.T) {
 	if _, dup := l.begin("k2", false); dup {
 		t.Fatal("k2 first begin should own")
 	}
-	l.fail("k2")
+	l.fail("k2", nil)
 	if _, dup := l.begin("k2", false); dup {
 		t.Fatal("after fail, k2 must be claimable again (dup=false)")
 	}
@@ -271,7 +271,7 @@ func TestDurableCreateOutcome(t *testing.T) {
 	if _, dup := createLedger.begin("handoff-c", true); dup {
 		t.Fatal("begin")
 	}
-	createLedger.fail("handoff-c")
+	createLedger.fail("handoff-c", nil)
 	if e, dup := createLedger.begin("handoff-c", true); !dup || e.state != createRefused {
 		t.Fatalf("a retry under a refused key = %+v dup=%v, want refused", e, dup)
 	}
@@ -286,7 +286,7 @@ func TestDurableCreateOutcome(t *testing.T) {
 	if _, dup := createLedger.begin("plain", false); dup {
 		t.Fatal("begin")
 	}
-	createLedger.fail("plain")
+	createLedger.fail("plain", nil)
 	if _, dup := createLedger.begin("plain", false); dup {
 		t.Fatal("a plain key stayed refused")
 	}
@@ -334,7 +334,7 @@ func TestDurableKeyNeverLogged(t *testing.T) {
 	createLedger.m[key] = &createLedgerEntry{state: createInflight, at: time.Now(), durable: true}
 	createLedger.complete(key, []byte(`{}`))
 	createLedger.m[key] = &createLedgerEntry{state: createInflight, at: time.Now(), durable: true}
-	createLedger.fail(key)
+	createLedger.fail(key, nil)
 	if !strings.Contains(buf.String(), keyRef(key)) {
 		t.Fatalf("no failure was logged at all: %q", buf.String())
 	}
