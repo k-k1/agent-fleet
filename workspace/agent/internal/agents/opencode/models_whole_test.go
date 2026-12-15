@@ -13,11 +13,21 @@ import (
 
 const wholeModel = `{"id":"kimi-k3","providerID":"opencode-go","status":"active"}`
 
+// wholeAt makes addr the shared serve's address, for both ways of reaching it.
+func wholeAt(t *testing.T, addr string) {
+	t.Helper()
+	t.Setenv(serveAddrEnv, addr)
+	orig := oauthProbe
+	oauthProbe = func() (string, bool) { return addr, true }
+	t.Cleanup(func() { oauthProbe = orig })
+}
+
 func TestWholeModels(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ClearPendingRestart()
 	serve := &bootingServe{}
 	serve.start(t)
+	wholeAt(t, serve.addr)
 	useListing(t, 3, nil)
 	none := func(what string) {
 		t.Helper()
@@ -51,6 +61,7 @@ func TestWholeModelsReadsTheLiveServe(t *testing.T) {
 	ClearPendingRestart()
 	serve := &bootingServe{}
 	serve.start(t)
+	wholeAt(t, serve.addr)
 	useListing(t, 3, nil)
 	serve.set(bootPlugins, `[`+bootBuiltin+`]`)
 	if ids := Models(); len(ids) != 1 {
@@ -58,8 +69,8 @@ func TestWholeModelsReadsTheLiveServe(t *testing.T) {
 	}
 	useServe(t, 4, true, false) // restarted at the same address, with another provider
 	serve.set(bootPlugins, `[`+bootBuiltin+`,`+wholeModel+`]`)
-	if held, known := HeldModels(); !known || len(held) != 1 {
-		t.Fatalf("control: the old list is not cached: %v, %v", held, known)
+	if ids, held, known := HeldModels(); !known || !held || len(ids) != 1 {
+		t.Fatalf("control: the old list is not cached: %v, %v, %v", ids, held, known)
 	}
 	if cat, ok := WholeModels(context.Background()); !ok || len(cat.IDs) != 2 {
 		t.Fatalf("WholeModels = %+v, %v; want the new serve's two models", cat, ok)
@@ -85,9 +96,7 @@ func TestWholeModelsDropsAReadThatWasOvertaken(t *testing.T) {
 				_, _ = w.Write([]byte(`{"data":` + bootPlugins + `}`))
 			}))
 			defer srv.Close()
-			orig := oauthProbe
-			oauthProbe = func() (string, bool) { return srv.URL, true }
-			t.Cleanup(func() { oauthProbe = orig })
+			wholeAt(t, srv.URL)
 			useListing(t, 3, nil)
 			if _, ok := WholeModels(context.Background()); !ok {
 				t.Fatal("control: an undisturbed read was not vouched for")
@@ -100,51 +109,94 @@ func TestWholeModelsDropsAReadThatWasOvertaken(t *testing.T) {
 	}
 }
 
-// A serve that is healthy but does not answer its listing costs the caller its deadline and
-// nothing else: no CLI run, and Models' lock stays free.
+// A serve that leaves one of its endpoints unanswered costs the caller its deadline and nothing
+// else: no CLI run, and Models' lock stays free.
 func TestWholeModelsEndsWithItsCaller(t *testing.T) {
+	for _, hangs := range []string{"/api/plugin", "/api/model"} {
+		t.Run(hangs, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ClearPendingRestart()
+			ran := filepath.Join(t.TempDir(), "ran")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\necho x > "+ran+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			asked, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == hangs {
+					close(asked)
+					<-release
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":` + bootPlugins + `}`))
+			}))
+			defer srv.Close()
+			defer close(release)
+			wholeAt(t, srv.URL)
+			useListing(t, 3, nil)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan bool, 1)
+			go func() { _, ok := WholeModels(ctx); done <- ok }()
+			<-asked
+			if _, _, known := HeldModels(); !known {
+				t.Error("the read holds Models' lock")
+			}
+			cancel()
+			select {
+			case ok := <-done:
+				if ok {
+					t.Error("a cancelled read was vouched for")
+				}
+			case <-time.After(5 * time.Second): // oauthClient alone would give up after 15 s
+				t.Fatal("the read outlived its caller")
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the CLI ran")
+			}
+		})
+	}
+}
+
+// The health probe has a timeout of its own, longer than the caller's: an /api/info that hangs is
+// not waited for.
+func TestWholeModelsNeedsNoHealthProbe(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ClearPendingRestart()
-	ran := filepath.Join(t.TempDir(), "ran")
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\necho x > "+ran+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	asked, release := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/model" {
-			close(asked)
-			<-release
-			return
+		switch r.URL.Path {
+		case "/api/info":
+			t.Error("the serve was probed")
+		case "/api/model":
+			_, _ = w.Write([]byte(`{"data":[` + wholeModel + `]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":` + bootPlugins + `}`))
 		}
-		_, _ = w.Write([]byte(`{"data":` + bootPlugins + `}`))
 	}))
 	defer srv.Close()
-	defer close(release)
-	orig := oauthProbe
-	oauthProbe = func() (string, bool) { return srv.URL, true }
-	t.Cleanup(func() { oauthProbe = orig })
+	t.Setenv(serveAddrEnv, srv.URL) // oauthProbe stays the real one
 	useListing(t, 3, nil)
+	if cat, ok := WholeModels(context.Background()); !ok || len(cat.IDs) != 1 {
+		t.Fatalf("WholeModels = %+v, %v", cat, ok)
+	}
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan bool, 1)
-	go func() { _, ok := WholeModels(ctx); done <- ok }()
-	<-asked
-	if _, known := HeldModels(); !known {
-		t.Error("the read holds Models' lock")
-	}
-	cancel()
-	select {
-	case ok := <-done:
-		if ok {
-			t.Error("a cancelled read was vouched for")
+// What the check reads is not recorded: an odd answer would replace the listing launch_ready
+// reports from, and nothing asks again for the same serve.
+func TestWholeModelsLeavesLaunchReady(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ClearPendingRestart()
+	serve := &bootingServe{}
+	serve.start(t)
+	wholeAt(t, serve.addr)
+	useListing(t, 3, []string{"opencode-go/kimi-k3"})
+	for _, listing := range []string{`[]`, `null`, `[` + bootBuiltin + `]`} {
+		serve.set(bootPlugins, listing)
+		WholeModels(context.Background())
+		if ids, ok := currentListing(3); !ok || !reflect.DeepEqual(ids, []string{"opencode-go/kimi-k3"}) {
+			t.Errorf("after a listing of %s: %v, %v", listing, ids, ok)
 		}
-	case <-time.After(5 * time.Second): // oauthClient alone would give up after 15 s
-		t.Fatal("the read outlived its caller")
-	}
-	if _, err := os.Stat(ran); err == nil {
-		t.Error("the CLI ran")
 	}
 }
 
@@ -154,16 +206,22 @@ func TestHeldModels(t *testing.T) {
 	modelsList, modelsAt = []string{"a/b"}, time.Now()
 	modelsMu.Unlock()
 	t.Cleanup(func() { modelsMu.Lock(); modelsList, modelsAt = wasList, wasAt; modelsMu.Unlock() })
-	if ids, known := HeldModels(); !known || len(ids) != 1 {
-		t.Errorf("fresh: %v, %v", ids, known)
+	if ids, held, known := HeldModels(); !known || !held || len(ids) != 1 {
+		t.Errorf("fresh: %v, %v, %v", ids, held, known)
+	}
+	modelsMu.Lock()
+	modelsList = modelsList[:0]
+	modelsMu.Unlock()
+	if ids, held, known := HeldModels(); !known || !held || len(ids) != 0 {
+		t.Errorf("fresh and empty: %v, %v, %v", ids, held, known)
 	}
 	modelsMu.Lock()
 	modelsAt = time.Now().Add(-time.Minute)
-	if ids, known := HeldModels(); known || ids != nil {
-		t.Errorf("during a read: %v, %v", ids, known)
+	if _, held, known := HeldModels(); known || held {
+		t.Errorf("during a read: %v, %v", held, known)
 	}
 	modelsMu.Unlock()
-	if ids, known := HeldModels(); !known || ids != nil {
-		t.Errorf("expired: %v, %v", ids, known)
+	if _, held, known := HeldModels(); !known || held {
+		t.Errorf("expired: %v, %v", held, known)
 	}
 }

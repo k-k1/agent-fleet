@@ -32,10 +32,10 @@ type wholeCatalog struct {
 	// read gives the catalog now; ok false is "cannot tell". retired is liveCatalog's, of the same
 	// read, or nil.
 	read func(context.Context) (choices []agents.ModelChoice, retired func(id string) bool, ok bool)
-	// held is what a create made now would read instead of read's answer: the create's catalogs
-	// are cached for a minute. nil choices when it would read again, known false when it cannot be
-	// told without waiting.
-	held func() (choices []agents.ModelChoice, known bool)
+	// cached is what a create made now would read instead of read's answer: the create's catalogs
+	// are cached for a minute. held is false when it would read again, known false when that cannot
+	// be told without waiting.
+	cached func() (choices []agents.ModelChoice, held, known bool)
 }
 
 // wholeCatalogs is keyed by exact normalized kind. Every row has one in liveCatalogs too. Without
@@ -48,16 +48,16 @@ var wholeCatalogs = map[string]wholeCatalog{
 			snap, ok := codexFreshCatalogFn(ctx)
 			return snap.List, nil, ok
 		},
-		held: func() ([]agents.ModelChoice, bool) { return codexHeldModelsFn() },
+		cached: func() ([]agents.ModelChoice, bool, bool) { return codexHeldModelsFn() },
 	},
 	session.KindOpencode: {
 		read: func(ctx context.Context) ([]agents.ModelChoice, func(string) bool, bool) {
 			cat, ok := opencodeWholeModelsFn(ctx)
 			return modelIDChoices(cat.IDs), func(id string) bool { return cat.Retired[id] }, ok
 		},
-		held: func() ([]agents.ModelChoice, bool) {
-			ids, known := opencodeHeldModelsFn()
-			return modelIDChoices(ids), known
+		cached: func() ([]agents.ModelChoice, bool, bool) {
+			ids, held, known := opencodeHeldModelsFn()
+			return modelIDChoices(ids), held, known
 		},
 	},
 }
@@ -93,13 +93,14 @@ func checkModelFits(ctx context.Context, kind, model, route string) modelCheckWi
 		return modelCheckWire{}
 	}
 	// A create made now may still take the model from the list it holds (a short name that a newer
-	// list made ambiguous): what it would accept is not refused here.
-	held, known := whole.held()
+	// list made ambiguous, any model while that list is empty): what it would accept is not refused
+	// here.
+	cached, held, known := whole.cached()
 	if !known {
 		return modelCheckWire{}
 	}
-	if held = FilterVisibleModels(kind, held); len(held) > 0 {
-		if _, herr := resolveLiveModel(model, held); herr == nil {
+	if held {
+		if _, herr := resolveLiveModel(model, FilterVisibleModels(kind, cached)); herr == nil {
 			return modelCheckWire{}
 		}
 	}

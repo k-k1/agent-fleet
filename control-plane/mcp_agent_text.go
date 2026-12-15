@@ -26,13 +26,20 @@ import (
 // agentText performs an authenticated CP→Agent request and returns the body as
 // text (the Agent already returns JSON; we pass it through to the model).
 func agentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error) {
+	text, _, err := agentTextWhole(ctx, rt, method, path, body)
+	return text, err
+}
+
+// agentTextWhole is agentText that also says whether the body arrived to its end. What was read of
+// one that was cut off may still parse.
+func agentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (text string, whole bool, err error) {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rt.Endpoint()+path, r)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -42,14 +49,14 @@ func agentText(ctx context.Context, rt runtime.Runtime, method, path string, bod
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("workspace agent unreachable (is the workspace running?)")
+		return "", false, fmt.Errorf("workspace agent unreachable (is the workspace running?)")
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return "", &agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
+		return "", false, &agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
 	}
-	return string(b), nil
+	return string(b), readErr == nil, nil
 }
 
 // agentHTTPError keeps the Agent's status/body inspectable by callers that need

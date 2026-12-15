@@ -55,17 +55,17 @@ func Models() []agents.ModelChoice {
 	return modelsList
 }
 
-// HeldModels is the list Models would answer from its cache now, without waiting: nil when it
-// would read again. known is false while a read holds the cache.
-func HeldModels() (list []agents.ModelChoice, known bool) {
+// HeldModels is the list Models would answer from its cache now, without waiting. held is false
+// when it would read again; a held list may be empty. known is false while a read holds the cache.
+func HeldModels() (list []agents.ModelChoice, held, known bool) {
 	if !modelsMu.TryLock() {
-		return nil, false
+		return nil, false, false
 	}
 	defer modelsMu.Unlock()
-	if time.Since(modelsAt) >= time.Minute {
-		return nil, true
+	if modelsList == nil || time.Since(modelsAt) >= time.Minute {
+		return nil, false, true
 	}
-	return modelsList, true
+	return modelsList, true, true
 }
 
 const catalogTimeout = 15 * time.Second

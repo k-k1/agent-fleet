@@ -22,8 +22,8 @@ func plantWholeCatalogs(p *createProbe) (ok *bool) {
 	*ok = true
 	prevCodex, prevOpencode := codexFreshCatalogFn, opencodeWholeModelsFn
 	prevHeldCodex, prevHeldOpencode := codexHeldModelsFn, opencodeHeldModelsFn
-	codexHeldModelsFn = func() ([]agents.ModelChoice, bool) { return nil, true }
-	opencodeHeldModelsFn = func() ([]string, bool) { return nil, true }
+	codexHeldModelsFn = func() ([]agents.ModelChoice, bool, bool) { return nil, false, true }
+	opencodeHeldModelsFn = func() ([]string, bool, bool) { return nil, false, true }
 	codexFreshCatalogFn = func(context.Context) (codex.CatalogSnapshot, bool) {
 		return codex.CatalogSnapshot{List: codexModelsFn()}, *ok
 	}
@@ -81,6 +81,7 @@ func TestCheckModelFits(t *testing.T) {
 func TestCheckModelFitsWhatACreateStillAccepts(t *testing.T) {
 	p := newCreateProbe(t)
 	plantWholeCatalogs(p)
+	writeHiddenModelsPref(t, `{"codex":["gpt-hidden"],"opencode":["gpt-hidden"]}`)
 	sol := agents.ModelChoice{ID: "gpt-5.6-sol", Label: "GPT-5.6 Sol"}
 	codexFreshCatalogFn = func(context.Context) (codex.CatalogSnapshot, bool) {
 		return codex.CatalogSnapshot{List: []agents.ModelChoice{sol, {ID: "gpt-6-sol", Label: "GPT-6 Sol"}}}, true
@@ -90,17 +91,21 @@ func TestCheckModelFitsWhatACreateStillAccepts(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
-		held    []string
+		cached  []string
+		held    bool
 		known   bool
 		refused bool
 	}{
-		{"nothing cached", nil, true, true},
-		{"the cached list takes it", []string{"gpt-5.6-sol"}, true, false},
-		{"the cached list refuses it too", []string{"gpt-9"}, true, true},
-		{"the cache is being read", nil, false, false},
+		{"nothing cached", nil, false, true, true},
+		{"the cached list takes it", []string{"gpt-5.6-sol"}, true, true, false},
+		{"the cached list refuses it too", []string{"gpt-9"}, true, true, true},
+		// An empty list lets the create pass any model.
+		{"an empty cached list", nil, true, true, false},
+		{"a cached list of hidden models", []string{"gpt-hidden"}, true, true, false},
+		{"the cache is being read", nil, false, false, false},
 	} {
-		codexHeldModelsFn = func() ([]agents.ModelChoice, bool) { return modelIDChoices(tc.held), tc.known }
-		opencodeHeldModelsFn = func() ([]string, bool) { return tc.held, tc.known }
+		codexHeldModelsFn = func() ([]agents.ModelChoice, bool, bool) { return modelIDChoices(tc.cached), tc.held, tc.known }
+		opencodeHeldModelsFn = func() ([]string, bool, bool) { return tc.cached, tc.held, tc.known }
 		if got := checkModelFits(context.Background(), session.KindCodex, "sol", ""); got.Refused != tc.refused {
 			t.Errorf("codex, %s: %+v, want refused %v", tc.name, got, tc.refused)
 		}

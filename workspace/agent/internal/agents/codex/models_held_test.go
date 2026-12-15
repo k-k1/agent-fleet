@@ -13,16 +13,22 @@ func TestHeldModels(t *testing.T) {
 	modelsList, modelsAt = []agents.ModelChoice{{ID: "gpt-9"}}, time.Now()
 	modelsMu.Unlock()
 	t.Cleanup(func() { modelsMu.Lock(); modelsList, modelsAt = wasList, wasAt; modelsMu.Unlock() })
-	if list, known := HeldModels(); !known || len(list) != 1 {
-		t.Errorf("fresh: %v, %v", list, known)
+	if list, held, known := HeldModels(); !known || !held || len(list) != 1 {
+		t.Errorf("fresh: %v, %v, %v", list, held, known)
+	}
+	modelsMu.Lock()
+	modelsList = modelsList[:0]
+	modelsMu.Unlock()
+	if list, held, known := HeldModels(); !known || !held || len(list) != 0 {
+		t.Errorf("fresh and empty: %v, %v, %v", list, held, known)
 	}
 	modelsMu.Lock()
 	modelsAt = time.Now().Add(-time.Minute)
-	if list, known := HeldModels(); known || list != nil {
-		t.Errorf("during a read: %v, %v", list, known)
+	if _, held, known := HeldModels(); known || held {
+		t.Errorf("during a read: %v, %v", held, known)
 	}
 	modelsMu.Unlock()
-	if list, known := HeldModels(); !known || list != nil {
-		t.Errorf("expired: %v, %v", list, known)
+	if _, held, known := HeldModels(); !known || held {
+		t.Errorf("expired: %v, %v", held, known)
 	}
 }

@@ -37,16 +37,21 @@ func listingStart() int64 { return listingEpoch.Load() }
 // noteServeListing records ids as the settled listing of serve generation gen, read in epoch. It is
 // dropped unless that serve is still the live one (up, not stopping, same generation) and the
 // epoch has not moved; the checks run under listingMu, so a read that passed them cannot land
-// after a newer one, nor after invalidateListing. It reports whether ids was recorded.
-func noteServeListing(gen, epoch int64, ids []string) bool {
+// after a newer one, nor after invalidateListing.
+func noteServeListing(gen, epoch int64, ids []string) {
 	listingMu.Lock()
 	defer listingMu.Unlock()
-	live, ok := Serve().liveGen()
-	if !ok || live != gen || listingEpoch.Load() != epoch {
-		return false
+	if !listingCurrent(gen, epoch) {
+		return
 	}
 	lastListing = serveListing{gen: gen, ids: append([]string(nil), ids...), ok: true}
-	return true
+}
+
+// listingCurrent reports whether a listing of serve generation gen, read in epoch, still describes
+// the serve that is live.
+func listingCurrent(gen, epoch int64) bool {
+	live, ok := Serve().liveGen()
+	return ok && live == gen && listingEpoch.Load() == epoch
 }
 
 // invalidateListing forgets the recorded listing and moves the epoch, so a read in flight is

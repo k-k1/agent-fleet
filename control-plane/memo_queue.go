@@ -765,15 +765,6 @@ func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID strin
 	if err != nil {
 		return store.MemoQueue{}, err
 	}
-	// Settings that keep their agent, model and route are saved whatever the Agent says of them now:
-	// a model its vendor retired must not stop the member from turning the queue off.
-	if run := memoModelRun(q.AgentKind, q.Model, q.Route); !existed || run != memoModelRun(cur.AgentKind, cur.Model, cur.Route) {
-		if aerr, err := memoModelRefused(models, run); err != nil {
-			return store.MemoQueue{}, err
-		} else if aerr != nil {
-			return store.MemoQueue{}, memoTxFail(aerr)
-		}
-	}
 	// A destination is another queue of the member's: a run could not move a message out of a
 	// queue into itself, and an id that is no queue of theirs names nothing.
 	for _, id := range q.TidyDestinations {
@@ -784,6 +775,15 @@ func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID strin
 			return store.MemoQueue{}, err
 		} else if !isQ || id == c.ID {
 			return store.MemoQueue{}, memoTxFail(badQueueSettings("tidyDestinations must name other queues of yours"))
+		}
+	}
+	// Settings that keep their agent, model and route are saved whatever the Agent says of them now:
+	// a model its vendor retired must not stop the member from turning the queue off.
+	if run := memoModelRun(q.AgentKind, q.Model, q.Route); !existed || run != memoModelRun(cur.AgentKind, cur.Model, cur.Route) {
+		if aerr, err := memoModelRefused(models, run); err != nil {
+			return store.MemoQueue{}, err
+		} else if aerr != nil {
+			return store.MemoQueue{}, memoTxFail(aerr)
 		}
 	}
 	now := store.NowTS()
@@ -1188,10 +1188,8 @@ func (m *manager) memoModelAsk(ctx context.Context, membershipID string) memomod
 		if rt.State(ctx) != "running" {
 			return ""
 		}
-		body, err := agentText(ctx, rt, http.MethodGet, run.Path(), nil)
-		// agentText hands over what it read of a body that was cut off: past the deadline that is
-		// no answer, whatever it parses as.
-		if err != nil || ctx.Err() != nil {
+		body, whole, err := agentTextWhole(ctx, rt, http.MethodGet, run.Path(), nil)
+		if err != nil || !whole {
 			return ""
 		}
 		return memomodel.Refusal(body)

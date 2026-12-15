@@ -19,15 +19,16 @@ type WholeCatalog struct {
 //
 // It reads the serve directly. Models answers from a minute-long cache that outlives a restart,
 // falls back to a CLI run of up to ten seconds, and holds modelsMu for both, which a launch and
-// the picker wait on.
+// the picker wait on. There is no health probe first, since that one does not end with ctx, and
+// the listing is not recorded for launch_ready, which must not lose a good one to an odd answer.
 func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 	gen, live := Serve().liveGen()
 	if !live {
 		return WholeCatalog{}, false
 	}
 	epoch := listingStart()
-	addr, up := oauthProbe()
-	if !up || !daemonSettled(ctx, addr) {
+	addr := Serve().Addr()
+	if !daemonSettled(ctx, addr) {
 		return WholeCatalog{}, false
 	}
 	var env envelope[[]daemonModel]
@@ -35,7 +36,7 @@ func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 		return WholeCatalog{}, false
 	}
 	cat = WholeCatalog{IDs: filterDaemonModels(env.Data), Retired: retiredOf(env.Data)}
-	if !noteServeListing(gen, epoch, cat.IDs) || len(cat.IDs) == 0 {
+	if len(cat.IDs) == 0 || !listingCurrent(gen, epoch) {
 		return WholeCatalog{}, false
 	}
 	if _, waiting := PendingRestartInfo(); waiting {
@@ -44,15 +45,15 @@ func WholeModels(ctx context.Context) (cat WholeCatalog, ok bool) {
 	return cat, true
 }
 
-// HeldModels is the list Models would answer from its cache now, without waiting: nil when it
-// would read again. known is false while a read holds the cache.
-func HeldModels() (ids []string, known bool) {
+// HeldModels is the list Models would answer from its cache now, without waiting. held is false
+// when it would read again; a held list may be empty. known is false while a read holds the cache.
+func HeldModels() (ids []string, held, known bool) {
 	if !modelsMu.TryLock() {
-		return nil, false
+		return nil, false, false
 	}
 	defer modelsMu.Unlock()
-	if time.Since(modelsAt) >= time.Minute {
-		return nil, true
+	if modelsList == nil || time.Since(modelsAt) >= time.Minute {
+		return nil, false, true
 	}
-	return modelsList, true
+	return modelsList, true, true
 }

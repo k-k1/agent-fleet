@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -287,6 +288,14 @@ func TestMemoModelRefusedInQueueSettings(t *testing.T) {
 		if q := e.queueRow(id); q.AgentKind != "claude" || q.Model != "opus" {
 			t.Fatalf("refused settings were saved: %+v", q)
 		}
+		// What is wrong without asking is answered first.
+		c.takeAsked()
+		if rec := put(map[string]any{"agentKind": "codex", "model": "opus", "tidyDestinations": []string{"gone"}}); rec.Code != http.StatusBadRequest || deliveryErrCode(t, rec) == errCodeMemoModelUnavailable {
+			t.Errorf("a tidy destination that is gone: %d %s", rec.Code, rec.Body.String())
+		}
+		if got := c.takeAsked(); got != nil {
+			t.Errorf("asked %q for settings that are refused anyway", got)
+		}
 		// Settings whose model the Agent stopped accepting can still be changed, or turned off.
 		if _, err := e.st.DB().Exec(`UPDATE memo_queue SET agent_kind='codex'`); err != nil {
 			t.Fatal(err)
@@ -372,15 +381,19 @@ func TestMemoModelStoredRecipeStillFires(t *testing.T) {
 	})
 }
 
-// A refusal whose body was still open when the time ran out is no answer, although what arrived of
-// it parses. Real time: the in-memory Agent hands over whole answers only.
+// A refusal whose body did not arrive to its end is no answer, although what arrived of it parses. Real time: the in-memory Agent hands over whole answers only.
 func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 	eachDeliveryDialectRealTime(t, func(t *testing.T, e *deliveryEnv) {
 		a := e.useQueueAgent("")
-		var whole atomic.Bool
+		var mode atomic.Value
+		mode.Store("hangs")
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`{"refused":true,"code":"bad_model","message":"no model opus"}`))
-			if !whole.Load() {
+			const refusal = `{"refused":true,"code":"bad_model","message":"no model opus"}`
+			if mode.Load() == "cut" { // announces more than it sends, and the connection ends
+				w.Header().Set("Content-Length", strconv.Itoa(len(refusal)+10))
+			}
+			_, _ = w.Write([]byte(refusal))
+			if mode.Load() == "hangs" {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			}
@@ -395,9 +408,13 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
 		if why := e.mgr.memoModelAsk(ctx, e.members["a"])(run); why != "" {
+			t.Errorf("an answer still open at the deadline refused the model: %q", why)
+		}
+		mode.Store("cut")
+		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "" {
 			t.Errorf("a cut off answer refused the model: %q", why)
 		}
-		whole.Store(true)
+		mode.Store("whole")
 		if why := e.mgr.memoModelAsk(context.Background(), e.members["a"])(run); why != "no model opus" {
 			t.Errorf("control: %q", why)
 		}
