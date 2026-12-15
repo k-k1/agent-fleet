@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,21 +106,40 @@ func TestPurgeKeepsTheLedgerOfASessionDeletedAgainMeanwhile(t *testing.T) {
 	}
 }
 
-// A purge that finds the name taken waits and then decides, rather than skipping: the holder can
-// be a restore that fails because this very purge won, and nothing else would drop the ledger.
-func TestPurgeWaitsForTheNameLockThenDropsTheLedger(t *testing.T) {
-	m, leftover := ledgerFixture(t, "wait001", session.KindCodex)
-	man := writeSessionArchive(t, m, 0)
-	if _, err := purgeCleanupArchive(man.ID); err != nil {
-		t.Fatal(err)
+// A purge that finds a name taken waits and then decides, rather than skipping: the holder can be
+// a restore that fails because this very purge won, and nothing else would drop the ledger. The
+// other sessions of the batch stay free meanwhile, or restoring one of them would answer 409 for
+// as long as an unrelated session is being restored.
+func TestPurgeWaitsForABusyNameWithoutHoldingTheOthers(t *testing.T) {
+	busy, leftover := ledgerFixture(t, "wait002", session.KindCodex)
+	other := session.Meta{Name: "wait001", Dir: busy.Dir, Kind: session.KindCodex} // taken first
+	gone := []cleanupManifest{writeSessionArchive(t, other, 0), writeSessionArchive(t, busy, 1)}
+	for _, man := range gone {
+		if _, err := purgeCleanupArchive(man.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	unlock := lockTrashName(m.Name)
+	kept := writeSessionArchive(t, other, 2)
+
+	waiting := make(chan string, 1)
+	trashNameBusy = func(name string) { waiting <- name }
+	t.Cleanup(func() { trashNameBusy = nil })
+	unlock := lockTrashName(busy.Name)
 	done := make(chan struct{})
-	go func() { defer close(done); dropPurgedLedgers([]cleanupManifest{man}) }()
+	go func() { defer close(done); dropPurgedLedgers(gone) }()
 	select {
+	case name := <-waiting:
+		if name != busy.Name {
+			t.Errorf("waits for %s, want %s", name, busy.Name)
+		}
+		if _, err := restoreCleanupArchive(kept.ID); err != nil {
+			t.Errorf("restore of another session of the batch: %v", err)
+		}
+		if !onDisk(t, leftover) {
+			t.Error("the ledger went while its session was being worked on")
+		}
 	case <-done:
 		t.Error("the purge did not wait for the holder of the name lock")
-	case <-time.After(100 * time.Millisecond):
 	}
 	unlock()
 	<-done
@@ -128,7 +148,7 @@ func TestPurgeWaitsForTheNameLockThenDropsTheLedger(t *testing.T) {
 	}
 }
 
-// One purge by age can take several archives of one session; its name is locked once.
+// One purge by age can take several archives of one session; a lock taken twice would hang here.
 func TestPurgeByAgeTakesTwoArchivesOfOneSession(t *testing.T) {
 	m, leftover := ledgerFixture(t, "twice01", session.KindCodex)
 	writeSessionArchive(t, m, 0)
@@ -138,16 +158,7 @@ func TestPurgeByAgeTakesTwoArchivesOfOneSession(t *testing.T) {
 	t.Cleanup(func() { nowUTC = old })
 
 	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		handlePurgeOldCleanupArchives(rec, httptest.NewRequest("DELETE", "/cleanup/archives?older_than_days=1", nil))
-	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the purge by age hangs on its own name lock")
-	}
+	handlePurgeOldCleanupArchives(rec, httptest.NewRequest("DELETE", "/cleanup/archives?older_than_days=1", nil))
 	if rec.Code != http.StatusOK || trashHolds(t, m.Name) {
 		t.Fatalf("purge by age = %d %s", rec.Code, rec.Body)
 	}
@@ -178,6 +189,20 @@ func TestPurgeDropsTheLedgerOnlyWhenTheSessionIsProvablyGone(t *testing.T) {
 		}},
 		{name: "sidecar cut short, tarball valid", keep: true, setup: func(t *testing.T, m session.Meta) {
 			must(t, os.WriteFile(store(writeSessionArchive(t, m, 1).ID, ".json"), []byte(`{"id":`), 0o600))
+		}},
+		{name: "sidecar missing, tarball with a large manifest", keep: true, setup: func(t *testing.T, m session.Meta) {
+			at := time.Date(2026, 8, 1, 0, 0, 1, 0, time.UTC)
+			man := cleanupManifest{ID: newCleanupID(at, m.Name), At: at.Format(time.RFC3339),
+				Reason:   strings.Repeat("x", 5<<20),
+				Sessions: []cleanupArchivedSession{{Name: m.Name, Kind: m.Kind, Meta: marshalMeta(m)}}}
+			must(t, writeCleanupArchive(&man, nil))
+			must(t, os.Remove(store(man.ID, ".json")))
+			f, err := os.Open(store(man.ID, ".tar.gz"))
+			must(t, err)
+			defer f.Close()
+			if _, _, err := readCleanupTar(f, man.ID); err != nil {
+				t.Fatalf("a restore cannot read it, so the case proves nothing: %v", err)
+			}
 		}},
 		{name: "archive unreadable", keep: true, root: true, setup: func(t *testing.T, m session.Meta) {
 			id := writeSessionArchive(t, m, 1).ID

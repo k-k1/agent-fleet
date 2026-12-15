@@ -354,7 +354,11 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 		return nil, nil, err
 	}
 	got, err := f.Stat()
-	if err != nil || !os.SameFile(want, got) {
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err // as it is: archivedSessions tells an I/O fault by its type
+	}
+	if !os.SameFile(want, got) {
 		_ = f.Close()
 		return nil, nil, fmt.Errorf("trash file %s changed while opening", name)
 	}
@@ -448,7 +452,8 @@ var errRestoreIncomplete = errors.New("a restore of this archive did not finish;
 func restoringMarkerName(id string) string { return id + ".restoring" }
 
 // manifestAtHead reads manifest.json, the first entry writeCleanupArchive writes, from the
-// archive's tarball and stops there.
+// archive's tarball and stops there. It accepts every manifest a restore does (readCleanupTar):
+// a smaller limit would make an archive that can be restored look empty.
 func manifestAtHead(root *os.Root, id string) (cleanupManifest, error) {
 	var m cleanupManifest
 	f, _, err := openArchiveFile(root, id+".tar.gz")
@@ -461,7 +466,7 @@ func manifestAtHead(root *os.Root, id string) (cleanupManifest, error) {
 		return m, err
 	}
 	defer gr.Close()
-	return readTarManifest(tar.NewReader(gr), id, 4<<20)
+	return readTarManifest(tar.NewReader(gr), id, maxCleanupEntryBytes)
 }
 
 func readTarManifest(tr *tar.Reader, id string, limit int64) (cleanupManifest, error) {
@@ -665,13 +670,7 @@ func dropPurgedLedgers(purged []cleanupManifest) {
 	if len(gone) == 0 {
 		return
 	}
-	// Sorted, as every caller that takes several of these locks does; a batch can hold two
-	// archives of one session.
-	slices.Sort(names)
-	for _, name := range slices.Compact(names) {
-		unlock := lockTrashName(name)
-		defer unlock()
-	}
+	defer lockTrashNames(names)()
 	held, trashed, err := archivedSessions()
 	if err != nil {
 		log.Printf("purge: the remaining archives could not be read, keeping the session ledgers: %v", err)

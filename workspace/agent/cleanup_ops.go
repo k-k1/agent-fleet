@@ -373,6 +373,45 @@ func lockTrashName(name string) func() {
 	return l.Unlock
 }
 
+// trashNameBusy is a test seam: lockTrashNames calls it when it is about to wait for name, at
+// which point it holds none of its locks. Nil in production.
+var trashNameBusy func(name string)
+
+// lockTrashNames takes the locks of all the names at once and holds none while it waits for a
+// busy one: a restore answers 409 for a name it finds taken, so a purge of many sessions must
+// not keep the others taken for as long as one of them is being trashed or restored.
+func lockTrashNames(names []string) func() {
+	names = slices.Clone(names)
+	slices.Sort(names)
+	names = slices.Compact(names) // the locks are not reentrant
+	for {
+		var held []*sync.Mutex
+		release := func() {
+			for _, l := range held {
+				l.Unlock()
+			}
+		}
+		var busy *sync.Mutex
+		for _, name := range names {
+			l := sessionTrashLock(name)
+			if !l.TryLock() {
+				busy = l
+				release()
+				if trashNameBusy != nil {
+					trashNameBusy(name)
+				}
+				break
+			}
+			held = append(held, l)
+		}
+		if busy == nil {
+			return release
+		}
+		busy.Lock()
+		busy.Unlock() // only waited for; the next pass takes it with the others
+	}
+}
+
 func sessionTrashLock(name string) *sync.Mutex {
 	trashNameLocks.mu.Lock()
 	defer trashNameLocks.mu.Unlock()
