@@ -884,3 +884,51 @@ func TestManagedReconcileHoldsTheFolderAndMeetsTheDelete(t *testing.T) {
 	_, err := managed.ReserveLaunch(m)
 	wantDeleteRefusal(t, "reconcile of a session settled since it was read", err)
 }
+
+// A working copy that is a link is deleted as the link alone, and settles only the sessions spelt
+// through it. The reconcile leaves such a session stopped also once the link is unlinked and the
+// session not yet shelved. One that reached the target through another link is not settled, only
+// named in the mark (TestStartIsNotRefusedByTheMarksNameList), so it is resumed as after the delete.
+func TestManagedReconcileDuringTheDeleteOfALink(t *testing.T) {
+	tmuxWithoutExistingSessions(t)
+	home := writebackEnv(t)
+	entry := filepath.Join(home, "repos", "entry")
+	for _, d := range []string{filepath.Join(home, "target", "sub"), filepath.Dir(entry)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{entry: filepath.Join(home, "target"), filepath.Join(home, "repos-via"): filepath.Dir(entry)} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, subdir := range map[string]string{"spelt01": "repos/entry/sub", "other01": "repos-via/entry/sub"} {
+		session.WriteMeta(session.Meta{Name: name, Dir: home, Subdir: subdir, Kind: session.KindCodex, Driver: session.DriverManaged})
+	}
+	var mu sync.Mutex
+	handles := map[string]deadHandle{"spelt01": {}, "other01": {}}
+	var resumed []string
+	l := &managed.Lifecycle[deadHandle]{Kind: session.KindCodex, Name: "codex", Mu: &mu, Handles: &handles,
+		Resume: func(m session.Meta) error { resumed = append(resumed, m.Name); return nil }}
+
+	found, err := gitx.ReadDirSessions(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, settle := found.Names(), found.ToSettle(); len(names) != 2 || len(settle) != 1 || settle[0].Name != "spelt01" {
+		t.Fatalf("the mark names %v and the delete settles %v; the test needs both named and only spelt01 settled", names, settle)
+	}
+	end, ok, why := gitx.BeginDelete(entry, "", found.Names()...)
+	if !ok {
+		t.Fatal(why)
+	}
+	defer end()
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	l.Reconcile("daemon death")
+	if len(resumed) != 1 || resumed[0] != "other01" {
+		t.Fatalf("resumed %v while the delete settles spelt01, want only other01", resumed)
+	}
+}
