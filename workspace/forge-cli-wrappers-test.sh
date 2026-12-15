@@ -200,12 +200,23 @@ run tea -- api "/repos/{owner}/{repo}/pulls"
 expect tea-api-placeholders GITEA_TOKEN fake-gt-tok
 
 # 8b. urfave/cli trims every argument before reading it: so does the scan, one argv element each.
-for odd in " --debug" "--debug " " -- " "	--vvv" " --login=mine" " checkout" "clean " " api" \
-  $'\xc2\xa0--debug' $'--debug\xe3\x80\x80' $'\xe2\x80\x83--\xc2\x85' $'\xe2\x80\xa8checkout'; do
+# The wrapper runs under each locale (run's env -i would drop one set outside), since bash's
+# pattern matching reads multibyte characters differently in each.
+for loc in C C.UTF-8 POSIX; do
+  for odd in " --debug" "--debug " " -- " "	--vvv" " --login=mine" " checkout" "clean " " api" \
+    $'\xc2\xa0--debug' $'--debug\xe3\x80\x80' $'\xe2\x80\x83--\xc2\x85' $'\xe2\x80\xa8checkout'; do
+    reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
+    case "$odd" in
+      *api*) run tea "LC_ALL=$loc" -- "$odd" https://other.example/x ;;
+      *) run tea "LC_ALL=$loc" -- pr list "$odd" ;;
+    esac
+    [ ! -f "$T/agent.calls" ] || fail "tea [$odd] $loc: forge-cred asked"
+    expect "tea [$odd] $loc" GITEA_TOKEN '<unset>'
+  done
+  # Control: a plain call under the same locale still gets the token.
   reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
-  case "$odd" in *api*) run tea -- "$odd" https://other.example/x ;; *) run tea -- pr list "$odd" ;; esac
-  [ ! -f "$T/agent.calls" ] || fail "tea [$odd]: forge-cred asked"
-  expect "tea [$odd]" GITEA_TOKEN '<unset>'
+  run tea "LC_ALL=$loc" -- pr list
+  expect "tea $loc" GITEA_TOKEN fake-gt-tok
 done
 reset; answer tea.example https://tea.example/tea fake-gt-tok "" ""
 run tea -- pr list " --remote" up

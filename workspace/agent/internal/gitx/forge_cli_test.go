@@ -306,6 +306,26 @@ func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	if got := forgeCred(t, twoURLs, "tea"); len(got) != 0 {
 		t.Fatalf("tea remote with URLs on two giteas: %v, want nothing", got)
 	}
+	// tea tests an https URL by a plain prefix of its login's URL, so /tea-old passes for a
+	// connection at /tea and tea would use that project on the connection.
+	oldFirst := cliRepoAt(t, "https://tea.example/tea-old/org/demo.git")
+	git(t, oldFirst, "config", "--add", "remote.origin.url", "https://tea.example/tea/org/current.git")
+	if got := forgeCred(t, oldFirst, "tea"); len(got) != 0 {
+		t.Fatalf("a URL under a look-alike sub-path first: %v, want nothing", got)
+	}
+	// Alone, such a URL is not "no remote on a connected forge": no fallback either.
+	forgeCLIWorld(t, threeForges())
+	oldOnly := cliRepoAt(t, "https://tea.example/tea-old/org/demo.git")
+	if got := forgeCred(t, oldOnly, "tea"); len(got) != 0 {
+		t.Fatalf("a lone look-alike sub-path: %v, want nothing", got)
+	}
+	// A URL on a server that is not connected next to one on the connection: not certain either.
+	mixed := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
+	git(t, mixed, "config", "--add", "remote.origin.url", "https://unconnected.example/own/demo.git")
+	if got := forgeCred(t, mixed, "tea"); len(got) != 0 {
+		t.Fatalf("a remote with an unconnected URL too: %v, want nothing", got)
+	}
+	forgeCLIWorld(t, conns)
 	// tea finds main, master or trunk by their remote and merge keys only, and the last of a
 	// repeated key wins.
 	keys := cliRepoAt(t, "https://tea.example/tea/own/demo.git")

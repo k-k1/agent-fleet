@@ -175,17 +175,29 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 			dir = repo
 		}
 		// tea reads the raw URLs (`git config --get-all`, no insteadOf) and takes the repository
-		// from the first one a login matches, so every URL of the remote is weighed.
+		// from the first one a login matches, testing an https URL by a plain string prefix of the
+		// login's URL: https://h/tea-old/o/r passes for a login at https://h/tea. So a remote is
+		// on a forge only when every URL of it is, and a URL that passes that prefix test without
+		// matching the connection leaves the answer open.
 		remotes := teaRemoteURLs(dir)
 		on := func(urls []string) (string, bool, bool) { // host, of kind, unambiguous
 			hosts := map[string]bool{}
+			stray := false
 			for _, u := range urls {
-				if h, ok := match(u); h != "" {
-					hosts[h] = ok
+				h, ok := match(u)
+				if h == "" {
+					stray = true
+					for _, e := range conns {
+						if e.Kind == kind && strings.HasPrefix(u, e.BaseURL) {
+							return "", false, false
+						}
+					}
+					continue
 				}
+				hosts[h] = ok
 			}
 			for h, ok := range hosts {
-				return h, ok, len(hosts) == 1
+				return h, ok, len(hosts) == 1 && !stray
 			}
 			return "", false, true
 		}
