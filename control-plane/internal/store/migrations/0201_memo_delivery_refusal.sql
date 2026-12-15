@@ -1,5 +1,5 @@
 -- Message queues: memo_delivery.refusal is the Agent's answer to a create it refused for a reason
--- that will not change by sending it again (a model the agent kind does not offer, a bad request),
+-- that will not change by sending it again (a model or route the agent kind does not offer),
 -- as JSON with the HTTP status, the error code and the message. Empty for every other delivery.
 -- Such a delivery holds its messages for the member instead of returning them to pending, and it
 -- does not count towards the queue's back-off.

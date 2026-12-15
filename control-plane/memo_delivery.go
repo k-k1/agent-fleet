@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -2917,10 +2918,22 @@ const memoHeldCreateRefused = "create_refused"
 // memoRefusalMessageMax bounds the Agent's error message kept with a refusal.
 const memoRefusalMessageMax = 300
 
-// lastingCreateRefusal reads a create the Agent refused under the delivery's own key: a 400 is the
-// request itself (a model the agent kind does not offer, a bad title or body), and the same request
-// is refused the same way every time it is sent. Nil for any other status: a 409, a 404 for a space
-// or a 503 may pass on the next try, and keep today's retry under the back-off.
+// memoLastingRefusalCodes are the Agent's 400 codes (sessionx create, agentroutes) about the run's
+// recipe, which only the member changes: the same request is refused the same way every time it
+// is sent. Any other 400 after the key was taken may pass later without a change (bad_dir for a
+// working copy being cloned again, driver_unsupported from an Agent not updated yet), so it keeps
+// the retry under the back-off.
+var memoLastingRefusalCodes = map[string]bool{
+	"bad_model":                      true,
+	"model_hidden":                   true,
+	agentroutes.CodeBadRoute:         true,
+	agentroutes.CodeRouteUnsupported: true,
+	"route_model_mismatch":           true,
+}
+
+// lastingCreateRefusal reads a create the Agent refused under the delivery's own key with a 400
+// whose code is in memoLastingRefusalCodes. Nil for any other answer, a body that does not parse
+// included: those keep today's retry under the back-off.
 func lastingCreateRefusal(status int, body []byte) *store.DeliveryRefusal {
 	if status != http.StatusBadRequest {
 		return nil
@@ -2931,12 +2944,10 @@ func lastingCreateRefusal(status int, body []byte) *store.DeliveryRefusal {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(body, &e)
-	code := strings.TrimSpace(e.Error.Code)
-	if code == "" {
-		code = "bad_request"
+	if json.Unmarshal(body, &e) != nil || !memoLastingRefusalCodes[e.Error.Code] {
+		return nil
 	}
-	return &store.DeliveryRefusal{Status: status, Code: clipRunes(code, memoHeldDetailFieldN),
+	return &store.DeliveryRefusal{Status: status, Code: e.Error.Code,
 		Message: clipRunes(strings.TrimSpace(e.Error.Message), memoRefusalMessageMax)}
 }
 
