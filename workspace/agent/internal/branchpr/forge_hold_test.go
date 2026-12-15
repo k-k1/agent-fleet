@@ -378,6 +378,86 @@ func TestForgeGiteaKeyBehindAnotherRepositoryGoesFirst(t *testing.T) {
 	}
 }
 
+// gtNumbered serves PR n of own/demo by its number only, approved with a green status.
+func gtNumbered(stub *forgeStub, n int) Key {
+	i := strconv.Itoa(n)
+	stub.routes[gtBase+"/pulls/"+i] = `{"id":` + i + `,"number":` + i + `,"state":"open","draft":false,"mergeable":true,` +
+		`"head":{"ref":"n` + i + `","sha":"abc` + i + `","repo":{"full_name":"own/demo"}}}`
+	stub.routes[gtReviews(n)] = `[{"id":1,"state":"APPROVED","user":{"id":7}}]`
+	stub.header[gtReviews(n)] = http.Header{"X-Total-Count": {"1"}}
+	stub.routes[gtStatuses(n)] = `{"statuses":[{"status":"success","context":"ci"}]}`
+	return Key{Repo: "own/demo", Number: n}
+}
+
+// The branch list is read at the place of the first branch in the refresh order, not after every
+// PR asked by number: a window no larger than their number still reaches a branch that is due.
+func TestForgeGiteaBranchListTakesItsPlaceAmongNumbers(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	y := gtBranch("y")
+	keys := []Key{y, gtNumbered(stub, 2), gtNumbered(stub, 5), gtNumbered(stub, 6)}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+	wantCalls(t, "window 1", w.next(2), gtList("1"), gtBase+"/pulls/2")
+	if p := w.pr(y); p.Number != 3 {
+		t.Fatalf("y = %+v, want PR 3 from the list", p)
+	}
+}
+
+// With the list in the middle of the order, every key is reached in turn although no window holds
+// the bodies of all the numbers.
+func TestForgeGiteaBranchListAndNumbersTakeTurns(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	y := gtBranch("y")
+	keys := []Key{gtNumbered(stub, 2), y, gtNumbered(stub, 5), gtNumbered(stub, 6)}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+	w.keeps(false)
+	wantCalls(t, "window 1", w.next(2), gtBase+"/pulls/2", gtList("1"))
+	// The two keys the first window never reached go first.
+	wantCalls(t, "window 2", w.next(2), gtBase+"/pulls/5", gtBase+"/pulls/6")
+	for _, k := range keys {
+		if w.c.Peek([]Key{k})[k] == nil {
+			t.Fatalf("%v: no answer after the three keys were each read", k)
+		}
+	}
+}
+
+// A refresh that a hold cut does not apply its follow-up order to a PR that a newer read answered
+// while it ran.
+func TestForgeGiteaHeldRefreshSkipsTheOrderOfANewerRead(t *testing.T) {
+	stub := gtTwoStub(false, true)
+	x := gtBranch("x")
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
+	settings := "/sub/api/v1/settings/api"
+	fetch := w.c.fetch
+	w.c.fetch = func(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+		got, failed, wait, err := fetch(ctx, token, keys)
+		// A watch reads PR 2 by its number and stores it after this call was sent.
+		time.Sleep(time.Millisecond)
+		number := Key{Repo: "own/demo", Number: 2}
+		w.c.mu.Lock()
+		w.c.entries[number] = &entry{asked: time.Now()}
+		w.c.storeLocked(number, w.c.entries[number], &PR{Number: 2, State: "open"}, time.Now())
+		w.c.mu.Unlock()
+		return got, failed, wait, err
+	}
+	// The statuses are cut: without the newer read the next window would start with them.
+	wantCalls(t, "window 1", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
+	w.c.fetch = fetch
+	wantCalls(t, "window 2", w.next(3), gtList("1"), gtReviews(2))
+}
+
+// A PR left statuses-first stays so while the hold is already on, even when its body has no head SHA
+// and the statuses send nothing.
+func TestForgeGiteaHeldBeforeThePRKeepsTheOrder(t *testing.T) {
+	f := &forge{statusesFirst: map[string]bool{"own/demo#3": true}, keepFront: func() bool { return false }}
+	r := &forgeRun{f: f, held: errForgeHeld, failed: map[Key]bool{}}
+	p := &gtPull{Number: 3, State: "open"}
+	r.giteaFollowUps("own/demo", p, &PR{Number: 3})
+	r.keepOrder(nil)
+	if !f.statusesFirst["own/demo#3"] {
+		t.Fatal("the order went back to the default with no read of the PR at all")
+	}
+}
+
 func glMRPath(n int) string { return glBase + "/merge_requests/" + strconv.Itoa(n) }
 
 func glJobs(n int) string {

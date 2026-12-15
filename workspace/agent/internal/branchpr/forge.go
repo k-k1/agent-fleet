@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,7 +131,7 @@ func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, m
 		}
 	}
 	if ctx.Value(byRefresh{}) != nil {
-		r.keepOrder() // nothing held: the PRs read here were read whole, so their order starts over
+		r.keepOrder(nil) // nothing held: the PRs read here were read whole, so their order starts over
 	}
 	return r.out, r.failed, 0, nil
 }
@@ -156,6 +157,9 @@ type forgeRun struct {
 	// order is this run's changes to forge.statusesFirst, applied by keepOrder for a refresh only:
 	// a watch's read runs beside it, and must not undo what the refresh learned.
 	order map[string]bool
+	// holders names the keys answered with each PR of order ("repo#N"): keepOrder needs one of them
+	// to have stored this run's read of it.
+	holders map[string][]Key
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -596,6 +600,31 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 	for _, k := range keys {
 		if k.Number <= 0 {
 			branches = append(branches, k)
+		}
+	}
+	// The bodies of the PRs asked by number and the one list that answers every branch are read in
+	// the refresh order (keys is sorted by it), the list at the place of the first branch. Reading
+	// all the bodies first would leave a window no larger than their number without a call for the
+	// list, and the branches, whatever turn they had, would never be reached.
+	listed := false
+	for _, k := range keys {
+		if k.Number <= 0 {
+			if listed {
+				continue
+			}
+			listed = true
+			found, err := r.giteaBranchPulls(repo, branches)
+			for _, b := range branches {
+				switch p := found[b]; {
+				case p != nil:
+					pulls[b] = p
+				case cut(err):
+				case err != nil:
+					r.failed[b] = true
+				default:
+					r.answer(b, nil)
+				}
+			}
 			continue
 		}
 		p, err := r.giteaPull(repo, k.Number)
@@ -609,20 +638,6 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 			r.answer(k, nil)
 		default:
 			pulls[k] = p
-		}
-	}
-	if len(branches) > 0 {
-		found, err := r.giteaBranchPulls(repo, branches)
-		for _, k := range branches {
-			switch p := found[k]; {
-			case p != nil:
-				pulls[k] = p
-			case cut(err):
-			case err != nil:
-				r.failed[k] = true
-			default:
-				r.answer(k, nil)
-			}
 		}
 	}
 	// One answer per PR, however many keys name it: a second build would cost its calls again
@@ -653,6 +668,11 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 		}
 		r.answer(k, pr)
 		r.cut[k] = short[p.Number]
+		if r.holders == nil {
+			r.holders = map[string][]Key{}
+		}
+		id := repo + "#" + strconv.Itoa(p.Number)
+		r.holders[id] = append(r.holders[id], k)
 	}
 }
 
@@ -819,11 +839,13 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	second()
 	next := !swapped
 	switch {
+	case held:
+		// First: the window never reached this PR. Whether the first read went out says nothing then
+		// (statuses of a body with no head SHA send nothing), and the refused second one is no read.
+		return
 	case r.lost == lost:
 		next = false // read whole
 	case !firstCut:
-	case held:
-		return // the window never reached this PR
 	case r.f.keepFront():
 		next = swapped
 	}
@@ -833,11 +855,16 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	r.order[id] = next
 }
 
-// keepOrder applies the run's follow-up order changes.
-func (r *forgeRun) keepOrder() {
+// keepOrder applies the run's follow-up order changes. stored names the keys whose answer from this
+// run the cache kept: a PR none of its keys is among was read again by a newer call while this one
+// ran, and what this run learned about its reads no longer holds. nil applies every change.
+func (r *forgeRun) keepOrder(stored map[Key]bool) {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	for id, swapped := range r.order {
+		if stored != nil && !slices.ContainsFunc(r.holders[id], func(k Key) bool { return stored[k] }) {
+			continue
+		}
 		if swapped {
 			r.f.statusesFirst[id] = true
 		} else {
@@ -1077,7 +1104,10 @@ type partialHold struct {
 	done   map[Key]bool
 	failed map[Key]bool // tried and not answered, as fetch's failed map: each waits its own backoff
 	cut    map[Key]bool // of done: a follow-up read was lost to the hold
-	keep   func()       // called once the answers are stored; nil for none
+	// keep is called once the answers are stored, with the keys of done whose answer from this
+	// call the cache kept (a newer read of the key or its PR may have answered it meanwhile); nil
+	// for none.
+	keep func(stored map[Key]bool)
 }
 
 func (p *partialHold) Error() string { return p.err.Error() }

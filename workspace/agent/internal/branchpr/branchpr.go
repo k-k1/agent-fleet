@@ -516,6 +516,7 @@ func (c *Cache) refresh(due []Key) {
 			if errors.As(err, &part) {
 				c.mu.Lock()
 				retry := time.Now().Add(failBackoff)
+				stored := map[Key]bool{}
 				for _, k := range batch {
 					e := c.entries[k]
 					switch {
@@ -525,7 +526,8 @@ func (c *Cache) refresh(due []Key) {
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
 						// Not when a newer read of the key or its PR answers it.
-						if part.cut[k] && e.fetched.Equal(started) {
+						stored[k] = e.fetched.Equal(started)
+						if part.cut[k] && stored[k] {
 							switch {
 							case k != head:
 								if place.IsZero() {
@@ -546,7 +548,7 @@ func (c *Cache) refresh(due []Key) {
 				}
 				c.mu.Unlock()
 				if part.keep != nil {
-					part.keep()
+					part.keep(stored)
 				}
 			}
 			hold, why = wait, err.Error()
