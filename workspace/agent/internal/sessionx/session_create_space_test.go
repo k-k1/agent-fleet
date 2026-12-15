@@ -426,6 +426,11 @@ func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
 			t.Errorf("%s: wireArchivedRow Space = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+	// The stored place stays `other`: a link is never filed as a space (the guards go by it), so the
+	// wire `space` is the only thing that marks the alias session, and the Console's busy test reads it.
+	if pl := PlaceOf(alias); pl.Kind != session.PlaceOther {
+		t.Fatalf("PlaceOf(alias) = %+v, want the other place", pl)
+	}
 	// The busy check and the mark agree: the alias session is the one the check names.
 	sessionAliveFn = func(session.Meta) bool { return true }
 	p.meta(session.Meta{Name: "via-alias-live", Kind: session.KindClaude, Dir: alias})
