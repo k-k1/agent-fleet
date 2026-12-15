@@ -259,8 +259,15 @@ func leaveWaiting(t *testing.T, c *Cache, k Key, started <-chan struct{}) {
 		t.Fatal("the credential call did not start")
 	}
 	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Fatalf("FetchSince = %v; want the cancellation", err)
+	// Bounded: the mock is released only in t.Cleanup, so an unbounded receive would hang the
+	// package instead of failing here.
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("FetchSince = %v; want the cancellation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("FetchSince did not return after its context was cancelled")
 	}
 }
 
