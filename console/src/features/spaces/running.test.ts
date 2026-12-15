@@ -28,6 +28,18 @@ describe("runningInSpace / busySpaces", () => {
     expect([...busySpaces(placed)]).toEqual(["c"]);
   });
 
+  it("counts a session started through an alias of a space: the Agent's space, over a stored `other` place", () => {
+    const alias = [
+      { name: "a1", kind: "claude", alive: true, space: "c", place: { kind: "other" } } as Session,
+      { name: "a2", kind: "claude", alive: false, space: "e", place: { kind: "other" } } as Session, // stopped
+      { name: "a3", kind: "shell", alive: true, space: "f", place: { kind: "other" } } as Session, // a terminal
+      { name: "a4", kind: "claude", alive: true, space: "g", place: { kind: "repo", id: "app" } } as Session, // a stored repo stands
+      { name: "a5", kind: "claude", alive: true, place: { kind: "other" } } as Session, // an alias of something else
+    ];
+    expect(runningInSpace(alias, "c")?.name).toBe("a1");
+    expect([...busySpaces(alias)]).toEqual(["c"]);
+  });
+
   it("lists the spaces with one", () => {
     expect([...busySpaces(sessions)]).toEqual(["b"]);
     expect(busySpaces([...sessions, ses("ssh", "ssm", "c", true)]).has("c")).toBe(false);

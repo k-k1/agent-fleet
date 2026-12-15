@@ -5,20 +5,30 @@
 import { isTerminalSession, sessionSpace } from "../../lib/project.ts";
 import type { Session } from "../../types/session.ts";
 
+/** The space the busy guard counts s in. A stored space place stands as it is. A session stored
+ *  as `other`, or one with no place at all, falls back to the Agent's `space`: the Agent marks a
+ *  session started through an alias of a space (~/alias -> ~/spaces/<f>) with that space while the
+ *  place it stored for it stays `other`, because a link is never filed as a space, and its own
+ *  busy check already treats the alias as the space. A stored repo, worktree or home place is none. */
+function busySpaceOf(s: Session): string {
+  if (!s.place || s.place.kind === "other") return s.space || "";
+  return sessionSpace(s);
+}
+
 /** Whether s is an AI session running right now in a space. A terminal is a person's, not a
  *  second agent, and a stopped session writes nothing. */
-const runningAgent = (s: Session): boolean => !!sessionSpace(s) && !!s.alive && !isTerminalSession(s);
+const runningAgent = (s: Session): boolean => !!busySpaceOf(s) && !!s.alive && !isTerminalSession(s);
 
 /** The first AI session running in the space `folder`, if any. */
 export function runningInSpace(sessions: Session[], folder: string): Session | undefined {
   if (!folder) return undefined;
-  return sessions.find((s) => sessionSpace(s) === folder && runningAgent(s));
+  return sessions.find((s) => busySpaceOf(s) === folder && runningAgent(s));
 }
 
 /** The folders of every space an AI session is running in. */
 export function busySpaces(sessions: Session[]): Set<string> {
   const out = new Set<string>();
-  for (const s of sessions) if (runningAgent(s)) out.add(sessionSpace(s));
+  for (const s of sessions) if (runningAgent(s)) out.add(busySpaceOf(s));
   return out;
 }
 

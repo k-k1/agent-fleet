@@ -384,3 +384,57 @@ func TestCreateInABusySpaceFollowsTheLinkBeforeDotDot(t *testing.T) {
 		t.Fatalf("after renaming the subdir, %s reads busy by %q", filepath.Join(elsewhere, sp.Folder), m.Name)
 	}
 }
+
+// A session started through an alias (~/alias -> a space) is marked as that space on the wire, the
+// same as one started in the space itself, because spaceBusySession already treats the alias as the
+// space: the 409 question and the Running badge have to agree. A link to anything else, or a link
+// whose target has gone, marks nothing.
+func TestWireMarksASessionStartedThroughAnAliasAsTheSpace(t *testing.T) {
+	p := newCreateProbe(t)
+	sp, err := spacex.Create("aliased")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(p.home, "alias")
+	if err := os.Symlink(sp.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(p.home, "other-alias")
+	if err := os.Symlink(p.repo, other); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(p.home, "dangling")
+	if err := os.Symlink(filepath.Join(p.home, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		m    session.Meta
+		want string
+	}{
+		{"the space itself", session.Meta{Name: "direct", Kind: session.KindClaude, Dir: sp.Dir}, sp.Folder},
+		{"an alias of the space", session.Meta{Name: "via-alias", Kind: session.KindClaude, Dir: alias}, sp.Folder},
+		{"an alias with a subdir", session.Meta{Name: "via-alias-sub", Kind: session.KindClaude, Dir: alias, Subdir: "notes"}, sp.Folder},
+		{"an alias of a repository", session.Meta{Name: "via-repo-alias", Kind: session.KindClaude, Dir: other}, ""},
+		{"a link to nothing", session.Meta{Name: "via-dangling", Kind: session.KindClaude, Dir: dangling}, ""},
+		{"no directory", session.Meta{Name: "nodir", Kind: session.KindClaude}, ""},
+	} {
+		if got := wireSession(tc.m, false).Space; got != tc.want {
+			t.Errorf("%s: wireSession Space = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := wireArchivedRow(tc.m).Space; got != tc.want {
+			t.Errorf("%s: wireArchivedRow Space = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// The stored place stays `other`: a link is never filed as a space (the guards go by it), so the
+	// wire `space` is the only thing that marks the alias session, and the Console's busy test reads it.
+	if pl := PlaceOf(alias); pl.Kind != session.PlaceOther {
+		t.Fatalf("PlaceOf(alias) = %+v, want the other place", pl)
+	}
+	// The busy check and the mark agree: the alias session is the one the check names.
+	sessionAliveFn = func(session.Meta) bool { return true }
+	p.meta(session.Meta{Name: "via-alias-live", Kind: session.KindClaude, Dir: alias})
+	if m, busy := spaceBusySession(sp.Dir); !busy || m.Name != "via-alias-live" {
+		t.Fatalf("spaceBusySession = %q, %v, want the alias session", m.Name, busy)
+	}
+}

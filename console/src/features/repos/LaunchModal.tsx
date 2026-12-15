@@ -597,7 +597,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [spaceFolder, setSpaceFolder] = useState(initialSpaceFolder ?? "");
   // The picked space was removed since the list was read: the launch stops until another place is
   // chosen, and the draft stays as it is.
-  // A pick the Agent itself refused as unknown stays refused until another place is chosen.
+  // A pick the Agent itself refused as unknown stays refused until a place is picked again: the
+  // member's own pick, the same folder included, is the one signal that it may exist now (a space
+  // restored from the trash), and the next launch asks the Agent once more.
   const [refusedFolder, setRefusedFolder] = useState("");
   const spaceGone = useSpaceGone(space ? spaceFolder : "") || (!!spaceFolder && spaceFolder === refusedFolder);
   // A launch aimed at a space an agent is running in waits for the member's answer (#5230): a new
@@ -2092,6 +2094,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               onChange={(f) => {
                 // Picking the same space again keeps the question; another place drops it.
                 if (f !== spaceFolder) setBusyAsk(null);
+                setRefusedFolder("");
                 setSpaceFolder(f);
               }}
               disabled={busy || spaceLocked}

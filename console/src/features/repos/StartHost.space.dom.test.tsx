@@ -1189,6 +1189,34 @@ describe("Start hub — an existing space", () => {
     expect(hubBox().value).toBe("続き");
   });
 
+  it("lets a space the Agent refused as unknown be launched once it is picked by hand again", async () => {
+    withSpaces([space("gone-aaa", "Gone", "2026-11-01T00:00:00Z")]);
+    let known = false;
+    apiPost.mockImplementation(async (...a: unknown[]) =>
+      a[0] !== "api/sessions" ? {} : known ? { name: "space-1" } : { error: { code: "space_not_found", message: "no such space: gone-aaa" } },
+    );
+    await openHub();
+    await click(chip());
+    await click(options()[1]);
+    await typeInto(hubBox(), "続き");
+    await click(spaceGo());
+    expect(createCalls()).toHaveLength(1);
+    expect(spaceGo().disabled).toBe(true);
+    // The space comes back from the trash: the list holds it again, but the refusal outlives the list.
+    known = true;
+    withSpaces([space("gone-aaa", "Gone", "2026-11-01T00:00:00Z")]);
+    await act(async () => useSpacesStore.setState({ spaces: [space("gone-aaa", "Gone", "2026-11-01T00:00:00Z")] as never }));
+    await settle();
+    expect(spaceGo().disabled).toBe(true);
+    await click(chip());
+    await click(options()[1]);
+    expect(chip().className).not.toContain("start-place-chip--gone");
+    expect(spaceGo().disabled).toBe(false);
+    await click(spaceGo());
+    expect(createCalls()).toHaveLength(2);
+    expect(createCalls()[1][2]).toMatchObject({ space: { folder: "gone-aaa" }, initial_prompt: "続き" });
+  });
+
   it("asks the Agent for the spaces once when the hub opens, and \"Check again\" refills the chip's list", async () => {
     apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { error: { code: "http_500", message: "x" } } : []));
     await openHub();
