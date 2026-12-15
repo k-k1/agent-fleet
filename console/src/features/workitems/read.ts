@@ -86,14 +86,14 @@ export interface WorkItemQuery {
 
 /** How saving a query came out. "unknown": it may be saved all the same, so sending it again can
  * save it twice; the list says which. */
-export type QuerySaveOutcome = { outcome: "saved" } | { outcome: "refused" | "unknown"; error?: ApiError | string };
+export type QuerySaveOutcome = { outcome: "saved"; id: string } | { outcome: "refused" | "unknown"; error?: ApiError | string };
 
 /** Reads the answer to a new query. Something between the browser and the Control Plane can answer
  * in its place after the query was saved, with any JSON, so success is a 2xx with the saved row and
  * a refusal is a 4xx; anything else is unknown (commentOutcome reads a comment's the same way). */
 export function querySaveOutcome(status: number, res: unknown): QuerySaveOutcome {
   const { error, id, query } = (res ?? {}) as { error?: ApiError | string; id?: unknown; query?: unknown };
-  if (status >= 200 && status < 300 && !error && id && typeof id === "string" && typeof query === "string") return { outcome: "saved" };
+  if (status >= 200 && status < 300 && !error && id && typeof id === "string" && typeof query === "string") return { outcome: "saved", id };
   return { outcome: status >= 400 && status < 500 ? "refused" : "unknown", error };
 }
 

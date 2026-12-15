@@ -176,11 +176,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // An add that has not gone through yet: the settings it was pressed with, the rows there were
   // before it, and what it saved.
   const attempt = useRef<{ settings: string; before: Set<string>; saved: Set<string> } | null>(null);
-  // The labels earlier presses of this modal sent for a query, as `provider query label`. A row
-  // carrying one of them was written by a press with that label, so it is never the answer to a
-  // press that sent none. Kept per query: another query's label that happens to equal this
-  // query's text says nothing about this one.
-  const sentLabels = useRef(new Set<string>());
+  // The rows the Control Plane answered it saved, whichever press saved them. Such a row is known
+  // by id, so it is never taken for a later press's lost answer, whatever its label says.
+  const savedIds = useRef(new Set<string>());
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
   // back to free text.
@@ -303,21 +301,21 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       // add, and what the old one saved stays among the rows there were before it. Skipping it
       // would report success while the saved row kept the old label.
       const settingsKey = JSON.stringify([labelSent, hintSent]);
-      const labelKey = (q: string, l: string) => JSON.stringify([provider, q, l]);
       if (attempt.current && attempt.current.settings !== settingsKey) attempt.current = null;
       const at = (attempt.current ??= { settings: settingsKey, before: new Set(queries.map((s) => s.id)), saved: new Set() });
-      // A row that turned up since is this press's own only when it also carries its label and
-      // working copy: an earlier add of the same query with other settings can land late. An empty
-      // label is filled in by the server, so it is not compared; a label some press sent is
-      // another press's, and that is all it is held to.
+      // A row that turned up since is this press's own only when it also carries its working copy
+      // and, if it sent a label, that label: an earlier add of the same query with other settings
+      // can land late. An empty label is filled in by the server, so it is not compared; the row of
+      // an add whose answer arrived is known by id instead. (A press whose answer was lost has its
+      // row read before the next press can start, so that one is already among the rows there were.)
       const mine = (s: WorkItemQuery, q: string) =>
         !at.before.has(s.id) &&
+        !savedIds.current.has(s.id) &&
         s.provider === provider &&
         s.query === q &&
         s.repoHint === hintSent.trim() &&
-        (labelSent ? s.label === labelSent : !sentLabels.current.has(labelKey(q, s.label)));
+        (!labelSent || s.label === labelSent);
       const todo = effQueries.filter((q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => mine(s, q)));
-      if (labelSent) for (const q of effQueries) sentLabels.current.add(labelKey(q, labelSent));
       let failed = "";
       let unknown = false;
       for (const q of todo) {
@@ -327,6 +325,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
         if (res.outcome === "saved") {
+          savedIds.current.add(res.id);
           at.saved.add(savedKey(provider, q));
           continue;
         }

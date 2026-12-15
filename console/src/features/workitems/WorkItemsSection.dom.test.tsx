@@ -1515,6 +1515,23 @@ describe("WorkItemsSection", () => {
         expect(field().value).toBe("");
       });
 
+      it("does not send a query twice when an earlier add of it with the same text as its label is already listed", async () => {
+        const { modal, field } = await open();
+        await act(async () => typeInto(field(), "Q"));
+        await act(async () => typeInto(labelField(modal), "Q"));
+        workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+        workItemList.mockResolvedValue(listing(row("n1", "Q")));
+        await press(modal);
+        await act(async () => typeInto(field(), "Q"));
+        workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+        // The second add was saved, and the server labelled it with the query text, as the first.
+        workItemList.mockResolvedValue(listing(row("n1", "Q"), row("n2", "Q")));
+        await press(modal);
+        await press(modal);
+        expect(calls().map((c) => c.label)).toEqual(["Q", ""]);
+        expect(field().value).toBe("");
+      });
+
       it("sends a query again when the row that turned up carries another working copy", async () => {
         const { modal, field, hint } = await open();
         await act(async () => typeInto(field(), "is:open"));
