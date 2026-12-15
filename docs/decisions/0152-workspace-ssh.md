@@ -87,7 +87,7 @@ The reference host for the next run is in [`scripts/workspace-ssh-reference/`](.
 
 ## Evidence (2026-12-15) — Windows OpenSSH and VS Code on the reference host
 
-A Windows client reached the reference host (Workspace image 0.56.0, `linux/amd64`, OpenSSH 10.0p2) through Systems Manager port forwarding. The client was `OpenSSH_for_Windows_9.5p2`.
+A Windows client reached the reference host (Workspace image 0.56.0, `linux/amd64`, OpenSSH 10.0p2) through Systems Manager port forwarding. The client OS was Windows 10.0.26300 x64 with `OpenSSH_for_Windows_9.5p2` and VS Code 1.150.0 (commit `c1c08d4bc39acf595a956a93846b9cd257d466af`, which the remote server matched).
 
 | Client | Server setting | Result | Channels | Concurrency |
 |---|---|---|---|---|
