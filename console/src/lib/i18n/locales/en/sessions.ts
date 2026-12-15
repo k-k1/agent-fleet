@@ -363,7 +363,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.repo_menu_outside_wset": "Repository {name} is not in the active working set, so the left pane does not show it",
   "srow.open_workcopy": "Open working directory",
   "srow.open_workdir": "Open work folder ($AF_WORK_DIR)",
-  "srow.folder_gone": "{path} could not be opened (the folder no longer exists)",
+  "srow.folder_gone": "Could not open {path}",
   "srow.copy_id": "Copy the ID ({name})",
   "srow.rename": "Rename",
   "srow.rename_branch": "Rename the branch",

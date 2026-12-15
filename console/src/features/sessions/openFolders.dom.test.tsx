@@ -55,6 +55,21 @@ describe("openSessionFolder", () => {
     expect(revealed).toEqual([]);
   });
 
+  it("stays silent about a failure that answers a tenant the reader has left", async () => {
+    setTenant("a");
+    vi.stubGlobal("fetch", async () => {
+      setTenant("b");
+      return json(404, { error: { code: "not_dir", message: "cannot list" } });
+    });
+    expect(await openSessionFolder(".af-work/sk7f3q9")).toBe(true);
+    vi.stubGlobal("fetch", async () => {
+      setTenant("a");
+      throw new TypeError("network");
+    });
+    expect(await openSessionFolder(".af-work/sk7f3q9")).toBe(true);
+    expect(revealed).toEqual([]);
+  });
+
   it("names the work folder under home, or nothing for a name that cannot be one", () => {
     expect(sessionWorkDirRel("sk7f3q9")).toBe(".af-work/sk7f3q9");
     expect(sessionWorkDirRel("a/b")).toBe("");

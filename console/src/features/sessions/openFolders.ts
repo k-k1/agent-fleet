@@ -25,14 +25,15 @@ export async function openSessionFolder(path: string): Promise<boolean> {
   try {
     d = await api(`api/fs/tree?path=${encodeURIComponent(path)}`);
   } catch {
-    return false;
+    d = undefined;
   }
+  // A folder name means nothing across workspaces: after a tenant switch the answer, success or
+  // failure, belongs to the one the reader left. Revealing its path would select another
+  // workspace's folder, and its failure would be reported on the wrong screen.
+  if (owner !== spacesOwner()) return true;
   // api() resolves HTTP errors as { error } instead of rejecting: a missing or unreadable folder
   // is a 404 answered that way, so the body has to be checked, not just the call.
   if (!d || d.error || !Array.isArray(d.entries)) return false;
-  // A folder name means nothing across workspaces: after a tenant switch the answer belongs to
-  // the one the reader left, and revealing its path would select another workspace's folder.
-  if (owner !== spacesOwner()) return true;
   useLeftRail.getState().ensureOpen();
   useFilesStore.getState().revealInFiles(path, { focus: true });
   return true;

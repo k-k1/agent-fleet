@@ -371,7 +371,7 @@ export const sessions = {
   "srow.repo_menu_outside_wset": "レポ {name} は選択中のワーキングセットに入っていないため、左ペインに表示されていません",
   "srow.open_workcopy": "作業ディレクトリを開く",
   "srow.open_workdir": "作業用フォルダ（$AF_WORK_DIR）を開く",
-  "srow.folder_gone": "{path} を開けませんでした（フォルダがもうありません）",
+  "srow.folder_gone": "{path} を開けませんでした",
   "srow.copy_id": "ID（{name}）をコピー",
   "srow.rename": "タイトルを変更",
   "srow.rename_branch": "ブランチ名を変更",
