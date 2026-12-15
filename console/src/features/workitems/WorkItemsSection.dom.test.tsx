@@ -1277,6 +1277,7 @@ describe("WorkItemsSection", () => {
     it.each([
       ["the network", () => Promise.reject(new Error("network"))],
       ["a gateway", () => Promise.resolve({ error: { code: "http_504", message: "504" } })],
+      ["a gateway that answers JSON of its own", () => Promise.resolve({ message: "gateway timeout" })],
     ])("waits for the list when %s lost the answer, and keeps the query that had been saved", async (_, lost) => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
       workItemQueryCreate.mockResolvedValueOnce({ error: { message: "refused" } }).mockImplementationOnce(lost);
@@ -1289,6 +1290,21 @@ describe("WorkItemsSection", () => {
       workItemQueryCreate.mockClear();
       await press(modal);
       expect(sent()).toEqual([mine]);
+    });
+
+    it("sends a single query no second time when the list shows it was saved", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await act(async () => [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')].find((c) => c.checked)!.click());
+      expect(preview(modal)).toEqual([review]);
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review)));
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      // That finished the add; the next one is a new one.
+      await press(modal);
+      expect(sent()).toEqual([review, review]);
     });
 
     it("saves again one deleted since, though the list still shows it", async () => {

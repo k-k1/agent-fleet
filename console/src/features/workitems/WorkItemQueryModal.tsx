@@ -173,7 +173,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [query, setQuery] = useState(queries.length ? "" : DEFAULT_QUERY.github);
   const [repoHint, setRepoHint] = useState("");
   const [busy, setBusy] = useState(false);
-  // An add of several that has not gone through yet: the rows there were before it, and what it saved.
+  // An add that has not gone through yet: the rows there were before it, and what it saved.
   const attempt = useRef<{ before: Set<string>; saved: Set<string> } | null>(null);
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
@@ -292,24 +292,23 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       // has saved, nor one that turned up in the list since, whose answer was lost. One that was
       // there before is no part of it, and is added as always (it may be switched off).
       const at = (attempt.current ??= { before: new Set(queries.map((s) => s.id)), saved: new Set() });
-      const todo = one
-        ? effQueries
-        : effQueries.filter(
-            (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
-          );
+      const todo = effQueries.filter(
+        (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
+      );
       let failed = "";
       let unknown = false;
       for (const q of todo) {
         const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(() => null);
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
-        if (!res) {
-          failed = t("wi.query_save_failed");
-          unknown = true;
-        } else if (typeof res === "object" && "error" in res && res.error) {
+        if (res && "error" in res && res.error) {
           failed = errText(res.error) || t("wi.query_save_failed");
           // A 5xx can come from a gateway that lost the answer to a saved query.
           unknown ||= isTransientErr(res);
+        } else if (!res || !("id" in res) || !res.id) {
+          // Only the saved row says it was saved: a gateway's own JSON arrives here with no error.
+          failed = t("wi.query_save_failed");
+          unknown = true;
         } else at.saved.add(savedKey(provider, q));
       }
       if (failed) {
