@@ -192,6 +192,11 @@ type entry struct {
 	// (or read directly) longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
+	// place, when set, is the key's place in the refresh order in the stead of tried / direct: a
+	// hold cut its follow-up reads (jobs, statuses, reviews) after other keys had spent part of
+	// the window, so it keeps the place it had and goes ahead of the keys that were read whole.
+	// Cleared by the next direct read or failure.
+	place time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -200,6 +205,18 @@ type entry struct {
 	// answered at once but is not fresh, so the key is still read on its own: the other read may
 	// predate the link that asks, and what a link reads first is the state its changes are told from.
 	seeded bool
+}
+
+// turn is where the key stands in the refresh order: the key with the oldest turn is read first.
+// A read by Fetch or a watch since the last refresh counts as a turn.
+func (e *entry) turn() time.Time {
+	switch {
+	case !e.place.IsZero():
+		return e.place
+	case e.direct.After(e.tried):
+		return e.direct
+	}
+	return e.tried
 }
 
 func (e *entry) fresh(now time.Time, open time.Duration) bool {
@@ -439,23 +456,19 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Lock()
 		for _, e := range c.entries {
 			e.pr = nil
-			e.fetched, e.direct, e.retryAt = time.Time{}, time.Time{}, time.Time{}
+			e.fetched, e.direct, e.retryAt, e.place = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		}
 		c.mu.Unlock()
 		return
 	}
-	// The keys tried longest ago go first, a key never tried before all: a provider that holds the
-	// cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
+	// The oldest turn goes first (entry.turn), a key never tried before all: a provider that holds
+	// the cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
 	// still reaches the keys it cut off last time instead of rereading the same head of the list.
 	c.mu.Lock()
 	last := make(map[Key]time.Time, len(due))
 	for _, k := range due {
 		if e := c.entries[k]; e != nil {
-			// A key read by Fetch or a watch since its last refresh counts as tried then.
-			last[k] = e.tried
-			if e.direct.After(last[k]) {
-				last[k] = e.direct
-			}
+			last[k] = e.turn()
 		}
 	}
 	c.mu.Unlock()
@@ -485,13 +498,25 @@ func (c *Cache) refresh(due []Key) {
 					switch {
 					case e == nil:
 					case part.done[k]:
+						before := e.turn()
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
+						// Not when a newer direct read has landed meanwhile. Never zero, so that
+						// a key never read at all still goes before this one.
+						if part.owed[k] && e.direct.Equal(started) {
+							if before.IsZero() {
+								before = time.Unix(0, 0)
+							}
+							e.place = before
+						}
 					case part.failed[k]:
-						e.retryAt, e.tried = retry, started
+						e.retryAt, e.tried, e.place = retry, started, time.Time{}
 					}
 				}
 				c.mu.Unlock()
+				if part.keep != nil {
+					part.keep()
+				}
 			}
 			hold, why = wait, err.Error()
 			return
@@ -500,7 +525,7 @@ func (c *Cache) refresh(due []Key) {
 		retry := time.Now().Add(failBackoff)
 		for _, k := range batch {
 			if e := c.entries[k]; e != nil {
-				e.tried = started
+				e.tried, e.place = started, time.Time{}
 			}
 			if failed[k] {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
@@ -558,6 +583,7 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 	}
 	if !sent.Before(e.direct) {
 		e.pr, e.fetched, e.direct, e.seeded = pr, at, sent, false
+		e.place = time.Time{}
 	}
 	if pr == nil || pr.Number <= 0 {
 		return
