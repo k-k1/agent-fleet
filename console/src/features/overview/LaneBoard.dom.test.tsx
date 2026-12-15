@@ -284,6 +284,15 @@ describe("the overview grouped by lane", () => {
     expect(useWorkItemModal.getState().detail?.reference).toBe(false);
   });
 
+  // The panel starts no session from a GitLab or Gitea / Forgejo item, so the card promises none.
+  it("offers no start on a forge's To do card, which still opens and links", async () => {
+    const page = "https://gitlab.com/grp/web/-/issues/1";
+    await render([], [row("gitlab.com/grp/web#1", { provider: "gitlab", url: page })]);
+    expect(cards()).toHaveLength(1);
+    expect(button(t("ovw.board.start"))).toBeUndefined();
+    expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe(page);
+  });
+
   it("shows no time when no fact has one", async () => {
     await render([sess("a", [link("o/r#1")])], []);
     expect(cards()).toHaveLength(1);

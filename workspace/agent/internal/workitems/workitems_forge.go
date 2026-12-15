@@ -19,9 +19,8 @@ import (
 )
 
 // One GitLab or Gitea / Forgejo item, read for the panel a session row's link opens (#6296): the
-// same no-body field set as this file's siblings, and nothing written to the CP's cache, which holds
-// no forge rows. The two writes are in workitems_forge_comment.go (the report-back comment) and
-// workitems_forge_merge.go.
+// same no-body field set as this file's siblings. The two writes are in workitems_forge_comment.go (the
+// report-back comment) and workitems_forge_merge.go, the saved queries in workitems_forge_list.go.
 // Every URL, the page included, is built from the connection's base URL: neither the key nor the
 // forge's answer names the server a request goes to.
 
@@ -94,14 +93,23 @@ func newForgeReader(provider, key string) (forgeReader, error) {
 	if !ok {
 		return forgeReader{}, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
 	}
-	c, err := forgeConnFor(fk.Host)
-	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
-		return forgeReader{}, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), fk.Host)
-	}
+	c, err := forgeConnOf(provider, fk.Host)
 	if err != nil {
-		return forgeReader{}, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), fk.Host)
+		return forgeReader{}, err
 	}
 	return forgeReader{c: c, provider: provider, key: key, fk: fk, redirected: new(bool)}, nil
+}
+
+// forgeConnOf is the connection of kind provider at host.
+func forgeConnOf(provider, host string) (gitx.ForgeConn, error) {
+	c, err := forgeConnFor(host)
+	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
+		return gitx.ForgeConn{}, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), host)
+	}
+	if err != nil {
+		return gitx.ForgeConn{}, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), host)
+	}
+	return c, nil
 }
 
 func forgeName(provider string) string {
@@ -139,9 +147,15 @@ func (e *forgeNoAnswer) Error() string { return e.msg }
 // to a forge goes through it, so the credential follows no redirect out of the API whatever the
 // method (a write follows none at all: redirectpolicy.SameOriginReadOnly).
 func (f forgeReader) do(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+	status, _, body, err := f.doHeader(ctx, method, path, payload)
+	return status, body, err
+}
+
+// doHeader is do with the response header, where both forges put a list's total.
+func (f forgeReader) doHeader(ctx context.Context, method, path string, payload []byte) (int, http.Header, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, f.c.APIBase+path, bytes.NewReader(payload))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	f.c.Authorize(req)
 	if payload != nil {
@@ -166,23 +180,23 @@ func (f forgeReader) do(ctx context.Context, method, path string, payload []byte
 	}
 	resp, err := client.Do(req)
 	if errors.Is(err, redirectpolicy.ErrRefused) {
-		return 0, nil, fmt.Errorf("%s redirected the request for %s, which is not followed", forgeName(f.provider), f.key)
+		return 0, nil, nil, fmt.Errorf("%s redirected the request for %s, which is not followed", forgeName(f.provider), f.key)
 	}
 	if errors.Is(err, errForgeRedirect) {
-		return 0, nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)
+		return 0, nil, nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)
 	}
 	if err != nil {
-		return 0, nil, &forgeNoAnswer{fmt.Sprintf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)}
+		return 0, nil, nil, &forgeNoAnswer{fmt.Sprintf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, forgeMaxBody+1))
 	if err != nil {
-		return resp.StatusCode, nil, &forgeNoAnswer{fmt.Sprintf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)}
+		return resp.StatusCode, nil, nil, &forgeNoAnswer{fmt.Sprintf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)}
 	}
 	if len(body) > forgeMaxBody {
-		return resp.StatusCode, nil, &forgeNoAnswer{fmt.Sprintf("%s answered more than %d MiB for %s", forgeName(f.provider), forgeMaxBody>>20, f.key)}
+		return resp.StatusCode, nil, nil, &forgeNoAnswer{fmt.Sprintf("%s answered more than %d MiB for %s", forgeName(f.provider), forgeMaxBody>>20, f.key)}
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, resp.Header, body, nil
 }
 
 // get reads one API path. The forge's error body is never forwarded: it can echo the request, and
@@ -312,6 +326,11 @@ func (f forgeReader) gitlabIssue(ctx context.Context) (*workItemDetailOut, error
 	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "opened", "closed") {
 		return nil, fmt.Errorf("GitLab answered an unreadable issue for %s", f.key)
 	}
+	return f.gitlabIssueFields(it), nil
+}
+
+// gitlabIssueFields is an issue's fields as both the detail and a saved query's list carry them.
+func (f forgeReader) gitlabIssueFields(it gitlabItem) *workItemDetailOut {
 	out := f.newForgeDetail("issue", it.Title)
 	out.URL = f.page("-/issues")
 	out.State = forgeIssueState(it.State == "opened")
@@ -320,7 +339,7 @@ func (f forgeReader) gitlabIssue(ctx context.Context) (*workItemDetailOut, error
 	if it.IssueType != "" && it.IssueType != "issue" {
 		out.Type = it.IssueType
 	}
-	return out, nil
+	return out
 }
 
 func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
@@ -332,12 +351,7 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 	if err := json.Unmarshal(body, &it); err != nil || !knownState(it.State, "opened", "closed", "merged", "locked") {
 		return nil, fmt.Errorf("GitLab answered an unreadable merge request for %s", f.key)
 	}
-	out := f.newForgeDetail("pr", it.Title)
-	out.URL = f.page("-/merge_requests")
-	out.Draft = it.Draft || it.WorkInProgress
-	out.Merged = it.State == "merged"
-	// locked is an open merge request GitLab holds while it merges it.
-	out.State = forgePRState(it.State == "opened" || it.State == "locked", out.Draft)
+	out := f.gitlabMRFields(it)
 	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.TargetBranch, it.SourceBranch, it.SHA
 	switch {
 	case it.HasConflicts:
@@ -351,8 +365,19 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 		out.CanMerge = it.User.CanMerge && it.State == "opened"
 		out.gitlab = &it
 	}
-	f.fillGitLab(out, it)
 	return out, nil
+}
+
+// gitlabMRFields is gitlabIssueFields for a merge request.
+func (f forgeReader) gitlabMRFields(it gitlabItem) *workItemDetailOut {
+	out := f.newForgeDetail("pr", it.Title)
+	out.URL = f.page("-/merge_requests")
+	out.Draft = it.Draft || it.WorkInProgress
+	out.Merged = it.State == "merged"
+	// locked is an open merge request GitLab holds while it merges it.
+	out.State = forgePRState(it.State == "opened" || it.State == "locked", out.Draft)
+	f.fillGitLab(out, it)
+	return out
 }
 
 func (f forgeReader) fillGitLab(out *workItemDetailOut, it gitlabItem) {
@@ -426,11 +451,16 @@ func (f forgeReader) giteaIssue(ctx context.Context) (*workItemDetailOut, error)
 	if len(it.PullRequest) > 0 && string(it.PullRequest) != "null" {
 		return f.giteaPR(ctx)
 	}
+	return f.giteaIssueFields(it), nil
+}
+
+// giteaIssueFields is an issue's fields as both the detail and a saved query's list carry them.
+func (f forgeReader) giteaIssueFields(it giteaItem) *workItemDetailOut {
 	out := f.newForgeDetail("issue", it.Title)
 	out.URL = f.page("issues")
 	out.State = forgeIssueState(it.State == "open")
 	f.fillGitea(out, it)
-	return out, nil
+	return out
 }
 
 func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {

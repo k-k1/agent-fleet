@@ -27,7 +27,8 @@ export interface WorkItem {
   provider: string;
   /** "issue" | "pr" */
   kind: string;
-  /** "owner/name#45" (GitHub) or "PROJ-123" (Jira, P1). */
+  /** "owner/name#45" (GitHub, Bitbucket), "PROJ-123" (Jira), or a forge's with its host:
+   * "host/path#45", "host/path!45" for a GitLab merge request. */
   key: string;
   title: string;
   /** Normalised across providers: open / in_progress / in_review / done / other. */
@@ -38,7 +39,8 @@ export interface WorkItem {
   /** Label name → the tracker's colour as "rrggbb". Only GitHub has them; a label missing here
    * is drawn in a colour derived from its name. */
   labelColors: Record<string, string>;
-  /** "owner/name" when the provider has one — seeds the launch target. */
+  /** "owner/name" when the provider has one — seeds the launch target. A forge's carries its host
+   * and launches nothing. */
   repo: string;
   updatedAt: string;
   /** Comment count from the provider's list response (GitHub, Bitbucket). null = unknown: Jira, an
@@ -526,19 +528,20 @@ export function readWorkItemSearch(res: unknown): { result: WorkItemSearchResult
   };
 }
 
-/** Which rows get a live read: pull requests on the two providers that have one. A Jira key has
- * no pull request behind it, and an issue's cached row already says everything the panel shows.
+/** Which rows get a live read: pull requests on the providers that have them, and every GitLab or
+ * Gitea / Forgejo item. A Jira key has no pull request behind it, and a GitHub issue's cached row
+ * already says everything the panel shows; a forge issue's does not, because only a live read says
+ * which server answers for its host now and whether its token may comment.
  *
  * `reference` is a stand-in for an item that is not in the inbox (#1697, #1661): every provider
  * answers a single-item read for it, and only GitHub and Gitea need the Agent to work out the kind
  * (a `#N` there is an issue or a pull request; a Jira key is an issue, a Bitbucket number a PR, and
- * GitLab writes a merge request `!N`). A GitLab or Gitea / Forgejo item is only ever a reference:
- * the inbox holds none (#6296). */
+ * GitLab writes a merge request `!N`). */
 export function canReadLive(item: { kind: string; provider: string }, reference = false): boolean {
   if (reference) {
     return item.provider === "github" || item.provider === "bitbucket" || item.provider === "jira" || isForgeProvider(item.provider);
   }
-  return item.kind === "pr" && (item.provider === "github" || item.provider === "bitbucket");
+  return isForgeProvider(item.provider) || (item.kind === "pr" && (item.provider === "github" || item.provider === "bitbucket"));
 }
 
 /** The state a live read reports, in words that keep "merged" apart from "closed" and "closed as
@@ -851,10 +854,11 @@ export function stateLabel(state: string): string {
   }
 }
 
-/** "owner/name#45" → "#45"; a Jira key is already short and stays as-is. Rows are one
- * line, so the repo is shown once per group rather than on every key. */
+/** "owner/name#45" → "#45", a GitLab merge request's "host/path!45" → "!45"; a Jira key is already
+ * short and stays as-is. Rows are one line, so the repo is shown once per group rather than on every
+ * key. */
 export function shortKey(key: string): string {
-  const i = key.indexOf("#");
+  const i = Math.max(key.lastIndexOf("#"), key.lastIndexOf("!"));
   return i > 0 ? key.slice(i) : key;
 }
 

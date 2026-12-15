@@ -112,7 +112,7 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
   const conflictText = item.mergeable === "conflict" ? tr("wi.detail_merge_conflict") : "";
   const unreadText = unread ? tr(unread === "comments" ? "wi.unread_comments" : "wi.unread_updated") : "";
   const commentCount = item.commentCount ?? 0;
-  const issueState = jira || (item.kind === "issue" && item.provider === "github") ? stateText : "";
+  const issueState = item.kind === "issue" ? stateText : "";
   const label = [
     tr("wi.open_detail", { key: item.key }), jira ? item.type : "", issueState, unreadText, ciText, conflictText,
   ].filter(Boolean).join(" — ");
@@ -163,8 +163,8 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
               <Icon name="git-merge" />
             </span>
           )}
-          {/* The count comes with the list response (GitHub, Bitbucket), so it costs no request per
-              row; Jira's list does not carry one and its rows simply have none. */}
+          {/* The count comes with the list response (every provider but Jira), so it costs no request per
+              row; Jira's rows simply have none. */}
           {commentCount > 0 && (
             <span className="wi-comments" title={tr("wi.comment_count", { n: commentCount })}>
               <Icon name="comment" />

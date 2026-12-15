@@ -142,7 +142,7 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
  * frame and put an older snapshot back, which the stream (changes only) would never correct.
  * Without the stream, the rail re-reads the cache once, as its fallback poll would. */
 function syncRail(d: WorkItemDetail) {
-  if (d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket") || pushHealthy()) return;
+  if (d.kind !== "pr" || d.provider === "jira" || pushHealthy()) return;
   void useWorkItemStore.getState().refresh();
 }
 
@@ -448,8 +448,8 @@ export function WorkItemDetailModal({
   // review launch flow), exactly as for a cached row.
   // Gitea numbers its issues and pull requests from one sequence too.
   const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
-  // No session is launched from a GitLab or Gitea / Forgejo item, and it is in no saved query
-  // (#6297); it is read, linked, commented on and merged.
+  // No session is launched from a GitLab or Gitea / Forgejo item; it is read, linked, commented on
+  // and merged.
   const forge = isForgeProvider(item.provider);
   // GitLab calls its pull requests merge requests.
   const gitlab = item.provider === "gitlab";
@@ -786,7 +786,7 @@ export function WorkItemDetailModal({
                   ? reference ? tr("wi.detail_live_failed_ref", { name: providerName }) : tr("wi.detail_live_failed")
                   : live.stopped
                     ? reference ? tr("wi.detail_live_stopped_ref", { name: providerName }) : tr("wi.detail_live_stopped")
-                    : reference ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
+                    : reference || forge ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
             </span>
             {!reading && (live.err || live.stopped) && (
               <button type="button" className="linklike" onClick={live.retry}>

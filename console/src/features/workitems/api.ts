@@ -29,6 +29,11 @@ export function bitbucketRepoList(): Promise<unknown> {
   return api("api/connections/git/bitbucket.org/repos");
 }
 
+/** bitbucketRepoList for a connected GitLab or Gitea / Forgejo, by its host[:port]. */
+export function forgeRepoList(host: string): Promise<unknown> {
+  return api(`api/connections/git/${q(host)}/repos`);
+}
+
 export function workItemQueryCreate(
   patch: Partial<WorkItemQuery>,
 ): Promise<WorkItemQuery | { error?: unknown }> {

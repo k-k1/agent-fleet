@@ -2,9 +2,9 @@
 // one small form: af holds the query, not a copy of the tracker, so the "filter UI" IS
 // this text field. GitHub search syntax goes in as-is, JQL likewise.
 //
-// Bitbucket is the one exception (§80.22): its query is not a dialect the member already
-// writes but a shape af invented (the `<workspace>/<repo>` prefix, `reviewers.uuid="@me"`),
-// so it is assembled from the connection's own repository list instead of typed.
+// Bitbucket, GitLab and Gitea / Forgejo are the exceptions (§80.22, #6297): their query is not a
+// dialect the member already writes but a shape af invented (the leading "where to look",
+// `reviewers.uuid="@me"`), so it is assembled from the connection's own lists instead of typed.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
@@ -12,13 +12,17 @@ import { Button, IconButton } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
-import { errText } from "../../core/api/client.ts";
+import { api, errText } from "../../core/api/client.ts";
+import { forgeConns } from "../settings/connect/ForgeCards.tsx";
 import { useReposStore } from "../repos/store.ts";
 import { setSetting, useSettings } from "../../lib/settings.ts";
-import { bitbucketRepoList, workItemQueryCreate, workItemQueryDelete, workItemQueryUpdate } from "./api.ts";
+import { bitbucketRepoList, forgeRepoList, workItemQueryCreate, workItemQueryDelete, workItemQueryUpdate } from "./api.ts";
 import { BB_INTENTS, bbNeedsRepo, bbQueries, bbRepoNames, bbWorkspaceOf, bbWorkspaces } from "./bitbucketQuery.ts";
 import type { BbIntent } from "./bitbucketQuery.ts";
-import { DEFAULT_BRANCH_TEMPLATE, branchForItem } from "./read.ts";
+import { FORGE_INTENTS, forgeNeedsRepo, forgeQueries } from "./forgeQuery.ts";
+import type { ForgeIntent, ForgeQueryProvider } from "./forgeQuery.ts";
+import { isForgeProvider } from "./pageUrl.ts";
+import { DEFAULT_BRANCH_TEMPLATE, PROVIDER_NAMES, branchForItem } from "./read.ts";
 import type { WorkItemQuery } from "./read.ts";
 import { previewBranchNames } from "../repos/branchRule.ts";
 import type { BranchItem } from "../repos/branchRule.ts";
@@ -97,14 +101,13 @@ const DEFAULT_QUERY: Record<string, string> = {
   github: "is:open (is:issue OR is:pull-request) involves:@me",
   jira: "assignee = currentUser() AND statusCategory != Done",
   bitbucket: 'workspace/repo reviewers.uuid="@me"',
+  // As with Bitbucket, reached only when the connected servers could not be listed.
+  gitlab: "gitlab.com issues?scope=assigned_to_me",
+  gitea: "gitea.example.com issues?assigned=true",
 };
 
-// Source order. Product names, so not subject to i18n (docs/log/28 §4).
-const PROVIDERS = [
-  { id: "github", name: "GitHub" },
-  { id: "jira", name: "Jira" },
-  { id: "bitbucket", name: "Bitbucket" },
-];
+// Source order.
+const PROVIDERS = ["github", "jira", "bitbucket", "gitlab", "gitea"];
 
 // Bitbucket's three intents. Labels stay short (one segment line) and only the selected one gets
 // a line of description: the difference between "waiting on my review" and "my own PRs" is not
@@ -120,6 +123,40 @@ const BB_DESC = {
   repo_open: "wi.bb_desc_repo_open",
   authored: "wi.bb_desc_authored",
 } as const satisfies Record<BbIntent, string>;
+
+// GitLab says merge request where Gitea says pull request, so each has its own words.
+const FORGE_LABEL = {
+  gitlab: {
+    assigned: "wi.forge_intent_assigned",
+    reviewing: "wi.bb_intent_reviewing",
+    authored: "wi.forge_intent_authored_mr",
+    repo_issues: "wi.forge_intent_repo_issues",
+    repo_requests: "wi.forge_intent_repo_mrs",
+  },
+  gitea: {
+    assigned: "wi.forge_intent_assigned",
+    reviewing: "wi.bb_intent_reviewing",
+    authored: "wi.bb_intent_authored",
+    repo_issues: "wi.forge_intent_repo_issues",
+    repo_requests: "wi.bb_intent_repo_open",
+  },
+} as const satisfies Record<ForgeQueryProvider, Record<ForgeIntent, string>>;
+const FORGE_DESC = {
+  gitlab: {
+    assigned: "wi.forge_desc_assigned",
+    reviewing: "wi.forge_desc_reviewing_mr",
+    authored: "wi.forge_desc_authored_mr",
+    repo_issues: "wi.forge_desc_repo_issues",
+    repo_requests: "wi.forge_desc_repo_mrs",
+  },
+  gitea: {
+    assigned: "wi.forge_desc_assigned",
+    reviewing: "wi.bb_desc_reviewing",
+    authored: "wi.forge_desc_authored",
+    repo_issues: "wi.forge_desc_repo_issues",
+    repo_requests: "wi.bb_desc_repo_open",
+  },
+} as const satisfies Record<ForgeQueryProvider, Record<ForgeIntent, string>>;
 
 export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Props) {
   const tr = useT();
@@ -143,6 +180,15 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [bbTarget, setBbTarget] = useState("");
   const [bbRepos, setBbRepos] = useState<string[] | null>(null);
   const [bbRaw, setBbRaw] = useState(false);
+  // GitLab and Gitea / Forgejo assembly. null = the connections are not read yet; a failed read is
+  // no server, and that falls back to free text as Bitbucket's empty list does.
+  const [forges, setForges] = useState<ReturnType<typeof forgeConns> | null>(null);
+  const [forgeIntents, setForgeIntents] = useState<ForgeIntent[]>(["assigned", "reviewing"]);
+  const [forgeHostPick, setForgeHostPick] = useState("");
+  const [forgeRepoPick, setForgeRepoPick] = useState("");
+  // Per host, so a late answer of one server never fills another's list.
+  const [forgeRepos, setForgeRepos] = useState<Record<string, string[]>>({});
+  const [forgeRaw, setForgeRaw] = useState(false);
 
   // Switching provider replaces the default only in an untouched query field, so a half-written
   // JQL is never discarded.
@@ -162,6 +208,38 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       alive = false;
     };
   }, [provider, bbRepos]);
+
+  const forge: ForgeQueryProvider | null = provider === "gitlab" || provider === "gitea" ? provider : null;
+  useEffect(() => {
+    if (!forge || forges) return;
+    let alive = true;
+    api("api/connections")
+      .then((c) => alive && setForges(forgeConns(c)))
+      .catch(() => alive && setForges([]));
+    return () => {
+      alive = false;
+    };
+  }, [forge, forges]);
+  const forgeHosts = (forges ?? []).filter((f) => f.kind === forge && f.connected).map((f) => f.host);
+  // Derived, not stored: the two providers share the picks, and one server is not a question.
+  const forgeHost = forgeHosts.includes(forgeHostPick) ? forgeHostPick : forgeHosts.length === 1 ? forgeHosts[0] : "";
+  const forgeNeedRepo = forgeIntents.some(forgeNeedsRepo);
+  const forgeRepoNames = Object.hasOwn(forgeRepos, forgeHost) ? forgeRepos[forgeHost] : undefined;
+  const forgeRepo = forgeRepoNames?.includes(forgeRepoPick) ? forgeRepoPick : "";
+  const askForgeRepos = !!forge && forgeNeedRepo && !!forgeHost && !forgeRepoNames;
+  useEffect(() => {
+    if (!askForgeRepos) return;
+    let alive = true;
+    const put = (names: string[]) => alive && setForgeRepos((cur) => ({ ...cur, [forgeHost]: names }));
+    forgeRepoList(forgeHost)
+      .then((d) => put(bbRepoNames(d)))
+      .catch(() => put([]));
+    return () => {
+      alive = false;
+    };
+  }, [askForgeRepos, forgeHost]);
+  const toggleForgeIntent = (it: ForgeIntent) =>
+    setForgeIntents((cur) => (cur.includes(it) ? cur.filter((x) => x !== it) : [...cur, it]));
 
   // The target granularity is decided by whether any selected intent needs a repository. With
   // nothing selected, offer the repository side, which is the default granularity.
@@ -185,9 +263,16 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // Assembly from the list is available only for Bitbucket, with candidates, and not after the
   // user dropped to free text.
   const bbBuild = provider === "bitbucket" && !bbRaw && !!bbRepos && bbRepos.length > 0;
-  const effQueries = bbBuild ? bbQueries(bbIntents, bbTarget) : query.trim() ? [query.trim()] : [];
+  const forgeBuild = !!forge && !forgeRaw && forgeHosts.length > 0;
+  const effQueries = bbBuild
+    ? bbQueries(bbIntents, bbTarget)
+    : forge && forgeBuild
+      ? forgeQueries(forge, forgeHost, forgeIntents, forgeRepo)
+      : query.trim()
+        ? [query.trim()]
+        : [];
 
-  // Only the Bitbucket assembly adds several at once; every other provider still adds one.
+  // Only an assembly adds several at once; every other provider still adds one.
   // The label applies only when adding one: two rows with the same name are indistinguishable, so
   // for several the CP's default (the query string itself) is used.
   const add = async () => {
@@ -197,7 +282,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       const one = effQueries.length === 1;
       let failed = "";
       for (const q of effQueries) {
-        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint, enabled: true });
+        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true });
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
         if (res && typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
@@ -299,22 +384,21 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
           </p>
         </div>
         <div className="wi-qform">
-          {/* A segmented control (the same ui-seg as the other modals), not a select. There are
-              three sources and no more, so there is nothing to collapse, and the native dropdown
-              rendered its options unreadably in the dark theme (the background stayed
-              transparent). */}
+          {/* A segmented control (the same ui-seg as the other modals), not a select. The sources
+              are few, so there is nothing to collapse, and the native dropdown its
+              options unreadably in the dark theme (the background stayed transparent). */}
           <div className="wi-qfield">
             <span>{tr("wi.query_provider")}</span>
             <div className="ui-seg" role="group" aria-label={tr("wi.query_provider")}>
               {PROVIDERS.map((p) => (
                 <button
-                  key={p.id}
+                  key={p}
                   type="button"
-                  className={"seg-btn" + (provider === p.id ? " seg-btn--active" : "")}
-                  aria-pressed={provider === p.id}
-                  onClick={() => pickProvider(p.id)}
+                  className={"seg-btn" + (provider === p ? " seg-btn--active" : "")}
+                  aria-pressed={provider === p}
+                  onClick={() => pickProvider(p)}
                 >
-                  {p.name}
+                  {PROVIDER_NAMES[p]}
                 </button>
               ))}
             </div>
@@ -329,8 +413,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
             />
           </label>
           {effQueries.length > 1 && <p className="wi-qhint">{tr("wi.bb_label_auto")}</p>}
-          {/* Bitbucket alone is assembled instead of being typed into a query field
-              (docs/log/80 §80.23). Both the leading `<workspace>/<repo>` and
+          {/* Bitbucket and the self-hosted forges are assembled instead of being typed into a query
+              field (docs/log/80 §80.23). Both the leading `<workspace>/<repo>` and
               `reviewers.uuid="@me"` are af's own inventions, not a dialect users write; the
               default `workspace/repo` was saved unreplaced and 404'd in practice (§80.23).
               GitHub search syntax and JQL are real dialects, so those keep a pass-through
@@ -381,6 +465,71 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
                 {tr("wi.bb_write_own")}
               </button>
             </>
+          ) : forge && forgeBuild ? (
+            <>
+              {forgeHosts.length > 1 && (
+                <label>
+                  <span>{tr("wi.forge_server")}</span>
+                  <select value={forgeHost} onChange={(e) => setForgeHostPick(e.target.value)}>
+                    <option value="">{tr("wi.bb_target_none")}</option>
+                    {forgeHosts.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="wi-qfield">
+                <span>{tr("wi.bb_intent")}</span>
+                <div className="wi-qchecks" role="group" aria-label={tr("wi.bb_intent")}>
+                  {FORGE_INTENTS.map((it) => (
+                    <label key={it} className="ssm-check wi-qcheck">
+                      <input type="checkbox" checked={forgeIntents.includes(it)} onChange={() => toggleForgeIntent(it)} />
+                      <span className="wi-qcheck-name">{tr(FORGE_LABEL[forge][it])}</span>
+                      <span className="wi-qcheck-desc">{tr(FORGE_DESC[forge][it])}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              {forgeNeedRepo && (
+                <label>
+                  <span>{tr("wi.bb_target_repo")}</span>
+                  <select value={forgeRepo} onChange={(e) => setForgeRepoPick(e.target.value)} disabled={!forgeRepoNames?.length}>
+                    <option value="">{tr("wi.bb_target_none")}</option>
+                    {(forgeRepoNames ?? []).map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {forgeNeedRepo && forgeRepoNames?.length === 0 && (
+                <p className="wi-qhint">{tr("wi.forge_repos_failed", { host: forgeHost })}</p>
+              )}
+              {effQueries.length > 0 && (
+                <div className="wi-qfield">
+                  <span>{tr("wi.bb_preview")}</span>
+                  {effQueries.map((q) => (
+                    <code className="wi-qquery" key={q}>
+                      {q}
+                    </code>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="linklike wi-qmode"
+                onClick={() => {
+                  // The assembled query is the best starting point for one written by hand.
+                  if (effQueries.length) setQuery(effQueries[0]);
+                  setForgeRaw(true);
+                }}
+              >
+                {tr("wi.bb_write_own")}
+              </button>
+            </>
           ) : (
             <>
               <label>
@@ -400,6 +549,15 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
                   connected). Unanswered, the free-text field looks like the intended design
                   rather than a fallback. */}
               {provider === "bitbucket" && bbRepos?.length === 0 && <p className="wi-qhint">{tr("wi.bb_list_failed")}</p>}
+              {forge && <p className="wi-qhint">{tr(forge === "gitlab" ? "wi.query_gitlab_hint" : "wi.query_gitea_hint")}</p>}
+              {forge && forges && forgeHosts.length === 0 && (
+                <p className="wi-qhint">{tr("wi.forge_none", { name: PROVIDER_NAMES[forge] })}</p>
+              )}
+              {forgeRaw && forgeHosts.length > 0 && (
+                <button type="button" className="linklike wi-qmode" onClick={() => setForgeRaw(false)}>
+                  {tr("wi.bb_pick_list")}
+                </button>
+              )}
               {provider === "bitbucket" && bbRaw && !!bbRepos?.length && (
                 <button type="button" className="linklike wi-qmode" onClick={() => setBbRaw(false)}>
                   {tr("wi.bb_pick_list")}
@@ -407,21 +565,24 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
               )}
             </>
           )}
-          <label>
-            {/* A Jira issue is not tied to a repository, so this is the only hint for where to
-                launch — it is the project-to-working-copy mapping. */}
-            <span>{provider === "jira" ? tr("wi.query_repo_hint_jira") : tr("wi.query_repo_hint")}</span>
-            <select value={repoHint} onChange={(e) => setRepoHint(e.target.value)}>
-              <option value="">{tr("wi.query_repo_any")}</option>
-              {repos
-                .filter((r) => !r.worktree)
-                .map((r) => (
-                  <option key={r.name} value={r.name}>
-                    {r.name}
-                  </option>
-                ))}
-            </select>
-          </label>
+          {/* No session starts from a GitLab or Gitea / Forgejo item, so it has no use for one. */}
+          {!isForgeProvider(provider) && (
+            <label>
+              {/* A Jira issue is not tied to a repository, so this is the only hint for where to
+                  launch — it is the project-to-working-copy mapping. */}
+              <span>{provider === "jira" ? tr("wi.query_repo_hint_jira") : tr("wi.query_repo_hint")}</span>
+              <select value={repoHint} onChange={(e) => setRepoHint(e.target.value)}>
+                <option value="">{tr("wi.query_repo_any")}</option>
+                {repos
+                  .filter((r) => !r.worktree)
+                  .map((r) => (
+                    <option key={r.name} value={r.name}>
+                      {r.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           <Button onClick={() => void add()} disabled={!effQueries.length || busy}>
             {tr("wi.add_query")}
           </Button>

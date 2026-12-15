@@ -112,6 +112,9 @@ type WorkItemLive struct {
 	// Head is the pull request's head commit the live read saw, the one Checks and Mergeable
 	// belong to.
 	Head string
+	// URL, when set, limits the write to rows of that page: a self-hosted forge's key names its
+	// server by host only, and two servers can have answered for one host in turn.
+	URL string
 }
 
 // CIHeadKey is the form a head commit is stored and compared in: 12 lowercase characters, the
@@ -747,10 +750,14 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		mergeable, mergeableAt, mergeableHead  string
 		seen, seenAt, labelsAt                 string
 	}
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, observed_at, checks, checks_at, checks_head, mergeable, mergeable_at, mergeable_head, head_seen, head_seen_at, labels_at
-		 FROM work_item_cache WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr'`,
-		membershipID, provider, key)
+	query := `SELECT id, observed_at, checks, checks_at, checks_head, mergeable, mergeable_at, mergeable_head, head_seen, head_seen_at, labels_at
+		 FROM work_item_cache WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr'`
+	args := []any{membershipID, provider, key}
+	if live.URL != "" {
+		query += ` AND url=?`
+		args = append(args, live.URL)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}

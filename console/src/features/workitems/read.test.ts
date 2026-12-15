@@ -304,6 +304,8 @@ describe("shortKey", () => {
     expect(shortKey("acme/web#45")).toBe("#45");
     expect(shortKey("PROJ-123")).toBe("PROJ-123");
     expect(shortKey("#7")).toBe("#7");
+    expect(shortKey("git.example:8443/grp/sub/web#45")).toBe("#45");
+    expect(shortKey("gitlab.com/grp/sub/web!45")).toBe("!45");
   });
 });
 
@@ -734,6 +736,11 @@ describe("live read helpers", () => {
     expect(canReadLive({ kind: "pr", provider: "bitbucket" })).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "github" })).toBe(false);
     expect(canReadLive({ kind: "pr", provider: "jira" })).toBe(false);
+    // A cached forge item of either kind: only the live read says whose server it is on.
+    for (const provider of ["gitlab", "gitea"]) {
+      expect(canReadLive({ kind: "pr", provider })).toBe(true);
+      expect(canReadLive({ kind: "issue", provider })).toBe(true);
+    }
     // A stand-in is read live on every provider (#1697 GitHub, #1661 Jira and Bitbucket)...
     expect(canReadLive({ kind: "issue", provider: "github" }, true)).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "jira" }, true)).toBe(true);

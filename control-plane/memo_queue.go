@@ -990,9 +990,14 @@ func memoRefInvalid(format string, a ...any) *apiError {
 	return &apiError{http.StatusBadRequest, errCodeMemoRefInvalid, fmt.Sprintf(format, a...)}
 }
 
-// memoRefNormalize is memoref.Normalize against the providers the work items know.
+// memoRefProviders are the providers a message can refer to. Narrower than workItemProviders: a
+// GitLab or Gitea / Forgejo key carries its host, which memoref's keys and a launch from a
+// reference do not.
+var memoRefProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true}
+
+// memoRefNormalize is memoref.Normalize against memoRefProviders.
 func memoRefNormalize(in memoRefWire) (memoRefWire, *apiError) {
-	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return workItemProviders[p] })
+	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return memoRefProviders[p] })
 	if err != nil {
 		return memoRefWire{}, memoRefInvalid("%s", err.Error())
 	}

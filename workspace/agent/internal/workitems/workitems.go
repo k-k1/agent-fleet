@@ -1,9 +1,10 @@
 // Package workitems is the Agent's half of the work item inbox (docs/log/80, ADR 0061): the
-// provider adapters (GitHub, Jira, Bitbucket) behind the /work-items/* routes, which routes.go
+// provider adapters (GitHub, Jira, Bitbucket, GitLab, Gitea / Forgejo) behind the /work-items/* routes, which routes.go
 // in package main mounts.
 package workitems
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // Work item inbox — the fetching half (docs/log/80 / ADR 0061).
@@ -77,7 +79,7 @@ type workItemOut struct {
 	// decision 4).
 	Type string `json:"type"`
 	// LabelColors maps a label name to the tracker's own colour as lowercase "rrggbb". Only
-	// GitHub has label colours; a label missing here is drawn in a colour derived from its
+	// GitHub's and Gitea's lists carry label colours; a label missing here is drawn in a colour derived from its
 	// name. Never nil, so it marshals to {} rather than null.
 	LabelColors map[string]string `json:"labelColors"`
 	Repo        string            `json:"repo"`
@@ -180,6 +182,10 @@ func HandleWorkItemsFetch(w http.ResponseWriter, r *http.Request) {
 
 // fetchWorkItems resolves every query, then enriches the Bitbucket rows once over all of them:
 // the status budget, the rate-limit stop and the deadline are per refresh, not per query.
+//
+// The GitLab and Gitea / Forgejo queries run at once: a member's own server is often behind a VPN,
+// and several queries of one that does not answer would otherwise add up past the Control Plane's
+// deadline, which blanks every other provider's rows too.
 func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, []workItemErrOut, []workItemTruncOut) {
 	started := time.Now()
 	seq := bitbucketNextRefresh()
@@ -187,8 +193,26 @@ func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, 
 	items := []workItemOut{}
 	errs := []workItemErrOut{}
 	truncs := []workItemTruncOut{}
-	for _, q := range queries {
-		rows, total, err := fetchWorkItemQuery(s, q, &listLimited)
+	forge := make([]chan workItemQueryResult, len(queries))
+	for i, q := range queries {
+		if session.IsForgeLinkProvider(strings.TrimSpace(q.Provider)) {
+			forge[i] = make(chan workItemQueryResult, 1)
+			go func() {
+				rows, total, err := fetchWorkItemQuery(s, q, nil)
+				forge[i] <- workItemQueryResult{rows, total, err}
+			}()
+		}
+	}
+	for i, q := range queries {
+		var rows []workItemOut
+		var total int
+		var err error
+		if forge[i] != nil {
+			r := <-forge[i]
+			rows, total, err = r.rows, r.total, r.err
+		} else {
+			rows, total, err = fetchWorkItemQuery(s, q, &listLimited)
+		}
 		if err != nil {
 			errs = append(errs, workItemErrOut{QueryID: q.ID, Message: err.Error()})
 			continue
@@ -200,6 +224,12 @@ func fetchWorkItems(s *secrets.Data, queries []workItemQueryIn) ([]workItemOut, 
 	}
 	bitbucketEnrichItems(s, items, started, seq, listLimited)
 	return items, errs, truncs
+}
+
+type workItemQueryResult struct {
+	rows  []workItemOut
+	total int
+	err   error
 }
 
 // workItemFetchCap is the page size asked of the provider a query names.
@@ -249,6 +279,8 @@ func fetchWorkItemQuery(s *secrets.Data, q workItemQueryIn, bitbucketListLimited
 		// (OAuth and an API token), and "connected" is defined nowhere else.
 		rows, err := bitbucketSearchWorkItems(s, q.ID, query, bitbucketListLimited)
 		return rows, 0, err
+	case session.LinkGitLab, session.LinkGitea:
+		return forgeListWorkItems(context.Background(), strings.TrimSpace(q.Provider), q.ID, query)
 	default:
 		return nil, 0, fmt.Errorf("unsupported provider: %s", q.Provider)
 	}

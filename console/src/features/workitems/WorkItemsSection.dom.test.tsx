@@ -17,6 +17,7 @@ const workItemList = vi.fn();
 const workItemRefresh = vi.fn();
 const workItemQueryCreate = vi.fn();
 const bitbucketRepoList = vi.fn();
+const forgeRepoList = vi.fn();
 const workItemDetail = vi.fn();
 const workItemSearch = vi.fn();
 const workItemMerge = vi.fn();
@@ -32,6 +33,7 @@ vi.mock("./api.ts", () => ({
   workItemSessionCreate: vi.fn(),
   workItemSessionDelete: vi.fn(),
   bitbucketRepoList: (...a: unknown[]) => bitbucketRepoList(...a),
+  forgeRepoList: (...a: unknown[]) => forgeRepoList(...a),
 }));
 
 // The session side (#1108): the archived shelf and restore go through the plain client, and
@@ -153,6 +155,8 @@ beforeEach(() => {
   workItemQueryCreate.mockResolvedValue({ id: "new" });
   bitbucketRepoList.mockReset();
   bitbucketRepoList.mockResolvedValue({ repos: [] });
+  forgeRepoList.mockReset();
+  forgeRepoList.mockResolvedValue({ repos: [] });
   workItemDetail.mockReset();
   workItemDetail.mockResolvedValue({ error: { code: "workspace_stopped" } });
   useWorkItemStore.getState().reset();
@@ -940,19 +944,19 @@ describe("WorkItemsSection", () => {
     return document.querySelector(".wi-qmodal")!;
   };
 
-  it("renders the source as three buttons, not a select (nothing to collapse, and options were unreadable in the dark theme)", async () => {
+  it("renders the source as buttons, not a select (nothing to collapse, and options were unreadable in the dark theme)", async () => {
     workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
     await render();
     const modal = await openQueries();
 
     const segs = [...modal.querySelectorAll<HTMLButtonElement>(".wi-qform .ui-seg .seg-btn")];
-    expect(segs.map((b) => b.textContent)).toEqual(["GitHub", "Jira", "Bitbucket"]);
-    expect(segs.map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
+    expect(segs.map((b) => b.textContent)).toEqual(["GitHub", "Jira", "Bitbucket", "GitLab", "Gitea / Forgejo"]);
+    expect(segs.map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false", "false"]);
     // The only select left is the default working copy; the source select is gone.
     expect(modal.querySelectorAll(".wi-qform select").length).toBe(1);
 
     await act(async () => segs[1].click());
-    expect(segs.map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false"]);
+    expect(segs.map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false", "false"]);
     // The field swaps to the pressed source's default query (JQL), so the select's side effect
     // still works.
     const expr = [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
@@ -1109,6 +1113,97 @@ describe("WorkItemsSection", () => {
     const expr = [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
     expect(expr.placeholder).toContain("workspace/repo");
     expect(modal.textContent).toContain(t("wi.bb_list_failed"));
+  });
+
+  // --- #6297: a GitLab or Gitea / Forgejo query is assembled from the connected servers ---
+
+  const openForge = async (name: string, forges: unknown[] | null) => {
+    workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+    if (forges) clientApi.mockImplementation(async (url: string) => (url === "api/connections" ? { forges } : Promise.reject(new Error(url))));
+    await render();
+    const modal = await openQueries();
+    await act(async () => [...modal.querySelectorAll<HTMLButtonElement>(".wi-qform .ui-seg .seg-btn")].find((b) => b.textContent === name)!.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    return modal;
+  };
+  const server = (kind: string, host: string) => ({ kind, host, base_url: `https://${host}`, connected: true });
+  const preview = (modal: Element) => [...modal.querySelectorAll(".wi-qfield code.wi-qquery")].map((c) => c.textContent);
+  const addButton = (modal: Element) => [...modal.querySelectorAll<HTMLButtonElement>(".wi-qform button")].pop()!;
+
+  it("assembles GitLab queries for the one connected server without asking for it", async () => {
+    const modal = await openForge("GitLab", [server("gitlab", "gitlab.com"), server("gitea", "git.example")]);
+    expect(preview(modal)).toEqual(["gitlab.com issues?scope=assigned_to_me", "gitlab.com merge_requests?scope=all&reviewer_username=@me"]);
+    // Neither a server to choose nor a working copy: no session starts from a forge's item.
+    expect(modal.querySelectorAll(".wi-qform select").length).toBe(0);
+    expect(forgeRepoList).not.toHaveBeenCalled();
+    await act(async () => addButton(modal).click());
+    expect(workItemQueryCreate.mock.calls.map((c) => c[0])).toEqual([
+      expect.objectContaining({ provider: "gitlab", query: "gitlab.com issues?scope=assigned_to_me", repoHint: "" }),
+      expect.objectContaining({ provider: "gitlab", query: "gitlab.com merge_requests?scope=all&reviewer_username=@me", repoHint: "" }),
+    ]);
+  });
+
+  it("asks for the server and the repository a Gitea query needs, and adds nothing until both are there", async () => {
+    forgeRepoList.mockImplementation(async (h: string) => ({ repos: [{ full_name: h === "a.example" ? "acme/a" : "acme/b" }] }));
+    const modal = await openForge("Gitea / Forgejo", [server("gitea", "a.example"), server("gitea", "b.example:3000"), server("gitlab", "gitlab.com")]);
+    const selects = () => [...modal.querySelectorAll<HTMLSelectElement>(".wi-qform select")];
+    expect([...selects()[0].options].map((o) => o.value)).toEqual(["", "a.example", "b.example:3000"]);
+    expect(addButton(modal).disabled).toBe(true);
+    await act(async () => selectInto(selects()[0], "a.example"));
+    expect(preview(modal)).toEqual(["a.example issues?assigned=true", "a.example pulls?review_requested=true"]);
+
+    const checks = [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')];
+    await act(async () => checks[4].click()); // the repository's pull requests
+    expect(preview(modal)).toEqual([]);
+    expect(addButton(modal).disabled).toBe(true);
+    await act(async () => selectInto(selects()[1], "acme/a"));
+    expect(preview(modal)).toContain("a.example/acme/a pulls");
+
+    // Another server's repository is not this one's: the pick does not follow the server.
+    await act(async () => selectInto(selects()[0], "b.example:3000"));
+    expect([...selects()[1].options].map((o) => o.value)).toEqual(["", "acme/b"]);
+    expect(preview(modal)).toEqual([]);
+  });
+
+  it("falls back to free text when no server can be listed, and says why", async () => {
+    const modal = await openForge("GitLab", null);
+    expect(modal.querySelectorAll(".wi-qchecks").length).toBe(0);
+    const expr = [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
+    expect(expr.placeholder).toBe("gitlab.com issues?scope=assigned_to_me");
+    expect(modal.textContent).toContain(t("wi.forge_none", { name: "GitLab" }));
+    await act(async () => typeInto(expr, "gitlab.com issues?scope=all&labels=bug"));
+    await act(async () => addButton(modal).click());
+    expect(workItemQueryCreate).toHaveBeenCalledWith(expect.objectContaining({ provider: "gitlab", query: "gitlab.com issues?scope=all&labels=bug" }));
+  });
+
+  it("starts a hand-written forge query from the assembled one, and goes back", async () => {
+    const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+    const press = (label: string) => act(async () => [...modal.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click());
+    await press(t("wi.bb_write_own"));
+    expect([...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!.value).toBe("gitlab.com issues?scope=assigned_to_me");
+    expect(modal.textContent).not.toContain(t("wi.forge_none", { name: "GitLab" }));
+    await press(t("wi.bb_pick_list"));
+    expect(modal.querySelectorAll(".wi-qchecks").length).toBe(1);
+  });
+
+  // A cached forge issue is read live, which a GitHub one is not, and its panel starts no session.
+  it("lists a forge's rows by their short key and reads one live when it is opened", async () => {
+    const issue = { provider: "gitlab", key: "gitlab.com/grp/sub/web#7", url: "https://gitlab.com/grp/sub/web/-/issues/7", repo: "gitlab.com/grp/sub/web" };
+    const mr = { id: "2", provider: "gitlab", kind: "pr", key: "gitlab.com/grp/sub/web!8", url: "https://gitlab.com/grp/sub/web/-/merge_requests/8", repo: "gitlab.com/grp/sub/web" };
+    workItemList.mockResolvedValue({ items: [item(issue), item(mr)], queries: [query], sessions: [], fetchedAt: "", running: true });
+    workItemDetail.mockResolvedValue({ ...issue, kind: "issue", title: "live title", state: "open", labels: [], labelColors: {} });
+    await render();
+    expect([...host.querySelectorAll(".wi-key")].map((k) => k.textContent).sort()).toEqual(["!8", "#7"]);
+    const at = [...host.querySelectorAll(".wi-key")].findIndex((k) => k.textContent === "#7");
+    expect(host.querySelectorAll(".wi-row")[at].getAttribute("aria-label")).toContain(t("wi.state_open"));
+    await openRow(at);
+    expect(workItemDetail).toHaveBeenCalledWith({ provider: "gitlab", key: issue.key, kind: "issue" });
+    const panel = document.querySelector(".wi-dmodal")!;
+    expect(panel.querySelector(".wi-dtitle")?.textContent).toBe("live title");
+    expect(panel.textContent).toContain(t("wi.detail_live_fresh_ref", { name: "GitLab" }));
+    expect(panel.querySelector(".wi-dstart")).toBeNull();
   });
 });
 

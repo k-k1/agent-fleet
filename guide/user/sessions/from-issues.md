@@ -27,9 +27,9 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 |---|---|
 | Count beside the heading | Number of open/unfinished items; the line underneath shows the last fetch timestamp. |
 | Dot and bold title | Indicates updates or new comments since you last viewed the item; `"N updated"` appears below the heading. |
-| CI and conflict marks | For open GitHub and Bitbucket pull requests, shows CI state (failed, running, passed) and base conflicts as of the last read (list refresh, opening PR detail, or a watch read). Bitbucket fetches at most the 10 most recently updated PRs per refresh, so some rows may show no mark until a later refresh. Independent of whether you have opened the item, PRs whose CI has not been read never display a passing mark (nothing is drawn), an incomplete CI read never overwrites a known result, and any confirmed failure is always shown. |
+| CI and conflict marks | For open GitHub and Bitbucket pull requests, shows CI state (failed, running, passed) and base conflicts as of the last read (list refresh, opening PR detail, or a watch read). Bitbucket fetches at most the 10 most recently updated PRs per refresh, so some rows may show no mark until a later refresh. GitLab and Gitea / Forgejo rows carry neither mark; open the detail to see them. Independent of whether you have opened the item, PRs whose CI has not been read never display a passing mark (nothing is drawn), an incomplete CI read never overwrites a known result, and any confirmed failure is always shown. |
 | State marks | Jira rows show both the work-type icon and a separate workflow-state mark. GitHub issues show **In progress** or **In review** when set, otherwise open or closed. Done items have dimmed titles. |
-| Comment count | Displayed on GitHub and Bitbucket rows. |
+| Comment count | Displayed on every row except Jira's. |
 | 🔗 | Opens the item in the original tracker in a new tab. |
 | Round badge | Indicates another session is already working on this item; click it to open that session and avoid duplicate work. |
 
@@ -37,6 +37,7 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 - Relative update timestamps appear only on rows unchanged for 24 hours or longer.
 - Seen state is stored per browser; opening an item's detail marks it as read, and items appearing for the first time carry no unread dot.
 - All matching rows are listed; scroll the left pane for long lists.
+- GitLab and Gitea / Forgejo rows have no **"Start this ticket"** and no **"Add to auto-run"** in their detail.
 
 ### Search within the list
 
@@ -44,7 +45,7 @@ When more than 10 rows are listed, a **"Find in this list"** box appears to filt
 
 - Separate required terms with half-width or full-width spaces. For example, `login 日本語 -draft` requires both positive terms and excludes matches for `draft` from the list.
 - Clear the filter with `×` or `Escape`.
-- When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running).
+- When no rows match or a query only fetched a subset of results, click **"Search the tracker for “‹query›”"** to query the tracker directly (available only while the workspace is running). GitLab and Gitea / Forgejo queries are skipped there.
 
 ### When it refreshes
 
@@ -104,7 +105,7 @@ Once work has started, **"Comment the work back"** appears in the detail view.
 - The draft prefills only the branch name and changed files; no summary is generated, so describe your work before posting.
 - Press **"Post"** to publish the comment directly to the ticket.
 - On Bitbucket pull requests, this section appears only when the connection is confirmed to have the `pullrequest:write` scope ([Bitbucket scopes](../integrations/bitbucket-cli.md#scopes)).
-- It also appears in the detail of a GitLab or Gitea / Forgejo item linked to a session, when the connection's token may comment ([Merge requests on session rows](../code/connect-git.md#merge-requests-on-session-rows)).
+- It also appears in the detail of a GitLab or Gitea / Forgejo item that a session is linked to, when the connection's token may comment ([Merge requests on session rows](../code/connect-git.md#merge-requests-on-session-rows)).
 
 ## How sessions and tickets are linked
 
@@ -160,7 +161,7 @@ Opening a GitHub or Bitbucket pull request's detail fetches fresh status on dema
 
 ### Merge
 
-GitHub and Bitbucket pull requests that the connection has permission to merge display a **"Merge"** button. So do GitLab merge requests and Gitea / Forgejo pull requests linked to a session, opened from its row.
+GitHub and Bitbucket pull requests that the connection has permission to merge display a **"Merge"** button. So do GitLab merge requests and Gitea / Forgejo pull requests, opened from the list or from a session's row.
 
 1. Press **"Merge"** to open a confirmation dialog showing the PR, `base ← head`, and available merge methods.
 2. Select a merge method allowed by the repository. GitHub preselects the first available among merge commit, squash, and rebase; Bitbucket preselects the destination branch's default strategy (or the first allowed strategy if the default is disallowed). Gitea / Forgejo preselects the repository's default style.

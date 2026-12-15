@@ -80,7 +80,7 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 | GitLab | `read_api`, `read_repository`, `write_repository` |
 | Gitea / Forgejo | `read:user`, `write:repository` |
 
-On Gitea / Forgejo, also give the token `read:issue` if agents will link issues to sessions: without it an issue's detail cannot be read (pull requests can). A token's scopes cannot be changed later: create a new one with it and connect again.
+On Gitea / Forgejo, also give the token `read:issue` if you want to list issues or pull requests in the **Issue tracker** view, or if agents will link issues to sessions. Without it neither can be listed, and an issue's detail cannot be read (a pull request's can). A token's scopes cannot be changed later: create a new one with it and connect again.
 
 - The token is checked against the server before it is saved. The account name and email come from the server and are used as the default commit identity.
 - Only `https://` URLs are accepted. Git over SSH is not set up by this connection.
@@ -95,7 +95,7 @@ A session working on a repository of a connected server shows the merge request 
 - An agent can link its session to an issue or merge request of a connected server with the `link_work_item` af tool: `<host>/<path>#N` for an issue (and a Gitea / Forgejo pull request), `<host>/<path>!N` for a GitLab merge request, or `#N` / `!N` in the session's own repository. The item shows on the session row; clicking it opens its detail with the title and state read from the server, and a link to its page. Starting a session from such an item is not available.
 - From that detail you can also [comment the work back](../sessions/from-issues.md#report-the-work-back) when a session is linked to the item. This needs a wider token: `api` on GitLab, `write:issue` on Gitea / Forgejo. Without it **"Comment the work back"** does not appear. Create a token with the scope and connect again. On GitLab a line that starts with a quick action, such as `/close`, is posted as text and does nothing; inside a code block it shows a backslash in front.
 - A merge request or pull request can also be [merged](../sessions/from-issues.md#merge) from that detail. On GitLab this needs a token with `api`; on Gitea / Forgejo the connection's `write:repository` is enough.
-- The **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) is GitHub, Bitbucket and Jira only for now.
+- The **Issue tracker** view lists a connected server's issues and merge or pull requests once you save a query for it ([Connect an issue tracker](../integrations/issue-tracker.md#choose-what-the-list-shows)).
 - A linked merge request's state is read when you open its detail, not kept on the row, so it does not count toward the "all merged" offer.
 
 ### A server with its own certificate
