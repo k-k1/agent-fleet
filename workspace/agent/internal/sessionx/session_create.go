@@ -266,6 +266,11 @@ func (c *createRun) validateOptions() bool {
 			"this agent kind cannot surface tool approvals to the Console; skip_permissions must stay true")
 		return false
 	}
+	if c.req.QueueDelivery != nil && hasForgePage(c.req.WorkItem) &&
+		(c.req.Space != nil || strings.TrimSpace(c.req.Dir) == "" || strings.TrimSpace(c.req.RemoteURL) != "") {
+		refuseOrigin(c.w, errOriginChanged, "")
+		return false
+	}
 	return c.validateSpace()
 }
 
@@ -701,6 +706,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 		if !filepath.IsAbs(parent) {
 			parent = filepath.Join(homeDir(), parent)
 		}
+		if refuseOrigin(c.w, checkOrigin(parent, c.req.WorkItem), "") {
+			return false
+		}
 		// SVN has no worktree analog (docs/log/41): isolate parallel work by checking out a
 		// different path into its own folder instead. Refuse a worktree launch here with a
 		// clear message rather than letting ensureWorktree fail on the missing .git.
@@ -722,10 +730,17 @@ func (c *createRun) resolveWorkingCopy() bool {
 			afterOriginFetch()
 			return checkOrigin(parent, c.req.WorkItem)
 		}
-		if refuseOrigin(c.w, checkOrigin(parent, c.req.WorkItem), "") {
-			return false
-		}
 		if c.req.UseExisting {
+			fallback := func() {
+				if err = checkOrigin(parent, c.req.WorkItem); err != nil {
+					return
+				}
+				slug := randSlug()
+				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+				if err == nil {
+					left, err = c.checkNewWorktree(dir)
+				}
+			}
 			// "Work on the existing branch": check out req.Branch (local or DWIM-tracked
 			// remote) into the worktree. Reached from the launch dialog's existing-branch mode
 			// and from the SCM branch actions, as well as from a name collision.
@@ -741,8 +756,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			if occ != "" {
 				// A queue's derived name was taken by another copy since it was chosen (two
 				// deliveries for one item): a name never fails a delivery.
-				slug := randSlug()
-				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+				fallback()
 			} else {
 				tip, tipOf := "", "" // origin's commit to start at, and the ref it was read from
 				if c.req.BranchFromOrigin {
@@ -796,8 +810,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			if occ == "" {
 				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && c.queueNamed {
-					slug := randSlug()
-					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+					fallback()
 				}
 			}
 		} else {
@@ -1014,12 +1027,20 @@ func (c *createRun) queueDirIsRepository() bool {
 		dir = filepath.Join(homeDir(), dir)
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if hasForgePage(c.req.WorkItem) {
+			refuseOrigin(c.w, errOriginChanged, "")
+			return false
+		}
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
 		return false
 	}
 	switch PlaceOf(dir).Kind {
 	case session.PlaceRepo, session.PlaceWorktree:
 		return true
+	}
+	if hasForgePage(c.req.WorkItem) {
+		refuseOrigin(c.w, errOriginChanged, "")
+		return false
 	}
 	httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
 		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir)

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 )
 
 // Memo is one queued note (docs/log/21), personal scope. Grouped by Repo then Category
@@ -193,15 +195,15 @@ func insertMemo(ctx context.Context, q memoQuerier, m Memo) error {
 	_, err := q.ExecContext(ctx,
 		`INSERT INTO memo(id, membership_id, repo, category, kind, body, ref_path, attachments, position, created_at, sent_at,
 		   state, provenance, producer, producer_origin, release_hash, released_at,
-		   ref_provider, ref_key, ref_url,
+		   ref_provider, ref_key, ref_url, ref_scope,
 		   release_repo, release_category, release_kind, release_body, release_ref_path, release_attachments,
 		   release_ref_provider, release_ref_key, release_ref_url, released_by,
 		   derived_from, source_provenance, tidy_from, tidy_seen_hash, tidy_run_id,
 		   after_ids, release_after_ids, held_reason, chain_id, chain_seq, chain_delivery, start_after, release_start_after, recipe, release_recipe, run_next)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.MembershipID, m.Repo, m.Category, m.Kind, m.Body, m.RefPath, m.Attachments, m.Position, m.CreatedAt, m.SentAt,
 		m.State, m.Provenance, m.Producer, m.ProducerOrigin, m.ReleaseHash, m.ReleasedAt,
-		m.RefProvider, m.RefKey, m.RefURL,
+		m.RefProvider, m.RefKey, m.RefURL, memoref.Scope(m.RefProvider, m.RefKey, m.RefURL),
 		rel[0], rel[1], rel[2], rel[3], rel[4], rel[5], rel[6], rel[7], rel[8], m.ReleasedBy,
 		m.DerivedFrom, m.SourceProvenance, m.TidyFrom, m.TidySeenHash, m.TidyRunID,
 		m.AfterIDs, rel[9], heldReasonOf(m), m.ChainID, m.ChainSeq, m.ChainDelivery, m.StartAfter, rel[10], m.Recipe, rel[11], b2i(m.RunNext))
@@ -257,7 +259,7 @@ func writeMemoRow(ctx context.Context, q memoQuerier, m Memo, withTidy, restore 
 	}
 	args := []any{m.Repo, m.Category, m.Kind, m.Body, m.RefPath, m.Attachments, m.Position, m.SentAt,
 		m.State, m.ReleaseHash, m.ReleasedAt, m.SendToken, m.SendStartedAt,
-		m.RefProvider, m.RefKey, m.RefURL,
+		m.RefProvider, m.RefKey, m.RefURL, memoref.Scope(m.RefProvider, m.RefKey, m.RefURL),
 		rel[0], rel[1], rel[2], rel[3], rel[4], rel[5], rel[6], rel[7], rel[8], m.ReleasedBy,
 		m.AfterIDs, rel[9], heldReasonOf(m), m.StartAfter, rel[10], m.Recipe, rel[11]}
 	args = append(args, tidyArgs...)
@@ -281,7 +283,7 @@ func writeMemoRow(ctx context.Context, q memoQuerier, m Memo, withTidy, restore 
 	res, err := q.ExecContext(ctx,
 		`UPDATE memo SET repo=?, category=?, kind=?, body=?, ref_path=?, attachments=?, position=?, sent_at=?,
 		   state=?, release_hash=?, released_at=?, send_token=?, send_started_at=?,
-		   ref_provider=?, ref_key=?, ref_url=?,
+		   ref_provider=?, ref_key=?, ref_url=?, ref_scope=?,
 		   release_repo=?, release_category=?, release_kind=?, release_body=?, release_ref_path=?, release_attachments=?,
 		   release_ref_provider=?, release_ref_key=?, release_ref_url=?, released_by=?,
 		   after_ids=?, release_after_ids=?, held_reason=?, start_after=?, release_start_after=?, recipe=?, release_recipe=?`+tidyCols+`,

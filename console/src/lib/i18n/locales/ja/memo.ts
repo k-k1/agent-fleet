@@ -171,7 +171,7 @@ export const memo = {
   "memo.recipe_dropped": "このメモを自動実行のカテゴリの外へ移すと、専用の設定は外れます（保存されません）。",
   "memo.recipe_badge_title": "このメモは、カテゴリの設定ではなく専用のエージェント・モデル・effort で実行します: {value}",
   "memo.recipe_route": "経路 {route}",
-  "memo.held_create_refused": "承認待ちに戻しました: このメモの実行の開始をエージェントが拒否しました（{why}）。メモのエージェント・モデルか、カテゴリの設定を直してから、もう一度承認してください。",
+  "memo.held_create_refused": "承認待ちに戻しました。実行を開始できませんでした（{why}）。原因を解消してから、もう一度承認してください。",
   "memo.held_recipe_invalid": "承認待ちに戻しました: このメモに設定したエージェント・モデル・effort では、このカテゴリの今の設定で実行を始められません。設定を直す（または空にしてカテゴリの設定に戻す）と、もう一度承認できます。",
   "memo.d_recipe": "専用の設定: {value}",
   "memo.q_effort": "エフォート",

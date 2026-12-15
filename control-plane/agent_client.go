@@ -376,6 +376,9 @@ func (e agentSessionsEnvelope) reportsQueue() bool { return e.QueueReport == que
 // reports a later one still understands it.
 const queueRefsVersion = 1
 
+// queueForgeRefsVersion checks the working copy's origin against the reference's page.
+const queueForgeRefsVersion = 2
+
 // showsReferences says the Agent that sent this envelope can show a queue item that carries a
 // reference.
 func (e agentSessionsEnvelope) showsReferences() bool { return e.QueueRefs >= queueRefsVersion }

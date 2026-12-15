@@ -4,6 +4,7 @@
 // holds, read at draw time and never stored with the note.
 import type { Memo, MemoReference } from "../../types/memo.ts";
 import type { WorkItem } from "../workitems/read.ts";
+import { forgePageBase, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 
 /** The reference of a note, or null when it has none. Anything the note holds is returned, even a
  *  half-filled one (an older or newer Control Plane): the approval card must never hide what the
@@ -27,8 +28,26 @@ const foldKey = (provider: string, key: string): string =>
 
 /** The cached work item a reference points at, if the cache has it. */
 export function findWorkItem(ref: MemoReference, items: readonly WorkItem[]): WorkItem | undefined {
+  if (isForgeProvider(ref.provider)) {
+    const want = referenceIdentity(ref);
+    return want ? items.find((i) => referenceIdentity(i) === want) : undefined;
+  }
   const want = foldKey(ref.provider, ref.key);
   return items.find((i) => i.provider === ref.provider && foldKey(i.provider, i.key) === want);
+}
+
+/** The identity of an open reference, as the Control Plane's memoRefIdent compares it. */
+export function referenceIdentity(ref: MemoReference | undefined): string {
+  if (!ref?.key) return "";
+  const id = ref.provider + "\x00" + workItemKeyId(ref.provider, ref.key);
+  if (!isForgeProvider(ref.provider)) return id;
+  const base = forgePageBase(ref.provider, ref.key, ref.url);
+  if (!base) return "";
+  const scope = base.replace(/%[0-9a-f]{2}/gi, (s) => {
+    const c = String.fromCharCode(parseInt(s.slice(1), 16));
+    return /^[\w.~-]$/.test(c) ? c : s.toUpperCase();
+  });
+  return id + "\x00" + scope;
 }
 
 /** The provider's mark, the one the work-item section draws for a row: a pull request has its own

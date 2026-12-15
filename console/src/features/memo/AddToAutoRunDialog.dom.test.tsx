@@ -121,6 +121,20 @@ describe("the picker", () => {
     expect(confirmBtn().disabled).toBe(true);
   });
 
+  it("clears a category when its clone drops out of the eligible repositories", async () => {
+    servedCats = [cat("c1", "runs", { queue: true }), cat("c2", "runs", { repo: "other", queue: true })];
+    await open([repo("app"), repo("other")], "app");
+    await choose(sel(t("memo.addrun_category")), "c1");
+    expect(confirmBtn().disabled).toBe(false);
+
+    await open([repo("other")], "other");
+    expect(sel(t("memo.addrun_repo")).value).toBe("other");
+    expect(sel(t("memo.addrun_category")).value).toBe("");
+    expect(confirmBtn().disabled).toBe(true);
+    await press();
+    expect(memoCreate).not.toHaveBeenCalled();
+  });
+
   it("lists the auto-run categories first and marked, the others below, and says an ordinary one is an ordinary note", async () => {
     servedCats = [cat("c1", "plain", { position: 0 }), cat("c2", "runs", { position: 1, queue: true }), cat("c3", "paused-off", { position: 2, queue: true }), cat("c4", "elsewhere", { repo: "web" })];
     servedQueues = { tenantEnabled: true, queues: [queue("c2", true), queue("c3", false)] };

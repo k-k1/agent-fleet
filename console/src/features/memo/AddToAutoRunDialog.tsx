@@ -45,10 +45,14 @@ export function AddToAutoRunDialog({ reference, repos, defaultRepo, onClose }: P
   // False when the organization has not allowed auto-run: the categories are still listed, but
   // nothing in them starts by itself, and the picker is where that has to be said.
   const [tenantOff, setTenantOff] = useState(false);
-  // The repository list can land after the dialog opened; only an unchosen repository follows it.
+  const repoValid = bases.includes(repo);
+  // A forge clone can disappear from the choices if its origin changes while the picker is open.
   useEffect(() => {
-    if (!repo) setRepo(defaultMemoRepo(repos, defaultRepo));
-  }, [repo, repos, defaultRepo]);
+    if (!repoValid) {
+      setRepo(defaultMemoRepo(repos, defaultRepo));
+      setCategoryId("");
+    }
+  }, [repoValid, repos, defaultRepo]);
 
   useEffect(() => {
     let alive = true;
@@ -79,7 +83,7 @@ export function AddToAutoRunDialog({ reference, repos, defaultRepo, onClose }: P
   const repoLabel = repo || tr("memo.common");
 
   const submit = async () => {
-    if (!chosen || busy) return;
+    if (!chosen || busy || !repoValid || !reference.url) return;
     setBusy(true);
     const typed = note.trim() !== "";
     try {
@@ -118,7 +122,7 @@ export function AddToAutoRunDialog({ reference, repos, defaultRepo, onClose }: P
       confirmLabel={tr("memo.addrun_confirm")}
       danger={false}
       busy={busy}
-      confirmDisabled={!chosen || !reference.url}
+      confirmDisabled={!chosen || !repoValid || !reference.url}
       onConfirm={() => void submit()}
       onCancel={onClose}
     >

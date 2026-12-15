@@ -464,6 +464,9 @@ export function WorkItemDetailModal({
   const repos = useMemo(() => (forge ? reposOfForgeItem(item, allRepos) : allRepos), [forge, item, allRepos]);
   const bases = useMemo(() => repos.filter((r) => !r.worktree), [repos]);
   const canStart = !forge || bases.length > 0;
+  // A queue belongs to a base clone. Keep the page that was matched to those clones even
+  // when the live read could not confirm the item's current server.
+  const memoPage = forge ? workItemPageURL(item.provider, item.key, item.url) : pageUrl;
   // Default repository as resolved by the caller (resolveLaunchRepo). A worktree as the default
   // resolves to its parent; where to launch is chosen on the row below. Nothing resolved stays
   // unselected: falling back to the first repository looked like a decision and sent sessions to
@@ -1144,7 +1147,7 @@ export function WorkItemDetailModal({
             {mergeSlot.note.text}
           </span>
         )}
-        {!forge && (
+        {canStart && (!forge || !!memoPage) && (
           <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
             <Icon name="add" />
             {tr("memo.addrun_action")}
@@ -1193,9 +1196,9 @@ export function WorkItemDetailModal({
           </Button>
         )}
       </footer>
-      {addRun && (
+      {addRun && canStart && (!forge || !!memoPage) && (
         <AddToAutoRunDialog
-          reference={{ provider: item.provider, key: item.key, url: pageUrl }}
+          reference={{ provider: item.provider, key: item.key, url: memoPage }}
           repos={repos}
           defaultRepo={defaultRepo}
           onClose={() => setAddRun(false)}

@@ -1150,8 +1150,8 @@ func TestMemoDispatchHeldRefusalsKeepTheBackoffInSight(t *testing.T) {
 	})
 }
 
-// Only a 400 about the recipe is kept as a refusal; any other answer takes the plain not-sent path.
-func TestRecipeCreateRefusal(t *testing.T) {
+// Recipe and origin errors are kept as refusals. Other errors take the plain not-sent path.
+func TestQueueCreateRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		status     int
 		body, code string
@@ -1164,14 +1164,16 @@ func TestRecipeCreateRefusal(t *testing.T) {
 		{400, `not json`, ""},
 		{404, `{"error":{"code":"space_not_found","message":"m"}}`, ""},
 		{409, `{"error":{"code":"spawn_budget","message":"m"}}`, ""},
+		{409, `{"error":{"code":"origin_changed","message":"m"}}`, "origin_changed"},
+		{409, `{"error":{"code":"origin_rewritten","message":"m"}}`, "origin_rewritten"},
 		{503, `{"error":{"code":"memory_pressure","message":"m"}}`, ""},
 	} {
-		got := recipeCreateRefusal(tc.status, []byte(tc.body))
+		got := queueCreateRefusal(tc.status, []byte(tc.body))
 		if (got == nil) != (tc.code == "") || (got != nil && got.Code != tc.code) {
 			t.Errorf("%d %s: %+v", tc.status, tc.body, got)
 		}
 	}
-	long := recipeCreateRefusal(400, []byte(`{"error":{"code":"bad_model","message":"`+strings.Repeat("x", 1000)+`"}}`))
+	long := queueCreateRefusal(400, []byte(`{"error":{"code":"bad_model","message":"`+strings.Repeat("x", 1000)+`"}}`))
 	if n := len([]rune(long.Message)); n > memoRefusalMessageMax {
 		t.Errorf("message not clipped: %d runes", n)
 	}

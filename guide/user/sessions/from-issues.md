@@ -37,7 +37,7 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 - Relative update timestamps appear only on rows unchanged for 24 hours or longer.
 - Seen state is stored per browser; opening an item's detail marks it as read, and items appearing for the first time carry no unread dot.
 - All matching rows are listed; scroll the left pane for long lists.
-- The detail of a GitLab or Gitea / Forgejo row has no **"Add to auto-run"**, and shows **"Start this ticket"** only when its repository is cloned in the workspace ([Items from GitLab, Gitea or Forgejo](#items-from-gitlab-gitea-or-forgejo)).
+- The detail of a GitLab or Gitea / Forgejo row offers **"Start this ticket"** and **"Add to auto-run"** when its repository is cloned in the workspace. See [Items from GitLab, Gitea or Forgejo](#items-from-gitlab-gitea-or-forgejo).
 
 ### Search within the list
 

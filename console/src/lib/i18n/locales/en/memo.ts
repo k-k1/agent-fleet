@@ -173,7 +173,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.recipe_dropped": "Moving this memo out of the auto-run categories drops its own setting; it is not saved.",
   "memo.recipe_badge_title": "This memo runs with its own agent, model or effort instead of the category setting: {value}",
   "memo.recipe_route": "route {route}",
-  "memo.held_create_refused": "Back for your approval: the Agent refused to start a run for this memo ({why}). Change the memo's agent or model, or the category's settings, then approve it again.",
+  "memo.held_create_refused": "Back for your approval: the run could not start ({why}). Fix the cause, then approve the memo again.",
   "memo.held_recipe_invalid": "Back for your approval: the agent, model or effort set on this memo cannot start a run under this category's current settings. Change it (or clear it to use the category setting), then approve it again.",
   "memo.d_recipe": "Own setting: {value}",
   "memo.q_effort": "Effort",

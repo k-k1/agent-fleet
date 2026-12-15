@@ -990,14 +990,9 @@ func memoRefInvalid(format string, a ...any) *apiError {
 	return &apiError{http.StatusBadRequest, errCodeMemoRefInvalid, fmt.Sprintf(format, a...)}
 }
 
-// memoRefProviders are the providers a message can refer to. Narrower than workItemProviders: a
-// GitLab or Gitea / Forgejo key carries its host, which memoref's keys and a launch from a
-// reference do not.
-var memoRefProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true}
-
-// memoRefNormalize is memoref.Normalize against memoRefProviders.
+// memoRefNormalize is memoref.Normalize against workItemProviders.
 func memoRefNormalize(in memoRefWire) (memoRefWire, *apiError) {
-	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return memoRefProviders[p] })
+	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return workItemProviders[p] })
 	if err != nil {
 		return memoRefWire{}, memoRefInvalid("%s", err.Error())
 	}
@@ -1035,8 +1030,14 @@ func memoOpenRefIn(rows []store.Memo, m store.Memo) (store.Memo, bool) {
 	return store.Memo{}, false
 }
 
-// memoRefIdent is what two messages of one queue are compared by (memoref.Ident).
-func memoRefIdent(m store.Memo) string { return memoref.Ident(m.RefProvider, m.RefKey) }
+// memoRefIdent is what two messages of one queue are compared by (idx_memo_open_ref).
+func memoRefIdent(m store.Memo) string {
+	id := memoref.Ident(m.RefProvider, m.RefKey)
+	if scope := memoref.Scope(m.RefProvider, m.RefKey, m.RefURL); scope != "" {
+		id += "\x00" + scope
+	}
+	return id
+}
 
 func memoRefDuplicate(existing store.Memo) *apiError {
 	return &apiError{http.StatusConflict, errCodeMemoRefDuplicate,

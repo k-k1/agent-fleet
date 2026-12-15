@@ -99,6 +99,7 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 3. Choose **"Repository"** and **"Category"**, optionally enter **"Your note (optional)"**, and click **"Add"**.
 
 - **Repository** defaults to the repo used when launching from that item (parent repository for worktrees), or empty if unknown.
+- GitLab and Gitea / Forgejo items offer only clones of the item's repository on its own server. If the origin no longer matches when the memo runs, it goes back to **Waiting for approval** with the reason.
 - Auto-run categories appear first (**Auto-run** / **Auto-run off**), followed by ordinary categories (where links save as regular memos).
 - Item body text is **not** copied; only the key, URL, and your optional note are stored.
 - Because you added it, the memo starts in **Waiting to run** without approval.
@@ -113,7 +114,8 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 
 #### What the session receives
 
-- The session receives the memo text along with the item key and URL; it reads the item via `gh`, `jira`, or `bkt`.
+- The session receives the memo text, item key, and URL. It reads the item via `gh`, `jira`, `bkt`, `glab` (GitLab), or `tea` (Gitea / Forgejo).
+- Each memo linked to a GitLab or Gitea / Forgejo item starts its own run, even in a category that batches memos.
 - A run is linked to a work item only when it receives **exactly one** linked memo (0 or 2+ leave it unlinked).
 - When a run is linked to a single work item and "**Run each time in a new worktree**" is on, the branch follows the repository's [branch naming rules](../sessions/from-issues.md#branch-names) (default `feature/<number>`), reusing an existing branch of that name or falling back to a temporary branch if checked out elsewhere or unnamed.
 

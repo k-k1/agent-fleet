@@ -9,6 +9,7 @@
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import type { Memo, MemoCategory } from "../../types/memo.ts";
 import { recipeKey } from "./queues.ts";
+import { referenceIdentity } from "./reference.ts";
 
 // The Control Plane's bounds (control-plane/internal/memotidy). One place here, as there.
 export const TIDY_LIMITS = {
@@ -296,7 +297,7 @@ export interface Review {
   kept: Memo[];
 }
 
-const refIdent = (m: Memo): string => (m.reference?.key ? m.reference.provider + "\x00" + m.reference.key.toLowerCase() : "");
+const refIdent = (m: Memo): string => referenceIdentity(m.reference);
 
 /** The work items the destination's open notes (waiting, approval-pending or taken by a run) point at. */
 function openRefsIn(all: readonly Memo[], dest: TidyDest): Set<string> {
