@@ -15,6 +15,56 @@ const HOSTED: Record<string, { provider: string; re: RegExp }> = {
 // The Agent's own key shape (jiraKeyRe, workitems_detail.go): a one-letter project is a key too.
 const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[1-9]\d{0,9}$/;
 
+/** One path segment, the set gitx.ValidForgeBasePath accepts for a forge's base path: URL path
+ * characters and percent-escapes, never an encoded slash, backslash or dot, which a server may
+ * decode into another path than the one checked. */
+export const FORGE_SEG = String.raw`(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+`;
+const FORGE_BASE = new RegExp(String.raw`^(?:\/${FORGE_SEG})*$`);
+// A forge item's key, as the Agent writes it (session.ParseForgeLinkKey): <host>/<path>#N, or
+// <host>/<path>!N for a GitLab merge request.
+const FORGE_KEY = /^([a-z0-9.-]+(?::\d{1,5})?)\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)([#!])([1-9]\d{0,9})$/;
+
+/** Whether provider is a self-hosted forge, whose keys carry their host. */
+export function isForgeProvider(provider: string): boolean {
+  return provider === "gitlab" || provider === "gitea";
+}
+
+/** The page of a GitLab or Gitea / Forgejo item, "" when url is not that item's page. Such a forge
+ * is on a host of the member's own, so no host list can vet it; the Agent builds the page from the
+ * connection's base URL. What passes is an https URL with no userinfo on the key's own host whose
+ * path is any base path followed by exactly the key's repository and the item's place in it
+ * (GitLab …/-/issues/N or …/-/merge_requests/N, Gitea …/issues/N or …/pulls/N), rebuilt from its
+ * parts so a query or a fragment never rides along. */
+export function forgeItemPageURL(provider: string, key: string, url: string): string {
+  const k = FORGE_KEY.exec(key);
+  if (!k || !isForgeProvider(provider)) return "";
+  const [, host, repo, mark, n] = k;
+  if (mark === "!" && provider !== "gitlab") return "";
+  if (repo.split("/").some((seg) => seg === "." || seg === "..")) return "";
+  // Refused before URL resolves them: it turns an encoded dot segment or a backslash into a path
+  // of its own, and removes plain dot segments, either of which would pass the check below as
+  // another page than the one the Agent sent.
+  if (/%2[ef]|%5c|\\/i.test(url)) return "";
+  if (/\/\.\.?(?:\/|$)/.test(url.split(/[?#]/, 1)[0])) return "";
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.host !== host) return "";
+  const tails =
+    provider === "gitlab"
+      ? [mark === "!" ? `/${repo}/-/merge_requests/${n}` : `/${repo}/-/issues/${n}`]
+      : [`/${repo}/issues/${n}`, `/${repo}/pulls/${n}`];
+  for (const tail of tails) {
+    if (u.pathname.endsWith(tail) && FORGE_BASE.test(u.pathname.slice(0, -tail.length))) {
+      return `https://${u.host}${u.pathname}`;
+    }
+  }
+  return "";
+}
+
 /** The URL a cached work item may link to, rebuilt from its parts so a query or a fragment never
  * rides along; "" when the URL does not name this item. GitHub and Bitbucket: the item's own page
  * on github.com / bitbucket.org, the repository compared case-blind as both hosts do. Jira: the
@@ -22,6 +72,7 @@ const JIRA_KEY = /^[A-Z][A-Z0-9_]*-[1-9]\d{0,9}$/;
  * member's Jira site only through these rows, and the Agent builds them from the connection's
  * site (workspace/agent/internal/workitems/workitems_jira_search.go). */
 export function workItemPageURL(provider: string, key: string, url: string): string {
+  if (isForgeProvider(provider)) return forgeItemPageURL(provider, key, url);
   let u: URL;
   try {
     u = new URL(url);

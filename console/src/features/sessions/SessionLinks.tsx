@@ -11,6 +11,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { PortOpen } from "../preview/PortOpen.tsx";
 import { openWorkItemRef } from "../workitems/openUrl.ts";
+import { forgeItemPageURL, isForgeProvider } from "../workitems/pageUrl.ts";
 import {
   CHECK_ICON,
   LINK_ROLE_ICON,
@@ -27,6 +28,7 @@ import {
   rowPorts,
   rowPRURL,
   rowWorkLinks,
+  workLinkLabel,
 } from "./sessionLinks.ts";
 import type { Session, SessionWorkLink } from "../../types/session.ts";
 
@@ -141,10 +143,13 @@ export function SessionLinks({ s, running, onTidy }: { s: Session; running: bool
 }
 
 /** One linked item. The row of the inbox cache is looked up at click time, as the mirror's ticket
- * links do: an item that is not cached opens as a reference stand-in. */
+ * links do: an item that is not cached opens as a reference stand-in. A forge item is never cached
+ * and the Console cannot construct its page (the forge's base URL is the connection's), so the
+ * stand-in carries the page the Agent recorded, once it is shown to be that item's. */
 function WorkLinkChip({ link }: { link: SessionWorkLink }) {
   const tr = useT();
-  const open = () => openWorkItemRef({ provider: link.provider, key: link.key });
+  const page = isForgeProvider(link.provider) ? forgeItemPageURL(link.provider, link.key, link.url || "") : "";
+  const open = () => openWorkItemRef({ provider: link.provider, key: link.key }, page);
   const role = knownRole(link.role);
   // A finished pull request draws its state, not the role it was worked in: the role is over.
   const prState = linkPRState(link);
@@ -162,7 +167,7 @@ function WorkLinkChip({ link }: { link: SessionWorkLink }) {
       onClick={open}
     >
       <Icon name={done && prState ? PR_ICON[prState] : role ? LINK_ROLE_ICON[role] : "link"} />
-      {link.key}
+      {workLinkLabel(link)}
     </button>
   );
 }

@@ -10,10 +10,16 @@ import type { ApiError } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { workItemPageURL } from "./pageUrl.ts";
+import { isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
-export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
+export const PROVIDER_NAMES: Record<string, string> = {
+  github: "GitHub",
+  bitbucket: "Bitbucket",
+  jira: "Jira",
+  gitlab: "GitLab",
+  gitea: "Gitea / Forgejo",
+};
 
 export interface WorkItem {
   id: string;
@@ -493,11 +499,15 @@ export function readWorkItemSearch(res: unknown): { result: WorkItemSearchResult
 /** Which rows get a live read: pull requests on the two providers that have one. A Jira key has
  * no pull request behind it, and an issue's cached row already says everything the panel shows.
  *
- * `reference` is a stand-in for an item that is not in the inbox (#1697, #1661): all three
- * providers answer a single-item read for it, and only GitHub needs the Agent to work out the kind
- * (a bare `#N` is an issue or a pull request; a Jira key is an issue, a Bitbucket number a PR). */
+ * `reference` is a stand-in for an item that is not in the inbox (#1697, #1661): every provider
+ * answers a single-item read for it, and only GitHub and Gitea need the Agent to work out the kind
+ * (a `#N` there is an issue or a pull request; a Jira key is an issue, a Bitbucket number a PR, and
+ * GitLab writes a merge request `!N`). A GitLab or Gitea / Forgejo item is only ever a reference:
+ * the inbox holds none (#6296). */
 export function canReadLive(item: { kind: string; provider: string }, reference = false): boolean {
-  if (reference) return item.provider === "github" || item.provider === "bitbucket" || item.provider === "jira";
+  if (reference) {
+    return item.provider === "github" || item.provider === "bitbucket" || item.provider === "jira" || isForgeProvider(item.provider);
+  }
   return item.kind === "pr" && (item.provider === "github" || item.provider === "bitbucket");
 }
 
@@ -510,6 +520,8 @@ export function detailStateLabel(d: Pick<WorkItemDetail, "kind" | "state" | "mer
     if (d.draft) return t("wi.detail_merge_draft_short");
     return stateLabel(d.state);
   }
+  // Neither forge records why an issue closed.
+  if (d.state === "done" && isForgeProvider(d.provider)) return t("wi.state_closed");
   // Jira has no close reason, so "done" must not be dressed up as "completed".
   if (d.state === "done" && d.provider !== "jira") {
     return d.stateReason === "not_planned" ? t("wi.state_closed_not_planned") : t("wi.state_closed_completed");
@@ -952,6 +964,8 @@ export function workItemLaunchBranch(o: { useExisting?: boolean; base: string; n
  * would always be refused once pressed (#2709). */
 export function canComment(item: WorkItem): boolean {
   if (item.provider === "bitbucket") return item.canComment === true;
+  // The Agent posts to neither forge yet (#6297).
+  if (isForgeProvider(item.provider)) return false;
   return true;
 }
 

@@ -1,7 +1,44 @@
 // A cached row's URL is linked only when it is that item's own page.
 import { describe, expect, it } from "vitest";
-import { workItemPageURL } from "./pageUrl.ts";
+import { forgeItemPageURL, workItemPageURL } from "./pageUrl.ts";
 import { promptForItem, readWorkItemDetail, readWorkItems } from "./read.ts";
+
+describe("forgeItemPageURL", () => {
+  it("keeps the page the Agent built for a GitLab or Gitea item, under any base path", () => {
+    expect(workItemPageURL("gitlab", "git.example:8443/grp/sub/proj#3", "https://git.example:8443/gitlab/grp/sub/proj/-/issues/3")).toBe(
+      "https://git.example:8443/gitlab/grp/sub/proj/-/issues/3",
+    );
+    expect(forgeItemPageURL("gitlab", "gitlab.com/grp/proj!12", "https://gitlab.com/grp/proj/-/merge_requests/12?x=1#f")).toBe(
+      "https://gitlab.com/grp/proj/-/merge_requests/12",
+    );
+    expect(forgeItemPageURL("gitea", "gitea.example/o/r#5", "https://gitea.example/o/r/issues/5")).toBe("https://gitea.example/o/r/issues/5");
+    // Gitea's live read names a pull request by its own page.
+    expect(forgeItemPageURL("gitea", "gitea.example/o/r#6", "https://gitea.example/o/r/pulls/6")).toBe("https://gitea.example/o/r/pulls/6");
+  });
+
+  it("refuses a page that is not the key's item", () => {
+    for (const [provider, key, url] of [
+      // another host, another number, another kind of page
+      ["gitlab", "gitlab.com/grp/proj#3", "https://evil.example/grp/proj/-/issues/3"],
+      ["gitlab", "gitlab.com/grp/proj#3", "https://gitlab.com/grp/proj/-/issues/4"],
+      ["gitlab", "gitlab.com/grp/proj#3", "https://gitlab.com/grp/proj/-/merge_requests/3"],
+      ["gitlab", "gitlab.com/grp/proj!3", "https://gitlab.com/grp/proj/-/issues/3"],
+      // a repository that only ends like the key's
+      ["gitlab", "gitlab.com/grp/proj#3", "https://gitlab.com/xgrp/proj/-/issues/3"],
+      ["gitea", "gitea.example/o/r!6", "https://gitea.example/o/r/pulls/6"],
+      ["gitea", "gitea.example/o/r#6", "http://gitea.example/o/r/pulls/6"],
+      ["gitea", "gitea.example/o/r#6", "https://u:p@gitea.example/o/r/pulls/6"],
+      // dot segments and encoded separators resolve to another page than the one checked
+      ["gitea", "gitea.example/o/r#6", "https://gitea.example/x/../o/r/pulls/6"],
+      ["gitea", "gitea.example/o/r#6", "https://gitea.example/x%2f/o/r/pulls/6"],
+      ["gitea", "gitea.example/o/r#6", "https://gitea.example/x\\/o/r/pulls/6"],
+      ["github", "gitea.example/o/r#6", "https://gitea.example/o/r/pulls/6"],
+      ["gitea", "o/r#6", "https://gitea.example/o/r/pulls/6"],
+    ]) {
+      expect(forgeItemPageURL(provider, key, url), `${provider} ${key} ${url}`).toBe("");
+    }
+  });
+});
 
 describe("workItemPageURL", () => {
   it("keeps the item's own page on each tracker", () => {

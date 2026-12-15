@@ -105,7 +105,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { workItemPageURL } from "./pageUrl.ts";
+import { isForgeProvider, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -395,7 +395,11 @@ export function WorkItemDetailModal({
   // A GitHub number names an issue or a pull request alike, and a stand-in cannot tell which —
   // until the live read has answered, after which the answer decides the kind (and with it the
   // review launch flow), exactly as for a cached row.
-  const kindKnown = !reference || item.provider !== "github" || !!live.detail;
+  // Gitea numbers its issues and pull requests from one sequence too.
+  const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
+  // A GitLab or Gitea / Forgejo item is read and linked only (#6296): no session is launched from
+  // one, and nothing is posted to it.
+  const forge = isForgeProvider(item.provider);
   // True from the first render, before the effect has raised `live.busy`, so that no frame draws
   // the layout the answer is about to replace.
   const reading = canReadLive(item, reference) && !live.detail && !live.err && !live.stopped;
@@ -892,7 +896,7 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && pageUrl && (
+        {!neutral && !isPR && !forge && pageUrl && (
           <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
@@ -979,7 +983,7 @@ export function WorkItemDetailModal({
             it conflict, who has approved it — and reviewing it locally is the less common half,
             so it folds away rather than disappearing: a review still needs a working copy, and
             the started ledger under it is what stops two people picking up the same review. */}
-        {neutral ? (
+        {forge ? null : neutral ? (
           // Holds the room the start section will take (the issue layout's, which is the taller
           // one), without committing to its heading, its controls or the PR's folded form.
           <div className="wi-dstart wi-dstart-pending" aria-hidden="true">
@@ -1064,10 +1068,12 @@ export function WorkItemDetailModal({
             {mergeSlot.note.text}
           </span>
         )}
-        <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
-          <Icon name="add" />
-          {tr("memo.addrun_action")}
-        </Button>
+        {!forge && (
+          <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
+            <Icon name="add" />
+            {tr("memo.addrun_action")}
+          </Button>
+        )}
         <Button variant="ghost" onClick={onClose}>
           {tr("common.cancel")}
         </Button>
@@ -1092,8 +1098,9 @@ export function WorkItemDetailModal({
         {neutral ? (
           // No label: "Start" and "Open in GitHub" are both wrong for half of the answers.
           <Button disabled>{tr("common.loading")}</Button>
-        ) : isPR ? (
-          // The main act for a pull request is going and reading it where it lives. af holds no
+        ) : isPR || forge ? (
+          // The main act for a pull request is going and reading it where it lives, and so it is
+          // for a forge's issue, which nothing here can start a session from. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
           // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
           pageUrl ? (
