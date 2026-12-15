@@ -103,8 +103,8 @@ Agents follow the same rules via the `branch_name` af tool, so branch-creating s
 - **"Start this ticket"** appears when the workspace is running and holds a clone of the item's repository from the item's own server. Only those clones are offered under **"Repository"**; a folder of the same name cloned from elsewhere is not.
 - To get the section, connect the server and clone the repository ([Connect a Git service](../code/connect-git.md), [Clone a repository](../code/clone.md)). When you have several clones of it, pick one yourself.
 - Starting a review of a merge request or pull request with **"Create a new working copy (worktree)"** checks its source branch out there. When the source branch is in another repository (a fork), or the request is merged or closed, the worktree gets a new branch `mr-‹number›` or `pr-‹number›` that starts at the submitted changes. Pushing that branch does not update the merge request.
-- The review button stays disabled until the server has answered with the source branch.
-- GitLab keeps the submitted changes for 14 days after a merge request is merged or closed; after that such a review can only start in an existing working copy.
+- With **"Create a new working copy (worktree)"** selected, the review button stays disabled until the server has answered with the source branch.
+- A review that starts at the submitted changes needs the reference the server keeps to them (the head ref). GitLab removes it 14 days after a merge request is merged or closed; after that, start the review in an existing working copy.
 - An existing working copy stays on the branch it is on. Nothing is fetched into it.
 - The launch is refused when your local branch of the source branch's name has diverged from the server's. Rename or delete the local branch, then start again.
 

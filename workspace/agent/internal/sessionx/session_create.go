@@ -41,6 +41,8 @@ type createRun struct {
 	// createdWorktree is the worktree this create ran `git worktree add` for ("" when it reused
 	// one or made none); identify records the session's name on it once the name exists.
 	createdWorktree string
+	// created is what undoWorktree may take back of it.
+	created gitx.NewWorktree
 	// idemKey is the idempotency key this create owns ("" when nothing is de-duplicated), and
 	// committed says its answer has been recorded under it.
 	idemKey   string
@@ -505,6 +507,14 @@ var beforeWorktreeAdd = func() {}
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
 func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (string, error) {
+	madeAt := ""
+	if newBranch != "" && hasForgePage(c.req.WorkItem) { // only these creates can be undone
+		at := base
+		if at == "" {
+			at = "HEAD"
+		}
+		madeAt, _ = gitx.Run(parent, "rev-parse", "--verify", at+"^{commit}")
+	}
 	beforeWorktreeAdd()
 	dir, created, err := gitx.EnsureWorktreeNew(parent, base, newBranch, folderSeg)
 	c.createdWorktree = ""
@@ -512,6 +522,10 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 	case err != nil:
 	case created:
 		c.createdWorktree = dir
+		c.created = gitx.NewWorktree{Parent: parent, Dir: dir, Branch: newBranch, MadeAt: madeAt}
+		if newBranch == "" {
+			c.created.Branch = base
+		}
 	case !sameDir(dir, parent):
 		err = errWorktreeTaken
 	}
@@ -527,18 +541,52 @@ func writeOriginChanged(w http.ResponseWriter, left string) {
 		"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again"+left)
 }
 
-// undoWorktree removes the worktree this create made at dir, and newBranch it made with it. It
-// returns what to add to the refusal: "" when nothing is left, else the copy that stays.
-func (c *createRun) undoWorktree(parent, dir, newBranch string) string {
+// undoWorktree takes back the worktree this create made, and the branch it made with it. It returns
+// what to add to the refusal: "" when nothing is left, else what stays.
+func (c *createRun) undoWorktree() string {
 	if c.createdWorktree == "" {
 		return ""
 	}
 	c.createdWorktree = ""
-	if err := gitx.UndoNewWorktree(parent, dir, newBranch); err != nil {
-		log.Printf("worktree %s: not removed after a refused create: %v", filepath.Base(dir), err)
-		return fmt.Sprintf(" (the working copy %q made for this launch could not be removed; delete it first)", filepath.Base(dir))
+	err := c.created.Undo()
+	if err == nil {
+		return ""
 	}
-	return ""
+	name := filepath.Base(c.created.Dir)
+	log.Printf("worktree %s: not taken back after a refused create: %v", name, err)
+	if errors.Is(err, gitx.ErrBranchStays) {
+		return fmt.Sprintf(" (the branch %q made for this launch is still there)", c.created.Branch)
+	}
+	return fmt.Sprintf(" (the working copy %q made for this launch is still there: %v)", name, err)
+}
+
+func reviewHeadGone(ref string) string {
+	why := ""
+	if strings.HasPrefix(ref, "refs/merge-requests/") {
+		why = " (GitLab removes it 14 days after a merge request is merged or closed)"
+	}
+	return fmt.Sprintf("origin does not have %s%s; start in an existing working copy instead", ref, why)
+}
+
+// checkNewWorktree compares the origin of the worktree a create has just made. It can differ from
+// the parent's: git lets a working copy have settings of its own, and the session and its CLI see
+// the new one's. left is undoWorktree's.
+func (c *createRun) checkNewWorktree(dir string) (left string, err error) {
+	if originHasItem(dir, c.req.WorkItem) {
+		return "", nil
+	}
+	return c.undoWorktree(), errOriginChanged
+}
+
+// bringForward moves a new worktree to tip, origin's commit, when it can. The member's unpushed or
+// diverged commits are the start they asked for, as in gitx.FastForwardWorktree.
+func bringForward(dir, tip string) {
+	if tip == "" {
+		return
+	}
+	if err := gitx.FastForwardToCommit(dir, tip); err != nil {
+		log.Printf("worktree %s: fast-forward to origin skipped: %v", filepath.Base(dir), err)
+	}
 }
 
 // originForge and afterOriginFetch are seams: a test has no server its origin could be on, and plants
@@ -548,20 +596,27 @@ var (
 	afterOriginFetch = func() {}
 )
 
+// hasForgePage reports whether an item names the server originHasItem compares an origin with.
+func hasForgePage(in *session.WorkItemRef) bool {
+	wi := cleanWorkItemRef(in)
+	if wi == nil || wi.URL == "" {
+		return false
+	}
+	_, ok := session.ParseForgeLinkKey(wi.Provider, wi.Key)
+	return ok
+}
+
 // originHasItem reports whether the origin of the working copy at parent is the repository the page
 // of a GitLab or Gitea / Forgejo item is in. The launch dialog matched the two from a list read
 // earlier, and the origin or the connection can have changed since: the session would then read, and
 // a review fetch, another repository's item of the same number. An item with no page names no
 // server to compare.
 func originHasItem(parent string, in *session.WorkItemRef) bool {
+	if !hasForgePage(in) {
+		return true
+	}
 	wi := cleanWorkItemRef(in)
-	if wi == nil || wi.URL == "" {
-		return true
-	}
-	fk, ok := session.ParseForgeLinkKey(wi.Provider, wi.Key)
-	if !ok {
-		return true
-	}
+	fk, _ := session.ParseForgeLinkKey(wi.Provider, wi.Key)
 	base, placed := forgeLinkBase(wi.Provider, fk, wi.URL)
 	at := originForge(parent)
 	if !placed || at == nil || at.Kind != wi.Provider || !strings.EqualFold(at.Repo, fk.Repo) {
@@ -638,7 +693,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
 		c.nameQueueBranch(parent)
 		left := "" // what an undone launch could not remove, for its answer
-		// Checked again once a review's commits are here: the remote can be changed between the two.
+		// For an item of a forge, everything is fetched and the origin compared again before the
+		// worktree is made: the remote can be changed between the two, and a pull in the worktree
+		// would have moved the branch to another repository's commit by the time it is noticed.
+		forge := hasForgePage(c.req.WorkItem)
 		still := func() error {
 			afterOriginFetch()
 			if !originHasItem(parent, c.req.WorkItem) {
@@ -669,29 +727,46 @@ func (c *createRun) resolveWorkingCopy() bool {
 				slug := randSlug()
 				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 			} else {
-				tip := "" // the commit a review has to hold
+				tip := "" // origin's commit to start at
 				if c.req.BranchFromOrigin {
 					tip, err = gitx.EnsureOriginBranch(parent, base, still)
 				} else {
 					gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
+					if forge {
+						remote, ref := gitx.UpstreamBranch(parent, base)
+						if !gitx.GitBranchExists(parent, base) { // git makes it from a remote's
+							remote, ref = "origin", base
+						}
+						if remote == "origin" {
+							tip, err = gitx.FetchOriginBranch(parent, ref, still)
+						}
+						if err == nil {
+							err = still()
+						}
+					}
 				}
 				if err == nil {
 					dir, err = c.ensureWorktree(parent, base, "", "")
 				}
-				if err == nil && tip != "" {
-					if err = gitx.FastForwardToCommit(dir, tip); err != nil {
-						left = c.undoWorktree(parent, dir, "")
+				if err == nil {
+					left, err = c.checkNewWorktree(dir)
+				}
+				if err == nil {
+					// Start at the branch's current tip, not a stale one. A review must hold origin's
+					// commit, and its branch's upstream can be another remote.
+					if c.req.BranchFromOrigin {
+						if err = gitx.FastForwardToCommit(dir, tip); err != nil {
+							left = c.undoWorktree()
+						}
+					} else if remote, _ := gitx.UpstreamBranch(dir, base); forge && remote == "origin" {
+						bringForward(dir, tip)
+					} else {
+						gitx.FastForwardWorktree(dir)
 					}
 				}
 			}
 			if occ == "" {
-				if err == nil {
-					// A review is at origin's commit already; a plain pull would ask the branch's own
-					// upstream, which can be another remote.
-					if !c.req.BranchFromOrigin {
-						gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
-					}
-				} else if c.queueNamed {
+				if err != nil && !errors.Is(err, errOriginChanged) && c.queueNamed {
 					slug := randSlug()
 					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 				}
@@ -747,6 +822,24 @@ func (c *createRun) resolveWorkingCopy() bool {
 					nb, folderSeg = "temp/"+slug, "wip-"+slug
 				}
 			}
+			// Start at origin's tip, the same intent as fastForwardWorktree on the existing-branch
+			// path. An empty base means the parent's HEAD is the start point, so ask for the
+			// parent's current branch name.
+			pullBase := strings.TrimSpace(c.req.Branch)
+			if pullBase == "" {
+				// GitCurrentBranch answers "(detached)" when detached: there is nothing to pull
+				// from, so do nothing (passing that as a branch name only produces a confusing log
+				// line).
+				if b := gitx.GitCurrentBranch(parent); b != "(detached)" {
+					pullBase = b
+				}
+			}
+			tip := ""
+			if err == nil && forge && !reviewHead {
+				if tip, err = gitx.FetchOriginBranch(parent, pullBase, still); err == nil {
+					err = still()
+				}
+			}
 			if err == nil {
 				dir, err = c.ensureWorktree(parent, start, nb, folderSeg)
 				if err != nil && c.queueNamed {
@@ -756,29 +849,16 @@ func (c *createRun) resolveWorkingCopy() bool {
 					dir, err = c.ensureWorktree(parent, start, "temp/"+slug, "wip-"+slug)
 				}
 			}
-			if err == nil && !reviewHead { // a review's head was fetched just now
-				// Start at origin's tip, the same intent as fastForwardWorktree on the
-				// existing-branch path. An empty base means the parent's HEAD is the start
-				// point, so pull using the parent's current branch name.
-				base := strings.TrimSpace(c.req.Branch)
-				if base == "" {
-					// GitCurrentBranch answers "(detached)" when detached: there is
-					// nothing to pull from, so do nothing (passing that as a branch name
-					// only produces a confusing log line).
-					if b := gitx.GitCurrentBranch(parent); b != "(detached)" {
-						base = b
-					}
-				}
-				gitx.FastForwardNewWorktreeToOrigin(dir, base)
+			if err == nil {
+				left, err = c.checkNewWorktree(dir)
 			}
-		}
-		// Any fetch above may have asked a remote changed since the first check.
-		if err == nil && !originHasItem(parent, c.req.WorkItem) {
-			made := ""
-			if !c.req.UseExisting {
-				made = gitx.GitCurrentBranch(dir)
+			switch {
+			case err != nil || reviewHead: // a review's head was fetched just now
+			case forge:
+				bringForward(dir, tip)
+			default:
+				gitx.FastForwardNewWorktreeToOrigin(dir, pullBase)
 			}
-			left, err = c.undoWorktree(parent, dir, made), errOriginChanged
 		}
 		if errors.Is(err, errWorktreeTaken) {
 			// The same answers the branch checks give, had the rival been there for them.
@@ -796,7 +876,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 		}
 		if errors.Is(err, gitx.ErrReviewHeadGone) {
 			httpx.WriteErr(c.w, http.StatusConflict, "review_head_gone",
-				fmt.Sprintf("origin no longer has %s; GitLab removes it 14 days after a merge request is merged or closed. Start in an existing working copy instead", strings.TrimSpace(c.req.Branch)))
+				reviewHeadGone(strings.TrimSpace(c.req.Branch)))
 			return false
 		}
 		if errors.Is(err, gitx.ErrBranchDiverged) {

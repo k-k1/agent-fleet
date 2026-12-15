@@ -6,6 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -101,11 +105,70 @@ func EnsureOriginBranch(dir, branch string, still func() error) (tip string, err
 			}
 		}
 	}
-	local := "refs/heads/" + branch
-	if !OK(dir, "merge-base", "--is-ancestor", tip, local) && !OK(dir, "merge-base", "--is-ancestor", local, tip) {
+	apart, err := diverged(dir, "refs/heads/"+branch, tip)
+	if err != nil {
+		return "", err
+	}
+	if apart {
 		return "", fmt.Errorf("%w: %s", ErrBranchDiverged, branch)
 	}
 	return tip, nil
+}
+
+// diverged reports whether neither of two commits holds the other. A question git could not answer
+// is an error: the caller tells the member to rename or delete a branch on a true.
+func diverged(dir, a, b string) (bool, error) {
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		_, err := Run(dir, "merge-base", "--is-ancestor", pair[0], pair[1])
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			return false, nil
+		case !errors.As(err, &exit) || exit.ExitCode() != 1:
+			return false, fmt.Errorf("cannot compare %s with %s: %w", a, b, err)
+		}
+	}
+	return true, nil
+}
+
+// FetchOriginBranch returns the commit origin's branch (a name, or a full ref) is at now, for a
+// launch that must not take it from a remote changed meanwhile; "" when origin has no such branch
+// or cannot be asked, which leaves the launch where it starts without it. Only still's error is
+// returned. Unlike a pull, it moves nothing that is checked out: the caller applies the commit.
+func FetchOriginBranch(dir, branch string, still func() error) (string, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || branch == "(detached)" || strings.HasPrefix(branch, "-") {
+		return "", nil
+	}
+	ref := branch
+	if !strings.HasPrefix(ref, "refs/") {
+		ref = "refs/heads/" + branch
+	}
+	var refused error
+	tip, err := fetchFromOrigin(dir, ref, func() error { refused = still(); return refused })
+	if refused != nil {
+		return "", refused
+	}
+	if err != nil {
+		log.Printf("%s: not brought up to origin's %s: %v", filepath.Base(dir), ref, err)
+		return "", nil
+	}
+	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		if tracking := "refs/remotes/origin/" + name; OK(dir, "show-ref", "--verify", "--quiet", tracking) {
+			_, _ = Run(dir, "update-ref", tracking, tip) // what a pull would have left there
+		}
+	}
+	return tip, nil
+}
+
+// UpstreamBranch is the remote and the ref the local branch follows, both "" when it follows none.
+func UpstreamBranch(dir, branch string) (remote, ref string) {
+	remote, _ = Run(dir, "config", "--get", "branch."+branch+".remote")
+	ref, _ = Run(dir, "config", "--get", "branch."+branch+".merge")
+	if remote == "" || ref == "" {
+		return "", ""
+	}
+	return remote, ref
 }
 
 // FastForwardToCommit moves the branch checked out in dir forward to commit, and does nothing when
@@ -114,7 +177,7 @@ func EnsureOriginBranch(dir, branch string, still func() error) (tip string, err
 func FastForwardToCommit(dir, commit string) error {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	if out, err := Combined(dir, "merge", "--ff-only", commit); err != nil {
-		if !OK(dir, "merge-base", "--is-ancestor", "HEAD", commit) {
+		if apart, cmpErr := diverged(dir, "HEAD", commit); cmpErr == nil && apart {
 			return ErrBranchDiverged
 		}
 		return fmt.Errorf("cannot fast-forward to origin's commit: %v: %s", err, out)
@@ -125,21 +188,61 @@ func FastForwardToCommit(dir, commit string) error {
 	return nil
 }
 
-// UndoNewWorktree removes the worktree a create has just added at dir and then could not use, so the
-// branch it has checked out is free for the next try. Not forced: whatever was put there meanwhile
-// makes git refuse, and the copy stays. newBranch, when set, is the branch that create made with it;
-// it goes too while it is still where it was.
-func UndoNewWorktree(parent, dir, newBranch string) error {
-	tip, _ := Run(dir, "rev-parse", "HEAD")
-	l := parentLock(parent)
+// NewWorktree is a worktree a create has just added.
+type NewWorktree struct {
+	Parent, Dir string
+	// Branch is the branch it was added on.
+	Branch string
+	// MadeAt is the commit Branch was made at when the create made it too, "" for a branch that
+	// was there before.
+	MadeAt string
+}
+
+// Undo removes the worktree when its create cannot use it, so the branch it has checked out is free
+// for the next try, and the branch when the create made it. The copy is visible from the moment it
+// exists: one that was switched, committed to or written in since is somebody's work, and stays, as
+// does a branch that moved. An ignored file counts, which `git worktree remove` would delete without
+// asking. The error says what stays.
+func (w NewWorktree) Undo() error {
+	if on, err := Run(w.Dir, "symbolic-ref", "--short", "HEAD"); err != nil || on != w.Branch {
+		return fmt.Errorf("the working copy is no longer on %q", w.Branch)
+	}
+	if w.MadeAt != "" {
+		if at, err := Run(w.Dir, "rev-parse", "HEAD"); err != nil || at != w.MadeAt {
+			return fmt.Errorf("the branch %q has moved", w.Branch)
+		}
+	}
+	left, err := Cmd(w.Dir, "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal").Output()
+	if err != nil {
+		return fmt.Errorf("cannot read its status: %w", err)
+	}
+	for _, entry := range strings.Split(strings.TrimRight(string(left), "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		// The build directories a new worktree gets on the scratch disk are links: no file is lost
+		// with one.
+		if name, ignored := strings.CutPrefix(entry, "!! "); ignored {
+			if fi, err := os.Lstat(filepath.Join(w.Dir, name)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+		}
+		return errors.New("it holds files")
+	}
+	l := parentLock(w.Parent)
 	l.RLock()
-	out, err := Combined(parent, "worktree", "remove", dir)
+	out, err := Combined(w.Parent, "worktree", "remove", w.Dir)
 	l.RUnlock()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}
-	if newBranch != "" && tip != "" {
-		_, _ = Run(parent, "update-ref", "-d", "refs/heads/"+newBranch, tip)
+	if w.MadeAt != "" {
+		if _, err := Run(w.Parent, "update-ref", "-d", "refs/heads/"+w.Branch, w.MadeAt); err != nil {
+			return fmt.Errorf("%w %q: %v", ErrBranchStays, w.Branch, err)
+		}
 	}
 	return nil
 }
+
+// ErrBranchStays is an undone worktree whose branch could not be deleted, or holds something new.
+var ErrBranchStays = errors.New("cannot delete the branch")
