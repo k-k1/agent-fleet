@@ -83,7 +83,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       toast(t("rp.delivery_identity_pending"), { kind: "warn" });
       return { ok: false };
     }
+    // False once the launch's scope moved: everything after the create that acts on this screen
+    // (last-used memory, the working set, the pane) belongs to the tenant the launch began in, so
+    // it is skipped; the result the original scope needs (the session's name) is still returned.
     const current = () => {
+      if (take?.sameScope && !take.sameScope()) return false;
       if (!withImages) return true;
       const active = useTenantStore.getState();
       return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix;
