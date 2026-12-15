@@ -173,8 +173,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [query, setQuery] = useState(queries.length ? "" : DEFAULT_QUERY.github);
   const [repoHint, setRepoHint] = useState("");
   const [busy, setBusy] = useState(false);
-  // An add that has not gone through yet: the rows there were before it, and what it saved.
-  const attempt = useRef<{ before: Set<string>; saved: Set<string> } | null>(null);
+  // An add that has not gone through yet: the settings it was pressed with, the rows there were
+  // before it, and what it saved.
+  const attempt = useRef<{ settings: string; before: Set<string>; saved: Set<string> } | null>(null);
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
   // back to free text.
@@ -288,17 +289,24 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
     setBusy(true);
     try {
       const one = effQueries.length === 1;
+      const labelSent = one ? label.trim() : "";
+      const hintSent = forge ? "" : repoHint;
       // The press that repeats a half failed add sends only what is missing: not a query this add
       // has saved, nor one that turned up in the list since, whose answer was lost. One that was
       // there before is no part of it, and is added as always (it may be switched off).
-      const at = (attempt.current ??= { before: new Set(queries.map((s) => s.id)), saved: new Set() });
+      // Only a press with the same label and working copy is that repeat: a changed one is a new
+      // add, and what the old one saved stays among the rows there were before it. Skipping it
+      // would report success while the saved row kept the old label.
+      const settings = JSON.stringify([labelSent, hintSent]);
+      if (attempt.current && attempt.current.settings !== settings) attempt.current = null;
+      const at = (attempt.current ??= { settings, before: new Set(queries.map((s) => s.id)), saved: new Set() });
       const todo = effQueries.filter(
         (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
       );
       let failed = "";
       let unknown = false;
       for (const q of todo) {
-        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(
+        const res = await workItemQueryCreate({ provider, label: labelSent, query: q, repoHint: hintSent, enabled: true }).catch(
           (): QuerySaveOutcome => ({ outcome: "unknown" }),
         );
         // Keep going after a failure. When one of three is rejected, "two added and one refused"

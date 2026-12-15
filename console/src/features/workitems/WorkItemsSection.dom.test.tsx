@@ -1316,6 +1316,56 @@ describe("WorkItemsSection", () => {
       expect(sent()).toEqual([review, review]);
     });
 
+    const labelField = (modal: Element) => modal.querySelector<HTMLInputElement>(".wi-qform label input")!;
+    const oneIntent = async (modal: Element) =>
+      act(async () => [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')].find((c) => c.checked)!.click());
+
+    it("adds a query again, with its new label, when the label changed after a lost answer", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      await act(async () => typeInto(labelField(modal), "B"));
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "B"]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("still counts a press with the same label as the repeat", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      await act(async () => typeInto(labelField(modal), " A "));
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("adds a query again, with its new working copy, when that changed after a lost answer", async () => {
+      useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }, { name: "api", path: "/home/dev/repos/api" }] } as never);
+      workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+      await render();
+      const modal = await openQueries();
+      const select = () => [...modal.querySelectorAll<HTMLSelectElement>(".wi-qform select")].pop()!;
+      const expr = [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
+      await act(async () => typeInto(expr, "is:open assignee:@me"));
+      await act(async () => selectInto(select(), "web"));
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed({ ...query, id: "n1", provider: "github", query: "is:open assignee:@me", repoHint: "web" }));
+      await press(modal);
+      await act(async () => selectInto(select(), "api"));
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { repoHint: string }).repoHint)).toEqual(["web", "api"]);
+    });
+
     it("saves again one deleted since, though the list still shows it", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
       workItemQueryCreate.mockResolvedValueOnce(savedAs("n1")).mockResolvedValueOnce(refusal);
