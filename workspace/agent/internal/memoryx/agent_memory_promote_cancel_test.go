@@ -245,19 +245,26 @@ func TestAgentMemoryPromoteProposalScrubsARepointedHookLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := filepath.Join(outside, "first-private-layout", "scan.sh")
-	second := filepath.Join(outside, "second-private-layout", "scan.sh")
+	// The new link text goes through a directory link, so what readlink and realpath print differ
+	// and each has to be scrubbed on its own.
+	realDir := filepath.Join(outside, "second-private-layout-real")
+	linkDir := filepath.Join(outside, "second-private-layout-link")
+	second := filepath.Join(linkDir, "scan.sh")
 	link := filepath.Join(clone, ".githooks", "pre-commit")
-	for _, f := range []string{first, second} {
-		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+	for _, d := range []string{filepath.Dir(first), realDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\necho \"before $(realpath \"$0\")\" >&2\nln -sfn " + second + " \"$0\"\n" +
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"before $(realpath \"$0\")\" >&2\nln -sfn '" + second + "' \"$0\"\n" +
 		"echo \"after $(realpath \"$0\") via $(readlink \"$0\")\" >&2\nexit 1\n"
 	if err := os.WriteFile(first, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(second, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(realDir, "scan.sh"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(link); err != nil {
@@ -296,7 +303,11 @@ func TestAgentMemoryPromoteProposalScrubsAPathCutByTheOutputBound(t *testing.T) 
 // path is not completed by the first bytes of stderr, and an uncut output keeps what looks like a
 // path's beginning.
 func TestAgentMemoryProposeShowOutputScrubsEachCutTail(t *testing.T) {
-	paths := map[string]string{"clone": "/work/private/repo", "home": "/home/someone"}
+	paths := map[string]string{
+		"clone": "/work/private/repo", "home": "/home/demo", "hooklink": "/home/demo/private-release/scan.sh",
+		"hook": "/opt/hooks/scan", "hook-after": "/opt/hooks/scan-private-release",
+		"hooks": "/work/privé/hooks", "root": "/srv/project",
+	}
 	for _, c := range []struct {
 		name           string
 		stdout, stderr string
@@ -304,11 +315,20 @@ func TestAgentMemoryProposeShowOutputScrubsEachCutTail(t *testing.T) {
 		want           string
 	}{
 		{"stdout cut", "see /work/priv", "/work/private/repo failed", true, false, "see <clone>\n<clone> failed"},
-		{"stderr cut", "ok", "at /home/some", false, true, "ok\nat <home>"},
-		{"both cut", "a /work/pri", "b /home/someo", true, true, "a <clone>\nb <home>"},
+		{"stderr cut", "ok", "at /srv/proj", false, true, "ok\nat <root>"},
+		{"both cut", "a /work/pri", "b /srv/proj", true, true, "a <clone>\nb <root>"},
 		{"a lone slash stays", "a /", "", true, false, "a /"},
 		{"not cut", "see /work/priv", "", false, false, "see /work/priv"},
 		{"whole path", "see /work/private/repo", "", true, false, "see <clone>"},
+		// A whole parent directory in the cut path is not replaced ahead of the tail.
+		{"parent in the cut path", "", "x /home/demo/private-release/sc", false, true, "x <hook>"},
+		// The bound ended on a newline: the path before it was complete, not cut.
+		{"newline at the bound", "see /work/priv\n", "", true, false, "see /work/priv"},
+		{"newline then a cut", "see /work/priv\n/work/pr", "", true, false, "see /work/priv\n<clone>"},
+		// Cut inside a character of a path.
+		{"in a character", "see /work/priv\xc3", "", true, false, "see <hooks>"},
+		// One hook path begins another: the longer is replaced whole.
+		{"one path begins another", "a /opt/hooks/scan b /opt/hooks/scan-private-release c", "", false, false, "a <hook> b <hook> c"},
 	} {
 		got := agentMemProposeShowOutput(paths, []byte(c.stdout), []byte(c.stderr), c.outCut, c.errCut)
 		if got != c.want {

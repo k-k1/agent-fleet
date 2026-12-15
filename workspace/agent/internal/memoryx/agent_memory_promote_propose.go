@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -370,63 +371,66 @@ func agentMemProposeHooks(ctx context.Context, root, tmp string) (hook, shown st
 	return hook, shown, true
 }
 
-// agentMemProposeScrubKeys is the order the scrub replaces paths in, and what each is shown as.
-// The files come first: a file must be replaced before a directory above it is. "hooklink" and
-// "hook" are the link's text and its target as read before the hook ran, the "-after" ones as read
-// again after it: a hook may repoint the link while it runs.
+// agentMemProposeScrubKeys names what each path is shown as, in the order that breaks a tie
+// between candidates of one length. "hooklink" and "hook" are the link's text and its target as
+// read before the hook ran, the "-after" ones as read again after it: a hook may repoint the link
+// while it runs. A link switched and restored within one run is seen at neither read.
 var agentMemProposeScrubKeys = []struct{ key, label string }{
 	{"hook", "<hook>"}, {"hook-after", "<hook>"}, {"hooklink", "<hook>"}, {"hooklink-after", "<hook>"},
 	{"clone", "<clone>"}, {"tmp", "<tmp>"}, {"hooks", "<hooks>"}, {"root", "<root>"}, {"home", "<home>"},
+}
+
+// agentMemProposeScrubCand is one string the scrub takes out and what it is shown as.
+type agentMemProposeScrubCand struct{ s, label string }
+
+// agentMemProposeScrubCands lists what the scrub takes out, longest first: a path that begins
+// another (a hook's old target, then its new one beside it) must be replaced whole before the
+// shorter one can eat its start. A path is listed as it is and with its links resolved, since a
+// hook that prints realpath "$0" shows the latter.
+func agentMemProposeScrubCands(paths map[string]string) []agentMemProposeScrubCand {
+	var cands []agentMemProposeScrubCand
+	for _, k := range agentMemProposeScrubKeys {
+		p := paths[k.key]
+		if p == "" || p == "/" {
+			continue
+		}
+		cands = append(cands, agentMemProposeScrubCand{p, k.label})
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
+			cands = append(cands, agentMemProposeScrubCand{real, k.label})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return len(cands[i].s) > len(cands[j].s) })
+	return cands
 }
 
 // agentMemProposeScrub takes the local paths out of what the answer carries: the script a linked
 // hook file points at, the throwaway directory, the working copy, the hook's directory and the
 // home directory.
 func agentMemProposeScrub(s string, paths map[string]string) string {
-	for _, k := range agentMemProposeScrubKeys {
-		p := paths[k.key]
-		if p == "" || p == "/" {
-			continue
-		}
-		// A hook that prints realpath "$0" shows the path with its links resolved.
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
-			s = strings.ReplaceAll(s, real, k.label)
-		}
-		s = strings.ReplaceAll(s, p, k.label)
+	for _, c := range agentMemProposeScrubCands(paths) {
+		s = strings.ReplaceAll(s, c.s, c.label)
 	}
 	return s
 }
 
-// agentMemProposeScrubCutTail is agentMemProposeScrub for an output that was cut at its bound,
-// which can end in the middle of a path: the leading directories of such a path are not a match
-// for the whole path and would stay. The longest tail of s that begins a scrubbed path (two bytes
-// at least, so a lone "/" is left) is shown as that path's label. Run after the scrub of whole
-// paths, so what is left of a nested path is its label and the cut remainder.
-func agentMemProposeScrubCutTail(s string, paths map[string]string) string {
-	best, label := 0, ""
-	for _, k := range agentMemProposeScrubKeys {
-		p := paths[k.key]
-		if p == "" || p == "/" {
-			continue
-		}
-		cands := []string{p}
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
-			cands = append(cands, real)
-		}
-		for _, c := range cands {
-			// A tail that is the whole path was replaced already, so only proper prefixes count.
-			for n := min(len(c)-1, len(s)); n > best && n >= 2; n-- {
-				if strings.HasSuffix(s, c[:n]) {
-					best, label = n, k.label
-					break
-				}
+// agentMemProposeCutTail finds, in an output that was cut at its bound, the tail that is the
+// beginning of a scrubbed path: the bound can cut a path in the middle, and the part that is left
+// is no match for the whole path. It answers the length of the longest such tail (two bytes at
+// least, so a lone "/" is left) and the label of the path it begins; n is 0 when there is none.
+// It reads the output as it was cut, before anything is replaced or trimmed: a parent directory
+// replaced first would hide the tail, and a newline trimmed first would show a path that ended as
+// one that was cut.
+func agentMemProposeCutTail(s string, paths map[string]string) (n int, label string) {
+	for _, c := range agentMemProposeScrubCands(paths) {
+		// A tail that is the whole path is replaced as one, so only proper prefixes count.
+		for m := min(len(c.s)-1, len(s)); m > n && m >= 2; m-- {
+			if strings.HasSuffix(s, c.s[:m]) {
+				n, label = m, c.label
+				break
 			}
 		}
 	}
-	if best == 0 {
-		return s
-	}
-	return s[:len(s)-best] + label
+	return n, label
 }
 
 // agentMemProposeShowOutput is what the answer carries of a failed hook's output: its stdout and
@@ -435,11 +439,14 @@ func agentMemProposeScrubCutTail(s string, paths map[string]string) string {
 // are joined, so the cut one still ends where it was cut.
 func agentMemProposeShowOutput(paths map[string]string, stdout, stderr []byte, stdoutCut, stderrCut bool) string {
 	scrub := func(b []byte, cut bool) string {
-		s := agentMemProposeScrub(strings.TrimRight(string(b), "\n"), paths)
+		s, tail := string(b), ""
 		if cut {
-			s = agentMemProposeScrubCutTail(s, paths)
+			var n int
+			if n, tail = agentMemProposeCutTail(s, paths); n > 0 {
+				s = s[:len(s)-n]
+			}
 		}
-		return s
+		return strings.TrimRight(agentMemProposeScrub(s, paths)+tail, "\n")
 	}
 	s := scrub(stdout, stdoutCut)
 	if t := scrub(stderr, stderrCut); t != "" {
