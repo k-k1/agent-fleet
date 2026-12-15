@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -123,6 +124,16 @@ func TestMemoForgeReferenceUsesTheServerBase(t *testing.T) {
 		if dup := add("team-%61", "acme/app"); dup.ID != first.ID {
 			t.Fatalf("same server: got %s, want %s", dup.ID, first.ID)
 		}
+		dependent := textMemo("app", "impl", "after the forge item")
+		dependent["after"] = []string{"git.example/acme/app#12"}
+		if rec := e.do("a", "POST", "/api/memos", dependent); rec.Code != http.StatusBadRequest ||
+			deliveryErrCode(t, rec) != errCodeMemoAfterInvalid || !strings.Contains(rec.Body.String(), "use a message ID") {
+			t.Fatalf("ambiguous prerequisite: %d %s", rec.Code, rec.Body)
+		}
+		dependent["after"] = []string{second.ID}
+		if rec := e.do("a", "POST", "/api/memos", dependent); rec.Code != http.StatusCreated {
+			t.Fatalf("prerequisite by ID: %d %s", rec.Code, rec.Body)
+		}
 	})
 }
 
@@ -139,10 +150,11 @@ func TestMemoForgeReferenceFire(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
-				q := e.queueWith("app", "impl", map[string]any{"maxActive": 3, "batch": 3})
+				q := e.queueWith("app", "impl", map[string]any{"enabled": true, "maxActive": 3, "batch": 3})
 				agent := e.useQueueAgent("")
 				agent.mu.Lock()
 				agent.refs, agent.forgeRefs, agent.dropRefusal = true, tc.currentAgent, tc.loseAnswer
+				agent.report = true
 				agent.refuseForge = tc.held == "origin_changed"
 				agent.mu.Unlock()
 				const key = "git.example/team/app#3"
@@ -175,9 +187,53 @@ func TestMemoForgeReferenceFire(t *testing.T) {
 				if row := e.memoRow(other.ID); row.State != store.MemoStatePending {
 					t.Fatalf("unrelated message = %s", row.State)
 				}
+				e.ageMemos(2 * time.Second)
+				e.autoTick(time.Now().Add(time.Minute))
+				if row := e.memoRow(other.ID); row.State != store.MemoStateDelivered {
+					t.Fatalf("unrelated message did not run on the next tick: %s", row.State)
+				}
 			})
 		})
 	}
+}
+
+func TestMemoForgeReferenceReturnsABatchClaimedByAnOlderControlPlane(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		q := e.queueWith("app", "impl", map[string]any{"batch": 2})
+		plain := e.pending("app", "impl", "older note")
+		rec := e.do("a", "POST", "/api/memos", refMemo("app", "impl", "", refOf("gitlab", "git.example/acme/app#12",
+			"https://git.example/acme/app/-/issues/12")))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+		forge := decode[memoDTO](t, rec)
+		agent := e.useQueueAgent("")
+		agent.setRefs(true)
+		at := store.DeliveryTS(time.Now())
+		d := store.MemoDelivery{ID: store.NewID(), QueueID: q, State: store.DeliveryClaimed,
+			CreatedAt: at, UpdatedAt: at, MessageIDs: []string{plain.ID, forge.ID}, MembershipID: e.members["a"]}
+		rows := []store.Memo{e.memoRow(plain.ID), e.memoRow(forge.ID)}
+		err := e.st.MemoTx(context.Background(), d.MembershipID, func(tx store.MemoTxOps) error {
+			for _, row := range rows {
+				if ok, err := tx.ClaimMemo(row, d.ID); err != nil || !ok {
+					return fmt.Errorf("old claim of %s: won=%v, error=%v", row.ID, ok, err)
+				}
+			}
+			return tx.InsertDelivery(d)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.runner().send(t.Context(), d)
+		if got := e.delivery(d.ID); got.Outcome != store.DeliveryNotSent || got.SentAt != "" {
+			t.Fatalf("mixed claim reached the Agent: %+v", got)
+		}
+		for _, id := range d.MessageIDs {
+			if row := e.memoRow(id); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+				t.Fatalf("original approval of %s was lost: %+v", id, row)
+			}
+		}
+	})
 }
 
 // A reference round-trips through create, update and list on both faces. The state and the

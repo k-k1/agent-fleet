@@ -449,6 +449,41 @@ func TestMemoContinuationTakesTheGivenURL(t *testing.T) {
 	})
 }
 
+func TestMemoForgeContinuationKeepsTheApprovedKeyAndPage(t *testing.T) {
+	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+		q := e.contQueue("impl", 2, nil)
+		const key = "git.example/Acme/app#12"
+		const page = "https://git.example/team-a/Acme/app/-/issues/12"
+		rec := e.do("a", "POST", "/api/memos", refMemo("r", "impl", "", refOf("gitlab", key, page)))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("root: %d %s", rec.Code, rec.Body)
+		}
+		root := decode[memoDTO](t, rec)
+		send := func(d, base string) store.Memo {
+			m := refMemo("r", "impl", "next part", refOf("gitlab", "git.example/acme/app#12",
+				"https://git.example/"+base+"/acme/app/-/issues/12"))
+			m["producer"], m["producerOrigin"], m["continuation"], m["queueDelivery"] = "run-1", "queue", true, d
+			rec := e.memoTokenDo("a", "POST", "/internal/memos", m)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("continuation: %d %s", rec.Code, rec.Body)
+			}
+			return e.memoRow(decode[memoDTO](t, rec).ID)
+		}
+		d := e.contRun(q, "run-1", store.DeliveryOpen, root.ID)
+		if wrong := send(d, "team-b"); contHeldReason(t, wrong) != memoContHeldReference {
+			t.Fatalf("different server: %+v", wrong)
+		}
+		for seq := 1; seq <= 2; seq++ {
+			next := send(d, "team-%61")
+			if next.State != store.MemoStatePending || next.ChainID != root.ID || next.ChainSeq != seq ||
+				next.RefKey != key || next.RefURL != page || next.ReleaseHash != memoContentHash(next) {
+				t.Fatalf("continuation %d: %+v", seq, next)
+			}
+			d = e.contRun(q, "run-1", store.DeliveryOpen, next.ID)
+		}
+	})
+}
+
 // A delivery that is overdue, waiting to be retired or past the queue's bound admits nothing.
 func TestMemoContinuationNeedsALiveDelivery(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {

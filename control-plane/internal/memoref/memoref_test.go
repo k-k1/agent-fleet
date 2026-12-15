@@ -68,6 +68,7 @@ func TestForgeReference(t *testing.T) {
 		{"gitea", "git.example/team/app#3", "https://git.example/a%2fb/team/app/pulls/3", false},
 		{"gitea", "git.example/team/app#3", "https://git.example/a/../team/app/pulls/3", false},
 		{"gitea", "git.example/team/app#3", "https://git.example/" + strings.Repeat("a", maxForgePage) + "/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/" + strings.Repeat("あ", 120) + "/team/app/pulls/3", false},
 		{"gitlab", "git.example/team/app!3", "https://git.example/team/app/-/issues/3", false},
 	} {
 		if _, err := Normalize(Ref{tc.provider, tc.key, tc.page}, IsForge); (err == nil) != tc.ok {

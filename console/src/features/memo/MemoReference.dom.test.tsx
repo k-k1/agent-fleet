@@ -141,6 +141,25 @@ describe("a row with a reference", () => {
     expect(link()).toBeNull();
   });
 
+  it("opens the cached forge item from the note's server base", async () => {
+    const provider = "gitlab";
+    const key = "git.example/acme/app#12";
+    const page = (base: string) => "https://git.example/" + base + "/acme/app/-/issues/12";
+    const other = cached({ id: "other", provider, key, url: page("team-b"), title: "Other server" });
+    const own = cached({ id: "own", provider, key, url: page("team-a"), title: "Own server" });
+    cacheItems(other, own);
+    servedMemos = [aMemo({ reference: { provider, key, url: page("team-%61") } })];
+    await renderSection();
+    expect(row().querySelector(".memo-reflink-title")?.textContent).toBe("Own server");
+    const openDetail = vi.spyOn(useWorkItemModal.getState(), "openDetail").mockImplementation(() => {});
+    try {
+      await click(keyButton()!);
+      expect(openDetail).toHaveBeenCalledWith(own);
+    } finally {
+      openDetail.mockRestore();
+    }
+  });
+
   it("opens the in-app work item modal from a cached item's key, without toggling the row", async () => {
     cacheItems(cached({ key: "Acme/App#12" }));
     servedMemos = [aMemo({ reference: ref })];

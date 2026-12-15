@@ -61,8 +61,9 @@ type memoContinuationVerdict struct {
 	After string
 	Root  string
 	Seq   int
-	// RefURL is the given message's URL, which an admitted continuation carries instead of its own.
-	RefURL string
+	// Keep the given message's key and page together. A forge's repository spelling in one
+	// determines how the other is parsed.
+	RefKey, RefURL string
 	// Recipe is the given message's recipe, which an admitted continuation inherits unless it names its own.
 	Recipe string
 }
@@ -173,7 +174,8 @@ func memoContinue(tx store.MemoTxOps, membershipID string, m store.Memo, via mem
 		// the delivery's place back.
 		return memoContinuationVerdict{}, errors.New("memo chain: no place after the check")
 	}
-	return memoContinuationVerdict{Admitted: true, Root: root, Seq: seq, After: given.ID, RefURL: given.RefURL, Recipe: given.Recipe}, nil
+	return memoContinuationVerdict{Admitted: true, Root: root, Seq: seq, After: given.ID,
+		RefKey: given.RefKey, RefURL: given.RefURL, Recipe: given.Recipe}, nil
 }
 
 func memoContinuationKey(m store.Memo) string {
@@ -204,7 +206,7 @@ func memoDeliveryPastDue(d store.MemoDelivery, q store.MemoQueue, now time.Time)
 // create never enters pending except by the switch, and a queue session is not the switch's).
 func memoContinuationApply(m store.Memo, v memoContinuationVerdict, delivery string) store.Memo {
 	if v.Admitted {
-		m.RefURL = v.RefURL
+		m.RefKey, m.RefURL = v.RefKey, v.RefURL
 		// A continuation runs as the message it continues unless it names a recipe of its own.
 		if m.Recipe == "" {
 			m.Recipe = v.Recipe

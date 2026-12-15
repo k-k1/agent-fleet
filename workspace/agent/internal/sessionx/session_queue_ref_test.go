@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -159,6 +161,7 @@ func TestQueueForgeReferenceChecksTheApprovedPage(t *testing.T) {
 				if rec.Header().Get(createOutcomeHeader) != "refused" {
 					t.Fatalf("refusal did not carry its outcome: %v", rec.Header())
 				}
+				assertQueueOriginAbandon(t, "origin_changed")
 				return
 			}
 			if rec.Code != http.StatusCreated || !strings.Contains(prompt, "use glab with -R") || !strings.Contains(prompt, page) {
@@ -169,6 +172,142 @@ func TestQueueForgeReferenceChecksTheApprovedPage(t *testing.T) {
 				t.Fatalf("work-item links = %+v", links)
 			}
 		})
+	}
+}
+
+func assertQueueOriginAbandon(t *testing.T, code string) {
+	t.Helper()
+	// A restarted Agent has only the durable record when the Control Plane asks.
+	createLedger = &createSessionLedger{m: map[string]*createLedgerEntry{}}
+	req := httptest.NewRequest(http.MethodPost, "/sessions-idempotency/q_d-123/abandon", nil)
+	req.SetPathValue("key", "q_d-123")
+	rec := httptest.NewRecorder()
+	HandleIdempotencyAbandon(rec, req)
+	var ans createNotCreated
+	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil || rec.Code != http.StatusNotFound ||
+		ans.Error.Code != "not_created" || ans.Refused == nil ||
+		ans.Refused.Status != http.StatusConflict || ans.Refused.Code != code || ans.Refused.Message == "" {
+		t.Fatalf("abandon = %d %s (%v), want durable %s refusal", rec.Code, rec.Body, err, code)
+	}
+}
+
+func TestQueueGiteaReferenceUsesTheItemPageAndOrigin(t *testing.T) {
+	for _, tc := range []struct{ page, kind string }{
+		{"issues", session.ItemKindIssue},
+		{"pulls", session.ItemKindPR},
+		{"pulls", "rewritten"},
+	} {
+		t.Run(tc.page+"-"+tc.kind, func(t *testing.T) {
+			p := newCreateProbe(t)
+			t.Cleanup(gitx.ForgeKindsChanged)
+			if err := secrets.Update(func(s *secrets.Data) error {
+				s.Git["git.example"] = secrets.GitEntry{Kind: gitx.ForgeGitea, BaseURL: "https://git.example/scm", Token: "fake-pat"}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			gitx.ForgeKindsChanged()
+			const origin = "https://git.example/scm/acme/app.git"
+			if tc.kind == "rewritten" {
+				const other = "https://git.example/scm/acme/other.git"
+				runIntegrationGit(t, p.repo, "remote", "add", "origin", other)
+				runIntegrationGit(t, p.repo, "config", "url."+origin+".insteadOf", other)
+			} else {
+				runIntegrationGit(t, p.repo, "remote", "add", "origin", origin)
+			}
+			it := refItem("m-1", "")
+			page := "https://git.example/scm/acme/app/" + tc.page + "/12"
+			it["reference"] = map[string]any{"provider": " Gitea ", "key": "git.example/acme/app#12", "url": page}
+			rec, prompt := queueCreate(t, p, queueBody(p, []map[string]any{it}))
+			if tc.kind == "rewritten" {
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_rewritten") {
+					t.Fatalf("create = %d %s", rec.Code, rec.Body)
+				}
+				assertQueueOriginAbandon(t, "origin_rewritten")
+				return
+			}
+			if rec.Code != http.StatusCreated || !strings.Contains(prompt, "tea with --remote origin") {
+				t.Fatalf("create = %d %s\nprompt = %s", rec.Code, rec.Body, prompt)
+			}
+			if links := session.LinksOf(p.createdMeta()); len(links) != 1 || links[0].Kind != tc.kind || links[0].URL != page {
+				t.Fatalf("links = %+v", links)
+			}
+		})
+	}
+}
+
+func TestQueueForgeReferenceRefusesAnInvalidDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		status     int
+	}{
+		{"common bucket", "origin_changed", http.StatusConflict},
+		{"space bucket", "origin_changed", http.StatusConflict},
+		{"non-repository target", "origin_changed", http.StatusConflict},
+		{"clone request", "origin_changed", http.StatusConflict},
+		{"another item in the batch", "bad_queue_delivery", http.StatusBadRequest},
+		{"wrong page", "bad_queue_delivery", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCreateProbe(t)
+			it := refItem("m-1", "")
+			ref := map[string]any{"provider": "gitlab", "key": "git.example/group/app!12",
+				"url": "https://git.example/group/app/-/merge_requests/12"}
+			it["reference"] = ref
+			body := queueBody(p, []map[string]any{it})
+			switch tc.name {
+			case "common bucket":
+				body["dir"] = ""
+			case "space bucket":
+				body["dir"], body["space"] = "", map[string]any{"folder": "review"}
+			case "non-repository target":
+				body["dir"] = t.TempDir()
+			case "clone request":
+				body["remote_url"] = "https://git.example/group/app.git"
+			case "another item in the batch":
+				body = queueBody(p, []map[string]any{refItem("m-2", "legacy item"), it})
+			case "wrong page":
+				ref["url"] = "https://git.example/group/app/-/issues/12"
+			}
+			rec, _ := queueCreate(t, p, body)
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("create = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
+			}
+		})
+	}
+}
+
+func TestQueueForgeReferenceChecksTheFallbackWorktree(t *testing.T) {
+	p := newCreateProbe(t)
+	prevOrigin, prevName, prevAfter := originForge, QueueBranchName, afterQueueBranchNamed
+	t.Cleanup(func() {
+		originForge, QueueBranchName, afterQueueBranchNamed = prevOrigin, prevName, prevAfter
+	})
+	const branch = "item/mr-12"
+	runIntegrationGit(t, p.repo, "branch", branch)
+	QueueBranchName = func(context.Context, string, string, string) (string, string) { return branch, "main" }
+	afterQueueBranchNamed = func() {
+		runIntegrationGit(t, p.repo, "worktree", "add", filepath.Join(p.home, "repos", "app@rival"), branch)
+	}
+	var checked string
+	originForge = func(dir string) *gitx.RepoForge {
+		repo := "group/app"
+		if dir != p.repo {
+			checked, repo = dir, "group/other"
+		}
+		return &gitx.RepoForge{Kind: gitx.ForgeGitLab, Base: "https://git.example", Repo: repo}
+	}
+	it := refItem("m-1", "")
+	it["reference"] = map[string]any{"provider": "gitlab", "key": "git.example/group/app!12",
+		"url": "https://git.example/group/app/-/merge_requests/12"}
+	body := queueBody(p, []map[string]any{it})
+	body["worktree"] = true
+	rec, _ := queueCreate(t, p, body)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") || checked == "" {
+		t.Fatalf("create = %d %s, checked fallback %q", rec.Code, rec.Body, checked)
+	}
+	if _, err := os.Stat(checked); !os.IsNotExist(err) {
+		t.Fatalf("fallback working copy still exists: %s (%v)", checked, err)
 	}
 }
 

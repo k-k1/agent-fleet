@@ -172,7 +172,7 @@ func checkQueueCreate(req *CreateReq) *queueRefusal {
 	}
 	for _, it := range d.Items {
 		r := it.Reference
-		if r == nil || !session.IsForgeLinkProvider(r.Provider) {
+		if r == nil || !session.IsForgeLinkProvider(strings.ToLower(strings.TrimSpace(r.Provider))) {
 			continue
 		}
 		if len(d.Items) != 1 {
@@ -355,7 +355,7 @@ func queueReferenceNote(items []QueueDeliveryItem) string {
 			continue
 		}
 		hasRef = true
-		switch it.Reference.Provider {
+		switch strings.ToLower(strings.TrimSpace(it.Reference.Provider)) {
 		case session.LinkGitLab:
 			return queueRefNote + " For GitLab, use glab with -R set to the item's project URL."
 		case session.LinkGitea:

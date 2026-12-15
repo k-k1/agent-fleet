@@ -349,6 +349,36 @@ func TestMemoDeferBlockedByTheOpenReference(t *testing.T) {
 	})
 }
 
+func TestMemoReturnChecksTheForgeServer(t *testing.T) {
+	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+		for _, base := range []string{"team-b", "team-%61"} {
+			t.Run(base, func(t *testing.T) {
+				q := e.contQueue(base, -1, nil)
+				add := func(server string) string {
+					rec := e.do("a", "POST", "/api/memos", refMemo("r", base, "", refOf("gitlab", "git.example/acme/app#12",
+						"https://git.example/"+server+"/acme/app/-/issues/12")))
+					if rec.Code != http.StatusCreated {
+						t.Fatalf("add: %d %s", rec.Code, rec.Body)
+					}
+					return decode[memoDTO](t, rec).ID
+				}
+				first := add("team-a")
+				d := e.contRun(q, "run-1", store.DeliveryClosed, first)
+				second := add(base)
+				rec := e.do("a", "POST", "/api/memo-queues/"+q+"/deliveries/"+d+"/return", nil)
+				if base == "team-b" {
+					if rec.Code != http.StatusOK || e.memoRow(first).State != store.MemoStatePending {
+						t.Fatalf("return from the other server: %d %s", rec.Code, rec.Body)
+					}
+				} else if rec.Code != http.StatusConflict || deliveryErrCode(t, rec) != errCodeMemoReturnRefHeld ||
+					!strings.Contains(rec.Body.String(), second) || e.memoRow(first).State != store.MemoStateDelivered {
+					t.Fatalf("return to same server: %d %s", rec.Code, rec.Body)
+				}
+			})
+		}
+	})
+}
+
 // The person's "return to queue" of a closed run: the messages still of that run go back to
 // pending with no time to wait and no hand-backs counted. A second press finds nothing, and an
 // open run is refused. Console only: the token face has no such route.

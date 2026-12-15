@@ -3167,6 +3167,11 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 		notSent("no message is claimed by it")
 		return
 	}
+	forge := slices.ContainsFunc(plan.messages, func(m store.Memo) bool { return memoref.IsForge(m.RefProvider) })
+	if forge && len(plan.messages) != 1 {
+		notSent("a GitLab or Gitea / Forgejo reference runs on its own")
+		return
+	}
 	// The batch was formed under the settings of that moment: if the category's defaults changed
 	// since, the messages may no longer share a recipe, and none is sent until they are grouped again.
 	for _, m := range plan.messages[1:] {
@@ -3211,7 +3216,7 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 			notSent("the Agent cannot show a reference, so a delivery that holds one is not sent to it")
 			return
 		}
-		if memoref.IsForge(plan.messages[0].RefProvider) && version < queueForgeRefsVersion {
+		if forge && version < queueForgeRefsVersion {
 			r.closeCreateRefusal(ctx, d, store.DeliveryClaimed, store.DeliveryRefusal{
 				Status: http.StatusConflict, Code: "queue_forge_refs_unsupported",
 				Message: "restart the workspace with an Agent that supports GitLab and Gitea / Forgejo references",

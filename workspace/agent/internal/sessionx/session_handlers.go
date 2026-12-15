@@ -1103,7 +1103,7 @@ func HandleIdempotencyAbandon(w http.ResponseWriter, r *http.Request) {
 }
 
 // createNotCreated is the 404 not_created answer. Refused is what the create under the key was
-// answered, when it was a queue delivery's and refused because of its recipe; absent otherwise.
+// answered when it was a queue delivery and the refusal can be kept.
 type createNotCreated struct {
 	Error struct {
 		Code    string `json:"code"`
@@ -1145,7 +1145,7 @@ type createOutcomeWriter struct {
 	key   string
 	wrote bool
 	// keep is set for a queue delivery's create, whose refusal may be kept with its key
-	// (refusedCreate.answered): refusal then holds a 400's body, up to refusedCreateBodyMax.
+	// (refusedCreate.answered): refusal then holds a 400 or 409 body, up to refusedCreateBodyMax.
 	// status is the answer's.
 	keep    bool
 	status  int
@@ -1175,7 +1175,7 @@ func (c *createOutcomeWriter) Write(b []byte) (int, error) {
 	if !c.wrote {
 		c.WriteHeader(http.StatusOK)
 	}
-	if c.keep && c.status == http.StatusBadRequest {
+	if c.keep && (c.status == http.StatusBadRequest || c.status == http.StatusConflict) {
 		c.refusal.Write(b[:min(len(b), refusedCreateBodyMax-c.refusal.Len())])
 	}
 	return c.ResponseWriter.Write(b)

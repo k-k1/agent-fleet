@@ -266,6 +266,11 @@ func (c *createRun) validateOptions() bool {
 			"this agent kind cannot surface tool approvals to the Console; skip_permissions must stay true")
 		return false
 	}
+	if c.req.QueueDelivery != nil && hasForgePage(c.req.WorkItem) &&
+		(c.req.Space != nil || strings.TrimSpace(c.req.Dir) == "" || strings.TrimSpace(c.req.RemoteURL) != "") {
+		refuseOrigin(c.w, errOriginChanged, "")
+		return false
+	}
 	return c.validateSpace()
 }
 
@@ -652,11 +657,6 @@ func checkOrigin(dir string, in *session.WorkItemRef) error {
 // clone, or the dir as sent, resolved against home — then the spawn working-copy check against
 // that RESOLVED dir, then the subdir beneath it. It leaves c.req.Dir resolved and sets c.subdir.
 func (c *createRun) resolveWorkingCopy() bool {
-	if c.req.QueueDelivery != nil && hasForgePage(c.req.WorkItem) &&
-		(c.req.Space != nil || strings.TrimSpace(c.req.Dir) == "") {
-		refuseOrigin(c.w, errOriginChanged, "")
-		return false
-	}
 	// Space-then-start (ADR 0142): the session runs in ~/spaces/<folder>, an existing space or
 	// one made here. validateSpace has refused every other way of naming the dir, so the plain
 	// dir path below takes it from here (existence, the spawn check, the subdir).
@@ -706,6 +706,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 		if !filepath.IsAbs(parent) {
 			parent = filepath.Join(homeDir(), parent)
 		}
+		if refuseOrigin(c.w, checkOrigin(parent, c.req.WorkItem), "") {
+			return false
+		}
 		// SVN has no worktree analog (docs/log/41): isolate parallel work by checking out a
 		// different path into its own folder instead. Refuse a worktree launch here with a
 		// clear message rather than letting ensureWorktree fail on the missing .git.
@@ -727,10 +730,17 @@ func (c *createRun) resolveWorkingCopy() bool {
 			afterOriginFetch()
 			return checkOrigin(parent, c.req.WorkItem)
 		}
-		if refuseOrigin(c.w, checkOrigin(parent, c.req.WorkItem), "") {
-			return false
-		}
 		if c.req.UseExisting {
+			fallback := func() {
+				if err = checkOrigin(parent, c.req.WorkItem); err != nil {
+					return
+				}
+				slug := randSlug()
+				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+				if err == nil {
+					left, err = c.checkNewWorktree(dir)
+				}
+			}
 			// "Work on the existing branch": check out req.Branch (local or DWIM-tracked
 			// remote) into the worktree. Reached from the launch dialog's existing-branch mode
 			// and from the SCM branch actions, as well as from a name collision.
@@ -746,8 +756,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			if occ != "" {
 				// A queue's derived name was taken by another copy since it was chosen (two
 				// deliveries for one item): a name never fails a delivery.
-				slug := randSlug()
-				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+				fallback()
 			} else {
 				tip, tipOf := "", "" // origin's commit to start at, and the ref it was read from
 				if c.req.BranchFromOrigin {
@@ -801,8 +810,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			if occ == "" {
 				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && c.queueNamed {
-					slug := randSlug()
-					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
+					fallback()
 				}
 			}
 		} else {

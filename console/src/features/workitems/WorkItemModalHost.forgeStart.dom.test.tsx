@@ -129,9 +129,9 @@ describe("starting from a forge's issue", () => {
     expect(values(selects()[0])).toEqual(["", "site", "site2"]);
   });
 
-  it("still offers no auto-run", async () => {
+  it("offers auto-run for a forge issue with a matching clone", async () => {
     await open(issue, [own]);
-    expect(button(t("memo.addrun_action"))).toBeUndefined();
+    expect(button(t("memo.addrun_action"))?.disabled).toBe(false);
   });
 });
 

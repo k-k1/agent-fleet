@@ -59,7 +59,10 @@ func forgeRef(provider, key, page string) (Ref, string, bool) {
 	} else {
 		tails = append(tails, "/pulls/")
 	}
-	path := u.EscapedPath()
+	origin, path := "https://"+host, u.EscapedPath()
+	if len(origin)+len(path) > maxForgePage {
+		return Ref{}, "", false
+	}
 	for _, ending := range tails {
 		tail := "/" + m[2] + ending + m[4]
 		base, ok := strings.CutSuffix(path, tail)
@@ -71,7 +74,6 @@ func forgeRef(provider, key, page string) (Ref, string, bool) {
 				return Ref{}, "", false
 			}
 		}
-		origin := "https://" + host
 		return Ref{provider, host + "/" + m[2] + m[3] + m[4], origin + path}, origin + plainEscapes(base), true
 	}
 	return Ref{}, "", false
