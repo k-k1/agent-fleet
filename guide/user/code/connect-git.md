@@ -90,7 +90,9 @@ A session working on a repository of a connected server shows the merge request 
 
 - The token permissions above are enough.
 - An agent can `watch` these requests ([Route pull request feedback to sessions](../fleet/pr-feedback.md#gitlab-merge-requests-and-gitea-forgejo-pull-requests)).
-- Linking these requests to a session and the **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) are GitHub and Bitbucket only for now.
+- An agent can link its session to an issue or merge request of a connected server with the `link_work_item` af tool: `<host>/<path>#N` for an issue (and a Gitea / Forgejo pull request), `<host>/<path>!N` for a GitLab merge request, or `#N` / `!N` in the session's own repository. The item shows on the session row; clicking it opens its detail with the title and state read from the server, and a link to its page. Starting a session from such an item, commenting on it and merging it are not available.
+- The **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) is GitHub, Bitbucket and Jira only for now.
+- A linked merge request's state is read when you open its detail, not kept on the row, so it does not count toward the "all merged" offer.
 
 ### A server with its own certificate
 
