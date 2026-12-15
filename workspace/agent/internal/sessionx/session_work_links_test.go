@@ -67,6 +67,64 @@ func TestSessionLinkQualifiesBareNumbersWithTheSessionsRepository(t *testing.T) 
 	}
 }
 
+// stubLinkForgeSite answers linkForgeSite from a table of host → {kind, base}.
+func stubLinkForgeSite(t *testing.T, sites map[string][2]string, err error) {
+	t.Helper()
+	old := linkForgeSite
+	t.Cleanup(func() { linkForgeSite = old })
+	linkForgeSite = func(host string) (string, string, error) {
+		if err != nil {
+			return "", "", err
+		}
+		s := sites[host]
+		return s[0], s[1], nil
+	}
+}
+
+func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkRepo(t, map[[2]string]string{{"/wt/fg1", "gitlab"}: "git.example:8443/grp/sub/proj"})
+	stubLinkForgeSite(t, map[string][2]string{
+		"git.example:8443": {"gitlab", "https://git.example:8443/gitlab/"},
+		"gitea.example":    {"gitea", "https://gitea.example"},
+	}, nil)
+	session.WriteMeta(session.Meta{Name: "fg1", Dir: "/wt/fg1", Kind: session.KindClaude})
+
+	// The page is the connection's, whatever URL the caller sent.
+	w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","url":"https://evil.example/x"}`)
+	if w.Code != http.StatusOK || len(links) != 1 || links[0].Key != "git.example:8443/grp/sub/proj!12" ||
+		links[0].URL != "https://git.example:8443/gitlab/grp/sub/proj/-/merge_requests/12" {
+		t.Fatalf("GitLab MR: status=%d links=%+v body=%s", w.Code, links, w.Body.String())
+	}
+	_, links = postLink(t, "fg1", `{"provider":"gitlab","key":"#3"}`)
+	if len(links) != 2 || links[1].Key != "git.example:8443/grp/sub/proj#3" || links[1].URL != "https://git.example:8443/gitlab/grp/sub/proj/-/issues/3" {
+		t.Fatalf("GitLab issue: links=%+v", links)
+	}
+	_, links = postLink(t, "fg1", `{"provider":"gitea","key":"Gitea.Example/o/r#5","role":"reviewing"}`)
+	if len(links) != 3 || links[2].Key != "gitea.example/o/r#5" || links[2].URL != "https://gitea.example/o/r/issues/5" || links[2].Role != session.LinkReviewing {
+		t.Fatalf("Gitea item: links=%+v", links)
+	}
+	// A host with no connection of that kind is refused, and so is a Gitea !N.
+	for _, body := range []string{
+		`{"provider":"gitea","key":"git.example:8443/grp/proj#1"}`,
+		`{"provider":"gitlab","key":"nowhere.example/grp/proj#1"}`,
+		`{"provider":"gitea","key":"gitea.example/o/r!5"}`,
+	} {
+		if w, _ := postLink(t, "fg1", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d, want 400", body, w.Code)
+		}
+	}
+	// Unlinking needs no connection: the forge may have been disconnected since.
+	stubLinkForgeSite(t, nil, errors.New("store locked"))
+	if w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
+		t.Fatalf("remove: status=%d links=%+v", w.Code, links)
+	}
+	// A store that cannot be read is not "not connected".
+	if w, _ := postLink(t, "fg1", `{"provider":"gitlab","key":"#4"}`); w.Code != http.StatusBadGateway {
+		t.Fatalf("store error: status=%d, want 502", w.Code)
+	}
+}
+
 func TestInheritLinksWatchesTheParentsItemsUnlessTheChildHasItsOwn(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	session.WriteMeta(session.Meta{

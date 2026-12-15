@@ -1,0 +1,348 @@
+package workitems
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+// One GitLab or Gitea / Forgejo item, read for the panel a session row's link opens (#6296). Read
+// only, like the rest of this file's siblings: the same no-body field set, no merge gate (Merge is
+// never offered for a forge), and nothing written to the CP's cache, which holds no forge rows.
+// Every URL, the page included, is built from the connection's base URL: neither the key nor the
+// forge's answer names the server a request goes to.
+
+// forgeConnFor is replaced in tests: gitx.ForgeConnFor reads the connection store.
+var forgeConnFor = gitx.ForgeConnFor
+
+// errForgeNotConnected is the detail's "connect it first" answer, told apart from a provider error.
+var errForgeNotConnected = errors.New("not connected")
+
+// forgeReferenceDetail reads the item key names on the forge provider is. kind "pr" reads a Gitea
+// number as a pull request at once; otherwise the issue read says which it is (Gitea numbers both
+// from one sequence). A GitLab key says it by its mark.
+func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*workItemDetailOut, error) {
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok {
+		return nil, fmt.Errorf("cannot read %q (expected <host>/<path>#N%s)", key, map[bool]string{true: " or <host>/<path>!N"}[provider == session.LinkGitLab])
+	}
+	c, err := forgeConnFor(fk.Host)
+	if errors.Is(err, gitx.ErrForgeNotConnected) || err == nil && c.Kind != provider {
+		return nil, fmt.Errorf("%w: no %s is connected at %s", errForgeNotConnected, forgeName(provider), fk.Host)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the %s connection at %s", forgeName(provider), fk.Host)
+	}
+	f := forgeReader{c: c, provider: provider, key: key, fk: fk}
+	if provider == session.LinkGitLab {
+		if fk.MR {
+			return f.gitlabMR(ctx)
+		}
+		return f.gitlabIssue(ctx)
+	}
+	if kind == "pr" {
+		return f.giteaPR(ctx)
+	}
+	return f.giteaIssue(ctx)
+}
+
+func forgeName(provider string) string {
+	if provider == session.LinkGitLab {
+		return "GitLab"
+	}
+	return "Gitea / Forgejo"
+}
+
+type forgeReader struct {
+	c        gitx.ForgeConn
+	provider string
+	key      string
+	fk       session.ForgeLinkKey
+}
+
+// page is the item's web page under the connection's base URL (see sessionx.forgeItemPage, which
+// builds a link's page the same way). Gitea answers /issues/N for a pull request with a redirect,
+// but the panel names the page it is.
+func (f forgeReader) page(segment string) string {
+	return strings.TrimRight(f.c.BaseURL, "/") + "/" + f.fk.Repo + "/" + segment + "/" + strconv.Itoa(f.fk.Number)
+}
+
+// get reads one API path under the connection's API base. The forge's error body is never
+// forwarded: it can echo the request, and the status says what the panel needs.
+func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.c.APIBase+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	f.c.Authorize(req)
+	resp, err := f.c.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach %s at %s", forgeName(f.provider), f.fk.Host)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%s answered with an unreadable body for %s", forgeName(f.provider), f.key)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return body, nil
+	case http.StatusNotFound, http.StatusGone:
+		return nil, fmt.Errorf("%s has no %s visible to this connection", forgeName(f.provider), f.key)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("%s rejected the credentials (re-connect it in Settings > Connections)", forgeName(f.provider))
+	case http.StatusTooManyRequests:
+		return nil, fmt.Errorf("%s rate limit reached", forgeName(f.provider))
+	}
+	return nil, fmt.Errorf("%s answered %d for %s", forgeName(f.provider), resp.StatusCode, f.key)
+}
+
+// newForgeDetail is the fields every forge answer shares, with the slices the Console iterates
+// never nil.
+func (f forgeReader) newForgeDetail(kind, title string) *workItemDetailOut {
+	return &workItemDetailOut{
+		Provider: f.provider, Key: f.key, Kind: kind, Title: title, Repo: f.fk.Host + "/" + f.fk.Repo,
+		Mergeable: "unknown", Labels: []string{}, LabelColors: map[string]string{},
+		Assignees: []string{}, Reviews: []workItemReviewOut{}, MergeMethods: []string{},
+	}
+}
+
+func (f *forgeReader) setAssignees(out *workItemDetailOut, names []string) {
+	for _, n := range names {
+		if n != "" {
+			out.Assignees = append(out.Assignees, n)
+		}
+	}
+	if len(out.Assignees) > 0 {
+		out.Assignee = out.Assignees[0]
+	}
+}
+
+// --- GitLab -------------------------------------------------------------------
+
+type gitlabUser struct {
+	Username string `json:"username"`
+}
+
+// gitlabItem is the part of a GitLab issue or merge request the panel shows. The description is
+// never decoded.
+type gitlabItem struct {
+	Title          string       `json:"title"`
+	State          string       `json:"state"` // opened, closed, merged, locked
+	UpdatedAt      string       `json:"updated_at"`
+	UserNotesCount int          `json:"user_notes_count"`
+	Author         gitlabUser   `json:"author"`
+	Assignees      []gitlabUser `json:"assignees"`
+	Labels         []string     `json:"labels"`
+	IssueType      string       `json:"issue_type"`
+	// Merge request only.
+	Draft          bool   `json:"draft"`
+	WorkInProgress bool   `json:"work_in_progress"` // the field's name before GitLab 13.12
+	SourceBranch   string `json:"source_branch"`
+	TargetBranch   string `json:"target_branch"`
+	SHA            string `json:"sha"`
+	HasConflicts   bool   `json:"has_conflicts"`
+	// Only "mergeable" says a merge would go through; every other value is a reason it would not
+	// yet, or GitLab still checking.
+	DetailedMergeStatus string `json:"detailed_merge_status"`
+}
+
+func (f forgeReader) gitlabProject() string {
+	// GitLab names a project by its URL-encoded full path, slashes included.
+	return "/projects/" + url.PathEscape(f.fk.Repo)
+}
+
+func (f forgeReader) gitlabIssue(ctx context.Context) (*workItemDetailOut, error) {
+	body, err := f.get(ctx, f.gitlabProject()+"/issues/"+strconv.Itoa(f.fk.Number))
+	if err != nil {
+		return nil, err
+	}
+	var it gitlabItem
+	if err := json.Unmarshal(body, &it); err != nil {
+		return nil, fmt.Errorf("GitLab answered an unreadable issue for %s", f.key)
+	}
+	out := f.newForgeDetail("issue", it.Title)
+	out.URL = f.page("-/issues")
+	out.State = forgeIssueState(it.State == "opened")
+	f.fillGitLab(out, it)
+	// "issue" is every plain issue; only another type (incident, task…) is worth naming.
+	if it.IssueType != "" && it.IssueType != "issue" {
+		out.Type = it.IssueType
+	}
+	return out, nil
+}
+
+func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
+	body, err := f.get(ctx, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number))
+	if err != nil {
+		return nil, err
+	}
+	var it gitlabItem
+	if err := json.Unmarshal(body, &it); err != nil {
+		return nil, fmt.Errorf("GitLab answered an unreadable merge request for %s", f.key)
+	}
+	out := f.newForgeDetail("pr", it.Title)
+	out.URL = f.page("-/merge_requests")
+	out.Draft = it.Draft || it.WorkInProgress
+	out.Merged = it.State == "merged"
+	// locked is an open merge request GitLab holds while it merges it.
+	out.State = forgePRState(it.State == "opened" || it.State == "locked", out.Draft)
+	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.TargetBranch, it.SourceBranch, it.SHA
+	switch {
+	case it.HasConflicts:
+		out.Mergeable = "conflict"
+	case it.DetailedMergeStatus == "mergeable":
+		out.Mergeable = "clean"
+	}
+	f.fillGitLab(out, it)
+	return out, nil
+}
+
+func (f forgeReader) fillGitLab(out *workItemDetailOut, it gitlabItem) {
+	out.Author, out.UpdatedAt, out.Comments = it.Author.Username, bitbucketTimeToRFC3339(it.UpdatedAt), it.UserNotesCount
+	for _, l := range it.Labels {
+		if l != "" {
+			out.Labels = append(out.Labels, l)
+		}
+	}
+	names := make([]string, 0, len(it.Assignees))
+	for _, a := range it.Assignees {
+		names = append(names, a.Username)
+	}
+	f.setAssignees(out, names)
+}
+
+// --- Gitea / Forgejo ------------------------------------------------------------
+
+type giteaUser struct {
+	Login string `json:"login"`
+}
+
+// giteaItem is the part of a Gitea issue or pull request the panel shows. The body is never
+// decoded.
+type giteaItem struct {
+	Title     string        `json:"title"`
+	State     string        `json:"state"` // open, closed
+	UpdatedAt string        `json:"updated_at"`
+	Comments  int           `json:"comments"`
+	User      giteaUser     `json:"user"`
+	Assignees []giteaUser   `json:"assignees"`
+	Labels    []gitHubLabel `json:"labels"` // name and "rrggbb" colour, as GitHub's
+	// Set (an object) on an issue that is a pull request.
+	PullRequest json.RawMessage `json:"pull_request"`
+	// Pull request only.
+	Draft        *bool `json:"draft"` // absent before Gitea 1.22
+	Merged       bool  `json:"merged"`
+	Mergeable    bool  `json:"mergeable"`
+	Additions    int   `json:"additions"`
+	Deletions    int   `json:"deletions"`
+	ChangedFiles int   `json:"changed_files"`
+	Head         struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+}
+
+func (f forgeReader) giteaRepo() string {
+	owner, name, _ := strings.Cut(f.fk.Repo, "/")
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+}
+
+func (f forgeReader) giteaIssue(ctx context.Context) (*workItemDetailOut, error) {
+	body, err := f.get(ctx, f.giteaRepo()+"/issues/"+strconv.Itoa(f.fk.Number))
+	if err != nil {
+		return nil, err
+	}
+	var it giteaItem
+	if err := json.Unmarshal(body, &it); err != nil {
+		return nil, fmt.Errorf("Gitea answered an unreadable issue for %s", f.key)
+	}
+	if len(it.PullRequest) > 0 && string(it.PullRequest) != "null" {
+		return f.giteaPR(ctx)
+	}
+	out := f.newForgeDetail("issue", it.Title)
+	out.URL = f.page("issues")
+	out.State = forgeIssueState(it.State == "open")
+	f.fillGitea(out, it)
+	return out, nil
+}
+
+func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
+	body, err := f.get(ctx, f.giteaRepo()+"/pulls/"+strconv.Itoa(f.fk.Number))
+	if err != nil {
+		return nil, err
+	}
+	var it giteaItem
+	if err := json.Unmarshal(body, &it); err != nil {
+		return nil, fmt.Errorf("Gitea answered an unreadable pull request for %s", f.key)
+	}
+	out := f.newForgeDetail("pr", it.Title)
+	out.URL = f.page("pulls")
+	out.Draft = giteaDraft(it.Draft, it.Title)
+	out.Merged = it.Merged
+	out.State = forgePRState(it.State == "open", out.Draft)
+	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.Base.Ref, it.Head.Ref, it.Head.SHA
+	out.Additions, out.Deletions, out.ChangedFiles = it.Additions, it.Deletions, it.ChangedFiles
+	// mergeable false also means a status check is running or failed, not only a conflict, so
+	// it is never read as one here.
+	if it.Mergeable && it.State == "open" {
+		out.Mergeable = "clean"
+	}
+	f.fillGitea(out, it)
+	return out, nil
+}
+
+// giteaDraft is Gitea's draft field, or before it existed (1.22) its default WIP title prefixes.
+func giteaDraft(field *bool, title string) bool {
+	if field != nil {
+		return *field
+	}
+	t := strings.TrimSpace(title)
+	return strings.HasPrefix(t, "WIP:") || strings.HasPrefix(t, "[WIP]")
+}
+
+func (f forgeReader) fillGitea(out *workItemDetailOut, it giteaItem) {
+	out.Author, out.UpdatedAt, out.Comments = it.User.Login, bitbucketTimeToRFC3339(it.UpdatedAt), it.Comments
+	out.LabelColors = gitHubLabelColors(it.Labels)
+	for _, l := range it.Labels {
+		if l.Name != "" {
+			out.Labels = append(out.Labels, l.Name)
+		}
+	}
+	names := make([]string, 0, len(it.Assignees))
+	for _, a := range it.Assignees {
+		names = append(names, a.Login)
+	}
+	f.setAssignees(out, names)
+}
+
+// forgeIssueState is the panel's vocabulary for an issue: neither forge records why one closed.
+func forgeIssueState(open bool) string {
+	if open {
+		return "open"
+	}
+	return "done"
+}
+
+// forgePRState is the panel's vocabulary for a pull request, a draft as in_progress as GitHub's is.
+func forgePRState(open, draft bool) string {
+	switch {
+	case !open:
+		return "done"
+	case draft:
+		return "in_progress"
+	}
+	return "open"
+}
