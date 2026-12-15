@@ -165,12 +165,16 @@ func TestSessionLinkAsksForTheFullForgeKeyWhenABareNumberIsAmbiguous(t *testing.
 	t.Setenv("HOME", t.TempDir())
 	stubLinkForgeRepo(t, "", nil)
 	stubLinkOrigin(t, "https://a.example/team/g/q.git")
+	link := func(key, page string) session.WorkItemLink {
+		return session.WorkItemLink{Provider: "gitlab", Key: key, URL: page, Role: session.LinkWorking}
+	}
 	session.WriteMeta(session.Meta{Name: "fg2", Dir: "/wt/fg2", Kind: session.KindClaude, Links: []session.WorkItemLink{
-		{Provider: "gitlab", Key: "a.example/g/p#3", Role: session.LinkWorking},
-		{Provider: "gitlab", Key: "a.example/g/q#3", Role: session.LinkWorking},
-		{Provider: "gitlab", Key: "a.example/g/q#13", Role: session.LinkWorking},
-		{Provider: "gitlab", Key: "b.example/team/g/q#3", Role: session.LinkWorking},
-		{Provider: "gitlab", Key: "a.example/team/g/q#3", Role: session.LinkWorking},
+		link("a.example/g/p#3", "https://a.example/team/g/p/-/issues/3"),
+		// GitLab under /team: the origin's own project, as is the next-but-one at the root.
+		link("a.example/g/q#3", "https://a.example/team/g/q/-/issues/3"),
+		link("a.example/g/q#13", "https://a.example/team/g/q/-/issues/13"),
+		link("b.example/team/g/q#3", "https://b.example/team/g/q/-/issues/3"),
+		link("a.example/team/g/q#3", "https://a.example/team/g/q/-/issues/3"),
 	}})
 	if w, _ := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("ambiguous #3: status=%d, want 400", w.Code)
@@ -179,6 +183,7 @@ func TestSessionLinkAsksForTheFullForgeKeyWhenABareNumberIsAmbiguous(t *testing.
 		t.Fatalf("full key: status=%d links=%+v", w.Code, links)
 	}
 	// Another host's link with the same number is never the one a bare number means.
+	// (a.example/team/g/q#3 is left: its page is the origin's repository too.)
 	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusOK || len(links) != 3 ||
 		links[2].Key != "b.example/team/g/q#3" {
 		t.Fatalf("#3 after the full-key removal: status=%d links=%+v", w.Code, links)
@@ -691,6 +696,22 @@ func TestCreateKeepsTheLaunchItemsKnownKind(t *testing.T) {
 		}
 		if got := cleanWorkItemRef(req.WorkItem); got.Kind != want {
 			t.Errorf("kind %q kept as %q, want %q", sent, got.Kind, want)
+		}
+	}
+}
+
+func TestSessionLinkBareRemovalNeedsTheWholeRepositoryURL(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	// GitLab at the root; the session works on org/team/proj, the link is team/proj's.
+	stubLinkOrigin(t, "https://git.example/org/team/proj.git")
+	session.WriteMeta(session.Meta{Name: "fg3", Dir: "/wt/fg3", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/team/proj#5", URL: "https://git.example/team/proj/-/issues/5", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "git.example/team/proj#6", Role: session.LinkWorking}, // no page: cannot be placed
+	}})
+	for _, k := range []string{"#5", "#6"} {
+		if w, _ := postLink(t, "fg3", `{"provider":"gitlab","key":"`+k+`","remove":true}`); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d, want 400", k, w.Code)
 		}
 	}
 }

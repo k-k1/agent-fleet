@@ -162,6 +162,21 @@ function forgeMoved(provider: string, key: string, linked: string, live: string)
   return !!was && !!now && was !== now;
 }
 
+/** Whether a forge item's live page is a valid page of its key under the very base it was
+ * linked with. Linking needs this, not just the absence of forgeMoved: an answer whose page is
+ * missing or not the key's says nothing about which server answered. */
+function forgeSameServer(provider: string, key: string, linked: string, live: string): boolean {
+  const was = forgePageBase(provider, key, linked);
+  return !!was && was === forgePageBase(provider, key, live);
+}
+
+// A forge key as the Agent answers it: host lower-cased, no default port.
+const forgeKeyOf = (key: string) => {
+  const k = key.trim().toLowerCase();
+  const slash = k.indexOf("/");
+  return slash > 0 && k.slice(0, slash).endsWith(":443") ? k.slice(0, slash - 4) + k.slice(slash) : k;
+};
+
 function useLiveDetail(item: WorkItem, reference: boolean) {
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
   const [err, setErr] = useState("");
@@ -192,6 +207,11 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         const got = readWorkItemDetail(res);
         // A forge item linked under one base URL and read under another is another server's item
         // with the same key: the host's connection was replaced. Its answer is not this item's.
+        // An answer for another item than the one asked for is no answer for this one.
+        if (got.detail && isForgeProvider(provider) && (got.detail.provider !== provider || forgeKeyOf(got.detail.key) !== forgeKeyOf(key))) {
+          setErr(t("wi.detail_live_failed_ref", { name: PROVIDER_NAMES[provider] || provider }));
+          return;
+        }
         if (got.detail && forgeMoved(provider, key, itemUrl, got.detail.url)) {
           setErr(t("wi.detail_forge_moved", { name: PROVIDER_NAMES[provider] || provider }));
           return;
@@ -510,11 +530,15 @@ export function WorkItemDetailModal({
   const linkTarget = linkDlg ? linkable.find((c) => c.name === linkDlg.name) : undefined;
   // A reference of unknown kind has only a guessed address, and a pull request linked under an
   // issue's address is never read as one.
-  // A forge item is linked only once a live read under the base it was linked with has answered:
-  // the Agent links a forge key to whatever its connection serves now, which after the host's
-  // connection was replaced is another server's item (forgeMoved), and a disconnected forge
-  // refuses the link anyway.
-  const canLink = !!onLink && kindKnown && linkable.length > 0 && (!forge || !!live.detail);
+  // A forge item is linked only once a live read has answered with a page of its key under the
+  // base it was linked with (forgeSameServer): the Agent links a forge key to whatever its
+  // connection serves now, which after the host's connection was replaced is another server's
+  // item, and a disconnected forge refuses the link anyway.
+  const canLink =
+    !!onLink &&
+    kindKnown &&
+    linkable.length > 0 &&
+    (!forge || (!!live.detail && forgeSameServer(item.provider, item.key, item.url, live.detail.url)));
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone

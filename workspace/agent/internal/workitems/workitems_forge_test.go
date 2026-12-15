@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -260,5 +261,27 @@ func TestForgeDetailRefusesWhatItCannotRead(t *testing.T) {
 	forgeConnFor = func(string) (gitx.ForgeConn, error) { return gitx.ForgeConn{}, errors.New("store locked") }
 	if code, _, raw := postForgeDetail(t, `{"provider":"gitea","key":"gitea.example/o/r#1"}`); code != http.StatusBadGateway || strings.Contains(raw, "not_connected") {
 		t.Fatalf("store error → %d %s, want 502 that is not not_connected", code, raw)
+	}
+}
+
+func TestForgeInAPI(t *testing.T) {
+	for _, c := range []struct {
+		api, to string
+		want    bool
+	}{
+		{"https://git.example/gl/api/v4/", "https://git.example:443/gl/api/v4/projects/g%2Fq/issues/1", true},
+		{"https://git.example:443/gl/api/v4/", "https://git.example/gl/api/v4/projects/1", true},
+		{"https://git.example/gl/api/v4/", "https://GIT.example/gl/api/v4/projects/1", true},
+		{"https://git.example/gl/api/v4/", "https://git.example:8443/gl/api/v4/projects/1", false},
+		{"https://git.example/gl/api/v4/", "http://git.example/gl/api/v4/projects/1", false},
+		{"https://git.example/gl/api/v4/", "https://u@git.example/gl/api/v4/projects/1", false},
+		{"https://git.example/gl/api/v4/", "https://git.example/gl/api/v4/%2e%2e/x", false},
+		{"https://git.example/gl/api/v4/", "https://git.example/gl/api/v4/a%5c..%5cx", false},
+		{"https://git.example/gl/api/v4/", "https://git.example/other/api/v4/projects/1", false},
+	} {
+		u, _ := url.Parse(c.to)
+		if got := forgeInAPI(u, c.api); got != c.want {
+			t.Errorf("forgeInAPI(%s, %s) = %v", c.to, c.api, got)
+		}
 	}
 }

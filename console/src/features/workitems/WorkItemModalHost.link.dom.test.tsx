@@ -314,3 +314,33 @@ describe("linking a session to a forge item", () => {
     expect(sessionLinkItem).not.toHaveBeenCalled();
   });
 });
+
+describe("linking a session to a forge item whose answer cannot be placed", () => {
+  const forgeItem: WorkItem = {
+    ...item,
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    title: "Typo",
+    url: "https://git.example/team-a/grp/proj/-/issues/3",
+    repo: "",
+  };
+
+  it("offers no link for an answer whose page is not the key's", async () => {
+    workItemDetail.mockResolvedValue({ provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Typo", state: "open", url: "https://elsewhere.example/x" });
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    // The page link is the one the item was linked with.
+    expect(document.querySelector<HTMLAnchorElement>(".wi-dopen")?.href).toBe(forgeItem.url);
+  });
+
+  it("refuses an answer for another key, and its page", async () => {
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/other#9", kind: "issue", title: "Other", state: "open",
+      url: "https://git.example/team-a/grp/other/-/issues/9",
+    });
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    expect(document.querySelector<HTMLAnchorElement>(".wi-dopen")?.href).toBe(forgeItem.url);
+    expect(document.body.textContent).not.toContain("Other");
+  });
+});

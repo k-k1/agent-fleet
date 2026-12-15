@@ -156,7 +156,9 @@ func (f forgeReader) get(ctx context.Context, path string) ([]byte, error) {
 // names a project by its encoded full path.
 func forgeInAPI(u *url.URL, api string) bool {
 	b, err := url.Parse(api)
-	if err != nil || u.Scheme != b.Scheme || !strings.EqualFold(u.Host, b.Host) || u.User != nil {
+	// The origin with its default port either written or not, as a server may write it in Location.
+	origin := func(v *url.URL) string { return strings.TrimSuffix(strings.ToLower(v.Host), ":443") }
+	if err != nil || u.Scheme != b.Scheme || origin(u) != origin(b) || u.User != nil {
 		return false
 	}
 	p := u.EscapedPath()
