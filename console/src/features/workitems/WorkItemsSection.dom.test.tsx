@@ -1413,6 +1413,47 @@ describe("WorkItemsSection", () => {
       expect(labelField(modal).value).toBe("");
     });
 
+    // The add of label A went through, but its row is not in the list yet; the add of label B then
+    // fails, and A's row arrives with the read that failure starts.
+    const lateRow = async (second: string, hint?: (modal: Element) => Promise<void>) => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+      await press(modal);
+      await act(async () => typeInto(labelField(modal), second));
+      await hint?.(modal);
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      return modal;
+    };
+
+    it("does not take a row another add wrote with another label for its own", async () => {
+      const modal = await lateRow("B");
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "B", "B"]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("does not take a row another add wrote with a label for one sent without a label", async () => {
+      const modal = await lateRow("");
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "", ""]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("still takes a row the server labelled itself, for a press sent without a label", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review)));
+      await press(modal);
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      expect(labelField(modal).value).toBe("");
+    });
+
     it("still counts a press with the same label as the repeat", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
       await oneIntent(modal);

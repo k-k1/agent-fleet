@@ -176,6 +176,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // An add that has not gone through yet: the settings it was pressed with, the rows there were
   // before it, and what it saved.
   const attempt = useRef<{ settings: string; before: Set<string>; saved: Set<string> } | null>(null);
+  // Every non-empty label any press of this modal has sent. A row carrying one of them was written
+  // by a press with that label, so it is never the answer to a press that sent none.
+  const sentLabels = useRef(new Set<string>());
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
   // back to free text.
@@ -298,11 +301,20 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       // add, and what the old one saved stays among the rows there were before it. Skipping it
       // would report success while the saved row kept the old label.
       const settingsKey = JSON.stringify([labelSent, hintSent]);
+      if (labelSent) sentLabels.current.add(labelSent);
       if (attempt.current && attempt.current.settings !== settingsKey) attempt.current = null;
       const at = (attempt.current ??= { settings: settingsKey, before: new Set(queries.map((s) => s.id)), saved: new Set() });
-      const todo = effQueries.filter(
-        (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
-      );
+      // A row that turned up since is this press's own only when it also carries its label and
+      // working copy: an earlier add of the same query with other settings can land late. An empty
+      // label is filled in by the server, so it is not compared; a label some press sent is
+      // another press's, and that is all it is held to.
+      const mine = (s: WorkItemQuery, q: string) =>
+        !at.before.has(s.id) &&
+        s.provider === provider &&
+        s.query === q &&
+        s.repoHint === hintSent.trim() &&
+        (labelSent ? s.label === labelSent : !sentLabels.current.has(s.label));
+      const todo = effQueries.filter((q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => mine(s, q)));
       let failed = "";
       let unknown = false;
       for (const q of todo) {
