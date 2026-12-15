@@ -1413,6 +1413,47 @@ describe("WorkItemsSection", () => {
       expect(labelField(modal).value).toBe("");
     });
 
+    // The add of label A went through, but its row is not in the list yet; the add of label B then
+    // fails, and A's row arrives with the read that failure starts.
+    const lateRow = async (second: string, hint?: (modal: Element) => Promise<void>) => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      await act(async () => typeInto(labelField(modal), "A"));
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+      await press(modal);
+      await act(async () => typeInto(labelField(modal), second));
+      await hint?.(modal);
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review, { label: "A" })));
+      await press(modal);
+      workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+      await press(modal);
+      return modal;
+    };
+
+    it("does not take a row another add wrote with another label for its own", async () => {
+      const modal = await lateRow("B");
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "B", "B"]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("does not take a row another add wrote with a label for one sent without a label", async () => {
+      const modal = await lateRow("");
+      expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { label: string }).label)).toEqual(["A", "", ""]);
+      expect(labelField(modal).value).toBe("");
+    });
+
+    it("still takes a row the server labelled itself, for a press sent without a label", async () => {
+      const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+      await oneIntent(modal);
+      workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+      workItemList.mockResolvedValue(listed(saved("n1", review)));
+      await press(modal);
+      await press(modal);
+      expect(sent()).toEqual([review]);
+      expect(labelField(modal).value).toBe("");
+    });
+
     it("still counts a press with the same label as the repeat", async () => {
       const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
       await oneIntent(modal);
@@ -1442,6 +1483,82 @@ describe("WorkItemsSection", () => {
       workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
       await press(modal);
       expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { repoHint: string }).repoHint)).toEqual(["web", "api"]);
+    });
+
+    describe("on GitHub, typed in", () => {
+      const row = (id: string, q: string, over = {}) => ({ ...query, id, provider: "github", label: q, query: q, repoHint: "", ...over });
+      const open = async () => {
+        useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }, { name: "api", path: "/home/dev/repos/api" }] } as never);
+        workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+        await render();
+        const modal = await openQueries();
+        const field = () => [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
+        const hint = (v: string) => act(async () => selectInto([...modal.querySelectorAll<HTMLSelectElement>(".wi-qform select")].pop()!, v));
+        return { modal, field, hint };
+      };
+      const listing = (...rows: object[]) => ({ items: [item()], queries: [query, ...rows], sessions: [], fetchedAt: "", running: true });
+      const calls = () => workItemQueryCreate.mock.calls.map((c) => c[0] as { label: string; query: string; repoHint: string });
+
+      it("does not mistake another query's label equal to its text for a row another add wrote", async () => {
+        const { modal, field } = await open();
+        await act(async () => typeInto(field(), "is:open"));
+        await act(async () => typeInto(labelField(modal), "Q"));
+        workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+        await press(modal);
+        await act(async () => typeInto(field(), "Q"));
+        workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+        // The server saved the second add; it filled in the empty label with the query text.
+        workItemList.mockResolvedValue(listing(row("n1", "is:open", { label: "Q" }), row("n2", "Q")));
+        await press(modal);
+        await press(modal);
+        expect(calls().map((c) => c.query)).toEqual(["is:open", "Q"]);
+        expect(field().value).toBe("");
+      });
+
+      it("does not send a query twice when an earlier add of it with the same text as its label is already listed", async () => {
+        const { modal, field } = await open();
+        await act(async () => typeInto(field(), "Q"));
+        await act(async () => typeInto(labelField(modal), "Q"));
+        workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+        workItemList.mockResolvedValue(listing(row("n1", "Q")));
+        await press(modal);
+        await act(async () => typeInto(field(), "Q"));
+        workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+        // The second add was saved, and the server labelled it with the query text, as the first.
+        workItemList.mockResolvedValue(listing(row("n1", "Q"), row("n2", "Q")));
+        await press(modal);
+        await press(modal);
+        expect(calls().map((c) => c.label)).toEqual(["Q", ""]);
+        expect(field().value).toBe("");
+      });
+
+      it("sends a query again when the row that turned up carries another working copy", async () => {
+        const { modal, field, hint } = await open();
+        await act(async () => typeInto(field(), "is:open"));
+        await hint("web");
+        workItemQueryCreate.mockResolvedValueOnce(savedAs("n1"));
+        await press(modal);
+        await act(async () => typeInto(field(), "is:open"));
+        await hint("api");
+        workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+        workItemList.mockResolvedValue(listing(row("n1", "is:open", { repoHint: "web" })));
+        await press(modal);
+        workItemQueryCreate.mockResolvedValueOnce(savedAs("n2"));
+        await press(modal);
+        expect(calls().map((c) => c.repoHint)).toEqual(["web", "api", "api"]);
+      });
+
+      it("does not send a query again when the row that turned up carries its working copy", async () => {
+        const { modal, field, hint } = await open();
+        await act(async () => typeInto(field(), "is:open"));
+        await hint("api");
+        workItemQueryCreate.mockRejectedValueOnce(new Error("network"));
+        workItemList.mockResolvedValue(listing(row("n1", "is:open", { repoHint: "api" })));
+        await press(modal);
+        await press(modal);
+        expect(calls().map((c) => c.repoHint)).toEqual(["api"]);
+        expect(field().value).toBe("");
+      });
     });
 
     it("saves again one deleted since, though the list still shows it", async () => {

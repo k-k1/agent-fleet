@@ -176,6 +176,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // An add that has not gone through yet: the settings it was pressed with, the rows there were
   // before it, and what it saved.
   const attempt = useRef<{ settings: string; before: Set<string>; saved: Set<string> } | null>(null);
+  // The rows the Control Plane answered it saved, whichever press saved them. Such a row is known
+  // by id, so it is never taken for a later press's lost answer, whatever its label says.
+  const savedIds = useRef(new Set<string>());
   // Bitbucket assembly (docs/log/80 §80.23). `bbRepos === null` means not fetched yet; an empty
   // array means fetched but no candidates (stopped, not connected, or an error), and that falls
   // back to free text.
@@ -300,9 +303,19 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
       const settingsKey = JSON.stringify([labelSent, hintSent]);
       if (attempt.current && attempt.current.settings !== settingsKey) attempt.current = null;
       const at = (attempt.current ??= { settings: settingsKey, before: new Set(queries.map((s) => s.id)), saved: new Set() });
-      const todo = effQueries.filter(
-        (q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => !at.before.has(s.id) && s.provider === provider && s.query === q),
-      );
+      // A row that turned up since is this press's own only when it also carries its working copy
+      // and, if it sent a label, that label: an earlier add of the same query with other settings
+      // can land late. An empty label is filled in by the server, so it is not compared; the row of
+      // an add whose answer arrived is known by id instead. (A press whose answer was lost has its
+      // row read before the next press can start, so that one is already among the rows there were.)
+      const mine = (s: WorkItemQuery, q: string) =>
+        !at.before.has(s.id) &&
+        !savedIds.current.has(s.id) &&
+        s.provider === provider &&
+        s.query === q &&
+        s.repoHint === hintSent.trim() &&
+        (!labelSent || s.label === labelSent);
+      const todo = effQueries.filter((q) => !at.saved.has(savedKey(provider, q)) && !queries.some((s) => mine(s, q)));
       let failed = "";
       let unknown = false;
       for (const q of todo) {
@@ -312,6 +325,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
         if (res.outcome === "saved") {
+          savedIds.current.add(res.id);
           at.saved.add(savedKey(provider, q));
           continue;
         }
