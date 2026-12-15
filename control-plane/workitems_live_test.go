@@ -276,8 +276,17 @@ func TestWorkItemPartialLiveReadDoesNotOutrankARefreshOfTheNewHead(t *testing.T)
 // would correct them after the next push.
 func TestWorkItemDetailWritesAForgeRowOfTheSamePageOnly(t *testing.T) {
 	t.Parallel()
-	const key, page = "git.example/acme/web!7", "https://git.example/gitlab/acme/web/-/merge_requests/7"
-	answer := `{"provider":"gitlab","key":"` + key + `","kind":"pr","url":"` + page + `","title":"live title","state":"in_progress",
+	for _, it := range []struct{ kind, key, path string }{
+		{"pr", "git.example/acme/web!7", "/acme/web/-/merge_requests/7"},
+		{"issue", "git.example/acme/web#7", "/acme/web/-/issues/7"},
+	} {
+		t.Run(it.kind, func(t *testing.T) { testForgeRowOfTheSamePageOnly(t, it.kind, it.key, it.path) })
+	}
+}
+
+func testForgeRowOfTheSamePageOnly(t *testing.T, kind, key, path string) {
+	page := "https://git.example/gitlab" + path
+	answer := `{"provider":"gitlab","key":"` + key + `","kind":"` + kind + `","url":"` + page + `","title":"live title","state":"in_progress",
 		"labels":["bug"],"labelColors":{},"checks":{"state":"success","total":2,"failed":0,"pending":0},"mergeable":"clean",
 		"headSha":"abc123","checksRead":true,"mergeableRead":true}`
 	for _, tc := range []struct {
@@ -290,10 +299,10 @@ func TestWorkItemDetailWritesAForgeRowOfTheSamePageOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := liveEnv(t, func() (int, string) { return http.StatusOK, tc.body }, nil)
 			row := func(q, url string) store.WorkItem {
-				return store.WorkItem{QueryID: q, Provider: "gitlab", Kind: "pr", Key: key, Title: "listed", State: "open", URL: url}
+				return store.WorkItem{QueryID: q, Provider: "gitlab", Kind: kind, Key: key, Title: "listed", State: "open", URL: url}
 			}
-			env.seedRows(t, row("own", page), row("other", "https://git.example/acme/web/-/merge_requests/7"))
-			if w := env.openPanel(t, `{"provider":"gitlab","key":"`+key+`","kind":"pr"}`); w.Code != http.StatusOK {
+			env.seedRows(t, row("own", page), row("other", "https://git.example"+path))
+			if w := env.openPanel(t, `{"provider":"gitlab","key":"`+key+`","kind":"`+kind+`"}`); w.Code != http.StatusOK {
 				t.Fatalf("detail = %d %s", w.Code, w.Body)
 			}
 			got := env.rows(t)

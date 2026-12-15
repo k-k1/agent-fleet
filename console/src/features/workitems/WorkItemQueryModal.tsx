@@ -185,7 +185,8 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const [forges, setForges] = useState<ReturnType<typeof forgeConns> | null>(null);
   const [forgeIntents, setForgeIntents] = useState<ForgeIntent[]>(["assigned", "reviewing"]);
   const [forgeHostPick, setForgeHostPick] = useState("");
-  const [forgeRepoPick, setForgeRepoPick] = useState("");
+  // With the server it was picked on: another one can have a repository of the same path.
+  const [forgeRepoPick, setForgeRepoPick] = useState({ host: "", repo: "" });
   // Per host, so a late answer of one server never fills another's list.
   const [forgeRepos, setForgeRepos] = useState<Record<string, string[]>>({});
   const [forgeRaw, setForgeRaw] = useState(false);
@@ -225,7 +226,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   const forgeHost = forgeHosts.includes(forgeHostPick) ? forgeHostPick : forgeHosts.length === 1 ? forgeHosts[0] : "";
   const forgeNeedRepo = forgeIntents.some(forgeNeedsRepo);
   const forgeRepoNames = Object.hasOwn(forgeRepos, forgeHost) ? forgeRepos[forgeHost] : undefined;
-  const forgeRepo = forgeRepoNames?.includes(forgeRepoPick) ? forgeRepoPick : "";
+  const forgeRepo = forgeRepoPick.host === forgeHost && forgeRepoNames?.includes(forgeRepoPick.repo) ? forgeRepoPick.repo : "";
   const askForgeRepos = !!forge && forgeNeedRepo && !!forgeHost && !forgeRepoNames;
   useEffect(() => {
     if (!askForgeRepos) return;
@@ -263,7 +264,9 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
   // Assembly from the list is available only for Bitbucket, with candidates, and not after the
   // user dropped to free text.
   const bbBuild = provider === "bitbucket" && !bbRaw && !!bbRepos && bbRepos.length > 0;
-  const forgeBuild = !!forge && !forgeRaw && forgeHosts.length > 0;
+  // Not read yet counts as assembling: the free-text field would otherwise be taken away from
+  // under the typing when the servers arrive.
+  const forgeBuild = !!forge && !forgeRaw && (!forges || forgeHosts.length > 0);
   const effQueries = bbBuild
     ? bbQueries(bbIntents, bbTarget)
     : forge && forgeBuild
@@ -280,12 +283,16 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
     setBusy(true);
     try {
       const one = effQueries.length === 1;
+      // Of several, one that is saved already is not saved twice: the press that repeats a half
+      // failed one sends what is missing.
+      const todo = one ? effQueries : effQueries.filter((q) => !queries.some((s) => s.provider === provider && s.query === q));
       let failed = "";
-      for (const q of effQueries) {
-        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true });
+      for (const q of todo) {
+        const res = await workItemQueryCreate({ provider, label: one ? label.trim() : "", query: q, repoHint: forge ? "" : repoHint, enabled: true }).catch(() => null);
         // Keep going after a failure. When one of three is rejected, "two added and one refused"
         // tells the user what to do next; "nothing added" does not.
-        if (res && typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
+        if (!res) failed = t("wi.query_save_failed");
+        else if (typeof res === "object" && "error" in res && res.error) failed = errText(res.error) || t("wi.query_save_failed");
       }
       if (failed) {
         toast(failed, { kind: "warn" });
@@ -467,6 +474,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
             </>
           ) : forge && forgeBuild ? (
             <>
+              {!forges && <p className="wi-qhint">{tr("wi.forge_loading")}</p>}
               {forgeHosts.length > 1 && (
                 <label>
                   <span>{tr("wi.forge_server")}</span>
@@ -495,7 +503,7 @@ export function WorkItemQueryModal({ queries, onClose, onChanged, onSaved }: Pro
               {forgeNeedRepo && (
                 <label>
                   <span>{tr("wi.bb_target_repo")}</span>
-                  <select value={forgeRepo} onChange={(e) => setForgeRepoPick(e.target.value)} disabled={!forgeRepoNames?.length}>
+                  <select value={forgeRepo} onChange={(e) => setForgeRepoPick({ host: forgeHost, repo: e.target.value })} disabled={!forgeRepoNames?.length}>
                     <option value="">{tr("wi.bb_target_none")}</option>
                     {(forgeRepoNames ?? []).map((r) => (
                       <option key={r} value={r}>

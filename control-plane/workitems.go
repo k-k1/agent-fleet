@@ -773,11 +773,12 @@ type liveDetailIn struct {
 // locked database must cost the rail its freshness, not the panel its answer.
 const liveDetailWriteTimeout = 2 * time.Second
 
-// recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
+// recordLiveDetail writes the live read of a pull request, or of any GitLab or Gitea / Forgejo
+// item, into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Only an answer that is the pull request asked for, from the provider asked, is written, and of
-// it only what the Agent says it read; a body it cannot read, an issue, a reference with no cached
+// Only an answer that is the item asked for, from the provider asked, is written, and of it only
+// what the Agent says it read; a body it cannot read, a GitHub issue, a reference with no cached
 // row, or a store error writes nothing and never fails the panel.
 func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
 	provider = strings.TrimSpace(provider)
@@ -786,13 +787,14 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 	key = strings.TrimSpace(key)
 	var d liveDetailIn
-	if err := json.Unmarshal(body, &d); err != nil || d.Kind != "pr" || d.Provider != provider ||
+	if err := json.Unmarshal(body, &d); err != nil || d.Provider != provider ||
 		d.Key != key || d.Title == "" || d.State == "" {
 		return
 	}
 	forge := d.Provider == "gitlab" || d.Provider == "gitea"
 	switch {
-	case d.Provider == "github", d.Provider == "bitbucket", forge && d.URL != "":
+	case d.Kind == "pr" && (d.Provider == "github" || d.Provider == "bitbucket"):
+	case forge && d.URL != "" && (d.Kind == "pr" || d.Kind == "issue"):
 	default:
 		return
 	}

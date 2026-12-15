@@ -135,14 +135,15 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
   );
 }
 
-/** Bring the rail up to the CP's cache after a live read of a pull request. The CP has just
+/** Bring the rail up to the CP's cache after a live read of a pull request, or of any GitLab or
+ * Gitea / Forgejo item. The CP has just
  * written the read into the cache, unless a later one was already there, so the cache, not this
  * answer, is what the rail must show. While the push stream is healthy it carries the change on
  * its next tick and nothing is done here: a REST read racing the stream could land after a newer
  * frame and put an older snapshot back, which the stream (changes only) would never correct.
  * Without the stream, the rail re-reads the cache once, as its fallback poll would. */
 function syncRail(d: WorkItemDetail) {
-  if (d.kind !== "pr" || d.provider === "jira" || pushHealthy()) return;
+  if (d.provider === "jira" || (d.kind !== "pr" && !isForgeProvider(d.provider)) || pushHealthy()) return;
   void useWorkItemStore.getState().refresh();
 }
 

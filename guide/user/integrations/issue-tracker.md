@@ -74,14 +74,16 @@ Select "**Write the query myself**" to add filters the picker does not offer. A 
 
 | Query | Lists |
 |---|---|
-| `gitlab.com issues?scope=all&labels=bug&assignee_username=@me` | Your open GitLab issues labelled `bug` |
+| `gitlab.com issues?scope=assigned_to_me&labels=bug` | GitLab issues labelled `bug` and assigned to you |
 | `gitlab.com/acme/web merge_requests?target_branch=main` | Open merge requests of one project into `main` |
 | `git.example.com pulls?review_requested=true` | Gitea / Forgejo pull requests waiting for your review |
 | `git.example.com/acme/web issues?labels=bug&assigned_by=@me` | Your open issues labelled `bug` in one repository |
 
 - Filters have the names the server's own API uses. A filter Agent Fleet does not know is refused with the list of the ones you can use.
-- Only open items are listed unless you set `state` (GitLab: `state=all`, `closed`, `merged`; Gitea / Forgejo: `state=all`, `closed`).
-- Across a whole GitLab server, only items you created are listed unless you add `scope=all` or `scope=assigned_to_me`.
+- Only open items are listed unless you set `state` (`state=all` or `state=closed`, and `state=merged` for GitLab merge requests).
+- Across a whole GitLab server, only items you created are listed unless you add `scope=assigned_to_me` or `scope=all`. GitLab.com refuses `scope=all` for issues (merge requests are fine): name a project instead.
+- Label and milestone names on Gitea / Forgejo are case-sensitive.
+- If a repository was renamed or moved, save the query again with its new path.
 - `@me` is your account name when you connected. If you rename your account on the server, connect it again.
 
 ### Choose the branch name

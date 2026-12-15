@@ -33,6 +33,9 @@ var errForgeNotConnected = errors.New("not connected")
 // errForgeRedirect stops a redirect the credential must not follow (forgeInAPI).
 var errForgeRedirect = errors.New("redirect outside the API")
 
+// errForgeListRedirect stops any redirect of a list call (forgeReader.noRedirect).
+var errForgeListRedirect = errors.New("redirected list")
+
 // errForgeNotFound marks a 404 / 410, which a Gitea pull request read answers for an issue number.
 var errForgeNotFound = errors.New("not found")
 
@@ -128,6 +131,8 @@ type forgeReader struct {
 	redirected *bool
 	// timeout replaces the connection's own for one call that may take longer (a merge).
 	timeout time.Duration
+	// noRedirect refuses every redirect: a list's answer from another URL may have lost its filters.
+	noRedirect bool
 }
 
 // page is the item's web page under the connection's base URL (see sessionx.forgeItemPage, which
@@ -169,6 +174,9 @@ func (f forgeReader) doHeader(ctx context.Context, method, path string, payload 
 	}
 	api := strings.TrimRight(f.c.APIBase, "/") + "/"
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if f.noRedirect {
+			return errForgeListRedirect
+		}
 		if !forgeInAPI(r.URL, api) {
 			return errForgeRedirect
 		}
@@ -181,6 +189,9 @@ func (f forgeReader) doHeader(ctx context.Context, method, path string, payload 
 	resp, err := client.Do(req)
 	if errors.Is(err, redirectpolicy.ErrRefused) {
 		return 0, nil, nil, fmt.Errorf("%s redirected the request for %s, which is not followed", forgeName(f.provider), f.key)
+	}
+	if errors.Is(err, errForgeListRedirect) {
+		return 0, nil, nil, fmt.Errorf("%s redirected the list of %s: if it was renamed or moved, save the query with its new path", forgeName(f.provider), f.key)
 	}
 	if errors.Is(err, errForgeRedirect) {
 		return 0, nil, nil, fmt.Errorf("%s redirected %s outside its API, which is not followed", forgeName(f.provider), f.key)

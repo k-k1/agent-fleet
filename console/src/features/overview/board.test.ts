@@ -450,3 +450,28 @@ describe("the inbox payload", () => {
     expect(payload?.items[0]).toMatchObject(stamps);
   });
 });
+
+// #6297: a GitLab or Gitea / Forgejo key names its server by host only.
+describe("a forge key on two servers", () => {
+  const KEY = "git.example/acme/web#7";
+  const page = (base: string) => `https://git.example${base}/acme/web/-/issues/7`;
+  const of = (base: string, over: Partial<WorkItem> = {}, hh = 9) => row(KEY, { provider: "gitlab", url: page(base), ...over }, hh);
+  const linked = (name: string, url?: string) => sess(name, [link(KEY, "working", { provider: "gitlab", url })]);
+  const drivers = (cards: BoardCard[]) => cards.map((c) => [c.id, c.sessions.map((s) => s.name), c.url]);
+
+  it("does not let a session of the previous server drive the current one's card", () => {
+    expect(drivers(boardCards([linked("old", page("/old")), linked("now", page("/new"))], [of("/new")]))).toEqual([
+      [`gitlab:${KEY}@https://git.example/old`, ["old"], page("/old")],
+      [`gitlab:${KEY}`, ["now"], page("/new")],
+    ]);
+  });
+
+  it("gives a row the previous connection left a card of its own", () => {
+    const cards = boardCards([], [of("/old", { title: "old" }, 8), of("/new", { title: "new" }, 9)]);
+    expect(cards.map((c) => c.title).sort()).toEqual(["new", "old"]);
+  });
+
+  it("keeps a link with no page on the card of its key", () => {
+    expect(drivers(boardCards([linked("plain")], [of("/new")]))).toEqual([[`gitlab:${KEY}`, ["plain"], page("/new")]]);
+  });
+});

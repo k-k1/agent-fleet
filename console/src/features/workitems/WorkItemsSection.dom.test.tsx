@@ -1167,6 +1167,59 @@ describe("WorkItemsSection", () => {
     expect(preview(modal)).toEqual([]);
   });
 
+  it("drops the repository when the server changes, even to one with a repository of the same path", async () => {
+    forgeRepoList.mockResolvedValue({ repos: [{ full_name: "acme/web" }] });
+    const modal = await openForge("Gitea / Forgejo", [server("gitea", "a.example"), server("gitea", "b.example")]);
+    const selects = () => [...modal.querySelectorAll<HTMLSelectElement>(".wi-qform select")];
+    const checks = [...modal.querySelectorAll<HTMLInputElement>('.wi-qchecks input[type="checkbox"]')];
+    await act(async () => checks[3].click()); // the repository's issues
+    await act(async () => selectInto(selects()[0], "a.example"));
+    await act(async () => selectInto(selects()[1], "acme/web"));
+    expect(preview(modal)).toContain("a.example/acme/web issues");
+    await act(async () => selectInto(selects()[0], "b.example"));
+    expect(selects()[1].value).toBe("");
+    expect(preview(modal)).toEqual([]);
+    expect(addButton(modal).disabled).toBe(true);
+  });
+
+  it("offers neither a field to type in nor an add while the servers are being read", async () => {
+    workItemList.mockResolvedValue({ items: [item()], queries: [query], sessions: [], fetchedAt: "", running: true });
+    let answer: (v: unknown) => void = () => {};
+    clientApi.mockImplementation((url: string) => (url === "api/connections" ? new Promise((r) => (answer = r)) : Promise.reject(new Error(url))));
+    await render();
+    const modal = await openQueries();
+    const gitlab = [...modal.querySelectorAll<HTMLButtonElement>(".wi-qform .ui-seg .seg-btn")].find((b) => b.textContent === "GitLab")!;
+    await act(async () => gitlab.click());
+    expect(modal.textContent).toContain(t("wi.forge_loading"));
+    expect(modal.textContent).not.toContain(t("wi.query_expr"));
+    expect(addButton(modal).disabled).toBe(true);
+
+    // One who chose to write keeps the field, and what is in it, when the servers arrive.
+    await act(async () => [...modal.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("wi.bb_write_own"))!.click());
+    const expr = () => [...modal.querySelectorAll<HTMLInputElement>(".wi-qform input")].pop()!;
+    await act(async () => typeInto(expr(), "gitlab.com/acme/web issues"));
+    await act(async () => answer({ forges: [server("gitlab", "gitlab.com")] }));
+    expect(expr().value).toBe("gitlab.com/acme/web issues");
+    expect(preview(modal)).toEqual([]);
+  });
+
+  it("re-reads the saved queries after a half failed add, and sends only what is missing", async () => {
+    const modal = await openForge("GitLab", [server("gitlab", "gitlab.com")]);
+    const [mine, review] = ["gitlab.com issues?scope=assigned_to_me", "gitlab.com merge_requests?scope=all&reviewer_username=@me"];
+    workItemQueryCreate.mockResolvedValueOnce({ id: "n1" }).mockRejectedValueOnce(new Error("network"));
+    workItemList.mockResolvedValue({
+      items: [], queries: [query, { ...query, id: "n1", provider: "gitlab", label: mine, query: mine }], sessions: [], fetchedAt: "", running: true,
+    });
+    await act(async () => addButton(modal).click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect([...modal.querySelectorAll(".wi-qrow")].some((r) => r.textContent?.includes(mine))).toBe(true);
+    workItemQueryCreate.mockClear();
+    await act(async () => addButton(modal).click());
+    expect(workItemQueryCreate.mock.calls.map((c) => (c[0] as { query: string }).query)).toEqual([review]);
+  });
+
   it("falls back to free text when no server can be listed, and says why", async () => {
     const modal = await openForge("GitLab", null);
     expect(modal.querySelectorAll(".wi-qchecks").length).toBe(0);
@@ -1198,8 +1251,10 @@ describe("WorkItemsSection", () => {
     expect([...host.querySelectorAll(".wi-key")].map((k) => k.textContent).sort()).toEqual(["!8", "#7"]);
     const at = [...host.querySelectorAll(".wi-key")].findIndex((k) => k.textContent === "#7");
     expect(host.querySelectorAll(".wi-row")[at].getAttribute("aria-label")).toContain(t("wi.state_open"));
+    workItemList.mockClear();
     await openRow(at);
     expect(workItemDetail).toHaveBeenCalledWith({ provider: "gitlab", key: issue.key, kind: "issue" });
+    expect(workItemList).toHaveBeenCalledTimes(1); // the rail follows the read it was just written from
     const panel = document.querySelector(".wi-dmodal")!;
     expect(panel.querySelector(".wi-dtitle")?.textContent).toBe("live title");
     expect(panel.textContent).toContain(t("wi.detail_live_fresh_ref", { name: "GitLab" }));

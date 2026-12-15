@@ -136,7 +136,7 @@ func bbRefresh(t *testing.T, s *secrets.Data, queries ...string) map[string]work
 	for i, q := range queries {
 		qs = append(qs, workItemQueryIn{ID: fmt.Sprint("q", i), Provider: "bitbucket", Query: q})
 	}
-	items, errs, _ := fetchWorkItems(s, qs)
+	items, errs, _ := fetchWorkItems(t.Context(), s, qs)
 	_ = errs
 	out := map[string]workItemOut{}
 	for _, r := range items {
@@ -972,7 +972,7 @@ func TestBitbucketOlderListingNeverBorrowsTheNewerOnesAnswer(t *testing.T) {
 	bbRefresh(t, s, "acme/web")
 	st.reset()
 	st.set(func() { st.lists = nil })
-	items, errs, _ := fetchWorkItems(s, []workItemQueryIn{
+	items, errs, _ := fetchWorkItems(t.Context(), s, []workItemQueryIn{
 		{ID: "old", Provider: "bitbucket", Query: "acme/web"},
 		{ID: "new", Provider: "bitbucket", Query: `acme/web state="OPEN"`},
 	})

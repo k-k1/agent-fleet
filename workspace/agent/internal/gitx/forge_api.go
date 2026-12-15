@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 	"strings"
@@ -114,7 +115,7 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
-	return ForgeConn{Fingerprint: forgeIdentity(host, forgeFingerprint(e)), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, Login: firstNonEmpty(e.Login, e.User), entry: e}, nil
+	return ForgeConn{Fingerprint: forgeIdentity(host, forgeFingerprint(e)), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, Login: cmp.Or(e.Login, e.User), entry: e}, nil
 }
 
 // forgeAPITimeout bounds one call of a background reader (session rows, watches).

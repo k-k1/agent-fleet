@@ -4,6 +4,7 @@
 import { needsAttention } from "../../lib/sessionview.ts";
 import { knownRole, linkNamesPR, linkPRState, prItemOf, prURLOf, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
+import { forgePageBase } from "../workitems/pageUrl.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
 /** "" = never observed, which counts as open. "ended" = an inbox row says it is over without
@@ -41,7 +42,7 @@ export interface BoardOnlooker {
 }
 
 export interface BoardCard {
-  /** "provider:key" case-folded, or "session:<name>" for a session with no driving link. */
+  /** "provider:key" case-folded (with "@<server>" when the key is another server's too), or "session:<name>" for a session with no driving link. */
   id: string;
   /** "item" is a ticket or issue, "pr" a pull request on its own, "session" an orphan. */
   type: "item" | "pr" | "session";
@@ -127,7 +128,7 @@ interface Held {
   role: SessionWorkLinkRole;
 }
 
-/** Everything known about one (provider, key). */
+/** Everything known about one (provider, key), on one server for a self-hosted forge. */
 interface Entry {
   id: string;
   rows: WorkItem[];
@@ -250,8 +251,21 @@ const onCard = (pr: BoardPR): boolean => isOpenPR(pr) || pr.state === "merged";
  */
 export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] {
   const entries = new Map<string, Entry>();
-  const entry = (provider: string, key: string): Entry => {
-    const id = itemId(provider, key);
+  // A GitLab or Gitea / Forgejo key names its server by host only. The server the inbox read last
+  // has the plain id; an item known to be of another one (a link made, or a row left, under the
+  // host's previous connection) is a card of its own.
+  const serverOf = new Map<string, { at: number; base: string }>();
+  for (const row of items) {
+    const base = forgePageBase(row.provider, row.key, row.url);
+    const id = itemId(row.provider, row.key);
+    const cur = serverOf.get(id);
+    if (base && (!cur || rowAt(row) > cur.at)) serverOf.set(id, { at: rowAt(row), base });
+  }
+  const entry = (provider: string, key: string, url: string): Entry => {
+    const plain = itemId(provider, key);
+    const base = forgePageBase(provider, key, url);
+    const current = serverOf.get(plain)?.base;
+    const id = base && current && base !== current ? `${plain}@${base}` : plain;
     let e = entries.get(id);
     if (!e) entries.set(id, (e = { id, rows: [], links: [] }));
     return e;
@@ -261,14 +275,14 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
     for (const link of session.links ?? []) {
       const role = knownRole(link.role);
       if (!role || !link.provider || !link.key) continue;
-      const e = entry(link.provider, link.key);
+      const e = entry(link.provider, link.key, link.url || "");
       e.links.push({ session, link, role });
       own.push({ e, role });
     }
     return { session, own };
   });
   for (const row of items) {
-    if (row.provider && row.key) entry(row.provider, row.key).rows.push(row);
+    if (row.provider && row.key) entry(row.provider, row.key, row.url).rows.push(row);
   }
 
   // Which entries get a card, who drives it, and which PRs sit on it.

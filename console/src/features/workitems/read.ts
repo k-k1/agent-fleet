@@ -695,9 +695,11 @@ export function sortWorkItems(items: WorkItem[]): WorkItem[] {
  * recently updated, then lowest queryId). The CP's `ORDER BY updated_at DESC, item_key` leaves
  * ties unordered, so without this the winning row — and with it the repoHint used as the launch
  * target — would change from fetch to fetch. Rows with an empty key are never merged: better to
- * show something twice than to drop what may not be the same item. */
+ * show something twice than to drop what may not be the same item. A GitLab or Gitea / Forgejo key
+ * names its server by host only, so there the server is part of the identifier: a row left by the
+ * host's previous connection must not hide the current server's item. */
 export function dedupeWorkItems(items: WorkItem[]): WorkItem[] {
-  const idOf = (it: WorkItem) => `${it.provider}\u0000${it.key}`;
+  const idOf = (it: WorkItem) => [it.provider, it.key, forgePageBase(it.provider, it.key, it.url)].join("\u0000");
   const rank = (s: string) => (s === "done" ? 1 : 0);
   const best = new Map<string, number>();
   items.forEach((it, i) => {

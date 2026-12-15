@@ -243,6 +243,15 @@ describe("sortWorkItems", () => {
 
 // docs/log/80 §80.20 — regression guard: the same JQL saved twice turned 41 items into 82 rows.
 describe("dedupeWorkItems", () => {
+  // A forge's key names its host only: an open row of the host's previous connection must not hide
+  // the current server's done one.
+  it("keeps two servers' items of one forge key apart", () => {
+    const of = (id: string, base: string, state: string) =>
+      item({ id, queryId: id, provider: "gitlab", key: "git.example/acme/web#7", url: `https://git.example${base}/acme/web/-/issues/7`, state });
+    const rows = [of("old", "/old", "open"), of("new", "/new", "done"), of("again", "/new", "done")];
+    expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["old", "again"]);
+  });
+
   const jira = (over: Partial<WorkItem> = {}) =>
     item({ provider: "jira", kind: "issue", key: "G3M-897", repo: "", ...over });
 

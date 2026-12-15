@@ -170,6 +170,9 @@ func (q forgeListQuery) checkParams(provider string) error {
 			return fmt.Errorf("%q is given more than once", name)
 		case strings.TrimSpace(v[0]) == "":
 			return fmt.Errorf("%q has no value", name)
+		case forgeUserParams[name] && strings.Contains(v[0], ","):
+			// GitLab takes the whole value as one name, so this would match nobody.
+			return fmt.Errorf("%q takes one username", name)
 		case provider == session.LinkGitea && giteaFlagParams[name] && v[0] != "true":
 			return fmt.Errorf("%q takes only true", name)
 		case provider == session.LinkGitea && name == "state" && !knownState(v[0], "open", "closed", "all"):
@@ -236,7 +239,7 @@ func forgeListWorkItems(ctx context.Context, provider, queryID, query string) ([
 	}
 	f := forgeReader{
 		c: c, provider: provider, key: q.target(), fk: session.ForgeLinkKey{Host: q.host},
-		redirected: new(bool), timeout: forgeListTimeout,
+		redirected: new(bool), timeout: forgeListTimeout, noRedirect: true,
 	}
 	status, header, body, err := f.doHeader(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -273,6 +276,10 @@ func (f forgeReader) listError(status int, body []byte, q forgeListQuery) error 
 	name := forgeName(f.provider)
 	switch status {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		if f.provider == session.LinkGitLab && q.repo == "" && q.list == "issues" && q.params.Get("scope") == "all" {
+			// GitLab.com refuses it; a self-managed GitLab does not.
+			return fmt.Errorf("GitLab rejected the query: GitLab.com does not list every issue (scope=all). Use scope=assigned_to_me or scope=created_by_me, or name a project")
+		}
 		var e struct {
 			Error string `json:"error"`
 		}
@@ -323,7 +330,20 @@ func (f forgeReader) row(d *workItemDetailOut) workItemOut {
 	}
 }
 
-// gitlabRows also returns how many entries the answer held, readable or not.
+// wrongState reports whether a row is in another state than the query lists (opened on GitLab, open
+// on Gitea, when it names none). It is left out: a forge's search index can lag behind a close.
+func (q forgeListQuery) wrongState(state, unset string) bool {
+	want := firstNonEmpty(q.params.Get("state"), unset)
+	return want != "all" && want != state
+}
+
+// elsewhere reports whether a row is of another repository than the one the query names.
+func (q forgeListQuery) elsewhere(repo string) bool {
+	return q.repo != "" && !strings.EqualFold(q.repo, repo)
+}
+
+// gitlabRows also returns how many entries the answer held, readable or not, less those wrongState
+// left out.
 func (f forgeReader) gitlabRows(body []byte, q forgeListQuery) ([]workItemOut, int, error) {
 	var list []struct {
 		gitlabItem
@@ -331,13 +351,17 @@ func (f forgeReader) gitlabRows(body []byte, q forgeListQuery) ([]workItemOut, i
 			Full string `json:"full"` // group/project#N or group/project!N
 		} `json:"references"`
 	}
-	if err := json.Unmarshal(body, &list); err != nil {
+	if err := json.Unmarshal(body, &list); err != nil || list == nil { // null is not an empty list
 		return nil, 0, fmt.Errorf("GitLab answered an unreadable list for %s", f.key)
 	}
-	rows := make([]workItemOut, 0, len(list))
+	rows, n := make([]workItemOut, 0, len(list)), len(list)
 	for _, it := range list {
 		r, ok := f.at(q.host + "/" + it.References.Full)
-		if !ok || r.fk.MR != (q.list == "merge_requests") || !knownState(it.State, "opened", "closed", "merged", "locked") {
+		if !ok || r.fk.MR != (q.list == "merge_requests") || q.elsewhere(r.fk.Repo) || !knownState(it.State, "opened", "closed", "merged", "locked") {
+			continue
+		}
+		if q.wrongState(it.State, "opened") {
+			n--
 			continue
 		}
 		if r.fk.MR {
@@ -346,7 +370,7 @@ func (f forgeReader) gitlabRows(body []byte, q forgeListQuery) ([]workItemOut, i
 			rows = append(rows, r.row(r.gitlabIssueFields(it.gitlabItem)))
 		}
 	}
-	return rows, len(list), nil
+	return rows, n, nil
 }
 
 func (f forgeReader) giteaRows(body []byte, q forgeListQuery) ([]workItemOut, int, error) {
@@ -357,20 +381,26 @@ func (f forgeReader) giteaRows(body []byte, q forgeListQuery) ([]workItemOut, in
 			FullName string `json:"full_name"`
 		} `json:"repository"`
 		Milestone struct {
+			ID    int64  `json:"id"`
 			Title string `json:"title"`
 		} `json:"milestone"`
 	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, 0, fmt.Errorf("Gitea answered an unreadable list for %s", f.key)
+	if err := json.Unmarshal(body, &list); err != nil || list == nil { // null is not an empty list
+		return nil, 0, fmt.Errorf("Gitea / Forgejo answered an unreadable list for %s", f.key)
 	}
-	rows := make([]workItemOut, 0, len(list))
+	rows, n := make([]workItemOut, 0, len(list)), len(list)
 	for _, it := range list {
 		r, ok := f.at(q.host + "/" + it.Repository.FullName + "#" + strconv.Itoa(it.Number))
-		if !ok || !knownState(it.State, "open", "closed") {
+		pull := len(it.PullRequest) > 0 && string(it.PullRequest) != "null"
+		if !ok || pull != (q.list == "pulls") || q.elsewhere(r.fk.Repo) || !knownState(it.State, "open", "closed") {
+			continue
+		}
+		if q.wrongState(it.State, "open") {
+			n--
 			continue
 		}
 		d := r.giteaIssueFields(it.giteaItem)
-		if len(it.PullRequest) > 0 && string(it.PullRequest) != "null" {
+		if pull {
 			// The list carries a pull request's own fields one level down.
 			var pr struct {
 				Draft *bool `json:"draft"`
@@ -384,23 +414,29 @@ func (f forgeReader) giteaRows(body []byte, q forgeListQuery) ([]workItemOut, in
 		if !forgeNameListed(q.params.Get("labels"), d.Labels) {
 			return nil, 0, fmt.Errorf("Gitea / Forgejo has no label named %q (names are case-sensitive)", q.params.Get("labels"))
 		}
-		if !forgeNameListed(q.params.Get("milestones"), []string{it.Milestone.Title}) {
+		milestone := []string{it.Milestone.Title}
+		if q.repo != "" && it.Milestone.ID > 0 {
+			// A repository's list also takes a milestone by its id.
+			milestone = append(milestone, strconv.FormatInt(it.Milestone.ID, 10))
+		}
+		if !forgeNameListed(q.params.Get("milestones"), milestone) {
 			return nil, 0, fmt.Errorf("Gitea / Forgejo has no milestone named %q (names are case-sensitive)", q.params.Get("milestones"))
 		}
 		rows = append(rows, r.row(d))
 	}
-	return rows, len(list), nil
+	return rows, n, nil
 }
 
 // forgeNameListed reports whether one of the comma-separated names of filter is in have. An empty
-// filter asks for nothing.
+// filter asks for nothing. The comparison is exact, as Gitea's is on most databases: folding case
+// would take a page of "bug" items for a match of the unknown name "BUG".
 func forgeNameListed(filter string, have []string) bool {
 	if filter == "" {
 		return true
 	}
 	for _, want := range strings.Split(filter, ",") {
 		for _, h := range have {
-			if strings.EqualFold(strings.TrimSpace(want), h) {
+			if want == h {
 				return true
 			}
 		}

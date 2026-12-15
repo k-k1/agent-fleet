@@ -74,14 +74,16 @@ OAuth 接続では、Atlassian アプリに許可されたスコープに応じ�
 
 | クエリ | 一覧に出るもの |
 |---|---|
-| `gitlab.com issues?scope=all&labels=bug&assignee_username=@me` | 自分が担当で `bug` ラベルの付いた、GitLab の open な Issue |
+| `gitlab.com issues?scope=assigned_to_me&labels=bug` | 自分が担当で `bug` ラベルの付いた、GitLab の open な Issue |
 | `gitlab.com/acme/web merge_requests?target_branch=main` | 1 つのプロジェクトの、`main` に向けた open なマージリクエスト |
 | `git.example.com pulls?review_requested=true` | 自分のレビューを待っている Gitea / Forgejo のプルリクエスト |
 | `git.example.com/acme/web issues?labels=bug&assigned_by=@me` | 1 つのリポジトリで、自分が担当で `bug` ラベルの付いた open な Issue |
 
 - 絞り込みの名前は、サーバー自身の API と同じです。Agent Fleet が知らない名前は拒否され、使える名前の一覧が表示されます。
-- `state` を書かなければ open な項目だけが出ます（GitLab は `state=all`・`closed`・`merged`、Gitea / Forgejo は `state=all`・`closed` を指定できます）。
-- GitLab のサーバー全体では、`scope=all` か `scope=assigned_to_me` を付けないと、自分が作成した項目だけになります。
+- `state` を書かなければ open な項目だけが出ます（`state=all`・`state=closed`、GitLab のマージリクエストでは `state=merged` も指定できます）。
+- GitLab のサーバー全体では、`scope=assigned_to_me` か `scope=all` を付けないと、自分が作成した項目だけになります。GitLab.com は Issue の `scope=all` を受け付けないため（マージリクエストは可）、代わりにプロジェクトを指定してください。
+- Gitea / Forgejo のラベル名とマイルストーン名は、大文字と小文字が区別されます。
+- リポジトリの名前や場所が変わった場合は、新しいパスでクエリを保存し直してください。
 - `@me` は接続したときのアカウント名です。サーバー側でアカウント名を変えた場合は、接続し直してください。
 
 ### ブランチ名を決める
