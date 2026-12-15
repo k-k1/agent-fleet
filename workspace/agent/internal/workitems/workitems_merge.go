@@ -52,7 +52,7 @@ type workItemMergeOut struct {
 	SHA    string `json:"sha"`
 }
 
-// HandleWorkItemsMerge — POST /work-items/merge {provider, key, sha, method, closeSourceBranch, url}.
+// HandleWorkItemsMerge — POST /work-items/merge {provider, key, sha, method, closeSourceBranch, url, base}.
 func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 	// Registered behind memberorigin.Require; refusing here as well keeps a route that is ever
 	// registered without the wrapper closed rather than open.
@@ -72,6 +72,9 @@ func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 		// URL is the item's page as the panel showed it; only a GitLab or Gitea / Forgejo merge reads
 		// it (servedPage).
 		URL string `json:"url"`
+		// Base is the target branch the panel displayed, read for the same providers only: it can
+		// change while the head stays.
+		Base string `json:"base"`
 	}
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
@@ -82,7 +85,8 @@ func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 		handleBitbucketMerge(w, strings.TrimSpace(in.Key), strings.TrimSpace(in.SHA), strings.TrimSpace(in.Method), in.CloseSourceBranch)
 		return
 	case session.LinkGitLab, session.LinkGitea:
-		handleForgeMerge(w, r, strings.TrimSpace(in.Provider), strings.TrimSpace(in.Key), strings.TrimSpace(in.SHA), strings.TrimSpace(in.Method), strings.TrimSpace(in.URL))
+		handleForgeMerge(w, r, forgeMergeReq{provider: strings.TrimSpace(in.Provider), key: strings.TrimSpace(in.Key),
+			sha: strings.TrimSpace(in.SHA), method: strings.TrimSpace(in.Method), page: strings.TrimSpace(in.URL), base: in.Base})
 		return
 	default:
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only")

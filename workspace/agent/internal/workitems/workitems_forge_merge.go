@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 
 // forgeGateTimeout bounds every read that only decides whether Merge is offered: an item already
 // read must not wait for the connection's own timeout because one of them stalls.
-var forgeGateTimeout = 5 * time.Second // replaced in tests
+var forgeGateTimeout = 3 * time.Second // replaced in tests
 
 // forgeMergeTimeout is what a merge may take. A large one runs inside the request on both forges,
 // longer than a read may take, and giving up on it leaves the member with an unknown outcome.
@@ -41,9 +42,12 @@ func (f forgeReader) readMergeGate(ctx context.Context, out *workItemDetailOut) 
 	ctx, cancel := context.WithTimeout(ctx, forgeGateTimeout)
 	defer cancel()
 	if f.provider == session.LinkGitLab {
-		f.gitlabMergeMethod(ctx, out)
+		f.gitlabMergeGate(ctx, out)
 	} else {
 		f.giteaMergeGate(ctx, out)
+	}
+	if out.MergeableState == "clean" {
+		out.MergeableState = checkedMergeState(out.Checks, out.ChecksRead)
 	}
 	out.CanMerge = out.CanMerge && len(out.MergeMethods) > 0
 }
@@ -87,10 +91,46 @@ func gitlabPipelineChecks(status string) workItemChecksOut {
 	return c
 }
 
-// gitlabMergeMethod names the one way GitLab would merge out. The project decides the method and the
-// merge request carries its squash option, which the merge API can only switch on: offering the other
-// choice would end in a merge the member did not confirm. out.squash is GitLab's effective answer.
-func (f forgeReader) gitlabMergeMethod(ctx context.Context, out *workItemDetailOut) {
+// gitlabHeadChecks reads the pipeline of the head the panel shows. GitLab keeps the last pipeline on
+// the merge request when a new commit has none yet, and hides it from an account that may not see
+// pipelines: neither says anything about this head.
+func (f forgeReader) gitlabHeadChecks(ctx context.Context, out *workItemDetailOut) (workItemChecksOut, bool) {
+	if string(out.headPipeline) == "null" {
+		return workItemChecksOut{}, true // no pipeline
+	}
+	var p struct {
+		Status string `json:"status"`
+		SHA    string `json:"sha"`
+		Ref    string `json:"ref"`
+	}
+	if json.Unmarshal(out.headPipeline, &p) != nil || p.Status == "" || !workItemMergeSHARe.MatchString(p.SHA) || out.HeadSHA == "" {
+		return workItemChecksOut{}, false
+	}
+	if strings.EqualFold(p.SHA, out.HeadSHA) {
+		return gitlabPipelineChecks(p.Status), true
+	}
+	// A merged-results pipeline runs on a commit GitLab made of the target branch and the head.
+	if p.Ref != fmt.Sprintf("refs/merge-requests/%d/merge", f.fk.Number) {
+		return workItemChecksOut{}, false
+	}
+	body, err := f.get(ctx, f.gitlabProject()+"/repository/commits/"+p.SHA)
+	if err != nil {
+		return workItemChecksOut{}, false
+	}
+	var commit struct {
+		Parents []string `json:"parent_ids"`
+	}
+	if json.Unmarshal(body, &commit) != nil || !slices.Contains(commit.Parents, out.HeadSHA) {
+		return workItemChecksOut{}, false
+	}
+	return gitlabPipelineChecks(p.Status), true
+}
+
+// gitlabMergeGate reads the head's CI and names the one way GitLab would merge out. The project decides
+// the method and the merge request carries its squash option, which the merge API can only switch on:
+// offering the other choice would end in a merge the member did not confirm.
+func (f forgeReader) gitlabMergeGate(ctx context.Context, out *workItemDetailOut) {
+	out.Checks, out.ChecksRead = f.gitlabHeadChecks(ctx, out)
 	if !out.CanMerge {
 		return
 	}
@@ -102,11 +142,21 @@ func (f forgeReader) gitlabMergeMethod(ctx context.Context, out *workItemDetailO
 		MergeMethod  string `json:"merge_method"`
 		SquashOption string `json:"squash_option"`
 		MergeTrains  bool   `json:"merge_trains_enabled"`
+		Builds       string `json:"builds_access_level"`
 	}
 	// On a project with merge trains the merge API goes past the train, which restarts every
 	// pipeline in it.
 	if json.Unmarshal(body, &p) != nil || p.MergeTrains {
 		return
+	}
+	if out.headPipeline == nil && p.Builds == "disabled" {
+		out.ChecksRead = true // hidden because the project has no CI/CD
+	}
+	// These two methods need a branch that contains its target's tip. On one that does not, "mergeable"
+	// means the project's automatic rebase: GitLab would merge commits nobody has seen, past their CI.
+	// The setting itself is in the API only from GitLab 19.4 on.
+	if p.MergeMethod != "merge" && out.MergeableState == "clean" && (out.divergedCommits == nil || *out.divergedCommits != 0) {
+		out.MergeableState = "behind"
 	}
 	squash := false
 	switch {
@@ -202,9 +252,6 @@ func (f forgeReader) giteaMergeGate(ctx context.Context, out *workItemDetailOut)
 	}
 	out.CanMerge = true
 	out.Checks, out.ChecksRead = f.giteaChecks(ctx, out.HeadSHA)
-	if out.MergeableState == "clean" {
-		out.MergeableState = checkedMergeState(out.Checks, out.ChecksRead)
-	}
 }
 
 // checkedMergeState is a conflict-free request's state once its checks are known.
@@ -235,27 +282,31 @@ func (f forgeReader) giteaChecks(ctx context.Context, sha string) (workItemCheck
 		if err != nil {
 			return workItemChecksOut{}, false
 		}
-		var cs *struct {
-			Statuses []struct {
-				Status string `json:"status"`
-			} `json:"statuses"`
+		var cs struct {
+			Statuses json.RawMessage `json:"statuses"`
 		}
-		if json.Unmarshal(body, &cs) != nil || cs == nil {
+		var statuses []struct {
+			Status string `json:"status"`
+		}
+		// The list is null on an empty page; an answer without one is not the forge's.
+		if json.Unmarshal(body, &cs) != nil || json.Unmarshal(cs.Statuses, &statuses) != nil {
 			return workItemChecksOut{}, false
 		}
-		if len(cs.Statuses) == 0 {
+		if len(statuses) == 0 {
 			c.settle()
 			return c, true
 		}
-		for _, s := range cs.Statuses {
+		for _, s := range statuses {
 			switch s.Status {
-			case "success", "warning":
-			case "failure", "error":
+			case "success":
+			case "failure", "error", "warning": // the forge's own verdict counts a warning as a failure
 				c.Failed++
 			case "pending":
 				c.Pending++
-			default: // skipped
+			case "skipped":
 				continue
+			default:
+				return workItemChecksOut{}, false
 			}
 			c.Total++
 		}
@@ -283,13 +334,16 @@ func (f forgeReader) giteaTokenMerges(ctx context.Context) bool {
 
 // --- the merge --------------------------------------------------------------------
 
-func handleForgeMerge(w http.ResponseWriter, r *http.Request, provider, key, sha, method, shown string) {
-	if !workItemMergeSHARe.MatchString(sha) {
+// forgeMergeReq is the merge the member confirmed. page, base and sha are what the panel showed them.
+type forgeMergeReq struct{ provider, key, page, base, sha, method string }
+
+func handleForgeMerge(w http.ResponseWriter, r *http.Request, in forgeMergeReq) {
+	if !workItemMergeSHARe.MatchString(in.sha) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "sha must be the full head commit id shown in the panel")
 		return
 	}
 	// A merge the forge has started must not be cut off because the browser went away.
-	merged, err := forgeMerge(context.WithoutCancel(r.Context()), provider, key, sha, method, shown)
+	merged, err := forgeMerge(context.WithoutCancel(r.Context()), in)
 	var me *githubMergeError
 	switch {
 	case err == nil:
@@ -307,7 +361,8 @@ func handleForgeMerge(w http.ResponseWriter, r *http.Request, provider, key, sha
 
 // forgeMerge reads the item again, so that it merges the way the member confirmed or not at all, then
 // sends the merge with the head they saw.
-func forgeMerge(ctx context.Context, provider, key, sha, method, shown string) (string, error) {
+func forgeMerge(ctx context.Context, in forgeMergeReq) (string, error) {
+	provider, key := in.provider, in.key
 	f, err := newForgeReader(provider, key)
 	if err != nil {
 		return "", err
@@ -315,7 +370,7 @@ func forgeMerge(ctx context.Context, provider, key, sha, method, shown string) (
 	if provider == session.LinkGitLab && !f.fk.MR {
 		return "", &githubMergeError{http.StatusBadRequest, "bad_request", "key must be <host>/<path>!N"}
 	}
-	if f.servedPage(shown) == "" {
+	if f.servedPage(in.page) == "" {
 		return "", fmt.Errorf("%w: the %s connection at %s no longer serves the page this panel showed, so nothing was merged", errForgeMoved, forgeName(provider), f.fk.Host)
 	}
 	cur, err := f.detail(ctx, "pr")
@@ -328,39 +383,47 @@ func forgeMerge(ctx context.Context, provider, key, sha, method, shown string) (
 	switch {
 	case cur.State == "done":
 		return "", refuse(key + " is no longer open")
-	case !strings.EqualFold(cur.HeadSHA, sha):
+	case !strings.EqualFold(cur.HeadSHA, in.sha):
 		return "", errForgeHeadChanged
+	case cur.BaseBranch != in.base:
+		return "", errForgeBaseChanged
 	case cur.Draft:
 		return "", refuse(key + " is a draft")
-	case !cur.CanMerge:
-		return "", refuse("this connection cannot merge " + key + " now")
 	}
-	if provider == session.LinkGitLab {
-		f.gitlabMergeMethod(ctx, cur)
-	}
+	f.readMergeGate(ctx, cur)
 	// The write would reach the old address, which another project may have taken since.
 	if *f.redirected {
 		return "", refuse(key + " has moved")
 	}
-	offered := false
-	for _, m := range cur.MergeMethods {
-		offered = offered || m == method
-	}
-	if !offered {
+	switch {
+	case !cur.CanMerge:
+		return "", refuse("this connection cannot merge " + key + " now")
+	case !slices.Contains(cur.MergeMethods, in.method):
 		return "", refuse(fmt.Sprintf("%s no longer merges %s the way this panel showed", forgeName(provider), key))
+	case cur.MergeableState == "unstable":
+		return "", refuse("the checks of " + key + " are no longer all green")
+	case cur.MergeableState != "clean":
+		return "", refuse(fmt.Sprintf("%s does not say now that %s can be merged, or its checks could not be read", forgeName(provider), key))
 	}
 	f.timeout = forgeMergeTimeout
 	if provider == session.LinkGitLab {
-		return f.gitlabMerge(ctx, sha)
+		return f.gitlabMerge(ctx, in.sha, strings.HasPrefix(in.method, "squash"))
 	}
-	return f.giteaMerge(ctx, sha, method)
+	return f.giteaMerge(ctx, in.sha, in.method)
 }
 
 var errForgeHeadChanged = &githubMergeError{http.StatusConflict, "head_changed",
 	"the branch changed after this panel was drawn, so nothing was merged"}
 
-func (f forgeReader) gitlabMerge(ctx context.Context, sha string) (string, error) {
-	payload, _ := json.Marshal(map[string]string{"sha": sha})
+var errForgeBaseChanged = &githubMergeError{http.StatusConflict, "head_changed",
+	"the target branch changed after this panel was drawn, so nothing was merged"}
+
+func (f forgeReader) gitlabMerge(ctx context.Context, sha string, squash bool) (string, error) {
+	// squash is said where it was confirmed; the API ignores a false one.
+	payload, _ := json.Marshal(struct {
+		SHA    string `json:"sha"`
+		Squash bool   `json:"squash,omitempty"`
+	}{sha, squash})
 	status, body, err := f.do(ctx, http.MethodPut, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number)+"/merge", payload)
 	if status != http.StatusOK {
 		return "", f.mergeRefusal(status, "", err)
@@ -391,6 +454,9 @@ func (f forgeReader) giteaMerge(ctx context.Context, sha, method string) (string
 	}
 	payload, _ := json.Marshal(map[string]string{"Do": style, "head_commit_id": sha})
 	status, body, err := f.do(ctx, http.MethodPost, f.giteaRepo()+"/pulls/"+strconv.Itoa(f.fk.Number)+"/merge", payload)
+	if status == http.StatusCreated || status == http.StatusAccepted {
+		return "", f.mergePending() // queued by a forge with a merge queue
+	}
 	if status != http.StatusOK {
 		var refusal struct {
 			Message string `json:"message"`
@@ -467,5 +533,6 @@ func (f forgeReader) mergeRefusal(status int, message string, err error) error {
 	if err == nil {
 		err = fmt.Errorf("%s answered %d to the merge of %s", name, status, f.key)
 	}
-	return fmt.Errorf("%w; it may have been merged all the same, so check the state shown before trying again", err)
+	return &githubMergeError{http.StatusBadGateway, "merge_unknown",
+		err.Error() + "; it may have been merged all the same, so check the state shown before trying again"}
 }

@@ -191,6 +191,15 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   const { provider, key, kind } = item;
   // Read when the answer arrives, not a dependency: a page filled in later must not re-read.
   const itemUrl = item.url;
+  // Why a forge's answer is not this item's, "" when it is. An answer for another item than the one
+  // asked for is no answer for this one, and an item linked under one base URL and read under another
+  // is another server's item with the same key: the host's connection was replaced.
+  const notThisItem = (got: WorkItemDetail): string => {
+    if (!isForgeProvider(provider)) return "";
+    const name = PROVIDER_NAMES[provider] || provider;
+    if (got.provider !== provider || forgeKeyOf(got.key) !== forgeKeyOf(key)) return t("wi.detail_live_failed_ref", { name });
+    return forgeMoved(provider, key, itemUrl, got.url) ? t("wi.detail_forge_moved", { name }) : "";
+  };
   useEffect(() => {
     setPolls(0);
     if (!canReadLive({ provider, kind }, reference)) return;
@@ -207,15 +216,9 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
       .then((res) => {
         if (!current) return;
         const got = readWorkItemDetail(res);
-        // A forge item linked under one base URL and read under another is another server's item
-        // with the same key: the host's connection was replaced. Its answer is not this item's.
-        // An answer for another item than the one asked for is no answer for this one.
-        if (got.detail && isForgeProvider(provider) && (got.detail.provider !== provider || forgeKeyOf(got.detail.key) !== forgeKeyOf(key))) {
-          setErr(t("wi.detail_live_failed_ref", { name: PROVIDER_NAMES[provider] || provider }));
-          return;
-        }
-        if (got.detail && forgeMoved(provider, key, itemUrl, got.detail.url)) {
-          setErr(t("wi.detail_forge_moved", { name: PROVIDER_NAMES[provider] || provider }));
+        const other = got.detail ? notThisItem(got.detail) : "";
+        if (other) {
+          setErr(other);
           return;
         }
         if (got.detail) {
@@ -272,8 +275,14 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         // never counts would repeat without bound.
         const finish = (detail: WorkItemDetail | null) => {
           if (!current) return;
-          if (detail) setDetail(detail);
           setPolls((n) => n + 1);
+          const other = detail ? notThisItem(detail) : "";
+          if (other) {
+            setDetail(null);
+            setErr(other);
+            return;
+          }
+          if (detail) setDetail(detail);
           if (detail) syncRail(detail);
         };
         void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
@@ -582,12 +591,12 @@ export function WorkItemDetailModal({
           sha: mergeDlg.sha,
           method: mergeDlg.method,
           ...(mergeDlg.closeSource === null ? {} : { closeSourceBranch: mergeDlg.closeSource }),
-          ...(mergeDlg.url ? { url: mergeDlg.url } : {}),
+          ...(mergeDlg.url ? { url: mergeDlg.url, base: mergeDlg.base } : {}),
         }),
       );
     } catch (e) {
       // A rejected request cannot say whether GitHub saw it, so the read below is what settles it.
-      result = { ok: false, code: "", message: e instanceof Error ? e.message : String(e) };
+      result = { ok: false, code: forge ? "merge_unknown" : "", message: e instanceof Error ? e.message : String(e) };
     }
     setMergeBusy(false);
     // Every outcome re-reads the pull request: success must show "Merged", a refusal must show
@@ -599,6 +608,10 @@ export function WorkItemDetailModal({
     } else if (result.code === "merge_pending") {
       setMergeDlg(null);
       setMergeNote({ text: tr("wi.merge_pending", { name: providerName }), bad: false });
+    } else if (result.code === "merge_unknown") {
+      // Another attempt starts from what the read above shows, not from this dialog.
+      setMergeDlg(null);
+      setMergeNote({ text: tr("wi.merge_unknown", { name: providerName }), bad: true });
     } else if (result.code === "head_changed") {
       setMergeDlg(null);
       setMergeNote({ text: tr(gitlab ? "wi.merge_head_changed_mr" : "wi.merge_head_changed"), bad: true });

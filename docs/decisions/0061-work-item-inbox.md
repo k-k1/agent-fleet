@@ -839,16 +839,23 @@ The merge of the 2026-10-25 note, under the same rules (member-origin mark, conf
 tool), from the same detail. Both forges take the expected head with the merge and answer 409 when it moved, so the guarantee
 is GitHub's, not Bitbucket's read-then-merge. As for the comment, the page the member saw is part of the request. What differs:
 
-- **The item is read again before the merge is sent.** A moved, closed or draft item, or a merge method that is no longer the one
-  confirmed, sends nothing. An item answered through a redirect is refused: its old address may be another project's.
+- **The item is read again before the merge is sent.** A moved, closed or draft item, another target branch, a check that is no
+  longer green, or a merge method that is no longer the one confirmed, sends nothing. Neither API takes the target branch or a
+  method to refuse on, so a change in the moment between that read and the merge is not caught. An item answered through a redirect is refused: its old address may be another project's.
 - **GitLab shows one method, the one it would use.** The project decides between a merge commit and a fast-forward. Squash is the
   merge request's option, and the merge API can only switch it on (`squash: false` is ignored), so the Agent names
-  `squash_on_merge`'s answer and sends no squash option. A project with merge trains gets no button, because the API merges past
-  the train.
+  `squash_on_merge`'s answer and sends the option only where it is on. A project with merge trains gets no button, because the API merges past
+  the train. A semi-linear or fast-forward project whose branch is behind is shown as behind even where GitLab would rebase it
+  automatically: the rebased commits are not the ones shown, and no pipeline has run on them.
+- **GitLab's head pipeline counts only for the head shown.** GitLab keeps an older one on the merge request when a new commit has none
+  yet, and leaves the field out for an account that may not see pipelines. A merged-results pipeline counts when its commit has
+  the head as a parent. Anything else is unread, and the button stays disabled.
 - **Who may merge is read per branch**: GitLab's `user.can_merge`, Gitea's `user_can_merge` of the target branch. The token's scope is
   asked as for the comment; on Gitea with a merge of pull request 0 that names no style (measured on Gitea 28.4 and Forgejo 17.0.3:
   403 without `write:repository`, 422 with it).
 - **Gitea's `mergeable` speaks of conflicts only.** It stays true with approvals or required checks missing (measured). The head's
-  statuses are read as well, and a red, running or unreadable CI disables the button. Missing approvals are not read: the press is
-  refused with that reason. A fast-forward is offered only when the branch contains the target's tip, since a diverged one ends in a 500.
-- **The source branch follows the forge's own setting.** The dialog has no checkbox for it.
+  statuses are read as well, and a red, running or unreadable CI disables the button. Missing approvals and required
+  checks that never reported are not read: the press is refused with that reason. A fast-forward is offered only when the branch contains the target's tip, since a diverged one ends in a 500.
+- **The source branch is left to the forge.** The dialog has no checkbox for it. GitLab follows the merge request's setting and Gitea
+  the repository's; Forgejo 17.0.3 keeps the branch whatever the repository says (measured).
+- **A lost answer is its own outcome.** The Console does not call it a failure, and closes the dialog, as for the comment.

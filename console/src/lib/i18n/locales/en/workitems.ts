@@ -166,6 +166,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.merge_done": "Merged",
   "wi.merge_head_changed": "The pull request changed after this panel was drawn, so nothing was merged. The latest is shown now.",
   "wi.merge_head_changed_mr": "The merge request changed after this panel was drawn, so nothing was merged. The latest is shown now.",
+  "wi.merge_unknown": "Couldn't confirm whether this was merged. Check the state shown here, or its page on {name}, before merging again.",
   "wi.merge_failed": "Could not merge: {message}",
   "wi.merge_why_stopped": "Start the workspace to merge (the {name} credentials live in it)",
   "wi.merge_why_unread": "Could not read the latest, so merging is unavailable",

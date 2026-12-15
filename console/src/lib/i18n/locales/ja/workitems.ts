@@ -164,6 +164,7 @@ export const workitems = {
   "wi.merge_done": "マージしました",
   "wi.merge_head_changed": "このパネルを描いた後にプルリクエストが変わったので、何もマージしていません。最新の内容を表示しています。",
   "wi.merge_head_changed_mr": "このパネルを描いた後にマージリクエストが変わったので、何もマージしていません。最新の内容を表示しています。",
+  "wi.merge_unknown": "マージされたか確認できませんでした。もう一度マージする前に、ここに表示される状態か {name} のページを確認してください。",
   "wi.merge_failed": "マージできませんでした: {message}",
   "wi.merge_why_stopped": "マージするにはワークスペースを起動してください（{name} の認証情報はその中にあります）",
   "wi.merge_why_unread": "最新を読めなかったので、マージできません",

@@ -375,6 +375,21 @@ export function readMergeResult(res: unknown): MergeResult {
   return { ok: false, code, message };
 }
 
+// The Agent's own 5xx answers that say nothing was merged (a lost merge is "merge_unknown").
+const REFUSED_5XX = ["provider_error", "store_failed"];
+
+/** The body of a GitLab or Gitea / Forgejo merge for readMergeResult, replaced by "merge_unknown"
+ * when something on the way answered instead of the Agent: the merge may have been made, and "could
+ * not merge" would invite a second one. */
+export function forgeMergeAnswer(status: number, res: unknown): unknown {
+  const { ok, code } = readMergeResult(res);
+  const known =
+    status >= 200 && status < 300
+      ? ok || code === "merge_pending"
+      : (status >= 400 && status < 500) || (status >= 500 && REFUSED_5XX.includes(code));
+  return known ? res : { error: { code: "merge_unknown", message: "" } };
+}
+
 /** GitHub's three methods, then Bitbucket Cloud's six strategies ("squash" is shared). GitLab and
  * Gitea / Forgejo answer in the same words. */
 export const MERGE_METHODS: readonly string[] = [

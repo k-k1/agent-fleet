@@ -669,8 +669,9 @@ func TestWorkItemMergeRefusesLocally(t *testing.T) {
 		"no key":                         `{"provider":"github","sha":"abc","method":"merge"}`,
 		"no method":                      `{"provider":"github","key":"acme/web#1","sha":"abc"}`,
 		"bad":                            `{"provider":"github","key":"acme/web#1","sha":"abc","method":"ff"}`,
-		"gitlab with a Gitea-only name":  `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"rebase-merge","url":"https://git.example/g/p/-/merge_requests/1"}`,
-		"gitea without its page":         `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"merge"}`,
+		"gitlab with a Gitea-only name":  `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"rebase-merge","url":"https://git.example/g/p/-/merge_requests/1","base":"main"}`,
+		"gitea without its page":         `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"merge","base":"main"}`,
+		"gitea without its base":         `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"merge","url":"https://git.example/o/r/pulls/1"}`,
 		"not json":                       `x`,
 	} {
 		env := newWorkItemEnv(t, "running")
@@ -720,7 +721,7 @@ func TestWorkItemMergeRelaysSignedAndPassesRefusalThrough(t *testing.T) {
 }
 
 // Each provider's merge is relayed with the fields it has: the close-source option for Bitbucket
-// alone, the page the member saw for GitLab and Gitea / Forgejo alone.
+// alone, the page and the target branch the member saw for GitLab and Gitea / Forgejo alone.
 func TestWorkItemMergeRelaysEachProvidersOptions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -731,11 +732,11 @@ func TestWorkItemMergeRelaysEachProvidersOptions(t *testing.T) {
 			map[string]any{"provider": "bitbucket", "key": "ws/r#1", "sha": "ab37a6993eb1", "method": "squash", "closeSourceBranch": false}},
 		{"bitbucket without the option", `{"provider":"bitbucket","key":"ws/r#1","sha":"ab37a6993eb1","method":"merge_commit"}`,
 			map[string]any{"provider": "bitbucket", "key": "ws/r#1", "sha": "ab37a6993eb1", "method": "merge_commit"}},
-		{"gitlab", `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"squash_fast_forward","url":"https://git.example/g/p/-/merge_requests/1","closeSourceBranch":true}`,
-			map[string]any{"provider": "gitlab", "key": "git.example/g/p!1", "sha": "abc", "method": "squash_fast_forward", "url": "https://git.example/g/p/-/merge_requests/1"}},
-		{"gitea", `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"rebase_merge","url":"https://git.example/o/r/pulls/1"}`,
-			map[string]any{"provider": "gitea", "key": "git.example/o/r#1", "sha": "abc", "method": "rebase_merge", "url": "https://git.example/o/r/pulls/1"}},
-		{"github drops it", `{"provider":"github","key":"acme/web#1","sha":"abc","method":"merge","closeSourceBranch":true,"url":"https://github.com/acme/web/pull/1"}`,
+		{"gitlab", `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"squash_fast_forward","url":"https://git.example/g/p/-/merge_requests/1","base":"main","closeSourceBranch":true}`,
+			map[string]any{"provider": "gitlab", "key": "git.example/g/p!1", "sha": "abc", "method": "squash_fast_forward", "url": "https://git.example/g/p/-/merge_requests/1", "base": "main"}},
+		{"gitea", `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"rebase_merge","url":"https://git.example/o/r/pulls/1","base":"main"}`,
+			map[string]any{"provider": "gitea", "key": "git.example/o/r#1", "sha": "abc", "method": "rebase_merge", "url": "https://git.example/o/r/pulls/1", "base": "main"}},
+		{"github drops it", `{"provider":"github","key":"acme/web#1","sha":"abc","method":"merge","closeSourceBranch":true,"url":"https://github.com/acme/web/pull/1","base":"main"}`,
 			map[string]any{"provider": "github", "key": "acme/web#1", "sha": "abc", "method": "merge"}},
 	} {
 		env := newWorkItemEnv(t, "running")

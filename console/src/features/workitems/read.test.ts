@@ -12,6 +12,7 @@ import {
   detailStateLabel,
   checksTone,
   dedupeWorkItems,
+  forgeMergeAnswer,
   matchWorkItem,
   mergeGate,
   checksPending,
@@ -1042,6 +1043,28 @@ describe("stateBadge for a forge issue", () => {
     for (const provider of ["gitlab", "gitea"]) {
       const d = { kind: "issue", state: "done", merged: false, draft: false, stateReason: "", provider };
       expect(stateBadge({ kind: "issue", state: "done", provider }, d)).toEqual({ tone: "grey", icon: "issue-closed" });
+    }
+  });
+});
+
+describe("forgeMergeAnswer", () => {
+  const err = (code: string) => ({ error: { code, message: "m" } });
+  const codeOf = (status: number, res: unknown) => readMergeResult(forgeMergeAnswer(status, res)).code;
+  it("passes on what the Agent or the Control Plane said", () => {
+    expect(readMergeResult(forgeMergeAnswer(200, { merged: true, sha: "" })).ok).toBe(true);
+    for (const [status, code] of [
+      [202, "merge_pending"], [409, "head_changed"], [409, "workspace_stopped"], [400, "bad_request"], [502, "provider_error"], [500, "store_failed"],
+    ] as const) {
+      expect(codeOf(status, err(code)), code).toBe(code);
+    }
+  });
+
+  it("is unknown when something on the way answered instead, or the answer broke off", () => {
+    for (const [status, res] of [
+      [502, err("merge_unknown")], [502, err("agent_unreachable")], [504, { error: "gateway timeout" }], [503, null],
+      [200, null], [200, {}], [200, "ok"], [502, { merged: true }],
+    ] as const) {
+      expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
     }
   });
 });

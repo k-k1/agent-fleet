@@ -2,7 +2,8 @@
 // via the global fetch wrapper (client.ts), so callers pass nothing extra.
 import { api, apiJSON, apiJSONStatus, raw } from "../../core/api/client.ts";
 import { commentOutcome, type CommentOutcome } from "./report.ts";
-import type { WorkItemQuery } from "./read.ts";
+import { isForgeProvider } from "./pageUrl.ts";
+import { forgeMergeAnswer, type WorkItemQuery } from "./read.ts";
 
 const q = (id: string) => encodeURIComponent(id);
 
@@ -65,7 +66,8 @@ export function workItemDetail(rec: { provider: string; key: string; kind?: stri
  * notes after it). Only from the detail modal's confirm dialog. `sha` is the head commit the panel
  * displayed: the merge is refused when the branch has moved since. `closeSourceBranch` is
  * Bitbucket's merge option. `url` is the item's page as the panel showed it; a GitLab or Gitea /
- * Forgejo item needs it, as in workItemComment. A stopped workspace answers 409 rather than being started. */
+ * Forgejo item needs it, as in workItemComment, and `base`, the target branch shown: there it can
+ * change while the head stays. Their answer goes through forgeMergeAnswer. A stopped workspace answers 409 rather than being started. */
 export function workItemMerge(rec: {
   provider: string;
   key: string;
@@ -73,7 +75,11 @@ export function workItemMerge(rec: {
   method: string;
   closeSourceBranch?: boolean;
   url?: string;
+  base?: string;
 }): Promise<unknown> {
+  if (isForgeProvider(rec.provider)) {
+    return apiJSONStatus("api/work-items/merge", "POST", rec).then(({ status, res }) => forgeMergeAnswer(status, res));
+  }
   return apiJSON("api/work-items/merge", "POST", rec);
 }
 

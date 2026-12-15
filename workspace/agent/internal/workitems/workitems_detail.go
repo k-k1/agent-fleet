@@ -154,9 +154,12 @@ type workItemDetailOut struct {
 	// resolve the abbreviated head the payload carries into a full commit id.
 	headCommitURL string
 	// squash and squashOnMerge are a GitLab merge request's own squash option and what a merge would
-	// do, kept only to name the merge method (forgeReader.gitlabMergeMethod).
-	squash        bool
-	squashOnMerge *bool
+	// do, kept only to name the merge method (forgeReader.gitlabMergeGate), as
+	// are its head pipeline as answered and how far it is behind its target.
+	squash          bool
+	squashOnMerge   *bool
+	headPipeline    json.RawMessage
+	divergedCommits *int
 }
 
 // githubRepoMerge is what the Agent reads of a repository to decide whether Merge is offered. It

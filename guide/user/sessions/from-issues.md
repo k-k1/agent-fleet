@@ -171,7 +171,9 @@ GitHub and Bitbucket pull requests that the connection has permission to merge d
 - On GitHub, GitLab and Gitea / Forgejo, only the commit shown in the detail view is merged; if the branch advanced since then, the merge aborts and refreshes the detail.
 - On Bitbucket, the head is re-checked right before merging and aborted if it moved (a push immediately after that check cannot be intercepted).
 - With a Bitbucket merge queue or large merge, Bitbucket may still be processing after the confirmation closes; reopen the detail later to verify completion.
-- GitHub branches are not deleted after merging; Bitbucket source branches close only when **"Close source branch"** is ticked. On GitLab and Gitea / Forgejo the merge request's or the repository's own setting decides.
+- GitHub branches are not deleted after merging; Bitbucket source branches close only when **"Close source branch"** is ticked. On GitLab the merge request's own setting decides, on Gitea the repository's. Forgejo keeps the branch.
+- On GitLab and Gitea / Forgejo, the detail is read again right before merging. If the target branch changed, or a check is no longer green, nothing is merged.
+- If the answer to a GitLab or Gitea / Forgejo merge is lost on the way, the Console says it could not confirm the merge. Check the state shown before merging again.
 - Agents can also merge a Bitbucket pull request on request using `bkt pr merge` within your connection's write scope and account permissions ([Use the Bitbucket CLI](../integrations/bitbucket-cli.md#scopes)). Unlike the UI checkbox, `bkt pr merge` closes the source branch by default; ask for `--close-source=false` to keep it.
 
 ### Start a review
@@ -231,9 +233,11 @@ The reason is displayed beside the button.
 | Checks are still running | Wait for checks to finish, then reopen the detail view. |
 | A draft cannot be merged | Mark the pull request ready for review. |
 | GitHub has not decided yet / Bitbucket has not decided yet / GitLab has not decided yet | Wait briefly and reopen the detail view. |
-| Gitea / Forgejo does not say this can be merged | The pull request has conflicts, is still being checked, or its checks could not be read. Reopen the detail view after a moment, or look at its page. |
+| GitLab or Gitea / Forgejo does not say this can be merged | It has conflicts, is still being checked, or the checks of its latest commit could not be read. Reopen the detail view after a moment, or look at its page. |
 
-On Gitea / Forgejo, missing approvals do not disable the button. The merge is then refused with that reason and nothing is merged.
+On Gitea / Forgejo, missing approvals, or a required check that has not reported yet, do not disable the button. The merge is then refused with that reason and nothing is merged.
+
+A GitLab project that rebases automatically before merging still shows "The branch is behind its base". GitLab would merge rebased commits that no pipeline has run on. Rebase the merge request first, or merge it on its GitLab page.
 
 ### The issue body is not visible
 

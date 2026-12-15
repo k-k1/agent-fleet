@@ -847,6 +847,9 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		// server by host only, and the Agent refuses the merge when the connection no longer serves
 		// that page.
 		URL string `json:"url,omitempty"`
+		// Base is the target branch the panel showed, for the same providers: it can change while
+		// the head stays, and the Agent then refuses the merge.
+		Base string `json:"base,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
@@ -865,7 +868,7 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		return
 	}
 	if in.Provider != "gitlab" && in.Provider != "gitea" {
-		in.URL = ""
+		in.URL, in.Base = "", ""
 	}
 	switch in.Provider {
 	case "bitbucket":
@@ -883,8 +886,8 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a GitLab or Gitea / Forgejo merge method"})
 			return
 		}
-		if strings.TrimSpace(in.URL) == "" {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "url is required"})
+		if strings.TrimSpace(in.URL) == "" || in.Base == "" {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "url and base are required"})
 			return
 		}
 	default:

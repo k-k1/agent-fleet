@@ -379,7 +379,7 @@ describe("WorkItemDetailModal for a forge item", () => {
     workItemDetail.mockResolvedValue({ ...mr, state: "done", merged: true });
     await act(async () => confirmMerge().click());
     expect(workItemMerge).toHaveBeenCalledTimes(1);
-    expect(workItemMerge).toHaveBeenCalledWith({ provider: "gitlab", key: mrRef.key, sha: SHA, method: "squash", url: mrRef.url });
+    expect(workItemMerge).toHaveBeenCalledWith({ provider: "gitlab", key: mrRef.key, sha: SHA, method: "squash", url: mrRef.url, base: "main" });
     expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_done"));
     expect(mergeButton()).toBeUndefined();
   });
@@ -393,6 +393,50 @@ describe("WorkItemDetailModal for a forge item", () => {
     await act(async () => mergeButton()!.click());
     await act(async () => confirmMerge().click());
     expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_head_changed_mr"));
+  });
+
+  it("does not call a lost answer a failure, and takes the confirm away", async () => {
+    for (const lost of [() => Promise.resolve({ error: { code: "merge_unknown", message: "answered 502" } }), () => Promise.reject(new Error("cut"))]) {
+      workItemDetail.mockReset();
+      workItemMerge.mockReset();
+      workItemDetail.mockResolvedValue(mr);
+      workItemMerge.mockImplementation(lost);
+      await render([], undefined, { ...mrRef, id: String(lost) }, true);
+      await act(async () => mergeButton()!.click());
+      await act(async () => confirmMerge().click());
+      expect(document.querySelector(".wi-dmergewhy")?.textContent).toBe(t("wi.merge_unknown", { name: "GitLab" }));
+      expect(confirmMerge()).toBeUndefined();
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("keeps the dialog and says why when the forge refused", async () => {
+    workItemDetail.mockReset();
+    workItemMerge.mockReset();
+    workItemDetail.mockResolvedValue(mr);
+    workItemMerge.mockResolvedValue({ error: { code: "not_mergeable", message: "nope" } });
+    await render([], undefined, mrRef, true);
+    await act(async () => mergeButton()!.click());
+    await act(async () => confirmMerge().click());
+    expect(confirmMerge().closest("[role=dialog], .confirm-overlay, .ui-modal")!.textContent).toContain(t("wi.merge_failed", { message: "nope" }));
+  });
+
+  it("shows no other server's item when an automatic re-read finds the connection replaced", async () => {
+    vi.useFakeTimers();
+    try {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValueOnce({ ...mr, mergeableState: "unstable", checks: { state: "pending", total: 1, failed: 0, pending: 1 } });
+      workItemDetail.mockResolvedValue({ ...mr, title: "Not this one", url: "https://git.example/sub/grp/proj/-/merge_requests/12" });
+      await render([], undefined, mrRef, true);
+      expect(document.querySelector(".wi-dtitle")?.textContent).toBe("Fix");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+      expect(document.body.textContent).not.toContain("Not this one");
+      expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "GitLab" }));
+      expect(mergeButton()?.disabled ?? true).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers no Merge without the Agent's word, or on an answer whose page is not the item's", async () => {

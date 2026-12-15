@@ -20,9 +20,18 @@ const (
 	gitlabScopeYes = `{"scopes":["api"]}`
 )
 
+var otherSHA, mergedSHA = strings.Repeat("b", 40), strings.Repeat("c", 40)
+
 func gitlabMRJSON(extra string) string {
 	return `{"title":"t","state":"opened","sha":"` + mergeSHA + `","target_branch":"main","source_branch":"x",
-		"detailed_merge_status":"mergeable","squash_on_merge":false,"user":{"can_merge":true}` + extra + `}`
+		"detailed_merge_status":"mergeable","squash_on_merge":false,"user":{"can_merge":true},
+		"head_pipeline":null,"diverged_commits_count":0` + extra + `}`
+}
+
+const glMergedRef = "refs/merge-requests/7/merge"
+
+func glPipe(status, sha, ref string) string {
+	return `,"head_pipeline":{"status":"` + status + `","sha":"` + sha + `","ref":"` + ref + `"}`
 }
 
 func giteaPRJSON(extra, repo string) string {
@@ -76,10 +85,23 @@ func TestGitLabDetailOffersTheMergeGitLabWouldMake(t *testing.T) {
 		{"token without api", "", `{"merge_method":"merge"}`, `{"scopes":["read_api"]}`, false, "merge", "clean", ""},
 		{"being merged", `,"state":"locked"`, `{"merge_method":"merge"}`, gitlabScopeYes, false, "", "clean", ""},
 		{"closed", `,"state":"closed"`, `{"merge_method":"merge"}`, gitlabScopeYes, false, "", "", ""},
-		{"pipeline failed", `,"head_pipeline":{"status":"failed"}`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "unstable", "failure"},
-		{"pipeline running", `,"head_pipeline":{"status":"running"}`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "unstable", "pending"},
-		{"pipeline passed", `,"head_pipeline":{"status":"success"}`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", "success"},
-		{"pipeline skipped", `,"head_pipeline":{"status":"skipped"}`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", ""},
+		{"pipeline failed", glPipe("failed", mergeSHA, "x"), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "unstable", "failure"},
+		{"pipeline running", glPipe("running", mergeSHA, "x"), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "unstable", "pending"},
+		{"pipeline passed", glPipe("success", mergeSHA, "x"), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", "success"},
+		{"pipeline skipped", glPipe("skipped", mergeSHA, "x"), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", ""},
+		// Only what is known of this very head counts.
+		{"an older head's pipeline", glPipe("success", otherSHA, "x"), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "not_mergeable", ""},
+		{"a pipeline of no commit", `,"head_pipeline":{"status":"success"}`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "not_mergeable", ""},
+		{"merged-results pipeline", glPipe("success", mergedSHA, glMergedRef), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", "success"},
+		{"merged-results pipeline failed", glPipe("failed", mergedSHA, glMergedRef), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "unstable", "failure"},
+		{"merged-results pipeline of an older head", glPipe("success", otherSHA, glMergedRef), `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "not_mergeable", ""},
+		{"pipelines hidden", "HIDDEN", `{"merge_method":"merge","builds_access_level":"private"}`, gitlabScopeYes, true, "merge", "not_mergeable", ""},
+		{"no CI/CD in the project", "HIDDEN", `{"merge_method":"merge","builds_access_level":"disabled"}`, gitlabScopeYes, true, "merge", "clean", ""},
+		// GitLab calls these mergeable when the project rebases automatically.
+		{"automatic rebase, semi-linear", `,"diverged_commits_count":2`, `{"merge_method":"rebase_merge"}`, gitlabScopeYes, true, "merge", "behind", ""},
+		{"automatic rebase, fast-forward", `,"diverged_commits_count":2`, `{"merge_method":"ff"}`, gitlabScopeYes, true, "fast_forward", "behind", ""},
+		{"how far behind is not said", `,"diverged_commits_count":null`, `{"merge_method":"ff"}`, gitlabScopeYes, true, "fast_forward", "behind", ""},
+		{"a merge commit may be behind", `,"diverged_commits_count":2`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "clean", ""},
 		{"not approved", `,"detailed_merge_status":"not_approved"`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "blocked", ""},
 		{"behind", `,"detailed_merge_status":"need_rebase"`, `{"merge_method":"ff"}`, gitlabScopeYes, true, "fast_forward", "behind", ""},
 		{"conflict", `,"detailed_merge_status":"conflict"`, `{"merge_method":"merge"}`, gitlabScopeYes, true, "merge", "dirty", ""},
@@ -91,7 +113,12 @@ func TestGitLabDetailOffersTheMergeGitLabWouldMake(t *testing.T) {
 		if tc.name == "no status at all" { // GitLab before 15.6
 			mr, tc.state = strings.Replace(mr, `"detailed_merge_status":"mergeable",`, "", 1), "not_mergeable"
 		}
+		if tc.mr == "HIDDEN" {
+			mr = strings.Replace(gitlabMRJSON(""), `"head_pipeline":null,`, "", 1)
+		}
 		forgeServer(t, "gitlab", "git.example", "https://git.example", "", forgeRoutes(map[string]string{
+			"GET /api/projects/g%2Fp/repository/commits/" + mergedSHA: `{"parent_ids":["b1","` + mergeSHA + `"]}`,
+			"GET /api/projects/g%2Fp/repository/commits/" + otherSHA:  `{"parent_ids":["b1","b2"]}`,
 			"GET " + gitlabMRPath: mr, "GET /api/projects/g%2Fp": tc.project, "GET /api/personal_access_tokens/self": tc.scope}))
 		code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"git.example/g/p!7"}`)
 		method := strings.Join(out.MergeMethods, ",")
@@ -121,14 +148,17 @@ func TestGiteaDetailOffersTheMergesItAllows(t *testing.T) {
 		{"a fast-forward is possible", giteaPRJSON(`,"merge_base":"b1"`, ""), yes, none, scope, true, all + ",fast_forward", "squash", "clean", ""},
 		{"one style, not the default", giteaPRJSON("", `,"allow_squash_merge":false,"allow_merge_commits":false,"allow_rebase_explicit":false`),
 			yes, none, scope, true, "rebase", "rebase", "clean", ""},
-		{"archived", giteaPRJSON("", `,"archived":true`), yes, none, scope, false, all, "squash", "clean", ""},
-		{"account may not merge", giteaPRJSON("", ""), `{"user_can_merge":false}`, none, scope, false, all, "squash", "clean", ""},
-		{"branch not readable", giteaPRJSON("", ""), "403", none, scope, false, all, "squash", "clean", ""},
+		{"archived", giteaPRJSON("", `,"archived":true`), yes, none, scope, false, all, "squash", "not_mergeable", ""},
+		{"account may not merge", giteaPRJSON("", ""), `{"user_can_merge":false}`, none, scope, false, all, "squash", "not_mergeable", ""},
+		{"branch not readable", giteaPRJSON("", ""), "403", none, scope, false, all, "squash", "not_mergeable", ""},
 		{"token without the scope", giteaPRJSON("", ""), yes, none, "403", false, all, "squash", "clean", ""},
 		{"a proxy's refusal says nothing", giteaPRJSON("", ""), yes, none, `422 {"message":"blocked"}`, false, all, "squash", "clean", ""},
 		{"check failed", giteaPRJSON("", ""), yes, `{"state":"success","statuses":[{"status":"success"},{"status":"error"}]}`, scope, true, all, "squash", "unstable", "failure"},
 		{"check running", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"pending"}]}`, scope, true, all, "squash", "unstable", "pending"},
-		{"checks passed", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"warning"},{"status":"skipped"}]}`, scope, true, all, "squash", "clean", "success"},
+		{"checks passed", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"skipped"}]}`, scope, true, all, "squash", "clean", "success"},
+		{"check warned", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"warning"}]}`, scope, true, all, "squash", "unstable", "failure"},
+		{"a status of no known kind", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"odd"}]}`, scope, true, all, "squash", "not_mergeable", ""},
+		{"an answer without statuses", giteaPRJSON("", ""), yes, `{}`, scope, true, all, "squash", "not_mergeable", ""},
 		// Unread checks are never green.
 		{"checks not readable", giteaPRJSON("", ""), yes, "403", scope, true, all, "squash", "not_mergeable", ""},
 		{"conflict or still checking", giteaPRJSON(`,"mergeable":false`, ""), yes, none, scope, true, all, "squash", "not_mergeable", ""},
@@ -202,19 +232,22 @@ func TestForgeDetailDoesNotWaitForAStalledMergeRead(t *testing.T) {
 	began := time.Now()
 	code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"git.example/g/p!7"}`)
 	close(release)
-	if waited := time.Since(began); code != http.StatusOK || out.Title != "t" || out.CanMerge || waited > 5*time.Second {
+	if waited := time.Since(began); code != http.StatusOK || out.Title != "t" || out.CanMerge || waited > 2*time.Second {
 		t.Fatalf("after %v: %d %s", waited, code, raw)
 	}
 }
 
+// forgeBase is the target branch of the two fixtures above.
+var forgeBase = map[string]string{"gitlab": "main", "gitea": "rel/1.0"}
+
 func mergeJSON(provider, key, page, sha, method string) string {
-	b, _ := json.Marshal(map[string]string{"provider": provider, "key": key, "url": page, "sha": sha, "method": method})
+	b, _ := json.Marshal(map[string]string{"provider": provider, "key": key, "url": page, "sha": sha, "method": method, "base": forgeBase[provider]})
 	return string(b)
 }
 
 // forgeMergeServer serves one open, mergeable item of provider and answers its merge with status and
-// reply. sent returns the writes the forge got.
-func forgeMergeServer(t *testing.T, provider, item string, status int, reply string) (sent func() []forgeHit) {
+// reply; checks is the first page of a Gitea head's statuses. sent returns the writes the forge got.
+func forgeMergeServer(t *testing.T, provider, item string, status int, reply string, checks ...string) (sent func() []forgeHit) {
 	t.Helper()
 	hits := forgeServer(t, provider, "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
 		switch {
@@ -228,6 +261,12 @@ func forgeMergeServer(t *testing.T, provider, item string, status int, reply str
 			_, _ = w.Write([]byte(item))
 		case h.path == "/api/projects/g%2Fp":
 			_, _ = w.Write([]byte(`{"merge_method":"merge"}`))
+		case strings.HasSuffix(h.path, "/branches/rel/1.0"):
+			_, _ = w.Write([]byte(`{"user_can_merge":true}`))
+		case strings.HasSuffix(h.path, "/status") && len(checks) > 0 && strings.HasSuffix(h.query, "page=1"):
+			_, _ = w.Write([]byte(checks[0]))
+		case strings.HasSuffix(h.path, "/status"):
+			_, _ = w.Write([]byte(`{"statuses":null}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -250,7 +289,7 @@ func TestForgeMergeSendsTheHeadTheMemberSaw(t *testing.T) {
 		{"gitlab", "gitlab", "git.example/g/p!7", gitlabMRPage, "merge", gitlabMRJSON(""), `{"state":"merged","merge_commit_sha":"m1"}`, "m1",
 			"PUT " + gitlabMRPath + `/merge {"sha":"` + mergeSHA + `"}`},
 		{"gitlab squash", "gitlab", "git.example/g/p!7", gitlabMRPage, "squash", gitlabMRJSON(`,"squash_on_merge":true`), `{"state":"merged","squash_commit_sha":"s1"}`, "s1",
-			"PUT " + gitlabMRPath + `/merge {"sha":"` + mergeSHA + `"}`},
+			"PUT " + gitlabMRPath + `/merge {"sha":"` + mergeSHA + `","squash":true}`},
 		{"gitea", "gitea", "git.example/o/r#7", giteaPRPage, "rebase_merge", giteaPRJSON("", ""), "", "",
 			"POST " + giteaPRPath + `/merge {"Do":"rebase-merge","head_commit_id":"` + mergeSHA + `"}`},
 		// The panel of a pull request opened by its issue page.
@@ -275,14 +314,18 @@ func TestForgeMergeSendsNothingWhenThePanelIsStale(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := memberorigintest.Install(t)
 	const gl, gt = "git.example/g/p!7", "git.example/o/r#7"
-	other := strings.Repeat("b", 40)
 	for _, tc := range []struct {
 		name, item, body string
 		status           int
 		code             string
 	}{
-		{"gitlab head moved", gitlabMRJSON(""), mergeJSON("gitlab", gl, gitlabMRPage, other, "merge"), 409, "head_changed"},
-		{"gitea head moved", giteaPRJSON("", ""), mergeJSON("gitea", gt, giteaPRPage, other, "merge"), 409, "head_changed"},
+		{"gitlab head moved", gitlabMRJSON(""), mergeJSON("gitlab", gl, gitlabMRPage, otherSHA, "merge"), 409, "head_changed"},
+		{"gitea head moved", giteaPRJSON("", ""), mergeJSON("gitea", gt, giteaPRPage, otherSHA, "merge"), 409, "head_changed"},
+		{"gitlab retargeted", gitlabMRJSON(`,"target_branch":"release"`), mergeJSON("gitlab", gl, gitlabMRPage, mergeSHA, "merge"), 409, "head_changed"},
+		{"gitea retargeted", strings.Replace(giteaPRJSON("", ""), `"rel/1.0"`, `"release"`, 1), mergeJSON("gitea", gt, giteaPRPage, mergeSHA, "merge"), 409, "head_changed"},
+		{"gitlab pipeline running again", gitlabMRJSON(glPipe("running", mergeSHA, "x")), mergeJSON("gitlab", gl, gitlabMRPage, mergeSHA, "merge"), 409, "no longer all green"},
+		{"gitlab behind now", gitlabMRJSON(`,"detailed_merge_status":"need_rebase"`), mergeJSON("gitlab", gl, gitlabMRPage, mergeSHA, "merge"), 409, "does not say now"},
+		{"gitea conflict now", giteaPRJSON(`,"mergeable":false`, ""), mergeJSON("gitea", gt, giteaPRPage, mergeSHA, "merge"), 409, "does not say now"},
 		{"gitlab merged meanwhile", gitlabMRJSON(`,"state":"merged"`), mergeJSON("gitlab", gl, gitlabMRPage, mergeSHA, "merge"), 409, "not_mergeable"},
 		{"gitea closed meanwhile", giteaPRJSON(`,"state":"closed"`, ""), mergeJSON("gitea", gt, giteaPRPage, mergeSHA, "merge"), 409, "not_mergeable"},
 		{"a draft now", gitlabMRJSON(`,"draft":true`), mergeJSON("gitlab", gl, gitlabMRPage, mergeSHA, "merge"), 409, "not_mergeable"},
@@ -305,11 +348,28 @@ func TestForgeMergeSendsNothingWhenThePanelIsStale(t *testing.T) {
 		}
 		sent := forgeMergeServer(t, provider, tc.item, 200, `{"state":"merged"}`)
 		w := postMerge(t, s, tc.body)
-		if w.Code != tc.status || !strings.Contains(w.Body.String(), `"`+tc.code+`"`) {
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", tc.name, w.Code, w.Body.String(), tc.status, tc.code)
 		}
 		if h := sent(); len(h) != 0 {
 			t.Errorf("%s: sent %+v", tc.name, h)
+		}
+	}
+}
+
+// Gitea's statuses are read again too: no required check holds an optional one's failure back.
+func TestGiteaMergeSendsNothingOnAHeadThatTurnedRed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := memberorigintest.Install(t)
+	for checks, want := range map[string]string{
+		`{"statuses":[{"status":"failure"}]}`: "no longer all green",
+		`{"statuses":[{"status":"pending"}]}`: "no longer all green",
+		`{}`:                                  "does not say now",
+	} {
+		sent := forgeMergeServer(t, "gitea", giteaPRJSON("", ""), 200, "", checks)
+		w := postMerge(t, s, mergeJSON("gitea", "git.example/o/r#7", giteaPRPage, mergeSHA, "merge"))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want) || len(sent()) != 0 {
+			t.Errorf("%s: %d %s, sent %+v", checks, w.Code, w.Body.String(), sent())
 		}
 	}
 }
@@ -376,6 +436,7 @@ func TestForgeMergeOutcomes(t *testing.T) {
 		// Accepted, and not known to be merged.
 		{"gitlab", 200, `{"state":"opened"}`, 202, "merge_pending", false},
 		{"gitlab", 200, `<html>`, 202, "merge_pending", false},
+		{"gitea", 201, "", 202, "merge_pending", false}, // a merge queue took it
 		{"gitea", 200, `<html>secret echo</html>`, 202, "merge_pending", false},
 	} {
 		key, page, item := "git.example/g/p!7", gitlabMRPage, gitlabMRJSON("")
@@ -388,7 +449,7 @@ func TestForgeMergeOutcomes(t *testing.T) {
 		if w.Code != tc.code || !strings.Contains(got, tc.want) || strings.Contains(got, "secret echo") || strings.Contains(got, `"merged":true`) {
 			t.Errorf("%s %d %s: %d %s", tc.provider, tc.status, tc.reply, w.Code, got)
 		}
-		if strings.Contains(got, "may have been merged") != tc.maybe {
+		if strings.Contains(got, "may have been merged") != tc.maybe || strings.Contains(got, `"merge_unknown"`) != tc.maybe {
 			t.Errorf("%s %d: %s, want maybe-merged %v", tc.provider, tc.status, got, tc.maybe)
 		}
 		if n := len(sent()); n != 1 {
@@ -402,10 +463,11 @@ func TestForgeMergeOutcomes(t *testing.T) {
 			writes.Add(1)
 			panic(http.ErrAbortHandler)
 		}
-		_, _ = w.Write([]byte(giteaPRJSON("", "")))
+		forgeRoutes(map[string]string{"GET " + giteaPRPath: giteaPRJSON("", ""), "GET /api/repos/o/r/branches/rel/1.0": `{"user_can_merge":true}`,
+			"GET /api/repos/o/r/commits/" + mergeSHA + "/status": `{"statuses":null}`})(w, h)
 	})
 	w := postMerge(t, s, mergeJSON("gitea", "git.example/o/r#7", giteaPRPage, mergeSHA, "merge"))
-	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "may have been merged") || writes.Load() != 1 {
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"merge_unknown"`) || writes.Load() != 1 {
 		t.Errorf("cut connection: %d %s (%d writes)", w.Code, w.Body.String(), writes.Load())
 	}
 }
