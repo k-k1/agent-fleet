@@ -919,6 +919,54 @@ func TestMemoDispatchRefusalOfAnotherRecipeIsAFirst(t *testing.T) {
 	})
 }
 
+// A run of the message between two refusals starts the count again: refused once, sent, handed
+// back to pending under the same approval, and refused once more by a catalogue still loading, it
+// keeps its approval and waits for its retry.
+func TestMemoDispatchRefusalAfterARunIsAFirst(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		agent, q := e.autoQueue("app", "impl", map[string]any{"enabled": true, "maxActive": 2}, 1)
+		agent.mu.Lock()
+		agent.refuse400Once = "bad_model"
+		agent.mu.Unlock()
+		// A bubble's clock is frozen between sleeps, and the refusal reads the message's last delivery
+		// by creation time: let each fire carry its own.
+		tick := func(at time.Time) {
+			if e.virtual {
+				time.Sleep(10 * time.Millisecond)
+			}
+			e.autoTick(at)
+		}
+		now := time.Now()
+		tick(now)
+		m := e.allDeliveries(q)[0].MessageIDs[0]
+		tick(now.Add(6 * time.Minute))
+		if row := e.memoRow(m); row.State != store.MemoStateDelivered {
+			t.Fatalf("the retry was not sent: %+v", row)
+		}
+		// The run hands the message back as store_memo_defer.go's return does: pending again under
+		// the release it ran with.
+		if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo SET state=?, sent_at='', delivery_id='',
+			  release_repo=repo, release_category=category, release_kind=kind, release_body=body,
+			  release_ref_path=ref_path, release_attachments=attachments,
+			  release_ref_provider=ref_provider, release_ref_key=ref_key, release_ref_url=ref_url,
+			  release_after_ids=after_ids, release_start_after=start_after, release_recipe=recipe
+			WHERE id=?`, store.MemoStatePending, m); err != nil {
+			t.Fatal(err)
+		}
+		e.assertPendingReleaseMatches()
+		agent.mu.Lock()
+		agent.refuse400Once = "bad_model"
+		agent.mu.Unlock()
+		tick(now.Add(7 * time.Minute))
+		if n := len(e.allDeliveries(q)); n != 3 {
+			t.Fatalf("%d deliveries", n)
+		}
+		if row := e.memoRow(m); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+			t.Fatalf("a refusal after a run held the message: %+v", row)
+		}
+	})
+}
+
 // A batch holds only the messages refused again: one that joined after the first refusal keeps its
 // approval and waits for its own retry.
 func TestMemoDispatchRefusalHoldsOnlyTheRepeatedMessages(t *testing.T) {
@@ -1044,6 +1092,8 @@ func TestRecipeCreateRefusal(t *testing.T) {
 		{"not refused", []store.MemoDelivery{{ID: "p", MessageIDs: []string{"a"}, ClosedAt: store.DeliveryTS(at)}}, released, false},
 		{"approved again since", []store.MemoDelivery{refused("p", "bad_model", "codex|x||", at, "a")}, at.Add(time.Minute).Format(time.RFC3339Nano), false},
 		{"repeated", []store.MemoDelivery{refused("p", "bad_model", "codex|x||", at, "a")}, released, true},
+		{"a run in between", []store.MemoDelivery{{ID: "ok", MessageIDs: []string{"a"}, ClosedAt: store.DeliveryTS(at)}, refused("p", "bad_model", "codex|x||", at, "a")}, released, false},
+		{"another message's run in between", []store.MemoDelivery{{ID: "ok", MessageIDs: []string{"c"}}, refused("p", "bad_model", "codex|x||", at, "a")}, released, true},
 	} {
 		if got := refusedBefore(tc.recent, d, "a", ref, tc.released); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)

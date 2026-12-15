@@ -2971,26 +2971,26 @@ func memoRefusalRecipe(q store.MemoQueue) string {
 	return strings.Join([]string{scheduleInjectKind(q.AgentKind), q.Model, q.Effort, q.Route}, "|")
 }
 
-// refusedBefore says whether message id was refused already under its current release: a recent
-// delivery of the queue other than d that held it was refused with the same code and the same
-// effective recipe, after the message was last approved. A person's new approval, or a change of
-// the message's or the category's recipe, starts the count again. recent comes from
-// RecentQueueDeliveries, which leaves held refusals out.
+// refusedBefore says whether message id was refused already under its current release: the
+// message's last delivery before d, among the queue's recent ones, was refused with the same code
+// and the same effective recipe, after the message was last approved. A run in between (one that
+// started, or failed for another reason), a person's new approval, or a change of the message's or
+// the category's recipe starts the count again. recent comes from RecentQueueDeliveries, newest
+// first, held refusals left out.
 func refusedBefore(recent []store.MemoDelivery, d store.MemoDelivery, id string, ref store.DeliveryRefusal, releasedAt string) bool {
 	// A close is stamped to the microsecond (store.DeliveryTS), a release to the nanosecond.
 	released, _ := time.Parse(time.RFC3339Nano, releasedAt)
 	released = released.Truncate(time.Microsecond)
 	for _, p := range recent {
-		if p.ID == d.ID || p.Refusal == "" || !slices.Contains(p.MessageIDs, id) {
+		if p.ID == d.ID || !slices.Contains(p.MessageIDs, id) {
 			continue
 		}
 		prev := store.ParseDeliveryRefusal(p.Refusal)
 		if prev == nil || prev.Code != ref.Code || prev.Recipe != ref.Recipe {
-			continue
+			return false
 		}
-		if closed, err := time.Parse(time.RFC3339Nano, p.ClosedAt); err == nil && !closed.Before(released) {
-			return true
-		}
+		closed, err := time.Parse(time.RFC3339Nano, p.ClosedAt)
+		return err == nil && !closed.Before(released)
 	}
 	return false
 }
