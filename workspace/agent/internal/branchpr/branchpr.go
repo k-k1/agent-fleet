@@ -516,7 +516,7 @@ func (c *Cache) refresh(due []Key) {
 			if errors.As(err, &part) {
 				c.mu.Lock()
 				retry := time.Now().Add(failBackoff)
-				stored := map[Key]bool{}
+				stored, kept := map[Key]bool{}, map[Key]bool{}
 				for _, k := range batch {
 					e := c.entries[k]
 					switch {
@@ -544,11 +544,35 @@ func (c *Cache) refresh(due []Key) {
 						}
 					case part.failed[k]:
 						e.retryAt, e.tried, e.place = retry, started, time.Time{}
+					case part.stuck[k]:
+						// Its read was sent and cut, with nothing to store. The rule of a cut key:
+						// behind the head it keeps a place, at the head it keeps the front or yields.
+						switch {
+						case k != head:
+							if e.place.IsZero() {
+								e.place = before
+							}
+						case c.keepFront():
+							// turn is place while one is kept; never zero, as for a cut key.
+							e.place = e.turn()
+							if e.place.IsZero() {
+								e.place = time.Unix(0, 0)
+							}
+						default:
+							e.tried, e.place = started, time.Time{}
+						}
+					}
+				}
+				// A PR's order is kept when some entry holds this call's answer of it, the key that
+				// was answered with it or a sibling storeLocked handed it to.
+				for k := range part.done {
+					if pr := got[k]; pr != nil && pr.Number > 0 {
+						kept[k] = c.holdsAnswerLocked(k.Repo, pr.Number, started)
 					}
 				}
 				c.mu.Unlock()
 				if part.keep != nil {
-					part.keep(stored)
+					part.keep(kept)
 				}
 			}
 			hold, why = wait, err.Error()
@@ -630,6 +654,17 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 			oe.pr, oe.fetched = pr, at
 		}
 	}
+}
+
+// holdsAnswerLocked reports whether some entry of repo holds, as its answer, the snapshot of PR
+// number from the call sent at sent.
+func (c *Cache) holdsAnswerLocked(repo string, number int, sent time.Time) bool {
+	for ek, e := range c.entries {
+		if e.pr != nil && e.pr.Number == number && e.fetched.Equal(sent) && strings.EqualFold(ek.Repo, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // newestLocked is the snapshot of PR number in repo that some entry holds from a call sent after
