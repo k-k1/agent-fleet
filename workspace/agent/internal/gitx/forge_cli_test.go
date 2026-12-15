@@ -319,6 +319,15 @@ func TestForgeCredReadsTheOtherRemotes(t *testing.T) {
 	if got := forgeCred(t, oldOnly, "tea"); len(got) != 0 {
 		t.Fatalf("a lone look-alike sub-path: %v, want nothing", got)
 	}
+	// tea picks an unconnected origin while another remote's URLs are left open by a look-alike
+	// sub-path: that remote may be the connection's, so no fallback.
+	elsewhere := cliRepoAt(t, "https://unconnected.example/own/demo.git")
+	git(t, elsewhere, "remote", "add", "upstream", "https://tea.example/tea-old/org/demo.git")
+	git(t, elsewhere, "config", "--add", "remote.upstream.url", "https://tea.example/tea/org/current.git")
+	git(t, elsewhere, "config", "branch.main.remote", "origin")
+	if got := forgeCred(t, elsewhere, "tea"); len(got) != 0 {
+		t.Fatalf("unconnected origin, look-alike URLs on upstream: %v, want nothing", got)
+	}
 	// A URL on a server that is not connected next to one on the connection: not certain either.
 	mixed := cliRepoAt(t, "https://tea.example/tea/own/demo.git")
 	git(t, mixed, "config", "--add", "remote.origin.url", "https://unconnected.example/own/demo.git")

@@ -222,7 +222,7 @@ func forgeCLITarget(cli, kind, repo, remote, dir string, conns map[string]secret
 				return h, ok
 			}
 			for _, urls := range remotes {
-				if h, _, _ := on(urls); h != "" {
+				if h, _, one := on(urls); h != "" || !one {
 					return "", false
 				}
 			}
