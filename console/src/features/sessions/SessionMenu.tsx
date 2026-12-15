@@ -31,6 +31,7 @@ import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
 import { openSessionTerminal, openSessionChat, openSessionByName } from "./open.ts";
 import { openGallery } from "../gallery/open.ts";
 import { openRepoMenuInRail } from "../repos/reveal.ts";
+import { openSessionFolder, sessionWorkDirRel } from "./openFolders.ts";
 import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
@@ -197,6 +198,16 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const mobile = useIsMobile();
   const autoRunCopy = isUnattendedOnlyFolder(allSessions, copy, repos, shownSchedules);
   const showRepoMenu = running && !repoLess && !popout && !mobile && !autoRunCopy;
+  // The folders themselves, in the Files tree: needs the same rail as the repository menu, and a
+  // running Workspace to read them from. The work directory does not depend on a working copy.
+  const showFolders = running && !popout && !mobile && !autoRunCopy;
+  const workDirRel = sessionWorkDirRel(s.name);
+  const openFolder = (path: string, label: string) => {
+    onClose();
+    void openSessionFolder(path).then((ok) => {
+      if (!ok) toast(tr("srow.folder_gone", { path: label }));
+    });
+  };
   const openRepoMenu = () => {
     onClose();
     const name = folder!;
@@ -385,6 +396,10 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
           </button>
         ),
         showRepoMenu && item("repo-menu", openRepoMenu, <Icon name="repo" />, tr("srow.repo_menu", { name: folder! })),
+        showFolders && !repoLess &&
+          item("open-workcopy", () => openFolder("repos/" + folder!, "~/repos/" + folder!), <Icon name="folder-opened" />, tr("srow.open_workcopy")),
+        showFolders && !!workDirRel &&
+          item("open-workdir", () => openFolder(workDirRel, "~/" + workDirRel), <Icon name="folder-opened" />, tr("srow.open_workdir")),
         item("copy-id", () => {
           onClose();
           copyId();
