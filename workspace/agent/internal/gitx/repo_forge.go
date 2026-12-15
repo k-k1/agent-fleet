@@ -38,3 +38,12 @@ func repoForgeOf(page string) *RepoForge {
 	}
 	return &RepoForge{Kind: kind, Base: strings.TrimRight(base, "/"), Repo: repo}
 }
+
+// OriginForge is the RepoForge of dir's origin as it is now, nil when it is on no connected forge.
+func OriginForge(dir string) *RepoForge {
+	origin, ok := GitOriginURL(dir)
+	if !ok {
+		return nil
+	}
+	return repoForgeOf(originPage(origin))
+}

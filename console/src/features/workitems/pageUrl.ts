@@ -76,6 +76,14 @@ export function forgeItemPage(item: { provider: string; key: string; url: string
   return isForgeProvider(item.provider) ? forgeItemPageURL(item.provider, item.key, item.url) : "";
 }
 
+/** The page of the repository a GitLab or Gitea / Forgejo item is in, "" when the item's own page is
+ * not known. */
+export function forgeRepoPage(provider: string, key: string, url: string): string {
+  const base = forgePageBase(provider, key, url);
+  const path = FORGE_KEY.exec(key)?.[2];
+  return base && path ? `${base}/${path}` : "";
+}
+
 /** The working copies of a GitLab or Gitea / Forgejo item's own repository: on the item's server,
  * by its whole base URL, and at the key's path. A copy of the same name on another server is not one,
  * and neither is any copy when the item's page or the copy's server is not known. */

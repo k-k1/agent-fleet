@@ -154,7 +154,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       body.branch = base;
       body.new_branch = newBranch;
       if (useExisting) body.use_existing = true;
-      if (useExisting && fromOrigin) body.branch_from_origin = true;
+      if (fromOrigin) body.branch_from_origin = true;
     }
     // A launch from an inbox request goes through the CP's request launch: the same create
     // body, but the CP checks the claim first and records the session on the request.

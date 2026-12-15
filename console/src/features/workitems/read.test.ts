@@ -21,6 +21,7 @@ import {
   promptForItem,
   launchRepoFor,
   reviewBranchForItem,
+  reviewWorktreeOf,
   startedOnServer,
   readMergeResult,
   readWorkItemDetail,
@@ -1121,8 +1122,13 @@ describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
   const tea = gl({ provider: "gitea", key: "git.example/o/web#7", url: "https://git.example/o/web/issues/7" });
 
   it("names the CLI that reads the item", () => {
-    expect(promptForItem(gl())).toContain("`glab issue view --comments 5`");
-    expect(promptForItem(mr)).toContain("`glab mr view --comments 12`");
+    expect(promptForItem(gl())).toContain("`glab issue view --comments 5 -R https://git.example/g/web`");
+    expect(promptForItem(mr)).toContain("`glab mr view --comments 12 -R https://git.example/g/web`");
+    expect(promptForItem(mr)).toContain("`glab mr diff 12 -R https://git.example/g/web`");
+    // The project is named under the server's base path, and left out when no page names the server.
+    const sub = gl({ key: "git.example/g/s/web#5", url: "https://git.example/gitlab/g/s/web/-/issues/5" });
+    expect(promptForItem(sub)).toContain("`glab issue view --comments 5 -R https://git.example/gitlab/g/s/web`");
+    expect(promptForItem(gl({ url: "" }))).toContain("`glab issue view --comments 5`");
     expect(promptForItem(mr)).toContain(t("wi.prompt_review_mr"));
     expect(promptForItem(tea)).toContain("`tea issues --comments --remote origin 7`");
     expect(promptForItem({ ...tea, kind: "pr" })).toContain("`tea pulls --comments --remote origin 7`");
@@ -1139,6 +1145,20 @@ describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
     expect(branchForItem({ key: tea.key, title: "" })).toBe("feature/issue-7");
     expect(reviewBranchForItem(mr)).toBe("mr-12");
     expect(reviewBranchForItem(tea)).toBe("pr-7");
+    expect(reviewBranchForItem(tea, ["main", "pr-7", undefined, "pr-7-2"])).toBe("pr-7-3");
+  });
+
+  it("goes back only to a worktree a session of the item was started on", () => {
+    const wt = (name: string, branch: string) => ({ name, branch });
+    const row = (repo: string, branch: string) => ({ repo, branch });
+    const copies = [wt("site@x", "feature/x"), wt("site@mr-12", "mr-12")];
+    expect(reviewWorktreeOf(mr, [row("site", "mr-12")], "site", copies)).toBe("site@mr-12");
+    expect(reviewWorktreeOf(mr, [row("site@mr-12", "mr-12")], "site", copies)).toBe("site@mr-12");
+    expect(reviewWorktreeOf(mr, [row("site", "mr-12-2")], "site", [wt("site@mr-12-2", "mr-12-2"), ...copies])).toBe("site@mr-12-2");
+    // Only the name matches, another clone's, or a session that ran on other work.
+    expect(reviewWorktreeOf(mr, [], "site", copies)).toBe("");
+    expect(reviewWorktreeOf(mr, [row("other", "mr-12")], "site", copies)).toBe("");
+    expect(reviewWorktreeOf(mr, [row("site", "feature/x")], "site", copies)).toBe("");
   });
 
   it("pre-selects only among the working copies of the item's repository", () => {

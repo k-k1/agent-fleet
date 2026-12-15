@@ -121,7 +121,8 @@ export interface LaunchOpts {
   base: string;
   newBranch: string;
   useExisting?: boolean; // check out the existing branch instead of creating one
-  /** With useExisting: the branch is origin's, whatever other remote has one of that name. */
+  /** base is a merge / pull request's source taken from origin, whatever other ref has its name: the
+   * branch to check out (useExisting), or the head ref the new branch starts at. */
   fromOrigin?: boolean;
   /** The session's spend budget in USD (#1054). undefined = the user's default, which the Agent
    *  applies; 0 = none. Only for kinds with a transcript to price. */
@@ -581,7 +582,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const existingMode = worktree && branchMode === "existing";
   // A name collision leaves one way to launch: the panel's retry, which checks that branch out.
   // Not once the name has changed: an answer can land after that, about the old name.
-  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
+  // Nor for a launch with a start point of its own (a review's head): a branch that only has the
+  // name is other work, so the name has to change.
+  const ownBase = !!initialBase && base.trim() === initialBase;
+  const retryExisting = worktree && !existingMode && !ownBase && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
   // Folding (launchPrefs): reopen in whatever state this device left it in. Arriving from the
   // SCM view's "work on this branch" always opens the location section — not seeing which
   // branch was picked is unsettling.
@@ -1854,6 +1858,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                           components={[<code />, <code />]}
                         />
                       </span>
+                    ) : ownBase ? (
+                      <span>
+                        <Trans k="launch.branch_name_taken" vars={{ branch: newBranch }} components={[<code />]} />
+                      </span>
                     ) : conflict === "local" ? (
                       <span>
                         <Trans k="launch.local_branch_exists" vars={{ branch: newBranch }} components={[<code />]} />
@@ -1866,7 +1874,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                     {/* Both collisions resolve the same way — check the existing branch
                         out instead of forking a divergent one. A LOCAL clash used to
                         dead-end here even though the worktree path handles it fine. */}
-                    {(conflict === "local" || conflict === "remote") && (
+                    {(conflict === "local" || conflict === "remote") && !ownBase && (
                       <>
                         {/* The same gate as the start button: start() ignores the click while the
                             launch is blocked, so the button must not look usable. The strip says

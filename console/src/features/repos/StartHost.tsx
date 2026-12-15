@@ -338,9 +338,10 @@ export function StartHost() {
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
             // Over the hub without its draft, the seed (a memo) never reached this session.
-            // A forge review's branch is taken from origin, which the working copy was matched by. Any
-            // other branch picked in the dialog is looked up as usual.
-            const fromOrigin = !!seedWorkItem && isForgeProvider(seedWorkItem.provider) && !!o.useExisting && !!launchExisting && o.base === launchExisting;
+            // A forge review's branch, or the head it starts a new one at, is taken from origin, which
+            // the working copy was matched by. Anything else picked in the dialog is looked up as usual.
+            const reviewAt = o.useExisting ? launchExisting : seedWorkItem?.base;
+            const fromOrigin = !!seedWorkItem && isForgeProvider(seedWorkItem.provider) && !!reviewAt && o.base === reviewAt;
             const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, { ...o, fromOrigin }, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
             // is created and given back if the launch fails, so a just-withdrawn offer is never

@@ -11,7 +11,7 @@ import type { Repo } from "../repos/store.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { forgePageBase, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, forgeRepoPage, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -948,9 +948,27 @@ export function branchForItem(item: { key: string; title: string }, template?: s
 }
 
 /** The new branch a review starts on when the source branch is in another repository: named for the
- * request, since the source's own name ("main", often) is a local branch here already. */
-export function reviewBranchForItem(item: { provider: string; key: string }): string {
-  return (item.provider === "gitlab" ? "mr-" : "pr-") + shortKey(item.key).slice(1);
+ * request, since the source's own name ("main", often) is a local branch here already. `taken` are
+ * branches a working copy has: nothing says one of that name is this request's. */
+export function reviewBranchForItem(item: { provider: string; key: string }, taken: (string | undefined)[] = []): string {
+  const name = (item.provider === "gitlab" ? "mr-" : "pr-") + shortKey(item.key).slice(1);
+  let free = name;
+  for (let n = 2; taken.includes(free); n++) free = `${name}-${n}`;
+  return free;
+}
+
+/** The worktree an earlier review of the same request made, "" without one: it is on a branch
+ * reviewBranchForItem names, and a session recorded for the item was started on that branch of this
+ * repository. The name alone can be the member's own branch. */
+export function reviewWorktreeOf(
+  item: { provider: string; key: string },
+  started: Pick<WorkItemSessionRef, "repo" | "branch">[],
+  repo: string,
+  worktrees: Pick<Repo, "name" | "branch">[],
+): string {
+  const name = reviewBranchForItem(item);
+  const ours = (b: string | undefined) => !!b && (b === name || (b.startsWith(`${name}-`) && /^\d+$/.test(b.slice(name.length + 1))));
+  return worktrees.find((w) => ours(w.branch) && started.some((s) => s.branch === w.branch && (s.repo === repo || s.repo === w.name)))?.name || "";
 }
 
 /** Trim a rendered template into something git accepts. Kept separate so the settings
@@ -1004,6 +1022,12 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
   return lines.join("\n");
 }
 
+/** glab's flag for the item's own project, with a space before it; "" when its page is not known. */
+function gitlabRepoFlag(item: WorkItem): string {
+  const project = forgeRepoPage(item.provider, item.key, item.url);
+  return project ? ` -R ${project}` : "";
+}
+
 // How to read the body differs per provider, so each line names a different tool. af never
 // carries the body itself, so it must always say where the body is; without that the agent
 // starts working from the title alone.
@@ -1017,7 +1041,9 @@ function readLine(item: WorkItem): string {
       // `bkt` ships in the Workspace image, so Bitbucket names a CLI the way GitHub and Jira do.
       return t("wi.prompt_read_bitbucket", { id: shortKey(item.key).replace("#", "") });
     case "gitlab":
-      return t(item.kind === "pr" ? "wi.prompt_read_gitlab_mr" : "wi.prompt_read_gitlab", { id: shortKey(item.key).slice(1) });
+      // -R, because glab prefers a remote named upstream or gitlab to origin, and the number of
+      // another project is another item.
+      return t(item.kind === "pr" ? "wi.prompt_read_gitlab_mr" : "wi.prompt_read_gitlab", { id: shortKey(item.key).slice(1), repo: gitlabRepoFlag(item) });
     case "gitea":
       // --remote, because tea prefers a remote named upstream to origin, and the working copy was
       // matched by its origin.

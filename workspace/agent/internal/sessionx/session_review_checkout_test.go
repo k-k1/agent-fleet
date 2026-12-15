@@ -2,11 +2,15 @@ package sessionx
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // reviewProbe is a create probe whose app repo has two remotes holding a branch of one name:
@@ -82,6 +86,134 @@ func TestReviewFastForwardsALocalBranchFromOrigin(t *testing.T) {
 	}
 }
 
+// A local branch that holds other work under the source branch's name is not what the request
+// holds, and neither is the one origin had at an earlier fetch.
+func TestReviewNeverStartsOnOtherCommits(t *testing.T) {
+	review := func(p *createProbe) *httptest.ResponseRecorder {
+		return p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+			"branch": "topic", "branch_from_origin": true}, "")
+	}
+	local := func(p *createProbe, at string) string {
+		t.Helper()
+		out, err := gitx.Run(p.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", at+"^{tree}", "-p", at, "-m", "mine")
+		if err != nil {
+			t.Fatal(err)
+		}
+		runIntegrationGit(t, p.repo, "branch", "topic", out)
+		return out
+	}
+
+	p, _, _, _ := reviewProbe(t)
+	mine := local(p, "fork/topic")
+	rec := review(p)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "branch_diverged") {
+		t.Fatalf("diverged: %d %s, want branch_diverged", rec.Code, rec.Body)
+	}
+	if _, head := probeHead(p, "topic"); head != "" {
+		t.Fatalf("a diverged branch was checked out at %s", head)
+	}
+	if at, _ := gitx.Run(p.repo, "rev-parse", "refs/heads/topic"); at != mine {
+		t.Fatalf("the member's branch moved to %s", at)
+	}
+
+	// Ahead of origin: the member's own commits on top of the request stay.
+	p, originTip, _, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "fetch", "--quiet", "origin")
+	mine = local(p, originTip)
+	review(p)
+	if _, head := probeHead(p, "topic"); head != mine {
+		t.Fatalf("worktree starts at %s, want the member's %s", head, mine)
+	}
+
+	// Gone from origin since the last fetch.
+	p, _, _, _ = reviewProbe(t)
+	runIntegrationGit(t, p.repo, "fetch", "--quiet", "origin")
+	runIntegrationGit(t, p.repo, "push", "--quiet", filepath.Join(p.home, "origin.git"), ":refs/heads/topic")
+	rec = review(p)
+	if _, head := probeHead(p, "topic"); head != "" || rec.Code != http.StatusBadGateway {
+		t.Fatalf("a branch origin no longer has: %d, checked out at %q", rec.Code, head)
+	}
+}
+
+// Two reviews of one branch at once: one gets the worktree, the other is told who has the branch.
+func TestReviewsOfOneBranchAtOnce(t *testing.T) {
+	p, originTip, _, _ := reviewProbe(t)
+	const n = 4
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { errs[i] = gitx.EnsureOriginBranch(p.repo, "topic") })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Errorf("EnsureOriginBranch: %v", err)
+		}
+	}
+	if at, _ := gitx.Run(p.repo, "rev-parse", "refs/heads/topic"); at != originTip {
+		t.Fatalf("topic is at %s, want %s", at, originTip)
+	}
+	body := map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true, "branch": "topic", "branch_from_origin": true}
+	p.post(body, "")
+	if rec := p.post(body, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already checked out in working copy") {
+		t.Fatalf("the second review: %d %s, want the copy that has the branch", rec.Code, rec.Body)
+	}
+}
+
+// A refs/pull/N/head the member fetched is a base like any other local ref: only a review asks origin.
+func TestNewBranchKeepsALocalPullRef(t *testing.T) {
+	p, _, forkTip, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "update-ref", "refs/pull/98/head", "refs/remotes/fork/topic") // not on origin
+	p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/pull/98/head", "new_branch": "mine"}, "")
+	if _, head := probeHead(p, "mine"); head != forkTip {
+		t.Fatalf("worktree starts at %q, want the local ref's %s", head, forkTip)
+	}
+}
+
+// The origin is compared with the item's page when the create arrives: the dialog matched them from
+// a list read earlier.
+func TestReviewRefusesAnOriginThatIsNotTheItems(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	t.Cleanup(gitx.ForgeKindsChanged)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Git["git.example"] = secrets.GitEntry{Kind: gitx.ForgeGitLab, BaseURL: "https://git.example/team-a", Token: "fake-pat"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeKindsChanged()
+	page := func(base string) *session.WorkItemRef {
+		return &session.WorkItemRef{Provider: "gitlab", Key: "git.example/g/web!12", URL: "https://git.example" + base + "/g/web/-/merge_requests/12"}
+	}
+	// origin is a local path here, on no connection.
+	for _, c := range []map[string]any{
+		{"use_existing": true, "branch": "topic"},
+		{"branch": "refs/merge-requests/12/head", "new_branch": "mr-12"},
+	} {
+		c["kind"], c["dir"], c["worktree"], c["branch_from_origin"], c["work_item"] = "claude", p.repo, true, true, page("/team-a")
+		if rec := p.post(c, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
+			t.Errorf("%v: %d %s, want origin_changed", c["branch"], rec.Code, rec.Body)
+		}
+	}
+	for _, c := range []struct {
+		origin, base string
+		want         bool
+	}{
+		{"https://git.example/team-a/G/web.git", "/team-a", true},
+		{"https://git.example/team-a/g/web.git", "/team-b", false},
+		{"https://git.example/team-a/g/other.git", "/team-a", false},
+		{"https://other.example/g/web.git", "/team-a", false},
+	} {
+		runIntegrationGit(t, p.repo, "remote", "set-url", "origin", c.origin)
+		if got := originHasItem(p.repo, page(c.base)); got != c.want {
+			t.Errorf("origin %s, item under %s: %v, want %v", c.origin, c.base, got, c.want)
+		}
+	}
+	if !originHasItem(p.repo, nil) || !originHasItem(p.repo, &session.WorkItemRef{Provider: "github", Key: "g/web#12"}) {
+		t.Error("an item that names no server was compared")
+	}
+}
+
 func TestReviewRefusesASourceBranchOriginDoesNotHave(t *testing.T) {
 	p, _, _, _ := reviewProbe(t)
 	runIntegrationGit(t, p.repo, "update-ref", "refs/remotes/fork/only-fork", "refs/remotes/fork/topic")
@@ -99,7 +231,7 @@ func TestReviewRefusesASourceBranchOriginDoesNotHave(t *testing.T) {
 func TestReviewStartsANewBranchAtTheRequestsHead(t *testing.T) {
 	for ref, name := range map[string]string{"refs/merge-requests/12/head": "mr-12", "refs/pull/7/head": "pr-7"} {
 		p, _, _, headTip := reviewProbe(t)
-		p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": ref, "new_branch": name}, "")
+		p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": ref, "new_branch": name, "branch_from_origin": true}, "")
 		if branch, head := probeHead(p, name); branch != name || head != headTip {
 			t.Errorf("%s: worktree is %q at %s, want %s at %s", ref, branch, head, name, headTip)
 		}
@@ -108,7 +240,7 @@ func TestReviewStartsANewBranchAtTheRequestsHead(t *testing.T) {
 		}
 	}
 	p, _, _, _ := reviewProbe(t)
-	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/pull/99/head", "new_branch": "pr-99"}, "")
+	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/pull/99/head", "new_branch": "pr-99", "branch_from_origin": true}, "")
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "refs/pull/99/head") {
 		t.Fatalf("a head origin does not have: %d %s", rec.Code, rec.Body)
 	}

@@ -557,10 +557,12 @@ type CreateReq struct {
 	// worktree instead of creating a new one — the "work on the existing branch" answer
 	// to a name collision. NewBranch is ignored; a remote-only branch is DWIM-tracked.
 	UseExisting bool `json:"use_existing"`
-	// BranchFromOrigin (with UseExisting) takes Branch from origin, whatever other remote has a
-	// branch of that name: the launch is a review of a merge / pull request opened on origin's
-	// repository. A source branch in a fork is no branch of origin; the launch then names the
-	// request's head ref as Branch and makes a new branch from it (gitx.IsReviewHeadRef).
+	// BranchFromOrigin (worktree only) takes Branch from origin, whatever other remote or local ref
+	// has that name: the launch is a review of a merge / pull request opened on origin's
+	// repository. With UseExisting, Branch is the source branch (gitx.EnsureOriginBranch). A source
+	// branch in a fork is no branch of origin; Branch is then the request's head ref
+	// (gitx.IsReviewHeadRef) and NewBranch starts at it. The create is refused when the origin is
+	// not the repository WorkItem's page is in.
 	BranchFromOrigin bool `json:"branch_from_origin,omitempty"`
 	// Folder (worktree only) overrides the ~/repos/<repo>@<seg> folder segment so it can
 	// diverge from the branch — e.g. an auto branch temp/<x> in a wip-<x> folder. Empty

@@ -94,7 +94,7 @@ import {
   repoMapProject,
   repoMapScope,
   reportSessions,
-  reviewBranchForItem,
+  reviewWorktreeOf,
   reviewCounts,
   stateBadge,
   stateLabel,
@@ -627,6 +627,9 @@ export function WorkItemDetailModal({
   const headRef = open?.headRef || "";
   // A fork's branch name says nothing here: a local branch of that name is another one.
   const reviewBranch = headRef ? "" : open?.headBranch || "";
+  // A forge review in a new worktree needs the read: without it nothing says whether the source
+  // branch is in this repository, and the launch would start on unrelated commits.
+  const branchUnread = forge && isPR && !forgeRead;
   // What the launch is seeded from: a stand-in carries only the key, so once the live read has
   // resolved it the resolved fields go with it (kind, title, url, ...).
   const launchItem: WorkItem =
@@ -658,12 +661,13 @@ export function WorkItemDetailModal({
   // worktree" (the initial default), "start" would try to check the branch out a second time —
   // git refuses (one working copy per branch) and the failure would only surface after a round
   // trip through the Agent. Only overrides the untouched default, never a choice the user made.
+  // For another repository's branch, the copy to go back to is the one an earlier review made.
+  const reviewCopy = headRef
+    ? reviewWorktreeOf(item, started, baseRepo?.name || "", worktrees)
+    : (reviewBranch && worktrees.find((r) => r.branch === reviewBranch)?.name) || "";
   useEffect(() => {
-    const at = headRef ? reviewBranchForItem(item) : reviewBranch;
-    if (!at) return;
-    const existing = worktrees.find((r) => r.branch === at);
-    if (existing) setWhere((w) => (w === NEW_WORKTREE ? existing.name : w));
-  }, [reviewBranch, headRef, item, worktrees]);
+    if (reviewCopy) setWhere((w) => (w === NEW_WORKTREE ? reviewCopy : w));
+  }, [reviewCopy]);
 
   const go = () => {
     // With no working copy yet there is nothing to choose here, so hand over to the start hub,
@@ -1114,7 +1118,9 @@ export function WorkItemDetailModal({
               </label>
               <p className="wi-shint">
                 {shownWhere === NEW_WORKTREE
-                  ? tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
+                  ? branchUnread
+                    ? tr("wi.start_new_worktree_hint_unread", { name: providerName })
+                    : tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
                   : tr("wi.start_existing_hint")}
               </p>
             </>
@@ -1122,7 +1128,7 @@ export function WorkItemDetailModal({
           {/* Folded away, the footer's main button is the external link, so the start button has
               to live next to the choices it acts on. */}
           {isPR && (
-            <Button onClick={go} disabled={bases.length > 0 && !baseRepo}>
+            <Button onClick={go} disabled={(bases.length > 0 && !baseRepo) || (branchUnread && shownWhere === NEW_WORKTREE)}>
               {tr("wi.start_review")}
             </Button>
           )}

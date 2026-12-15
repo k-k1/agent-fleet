@@ -101,7 +101,10 @@ describe("a launch from a forge's merge request", () => {
     const props = await start({ ...item, base, branch: "mr-12" }, "", { base, newBranch: "mr-12" });
     expect(props).toMatchObject({ initialBase: base, initialNewBranch: "mr-12" });
     expect(props.workItem).toBeUndefined();
-    expect(posted("/api/sessions")).toEqual([expect.objectContaining({ branch: base, new_branch: "mr-12", work_item: expect.objectContaining({ key: item.key }) })]);
+    expect(posted("/api/sessions")).toEqual([expect.objectContaining({ branch: base, new_branch: "mr-12", branch_from_origin: true, work_item: expect.objectContaining({ key: item.key }) })]);
+    // Another base picked in the dialog is an ordinary one.
+    await start({ ...item, base, branch: "mr-12" }, "", { base: "main", newBranch: "mr-12" });
+    expect(posted("/api/sessions")[1]).not.toHaveProperty("branch_from_origin");
     // Any other work-item launch is still named by the rules.
     expect((await start(item, "", {})).workItem).toMatchObject({ key: item.key });
   });

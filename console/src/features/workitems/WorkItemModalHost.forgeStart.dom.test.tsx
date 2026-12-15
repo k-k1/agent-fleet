@@ -18,6 +18,7 @@ vi.mock("./api.ts", async (orig) => ({
 const { WorkItemModalHost } = await import("./WorkItemModalHost.tsx");
 const { useWorkItemModal } = await import("./modal.ts");
 const { useReposStore, useLaunchSeed, useLaunchTarget } = await import("../repos/store.ts");
+const { useWorkItemStore } = await import("./store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -87,6 +88,7 @@ beforeEach(() => {
   useWorkItemModal.getState().close();
   useLaunchSeed.getState().clear();
   useLaunchTarget.getState().clear();
+  useWorkItemStore.getState().reset();
   localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -157,9 +159,18 @@ describe("reviewing a forge's merge request", () => {
     expect(seed.prompt).not.toContain(t("wi.prompt_review_branch", { branch: "main" }));
   });
 
-  it("goes back to the worktree an earlier review made", async () => {
+  it("goes back to the worktree an earlier review made, and to no other of that name", async () => {
     workItemDetail.mockResolvedValue({ ...mrAnswer, headBranch: "main", headRef: "refs/merge-requests/12/head" });
-    await open(mr, [own, copy("site@mr-12", undefined, { worktree: true, parent: "site", branch: "mr-12" })]);
+    const copies = [own, copy("site@mr-12", undefined, { worktree: true, parent: "site", branch: "mr-12" })];
+    await open(mr, copies);
+    await press(t("wi.start_review"));
+    expect(launched()).toMatchObject({ inPlace: false });
+    expect(launched().target?.name).toBe("site");
+    expect(useLaunchSeed.getState().workItem).toMatchObject({ base: "refs/merge-requests/12/head", branch: "mr-12-2" });
+
+    const earlier = { id: "l1", provider: "gitlab", itemKey: mr.key, sessionName: "sold", repo: "site", branch: "mr-12", createdAt: "", server: "https://git.example" };
+    useWorkItemStore.setState({ payload: { items: [], queries: [], sessions: [earlier], fetchedAt: "", running: true } });
+    await open(mr, copies);
     await press(t("wi.start_review"));
     expect(launched().target?.name).toBe("site@mr-12");
     expect(launched().inPlace).toBe(true);
@@ -180,12 +191,21 @@ describe("reviewing a forge's merge request", () => {
   });
 
   it.each([
-    ["answered for another server", "https://git.example/new/g/web/-/merge_requests/12"],
-    ["does not say which server answered", ""],
-  ])("takes no branch from a read that %s", async (_, url) => {
-    workItemDetail.mockResolvedValue({ ...mrAnswer, url });
+    ["has not come back", () => new Promise(() => {})],
+    ["failed", async () => ({ error: { code: "provider_error", message: "x" } })],
+    ["answered for another server", async () => ({ ...mrAnswer, url: "https://git.example/new/g/web/-/merge_requests/12" })],
+    ["does not say which server answered", async () => ({ ...mrAnswer, url: "" })],
+  ])("starts no new worktree while the read %s", async (_, read) => {
+    workItemDetail.mockImplementation(read);
     await open(mr, [own]);
+    expect(button(t("wi.start_review"))!.disabled).toBe(true);
+    expect(document.querySelector(".wi-dstart")?.textContent).toContain(t("wi.start_new_worktree_hint_unread", { name: "GitLab" }));
+    const where = selects()[1];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(where, "site");
+      where.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await press(t("wi.start_review"));
-    expect(launched().existingBranch).toBe("");
+    expect(launched()).toMatchObject({ existingBranch: "", inPlace: true });
   });
 });

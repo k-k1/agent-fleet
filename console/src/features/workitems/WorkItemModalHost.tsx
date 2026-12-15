@@ -110,13 +110,13 @@ export function WorkItemModalHost() {
   // reviewBranch: the PR's head branch, when the detail modal's live read resolved one and the
   // launch is landing in a fresh worktree (WorkItemDetailModal only sets it in that case).
   // headRef: set instead of it when that branch is in another repository; a new branch starts there.
-  const seedFor = (item: WorkItem, reviewBranch = "", headRef = "") => {
+  const seedFor = (item: WorkItem, reviewBranch = "", headRef = "", taken: (string | undefined)[] = []) => {
     seed(promptForItem(item, undefined, reviewBranch, headRef), titleForItem(item), "", "", "", {
       provider: item.provider,
       key: item.key,
       url: forgeItemPage(item),
       base: headRef,
-      branch: headRef ? reviewBranchForItem(item) : branchForItem(item, settings.workItemBranchTemplate),
+      branch: headRef ? reviewBranchForItem(item, taken) : branchForItem(item, settings.workItemBranchTemplate),
       title: item.title,
       type: item.type || "",
       labels: item.labels ?? [],
@@ -136,7 +136,7 @@ export function WorkItemModalHost() {
   // saw in the picker would be a silent switch under them.
   const pickTarget = (item: WorkItem, target: Repo, inPlace: boolean, reviewBranch: string, headRef: string) => {
     // An existing copy stays on its own branch, so the prompt names the review's only where it is that.
-    seedFor(item, inPlace && target.branch !== reviewBranch ? "" : reviewBranch, inPlace ? "" : headRef);
+    seedFor(item, inPlace && target.branch !== reviewBranch ? "" : reviewBranch, inPlace ? "" : headRef, repos.filter((r) => r.name === target.name || r.parent === target.name).map((r) => r.branch));
     close();
     openLaunch(target, inPlace ? "" : reviewBranch, inPlace);
   };

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
@@ -516,6 +518,29 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 	return dir, err
 }
 
+// originHasItem reports whether parent's origin is the repository the page of a GitLab or Gitea /
+// Forgejo item is in. The launch dialog matched the two from a list read earlier, and the origin or
+// the connection can have changed since; a branch or a request number of the same name may exist in
+// the other repository too. An item with no page names no server to compare.
+func originHasItem(parent string, in *session.WorkItemRef) bool {
+	wi := cleanWorkItemRef(in)
+	if wi == nil || wi.URL == "" {
+		return true
+	}
+	fk, ok := session.ParseForgeLinkKey(wi.Provider, wi.Key)
+	if !ok {
+		return true
+	}
+	base, placed := forgeLinkBase(wi.Provider, fk, wi.URL)
+	at := gitx.OriginForge(parent)
+	if !placed || at == nil || at.Kind != wi.Provider || !strings.EqualFold(at.Repo, fk.Repo) {
+		return false
+	}
+	u, err := url.Parse(at.Base)
+	here, ok := forgeBasePath(at.Base)
+	return err == nil && ok && forgehost.Canon(u.Host) == fk.Host && sameForgeBase(here, base)
+}
+
 // resolveWorkingCopy is stage 6: the directory the session will run in — a fresh worktree, a
 // clone, or the dir as sent, resolved against home — then the spawn working-copy check against
 // that RESOLVED dir, then the subdir beneath it. It leaves c.req.Dir resolved and sets c.subdir.
@@ -581,6 +606,11 @@ func (c *createRun) resolveWorkingCopy() bool {
 		var err error
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
 		c.nameQueueBranch(parent)
+		if c.req.BranchFromOrigin && !originHasItem(parent, c.req.WorkItem) {
+			httpx.WriteErr(c.w, http.StatusConflict, "origin_changed",
+				"the origin of this working copy cannot be matched to the repository of the work item, so nothing was fetched; check the origin and the connection, then start again")
+			return false
+		}
 		if c.req.UseExisting {
 			// "Work on the existing branch": check out req.Branch (local or DWIM-tracked
 			// remote) into the worktree. Reached from the launch dialog's existing-branch mode
@@ -611,7 +641,8 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			if occ == "" {
 				if err == nil && c.req.BranchFromOrigin {
-					gitx.FastForwardNewWorktreeToOrigin(dir, base) // the local branch can track another remote
+					// EnsureOriginBranch left it at origin's commit, or ahead of it. A plain pull
+					// would ask the branch's own upstream, which can be another remote.
 				} else if err == nil {
 					gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
 				} else if c.queueNamed {
@@ -649,7 +680,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 				return false
 			}
 			var start string
-			reviewHead := gitx.IsReviewHeadRef(c.req.Branch)
+			// Asked for, never read off the ref's shape: a refs/pull/N/head the member fetched is a
+			// base like any other local ref.
+			reviewHead := c.req.BranchFromOrigin && gitx.IsReviewHeadRef(c.req.Branch)
 			if reviewHead {
 				start, err = gitx.FetchReviewHead(parent, c.req.Branch)
 			} else {
@@ -701,6 +734,11 @@ func (c *createRun) resolveWorkingCopy() bool {
 				httpx.WriteErr(c.w, http.StatusConflict, "branch_exists",
 					fmt.Sprintf("branch %q already exists locally; choose another name", strings.TrimSpace(c.req.NewBranch)))
 			}
+			return false
+		}
+		if errors.Is(err, gitx.ErrBranchDiverged) {
+			httpx.WriteErr(c.w, http.StatusConflict, "branch_diverged",
+				fmt.Sprintf("the local branch %q has commits that origin's does not, and is missing some of origin's; rename or delete the local branch, then start again", strings.TrimSpace(c.req.Branch)))
 			return false
 		}
 		if err != nil {
