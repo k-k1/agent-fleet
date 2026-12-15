@@ -42,7 +42,7 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   keeps that answer, and the 404 `not_created` of the lookup and of `POST .../abandon` carries it
   as `refused` (`status`, `code`, `message`, and the `kind`, `model`, `effort` and `route` the
   request named). Any other refused key answers without it: one refused for another reason, one
-  whose recipe is past 4 KiB, or one an older Agent recorded.
+  whose recipe is past 4 KiB or whose answer is past 1 MiB, or one an older Agent recorded.
 
 ### Metadata and the list
 

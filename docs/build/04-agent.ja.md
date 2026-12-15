@@ -39,7 +39,7 @@ source_of_truth: "コード（本書は地図と設計意図）"
   `model_hidden`・`bad_route`・`route_unsupported`・`route_model_mismatch`）、キーはその応答を残し、
   照会と `POST .../abandon` の 404 `not_created` が `refused` として載せる（`status`・`code`・`message` と、
   要求が名指しした `kind`・`model`・`effort`・`route`）。それ以外の拒否済みのキー（別の理由の
-  拒否、レシピが 4 KiB を超えるもの、古い Agent が記録したもの）は `refused` なしで答える。
+  拒否、レシピが 4 KiB か応答が 1 MiB を超えるもの、古い Agent が記録したもの）は `refused` なしで答える。
 
 ### メタデータと一覧
 

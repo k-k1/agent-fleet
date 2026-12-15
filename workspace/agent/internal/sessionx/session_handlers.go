@@ -1105,8 +1105,10 @@ type createOutcomeWriter struct {
 	http.ResponseWriter
 	key   string
 	wrote bool
-	// status is the answer's, and refusal its body when it is not a 2xx, up to
-	// refusedCreateBodyMax.
+	// keep is set for a queue delivery's create, whose refusal may be kept with its key
+	// (refusedCreate.answered): refusal then holds a 400's body, up to refusedCreateBodyMax.
+	// status is the answer's.
+	keep    bool
 	status  int
 	refusal bytes.Buffer
 }
@@ -1134,7 +1136,7 @@ func (c *createOutcomeWriter) Write(b []byte) (int, error) {
 	if !c.wrote {
 		c.WriteHeader(http.StatusOK)
 	}
-	if c.status < 200 || c.status >= 300 {
+	if c.keep && c.status == http.StatusBadRequest {
 		c.refusal.Write(b[:min(len(b), refusedCreateBodyMax-c.refusal.Len())])
 	}
 	return c.ResponseWriter.Write(b)

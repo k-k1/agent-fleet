@@ -702,7 +702,7 @@ func TestRefusedCreateAnswered(t *testing.T) {
 		}
 	}
 	// A body past the bound is cut, not held: the key is refused without its answer.
-	w := &createOutcomeWriter{ResponseWriter: httptest.NewRecorder(), key: "k"}
+	w := &createOutcomeWriter{ResponseWriter: httptest.NewRecorder(), key: "k", keep: true}
 	w.WriteHeader(http.StatusBadRequest)
 	for range 3 {
 		if n, err := w.Write(make([]byte, refusedCreateBodyMax/2+1)); n != refusedCreateBodyMax/2+1 || err != nil {
@@ -711,6 +711,19 @@ func TestRefusedCreateAnswered(t *testing.T) {
 	}
 	if w.refusal.Len() != refusedCreateBodyMax {
 		t.Fatalf("held %d bytes", w.refusal.Len())
+	}
+	// Nothing is held of an answer that is never kept.
+	for _, w := range []*createOutcomeWriter{{key: "not a queue's"}, {key: "another status", keep: true}} {
+		w.ResponseWriter = httptest.NewRecorder()
+		status := http.StatusBadRequest
+		if w.keep {
+			status = http.StatusBadGateway
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("x"))
+		if w.refusal.Len() != 0 || w.Header().Get(createOutcomeHeader) != "refused" {
+			t.Errorf("%s: held %d bytes, headers %v", w.key, w.refusal.Len(), w.Header())
+		}
 	}
 }
 

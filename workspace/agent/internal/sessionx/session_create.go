@@ -136,7 +136,8 @@ func (c *createRun) claim() bool {
 	c.idemKey = idemKey
 	// This request owns the key, so its answer is the outcome under it: say so in headers
 	// a proxy in between would not write (createOutcomeWriter).
-	c.outcome = &createOutcomeWriter{ResponseWriter: c.w, key: idemKey}
+	// Only a queue's delivery is asked about its refusal (the Control Plane's reconcileSending).
+	c.outcome = &createOutcomeWriter{ResponseWriter: c.w, key: idemKey, keep: durable && c.req.QueueDelivery != nil}
 	c.w = c.outcome
 	// Read here: the later stages write the resolved model and the default route into the request.
 	c.asked = recipeOfCreate(c.req)
@@ -176,12 +177,7 @@ func writeLedgerAnswer(w http.ResponseWriter, idemKey string, prev createLedgerE
 // failure doesn't wedge the key (a completed entry is kept for replay by ledger.fail).
 func (c *createRun) settleClaim() {
 	if c.idemKey != "" && !c.committed {
-		// Only a queue's delivery is asked about its refusal (the Control Plane's reconcileSending).
-		var refusal *refusedCreate
-		if c.req.QueueDelivery != nil {
-			refusal = c.asked.answered(c.outcome.status, c.outcome.refusal.Bytes())
-		}
-		createLedger.fail(c.idemKey, refusal)
+		createLedger.fail(c.idemKey, c.asked.answered(c.outcome.status, c.outcome.refusal.Bytes()))
 	}
 }
 
