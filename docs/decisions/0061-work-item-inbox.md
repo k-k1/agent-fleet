@@ -891,8 +891,15 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
   Without it the query fails with that reason.
 - **A schedule's gate (ADR 0021) can use these queries.** `{{gate.refs}}` carries their keys too.
 
-Not included: starting a session from such an item, sending it to auto-run, and "Search the tracker" for these queries
-(#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
+- **"Search the tracker" (decision 25) adds the typed text as one more filter** (#6351), `search=` on GitLab and `q=` on Gitea / Forgejo,
+  so a query stays one list call. A query that already sets that filter is named as not searched: the list takes one term, and
+  replacing the saved one would answer another question. A number is asked for in the way that finds it (measured on
+  gitlab.com, Gitea 29 and Forgejo 17). GitLab's search never reads the number, so `#12` becomes `iids[]=12` in an issue list and `!12` in a
+  project's merge request list. The server-wide merge request list ignores `iids[]` and would list everything, so it is named as not
+  searched. Gitea finds nothing for `#12`, so it is sent `12`. Digits without a mark stay a word on GitLab, as in "404".
+  These searches read descriptions too, so a found item is left out only when the filter already shows it, not whenever it is listed.
+
+Not included: starting a session from such an item, and sending it to auto-run (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
 
 ## Note (2026-12-15, #6340): a session link and the two servers of one host
 

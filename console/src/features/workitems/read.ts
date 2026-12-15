@@ -516,8 +516,10 @@ export interface WorkItemSearchResult {
   items: WorkItem[];
   /** Per-query failures, named on the rail the same way a refresh failure is. */
   errors: { queryId: string; message: string }[];
-  /** Queries whose provider cannot be narrowed by free text (Bitbucket). */
+  /** Queries that could not be narrowed by the typed text (narrowWorkItemQuery, control-plane). */
   skipped: string[];
+  /** How many queries were asked. At 0 an empty `items` says nothing about the tracker. */
+  searched: number;
 }
 
 /** Adopt one POST /api/work-items/search body (#1095). Rows go through `normalizeItem` like the
@@ -537,6 +539,7 @@ export function readWorkItemSearch(res: unknown): { result: WorkItemSearchResult
           }))
         : [],
       skipped: Array.isArray(d.skipped) ? d.skipped.filter((x): x is string => typeof x === "string") : [],
+      searched: typeof d.searched === "number" ? d.searched : 0,
     },
   };
 }

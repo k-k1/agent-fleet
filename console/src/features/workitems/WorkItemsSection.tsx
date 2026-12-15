@@ -69,7 +69,9 @@ import {
 } from "./read.ts";
 import { workItemSearch } from "./api.ts";
 import { errText } from "../../core/api/client.ts";
-import { unreadOf, useSeenStore, type Unread } from "./seen.ts";
+import { forgeQueryHasSearch } from "./forgeQuery.ts";
+import { isForgeProvider } from "./pageUrl.ts";
+import { seenId, unreadOf, useSeenStore, type Unread } from "./seen.ts";
 import "./workitems.css";
 
 interface RowProps {
@@ -273,17 +275,23 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const crowded = items.length > RAIL_VISIBLE;
 
   const q = needle.trim();
-  // The tracker search runs the saved GitHub and Jira queries only (narrowWorkItemQuery; a query
-  // with no provider is GitHub's), so it is offered only when there is one to run.
-  const searchable = (payload?.queries || []).filter((x) => x.enabled && ["", "github", "jira"].includes(x.provider));
+  // Offered only when there is a saved query it can narrow (narrowWorkItemQuery; a query with no
+  // provider is GitHub's).
+  const searchable = (payload?.queries || []).filter(
+    (x) =>
+      x.enabled &&
+      (["", "github", "jira"].includes(x.provider) || (isForgeProvider(x.provider) && !forgeQueryHasSearch(x.provider, x.query))),
+  );
   const offerSearch = searchable.length > 0 && (matched.length === 0 || searchable.some((x) => x.matchTotal !== 0));
   const localOnly = terms.some((term) => term.excluded || term.literal);
   const canSearch = terms.length > 0 && !localOnly && offerSearch;
   const remoteRows = useMemo(() => {
     if (!remote || remote.needle !== q) return null;
-    const onRail = new Set(items.map((i) => `${i.provider}:${i.key}`));
-    return remote.result.items.filter((i) => !onRail.has(`${i.provider}:${i.key}`));
-  }, [remote, q, items]);
+    // Against the rows the filter left on screen, not the whole rail: the tracker also matches a
+    // description, and a listed item found that way is in neither place otherwise.
+    const onScreen = new Set(matched.map(seenId));
+    return remote.result.items.filter((i) => !onScreen.has(seenId(i)));
+  }, [remote, q, matched]);
   const searchTracker = () => {
     if (!canSearch || remoteBusy || !payload?.running) return;
     const asked = q;
@@ -484,7 +492,11 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                   onOpenSession={openSession}
                 />
               ))}
-              {remoteRows.length === 0 && remote.result.errors.length === 0 && (
+              {/* Nothing is claimed about the tracker when no query was asked or one failed. */}
+              {remoteRows.length === 0 && remote.result.items.length > 0 && (
+                <div className="pane-empty">{tr("wi.search_all_shown")}</div>
+              )}
+              {remote.result.items.length === 0 && remote.result.searched > 0 && remote.result.errors.length === 0 && (
                 <div className="pane-empty">{tr("wi.search_none")}</div>
               )}
               {remote.result.errors.map((e) => (
