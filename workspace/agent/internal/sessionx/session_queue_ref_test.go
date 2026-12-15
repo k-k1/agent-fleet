@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 func refItem(id, body string) map[string]any {
@@ -125,6 +127,51 @@ func TestQueueCreateRefusesABadReference(t *testing.T) {
 	}
 }
 
+func TestQueueForgeReferenceChecksTheApprovedPage(t *testing.T) {
+	for _, tc := range []struct {
+		name, base      string
+		worktree, match bool
+	}{
+		{"matching origin", "/team-a", false, true},
+		{"other server in place", "/team-b", false, false},
+		{"other server in a worktree", "/team-b", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCreateProbe(t)
+			prev := originForge
+			t.Cleanup(func() { originForge = prev })
+			originForge = func(string) *gitx.RepoForge {
+				return &gitx.RepoForge{Kind: gitx.ForgeGitLab, Base: "https://git.example/team-a", Repo: "group/app"}
+			}
+			const key = "git.example/group/app!12"
+			page := "https://git.example" + tc.base + "/group/app/-/merge_requests/12"
+			it := refItem("m-1", "")
+			it["reference"] = map[string]any{"provider": "gitlab", "key": key, "url": page}
+			body := queueBody(p, []map[string]any{it})
+			body["worktree"] = tc.worktree
+			// A supplied work_item on the matching server must not bypass the approved page.
+			body["work_item"] = map[string]any{"provider": "gitlab", "key": key, "url": "https://git.example/team-a/group/app/-/merge_requests/12"}
+			rec, prompt := queueCreate(t, p, body)
+			if !tc.match {
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
+					t.Fatalf("create = %d %s", rec.Code, rec.Body)
+				}
+				if rec.Header().Get(createOutcomeHeader) != "refused" {
+					t.Fatalf("refusal did not carry its outcome: %v", rec.Header())
+				}
+				return
+			}
+			if rec.Code != http.StatusCreated || !strings.Contains(prompt, "use glab with -R") || !strings.Contains(prompt, page) {
+				t.Fatalf("create = %d %s\nprompt = %s", rec.Code, rec.Body, prompt)
+			}
+			m := p.createdMeta()
+			if links := session.LinksOf(m); len(links) != 1 || links[0].URL != page || links[0].Kind != session.ItemKindPR {
+				t.Fatalf("work-item links = %+v", links)
+			}
+		})
+	}
+}
+
 // The list envelope says this Agent understands references in a delivery, in a number apart from
 // queueReport.
 func TestListEnvelopeCarriesQueueRefs(t *testing.T) {
@@ -132,7 +179,7 @@ func TestListEnvelopeCarriesQueueRefs(t *testing.T) {
 	rec := httptest.NewRecorder()
 	HandleListSessions(rec, httptest.NewRequest(http.MethodGet, "/sessions", nil))
 	var env map[string]json.RawMessage
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || string(env["queueRefs"]) != "1" || string(env["queueReport"]) != "1" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || string(env["queueRefs"]) != "2" || string(env["queueReport"]) != "1" {
 		t.Fatalf("envelope = %s (%v)", rec.Body, err)
 	}
 }

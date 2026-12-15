@@ -180,6 +180,10 @@ type fakeQueueAgent struct {
 	// refs makes GET /sessions send the envelope's queueRefs marker (an Agent that can show an
 	// item that carries a reference).
 	refs bool
+	// forgeRefs advertises the origin check introduced in queueRefs version 2.
+	forgeRefs bool
+	// refuseForge rejects a create that carries a forge's page.
+	refuseForge bool
 	// retires is every retire call, in order. retireFail answers that many of them with a
 	// session it could not end, retireStatus (when set) answers every call with that status.
 	retires      []string
@@ -513,6 +517,9 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		if a.refs {
 			env["queueRefs"] = 1
 		}
+		if a.forgeRefs {
+			env["queueRefs"] = 2
+		}
 		if a.tidy {
 			env["queueTidy"] = 1
 		}
@@ -631,6 +638,10 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			a.refuse400(w, key, body, code, "x")
 			return
 		}
+		if item, _ := body["work_item"].(map[string]any); a.refuseForge && item["url"] != nil {
+			a.refuseCreate(w, key, body, http.StatusConflict, "origin_changed", "origin does not match")
+			return
+		}
 		if m, _ := body["model"].(string); a.badModel != "" && m == a.badModel {
 			a.refuse400(w, key, body, "bad_model", "unknown model "+m+" for codex")
 			return
@@ -694,13 +705,17 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 // refuse400 refuses the create under its key with a 400, and keeps the answer with the key and the
 // recipe the body named, as sessionx createSessionLedger.fail does.
 func (a *fakeQueueAgent) refuse400(w http.ResponseWriter, key string, body map[string]any, code, message string) {
+	a.refuseCreate(w, key, body, http.StatusBadRequest, code, message)
+}
+
+func (a *fakeQueueAgent) refuseCreate(w http.ResponseWriter, key string, body map[string]any, status int, code, message string) {
 	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 	route, _ := body["route"].(map[string]any)
 	a.keys[key] = "refused"
 	if a.refused == nil {
 		a.refused = map[string]map[string]any{}
 	}
-	a.refused[key] = map[string]any{"status": http.StatusBadRequest, "code": code, "message": message,
+	a.refused[key] = map[string]any{"status": status, "code": code, "message": message,
 		"kind": str(body, "kind"), "model": str(body, "model"), "effort": str(body, "effort"), "route": str(route, "route")}
 	if a.dropRefusal {
 		hj, _ := w.(http.Hijacker)
@@ -711,7 +726,7 @@ func (a *fakeQueueAgent) refuse400(w http.ResponseWriter, key string, body map[s
 	w.Header().Set(createKeyHeader, key)
 	w.Header().Set(createOutcomeHeader, "refused")
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 

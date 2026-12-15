@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 )
 
 // A run that hands its message back (ADR 0137, addendum 2026-11-19, part B). The delivery's
@@ -178,8 +180,9 @@ func (t memoTx) OpenRefHolder(m Memo) (string, error) {
 	}
 	var id string
 	err := t.q.QueryRowContext(t.ctx, `SELECT id FROM memo WHERE membership_id=? AND repo=? AND category=? AND ref_provider=?
-		  AND lower(ref_key)=lower(?) AND ref_key<>'' AND state IN (?,?,?) AND id<>? ORDER BY id LIMIT 1`,
-		t.mid, m.Repo, m.Category, m.RefProvider, m.RefKey, MemoStateHeld, MemoStatePending, MemoStateClaimed, m.ID).Scan(&id)
+		  AND lower(ref_key)=lower(?) AND ref_scope=? AND ref_key<>'' AND state IN (?,?,?) AND id<>? ORDER BY id LIMIT 1`,
+		t.mid, m.Repo, m.Category, m.RefProvider, m.RefKey, memoref.Scope(m.RefProvider, m.RefKey, m.RefURL),
+		MemoStateHeld, MemoStatePending, MemoStateClaimed, m.ID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

@@ -57,10 +57,17 @@ func Normalize(in Ref, known func(string) bool) (Ref, error) {
 		return Ref{}, refuse("a reference needs provider, key and url together")
 	}
 	if len(provider) > ProviderMax || !known(provider) {
-		return Ref{}, refuse("the reference's provider must be one of github, jira, bitbucket")
+		return Ref{}, refuse("the reference's provider must be one of github, jira, bitbucket, gitlab, gitea")
 	}
 	if len(key) > KeyMax {
 		return Ref{}, refuse("the reference's key is over %d bytes", KeyMax)
+	}
+	if IsForge(provider) {
+		r, _, ok := forgeRef(provider, key, u)
+		if !ok {
+			return Ref{}, refuse("a %s reference needs a host-qualified key and the item's HTTPS page", provider)
+		}
+		return r, nil
 	}
 	if provider == "jira" {
 		key = strings.ToUpper(key)

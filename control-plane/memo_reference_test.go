@@ -62,6 +62,8 @@ func TestMemoReferenceValidation(t *testing.T) {
 			{"github", refMemo("r", "n", "x", refOf("github", "acme/app#12", refURL)), true},
 			{"jira", refMemo("r", "n", "x", refOf("jira", "PROJ-12", "https://acme.atlassian.net/browse/PROJ-12")), true},
 			{"bitbucket", refMemo("r", "n", "x", refOf("bitbucket", "acme/app#3", "https://bitbucket.org/acme/app/pull-requests/3")), true},
+			{"gitlab", refMemo("r", "n", "", refOf("gitlab", "git.example/acme/sub/app!3", "https://git.example/gl/acme/sub/app/-/merge_requests/3")), true},
+			{"gitea", refMemo("r", "n", "", refOf("gitea", "git.example/acme/app#3", "https://git.example/scm/acme/app/pulls/3")), true},
 			{"provider case and jira key case are folded", refMemo("r", "n", "x", refOf("JIRA", "proj-12", "http://j.example/browse/PROJ-12")), true},
 			{"reference only, no body", refMemo("r", "n", "", refOf("github", "acme/app#13", refURL)), true},
 			{"no body and no reference", textMemo("r", "n", ""), false},
@@ -100,6 +102,82 @@ func TestMemoReferenceValidation(t *testing.T) {
 			t.Fatalf("normalized reference: %+v", got.Reference)
 		}
 	})
+}
+
+func TestMemoForgeReferenceUsesTheServerBase(t *testing.T) {
+	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+		e.queue(e.category("app", "impl"))
+		add := func(base, repo string) memoDTO {
+			page := "https://git.example/" + base + "/" + repo + "/-/issues/12"
+			rec := e.do("a", "POST", "/api/memos", refMemo("app", "impl", "", refOf("gitlab", "git.example/"+repo+"#12", page)))
+			if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+				t.Fatalf("add: %d %s", rec.Code, rec.Body)
+			}
+			return decode[memoDTO](t, rec)
+		}
+		first := add("team-a", "Acme/app")
+		second := add("team-b", "acme/app")
+		if first.ID == second.ID || second.Reference.URL != "https://git.example/team-b/acme/app/-/issues/12" {
+			t.Fatalf("different servers: %+v %+v", first.Reference, second.Reference)
+		}
+		if dup := add("team-%61", "acme/app"); dup.ID != first.ID {
+			t.Fatalf("same server: got %s, want %s", dup.ID, first.ID)
+		}
+	})
+}
+
+func TestMemoForgeReferenceFire(t *testing.T) {
+	for _, tc := range []struct {
+		name, held   string
+		currentAgent bool
+		loseAnswer   bool
+	}{
+		{"current", "", true, false},
+		{"old Agent", "queue_forge_refs_unsupported", false, false},
+		{"wrong origin", "origin_changed", true, false},
+		{"lost origin refusal", "origin_changed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				q := e.queueWith("app", "impl", map[string]any{"maxActive": 3, "batch": 3})
+				agent := e.useQueueAgent("")
+				agent.mu.Lock()
+				agent.refs, agent.forgeRefs, agent.dropRefusal = true, tc.currentAgent, tc.loseAnswer
+				agent.refuseForge = tc.held == "origin_changed"
+				agent.mu.Unlock()
+				const key = "git.example/team/app#3"
+				const page = "https://git.example/scm/team/app/pulls/3"
+				rec := e.do("a", "POST", "/api/memos", refMemo("app", "impl", "", refOf("gitea", key, page)))
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("add: %d %s", rec.Code, rec.Body)
+				}
+				m := decode[memoDTO](t, rec)
+				e.ageMemos(2 * time.Second)
+				other := e.pending("app", "impl", "another message")
+				fire := e.fired(q)
+				if !sameIDs(fire.MessageIDs, m.ID) {
+					t.Fatalf("claimed %v, want just %s", fire.MessageIDs, m.ID)
+				}
+				r := e.runner()
+				e.tick(r, time.Now())
+				if tc.loseAnswer {
+					r.settle(context.Background(), e.stale(r))
+				}
+				if tc.held == "" {
+					body, items := e.createdItems(agent, 0)
+					wi, _ := body["work_item"].(map[string]any)
+					if len(items) != 1 || wi["provider"] != "gitea" || wi["key"] != key || wi["url"] != page {
+						t.Fatalf("create: %v", body)
+					}
+				} else if note := e.listed(m.ID); note.State != store.MemoStateHeld || note.HeldReason == nil || note.HeldReason.Code != tc.held {
+					t.Fatalf("want held %s, got %+v (delivery %+v)", tc.held, note.HeldReason, e.delivery(fire.ID))
+				}
+				if row := e.memoRow(other.ID); row.State != store.MemoStatePending {
+					t.Fatalf("unrelated message = %s", row.State)
+				}
+			})
+		})
+	}
 }
 
 // A reference round-trips through create, update and list on both faces. The state and the

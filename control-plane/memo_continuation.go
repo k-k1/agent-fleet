@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -94,9 +96,9 @@ func memoContinue(tx store.MemoTxOps, membershipID string, m store.Memo, via mem
 	if !ok {
 		return no(memoContHeldGiven, d.MessageIDs[0])
 	}
-	// The work item is the provider and key. The URL is not compared: it is taken from the given
-	// message below, so a continuation can never point the next session at another place.
-	if given.RefKey == "" || given.RefProvider != m.RefProvider || given.RefKey != m.RefKey ||
+	// Reuse the approved page below. A forge's base also has to match: one host can serve two
+	// repositories with the same key.
+	if given.RefKey == "" || memoContinuationKey(given) != memoContinuationKey(m) || given.RefProvider != m.RefProvider ||
 		given.Repo != m.Repo || given.Category != m.Category {
 		return no(memoContHeldReference, given.ID)
 	}
@@ -139,7 +141,7 @@ func memoContinue(tx store.MemoTxOps, membershipID string, m store.Memo, via mem
 		switch {
 		case c.Stopped:
 			return no(memoContHeldStopped, given.ID)
-		case (c.CategoryID != "" && c.CategoryID != q.CategoryID) || (c.RefKey != "" && (c.RefProvider != given.RefProvider || c.RefKey != given.RefKey)):
+		case (c.CategoryID != "" && c.CategoryID != q.CategoryID) || (c.RefKey != "" && (c.RefProvider != given.RefProvider || c.RefKey != memoContinuationKey(given))):
 			return no(memoContHeldReference, given.ID)
 		case c.Admitted >= max:
 			return no(memoContHeldLimit, given.ID)
@@ -162,7 +164,7 @@ func memoContinue(tx store.MemoTxOps, membershipID string, m store.Memo, via mem
 		return no(memoContHeldUsed, given.ID)
 	}
 	seq, _, won, err := tx.AdmitChain(store.MemoChain{ID: root, CategoryID: q.CategoryID,
-		RefProvider: given.RefProvider, RefKey: given.RefKey, CreatedAt: now}, max)
+		RefProvider: given.RefProvider, RefKey: memoContinuationKey(given), CreatedAt: now}, max)
 	if err != nil {
 		return memoContinuationVerdict{}, err
 	}
@@ -172,6 +174,14 @@ func memoContinue(tx store.MemoTxOps, membershipID string, m store.Memo, via mem
 		return memoContinuationVerdict{}, errors.New("memo chain: no place after the check")
 	}
 	return memoContinuationVerdict{Admitted: true, Root: root, Seq: seq, After: given.ID, RefURL: given.RefURL, Recipe: given.Recipe}, nil
+}
+
+func memoContinuationKey(m store.Memo) string {
+	scope := memoref.Scope(m.RefProvider, m.RefKey, m.RefURL)
+	if scope == "" {
+		return m.RefKey
+	}
+	return strings.ToLower(m.RefKey) + "\n" + scope
 }
 
 // memoDeliveryPastDue is a delivery that is overdue, waiting to be retired, or older than the

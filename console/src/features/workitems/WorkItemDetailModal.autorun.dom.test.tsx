@@ -20,6 +20,7 @@ type WorkItem = import("./read.ts").WorkItem;
 
 let root: Root | null = null;
 let host: HTMLDivElement;
+type Repo = import("../repos/store.ts").Repo;
 const item: WorkItem = {
   id: "1",
   queryId: "q1",
@@ -40,6 +41,29 @@ const item: WorkItem = {
 const settle = async () => {
   for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 };
+async function draw(workItem: WorkItem, repos: Partial<Repo>[], defaultRepo: string) {
+  await act(async () => {
+    root!.render(
+      <ToastProvider>
+        <WorkItemDetailModal
+          item={workItem}
+          repos={repos as Repo[]}
+          defaultRepo={defaultRepo}
+          started={[]}
+          onClose={() => {}}
+          onPick={() => {}}
+          onStartHub={() => {}}
+          sessionRef={() => ({ state: "live", title: "" })}
+          onOpenSession={() => {}}
+          onReport={() => {}}
+        />
+      </ToastProvider>,
+    );
+  });
+  await settle();
+}
+const addAction = () =>
+  [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("memo.addrun_action"));
 
 beforeEach(() => {
   localStorage.clear();
@@ -56,26 +80,8 @@ afterEach(() => {
 
 describe("Add to auto-run in the detail", () => {
   it("opens the picker for the item, on the parent of the worktree a launch would default to, and files a pointer", async () => {
-    await act(async () => {
-      root!.render(
-        <ToastProvider>
-          <WorkItemDetailModal
-            item={item}
-            repos={[{ name: "app" }, { name: "app@feat", worktree: true, parent: "app" }] as never}
-            defaultRepo="app@feat"
-            started={[]}
-            onClose={() => {}}
-            onPick={() => {}}
-            onStartHub={() => {}}
-            sessionRef={() => ({ state: "live", title: "" })}
-            onOpenSession={() => {}}
-            onReport={() => {}}
-          />
-        </ToastProvider>,
-      );
-    });
-    await settle();
-    const action = [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("memo.addrun_action"))!;
+    await draw(item, [{ name: "app" }, { name: "app@feat", worktree: true, parent: "app" }], "app@feat");
+    const action = addAction()!;
     expect(action).toBeDefined();
     expect(document.querySelector(".confirm")).toBeNull();
     await act(async () => action.click());
@@ -98,6 +104,35 @@ describe("Add to auto-run in the detail", () => {
       category: "runs",
       body: "",
       reference: { provider: "github", key: "acme/app#12", url: item.url },
+    });
+  });
+
+  it.each([
+    { provider: "gitlab", key: "git.example/acme/app!12", path: "acme/app/-/merge_requests/12" },
+    { provider: "gitea", key: "git.example/acme/app#12", path: "acme/app/pulls/12" },
+  ])("offers only clones of the $provider item's repository on its own server", async ({ provider, key, path }) => {
+    const base = "https://git.example/team-a";
+    const workItem = { ...item, provider, kind: "pr", key, url: base + "/" + path };
+    const wrong = { name: "other", forge: { kind: provider, base: "https://git.example/team-b", repo: "acme/app" } };
+    await draw(workItem, [wrong], "other");
+    expect(addAction()).toBeUndefined();
+
+    const right = { name: "app", forge: { kind: provider, base, repo: "acme/app" } };
+    await draw(workItem, [wrong, right], "app");
+    expect(addAction()).toBeDefined();
+    await act(async () => addAction()!.click());
+    await settle();
+    const dlg = document.querySelector(".confirm")!;
+    const [repoSel, categorySel] = dlg.querySelectorAll("select");
+    expect([...repoSel.options].map((o) => o.value)).toEqual(["app"]);
+    await act(async () => {
+      categorySel.value = "c1";
+      categorySel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => dlg.querySelector<HTMLButtonElement>("button[data-autofocus]")!.click());
+    expect(memoCreate).toHaveBeenCalledWith({
+      kind: "text", repo: "app", category: "runs", body: "",
+      reference: { provider, key, url: workItem.url },
     });
   });
 });

@@ -43,3 +43,35 @@ func TestNormalize(t *testing.T) {
 		t.Error("Ident")
 	}
 }
+
+func TestForgeReference(t *testing.T) {
+	r, err := Normalize(Ref{"GitLab", "GIT.example:0443/Group/Sub/Repo!12",
+		"https://git.example/a/%62/Group/Sub/Repo/-/merge_requests/12?view=all#note"}, IsForge)
+	if err != nil || r != (Ref{"gitlab", "git.example/Group/Sub/Repo!12", "https://git.example/a/%62/Group/Sub/Repo/-/merge_requests/12"}) {
+		t.Fatalf("normalize: %+v, %v", r, err)
+	}
+	if scope := Scope(r.Provider, r.Key, r.URL); scope != "https://git.example/a/b" {
+		t.Fatalf("scope = %q", scope)
+	}
+	for _, tc := range []struct {
+		provider, key, page string
+		ok                  bool
+	}{
+		{"gitea", "[2001:db8::1]:8443/team/app#3", "https://[2001:0db8::1]:8443/scm/team/app/pulls/3", true},
+		{"gitea", "git.example/team/app#3", "https://git.example/team/app/issues/3", true},
+		{"gitea", "git.example/team/app!3", "https://git.example/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/team/app/pulls/4", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/team/other/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://other.example/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://user@git.example/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "http://git.example/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/a%2fb/team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/a/../team/app/pulls/3", false},
+		{"gitea", "git.example/team/app#3", "https://git.example/" + strings.Repeat("a", maxForgePage) + "/team/app/pulls/3", false},
+		{"gitlab", "git.example/team/app!3", "https://git.example/team/app/-/issues/3", false},
+	} {
+		if _, err := Normalize(Ref{tc.provider, tc.key, tc.page}, IsForge); (err == nil) != tc.ok {
+			t.Errorf("normalize %s %s: %v, want accepted = %v", tc.key, tc.page, err, tc.ok)
+		}
+	}
+}

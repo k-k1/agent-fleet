@@ -305,8 +305,8 @@ type MemoDeliveryTxOps interface {
 	SetDeliveryRetireForced(id string) error
 }
 
-// DeliveryRefusal is memo_delivery.refusal: the Agent's answer to a create it refused because of
-// the run's recipe. Status is the HTTP status, Code and Message the error the Agent wrote.
+// DeliveryRefusal is memo_delivery.refusal: an error that stopped a queue from creating a
+// session. Status is the HTTP status, Code and Message the error the queue can show.
 type DeliveryRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`

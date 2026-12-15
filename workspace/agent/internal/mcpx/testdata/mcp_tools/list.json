@@ -533,15 +533,15 @@
             "description": "メモが指す作業項目（写さずに指すだけ。受け取るセッションが自分で読む）。3 項目すべて必要。",
             "properties": {
               "key": {
-                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12",
+                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12、GitLab / Gitea・Forgejo は host/path#12、GitLab のマージリクエストは host/path!12",
                 "type": "string"
               },
               "provider": {
-                "description": "github | jira | bitbucket",
+                "description": "github | jira | bitbucket | gitlab | gitea",
                 "type": "string"
               },
               "url": {
-                "description": "項目の http(s) アドレス",
+                "description": "項目のページ。GitLab / Gitea・Forgejo は HTTPS",
                 "type": "string"
               }
             },
@@ -624,15 +624,15 @@
             "description": "A pointer to the work item this note is about; the item is not copied (the session that gets the note reads it itself). All three fields are needed.",
             "properties": {
               "key": {
-                "description": "owner/repo#12 for GitHub and Bitbucket, PROJ-12 for Jira",
+                "description": "owner/repo#12 (GitHub/Bitbucket), PROJ-12 (Jira), host/path#12 (GitLab/Gitea/Forgejo), host/path!12 (GitLab merge request)",
                 "type": "string"
               },
               "provider": {
-                "description": "github | jira | bitbucket",
+                "description": "github | jira | bitbucket | gitlab | gitea",
                 "type": "string"
               },
               "url": {
-                "description": "The item's http(s) address",
+                "description": "Item page, HTTPS for GitLab and Gitea / Forgejo",
                 "type": "string"
               }
             },
@@ -2964,15 +2964,15 @@
             "description": "メモが指す作業項目（写さずに指すだけ。受け取るセッションが自分で読む）。3 項目すべて必要。省略で据え置き、{} で外す。",
             "properties": {
               "key": {
-                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12",
+                "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12、GitLab / Gitea・Forgejo は host/path#12、GitLab のマージリクエストは host/path!12",
                 "type": "string"
               },
               "provider": {
-                "description": "github | jira | bitbucket",
+                "description": "github | jira | bitbucket | gitlab | gitea",
                 "type": "string"
               },
               "url": {
-                "description": "項目の http(s) アドレス",
+                "description": "項目のページ。GitLab / Gitea・Forgejo は HTTPS",
                 "type": "string"
               }
             },
@@ -3044,15 +3044,15 @@
             "description": "A pointer to the work item this note is about; the item is not copied (the session that gets the note reads it itself). All three fields are needed. Omit to keep the current reference; {} removes it.",
             "properties": {
               "key": {
-                "description": "owner/repo#12 for GitHub and Bitbucket, PROJ-12 for Jira",
+                "description": "owner/repo#12 (GitHub/Bitbucket), PROJ-12 (Jira), host/path#12 (GitLab/Gitea/Forgejo), host/path!12 (GitLab merge request)",
                 "type": "string"
               },
               "provider": {
-                "description": "github | jira | bitbucket",
+                "description": "github | jira | bitbucket | gitlab | gitea",
                 "type": "string"
               },
               "url": {
-                "description": "The item's http(s) address",
+                "description": "Item page, HTTPS for GitLab and Gitea / Forgejo",
                 "type": "string"
               }
             },

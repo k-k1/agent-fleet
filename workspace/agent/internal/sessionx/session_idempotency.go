@@ -91,10 +91,9 @@ const (
 	refusedCreateRecipeMax = 4096
 )
 
-// keptRefusalCodes are the 400 codes about a create's recipe, the ones the Control Plane acts on
-// (control-plane memoRecipeRefusalCodes; keep the two in step). No other answer is kept: it goes to
-// disk and back out of the lookup, and an error of git or of a runtime may quote a remote URL or
-// the runtime's own output.
+// keptRefusalCodes are the 400 codes about a create's recipe (control-plane
+// memoRecipeRefusalCodes). With the origin conflicts below, these are the only errors safe to
+// write to disk and return from lookup: other git and runtime errors may quote a remote URL.
 var keptRefusalCodes = map[string]bool{
 	"bad_model":                 true,
 	"model_hidden":              true,
@@ -112,8 +111,8 @@ func recipeOfCreate(r *CreateReq) refusedCreate {
 	return ref
 }
 
-// answered is ref with the error the create was answered with, nil when that is not a refusal of
-// the recipe or the recipe is past refusedCreateRecipeMax.
+// answered is ref with the error the create was answered with, nil when the error or recipe
+// cannot be kept.
 func (ref refusedCreate) answered(status int, body []byte) *refusedCreate {
 	var e struct {
 		Error struct {
@@ -121,8 +120,13 @@ func (ref refusedCreate) answered(status int, body []byte) *refusedCreate {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if status != http.StatusBadRequest || len(ref.Kind)+len(ref.Model)+len(ref.Effort)+len(ref.Route) > refusedCreateRecipeMax ||
-		json.Unmarshal(body, &e) != nil || !keptRefusalCodes[e.Error.Code] {
+	if len(ref.Kind)+len(ref.Model)+len(ref.Effort)+len(ref.Route) > refusedCreateRecipeMax ||
+		json.Unmarshal(body, &e) != nil {
+		return nil
+	}
+	code := e.Error.Code
+	if !(status == http.StatusBadRequest && keptRefusalCodes[code]) &&
+		!(status == http.StatusConflict && (code == "origin_changed" || code == "origin_rewritten")) {
 		return nil
 	}
 	ref.Status, ref.Code, ref.Message = status, e.Error.Code, clipRunes(e.Error.Message, refusedCreateMessageMax)

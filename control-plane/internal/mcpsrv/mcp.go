@@ -1185,7 +1185,7 @@ func argStrings(a map[string]any, k string) []string {
 
 // memoRefSchema is the `reference` argument of add_memo and update_memo.
 func memoRefSchema(update bool) map[string]any {
-	desc := "Optional pointer to a work item, never a copy of it: {provider: github|jira|bitbucket, key: owner/repo#12 (GitHub, Bitbucket) or PROJ-12 (Jira), url}. All three are needed. " +
+	desc := "Optional pointer to a work item, never a copy of it. Provider, key and the item's page URL are all needed. " +
 		"The item's text is not stored; the session that gets the note reads the item itself. " +
 		"In a queue category, a second note for an item that already has one waiting answers that note (existing: true) instead of adding another. A note may be only a reference (no body)."
 	if update {
@@ -1195,9 +1195,9 @@ func memoRefSchema(update bool) map[string]any {
 		"type":        "object",
 		"description": desc,
 		"properties": map[string]any{
-			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket"},
-			"key":      map[string]any{"type": "string", "description": "owner/repo#12 or PROJ-12"},
-			"url":      map[string]any{"type": "string", "description": "http(s) address of the item"},
+			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket | gitlab | gitea"},
+			"key":      map[string]any{"type": "string", "description": "owner/repo#12 (GitHub/Bitbucket), PROJ-12 (Jira), host/path#12 (GitLab/Gitea/Forgejo), host/path!12 (GitLab merge request)"},
+			"url":      map[string]any{"type": "string", "description": "Item page, HTTPS for GitLab and Gitea / Forgejo"},
 		},
 	}
 }

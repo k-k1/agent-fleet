@@ -652,6 +652,11 @@ func checkOrigin(dir string, in *session.WorkItemRef) error {
 // clone, or the dir as sent, resolved against home — then the spawn working-copy check against
 // that RESOLVED dir, then the subdir beneath it. It leaves c.req.Dir resolved and sets c.subdir.
 func (c *createRun) resolveWorkingCopy() bool {
+	if c.req.QueueDelivery != nil && hasForgePage(c.req.WorkItem) &&
+		(c.req.Space != nil || strings.TrimSpace(c.req.Dir) == "") {
+		refuseOrigin(c.w, errOriginChanged, "")
+		return false
+	}
 	// Space-then-start (ADR 0142): the session runs in ~/spaces/<folder>, an existing space or
 	// one made here. validateSpace has refused every other way of naming the dir, so the plain
 	// dir path below takes it from here (existence, the spawn check, the subdir).
@@ -1014,12 +1019,20 @@ func (c *createRun) queueDirIsRepository() bool {
 		dir = filepath.Join(homeDir(), dir)
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if hasForgePage(c.req.WorkItem) {
+			refuseOrigin(c.w, errOriginChanged, "")
+			return false
+		}
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_dir", "dir does not exist: "+dir)
 		return false
 	}
 	switch PlaceOf(dir).Kind {
 	case session.PlaceRepo, session.PlaceWorktree:
 		return true
+	}
+	if hasForgePage(c.req.WorkItem) {
+		refuseOrigin(c.w, errOriginChanged, "")
+		return false
 	}
 	httpx.WriteErr(c.w, http.StatusBadRequest, "queue_dir_not_repository",
 		"a queue runs in a repository directly under ~/repos, and this is not one: "+c.req.Dir)

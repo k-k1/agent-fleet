@@ -351,8 +351,8 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 // queueReportVersion is the value of the list envelope's queueReport marker.
 const queueReportVersion = 1
 
-// queueRefsVersion is the value of the list envelope's queueRefs marker.
-const queueRefsVersion = 1
+// queueRefsVersion 2 checks the origin using a forge reference's own page.
+const queueRefsVersion = 2
 
 // queueTidyVersion is the value of the list envelope's queueTidy marker.
 const queueTidyVersion = 1
