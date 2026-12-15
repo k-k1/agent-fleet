@@ -337,6 +337,34 @@ func TestAgentMemoryProposeShowOutputScrubsEachCutTail(t *testing.T) {
 	}
 }
 
+// Directories whose paths overlap are replaced in key order, as they always were; only the hook's
+// own files are replaced longest first.
+func TestAgentMemoryProposeScrubKeepsTheDirectoryOrder(t *testing.T) {
+	// A line end is dropped before whole paths are matched, as it always was.
+	if got := agentMemProposeShowOutput(map[string]string{"hook": "/opt/hooks/scan\n"}, []byte("x /opt/hooks/scan\n"), nil, false, false); got != "x /opt/hooks/scan" {
+		t.Errorf("a candidate with a line end: %q", got)
+	}
+	paths := map[string]string{"hooks": "/srv/team/home", "home": "/home/long-user-name"}
+	got := agentMemProposeShowOutput(paths, nil, []byte("/srv/team/home/long-user-name/check.log"), false, false)
+	if want := "<hooks>/long-user-name/check.log"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// An output that ends exactly at the bound was not cut: what looks like the beginning of a longer
+// path at its end is a whole path (the throwaway directory is the clone's path minus "/repo"), and
+// is not relabelled as a cut one.
+func TestAgentMemoryPromoteProposalOutputExactlyAtTheBoundIsNotCut(t *testing.T) {
+	clone, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	promoteSetHook(t, clone, "#!/bin/sh\ntmp=${PWD%/repo}\nhead -c $(( "+strconv.Itoa(agentMemProposeOutputMax)+" - ${#tmp} )) /dev/zero | tr '\\0' x\nprintf '%s' \"$tmp\"\nexit 1\n")
+	code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
+	if out := w.Scans.PreCommit.Output; code != http.StatusOK || !strings.HasSuffix(out, "x<tmp>") || strings.Contains(raw, "af-memory-promote") {
+		t.Errorf("%d %.100s ... %.300s", code, out, raw[max(0, len(raw)-300):])
+	}
+}
+
 // pre-commit may be a link to a script outside the hooks directory: the answer names neither the
 // script's path nor the directories above it, also when a link on the way is switched while the
 // hook runs.

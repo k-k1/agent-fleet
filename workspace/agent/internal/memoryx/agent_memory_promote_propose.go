@@ -380,27 +380,35 @@ var agentMemProposeScrubKeys = []struct{ key, label string }{
 	{"clone", "<clone>"}, {"tmp", "<tmp>"}, {"hooks", "<hooks>"}, {"root", "<root>"}, {"home", "<home>"},
 }
 
+// agentMemProposeScrubFiles is how many of the keys above name a file of the hook.
+const agentMemProposeScrubFiles = 4
+
 // agentMemProposeScrubCand is one string the scrub takes out and what it is shown as.
 type agentMemProposeScrubCand struct{ s, label string }
 
-// agentMemProposeScrubCands lists what the scrub takes out, longest first: a path that begins
-// another (a hook's old target, then its new one beside it) must be replaced whole before the
-// shorter one can eat its start. A path is listed as it is and with its links resolved, since a
-// hook that prints realpath "$0" shows the latter.
+// agentMemProposeScrubCands lists what the scrub takes out, in the order it replaces them: the
+// hook's files first, longest first (a path that begins another, a hook's old target and its new
+// one beside it, must be replaced whole before the shorter one eats its start), then the
+// directories in key order. A path is listed with its links resolved ahead of itself, since a hook
+// that prints realpath "$0" shows the resolved one.
 func agentMemProposeScrubCands(paths map[string]string) []agentMemProposeScrubCand {
-	var cands []agentMemProposeScrubCand
-	for _, k := range agentMemProposeScrubKeys {
+	var files, dirs []agentMemProposeScrubCand
+	for i, k := range agentMemProposeScrubKeys {
 		p := paths[k.key]
 		if p == "" || p == "/" {
 			continue
 		}
-		cands = append(cands, agentMemProposeScrubCand{p, k.label})
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
-			cands = append(cands, agentMemProposeScrubCand{real, k.label})
+		list := &dirs
+		if i < agentMemProposeScrubFiles {
+			list = &files
 		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && real != "/" {
+			*list = append(*list, agentMemProposeScrubCand{real, k.label})
+		}
+		*list = append(*list, agentMemProposeScrubCand{p, k.label})
 	}
-	sort.SliceStable(cands, func(i, j int) bool { return len(cands[i].s) > len(cands[j].s) })
-	return cands
+	sort.SliceStable(files, func(i, j int) bool { return len(files[i].s) > len(files[j].s) })
+	return append(files, dirs...)
 }
 
 // agentMemProposeScrub takes the local paths out of what the answer carries: the script a linked
@@ -446,7 +454,11 @@ func agentMemProposeShowOutput(paths map[string]string, stdout, stderr []byte, s
 				s = s[:len(s)-n]
 			}
 		}
-		return strings.TrimRight(agentMemProposeScrub(s, paths)+tail, "\n")
+		if tail != "" {
+			return agentMemProposeScrub(s, paths) + tail
+		}
+		// Whole paths are matched with the line end already off, as they always were.
+		return agentMemProposeScrub(strings.TrimRight(s, "\n"), paths)
 	}
 	s := scrub(stdout, stdoutCut)
 	if t := scrub(stderr, stderrCut); t != "" {
