@@ -99,11 +99,22 @@ describe("WorkItemReportModal — what is sent", () => {
     expect(sent()).toEqual([{ provider: "github", key: "acme/web#45", body: "done" }]);
   });
 
+  it("lets no redirect send the comment on to another server", async () => {
+    fetchSpy.mockClear();
+    await render(item("https://github.com/acme/web/issues/45"));
+    await post();
+    expect(fetchSpy.mock.calls[0][1]?.redirect).toBe("error");
+  });
+
   it("keeps the draft and sends the reader to the page when the outcome is not known", async () => {
     const url = "https://git.example/grp/proj/-/issues/3";
     const unknown = t("wi.report_unknown");
     const answered = (status: number, body: string) => async () => new Response(body, { status });
+    const cutShort = (status: number) => async () =>
+      new Response(new ReadableStream({ start: (s) => s.error(new TypeError("network error")) }), { status });
     const cases: [string, () => Promise<Response>, string][] = [
+      ["a refusal whose body broke off", cutShort(409), t("wi.report_failed")],
+      ["a success whose body broke off", cutShort(200), unknown],
       ["the Agent's answer was lost", answered(502, '{"error":{"code":"agent_unreachable","message":"EOF"}}'), unknown],
       ["a relay's own page", answered(504, "<html>"), unknown],
       ["a relay's own code", answered(504, '{"error":{"code":"upstream_timeout","message":"late"}}'), unknown],

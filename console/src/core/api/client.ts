@@ -368,10 +368,20 @@ export const apiJSON = (path: string, method: string, body?: unknown, headers?: 
     body: JSON.stringify(body),
   });
 
-// apiJSONStatus is apiJSON for a caller that must tell the statuses apart whatever the body says:
-// api() marks a failure's status only inside an `error` object.
-export const apiJSONStatus = (path: string, method: string, body?: unknown): Promise<{ status: number; res: unknown }> =>
-  rawJSON(path, method, body).then(async (r) => ({ status: r.status, res: apiResult(r.status, r.statusText, await r.text()) }));
+// apiJSONStatus is apiJSON for a write whose caller must know who answered it and how, whatever the
+// body says: api() marks a failure's status only inside an `error` object. A body that breaks off
+// resolves with the status and a null res. A redirect rejects: fetch would otherwise send a 307's
+// POST again elsewhere and pass that server's status off as this one's.
+export const apiJSONStatus = async (path: string, method: string, body?: unknown): Promise<{ status: number; res: unknown }> => {
+  const r = await raw(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+  });
+  const text = await r.text().catch(() => null);
+  return { status: r.status, res: text === null ? null : apiResult(r.status, r.statusText, text) };
+};
 
 // raw() returns the Response (not parsed) for callers that need r.ok / status.
 export const raw = (path: string, opts?: RequestInit): Promise<Response> => fetch(rel(path), opts);

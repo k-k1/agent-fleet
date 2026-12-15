@@ -54,7 +54,7 @@ func forgeReferenceDetail(ctx context.Context, provider, key, kind string) (*wor
 		return nil, err
 	}
 	// An item read through a redirect (a project that moved) can be another than the one a write to
-	// this key would reach, and neither forge redirects a write: no comment is offered on it.
+	// this key would reach, and do follows no redirect of a write: no comment is offered on it.
 	if !*f.redirected {
 		out.CanComment = f.canComment(ctx)
 	}

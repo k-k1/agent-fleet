@@ -822,7 +822,7 @@ one send and no retry). Four things differ, because the forge is the member's ow
   scopes, so the Agent sends a comment that cannot be created (item number 0, no body). Measured: both check the scope
   first (403); past it Gitea 28.4 refuses the missing body (422) and Forgejo 17.0.3 the missing item (404). A yes is kept
   for that connection; anything else counts as "no". An item already read waits for this check one second at most. An item
-  read through a redirect (a moved project) gets no button, because neither forge redirects a write.
+  read through a redirect (a moved project) gets no button, because the Agent follows no redirect of a write.
 - **GitLab quick actions are posted as text.** GitLab runs a line such as `/close` or `/merge` in a comment. The Agent
   escapes the slash that starts a line, unless it starts a path such as `/home/dev`, so this path still changes no state.
   It does not match command names: GitLab folds case over Unicode, so `/lock` has more spellings than ASCII ones. It does so inside a code block as well, where the backslash
