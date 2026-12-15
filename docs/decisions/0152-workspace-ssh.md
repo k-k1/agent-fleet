@@ -99,7 +99,7 @@ So VS Code socket mode requires client-side Unix socket forwarding, and in this 
 
 ## Evidence (2026-12-15) — Claude Code Desktop channels and leftover processes
 
-The same reference host and Windows client, with all forwarding refused. Claude Code Desktop connected, edited the synthetic file, ran the test (exit 0), and after a full restart of the app reconnected and read the edited file.
+The same reference host and Windows client, with all forwarding refused. Claude Code Desktop (19.9903.1, the newest entry in the app's release notes) connected, edited the synthetic file, ran the test (exit 0), and after a full restart of the app reconnected and read the edited file.
 
 It used `session` channels only (`exec` and the `sftp` subsystem), asked for no forwarding, and sent `keepalive@openssh.com` requests. It held 2 concurrent connections with one session each. It installed 312 MB under `~/.claude` (CLI 2.1.345).
 
