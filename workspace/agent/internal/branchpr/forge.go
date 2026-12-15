@@ -150,8 +150,7 @@ type forgeRun struct {
 	out     map[Key]*PR
 	done    map[Key]bool
 	failed  map[Key]bool
-	// ok counts the calls that answered and lost the ones a hold refused.
-	ok, lost int
+	lost    int // the calls a hold refused, the one that set it included
 	// cut names the answered keys whose follow-up reads lost a call to the hold.
 	cut map[Key]bool
 	// order is this run's changes to forge.statusesFirst, applied by keepOrder for a refresh only:
@@ -176,10 +175,7 @@ func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 		return nil, nil, errForgeHeld
 	}
 	body, h, wait, err := forgeGet(r.ctx, r.s, path)
-	switch {
-	case err == nil:
-		r.ok++
-	case wait > 0:
+	if err != nil && wait > 0 {
 		r.lost++
 		r.held, r.wait = err, wait
 	}
@@ -796,8 +792,8 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 
 // giteaFollowUps reads an open PR's reviews and statuses. A limit may leave room for only one of
 // the two however early the PR is read, so a refresh that a hold cuts sets which goes first next
-// time: the other one, once the first was read whole; and for a first one that was itself cut, by
-// Cache.keepFront.
+// time: the other one, once the first was read whole. When the first was itself refused, neither
+// is read and Cache.keepFront picks: a limit on one of them alone would otherwise hide the other.
 func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	reviews := func() {
 		pr.ReviewDecision, pr.ChangesRequested, pr.ReviewUnread = r.giteaReviews(repo, p.Number)
@@ -817,7 +813,7 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	if swapped {
 		first, second = statuses, reviews
 	}
-	ok, lost := r.ok, r.lost
+	held, lost := r.held != nil, r.lost
 	first()
 	firstCut := r.lost > lost
 	second()
@@ -826,7 +822,7 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	case r.lost == lost:
 		next = false // read whole
 	case !firstCut:
-	case r.ok == ok:
+	case held:
 		return // the window never reached this PR
 	case r.f.keepFront():
 		next = swapped
