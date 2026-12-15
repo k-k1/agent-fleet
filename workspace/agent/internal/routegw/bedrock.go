@@ -41,12 +41,22 @@ func bedrockEndpoint(region string) string {
 
 // upstreamClient has no overall timeout, because a streamed answer can run for minutes; the
 // request's own context (the caller going away) is what ends a call.
-func upstreamClient() *http.Client {
+func upstreamClient() *http.Client { return newUpstreamClient(10 * time.Minute) }
+
+// cpClient is the client for calls forwarded to the Control Plane's route gateway. Its wait for
+// response headers is above the CP's upstream deadline (15 minutes by default), so the CP ends a
+// call that stays silent and this side never gives up first: a call abandoned here is still
+// settled at its whole reservation.
+func cpClient() *http.Client { return newUpstreamClient(cpHeaderWait) }
+
+const cpHeaderWait = 20 * time.Minute
+
+func newUpstreamClient(headerWait time.Duration) *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 10 * time.Minute,
+		ResponseHeaderTimeout: headerWait,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
