@@ -4,6 +4,7 @@ package sessionx
 // restore / recreate.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -1062,6 +1063,16 @@ func HandleIdempotencyAbandon(w http.ResponseWriter, r *http.Request) {
 	writeCreateState(w, key, createLedger.abandon(key))
 }
 
+// createNotCreated is the 404 not_created answer. Refused is what the create under the key was
+// answered when it was refused; absent for an abandoned key and for a refusal recorded without it.
+type createNotCreated struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Refused *refusedCreate `json:"refused,omitempty"`
+}
+
 func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	w.Header().Set(createKeyHeader, key)
 	switch e.state {
@@ -1072,7 +1083,9 @@ func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	case createInflight:
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"status": "creating"})
 	case createAbandoned, createRefused:
-		httpx.WriteErr(w, http.StatusNotFound, "not_created", "no session was or will be created under this key")
+		ans := createNotCreated{Refused: e.refusal}
+		ans.Error.Code, ans.Error.Message = "not_created", "no session was or will be created under this key"
+		httpx.WriteJSON(w, http.StatusNotFound, ans)
 	default:
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "create_outcome_unknown", "the outcome of the create under this key is unknown")
 	}
@@ -1092,11 +1105,19 @@ type createOutcomeWriter struct {
 	http.ResponseWriter
 	key   string
 	wrote bool
+	// status is the answer's, and refusal its body when it is not a 2xx, up to
+	// refusedCreateBodyMax.
+	status  int
+	refusal bytes.Buffer
 }
+
+// refusedCreateBodyMax bounds the refusal body the outcome writer holds in memory. A longer one is
+// cut, does not parse, and is recorded as a refusal without its answer.
+const refusedCreateBodyMax = 64 << 10
 
 func (c *createOutcomeWriter) WriteHeader(status int) {
 	if !c.wrote {
-		c.wrote = true
+		c.wrote, c.status = true, status
 		outcome := "refused"
 		if status >= 200 && status < 300 {
 			outcome = "created"
@@ -1110,6 +1131,9 @@ func (c *createOutcomeWriter) WriteHeader(status int) {
 func (c *createOutcomeWriter) Write(b []byte) (int, error) {
 	if !c.wrote {
 		c.WriteHeader(http.StatusOK)
+	}
+	if c.status < 200 || c.status >= 300 {
+		c.refusal.Write(b[:min(len(b), refusedCreateBodyMax-c.refusal.Len())])
 	}
 	return c.ResponseWriter.Write(b)
 }

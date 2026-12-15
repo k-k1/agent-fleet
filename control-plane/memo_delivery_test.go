@@ -159,6 +159,13 @@ type fakeQueueAgent struct {
 	// refuse400Once, when set, is the code of a 400 the Agent answers the next create with under
 	// its own key, once (bad_dir: a working copy that is being cloned again).
 	refuse400Once string
+	// refused is each refused key's answer and recipe, as the Agent keeps them and the abandon
+	// answer carries them. dropRefusal drops the connection of a create refused with a 400 after the
+	// refusal is recorded (a Control Plane that stopped before it read the answer). refusalNotKept
+	// is an older Agent, whose abandon answer does not carry the refusal.
+	refused        map[string]map[string]any
+	dropRefusal    bool
+	refusalNotKept bool
 	// abandonOverride, when set, is answered to every abandon instead of the record's state.
 	abandonOverride func(w http.ResponseWriter, key string)
 	// sessionsDown makes GET /sessions fail, and sessionsFailNext that many of the next ones.
@@ -563,7 +570,13 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			a.keys[key] = "abandoned"
 			agentErr(w, http.StatusNotFound, "not_created")
 		case "refused":
-			agentErr(w, http.StatusNotFound, "not_created")
+			ans := map[string]any{"error": map[string]string{"code": "not_created", "message": "x"}}
+			if ref := a.refused[key]; ref != nil && !a.refusalNotKept {
+				ans["refused"] = ref
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(ans)
 		case "done":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, a.bodies[key])
@@ -615,19 +628,11 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if code := a.refuse400Once; code != "" {
 			a.refuse400Once = ""
-			a.keys[key] = "refused"
-			w.Header().Set(createKeyHeader, key)
-			w.Header().Set(createOutcomeHeader, "refused")
-			agentErr(w, http.StatusBadRequest, code)
+			a.refuse400(w, key, body, code, "x")
 			return
 		}
 		if m, _ := body["model"].(string); a.badModel != "" && m == a.badModel {
-			a.keys[key] = "refused"
-			w.Header().Set(createKeyHeader, key)
-			w.Header().Set(createOutcomeHeader, "refused")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"code":"bad_model","message":"unknown model `+m+` for codex"}}`)
+			a.refuse400(w, key, body, "bad_model", "unknown model "+m+" for codex")
 			return
 		}
 		if a.keys[key] == "abandoned" || a.createMode == "refuse" {
@@ -684,6 +689,30 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// refuse400 refuses the create under its key with a 400, and keeps the answer with the key and the
+// recipe the body named, as sessionx createSessionLedger.fail does.
+func (a *fakeQueueAgent) refuse400(w http.ResponseWriter, key string, body map[string]any, code, message string) {
+	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+	route, _ := body["route"].(map[string]any)
+	a.keys[key] = "refused"
+	if a.refused == nil {
+		a.refused = map[string]map[string]any{}
+	}
+	a.refused[key] = map[string]any{"status": http.StatusBadRequest, "code": code, "message": message,
+		"kind": str(body, "kind"), "model": str(body, "model"), "effort": str(body, "effort"), "route": str(route, "route")}
+	if a.dropRefusal {
+		hj, _ := w.(http.Hijacker)
+		c, _, _ := hj.Hijack()
+		_ = c.Close()
+		return
+	}
+	w.Header().Set(createKeyHeader, key)
+	w.Header().Set(createOutcomeHeader, "refused")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
 // setTurnStart sets what GET /sessions/{name}/status answers: the latest turn start, or 503.

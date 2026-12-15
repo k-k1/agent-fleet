@@ -36,7 +36,9 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   **The agent's own conversation id is stored separately.**
 - **The name is allocated by the server** (`allocSessionName`); a name in the create
   request is ignored. A caller that must not create twice sends an `idempotency_key`
-  and can look it up with `GET /sessions-idempotency/{key}`.
+  and can look it up with `GET /sessions-idempotency/{key}`. A refused durable key keeps its
+  answer: the 404 `not_created` of the lookup and of `POST .../abandon` then carries `refused`
+  (`status`, `code`, `message`, and the `kind`, `model`, `effort` and `route` the request named).
 
 ### Metadata and the list
 

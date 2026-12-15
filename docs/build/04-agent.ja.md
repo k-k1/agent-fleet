@@ -35,6 +35,8 @@ source_of_truth: "コード（本書は地図と設計意図）"
   別に保存する。**
 - **名前はサーバーが割り当てる**（`allocSessionName`）。作成要求の名前は無視される。二重作成を
   避けたい呼び出し側は `idempotency_key` を送り、`GET /sessions-idempotency/{key}` で引ける。
+  拒否された永続キーは応答を覚えていて、照会と `POST .../abandon` の 404 `not_created` に `refused`
+  （`status`・`code`・`message` と、要求が名指しした `kind`・`model`・`effort`・`route`）を載せる。
 
 ### メタデータと一覧
 

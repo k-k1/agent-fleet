@@ -62,6 +62,50 @@ type createLedgerEntry struct {
 	at    time.Time
 	// durable: the key also has a record on disk, which complete and fail keep in step.
 	durable bool
+	// refusal is what the refused create was answered (state createRefused), nil when its answer
+	// was not an error that could be read, or an earlier Agent recorded the key.
+	refusal *refusedCreate
+}
+
+// refusedCreate is the answer of a refused create, kept with its durable key: the Control Plane
+// that lost the answer (a restart before it wrote it down) reads it from the abandon answer
+// (writeCreateState). Kind, Model, Effort and Route are the recipe as the request named it, before
+// any default was resolved: the caller's own settings may have changed since.
+type refusedCreate struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Kind    string `json:"kind"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+	Route   string `json:"route"`
+}
+
+// refusedCreateMessageMax bounds the message kept with a refusal, in runes.
+const refusedCreateMessageMax = 1000
+
+// recipeOfCreate is a refusal that holds only the request's recipe so far.
+func recipeOfCreate(r *CreateReq) refusedCreate {
+	ref := refusedCreate{Kind: r.Kind, Model: r.Model, Effort: r.Effort}
+	if r.Route != nil {
+		ref.Route = r.Route.Route
+	}
+	return ref
+}
+
+// answered is ref with the error the create was answered with, nil when the answer is not one.
+func (ref refusedCreate) answered(status int, body []byte) *refusedCreate {
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if status < 400 || json.Unmarshal(body, &e) != nil || e.Error.Code == "" {
+		return nil
+	}
+	ref.Status, ref.Code, ref.Message = status, e.Error.Code, clipRunes(e.Error.Message, refusedCreateMessageMax)
+	return &ref
 }
 
 // createSessionLedger is the in-memory ledger de-duplicating POST /sessions by idempotency key.
@@ -126,8 +170,9 @@ func (l *createSessionLedger) complete(key string, body []byte) {
 // fail ends a create that did not succeed. A plain key is dropped, letting a genuine retry
 // through; a durable one becomes refused for good, so that its refusal stays true whatever
 // arrives after it (a retry under the same key is refused too, and its caller starts over
-// under a new key). done records are kept for replay.
-func (l *createSessionLedger) fail(key string) {
+// under a new key) and keeps refusal, what the caller was answered (nil: not known). done
+// records are kept for replay.
+func (l *createSessionLedger) fail(key string, refusal *refusedCreate) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e := l.m[key]
@@ -138,8 +183,8 @@ func (l *createSessionLedger) fail(key string) {
 		delete(l.m, key)
 		return
 	}
-	e.state, e.at = createRefused, time.Now()
-	if err := writeCreateOutcome(key, createOutcomeRecord{State: outcomeRefused}); err != nil {
+	e.state, e.at, e.refusal = createRefused, time.Now(), refusal
+	if err := writeCreateOutcome(key, createOutcomeRecord{State: outcomeRefused, Refusal: refusal}); err != nil {
 		// The disk keeps "inflight" from this process: unknown to a later process.
 		log.Printf("create %s: recording the refusal failed: %v", keyRef(key), err)
 	}
@@ -230,7 +275,9 @@ type createOutcomeRecord struct {
 	// that create was cut off, and cannot tell whether it made a session.
 	Proc string          `json:"proc,omitempty"`
 	Body json.RawMessage `json:"body,omitempty"`
-	At   string          `json:"at"`
+	// Refusal is a refused key's answer; a record an earlier Agent wrote has none.
+	Refusal *refusedCreate `json:"refusal,omitempty"`
+	At      string         `json:"at"`
 }
 
 // createOutcomeProc tells this process's inflight records from an earlier one's.
@@ -265,7 +312,7 @@ func readCreateOutcome(key string) (createLedgerEntry, bool) {
 	case rec.State == outcomeAbandoned:
 		e.state = createAbandoned
 	case rec.State == outcomeRefused:
-		e.state = createRefused
+		e.state, e.refusal = createRefused, rec.Refusal
 	case rec.State == outcomeInflight && rec.Proc == createOutcomeProc:
 		e.state = createInflight
 	default:

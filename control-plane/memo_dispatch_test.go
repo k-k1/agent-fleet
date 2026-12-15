@@ -849,6 +849,104 @@ func TestMemoDispatchRecipeRefusalHoldsOnTheRetry(t *testing.T) {
 	})
 }
 
+// A recipe refusal whose answer the Control Plane never wrote down (it stopped right after the
+// Agent answered) is settled from the abandon answer as if it had been read: the first one keeps
+// the refusal on the delivery and returns the message with its approval, the same one again holds
+// it, and only a refusal of the recipe the create was sent with counts. An older Agent's answer,
+// which does not carry the refusal, and a refusal about something else stay plain not-sent closes.
+func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		notKept    bool
+		// modelAfter, when set, is the category's model after the create was sent and before the
+		// restarted Control Plane settles it; the retry is then refused once on that model.
+		modelAfter string
+		kept, held bool
+	}{
+		{name: "repeated", code: "bad_model", kept: true, held: true},
+		{name: "recipe changed before the restart", code: "bad_model", modelAfter: "y", kept: true},
+		{name: "older agent", code: "bad_model", notKept: true},
+		{name: "not about the recipe", code: "bad_dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				settings := map[string]any{"enabled": true, "maxActive": 1, "agentKind": "codex", "model": "x", "effort": "high"}
+				agent, q := e.autoQueue("app", "impl", settings, 1)
+				// lostRefusal fires at fireAt and loses the refusal, then settles it from a new runner.
+				lostRefusal := func(fireAt time.Time, between func()) store.MemoDelivery {
+					t.Helper()
+					agent.mu.Lock()
+					agent.dropRefusal, agent.refuse400Once, agent.refusalNotKept = true, tc.code, tc.notKept
+					agent.mu.Unlock()
+					known := map[string]bool{}
+					for _, d := range e.allDeliveries(q) {
+						known[d.ID] = true
+					}
+					if e.virtual {
+						time.Sleep(10 * time.Millisecond) // each fire its own creation time
+					}
+					e.autoTick(fireAt)
+					var d store.MemoDelivery
+					for _, x := range e.allDeliveries(q) {
+						if !known[x.ID] {
+							d = x
+						}
+					}
+					if d.State != store.DeliverySending {
+						t.Fatalf("a create whose refusal was lost left %+v", d)
+					}
+					if between != nil {
+						between()
+					}
+					r := e.runner()
+					r.settle(context.Background(), e.stale(r))
+					return e.delivery(d.ID)
+				}
+				now := time.Now()
+				first := lostRefusal(now, func() {
+					if tc.modelAfter == "" {
+						return
+					}
+					settings["model"] = tc.modelAfter
+					settings["instruction"] = "implement it and open a PR"
+					if rec := e.do("a", "PUT", "/api/memo-queues/"+q, settings); rec.Code != http.StatusOK {
+						t.Fatalf("put queue: %d %s", rec.Code, rec.Body.String())
+					}
+				})
+				ref := store.ParseDeliveryRefusal(first.Refusal)
+				if first.State != store.DeliveryClosed || first.Outcome != store.DeliveryNotSent || first.RefusalHeld || (ref != nil) != tc.kept {
+					t.Fatalf("first: %+v", first)
+				}
+				if tc.kept && (ref.Status != http.StatusBadRequest || ref.Code != tc.code || ref.Message != "x" || ref.Recipe != "codex|x|high|") {
+					t.Fatalf("kept refusal: %+v", ref)
+				}
+				id := first.MessageIDs[0]
+				if row := e.memoRow(id); row.State != store.MemoStatePending || row.ReleaseHash == "" {
+					t.Fatalf("the first refusal must keep the approval: %+v", row)
+				}
+
+				second := lostRefusal(now.Add(6*time.Minute), nil)
+				if second.Outcome != store.DeliveryNotSent || second.RefusalHeld != tc.held {
+					t.Fatalf("second: %+v", second)
+				}
+				want := store.MemoStatePending
+				if tc.held {
+					want = store.MemoStateHeld
+				}
+				row := e.memoRow(id)
+				if row.State != want {
+					t.Fatalf("message %s, want %s", row.State, want)
+				}
+				if held := memoafter.ParseHeldReason(row.HeldReason); tc.held &&
+					(held == nil || held.Reason != memoHeldCreateRefused || held.Code != tc.code || held.Message != "x") {
+					t.Fatalf("held reason: %q", row.HeldReason)
+				}
+				e.assertPendingReleaseMatches()
+			})
+		})
+	}
+}
+
 // A refusal that passes on the next try (bad_dir: a working copy being cloned again; bad_model from
 // a catalogue that was not complete yet) returns the message under the back-off with its approval,
 // and it is sent once the Agent takes it, without a person.
