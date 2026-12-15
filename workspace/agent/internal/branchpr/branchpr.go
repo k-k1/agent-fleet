@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/bits"
 	"net/http"
 	"sort"
 	"strconv"
@@ -193,11 +194,17 @@ type entry struct {
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
 	// place, when set, is the key's place in the refresh order in the stead of tried / direct: a
-	// hold cut its follow-up reads (jobs, statuses, reviews) while it was not at the head, so it
-	// goes ahead of the keys read whole. Set just before that refresh, which leaves the keys the
-	// refresh never reached in front, and kept while it goes on being cut, so that the cut keys
-	// take turns. Cleared by the next direct read or failure.
+	// hold cut its follow-up reads (jobs, statuses, reviews), so it goes ahead of the keys read
+	// whole. Behind the head, it is set just before that refresh, which leaves the keys the
+	// refresh never reached in front, and kept while the key goes on being cut, so that the cut
+	// keys take turns. At the head, see headCuts. Cleared by the next direct read or failure.
 	place time.Time
+	// headCuts counts the refreshes that cut the key at their head, where it had the whole window.
+	// It then either keeps the front, for a wider window, or yields it, so that a key too big for
+	// any window does not stay there. Which, is read off the Thue–Morse sequence: never either
+	// more than twice running, and no period, where a rule with one falls into step with windows
+	// whose sizes repeat and leaves some key unread.
+	headCuts uint
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -475,9 +482,8 @@ func (c *Cache) refresh(due []Key) {
 	c.mu.Unlock()
 	due = append([]Key(nil), due...)
 	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
-	// head had the window from its start, so it has had its turn even if a hold cuts it short:
-	// otherwise a key too big for the window would stay in front for ever. It is the head of the
-	// whole refresh, not of a batch or a repository, which may start with the window half spent.
+	// head has the window from its start (entry.headCuts). It is the head of the whole refresh,
+	// not of a batch or a repository, which may start with the window half spent.
 	var head Key
 	if len(due) > 0 {
 		head = due[0]
@@ -509,15 +515,27 @@ func (c *Cache) refresh(due []Key) {
 					switch {
 					case e == nil:
 					case part.done[k]:
-						place := e.place
+						place, turn := e.place, e.turn()
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
 						// Not when a newer read of the key or its PR answers it.
-						if part.cut[k] && k != head && e.fetched.Equal(started) {
-							if place.IsZero() {
-								place = before
+						if part.cut[k] && e.fetched.Equal(started) {
+							switch {
+							case k != head:
+								if place.IsZero() {
+									place = before
+								}
+								e.place = place
+							default:
+								if bits.OnesCount(e.headCuts)%2 == 1 {
+									// Never zero, so a key never read at all still goes first.
+									if turn.IsZero() {
+										turn = time.Unix(0, 0)
+									}
+									e.place = turn
+								}
+								e.headCuts++
 							}
-							e.place = place
 						}
 					case part.failed[k]:
 						e.retryAt, e.tried, e.place = retry, started, time.Time{}

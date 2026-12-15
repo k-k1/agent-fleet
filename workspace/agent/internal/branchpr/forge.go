@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/http"
 	"net/url"
 	"sort"
@@ -93,8 +94,8 @@ type forge struct {
 
 type followOrder struct {
 	statusesFirst bool
-	// cuts counts the refreshes in a row that cut the one read first.
-	cuts int
+	// cuts counts the refreshes that cut the one read first. See giteaFollowUps.
+	cuts uint
 }
 
 type unmergeableSeen struct {
@@ -132,6 +133,7 @@ func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, m
 			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done, failed: r.failed, cut: r.cut, keep: r.keepOrder}
 		}
 	}
+	r.keepOrder() // nothing held: the PRs read here were read whole, so their order starts over
 	return r.out, r.failed, 0, nil
 }
 
@@ -154,9 +156,9 @@ type forgeRun struct {
 	ok, lost int
 	// cut names the answered keys whose follow-up reads lost a call to the hold.
 	cut map[Key]bool
-	// order is this run's changes to forge.order. Applied by keepOrder only when a refresh stores
-	// the run: a watch's read that a hold fails stores nothing, and must not undo what the refresh
-	// learned.
+	// order is this run's changes to forge.order. A held run's are applied by keepOrder, and only
+	// when a refresh stores it: a watch's read that a hold fails stores nothing, and must not undo
+	// what the refresh learned.
 	order map[string]followOrder
 }
 
@@ -797,9 +799,9 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 
 // giteaFollowUps reads an open PR's reviews and statuses. A limit may leave room for only one of
 // the two however early the PR is read, so a refresh that a hold cuts sets which goes first next
-// time: the other one, once the first was read whole. A first one that was cut keeps the front
-// once more, for a wider window, and then yields, so that one too big for any window does not hide
-// the other for good.
+// time: the other one, once the first was read whole. A first one that was cut either keeps the
+// front, for a wider window, or yields, so that one too big for any window does not hide the
+// other. Which, is read off the Thue–Morse sequence, as for a key at the head (entry.headCuts).
 func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	reviews := func() {
 		pr.ReviewDecision, pr.ChangesRequested, pr.ReviewUnread = r.giteaReviews(repo, p.Number)
@@ -823,15 +825,18 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	first()
 	firstCut := r.lost > lost
 	second()
-	next := followOrder{statusesFirst: !o.statusesFirst}
+	next := followOrder{statusesFirst: !o.statusesFirst, cuts: o.cuts}
 	switch {
 	case r.lost == lost:
 		next = followOrder{} // read whole
 	case !firstCut:
 	case r.ok == ok:
 		return // the window never reached this PR
-	case o.cuts == 0:
-		next = followOrder{statusesFirst: o.statusesFirst, cuts: 1}
+	default:
+		next.cuts++
+		if bits.OnesCount(o.cuts)%2 == 0 {
+			next.statusesFirst = o.statusesFirst
+		}
 	}
 	if r.order == nil {
 		r.order = map[string]followOrder{}

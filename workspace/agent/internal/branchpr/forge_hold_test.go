@@ -2,6 +2,7 @@ package branchpr
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -151,22 +152,45 @@ func TestForgeGiteaPendingReviewReachesBothFollowUps(t *testing.T) {
 	wantCalls(t, "window 3", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
 }
 
-// Windows that alternate between two and three calls still let both follow-ups be read whole: the
-// order does not flip on every cut.
-func TestForgeGiteaUnevenWindowsReadBothFollowUps(t *testing.T) {
+// Windows whose sizes repeat still let every follow-up of every PR be read, again and again:
+// neither the order of the PRs nor that of their follow-ups falls into step with them.
+func TestForgeGiteaRepeatingWindowsReadEverything(t *testing.T) {
+	for _, keys := range [][]Key{{gtBranch("x")}, {gtBranch("x"), gtBranch("y")}} {
+		for _, sizes := range [][]int{{2, 3}, {2, 2, 3}, {3, 2, 2, 2}, {1, 1, 1, 3}} {
+			t.Run(fmt.Sprint(len(keys), sizes), func(t *testing.T) {
+				stub := gtTwoStub(false, true)
+				w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: keys}
+				for half := range 2 {
+					read := map[string]bool{}
+					for i := range 12 * len(sizes) {
+						w.next(sizes[i%len(sizes)])
+						for _, k := range keys {
+							if p := w.c.Peek([]Key{k})[k]; p != nil {
+								read[k.Branch+" reviews"] = read[k.Branch+" reviews"] || !p.ReviewUnread
+								read[k.Branch+" statuses"] = read[k.Branch+" statuses"] || p.Checks == "success"
+							}
+						}
+					}
+					for _, k := range keys {
+						if !read[k.Branch+" reviews"] || !read[k.Branch+" statuses"] {
+							t.Fatalf("half %d: read %v", half, read)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// A refresh that reads the PR whole and is not held starts its order over.
+func TestForgeGiteaWholeRefreshResetsTheFollowUpOrder(t *testing.T) {
 	stub := gtTwoStub(false, true)
 	x := gtBranch("x")
 	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x}}
-	var reviews, statuses bool
-	for i := range 6 {
-		w.next(2 + i%2)
-		p := w.pr(x)
-		reviews = reviews || !p.ReviewUnread
-		statuses = statuses || p.Checks == "success"
-	}
-	if !reviews || !statuses {
-		t.Fatalf("reviews read %v, statuses read %v, want both", reviews, statuses)
-	}
+	settings := "/sub/api/v1/settings/api"
+	wantCalls(t, "window 1", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
+	wantCalls(t, "window 2", w.next(10), gtList("1"), gtStatuses(2), gtReviews(2), settings)
+	wantCalls(t, "window 3", w.next(3), gtList("1"), gtReviews(2), settings, gtStatuses(2))
 }
 
 // A follow-up too big for any window keeps the front for one more window and then yields.
@@ -228,19 +252,33 @@ func TestForgeGiteaHeldFetchOfTwoKeepsTheFollowUpOrder(t *testing.T) {
 	wantCalls(t, "window 2", w.next(3), gtList("1"), gtStatuses(2))
 }
 
-// A PR too big for the window has its turn and yields: the other one is still read, and the big one
-// comes back after it.
+// heads runs n windows and names, for each, which of the two keys was read first after the list.
+func (w *heldWindows) heads(n, window int, names map[string]string) string {
+	w.t.Helper()
+	var out strings.Builder
+	for range n {
+		asked := w.next(window)
+		name := "?"
+		for part, v := range names {
+			if strings.Contains(strings.Join(asked[:2], " "), part) {
+				name = v
+			}
+		}
+		out.WriteString(name)
+	}
+	return out.String()
+}
+
+// A PR too big for the window keeps the front or yields it along the Thue–Morse sequence, so the
+// other one is still read and the big one gets every window it needs in turn.
 func TestForgeGiteaOversizedPRDoesNotStarveTheOther(t *testing.T) {
 	stub := gtTwoStub(false, true)
 	x, y := gtBranch("x"), gtBranch("y")
 	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{x, y}}
-	wantCalls(t, "window 1", w.next(3), gtList("1"), gtReviews(2))
-	wantCalls(t, "window 2", w.next(3), gtList("1"), gtReviews(3), gtStatuses(3))
-	wantCalls(t, "window 3", w.next(3), gtList("1"), gtStatuses(2))
-	if p := w.pr(x); p.Checks != "success" {
-		t.Fatalf("x = %+v, want its statuses read", p)
+	names := map[string]string{"/pulls/2/": "x", "abc2": "x", "/pulls/3/": "y", "abc3": "y"}
+	if got := w.heads(8, 3, names); got != "xyxxxyxx" {
+		t.Fatalf("heads = %s", got)
 	}
-	wantCalls(t, "window 4", w.next(3), gtList("1"), gtReviews(3), gtStatuses(3))
 }
 
 // The first PR of a window has had its turn even when none of its follow-ups got through.
@@ -346,14 +384,14 @@ func TestForgeNewerReadLeavesNoPlace(t *testing.T) {
 	}
 }
 
-// A branch's MR whose three calls never fit the window yields to the others every time.
+// A branch's MR whose three calls never fit the window yields to the others again and again.
 func TestForgeGitLabOversizedMRDoesNotStarveTheOther(t *testing.T) {
 	stub := glOpenStub()
 	branch := Key{Repo: "grp/sub/proj", Branch: "feat"}
 	w := &heldWindows{t: t, c: newForgeCache(t, "gitlab", stub), stub: stub, keys: []Key{branch, glKey(6)}}
-	for round := range 3 {
-		wantCalls(t, "odd window "+strconv.Itoa(round), w.next(2), glList("feat"), glMRPath(7), glJobs(7))
-		wantCalls(t, "even window "+strconv.Itoa(round), w.next(2), glMRPath(6), glJobs(6))
+	names := map[string]string{"source_branch=feat": "f", "/merge_requests/6": "6"}
+	if got := w.heads(8, 2, names); got != "f6fff6ff" {
+		t.Fatalf("heads = %s", got)
 	}
 }
 
