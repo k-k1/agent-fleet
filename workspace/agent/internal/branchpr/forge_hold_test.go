@@ -552,6 +552,29 @@ func TestForgeGiteaOwnGetAndListReadOnePRWithOneGet(t *testing.T) {
 	}
 }
 
+// A PR whose own GET said it can merge keeps that when the list, read later, still says false: the
+// list's false may be a check not yet run, and no GET is spent to ask again.
+func TestForgeGiteaOwnGetTrueStandsOverALaterListFalse(t *testing.T) {
+	stub := gtTwoStub(false, false)
+	stub.routes[gtList("1")] = `[` + gtOtherPull(3, "y") + `,` +
+		strings.Replace(gtOtherPull(2, "x"), `"mergeable":true`, `"mergeable":false`, 1) + `]`
+	x, n := gtBranch("x"), Key{Repo: "own/demo", Number: 2}
+	w := &heldWindows{t: t, c: newForgeCache(t, "gitea", stub), stub: stub, keys: []Key{n, x}}
+	// Twice: a false that two reads agree on is taken as a conflict.
+	for window := 1; window <= 2; window++ {
+		asked := w.next(4)
+		want := []string{gtBase + "/pulls/2", gtList("1"), gtReviews(2), gtStatuses(2)}
+		if !slices.Equal(asked, want) {
+			t.Fatalf("window %d asked %v, want %v", window, asked, want)
+		}
+		for _, k := range []Key{n, x} {
+			if p := w.pr(k); p.Mergeable != "MERGEABLE" || p.Conflict {
+				t.Fatalf("window %d: %v = %+v, want MERGEABLE", window, k, p)
+			}
+		}
+	}
+}
+
 // Two bodies of one PR, by its branch and by its number: the later read answers both keys.
 func TestForgeGiteaTheLaterBodyOfAPRAnswersBothKeys(t *testing.T) {
 	stub := gtTwoStub(false, false)

@@ -566,7 +566,8 @@ type gtPull struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
-	// single: read by its own GET, which (on Gitea's delayed merge check) also starts the check.
+	// single: the merge check is known to have started for these commits: this body was read by its
+	// own GET, which (on Gitea's delayed merge check) starts it, or one was for the same commits.
 	single bool
 	// unreadable: that GET failed, so a false Mergeable from the list says nothing.
 	unreadable bool
@@ -677,9 +678,10 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 		}
 	}
 	for n, p := range latest {
-		// A GET of its own for the same commits has started the merge check already.
+		// A GET of its own for the same commits has started the merge check already, and its true
+		// stands over the list's false, which may only mean a check not yet run.
 		if o := own[n]; !p.single && o != nil && o.sig() == p.sig() {
-			p.single = true
+			p.single, p.Mergeable = true, p.Mergeable || o.Mergeable
 		}
 	}
 	for _, k := range keys {
@@ -1150,8 +1152,8 @@ type partialHold struct {
 	done   map[Key]bool
 	failed map[Key]bool // tried and not answered, as fetch's failed map: each waits its own backoff
 	cut    map[Key]bool // of done: a follow-up read was lost to the hold
-	// stuck names keys neither done nor failed whose own read was sent and cut by the hold after
-	// it made progress: the cache treats each as it treats a cut key (it keeps the front or
+	// stuck names keys neither done nor failed whose own read was sent and cut by the hold, at its
+	// first call or a later one: the cache treats each as it treats a cut key (it keeps the front or
 	// yields, or keeps a place behind the keys the hold never reached).
 	stuck map[Key]bool
 	// keep is called once the answers are stored, with the keys of done whose PR snapshot from this
