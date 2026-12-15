@@ -953,7 +953,8 @@ The panel and the lane view's To do card offer a start under the same rules as f
   fetched from there, and another remote's branch of that name is not taken for it. A branch in another project (a fork) is not on
   origin at all, or worse, is another branch of the same name, such as `main`. The detail then names the head ref the server keeps on the target
   project (`refs/merge-requests/N/head`, `refs/pull/N/head`), and the launch cuts a new branch from it, `mr-N` or `pr-N`. That branch
-  has no upstream: pushing to a fork is not offered. A review never starts on other commits than the request's: a failed fetch, a
-  local branch that diverged from origin's, or an origin that is no longer the item's repository refuses the launch, and the panel
-  waits for its live read. A worktree that only has the name `mr-N` is not taken for an earlier review; a recorded session has to say so.
+  has no upstream: pushing to a fork is not offered. A review in a new worktree never starts on other commits than the request's: a failed fetch or a
+  local branch that diverged from origin's refuses the launch, and the panel waits until its live read names the source. An existing copy
+  stays on its own branch, as for every provider. Any launch for such an item is refused when the copy's origin is no longer the item's
+  repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree that only has the name `mr-N` is not taken for an earlier review; a recorded session has to say so.
 - **The first prompt names `glab` or `tea`.** `glab` gets `-R` with the project's URL and `tea` gets `--remote origin`, because both prefer a remote named `upstream`.

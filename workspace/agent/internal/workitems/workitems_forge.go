@@ -366,7 +366,7 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 	}
 	out := f.gitlabMRFields(it)
 	out.BaseBranch, out.HeadBranch, out.HeadSHA = it.TargetBranch, it.SourceBranch, it.SHA
-	if it.SourceProjectID != it.TargetProjectID {
+	if it.SourceProjectID != it.TargetProjectID || out.State == "done" {
 		out.HeadRef = "refs/merge-requests/" + strconv.Itoa(f.fk.Number) + "/head"
 	}
 	switch {
@@ -502,7 +502,7 @@ func (f forgeReader) giteaPR(ctx context.Context) (*workItemDetailOut, error) {
 	}
 	// A Ref that is not the branch's name says the branch is gone, or never was one (a pull request
 	// pushed to refs/for/…).
-	if it.Head.RepoID != it.Base.RepoID || strings.HasPrefix(it.Head.Ref, "refs/") {
+	if out.State == "done" || it.Head.RepoID != it.Base.RepoID || strings.HasPrefix(it.Head.Ref, "refs/") {
 		out.HeadRef = "refs/pull/" + strconv.Itoa(f.fk.Number) + "/head"
 	}
 	out.Additions, out.Deletions, out.ChangedFiles = it.Additions, it.Deletions, it.ChangedFiles

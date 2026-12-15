@@ -142,7 +142,7 @@ func TestReviewsOfOneBranchAtOnce(t *testing.T) {
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
-		wg.Go(func() { errs[i] = gitx.EnsureOriginBranch(p.repo, "topic") })
+		wg.Go(func() { _, errs[i] = gitx.EnsureOriginBranch(p.repo, "topic", func() error { return nil }) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -153,10 +153,31 @@ func TestReviewsOfOneBranchAtOnce(t *testing.T) {
 	if at, _ := gitx.Run(p.repo, "rev-parse", "refs/heads/topic"); at != originTip {
 		t.Fatalf("topic is at %s, want %s", at, originTip)
 	}
+	// The rival takes the branch after this create's own check that nobody has it.
 	body := map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true, "branch": "topic", "branch_from_origin": true}
-	p.post(body, "")
+	plantRivalOnce(t, func() { p.post(body, "") })
 	if rec := p.post(body, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already checked out in working copy") {
 		t.Fatalf("the second review: %d %s, want the copy that has the branch", rec.Code, rec.Body)
+	}
+}
+
+// A commit made on the local branch while the review is being prepared stays: the branch is moved only
+// in the worktree that has it checked out.
+func TestReviewKeepsACommitMadeMeanwhile(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	runIntegrationGit(t, p.repo, "branch", "topic", "fork/topic") // behind origin's
+	mine := ""
+	plantRivalOnce(t, func() {
+		mine, _ = gitx.Run(p.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "topic^{tree}", "-p", "topic", "-m", "mine")
+		runIntegrationGit(t, p.repo, "update-ref", "refs/heads/topic", mine)
+	})
+	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true,
+		"branch": "topic", "branch_from_origin": true}, "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "branch_diverged") {
+		t.Fatalf("create = %d %s, want branch_diverged", rec.Code, rec.Body)
+	}
+	if at, _ := gitx.Run(p.repo, "rev-parse", "refs/heads/topic"); mine == "" || at != mine {
+		t.Fatalf("topic is at %s, want the member's %s", at, mine)
 	}
 }
 
@@ -189,8 +210,15 @@ func TestReviewRefusesAnOriginThatIsNotTheItems(t *testing.T) {
 	for _, c := range []map[string]any{
 		{"use_existing": true, "branch": "topic"},
 		{"branch": "refs/merge-requests/12/head", "new_branch": "mr-12"},
+		{"branch": "main", "new_branch": "feature/issue-5", "branch_from_origin": false},
+		{"worktree": false},
 	} {
-		c["kind"], c["dir"], c["worktree"], c["branch_from_origin"], c["work_item"] = "claude", p.repo, true, true, page("/team-a")
+		c["kind"], c["dir"], c["work_item"] = "claude", p.repo, page("/team-a")
+		for k, v := range map[string]any{"worktree": true, "branch_from_origin": true} {
+			if _, set := c[k]; !set {
+				c[k] = v
+			}
+		}
 		if rec := p.post(c, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
 			t.Errorf("%v: %d %s, want origin_changed", c["branch"], rec.Code, rec.Body)
 		}
@@ -211,6 +239,37 @@ func TestReviewRefusesAnOriginThatIsNotTheItems(t *testing.T) {
 	}
 	if !originHasItem(p.repo, nil) || !originHasItem(p.repo, &session.WorkItemRef{Provider: "github", Key: "g/web#12"}) {
 		t.Error("an item that names no server was compared")
+	}
+}
+
+// Changed after the check and before the fetch, the origin gives another repository's commits.
+func TestReviewRefusesAnOriginChangedDuringTheFetch(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	oldForge, oldFetch := originForge, afterOriginFetch
+	t.Cleanup(func() { originForge, afterOriginFetch = oldForge, oldFetch })
+	item := &session.WorkItemRef{Provider: "gitlab", Key: "git.example/g/web!12", URL: "https://git.example/g/web/-/merge_requests/12"}
+	for _, c := range []map[string]any{
+		{"use_existing": true, "branch": "topic"},
+		{"branch": "refs/merge-requests/12/head", "new_branch": "mr-12"},
+	} {
+		at := gitx.RepoForge{Kind: "gitlab", Base: "https://git.example", Repo: "g/web"}
+		originForge = func(string) *gitx.RepoForge { return &at }
+		afterOriginFetch = func() { at.Repo = "g/other" }
+		c["kind"], c["dir"], c["worktree"], c["branch_from_origin"], c["work_item"] = "claude", p.repo, true, true, item
+		if rec := p.post(c, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_changed") {
+			t.Errorf("%v: %d %s, want origin_changed", c["branch"], rec.Code, rec.Body)
+		}
+	}
+	if left, _ := gitx.Run(p.repo, "for-each-ref", "refs/heads/topic", "refs/heads/mr-12", "refs/agent-fleet/"); left != "" {
+		t.Errorf("the other repository's commits were kept: %s", left)
+	}
+	// Unchanged, the same creates go through.
+	at := gitx.RepoForge{Kind: "gitlab", Base: "https://git.example", Repo: "g/web"}
+	originForge, afterOriginFetch = func(string) *gitx.RepoForge { return &at }, oldFetch
+	p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "refs/merge-requests/12/head", "new_branch": "mr-12",
+		"branch_from_origin": true, "work_item": item}, "")
+	if branch, _ := probeHead(p, "mr-12"); branch != "mr-12" {
+		t.Fatal("a review whose origin did not change was refused")
 	}
 }
 

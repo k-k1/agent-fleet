@@ -561,8 +561,7 @@ type CreateReq struct {
 	// has that name: the launch is a review of a merge / pull request opened on origin's
 	// repository. With UseExisting, Branch is the source branch (gitx.EnsureOriginBranch). A source
 	// branch in a fork is no branch of origin; Branch is then the request's head ref
-	// (gitx.IsReviewHeadRef) and NewBranch starts at it. The create is refused when the origin is
-	// not the repository WorkItem's page is in.
+	// (gitx.IsReviewHeadRef) and NewBranch starts at it.
 	BranchFromOrigin bool `json:"branch_from_origin,omitempty"`
 	// Folder (worktree only) overrides the ~/repos/<repo>@<seg> folder segment so it can
 	// diverge from the branch — e.g. an auto branch temp/<x> in a wip-<x> folder. Empty

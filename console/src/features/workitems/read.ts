@@ -959,16 +959,17 @@ export function reviewBranchForItem(item: { provider: string; key: string }, tak
 
 /** The worktree an earlier review of the same request made, "" without one: it is on a branch
  * reviewBranchForItem names, and a session recorded for the item was started on that branch of this
- * repository. The name alone can be the member's own branch. */
+ * repository. The name alone can be the member's own branch, and a link made by hand says nothing
+ * about what the session's branch is. */
 export function reviewWorktreeOf(
   item: { provider: string; key: string },
-  started: Pick<WorkItemSessionRef, "repo" | "branch">[],
+  started: Pick<WorkItemSessionRef, "repo" | "branch" | "role">[],
   repo: string,
   worktrees: Pick<Repo, "name" | "branch">[],
 ): string {
   const name = reviewBranchForItem(item);
   const ours = (b: string | undefined) => !!b && (b === name || (b.startsWith(`${name}-`) && /^\d+$/.test(b.slice(name.length + 1))));
-  return worktrees.find((w) => ours(w.branch) && started.some((s) => s.branch === w.branch && (s.repo === repo || s.repo === w.name)))?.name || "";
+  return worktrees.find((w) => ours(w.branch) && started.some((s) => (!s.role || s.role === "started") && s.branch === w.branch && (s.repo === repo || s.repo === w.name)))?.name || "";
 }
 
 /** Trim a rendered template into something git accepts. Kept separate so the settings
@@ -1025,7 +1026,13 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
 /** glab's flag for the item's own project, with a space before it; "" when its page is not known. */
 function gitlabRepoFlag(item: WorkItem): string {
   const project = forgeRepoPage(item.provider, item.key, item.url);
-  return project ? ` -R ${project}` : "";
+  return project ? ` -R ${shellArg(project)}` : "";
+}
+
+/** text as one word of a shell command. A server's base path may hold characters a shell acts on
+ * ("&", "(", "'"), and an IPv6 host's brackets are a pattern to it. */
+export function shellArg(text: string): string {
+  return /^[\w./:@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, String.raw`'\''`)}'`;
 }
 
 // How to read the body differs per provider, so each line names a different tool. af never

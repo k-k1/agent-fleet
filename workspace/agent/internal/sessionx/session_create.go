@@ -518,10 +518,26 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 	return dir, err
 }
 
-// originHasItem reports whether parent's origin is the repository the page of a GitLab or Gitea /
-// Forgejo item is in. The launch dialog matched the two from a list read earlier, and the origin or
-// the connection can have changed since; a branch or a request number of the same name may exist in
-// the other repository too. An item with no page names no server to compare.
+// errOriginChanged: the working copy's origin is not the repository of the item the create is for.
+var errOriginChanged = errors.New("the origin is not the work item's repository")
+
+func writeOriginChanged(w http.ResponseWriter) {
+	httpx.WriteErr(w, http.StatusConflict, "origin_changed",
+		"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again")
+}
+
+// originForge and afterOriginFetch are seams: a test has no server its origin could be on, and plants
+// a remote changed while a review is fetched.
+var (
+	originForge      = gitx.OriginForge
+	afterOriginFetch = func() {}
+)
+
+// originHasItem reports whether the origin of the working copy at parent is the repository the page
+// of a GitLab or Gitea / Forgejo item is in. The launch dialog matched the two from a list read
+// earlier, and the origin or the connection can have changed since: the session would then read, and
+// a review fetch, another repository's item of the same number. An item with no page names no
+// server to compare.
 func originHasItem(parent string, in *session.WorkItemRef) bool {
 	wi := cleanWorkItemRef(in)
 	if wi == nil || wi.URL == "" {
@@ -532,7 +548,7 @@ func originHasItem(parent string, in *session.WorkItemRef) bool {
 		return true
 	}
 	base, placed := forgeLinkBase(wi.Provider, fk, wi.URL)
-	at := gitx.OriginForge(parent)
+	at := originForge(parent)
 	if !placed || at == nil || at.Kind != wi.Provider || !strings.EqualFold(at.Repo, fk.Repo) {
 		return false
 	}
@@ -606,9 +622,16 @@ func (c *createRun) resolveWorkingCopy() bool {
 		var err error
 		folderSeg := strings.TrimSpace(c.req.Folder) // "" => folder derives from the branch
 		c.nameQueueBranch(parent)
-		if c.req.BranchFromOrigin && !originHasItem(parent, c.req.WorkItem) {
-			httpx.WriteErr(c.w, http.StatusConflict, "origin_changed",
-				"the origin of this working copy cannot be matched to the repository of the work item, so nothing was fetched; check the origin and the connection, then start again")
+		// Checked again once a review's commits are here: the remote can be changed between the two.
+		still := func() error {
+			afterOriginFetch()
+			if !originHasItem(parent, c.req.WorkItem) {
+				return errOriginChanged
+			}
+			return nil
+		}
+		if !originHasItem(parent, c.req.WorkItem) {
+			writeOriginChanged(c.w)
 			return false
 		}
 		if c.req.UseExisting {
@@ -630,21 +653,26 @@ func (c *createRun) resolveWorkingCopy() bool {
 				slug := randSlug()
 				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 			} else {
+				tip := "" // the commit a review has to hold
 				if c.req.BranchFromOrigin {
-					err = gitx.EnsureOriginBranch(parent, base)
+					tip, err = gitx.EnsureOriginBranch(parent, base, still)
 				} else {
 					gitx.EnsureBranchRef(parent, base) // branch pushed since our last fetch => fetch once
 				}
 				if err == nil {
 					dir, err = c.ensureWorktree(parent, base, "", "")
 				}
+				if err == nil && tip != "" {
+					err = gitx.FastForwardToCommit(dir, tip)
+				}
 			}
 			if occ == "" {
-				if err == nil && c.req.BranchFromOrigin {
-					// EnsureOriginBranch left it at origin's commit, or ahead of it. A plain pull
-					// would ask the branch's own upstream, which can be another remote.
-				} else if err == nil {
-					gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
+				if err == nil {
+					// A review is at origin's commit already; a plain pull would ask the branch's own
+					// upstream, which can be another remote.
+					if !c.req.BranchFromOrigin {
+						gitx.FastForwardWorktree(dir) // start at the branch's current tip, not a stale one
+					}
 				} else if c.queueNamed {
 					slug := randSlug()
 					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
@@ -684,7 +712,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			// base like any other local ref.
 			reviewHead := c.req.BranchFromOrigin && gitx.IsReviewHeadRef(c.req.Branch)
 			if reviewHead {
-				start, err = gitx.FetchReviewHead(parent, c.req.Branch)
+				start, err = gitx.FetchReviewHead(parent, c.req.Branch, still)
 			} else {
 				start, err = gitx.NewWorktreeStartPoint(parent, c.req.Branch) // base pushed since our last fetch => fetch once
 			}
@@ -736,6 +764,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			return false
 		}
+		if errors.Is(err, errOriginChanged) {
+			writeOriginChanged(c.w)
+			return false
+		}
 		if errors.Is(err, gitx.ErrBranchDiverged) {
 			httpx.WriteErr(c.w, http.StatusConflict, "branch_diverged",
 				fmt.Sprintf("the local branch %q has commits that origin's does not, and is missing some of origin's; rename or delete the local branch, then start again", strings.TrimSpace(c.req.Branch)))
@@ -767,6 +799,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 		return false
 	}
 	if !c.queueDirIsRepository() {
+		return false
+	}
+	if !c.req.Worktree && !originHasItem(c.req.Dir, c.req.WorkItem) {
+		writeOriginChanged(c.w)
 		return false
 	}
 	// Two agents in one working copy (ADR 0073 decision 7). Checked HERE, against the resolved

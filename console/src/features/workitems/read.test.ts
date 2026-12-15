@@ -1129,6 +1129,10 @@ describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
     const sub = gl({ key: "git.example/g/s/web#5", url: "https://git.example/gitlab/g/s/web/-/issues/5" });
     expect(promptForItem(sub)).toContain("`glab issue view --comments 5 -R https://git.example/gitlab/g/s/web`");
     expect(promptForItem(gl({ url: "" }))).toContain("`glab issue view --comments 5`");
+    const odd = gl({ url: "https://git.example/r&d('x)/g/web/-/issues/5" });
+    expect(promptForItem(odd)).toContain(String.raw`--comments 5 -R 'https://git.example/r&d('\''x)/g/web'`);
+    const v6 = gl({ key: "[2001:db8::1]:8443/g/web#5", url: "https://[2001:db8::1]:8443/g/web/-/issues/5" });
+    expect(promptForItem(v6)).toContain("-R 'https://[2001:db8::1]:8443/g/web'`");
     expect(promptForItem(mr)).toContain(t("wi.prompt_review_mr"));
     expect(promptForItem(tea)).toContain("`tea issues --comments --remote origin 7`");
     expect(promptForItem({ ...tea, kind: "pr" })).toContain("`tea pulls --comments --remote origin 7`");
@@ -1155,6 +1159,8 @@ describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
     expect(reviewWorktreeOf(mr, [row("site", "mr-12")], "site", copies)).toBe("site@mr-12");
     expect(reviewWorktreeOf(mr, [row("site@mr-12", "mr-12")], "site", copies)).toBe("site@mr-12");
     expect(reviewWorktreeOf(mr, [row("site", "mr-12-2")], "site", [wt("site@mr-12-2", "mr-12-2"), ...copies])).toBe("site@mr-12-2");
+    expect(reviewWorktreeOf(mr, [{ ...row("site", "mr-12"), role: "started" }], "site", copies)).toBe("site@mr-12");
+    expect(reviewWorktreeOf(mr, [{ ...row("site", "mr-12"), role: "watching" }], "site", copies)).toBe("");
     // Only the name matches, another clone's, or a session that ran on other work.
     expect(reviewWorktreeOf(mr, [], "site", copies)).toBe("");
     expect(reviewWorktreeOf(mr, [row("other", "mr-12")], "site", copies)).toBe("");

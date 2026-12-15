@@ -621,15 +621,15 @@ export function WorkItemDetailModal({
   // Only a fresh worktree checks the head branch out — an existing copy the user picked by
   // hand keeps whatever branch it is already on (§80.24.4: never launch off a value the user
   // cannot see). "" when the live read never resolved one (stopped, failed, or not a PR).
-  // A merged or closed pull request's branch is usually deleted, and checking it out would fail.
-  // A forge's answer counts only from the server the item is on (forgeRead).
-  const open = isPR && d?.state !== "done" && (!forge || forgeRead) ? d : null;
+  // A merged or closed pull request's branch is usually deleted, and checking it out would fail. A
+  // forge keeps the head of one, and its answer counts only from the server the item is on (forgeRead).
+  const open = isPR && (forge ? forgeRead : d?.state !== "done") ? d : null;
   const headRef = open?.headRef || "";
   // A fork's branch name says nothing here: a local branch of that name is another one.
   const reviewBranch = headRef ? "" : open?.headBranch || "";
-  // A forge review in a new worktree needs the read: without it nothing says whether the source
-  // branch is in this repository, and the launch would start on unrelated commits.
-  const branchUnread = forge && isPR && !forgeRead;
+  // A forge review in a new worktree needs the commits the read names: without them the launch would
+  // start on the working copy's own branch.
+  const branchUnread = forge && isPR && !headRef && !reviewBranch;
   // What the launch is seeded from: a stand-in carries only the key, so once the live read has
   // resolved it the resolved fields go with it (kind, title, url, ...).
   const launchItem: WorkItem =

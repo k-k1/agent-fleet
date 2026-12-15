@@ -159,6 +159,14 @@ describe("reviewing a forge's merge request", () => {
     expect(seed.prompt).not.toContain(t("wi.prompt_review_branch", { branch: "main" }));
   });
 
+  it("starts a merged one at its head ref too, for its branch is usually gone", async () => {
+    workItemDetail.mockResolvedValue({ ...mrAnswer, state: "done", headRef: "refs/merge-requests/12/head" });
+    await open({ ...mr, state: "done" }, [own]);
+    await press(t("wi.start_review"));
+    expect(launched()).toMatchObject({ existingBranch: "", inPlace: false });
+    expect(useLaunchSeed.getState().workItem).toMatchObject({ base: "refs/merge-requests/12/head", branch: "mr-12" });
+  });
+
   it("goes back to the worktree an earlier review made, and to no other of that name", async () => {
     workItemDetail.mockResolvedValue({ ...mrAnswer, headBranch: "main", headRef: "refs/merge-requests/12/head" });
     const copies = [own, copy("site@mr-12", undefined, { worktree: true, parent: "site", branch: "mr-12" })];
@@ -195,6 +203,7 @@ describe("reviewing a forge's merge request", () => {
     ["failed", async () => ({ error: { code: "provider_error", message: "x" } })],
     ["answered for another server", async () => ({ ...mrAnswer, url: "https://git.example/new/g/web/-/merge_requests/12" })],
     ["does not say which server answered", async () => ({ ...mrAnswer, url: "" })],
+    ["names no source branch", async () => ({ ...mrAnswer, headBranch: "" })],
   ])("starts no new worktree while the read %s", async (_, read) => {
     workItemDetail.mockImplementation(read);
     await open(mr, [own]);
