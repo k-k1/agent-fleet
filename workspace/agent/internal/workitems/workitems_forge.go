@@ -296,8 +296,6 @@ type gitlabItem struct {
 	} `json:"user"`
 	// HeadPipeline is null when there is none, and absent for an account that may not see pipelines.
 	HeadPipeline json.RawMessage `json:"head_pipeline"`
-	// DivergedCommits is how many commits of the target branch the source branch lacks.
-	DivergedCommits *int `json:"diverged_commits_count"`
 }
 
 func (f forgeReader) gitlabProject() string {
@@ -326,7 +324,7 @@ func (f forgeReader) gitlabIssue(ctx context.Context) (*workItemDetailOut, error
 }
 
 func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
-	body, err := f.get(ctx, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number)+"?include_diverged_commits_count=true")
+	body, err := f.get(ctx, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number))
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +350,7 @@ func (f forgeReader) gitlabMR(ctx context.Context) (*workItemDetailOut, error) {
 		// "locked" is a merge GitLab is already making.
 		out.CanMerge = it.User.CanMerge && it.State == "opened"
 		out.squash, out.squashOnMerge = it.Squash, it.SquashOnMerge
-		out.headPipeline, out.divergedCommits = it.HeadPipeline, it.DivergedCommits
+		out.headPipeline = it.HeadPipeline
 	}
 	f.fillGitLab(out, it)
 	return out, nil

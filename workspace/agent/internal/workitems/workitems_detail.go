@@ -155,11 +155,10 @@ type workItemDetailOut struct {
 	headCommitURL string
 	// squash and squashOnMerge are a GitLab merge request's own squash option and what a merge would
 	// do, kept only to name the merge method (forgeReader.gitlabMergeGate), as
-	// are its head pipeline as answered and how far it is behind its target.
-	squash          bool
-	squashOnMerge   *bool
-	headPipeline    json.RawMessage
-	divergedCommits *int
+	// is its head pipeline as answered.
+	squash        bool
+	squashOnMerge *bool
+	headPipeline  json.RawMessage
 }
 
 // githubRepoMerge is what the Agent reads of a repository to decide whether Merge is offered. It

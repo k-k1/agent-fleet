@@ -126,6 +126,19 @@ func (f forgeReader) gitlabHeadChecks(ctx context.Context, out *workItemDetailOu
 	return gitlabPipelineChecks(p.Status), true
 }
 
+// gitlabUpToDate reports whether the source branch is known to contain its target's tip. GitLab counts
+// commits for it before it answers, so it is asked here, under the gate's timeout, and not with the item.
+func (f forgeReader) gitlabUpToDate(ctx context.Context) bool {
+	body, err := f.get(ctx, f.gitlabProject()+"/merge_requests/"+strconv.Itoa(f.fk.Number)+"?include_diverged_commits_count=true")
+	if err != nil {
+		return false
+	}
+	var mr struct {
+		Diverged *int `json:"diverged_commits_count"`
+	}
+	return json.Unmarshal(body, &mr) == nil && mr.Diverged != nil && *mr.Diverged == 0
+}
+
 // gitlabMergeGate reads the head's CI and names the one way GitLab would merge out. The project decides
 // the method and the merge request carries its squash option, which the merge API can only switch on:
 // offering the other choice would end in a merge the member did not confirm.
@@ -155,7 +168,7 @@ func (f forgeReader) gitlabMergeGate(ctx context.Context, out *workItemDetailOut
 	// These two methods need a branch that contains its target's tip. On one that does not, "mergeable"
 	// means the project's automatic rebase: GitLab would merge commits nobody has seen, past their CI.
 	// The setting itself is in the API only from GitLab 19.4 on.
-	if p.MergeMethod != "merge" && out.MergeableState == "clean" && (out.divergedCommits == nil || *out.divergedCommits != 0) {
+	if p.MergeMethod != "merge" && out.MergeableState == "clean" && !f.gitlabUpToDate(ctx) {
 		out.MergeableState = "behind"
 	}
 	squash := false
@@ -271,9 +284,12 @@ const giteaStatusPages = 6
 
 // giteaChecks folds the latest status of each context of the head. The endpoint's own state and
 // total_count describe one page alone (measured), so the statuses are counted here, until a page
-// carries none: a server may answer shorter pages than asked for.
+// carries none: a server may answer shorter pages than asked for. The list is ordered by the last
+// update, so a status that arrives between two pages moves past the ones already read and pushes one of
+// them onto the next page: a context seen twice means another was missed.
 func (f forgeReader) giteaChecks(ctx context.Context, sha string) (workItemChecksOut, bool) {
 	var c workItemChecksOut
+	seen := map[string]bool{}
 	if !workItemMergeSHARe.MatchString(sha) {
 		return c, false
 	}
@@ -286,7 +302,8 @@ func (f forgeReader) giteaChecks(ctx context.Context, sha string) (workItemCheck
 			Statuses json.RawMessage `json:"statuses"`
 		}
 		var statuses []struct {
-			Status string `json:"status"`
+			Context string `json:"context"`
+			Status  string `json:"status"`
 		}
 		// The list is null on an empty page; an answer without one is not the forge's.
 		if json.Unmarshal(body, &cs) != nil || json.Unmarshal(cs.Statuses, &statuses) != nil {
@@ -297,6 +314,10 @@ func (f forgeReader) giteaChecks(ctx context.Context, sha string) (workItemCheck
 			return c, true
 		}
 		for _, s := range statuses {
+			if seen[s.Context] {
+				return workItemChecksOut{}, false
+			}
+			seen[s.Context] = true
 			switch s.Status {
 			case "success":
 			case "failure", "error", "warning": // the forge's own verdict counts a warning as a failure

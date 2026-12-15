@@ -383,10 +383,11 @@ const REFUSED_5XX = ["provider_error", "store_failed"];
  * not merge" would invite a second one. */
 export function forgeMergeAnswer(status: number, res: unknown): unknown {
   const { ok, code } = readMergeResult(res);
+  const accepted = ok || code === "merge_pending";
   const known =
     status >= 200 && status < 300
-      ? ok || code === "merge_pending"
-      : (status >= 400 && status < 500) || (status >= 500 && REFUSED_5XX.includes(code));
+      ? accepted
+      : !accepted && ((status >= 400 && status < 500) || (status >= 500 && REFUSED_5XX.includes(code)));
   return known ? res : { error: { code: "merge_unknown", message: "" } };
 }
 

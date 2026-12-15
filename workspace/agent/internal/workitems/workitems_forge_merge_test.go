@@ -153,11 +153,12 @@ func TestGiteaDetailOffersTheMergesItAllows(t *testing.T) {
 		{"branch not readable", giteaPRJSON("", ""), "403", none, scope, false, all, "squash", "not_mergeable", ""},
 		{"token without the scope", giteaPRJSON("", ""), yes, none, "403", false, all, "squash", "clean", ""},
 		{"a proxy's refusal says nothing", giteaPRJSON("", ""), yes, none, `422 {"message":"blocked"}`, false, all, "squash", "clean", ""},
-		{"check failed", giteaPRJSON("", ""), yes, `{"state":"success","statuses":[{"status":"success"},{"status":"error"}]}`, scope, true, all, "squash", "unstable", "failure"},
-		{"check running", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"pending"}]}`, scope, true, all, "squash", "unstable", "pending"},
-		{"checks passed", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"skipped"}]}`, scope, true, all, "squash", "clean", "success"},
-		{"check warned", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"warning"}]}`, scope, true, all, "squash", "unstable", "failure"},
-		{"a status of no known kind", giteaPRJSON("", ""), yes, `{"statuses":[{"status":"success"},{"status":"odd"}]}`, scope, true, all, "squash", "not_mergeable", ""},
+		{"check failed", giteaPRJSON("", ""), yes, `{"state":"success","statuses":[{"context":"c1","status":"success"},{"context":"c2","status":"error"}]}`, scope, true, all, "squash", "unstable", "failure"},
+		{"check running", giteaPRJSON("", ""), yes, `{"statuses":[{"context":"c1","status":"success"},{"context":"c2","status":"pending"}]}`, scope, true, all, "squash", "unstable", "pending"},
+		{"checks passed", giteaPRJSON("", ""), yes, `{"statuses":[{"context":"c1","status":"success"},{"context":"c2","status":"skipped"}]}`, scope, true, all, "squash", "clean", "success"},
+		{"check warned", giteaPRJSON("", ""), yes, `{"statuses":[{"context":"c1","status":"success"},{"context":"c2","status":"warning"}]}`, scope, true, all, "squash", "unstable", "failure"},
+		{"a context listed twice", giteaPRJSON("", ""), yes, `{"statuses":[{"context":"c1","status":"success"},{"context":"c1","status":"success"}]}`, scope, true, all, "squash", "not_mergeable", ""},
+		{"a status of no known kind", giteaPRJSON("", ""), yes, `{"statuses":[{"context":"c1","status":"success"},{"context":"c2","status":"odd"}]}`, scope, true, all, "squash", "not_mergeable", ""},
 		{"an answer without statuses", giteaPRJSON("", ""), yes, `{}`, scope, true, all, "squash", "not_mergeable", ""},
 		// Unread checks are never green.
 		{"checks not readable", giteaPRJSON("", ""), yes, "403", scope, true, all, "squash", "not_mergeable", ""},
@@ -196,11 +197,11 @@ func TestGiteaDetailReadsEveryPageOfStatuses(t *testing.T) {
 			case strings.HasSuffix(h.path, "/status"):
 				switch page := h.query[strings.LastIndex(h.query, "=")+1:]; {
 				case page == tc.last:
-					_, _ = w.Write([]byte(`{"statuses":[{"status":"failure"}]}`))
+					_, _ = w.Write([]byte(`{"statuses":[{"context":"last","status":"failure"}]}`))
 				case len(page) == len(tc.last) && page > tc.last:
 					_, _ = w.Write([]byte(`{"statuses":[]}`))
 				default:
-					_, _ = w.Write([]byte(`{"statuses":[{"status":"success"}]}`))
+					_, _ = w.Write([]byte(`{"statuses":[{"context":"p` + page + `","status":"success"}]}`))
 				}
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -210,6 +211,64 @@ func TestGiteaDetailReadsEveryPageOfStatuses(t *testing.T) {
 		if out.Checks.State != tc.state || out.ChecksRead != tc.read || out.MergeableState == "clean" {
 			t.Errorf("%s: %s", name, raw)
 		}
+	}
+}
+
+// The statuses are ordered by their last update: the last one turns red once the first page is read, so
+// it moves to the front and the second page repeats one already seen.
+func TestGiteaMergeSendsNothingWhenAStatusMovesBetweenPages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := memberorigintest.Install(t)
+	hits := forgeServer(t, "gitea", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
+		switch {
+		case h.method != "GET":
+		case strings.HasSuffix(h.path, "/branches/rel/1.0"):
+			_, _ = w.Write([]byte(`{"user_can_merge":true}`))
+		case strings.HasSuffix(h.query, "page=1"):
+			_, _ = w.Write([]byte(`{"statuses":[{"context":"a","status":"success"},{"context":"b","status":"success"}]}`))
+		case strings.HasSuffix(h.query, "page=2"):
+			_, _ = w.Write([]byte(`{"statuses":[{"context":"b","status":"success"}]}`)) // "late" failed and went first
+		case strings.HasSuffix(h.path, "/status"):
+			_, _ = w.Write([]byte(`{"statuses":null}`))
+		default:
+			_, _ = w.Write([]byte(giteaPRJSON("", "")))
+		}
+	})
+	w := postMerge(t, s, mergeJSON("gitea", "git.example/o/r#7", giteaPRPage, mergeSHA, "merge"))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "does not say now") {
+		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+	for _, h := range hits() {
+		if h.method != "GET" {
+			t.Errorf("sent %+v", h)
+		}
+	}
+}
+
+// Counting the commits a branch is behind can stall on its own: the item and the comment stay.
+func TestGitLabDetailDoesNotWaitForAStalledCommitCount(t *testing.T) {
+	old := forgeGateTimeout
+	t.Cleanup(func() { forgeGateTimeout = old })
+	forgeGateTimeout = 200 * time.Millisecond
+	release := make(chan struct{})
+	forgeServer(t, "gitlab", "git.example", "https://git.example", "", func(w http.ResponseWriter, h forgeHit) {
+		switch {
+		case h.path == gitlabMRPath && h.query != "":
+			<-release
+		case h.path == gitlabMRPath:
+			_, _ = w.Write([]byte(gitlabMRJSON("")))
+		case h.path == "/api/projects/g%2Fp":
+			_, _ = w.Write([]byte(`{"merge_method":"ff"}`))
+		default:
+			_, _ = w.Write([]byte(gitlabScopeYes))
+		}
+	})
+	began := time.Now()
+	code, out, raw := postForgeDetail(t, `{"provider":"gitlab","key":"git.example/g/p!7"}`)
+	waited := time.Since(began)
+	close(release)
+	if code != http.StatusOK || out.Title != "t" || !out.CanComment || out.MergeableState != "behind" || waited > 2*time.Second {
+		t.Fatalf("after %v: %d %s", waited, code, raw)
 	}
 }
 
@@ -362,9 +421,9 @@ func TestGiteaMergeSendsNothingOnAHeadThatTurnedRed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := memberorigintest.Install(t)
 	for checks, want := range map[string]string{
-		`{"statuses":[{"status":"failure"}]}`: "no longer all green",
-		`{"statuses":[{"status":"pending"}]}`: "no longer all green",
-		`{}`:                                  "does not say now",
+		`{"statuses":[{"context":"c1","status":"failure"}]}`: "no longer all green",
+		`{"statuses":[{"context":"c1","status":"pending"}]}`: "no longer all green",
+		`{}`: "does not say now",
 	} {
 		sent := forgeMergeServer(t, "gitea", giteaPRJSON("", ""), 200, "", checks)
 		w := postMerge(t, s, mergeJSON("gitea", "git.example/o/r#7", giteaPRPage, mergeSHA, "merge"))
@@ -437,6 +496,7 @@ func TestForgeMergeOutcomes(t *testing.T) {
 		{"gitlab", 200, `{"state":"opened"}`, 202, "merge_pending", false},
 		{"gitlab", 200, `<html>`, 202, "merge_pending", false},
 		{"gitea", 201, "", 202, "merge_pending", false}, // a merge queue took it
+		{"gitea", 202, "", 202, "merge_pending", false},
 		{"gitea", 200, `<html>secret echo</html>`, 202, "merge_pending", false},
 	} {
 		key, page, item := "git.example/g/p!7", gitlabMRPage, gitlabMRJSON("")

@@ -1063,6 +1063,7 @@ describe("forgeMergeAnswer", () => {
     for (const [status, res] of [
       [502, err("merge_unknown")], [502, err("agent_unreachable")], [504, { error: "gateway timeout" }], [503, null],
       [200, null], [200, {}], [200, "ok"], [502, { merged: true }],
+      [409, { merged: true }], [409, err("merge_pending")],
     ] as const) {
       expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
     }
