@@ -128,6 +128,10 @@ The category's agent, model, and effort act as **defaults** that individual memo
 - **Continuations**: Follow-ups (`continuation: true`) inherit the parent memo's recipe unless specifying their own override.
 - **Approval and badges**: Overrides appear on approval cards, memo rows, and run history (`opus · high`). Session edits to overrides send approved memos back to **Waits for approval**; user edits re-record approval.
 - **Unlaunchable recipes**: If a category change invalidates a memo's recipe (such as an incompatible route), the memo returns to **Waits for approval** with `the agent, model or effort set on this memo cannot start a run`. Fix or clear it (use `update_memo` or the API for `route`) and re-approve.
+- **Runs the Agent refuses**: When the workspace's Agent refuses to start a run because of the memo's agent, model or route (for example `opus` under `codex`), the run is marked **Not sent** with the Agent's reason.
+  - **First refusal**: The memos return to **Waiting to run** and are tried once more after the usual wait, since the Agent's model list may not have been complete yet.
+  - **Refused again**: When the retry is refused for the same reason, with the same agent, model and route and no new approval or run in between, the memo returns to **Waits for approval** with `the Agent refused to start a run for this memo (<code>: <message>)`. Fix the memo's agent or model, or the category's settings, and re-approve.
+  - **Waiting**: A run that sent all of its memos back for approval adds no wait: the category's next memo runs as its other conditions (runs per day, free slots) allow. A run that returned any memo for a retry gets the usual wait.
 
 ### Make a memo wait for another
 
@@ -313,7 +317,7 @@ Run states:
 | Stopped | Session was archived or deleted while open. |
 | Ended by you | Ended manually via "**End**" ([End a run yourself](#end-a-run-yourself)). |
 | Needs a look | Session launch confirmation failed (memos also marked **Needs a look**). |
-| Not sent | Session failed to start; memos returned to **Waiting to run**. |
+| Not sent | Session failed to start; memos returned to **Waiting to run**. When the Agent refused the run because of its agent, model or route, the run shows the Agent's reason; refused again on the retry, its memos return to **Waits for approval** instead. |
 
 Memo states in the category list (**Starting** memos cannot be edited):
 
@@ -457,7 +461,7 @@ When waiting memos do not start, check the status line below the category header
 | `Every waiting memo (<n>) waits for its start time.`<br>`Every waiting memo (<n>) waits for its start time. The next may run at <time>.` | Held until "**Do not run before**"; clear the timestamp to run sooner ([Run a memo no earlier than a given time](#run-a-memo-no-earlier-than-a-given-time)). |
 | `A memo was just added. Runs start once nothing new has come in for a minute.`<br>`A memo was just added. Runs start once nothing new has come in for a minute, at <time>.` | Debouncing for 1 minute without new memo additions. |
 | `The number of runs allowed per day has been reached, so nothing starts by itself.`<br>`The number of runs allowed per day has been reached. The next run can start at <time>.` | Reached "**Runs per day**" in the past 24 hours; wait or raise the limit ("**Run now**" still works). |
-| `The last run could not be sent, so auto-run is waiting a while before it tries again.`<br>`The last run could not be sent, so auto-run is waiting until <time> before it tries again.` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. |
+| `The last run could not be sent, so auto-run is waiting a while before it tries again.`<br>`The last run could not be sent, so auto-run is waiting until <time> before it tries again.` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. A run that sent all of its memos back for approval after a repeated refusal does not cause this wait. |
 | `A session is waiting for the <agent> usage limit to lift, so no new run starts.` | Another run on the same agent awaits a usage-limit reset. |
 | `This category is already running as many memos at once as it may. The next one starts when a run finishes.` | Reached "**Sessions at the same time**"; wait or raise up to 6. |
 | `Your limit is <N> open auto-runs across all categories. New runs can start when the open count drops below it.` | Reached your global concurrent auto-run cap; wait for an open run to finish. |

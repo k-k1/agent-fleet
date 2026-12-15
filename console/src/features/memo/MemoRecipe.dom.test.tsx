@@ -198,6 +198,24 @@ describe("a note with its own run recipe", () => {
     expect(row.querySelector(".memo-after-held")?.textContent).not.toContain(t("memo.after_r_failed"));
   });
 
+  it("words create_refused with the Agent's reason on the row and the approval card (#6335)", async () => {
+    const heldReason = { after: "", reason: "create_refused", code: "bad_model", message: "unknown model opus for codex" };
+    const why = t("memo.held_create_refused", { why: "bad_model: unknown model opus for codex" });
+    servedMemos = [aMemo({ id: "a", body: "refused job", state: "held", model: "opus", heldReason })];
+    await renderSection();
+    const row = rowOf("refused job");
+    expect(row.querySelector(".memo-after-held")?.textContent).toBe(why);
+    const m = aMemo({ id: "b", body: "refused job", state: "held", provenance: "workspace", producer: "s1", model: "opus", heldReason });
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <MemoReleaseCard card={{ key: "k", provenance: "workspace", producer: "s1", items: [m] } as never} busy={false} changedIds={new Set()} edited={new Set()} awaiting={new Set()} onRelease={() => {}} onConfirm={() => {}} />
+        </ToastProvider>,
+      );
+    });
+    expect(document.body.textContent).toContain(why);
+  });
+
   it("shows the recipe on the approval card, with the held reason", async () => {
     const m = aMemo({ id: "a", body: "bad job", state: "held", provenance: "workspace", producer: "s1", agentKind: "codex", model: "gpt-x", heldReason: { after: "", reason: "recipe_invalid" } });
     await act(async () => {

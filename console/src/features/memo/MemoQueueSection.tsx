@@ -74,7 +74,7 @@ import { useSessionsStore } from "../sessions/store.ts";
 import type { MemoDelivery } from "../../types/memo.ts";
 import { canReturnRun, readDeliveries } from "./queues.ts";
 import { MemoAfterPicker, type AfterOption } from "./MemoAfterPicker.tsx";
-import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, afterItemWords, deferredUntil, scheduledUntil, fmtStartAfter, startAfterFromInput, startAfterInputValue, hasRecipe, isStaleRelease, isSuperseded, memoOriginWords, memoStateWords, pendingCount, readMemoQueues, releaseCards, releasedByTidy, staleIdsOf, tidyMarks } from "./queues.ts";
+import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, heldRecipeParams, afterItemWords, deferredUntil, scheduledUntil, fmtStartAfter, startAfterFromInput, startAfterInputValue, hasRecipe, isStaleRelease, isSuperseded, memoOriginWords, memoStateWords, pendingCount, readMemoQueues, releaseCards, releasedByTidy, staleIdsOf, tidyMarks } from "./queues.ts";
 import { MemoTidyModal } from "./MemoTidyModal.tsx";
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { MemoImageThumb } from "./MemoImageThumb.tsx";
@@ -2452,7 +2452,7 @@ function MemoRow(props: MemoRowProps) {
           <div className="memo-after-held">{tr("memo.continuation_held", { why: tr(continuationHeldKey(m.heldReason?.reason)!) })}</div>
         )}
         {m.state === "held" && heldRecipeKey(m.heldReason?.reason) && (
-          <div className="memo-after-held">{tr(heldRecipeKey(m.heldReason?.reason)!)}</div>
+          <div className="memo-after-held">{tr(heldRecipeKey(m.heldReason?.reason)!, heldRecipeParams(m.heldReason))}</div>
         )}
         {m.state === "held" && m.heldReason && m.heldReason.reason !== "deferred" && !continuationHeldKey(m.heldReason.reason) && !heldRecipeKey(m.heldReason.reason) && (
           <div className="memo-after-held">
