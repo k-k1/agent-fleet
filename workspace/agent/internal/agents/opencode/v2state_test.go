@@ -827,7 +827,9 @@ func TestV2HungDaemonCostsOneTimeoutNotOnePerSlot(t *testing.T) {
 		inner.ServeHTTP(w, r)
 	})
 	pt, pd := v2StateTimeout, v2DownFor
-	v2StateTimeout, v2DownFor = 80*time.Millisecond, time.Minute
+	// Generous on purpose: the timeout also covers the session lookup that precedes /active, and a
+	// stall longer than it on a loaded runner would mark the daemon down before /active is reached.
+	v2StateTimeout, v2DownFor = 500*time.Millisecond, time.Minute
 	t.Cleanup(func() { v2StateTimeout, v2DownFor = pt, pd })
 	m := v2Meta(t, "ses_a")
 	// Count requests instead of elapsed time: the first read pays the timeout and marks the daemon
