@@ -226,7 +226,6 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.link_pr_feedback": "With “Tell sessions about their PR's feedback” on, a session working on a pull request can be sent its failed checks and change requests, which starts a stopped session. Choose reviewing or watching to avoid that.",
   "wi.link_confirm": "Link",
   "wi.link_full": "The link was not added: the session already holds as many links as it can.",
-  "wi.link_other_server": "The link was not added: the session is still linked to an item with the same name on the server connected at this address before. Remove that link first.",
   "wi.unlink": "Remove",
   "wi.unlink_hint": "Remove this session's link to the item",
   "wi.unlink_title": "Remove the link?",

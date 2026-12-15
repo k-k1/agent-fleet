@@ -1650,7 +1650,7 @@
       "name": "get_session_usage"
     },
     "link_work_item#1": {
-      "description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. Call it when you start working on, reviewing or watching an item you were not launched for. branch_name with an item and the PR of your branch are linked for you. remove: true unlinks. A GitLab or Gitea / Forgejo item's url is built from its connection; any url you pass for one is ignored, except with remove: true, where an item page on another server than the link's refuses the removal.",
+      "description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. Call it when you start working on, reviewing or watching an item you were not launched for. branch_name with an item and the PR of your branch are linked for you. remove: true unlinks. A GitLab or Gitea / Forgejo item's url is built from its connection; a url you pass for one only says which server you mean: when it is the item's page on another server of that host, the call is refused. The full key without a url removes whichever link you hold under it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -1144,22 +1144,12 @@ export interface LinkChoice {
   linked: boolean;
 }
 
-/** Whether a link with the item's key is known to name another server's item: one made under the
- * host's previous connection. The session does not hold this item, and linking it replaces that
- * link. */
-export function linkElsewhere(l: Pick<SessionWorkLink, "key" | "url">, item: Pick<WorkItem, "provider" | "key" | "url">): boolean {
-  const base = forgePageBase(item.provider, item.key, item.url);
-  const held = forgePageBase(item.provider, l.key, l.url || "");
-  return !!base && !!held && base !== held;
-}
-
 /** Every listed session as a link target, running ones first, then the newest. */
 export function linkChoices<S extends Pick<Session, "name" | "links" | "alive" | "createdAt">>(
   sessions: S[],
   provider: string,
   key: string,
   label: (s: S) => string,
-  url = "",
 ): LinkChoice[] {
   return [...sessions]
     .sort((a, b) => Number(!!b.alive) - Number(!!a.alive) || (b.createdAt || "").localeCompare(a.createdAt || ""))
@@ -1167,6 +1157,6 @@ export function linkChoices<S extends Pick<Session, "name" | "links" | "alive" |
       name: s.name,
       label: label(s),
       alive: !!s.alive,
-      linked: (s.links || []).some((l) => sameWorkItem(l, provider, key) && !linkElsewhere(l, { provider, key, url })),
+      linked: (s.links || []).some((l) => sameWorkItem(l, provider, key)),
     }));
 }

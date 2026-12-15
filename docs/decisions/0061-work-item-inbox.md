@@ -902,7 +902,10 @@ the server connected at `/team-b` later. The link's page tells them apart, since
 - **Linking replaces the other server's link instead of adding a second one.** A session holds one link per key everywhere,
   down to the primary key of the Control Plane's mirror, and no connection reads the old item any more. Where it is the same server
   under a new path, replacing is also the right correction.
-- **A removal that names a server removes only that server's link.** A bare number means the origin's repository under the connection
-  it matched, and the Console sends the page it shows. Otherwise the answer is 409 `other_server`. The full key with no page still
+- **Everything in a request that names a server must name the same one.** A bare number means the origin's repository under the
+  connection it matched, a page its own base, and an addition the connection its page is built from. When they differ, or a removal
+  finds the link to be another server's, the answer is 409 `other_server` and nothing changes. The full key with no page still
   removes whatever the session holds under it, so an old link can always be dropped.
+- **The Console still does not offer a session that holds the key on another server.** An older Agent would keep the old link and
+  raise its role, and the Console cannot tell which Agent it talks to before the write.
 - **A link whose page says nothing counts as the key's.**
