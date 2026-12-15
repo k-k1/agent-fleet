@@ -586,7 +586,6 @@ func TestCreateRefusedKindLeavesNoLedgerEntry(t *testing.T) {
 // refusal on disk: a handoff's, whatever it was refused for, and a queue's for another reason.
 func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
 	p := newCreateProbe(t)
-	codexModelsFn = func() []agents.ModelChoice { return []agents.ModelChoice{{ID: "gpt-x"}} }
 	usePolicy(t, noSubscriptions)
 	setAnthropicKey(t, "sk-ant-api03-test")
 	writeCreatePrefs(t, map[string]any{
@@ -612,9 +611,12 @@ func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
 		handoff bool
 		code    string
 		recipe  string // "" keeps nothing
+		catalog string // codex's one model, "gpt-x" when empty
 	}{
 		{name: "bad_model", set: map[string]any{"kind": "codex", "model": "opus", "effort": "high"}, code: "bad_model",
 			recipe: `"kind":"codex","model":"opus","effort":"high","route":""`},
+		{name: "a message longer than what is kept of it", set: map[string]any{"kind": "codex", "model": "opus"}, code: "bad_model",
+			recipe: `"kind":"codex","model":"opus","effort":"","route":""`, catalog: "gpt-" + strings.Repeat("y", 200<<10)},
 		{name: "refused after the default route was filled in", set: map[string]any{"model": "opus"}, code: "model_hidden",
 			recipe: `"kind":"claude","model":"opus","effort":"","route":""`},
 		{name: "not about the recipe", set: map[string]any{"model": "haiku", "dir": filepath.Join(p.home, "absent")}, code: "bad_dir"},
@@ -631,8 +633,16 @@ func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
 			for k, v := range tc.set {
 				body[k] = v
 			}
+			catalog := tc.catalog
+			if catalog == "" {
+				catalog = "gpt-x"
+			}
+			codexModelsFn = func() []agents.ModelChoice { return []agents.ModelChoice{{ID: catalog}} }
 			reserveDurable(p, key)
 			rec := p.post(body, "")
+			if len(rec.Body.String()) < len(tc.catalog) {
+				t.Fatalf("the answer is %d bytes: it does not list the long id", rec.Body.Len())
+			}
 			var sent struct {
 				Error struct{ Code, Message string } `json:"error"`
 			}
@@ -642,7 +652,7 @@ func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
 			}
 			want := notCreated + "}"
 			if tc.recipe != "" {
-				msg, _ := json.Marshal(sent.Error.Message)
+				msg, _ := json.Marshal(clipRunes(sent.Error.Message, refusedCreateMessageMax))
 				want = notCreated + `,"refused":{"status":400,"code":"` + tc.code + `","message":` + string(msg) + `,` + tc.recipe + `}}`
 			}
 			for _, when := range []string{"same process", "after a restart"} {

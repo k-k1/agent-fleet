@@ -1111,9 +1111,11 @@ type createOutcomeWriter struct {
 	refusal bytes.Buffer
 }
 
-// refusedCreateBodyMax bounds the refusal body the outcome writer holds in memory. A longer one is
-// cut, does not parse, and is recorded as a refusal without its answer.
-const refusedCreateBodyMax = 64 << 10
+// refusedCreateBodyMax bounds the refusal body the outcome writer holds in memory. It is what the
+// Control Plane reads of a create's answer (memoQueueRunner.create), so a refusal it could read there
+// is kept here too: a bad_model message lists catalogue ids, whose length nothing bounds. A longer
+// body is cut, does not parse, and is recorded as a refusal without its answer.
+const refusedCreateBodyMax = 1 << 20
 
 func (c *createOutcomeWriter) WriteHeader(status int) {
 	if !c.wrote {
