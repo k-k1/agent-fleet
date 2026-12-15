@@ -226,3 +226,56 @@ func TestReconcileHoldsTheGateThroughResume(t *testing.T) {
 	}
 	x.Unlock()
 }
+
+// Resume runs while the session's folder is reserved, and the reservation is given back whatever
+// comes of it; a session whose folder is being deleted is left stopped, unclaimed, with its
+// lifecycle gate free, and does not keep the others from being resumed.
+func TestReconcileReservesTheFolderAroundResume(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	l, _ := newLife[*fakeHandle](t)
+	for _, name := range []string{"deleting", "fails", "plain", "unclaimed"} {
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	}
+	events := map[string][]string{}
+	log := func(name, e string) { events[name] = append(events[name], e) }
+	prev := ReserveLaunch
+	t.Cleanup(func() { ReserveLaunch = prev })
+	ReserveLaunch = func(m session.Meta) (func(), error) {
+		if m.Name == "deleting" {
+			log(m.Name, "refused")
+			return nil, errors.New("being deleted")
+		}
+		log(m.Name, "reserve")
+		return func() { log(m.Name, "release") }, nil
+	}
+	l.Claim = func(name string) (func(), bool) {
+		log(name, "claim")
+		return func() {}, name != "unclaimed"
+	}
+	l.Resume = func(m session.Meta) error {
+		log(m.Name, "resume")
+		if m.Name == "fails" {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	l.Reconcile("daemon death")
+	for name, want := range map[string][]string{
+		"deleting":  {"refused"},
+		"fails":     {"reserve", "claim", "resume", "release"},
+		"plain":     {"reserve", "claim", "resume", "release"},
+		"unclaimed": {"reserve", "claim", "release"},
+	} {
+		if !slices.Equal(events[name], want) {
+			t.Errorf("%s: %v, want %v", name, events[name], want)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		x, err := lifegate.Lock(ctx, name)
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: the lifecycle gate was not released: %v", name, err)
+		}
+		x.Unlock()
+	}
+}

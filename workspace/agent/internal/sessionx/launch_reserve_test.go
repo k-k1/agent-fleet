@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -816,4 +818,69 @@ func TestManagedInputToASessionDeletedMeanwhileIsRefused(t *testing.T) {
 	if resumed {
 		t.Fatal("a session deleted after the request read it reached the driver")
 	}
+}
+
+// deadHandle is a Managed handle whose runtime died.
+type deadHandle struct{}
+
+func (deadHandle) Alive() bool      { return false }
+func (deadHandle) Busy() bool       { return false }
+func (deadHandle) HoldsEntry() bool { return false }
+func (deadHandle) Abort()           {}
+
+// The reconcile after a runtime death starts sessions outside resumeManagedAs (#5316). It meets a
+// delete of the folder that decided while the runtime was down, a delete that decides while it
+// starts the session is refused, and a session a delete settled since it was read is not started.
+func TestManagedReconcileHoldsTheFolderAndMeetsTheDelete(t *testing.T) {
+	home := writebackEnv(t)
+	dir := filepath.Join(home, "app")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One runs in the folder, the other at home with its cwd inside it.
+	for _, m := range []session.Meta{{Name: "recon01", Dir: dir}, {Name: "recon02", Dir: home, Subdir: "app/sub"}} {
+		m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+		session.WriteMeta(m)
+	}
+	var mu sync.Mutex
+	handles := map[string]deadHandle{"recon01": {}, "recon02": {}}
+	resumed := 0
+	var onResume func()
+	l := &managed.Lifecycle[deadHandle]{Kind: session.KindCodex, Name: "codex", Mu: &mu, Handles: &handles,
+		Resume: func(session.Meta) error { resumed++; onResume(); return nil }}
+
+	onResume = func() {}
+	end, ok, why := gitx.BeginDelete(dir, "")
+	if !ok {
+		t.Fatal(why)
+	}
+	l.Reconcile("daemon death")
+	end()
+	if resumed != 0 {
+		t.Fatalf("the reconcile resumed %d session(s) in a folder being deleted", resumed)
+	}
+
+	onResume = func() {
+		end, out, why := gitx.MarkAgainstLaunches(dir, "", gitx.LaunchEpoch(), nil)
+		if out != gitx.MarkLaunching {
+			t.Errorf("a delete deciding during the reconcile's resume = %v (%s), want MarkLaunching", out, why)
+		}
+		if end != nil {
+			end()
+		}
+	}
+	l.Reconcile("daemon death")
+	if resumed != 2 {
+		t.Fatalf("resumed %d session(s) once the delete had ended, want 2", resumed)
+	}
+	if gitx.LaunchingUnder(dir) {
+		t.Fatal("the reconcile left its reservation behind")
+	}
+
+	m, _ := session.ReadMeta("recon01")
+	settled := m
+	settled.Archived = true
+	session.WriteMeta(settled)
+	_, err := managed.ReserveLaunch(m)
+	wantDeleteRefusal(t, "reconcile of a session settled since it was read", err)
 }

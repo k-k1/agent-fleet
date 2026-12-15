@@ -155,6 +155,12 @@ func (l *Lifecycle[H]) Shutdown() {
 // and the member's resume click retries it.
 var reconcileGateWait = 30 * time.Second
 
+// ReserveLaunch is the seam package sessionx fills with its launch reservation: it holds the
+// folder m runs in against a working-copy or space delete until release, or refuses with the
+// reason when a delete of it is in flight or has settled m. The default, with no sessionx linked
+// in (a kind's own tests), reserves nothing.
+var ReserveLaunch = func(m session.Meta) (release func(), err error) { return func() {}, nil }
+
 // Reconcile reattaches the kind's managed sessions after an Agent boot or a runtime death. It
 // covers every managed meta of the kind that is not archived and not deliberately stopped. On
 // failure the session stays stopped and the member's resume click retries it.
@@ -163,44 +169,55 @@ var reconcileGateWait = 30 * time.Second
 // is judged again inside it: a stopped-only archive decides "not running" under the gate held
 // exclusively, so a reconcile working from the list read before the archive's mark must not
 // bring the shelved session back to life.
+//
+// Resume also runs under a reservation of the session's folder (ReserveLaunch): a delete that
+// decides while the runtime is down sees no running session, so without it the delete could move
+// the folder away from under the session this brings back.
 func (l *Lifecycle[H]) Reconcile(reason string) {
 	for _, m := range session.ListMetas() {
-		if !l.reconcilable(m) {
-			continue
+		if l.reconcilable(m) {
+			l.reconcileOne(m.Name, reason)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), reconcileGateWait)
-		lease, err := lifegate.Enter(ctx, m.Name)
-		cancel()
-		if err != nil {
-			log.Printf("%s managed: reconcile %s (%s): not resumed: %v", l.Name, m.Name, reason, err)
-			continue
-		}
-		cur, ok := session.ReadMeta(m.Name)
-		if !ok || !l.reconcilable(cur) {
-			lease.Release()
-			continue
-		}
-		release := func() {}
-		if l.Claim != nil {
-			r, ok := l.Claim(cur.Name)
-			if !ok {
-				lease.Release()
-				continue
-			}
-			release = r
-		}
-		if err := l.Resume(cur); err != nil {
-			if l.LogReconcile != nil {
-				l.LogReconcile(cur, reason, err)
-			} else {
-				log.Printf("%s managed: reconcile %s (%s): %v", l.Name, cur.Name, reason, err)
-			}
-		}
-		release()
-		lease.Release()
 	}
 	if l.AfterReconcile != nil {
 		l.AfterReconcile(reason)
+	}
+}
+
+// reconcileOne is Reconcile for one session. The order is the one every Managed start takes:
+// lifecycle gate, folder reservation, claim.
+func (l *Lifecycle[H]) reconcileOne(name, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileGateWait)
+	lease, err := lifegate.Enter(ctx, name)
+	cancel()
+	if err != nil {
+		log.Printf("%s managed: reconcile %s (%s): not resumed: %v", l.Name, name, reason, err)
+		return
+	}
+	defer lease.Release()
+	cur, ok := session.ReadMeta(name)
+	if !ok || !l.reconcilable(cur) {
+		return
+	}
+	releaseLaunch, err := ReserveLaunch(cur)
+	if err != nil {
+		log.Printf("%s managed: reconcile %s (%s): not resumed: %v", l.Name, name, reason, err)
+		return
+	}
+	defer releaseLaunch()
+	if l.Claim != nil {
+		releaseClaim, ok := l.Claim(name)
+		if !ok {
+			return
+		}
+		defer releaseClaim()
+	}
+	if err := l.Resume(cur); err != nil {
+		if l.LogReconcile != nil {
+			l.LogReconcile(cur, reason, err)
+		} else {
+			log.Printf("%s managed: reconcile %s (%s): %v", l.Name, name, reason, err)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -70,6 +71,18 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 	held := release
 	var once sync.Once
 	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
+}
+
+// A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not
+// resumeManagedAs, so it takes its reservation through this seam.
+func init() {
+	managed.ReserveLaunch = func(m session.Meta) (func(), error) {
+		release, ref := reserveLaunch(m, &m)
+		if ref != nil {
+			return nil, &StartRefusalError{ref}
+		}
+		return release, nil
+	}
 }
 
 // settledSince reports whether the session snap was read as has been settled by a delete since:

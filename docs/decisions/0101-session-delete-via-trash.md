@@ -126,7 +126,8 @@ launch into a marked folder is refused with 409 `delete_in_progress`; a delete (
 that meets a reservation is refused like one that meets a running session. Under the gate a new session's
 folder must still exist, and the session a launch starts or derives from is judged against the request's first
 read of it, so a start never revives a session a delete settled meanwhile. The Managed runtime's own reconcile
-after a runtime death does not reserve.
+after an Agent boot or a runtime death calls the kind's Resume itself; since 2026-12-16 (#5316) it takes the same
+reservation, and leaves a session whose folder is being deleted stopped.
 
 *Amended 2026-11-27 (#5122 part 2): one rule for which sessions live in the folder, and reads that
 cannot fail silently.* The guards, the names the mark records, the shell sessions trashed, the tombstone's shelf
