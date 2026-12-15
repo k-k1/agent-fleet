@@ -47,12 +47,18 @@ func ForgeOriginSite(origin string) (kind, host, repo, base string, err error) {
 }
 
 func forgeOriginMatch(origin string) (site forgeSite, hostport, path string, err error) {
+	return forgeOriginMatchIn(origin, forgeSiteOrErr)
+}
+
+// forgeOriginMatchIn is forgeOriginMatch against the connections lookup answers, for a caller
+// that holds its own snapshot of the store.
+func forgeOriginMatchIn(origin string, lookup func(hostport string) (forgeSite, error)) (site forgeSite, hostport, path string, err error) {
 	u, perr := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
 	if perr != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
 		return forgeSite{}, "", "", nil
 	}
 	hostport = strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
-	site, err = forgeSiteOrErr(hostport)
+	site, err = lookup(hostport)
 	if err != nil || site.kind == "" {
 		return forgeSite{}, "", "", err
 	}

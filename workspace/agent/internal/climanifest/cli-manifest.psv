@@ -62,6 +62,8 @@ rtk|RTK_VERSION|github|rtk-ai/rtk|-|-|-|-|-|-|-
 confluence|CONFLUENCE_CLI_VERSION|npm|confluence-cli|-|-|-|-|-|-|pr-gated,major-manual
 gh|GH_VERSION|github|cli/cli|-|-|-|-|-|-|pr-gated,major-manual
 bkt|BKT_VERSION|github|avivsinai/bitbucket-cli|-|-|-|-|-|-|pr-gated,major-manual
+glab|GLAB_VERSION|gittags|https://gitlab.com/gitlab-org/cli.git v*|-|-|-|-|-|-|-
+tea|TEA_VERSION|gittags|https://gitea.com/gitea/tea.git v*|-|-|-|-|-|-|-
 jira|JIRA_CLI_VERSION|github|ankitpokhrel/jira-cli|-|-|-|-|-|-|-
 gitleaks|GITLEAKS_VERSION|github|gitleaks/gitleaks|-|-|-|-|-|-|-
 go|GO_VERSION|godev|https://go.dev/dl/?mode=json|-|-|-|-|-|-|-
