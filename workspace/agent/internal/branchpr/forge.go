@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/bits"
 	"net/http"
 	"net/url"
 	"sort"
@@ -59,11 +58,12 @@ type ForgeSite struct {
 // answers read under another base URL.
 func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 	c := &Cache{
-		Async:   func(f func()) { go f() },
-		entries: map[Key]*entry{},
-		batch:   batchSize,
-		openTTL: forgeOpenTTL,
-		Label:   host,
+		Async:     func(f func()) { go f() },
+		entries:   map[Key]*entry{},
+		batch:     batchSize,
+		openTTL:   forgeOpenTTL,
+		Label:     host,
+		keepFront: coinFlip,
 	}
 	// The cache's token is only a "connected" marker here: the credential stays inside
 	// ForgeSite.Authorize.
@@ -74,7 +74,8 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		}
 		return s.Kind, nil
 	}
-	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, order: map[string]followOrder{}}
+	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{},
+		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
 }
@@ -87,15 +88,10 @@ type forge struct {
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
 	// head and merge base it said it for, and when. See giteaConflict.
 	unmergeable map[string]unmergeableSeen
-	// order is the order each Gitea PR, "repo#N", that a hold cut short reads its reviews and
-	// statuses in. See giteaFollowUps.
-	order map[string]followOrder
-}
-
-type followOrder struct {
-	statusesFirst bool
-	// cuts counts the refreshes that cut the one read first. See giteaFollowUps.
-	cuts uint
+	// statusesFirst names the Gitea PRs, "repo#N", whose statuses are read before their reviews.
+	// See giteaFollowUps.
+	statusesFirst map[string]bool
+	keepFront     func() bool // Cache.keepFront
 }
 
 type unmergeableSeen struct {
@@ -133,7 +129,9 @@ func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, m
 			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done, failed: r.failed, cut: r.cut, keep: r.keepOrder}
 		}
 	}
-	r.keepOrder() // nothing held: the PRs read here were read whole, so their order starts over
+	if ctx.Value(byRefresh{}) != nil {
+		r.keepOrder() // nothing held: the PRs read here were read whole, so their order starts over
+	}
 	return r.out, r.failed, 0, nil
 }
 
@@ -156,10 +154,9 @@ type forgeRun struct {
 	ok, lost int
 	// cut names the answered keys whose follow-up reads lost a call to the hold.
 	cut map[Key]bool
-	// order is this run's changes to forge.order. A held run's are applied by keepOrder, and only
-	// when a refresh stores it: a watch's read that a hold fails stores nothing, and must not undo
-	// what the refresh learned.
-	order map[string]followOrder
+	// order is this run's changes to forge.statusesFirst, applied by keepOrder for a refresh only:
+	// a watch's read runs beside it, and must not undo what the refresh learned.
+	order map[string]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -799,9 +796,8 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 
 // giteaFollowUps reads an open PR's reviews and statuses. A limit may leave room for only one of
 // the two however early the PR is read, so a refresh that a hold cuts sets which goes first next
-// time: the other one, once the first was read whole. A first one that was cut either keeps the
-// front, for a wider window, or yields, so that one too big for any window does not hide the
-// other. Which, is read off the Thue–Morse sequence, as for a key at the head (entry.headCuts).
+// time: the other one, once the first was read whole; and for a first one that was itself cut, by
+// Cache.keepFront.
 func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	reviews := func() {
 		pr.ReviewDecision, pr.ChangesRequested, pr.ReviewUnread = r.giteaReviews(repo, p.Number)
@@ -815,31 +811,28 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 	}
 	id := repo + "#" + strconv.Itoa(p.Number)
 	r.f.mu.Lock()
-	o := r.f.order[id]
+	swapped := r.f.statusesFirst[id]
 	r.f.mu.Unlock()
 	first, second := reviews, statuses
-	if o.statusesFirst {
+	if swapped {
 		first, second = statuses, reviews
 	}
 	ok, lost := r.ok, r.lost
 	first()
 	firstCut := r.lost > lost
 	second()
-	next := followOrder{statusesFirst: !o.statusesFirst, cuts: o.cuts}
+	next := !swapped
 	switch {
 	case r.lost == lost:
-		next = followOrder{} // read whole
+		next = false // read whole
 	case !firstCut:
 	case r.ok == ok:
 		return // the window never reached this PR
-	default:
-		next.cuts++
-		if bits.OnesCount(o.cuts)%2 == 0 {
-			next.statusesFirst = o.statusesFirst
-		}
+	case r.f.keepFront():
+		next = swapped
 	}
 	if r.order == nil {
-		r.order = map[string]followOrder{}
+		r.order = map[string]bool{}
 	}
 	r.order[id] = next
 }
@@ -848,11 +841,11 @@ func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
 func (r *forgeRun) keepOrder() {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
-	for id, o := range r.order {
-		if o == (followOrder{}) {
-			delete(r.f.order, id)
+	for id, swapped := range r.order {
+		if swapped {
+			r.f.statusesFirst[id] = true
 		} else {
-			r.f.order[id] = o
+			delete(r.f.statusesFirst, id)
 		}
 	}
 }

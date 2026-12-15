@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/bits"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strconv"
@@ -197,14 +197,9 @@ type entry struct {
 	// hold cut its follow-up reads (jobs, statuses, reviews), so it goes ahead of the keys read
 	// whole. Behind the head, it is set just before that refresh, which leaves the keys the
 	// refresh never reached in front, and kept while the key goes on being cut, so that the cut
-	// keys take turns. At the head, see headCuts. Cleared by the next direct read or failure.
+	// keys take turns. At the head, see Cache.keepFront. Cleared by the next direct read or
+	// failure.
 	place time.Time
-	// headCuts counts the refreshes that cut the key at their head, where it had the whole window.
-	// It then either keeps the front, for a wider window, or yields it, so that a key too big for
-	// any window does not stay there. Which, is read off the Thue–Morse sequence: never either
-	// more than twice running, and no period, where a rule with one falls into step with windows
-	// whose sizes repeat and leaves some key unread.
-	headCuts uint
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -255,6 +250,11 @@ type Cache struct {
 	Client   *http.Client
 	// Async runs the refresh. Tests set it to run inline.
 	Async func(func())
+	// keepFront answers, for a key or a follow-up read that was cut although it went first,
+	// whether it goes first once more (a wider window may hold it) or yields (it may fit no
+	// window). Random: any fixed rule falls into step with some repeating sequence of window
+	// sizes, and then something is never read. Tests replace it.
+	keepFront func() bool
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
 	// ctx goes on every request: it carries the deadline of a caller that waits (FetchSince).
@@ -290,6 +290,12 @@ func (c *Cache) watchedRecently(k Key) bool {
 	at, ok := c.watched[k]
 	return ok && time.Since(at) < watchedFor
 }
+
+func coinFlip() bool { return rand.IntN(2) == 0 }
+
+// byRefresh marks a refresh's context: only the refresh, one at a time, moves the follow-up order
+// a forge keeps (forge.go).
+type byRefresh struct{}
 
 // errUnauthorized marks a 401 from the API: the token was rejected.
 var errUnauthorized = errors.New("token rejected")
@@ -435,7 +441,7 @@ func (c *Cache) Holding(now time.Time) bool {
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {
 	// No caller waits on a row refresh: each request is bounded by the HTTP client's own timeout.
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), byRefresh{}, true)
 	var hold time.Duration
 	var why string // what put the hold on, for the log
 	defer func() {
@@ -482,7 +488,7 @@ func (c *Cache) refresh(due []Key) {
 	c.mu.Unlock()
 	due = append([]Key(nil), due...)
 	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
-	// head has the window from its start (entry.headCuts). It is the head of the whole refresh,
+	// head has the window from its start (Cache.keepFront). It is the head of the whole refresh,
 	// not of a batch or a repository, which may start with the window half spent.
 	var head Key
 	if len(due) > 0 {
@@ -526,15 +532,12 @@ func (c *Cache) refresh(due []Key) {
 									place = before
 								}
 								e.place = place
-							default:
-								if bits.OnesCount(e.headCuts)%2 == 1 {
-									// Never zero, so a key never read at all still goes first.
-									if turn.IsZero() {
-										turn = time.Unix(0, 0)
-									}
-									e.place = turn
+							case c.keepFront():
+								// Never zero, so a key never read at all still goes first.
+								if turn.IsZero() {
+									turn = time.Unix(0, 0)
 								}
-								e.headCuts++
+								e.place = turn
 							}
 						}
 					case part.failed[k]:
