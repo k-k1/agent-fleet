@@ -104,3 +104,11 @@ The same reference host and Windows client, with all forwarding refused. Claude 
 It used `session` channels only (`exec` and the `sftp` subsystem), asked for no forwarding, and sent `keepalive@openssh.com` requests. It held 2 concurrent connections with one session each. It installed 312 MB under `~/.claude` (CLI 2.1.345).
 
 Its remote `server` process detaches from sshd (parent PID 1) and outlives the connection. After the app restart, the `server` and the earlier CLI process were still running, and a second CLI process started beside them. Closing the SSH stream therefore does not end external access to the Workspace's compute; revocation and Workspace stop have to find and end these processes, as the access design above requires.
+
+## Evidence (2026-12-15) — a host restart under an open Claude Code Desktop session
+
+The reference container was restarted while the session ran `sleep 180 && echo done` in the background. This stands in for a Workspace stop and start: processes end and the home directory stays. It was not run through a Workspace or the AF relay.
+
+The app reconnected by itself and its remote `server` was running again within about 2 seconds; no CLI process ran until the next message. The conversation files under `~/.claude/projects` were unchanged, and the session resumed and recalled its first request. The background command was gone. The app reported that Claude Code had restarted and lost track of its background tasks, and the output file it checked was empty.
+
+For the preview this means a reconnect arrives without any user action, so it must not be able to start a stopped Workspace; the SSH host key has to persist across restarts; and work in flight is lost while the conversation survives in the home directory.
