@@ -234,6 +234,148 @@ func TestAgentMemoryLintRepoStopsWithItsContext(t *testing.T) {
 	}
 }
 
+// A hook that repoints pre-commit itself while it runs prints the new script's path afterwards:
+// the link is read again after the hook, so that path is scrubbed too.
+func TestAgentMemoryPromoteProposalScrubsARepointedHookLink(t *testing.T) {
+	clone, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(outside, "first-private-layout", "scan.sh")
+	// The new link text goes through a directory link, so what readlink and realpath print differ
+	// and each has to be scrubbed on its own.
+	realDir := filepath.Join(outside, "second-private-layout-real")
+	linkDir := filepath.Join(outside, "second-private-layout-link")
+	second := filepath.Join(linkDir, "scan.sh")
+	link := filepath.Join(clone, ".githooks", "pre-commit")
+	for _, d := range []string{filepath.Dir(first), realDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"before $(realpath \"$0\")\" >&2\nln -sfn '" + strings.ReplaceAll(second, "'", `'\''`) + "' \"$0\"\n" +
+		"echo \"after $(realpath \"$0\") via $(readlink \"$0\")\" >&2\nexit 1\n"
+	if err := os.WriteFile(first, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "scan.sh"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatal(err)
+	}
+	code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
+	if want := "before <hook>\nafter <hook> via <hook>"; code != http.StatusOK || w.Scans.PreCommit.Output != want ||
+		strings.Contains(raw, "private-layout") {
+		t.Errorf("%d %s", code, raw)
+	}
+}
+
+// A path the output bound cuts in the middle does not match as a whole, so its leading directories
+// would stay in the answer; the cut tail is shown as the path's label instead (the cut falls in the
+// part of the clone's path that its throwaway directory shares, and the first label wins).
+func TestAgentMemoryPromoteProposalScrubsAPathCutByTheOutputBound(t *testing.T) {
+	clone, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	// $PWD is the throwaway clone. The filler leaves room for 25 bytes of it and the bound cuts the
+	// rest. git hook run sends the hook's stdout to its own stderr, so the cut is in that stream.
+	fill := agentMemProposeOutputMax - 25
+	promoteSetHook(t, clone, "#!/bin/sh\nhead -c "+strconv.Itoa(fill)+" /dev/zero | tr '\\0' x\nprintf '%s' \"$PWD\"\nexit 1\n")
+	code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
+	out := w.Scans.PreCommit.Output
+	if code != http.StatusOK || strings.Contains(raw, "af-memory-promote") || !strings.HasPrefix(out, "xxxx") ||
+		!strings.HasSuffix(out, "x<clone>") {
+		t.Errorf("%d %.100s ... %.300s", code, out, raw[max(0, len(raw)-300):])
+	}
+}
+
+// Each stream is scrubbed on its own before the two are joined: a stdout cut in the middle of a
+// path is not completed by the first bytes of stderr, and an uncut output keeps what looks like a
+// path's beginning.
+func TestAgentMemoryProposeShowOutputScrubsEachCutTail(t *testing.T) {
+	paths := map[string]string{
+		"clone": "/work/private/repo", "home": "/home/demo", "hooklink": "/home/demo/private-release/scan.sh",
+		"hook": "/opt/hooks/scan", "hook-after": "/opt/hooks/scan-private-release",
+		"hooks": "/work/privé/hooks", "root": "/srv/project",
+	}
+	for _, c := range []struct {
+		name           string
+		stdout, stderr string
+		outCut, errCut bool
+		want           string
+	}{
+		{"stdout cut", "see /work/priv", "/work/private/repo failed", true, false, "see <clone>\n<clone> failed"},
+		{"stderr cut", "ok", "at /srv/proj", false, true, "ok\nat <root>"},
+		{"both cut", "a /work/pri", "b /srv/proj", true, true, "a <clone>\nb <root>"},
+		{"a lone slash stays", "a /", "", true, false, "a /"},
+		{"not cut", "see /work/priv", "", false, false, "see /work/priv"},
+		{"whole path", "see /work/private/repo", "", true, false, "see <clone>"},
+		// A whole parent directory in the cut path is not replaced ahead of the tail.
+		{"parent in the cut path", "", "x /home/demo/private-release/sc", false, true, "x <hook>"},
+		// The bound ended on a newline: the path before it was complete, not cut.
+		{"newline at the bound", "see /work/priv\n", "", true, false, "see /work/priv"},
+		{"newline then a cut", "see /work/priv\n/work/pr", "", true, false, "see /work/priv\n<clone>"},
+		// Cut inside a character of a path.
+		{"in a character", "see /work/priv\xc3", "", true, false, "see <hooks>"},
+		// One hook path begins another: the longer is replaced whole.
+		{"one path begins another", "a /opt/hooks/scan b /opt/hooks/scan-private-release c", "", false, false, "a <hook> b <hook> c"},
+	} {
+		got := agentMemProposeShowOutput(paths, []byte(c.stdout), []byte(c.stderr), c.outCut, c.errCut)
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Directories whose paths overlap are replaced in key order, as they always were; only the hook's
+// own files are replaced longest first.
+func TestAgentMemoryProposeScrubKeepsTheDirectoryOrder(t *testing.T) {
+	// The hook's files keep their key order too; only a path that begins another goes first. The
+	// target "/srv/private/opt/task" is replaced before the link text "/opt/task-tools/..." that
+	// starts inside it, as it always was; and at one start the longer path wins.
+	hook := map[string]string{"hook": "/srv/private/opt/task", "hooklink": "/opt/task-tools/current/pre-commit.sh"}
+	if got := agentMemProposeShowOutput(hook, nil, []byte("/srv/private/opt/task-tools/current/pre-commit.sh"), false, false); got != "<hook>-tools/current/pre-commit.sh" {
+		t.Errorf("files that start apart: %q", got)
+	}
+	same := map[string]string{"hook": "/opt/hooks/scan", "hook-after": "/opt/hooks/scan-v2"}
+	if got := agentMemProposeShowOutput(same, nil, []byte("/opt/hooks/scan-v2 /opt/hooks/scan"), false, false); got != "<hook> <hook>" {
+		t.Errorf("files that start together: %q", got)
+	}
+	// A line end is dropped before whole paths are matched, as it always was.
+	if got := agentMemProposeShowOutput(map[string]string{"hook": "/opt/hooks/scan\n"}, []byte("x /opt/hooks/scan\n"), nil, false, false); got != "x /opt/hooks/scan" {
+		t.Errorf("a candidate with a line end: %q", got)
+	}
+	paths := map[string]string{"hooks": "/srv/team/home", "home": "/home/long-user-name"}
+	got := agentMemProposeShowOutput(paths, nil, []byte("/srv/team/home/long-user-name/check.log"), false, false)
+	if want := "<hooks>/long-user-name/check.log"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// An output that ends exactly at the bound was not cut: what looks like the beginning of a longer
+// path at its end is a whole path (the throwaway directory is the clone's path minus "/repo"), and
+// is not relabelled as a cut one.
+func TestAgentMemoryPromoteProposalOutputExactlyAtTheBoundIsNotCut(t *testing.T) {
+	clone, a, b := promoteRepo(t)
+	promoteSave(t, a, "release-steps", "procedure", "Run scripts/release.sh.", "scripts/release.sh")
+	promoteConfirm(t, "release-steps", 1, a, b)
+	promoteSetHook(t, clone, "#!/bin/sh\ntmp=${PWD%/repo}\nn=$(printf '%s' \"$tmp\" | wc -c)\nhead -c $(( "+strconv.Itoa(agentMemProposeOutputMax)+" - n )) /dev/zero | tr '\\0' x\nprintf '%s' \"$tmp\"\nexit 1\n")
+	code, w, raw := promotePropose(t, agentMemProposeReq{Project: a.Project.ID, Name: "release-steps"})
+	if out := w.Scans.PreCommit.Output; code != http.StatusOK || !strings.HasSuffix(out, "x<tmp>") || strings.Contains(raw, "af-memory-promote") {
+		t.Errorf("%d %.100s ... %.300s", code, out, raw[max(0, len(raw)-300):])
+	}
+}
+
 // pre-commit may be a link to a script outside the hooks directory: the answer names neither the
 // script's path nor the directories above it, also when a link on the way is switched while the
 // hook runs.
