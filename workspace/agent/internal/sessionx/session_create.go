@@ -535,28 +535,41 @@ func (c *createRun) ensureWorktree(parent, base, newBranch, folderSeg string) (s
 // errOriginChanged: the working copy's origin is not the repository of the item the create is for.
 var errOriginChanged = errors.New("the origin is not the work item's repository")
 
-// left is undoWorktree's.
-func writeOriginChanged(w http.ResponseWriter, left string) {
-	httpx.WriteErr(w, http.StatusConflict, "origin_changed",
-		"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again"+left)
+// errOriginRewritten: git reads the item's repository as origin, and tea, which the first prompt of
+// a Gitea / Forgejo item names, another one.
+var errOriginRewritten = errors.New("the origin is the work item's repository only after a rewrite")
+
+// refuseOrigin answers a checkOrigin error, and reports whether err is one. left is undoWorktree's.
+func refuseOrigin(w http.ResponseWriter, err error, left string) bool {
+	switch {
+	case errors.Is(err, errOriginChanged):
+		httpx.WriteErr(w, http.StatusConflict, "origin_changed",
+			"the origin of this working copy cannot be matched to the repository of the work item; check the origin and the connection, then start again"+left)
+	case errors.Is(err, errOriginRewritten):
+		httpx.WriteErr(w, http.StatusConflict, "origin_rewritten",
+			"git reaches the repository of the work item through a url.<base>.insteadOf setting, which tea does not read: it would look the number up elsewhere. Set the URL of origin to that repository itself, then start again"+left)
+	default:
+		return false
+	}
+	return true
 }
 
-// undoWorktree takes back the worktree this create made, and the branch it made with it. It returns
-// what to add to the refusal: "" when nothing is left, else what stays.
+// undoWorktree takes back the worktree this create made. It returns what to add to the refusal: ""
+// when nothing is left, else what stays.
 func (c *createRun) undoWorktree() string {
 	if c.createdWorktree == "" {
 		return ""
 	}
 	c.createdWorktree = ""
+	name := filepath.Base(c.created.Dir)
 	err := c.created.Undo()
 	if err == nil {
-		return ""
-	}
-	name := filepath.Base(c.created.Dir)
-	log.Printf("worktree %s: not taken back after a refused create: %v", name, err)
-	if errors.Is(err, gitx.ErrBranchStays) {
+		if c.created.MadeAt == "" {
+			return ""
+		}
 		return fmt.Sprintf(" (the branch %q made for this launch is still there)", c.created.Branch)
 	}
+	log.Printf("worktree %s: not taken back after a refused create: %v", name, err)
 	return fmt.Sprintf(" (the working copy %q made for this launch is still there: %v)", name, err)
 }
 
@@ -572,10 +585,10 @@ func reviewHeadGone(ref string) string {
 // the parent's: git lets a working copy have settings of its own, and the session and its CLI see
 // the new one's. left is undoWorktree's.
 func (c *createRun) checkNewWorktree(dir string) (left string, err error) {
-	if originHasItem(dir, c.req.WorkItem) {
-		return "", nil
+	if err := checkOrigin(dir, c.req.WorkItem); err != nil {
+		return c.undoWorktree(), err
 	}
-	return c.undoWorktree(), errOriginChanged
+	return "", nil
 }
 
 // bringForward moves a new worktree to tip, origin's commit, when it can. The member's unpushed or
@@ -596,7 +609,7 @@ var (
 	afterOriginFetch = func() {}
 )
 
-// hasForgePage reports whether an item names the server originHasItem compares an origin with.
+// hasForgePage reports whether an item names the server checkOrigin compares an origin with.
 func hasForgePage(in *session.WorkItemRef) bool {
 	wi := cleanWorkItemRef(in)
 	if wi == nil || wi.URL == "" {
@@ -606,25 +619,33 @@ func hasForgePage(in *session.WorkItemRef) bool {
 	return ok
 }
 
-// originHasItem reports whether the origin of the working copy at parent is the repository the page
-// of a GitLab or Gitea / Forgejo item is in. The launch dialog matched the two from a list read
+// checkOrigin compares the origin of the working copy at dir with the repository the page of a GitLab
+// or Gitea / Forgejo item is in. The launch dialog matched the two from a list read
 // earlier, and the origin or the connection can have changed since: the session would then read, and
 // a review fetch, another repository's item of the same number. An item with no page names no
 // server to compare.
-func originHasItem(parent string, in *session.WorkItemRef) bool {
+func checkOrigin(dir string, in *session.WorkItemRef) error {
 	if !hasForgePage(in) {
-		return true
+		return nil
 	}
 	wi := cleanWorkItemRef(in)
 	fk, _ := session.ParseForgeLinkKey(wi.Provider, wi.Key)
 	base, placed := forgeLinkBase(wi.Provider, fk, wi.URL)
-	at := originForge(parent)
+	at := originForge(dir)
 	if !placed || at == nil || at.Kind != wi.Provider || !strings.EqualFold(at.Repo, fk.Repo) {
-		return false
+		return errOriginChanged
 	}
 	u, err := url.Parse(at.Base)
 	here, ok := forgeBasePath(at.Base)
-	return err == nil && ok && forgehost.Canon(u.Host) == fk.Host && sameForgeBase(here, base)
+	if err != nil || !ok || forgehost.Canon(u.Host) != fk.Host || !sameForgeBase(here, base) {
+		return errOriginChanged
+	}
+	if at.Kind == gitx.ForgeGitea {
+		if raw := gitx.OriginForgeAsWritten(dir); raw == nil || raw.Base != at.Base || !strings.EqualFold(raw.Repo, at.Repo) {
+			return errOriginRewritten
+		}
+	}
+	return nil
 }
 
 // resolveWorkingCopy is stage 6: the directory the session will run in — a fresh worktree, a
@@ -699,13 +720,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 		forge := hasForgePage(c.req.WorkItem)
 		still := func() error {
 			afterOriginFetch()
-			if !originHasItem(parent, c.req.WorkItem) {
-				return errOriginChanged
-			}
-			return nil
+			return checkOrigin(parent, c.req.WorkItem)
 		}
-		if !originHasItem(parent, c.req.WorkItem) {
-			writeOriginChanged(c.w, "")
+		if refuseOrigin(c.w, checkOrigin(parent, c.req.WorkItem), "") {
 			return false
 		}
 		if c.req.UseExisting {
@@ -727,7 +744,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 				slug := randSlug()
 				dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 			} else {
-				tip := "" // origin's commit to start at
+				tip, tipOf := "", "" // origin's commit to start at, and the ref it was read from
 				if c.req.BranchFromOrigin {
 					tip, err = gitx.EnsureOriginBranch(parent, base, still)
 				} else {
@@ -735,9 +752,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 					if forge {
 						remote, ref := gitx.UpstreamBranch(parent, base)
 						if !gitx.GitBranchExists(parent, base) { // git makes it from a remote's
-							remote, ref = "origin", base
+							remote, ref = "origin", "refs/heads/"+base
 						}
 						if remote == "origin" {
+							tipOf = ref
 							tip, err = gitx.FetchOriginBranch(parent, ref, still)
 						}
 						if err == nil {
@@ -758,15 +776,23 @@ func (c *createRun) resolveWorkingCopy() bool {
 						if err = gitx.FastForwardToCommit(dir, tip); err != nil {
 							left = c.undoWorktree()
 						}
-					} else if remote, _ := gitx.UpstreamBranch(dir, base); forge && remote == "origin" {
-						bringForward(dir, tip)
+					} else if remote, ref := gitx.UpstreamBranch(dir, base); forge && remote == "origin" {
+						// Like the origin, the upstream can be another one here than in the parent.
+						if ref != tipOf {
+							tip, err = gitx.FetchOriginBranch(dir, ref, func() error { return checkOrigin(dir, c.req.WorkItem) })
+						}
+						if err != nil {
+							left = c.undoWorktree()
+						} else {
+							bringForward(dir, tip)
+						}
 					} else {
 						gitx.FastForwardWorktree(dir)
 					}
 				}
 			}
 			if occ == "" {
-				if err != nil && !errors.Is(err, errOriginChanged) && c.queueNamed {
+				if err != nil && !errors.Is(err, errOriginChanged) && !errors.Is(err, errOriginRewritten) && c.queueNamed {
 					slug := randSlug()
 					dir, err = c.ensureWorktree(parent, "", "temp/"+slug, "wip-"+slug)
 				}
@@ -870,8 +896,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			return false
 		}
-		if errors.Is(err, errOriginChanged) {
-			writeOriginChanged(c.w, left)
+		if refuseOrigin(c.w, err, left) {
 			return false
 		}
 		if errors.Is(err, gitx.ErrReviewHeadGone) {
@@ -912,8 +937,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 	if !c.queueDirIsRepository() {
 		return false
 	}
-	if !c.req.Worktree && !originHasItem(c.req.Dir, c.req.WorkItem) {
-		writeOriginChanged(c.w, "")
+	if !c.req.Worktree && refuseOrigin(c.w, checkOrigin(c.req.Dir, c.req.WorkItem), "") {
 		return false
 	}
 	// Two agents in one working copy (ADR 0073 decision 7). Checked HERE, against the resolved

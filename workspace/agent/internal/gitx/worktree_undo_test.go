@@ -1,31 +1,30 @@
 package gitx
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// A worktree a create takes back goes with its branch, unless somebody used either meanwhile.
+// A worktree a create takes back goes, unless somebody used it meanwhile. The branch always stays.
 func TestUndoNewWorktreeKeepsWhatSomebodyMade(t *testing.T) {
 	for _, c := range []struct {
-		name       string
-		meanwhile  func(t *testing.T, w NewWorktree)
-		copy, kept bool // what is left: the working copy, the branch
+		name      string
+		meanwhile func(t *testing.T, w NewWorktree)
+		copy      bool // the working copy is left
 	}{
-		{"untouched", func(*testing.T, NewWorktree) {}, false, false},
+		{"untouched", func(*testing.T, NewWorktree) {}, false},
 		{"a link to the scratch disk", func(t *testing.T, w NewWorktree) {
 			if err := os.Symlink(t.TempDir(), filepath.Join(w.Dir, "build")); err != nil {
 				t.Fatal(err)
 			}
-		}, false, false},
+		}, false},
 		{"a commit in it", func(t *testing.T, w NewWorktree) {
 			mustGit(t, w.Dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "mine")
-		}, true, true},
-		{"another branch", func(t *testing.T, w NewWorktree) { mustGit(t, w.Dir, "switch", "--quiet", "-c", "other") }, true, true},
-		{"an untracked file", func(t *testing.T, w NewWorktree) { writeUndo(t, w.Dir, "notes") }, true, true},
-		{"an ignored file", func(t *testing.T, w NewWorktree) { writeUndo(t, w.Dir, "build") }, true, true},
+		}, true},
+		{"another branch", func(t *testing.T, w NewWorktree) { mustGit(t, w.Dir, "switch", "--quiet", "-c", "other") }, true},
+		{"an untracked file", func(t *testing.T, w NewWorktree) { writeUndo(t, w.Dir, "notes") }, true},
+		{"an ignored file", func(t *testing.T, w NewWorktree) { writeUndo(t, w.Dir, "build") }, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -50,31 +49,10 @@ func TestUndoNewWorktreeKeepsWhatSomebodyMade(t *testing.T) {
 			if _, err := os.Stat(w.Dir); (err == nil) != c.copy {
 				t.Errorf("the working copy is there: %v, want %v", err == nil, c.copy)
 			}
-			if got := GitBranchExists(repo, "x"); got != c.kept {
-				t.Errorf("the branch is there: %v, want %v", got, c.kept)
+			if !GitBranchExists(repo, "x") {
+				t.Error("the branch is gone")
 			}
 		})
-	}
-}
-
-// The branch moves between the look at the worktree and its removal: only the branch is left.
-func TestUndoNewWorktreeSaysWhichBranchStays(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "app")
-	mustGit(t, root, "init", "--quiet", "-b", "main", repo)
-	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "first")
-	at, _ := Run(repo, "rev-parse", "HEAD")
-	w := NewWorktree{Parent: repo, Dir: filepath.Join(root, "app@x"), Branch: "x", MadeAt: at}
-	mustGit(t, repo, "worktree", "add", "--quiet", "-b", "x", w.Dir)
-	hook := filepath.Join(repo, ".git", "hooks", "reference-transaction")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" != prepared ]\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Undo(); !errors.Is(err, ErrBranchStays) {
-		t.Fatalf("Undo: %v, want ErrBranchStays", err)
-	}
-	if !GitBranchExists(repo, "x") {
-		t.Fatal("the branch is gone")
 	}
 }
 

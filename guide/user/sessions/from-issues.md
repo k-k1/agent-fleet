@@ -105,6 +105,7 @@ Agents follow the same rules via the `branch_name` af tool, so branch-creating s
 - Starting a review of a merge request or pull request with **"Create a new working copy (worktree)"** checks its source branch out there. When the source branch is in another repository (a fork), or the request is merged or closed, the worktree gets a new branch `mr-‹number›` or `pr-‹number›` that starts at the submitted changes. Pushing that branch does not update the merge request.
 - With **"Create a new working copy (worktree)"** selected, the review button stays disabled until the server has answered with the source branch.
 - A review that starts at the submitted changes needs the reference the server keeps to them (the head ref). GitLab removes it 14 days after a merge request is merged or closed; after that, start the review in an existing working copy.
+- For Gitea and Forgejo, the URL of `origin` has to name the item's repository itself. The launch is refused when only a git `insteadOf` setting leads there, because `tea` does not read that setting.
 - An existing working copy stays on the branch it is on. Nothing is fetched into it.
 - The launch is refused when your local branch of the source branch's name has diverged from the server's. Rename or delete the local branch, then start again.
 

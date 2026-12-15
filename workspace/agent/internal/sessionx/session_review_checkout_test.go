@@ -265,11 +265,11 @@ func TestReviewRefusesAnOriginThatIsNotTheItems(t *testing.T) {
 		{"https://other.example/g/web.git", "/team-a", false},
 	} {
 		runIntegrationGit(t, p.repo, "remote", "set-url", "origin", c.origin)
-		if got := originHasItem(p.repo, page(c.base)); got != c.want {
+		if got := checkOrigin(p.repo, page(c.base)) == nil; got != c.want {
 			t.Errorf("origin %s, item under %s: %v, want %v", c.origin, c.base, got, c.want)
 		}
 	}
-	if !originHasItem(p.repo, nil) || !originHasItem(p.repo, &session.WorkItemRef{Provider: "github", Key: "g/web#12"}) {
+	if checkOrigin(p.repo, nil) != nil || checkOrigin(p.repo, &session.WorkItemRef{Provider: "github", Key: "g/web#12"}) != nil {
 		t.Error("an item that names no server was compared")
 	}
 }
@@ -411,7 +411,7 @@ func TestForgeLaunchChecksTheNewWorktreesOwnOrigin(t *testing.T) {
 	inc := filepath.Join(p.home, "only-the-parent")
 	runIntegrationGit(t, p.repo, "config", "--file", inc, "url."+origin+".insteadOf", fork)
 	runIntegrationGit(t, p.repo, "config", "includeIf.gitdir:"+filepath.Join(p.repo, ".git")+".path", inc)
-	if !originHasItem(p.repo, item) {
+	if checkOrigin(p.repo, item) != nil {
 		t.Fatal("the parent's own origin is not the item's: nothing is tested")
 	}
 	rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "branch": "main", "new_branch": "fix-5", "work_item": item}, "")
@@ -421,8 +421,58 @@ func TestForgeLaunchChecksTheNewWorktreesOwnOrigin(t *testing.T) {
 	if _, head := probeHead(p, "fix-5"); head != "" {
 		t.Error("the refused launch left its worktree")
 	}
-	if left, _ := gitx.Run(p.repo, "for-each-ref", "refs/heads/fix-5"); left != "" {
-		t.Errorf("the refused launch left %s", left)
+	if !strings.Contains(rec.Body.String(), "fix-5") {
+		t.Errorf("the answer does not name the branch that is left: %s", rec.Body)
+	}
+}
+
+// The branch an existing branch follows can be another one in the new worktree than in the parent:
+// it moves to the commit of the one it follows there.
+func TestForgeLaunchReadsTheUpstreamInTheNewWorktree(t *testing.T) {
+	p, item, _ := forgeOriginProbe(t)
+	runIntegrationGit(t, p.repo, "branch", "topic", "main")
+	runIntegrationGit(t, p.repo, "config", "branch.topic.remote", "origin")
+	runIntegrationGit(t, p.repo, "config", "branch.topic.merge", "refs/heads/older")
+	runIntegrationGit(t, p.repo, "push", "--quiet", "origin", "fork/topic:refs/heads/older")
+	want, _ := gitx.Run(p.repo, "rev-parse", "fork/topic") // origin's topic holds it and more
+	inc := filepath.Join(p.home, "only-the-parent")
+	runIntegrationGit(t, p.repo, "config", "--file", inc, "branch.topic.merge", "refs/heads/topic")
+	runIntegrationGit(t, p.repo, "config", "includeIf.gitdir:"+filepath.Join(p.repo, ".git")+".path", inc)
+	if _, ref := gitx.UpstreamBranch(p.repo, "topic"); ref != "refs/heads/topic" {
+		t.Fatalf("the parent follows %s: nothing is tested", ref)
+	}
+	p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": true, "use_existing": true, "branch": "topic", "work_item": item}, "")
+	if _, head := probeHead(p, "topic"); head != want {
+		t.Fatalf("starts at %q, want %s, the commit of the branch it follows there", head, want)
+	}
+}
+
+// tea reads origin's URL as it is written. With a rewrite to another repository of the same server
+// it would show that one's item of the same number.
+func TestGiteaLaunchRefusesAnOriginOnlyGitRewrites(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	t.Cleanup(gitx.ForgeKindsChanged)
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Git["git.example"] = secrets.GitEntry{Kind: gitx.ForgeGitea, BaseURL: "https://git.example", Token: "fake-pat"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitx.ForgeKindsChanged()
+	item := &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/current#5", URL: "https://git.example/o/current/issues/5"}
+	for _, u := range []string{"https://git.example/o/current.git", "git@git.example:o/current.git"} {
+		runIntegrationGit(t, p.repo, "remote", "set-url", "origin", u)
+		if err := checkOrigin(p.repo, item); err != nil {
+			t.Errorf("origin %s: %v", u, err)
+		}
+	}
+	runIntegrationGit(t, p.repo, "remote", "set-url", "origin", "https://git.example/o/old.git")
+	runIntegrationGit(t, p.repo, "config", "url.https://git.example/o/current.git.insteadOf", "https://git.example/o/old.git")
+	for _, worktree := range []bool{true, false} {
+		rec := p.post(map[string]any{"kind": "claude", "dir": p.repo, "worktree": worktree, "branch": "main", "new_branch": "fix-5", "work_item": item}, "")
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "origin_rewritten") {
+			t.Errorf("worktree %v: %d %s, want origin_rewritten", worktree, rec.Code, rec.Body)
+		}
 	}
 }
 

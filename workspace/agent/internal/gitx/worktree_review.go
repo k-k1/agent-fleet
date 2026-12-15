@@ -199,10 +199,11 @@ type NewWorktree struct {
 }
 
 // Undo removes the worktree when its create cannot use it, so the branch it has checked out is free
-// for the next try, and the branch when the create made it. The copy is visible from the moment it
-// exists: one that was switched, committed to or written in since is somebody's work, and stays, as
-// does a branch that moved. An ignored file counts, which `git worktree remove` would delete without
-// asking. The error says what stays.
+// for the next try. The copy is visible from the moment it exists: one that was switched, committed
+// to or written in since is somebody's work, and stays. An ignored file counts, which `git worktree
+// remove` would delete without asking. The branch stays too, even when the create made it: another
+// create can check it out as soon as the copy is gone, and nothing keeps a delete from taking it
+// away under that one. The error says why the copy stays.
 func (w NewWorktree) Undo() error {
 	if on, err := Run(w.Dir, "symbolic-ref", "--short", "HEAD"); err != nil || on != w.Branch {
 		return fmt.Errorf("the working copy is no longer on %q", w.Branch)
@@ -236,13 +237,5 @@ func (w NewWorktree) Undo() error {
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}
-	if w.MadeAt != "" {
-		if _, err := Run(w.Parent, "update-ref", "-d", "refs/heads/"+w.Branch, w.MadeAt); err != nil {
-			return fmt.Errorf("%w %q: %v", ErrBranchStays, w.Branch, err)
-		}
-	}
 	return nil
 }
-
-// ErrBranchStays is an undone worktree whose branch could not be deleted, or holds something new.
-var ErrBranchStays = errors.New("cannot delete the branch")

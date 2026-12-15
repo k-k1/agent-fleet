@@ -47,3 +47,18 @@ func OriginForge(dir string) *RepoForge {
 	}
 	return repoForgeOf(originPage(origin))
 }
+
+// OriginForgeAsWritten is OriginForge read the way tea reads a remote: from the URLs in the config,
+// url.<base>.insteadOf not applied. tea takes the first URL a login matches, so nil also when they
+// are not all of one repository.
+func OriginForgeAsWritten(dir string) *RepoForge {
+	var at *RepoForge
+	for _, u := range teaRemoteURLs(dir)["origin"] {
+		f := repoForgeOf(originPage(u))
+		if f == nil || at != nil && *f != *at {
+			return nil
+		}
+		at = f
+	}
+	return at
+}
