@@ -242,7 +242,8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err != nil {
-				if !errors.Is(err, io.EOF) {
+				// ErrClosed is the pipe being closed by Wait after the stream was cancelled.
+				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
 					log.Printf("sshx: read sshd: %v", err)
 				}
 				_ = write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "ssh closed"))
