@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -815,5 +817,118 @@ func TestManagedInputToASessionDeletedMeanwhileIsRefused(t *testing.T) {
 	wantDeleteRefusal(t, "managed input", err)
 	if resumed {
 		t.Fatal("a session deleted after the request read it reached the driver")
+	}
+}
+
+// deadHandle is a Managed handle whose runtime died.
+type deadHandle struct{}
+
+func (deadHandle) Alive() bool      { return false }
+func (deadHandle) Busy() bool       { return false }
+func (deadHandle) HoldsEntry() bool { return false }
+func (deadHandle) Abort()           {}
+
+// The reconcile after a runtime death starts sessions outside resumeManagedAs (#5316). It meets a
+// delete of the folder that decided while the runtime was down, a delete that decides while it
+// starts the session is refused, and a session a delete settled since it was read is not started.
+func TestManagedReconcileHoldsTheFolderAndMeetsTheDelete(t *testing.T) {
+	home := writebackEnv(t)
+	dir := filepath.Join(home, "app")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One runs in the folder, the other at home with its cwd inside it.
+	for _, m := range []session.Meta{{Name: "recon01", Dir: dir}, {Name: "recon02", Dir: home, Subdir: "app/sub"}} {
+		m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+		session.WriteMeta(m)
+	}
+	var mu sync.Mutex
+	handles := map[string]deadHandle{"recon01": {}, "recon02": {}}
+	resumed := 0
+	var onResume func()
+	l := &managed.Lifecycle[deadHandle]{Kind: session.KindCodex, Name: "codex", Mu: &mu, Handles: &handles,
+		Resume: func(session.Meta) error { resumed++; onResume(); return nil }}
+
+	onResume = func() {}
+	end, ok, why := gitx.BeginDelete(dir, "")
+	if !ok {
+		t.Fatal(why)
+	}
+	l.Reconcile("daemon death")
+	end()
+	if resumed != 0 {
+		t.Fatalf("the reconcile resumed %d session(s) in a folder being deleted", resumed)
+	}
+
+	onResume = func() {
+		end, out, why := gitx.MarkAgainstLaunches(dir, "", gitx.LaunchEpoch(), nil)
+		if out != gitx.MarkLaunching {
+			t.Errorf("a delete deciding during the reconcile's resume = %v (%s), want MarkLaunching", out, why)
+		}
+		if end != nil {
+			end()
+		}
+	}
+	l.Reconcile("daemon death")
+	if resumed != 2 {
+		t.Fatalf("resumed %d session(s) once the delete had ended, want 2", resumed)
+	}
+	if gitx.LaunchingUnder(dir) {
+		t.Fatal("the reconcile left its reservation behind")
+	}
+
+	m, _ := session.ReadMeta("recon01")
+	settled := m
+	settled.Archived = true
+	session.WriteMeta(settled)
+	_, err := managed.ReserveLaunch(m)
+	wantDeleteRefusal(t, "reconcile of a session settled since it was read", err)
+}
+
+// A working copy that is a link is deleted as the link alone, and settles only the sessions spelt
+// through it. The reconcile leaves such a session stopped also once the link is unlinked and the
+// session not yet shelved. One that reached the target through another link is not settled, only
+// named in the mark (TestStartIsNotRefusedByTheMarksNameList), so it is resumed as after the delete.
+func TestManagedReconcileDuringTheDeleteOfALink(t *testing.T) {
+	tmuxWithoutExistingSessions(t)
+	home := writebackEnv(t)
+	entry := filepath.Join(home, "repos", "entry")
+	for _, d := range []string{filepath.Join(home, "target", "sub"), filepath.Dir(entry)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{entry: filepath.Join(home, "target"), filepath.Join(home, "repos-via"): filepath.Dir(entry)} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, subdir := range map[string]string{"spelt01": "repos/entry/sub", "other01": "repos-via/entry/sub"} {
+		session.WriteMeta(session.Meta{Name: name, Dir: home, Subdir: subdir, Kind: session.KindCodex, Driver: session.DriverManaged})
+	}
+	var mu sync.Mutex
+	handles := map[string]deadHandle{"spelt01": {}, "other01": {}}
+	var resumed []string
+	l := &managed.Lifecycle[deadHandle]{Kind: session.KindCodex, Name: "codex", Mu: &mu, Handles: &handles,
+		Resume: func(m session.Meta) error { resumed = append(resumed, m.Name); return nil }}
+
+	found, err := gitx.ReadDirSessions(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, settle := found.Names(), found.ToSettle(); len(names) != 2 || len(settle) != 1 || settle[0].Name != "spelt01" {
+		t.Fatalf("the mark names %v and the delete settles %v; the test needs both named and only spelt01 settled", names, settle)
+	}
+	end, ok, why := gitx.BeginDelete(entry, "", found.Names()...)
+	if !ok {
+		t.Fatal(why)
+	}
+	defer end()
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	l.Reconcile("daemon death")
+	if len(resumed) != 1 || resumed[0] != "other01" {
+		t.Fatalf("resumed %v while the delete settles spelt01, want only other01", resumed)
 	}
 }
