@@ -24,7 +24,7 @@ import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
 import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
-import { forgePageBase } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider } from "./pageUrl.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -210,7 +210,7 @@ export function WorkItemModalHost() {
         } : undefined}
         onUnlink={running ? async (name) => {
           try {
-            const r = await sessionUnlinkItem(name, item.provider, item.key);
+            const r = await sessionUnlinkItem(name, item.provider, item.key, isForgeProvider(item.provider) ? item.url : "");
             return r?.error ? errText(r.error) : "";
           } catch (e) {
             return e instanceof Error ? e.message : String(e);

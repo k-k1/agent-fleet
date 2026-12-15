@@ -537,6 +537,24 @@ const gtBase = "/sub/api/v1/repos/own/demo"
 
 func gtList(page string) string { return gtBase + "/pulls?limit=50&page=" + page + "&state=all" }
 
+// Before Gitea 1.22 a draft is only a title with a WIP prefix, which Gitea matches without case.
+func TestGiteaDraftReadsThePreviousTitlePrefixesWithoutCase(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		field *bool
+		title string
+		want  bool
+	}{
+		{nil, "WIP: fix", true}, {nil, "wip: fix", true}, {nil, " [Wip] fix", true},
+		{nil, "fix wip:", false}, {nil, "wipe the cache", false},
+		{&no, "wip: fix", false}, {&yes, "fix", true},
+	} {
+		if got := (&gtPull{Draft: c.field, Title: c.title}).draft(); got != c.want {
+			t.Errorf("draft(%v, %q) = %v, want %v", c.field, c.title, got, c.want)
+		}
+	}
+}
+
 func TestForgeGiteaBranches(t *testing.T) {
 	// Newest first, the list's default order.
 	list := `[

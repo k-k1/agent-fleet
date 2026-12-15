@@ -893,3 +893,20 @@ connected servers, as it does for Bitbucket. The states listed are the open ones
 
 Not included: starting a session from such an item, sending it to auto-run, and "Search the tracker" for these queries
 (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
+
+## Note (2026-12-15, #6340): a session link and the two servers of one host
+
+A forge key names its server by host only, so a link made while the host was connected at `/team-a` has the same key as an item of
+the server connected at `/team-b` later. The link's page tells them apart, since the Agent built it from the base it was linked under.
+
+- **Linking replaces the other server's link instead of adding a second one.** A session holds one link per key everywhere,
+  down to the primary key of the Control Plane's mirror, and no connection reads the old item any more. Where it is the same server
+  under a new path, replacing is also the right correction.
+- **Everything in a request that names a server must name the same one.** A bare number means the origin's repository under the
+  connection it matched, a page its own base, and an addition the connection its page is built from. When they differ, or a removal
+  finds the link to be another server's, the answer is 409 `other_server` and nothing changes. The full key with no page still
+  removes whatever the session holds under it, so an old link can always be dropped. An addition that would replace a link while a
+  connection was changed gets 409 `forge_changed` and can be repeated.
+- **The Console still does not offer a session that holds the key on another server.** An older Agent would keep the old link and
+  raise its role, and the Console cannot tell which Agent it talks to before the write.
+- **A link whose page says nothing counts as the key's.**

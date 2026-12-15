@@ -344,7 +344,7 @@ describe("linking a session to a forge item whose answer cannot be placed", () =
     expect(document.body.textContent).not.toContain("Other");
   });
 
-  // The link is removed by the item's key alone, so from here it would go from the other server's.
+  // That link is another item's: it is not this panel's to remove.
   it("shows no session linked to another server's item of the same key, nor a way to unlink it", async () => {
     const at = (base: string) => ({ provider: "gitlab", key: forgeItem.key, role: "working" as const, url: `https://git.example/${base}/grp/proj/-/issues/3` });
     useSessionsStore.setState({
@@ -354,5 +354,9 @@ describe("linking a session to a forge item whose answer cannot be placed", () =
     expect(rowTexts()).toHaveLength(1);
     expect(rowTexts()[0]).toContain("snow");
     expect(document.querySelectorAll(".wi-dunlink")).toHaveLength(1);
+    // The page goes with the removal, so the Agent refuses it if the link names another server by now.
+    await act(async () => document.querySelector<HTMLButtonElement>(".wi-dunlink")!.click());
+    await act(async () => buttonNamed(t("wi.unlink_confirm")).click());
+    expect(sessionUnlinkItem).toHaveBeenCalledWith("snow", "gitlab", forgeItem.key, forgeItem.url);
   });
 });

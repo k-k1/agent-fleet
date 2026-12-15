@@ -45,6 +45,9 @@ func TestForgeRepoOf(t *testing.T) {
 		{"https://vcs.example.net/g%2Fx/r.git", "", "", ""},
 		{"https://vcs.example.net/g/%2E%2E/r.git", "", "", ""},
 		{"https://vcs.example.net:8443/g/r.git", "", "", ""},
+		// An extra slash after the base is dropped; one before it is not the base.
+		{"https://code.example.org:3000/gitea//o/r.git", "gitea", "code.example.org:3000", "o/r"},
+		{"https://code.example.org:3000//gitea/o/r.git", "", "", ""},
 		{"https://plus.example/team+git/o/r.git", "gitea", "plus.example", "o/r"},
 		{"https://enc.example/a%2Fb/o/r.git", "", "", ""},
 	}
@@ -112,5 +115,21 @@ func TestForgeGenerationMovesOnChange(t *testing.T) {
 	}
 	if _, _, r := ForgeRepoOf("https://code.example.org/old/o/r.git"); r != "" {
 		t.Fatalf("the old base URL still classifies: %q", r)
+	}
+}
+
+// Whoever can read a new connection must see the new generation: a reader that got the new one
+// under the old number would pass for a reader of the connection before it. Checked with the lock
+// held, where nobody else can read yet; the window itself is too short to hit by racing for it.
+func TestForgeGenerationMovesBeforeTheNewConnectionCanBeRead(t *testing.T) {
+	t.Cleanup(forgeKindsReset)
+	forgeKinds.Lock()
+	defer forgeKinds.Unlock()
+	forgeKinds.loaded = true
+	before := ForgeGeneration()
+	forgeKindsDropLocked()
+	if forgeKinds.loaded || ForgeGeneration() == before {
+		t.Fatalf("loaded=%v generation %d -> %d, want the cache dropped and the generation moved under one lock",
+			forgeKinds.loaded, before, ForgeGeneration())
 	}
 }

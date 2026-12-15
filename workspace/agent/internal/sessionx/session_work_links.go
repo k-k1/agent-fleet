@@ -12,6 +12,8 @@ package sessionx
 import (
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,15 +57,24 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
 	forge := session.IsForgeLinkProvider(provider)
 	var repo string
+	// bases are the base paths of the forge server the request means, one per thing that names it
+	// (the origin of a bare number, the url, the connection an addition's page is built from): a key
+	// carries the host alone, and the host's connection may have been replaced by one at another
+	// base path since the link was made, or while this request runs.
+	var bases []string
 	switch {
 	case !forge:
 		repo = linkRepoOf(m.Dir, provider)
 	case session.IsBareForgeKey(req.Key):
 		// Only a bare number needs the origin, and with it the connection store.
 		var err error
-		if repo, err = linkForgeRepoOf(m.Dir, provider); err != nil && !req.Remove {
+		var base string
+		if repo, base, err = linkForgeRepoOf(m.Dir, provider); err != nil && !req.Remove {
 			httpx.WriteErr(w, http.StatusBadGateway, "store_failed", "cannot read the forge connections: "+err.Error())
 			return
+		}
+		if p, known := forgeBasePath(base); known && repo != "" {
+			bases = append(bases, p)
 		}
 	}
 	key, ok := session.NormalizeLinkKey(provider, req.Key, repo)
@@ -71,7 +82,10 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		// The origin no longer names the forge (disconnected, or the store unreadable): a bare
 		// number still removes the one link of this session it can only mean.
 		// The launch item is left out: it cannot be removed anyway.
-		key, ok = heldForgeKey(m.Links, provider, req.Key, linkOriginOf(m.Dir))
+		var base string
+		if key, base, ok = heldForgeKey(m.Links, provider, req.Key, linkOriginOf(m.Dir)); ok {
+			bases = append(bases, base)
+		}
 	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_key",
@@ -87,36 +101,90 @@ func HandleSessionLink(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_role", "role must be working, reviewing, watching or created")
 		return
 	}
+	fk, isForgeKey := session.ParseForgeLinkKey(provider, key)
+	if isForgeKey {
+		// Read before linkURL clips it: a page under a long base would lose its number.
+		if base, placed := forgeLinkBase(provider, fk, strings.TrimSpace(req.URL)); placed {
+			bases = append(bases, base)
+		}
+	}
 	pageURL := linkURL(req.URL)
 	// A forge's page is built from its connection and never taken from the caller: the Console
 	// cannot vet a host of the member's own by name, only that the page belongs to the key. A
 	// removal needs no connection: unlinking must work after the forge is disconnected.
-	if session.IsForgeLinkProvider(provider) && !req.Remove {
+	generation := gitx.ForgeGeneration() // before the connection is read
+	if forge && !req.Remove {
 		var status int
 		var code, msg string
 		if pageURL, status, code, msg = forgeLinkPage(provider, key); status != 0 {
 			httpx.WriteErr(w, status, code, msg)
 			return
 		}
+		if base, placed := forgeLinkBase(provider, fk, pageURL); placed {
+			bases = append(bases, base)
+		}
+	}
+	for _, base := range bases {
+		if !sameForgeBase(base, bases[0]) {
+			httpx.WriteErr(w, http.StatusConflict, "other_server",
+				"nothing was changed: the request names "+key+" on two servers ("+bases[0]+"/ and "+base+"/ on "+fk.Host+"); "+
+					"the host's connection may have changed, so read the item again, or give the full key without a url")
+			return
+		}
 	}
 	changed, found := false, false
+	outdated := false // an addition whose connection was replaced before it could replace a link
+	elsewhere := ""   // the page of a link a removal left alone: it is to another server's item
 	m, _ = UpdateSessionMeta(name, func(m *session.Meta) bool {
 		found = true
+		moved := -1
+		if len(bases) > 0 {
+			moved = otherServerLink(m.Links, provider, key, bases[0])
+		}
 		if req.Remove {
+			if moved >= 0 {
+				elsewhere = m.Links[moved].URL
+				return false
+			}
 			changed = session.RemoveLink(m, provider, key)
+			return changed
+		}
+		if moved >= 0 && gitx.ForgeGeneration() != generation {
+			// The held link may be the newer one, made after the connection this page was built from was
+			// replaced. The counter, not the connection itself: this lock is every session's, and the
+			// store can make its reader wait.
+			outdated = true
+			return false
+		}
+		// Linking an item by hand undoes an earlier removal of it.
+		forgot := session.ForgetUnlinked(m, provider, key)
+		link := session.WorkItemLink{
+			Provider: provider, Key: key, Role: role,
+			Title: clipRunes(strings.TrimSpace(req.Title), 300), URL: pageURL,
+			At: time.Now().UTC().Format(time.RFC3339),
+		}
+		if moved >= 0 {
+			// Replaced, not kept beside it: a session holds one link per key everywhere (the Control
+			// Plane's mirror has it as its primary key), and no connection reads the old item now.
+			m.Links[moved], changed = link, true
 		} else {
-			// Linking an item by hand undoes an earlier removal of it.
-			forgot := session.ForgetUnlinked(m, provider, key)
-			changed = session.AddLink(m, session.WorkItemLink{
-				Provider: provider, Key: key, Role: role,
-				Title: clipRunes(strings.TrimSpace(req.Title), 300), URL: pageURL,
-				At: time.Now().UTC().Format(time.RFC3339),
-			}) || forgot
+			changed = session.AddLink(m, link) || forgot
 		}
 		return changed
 	})
 	if !found {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
+		return
+	}
+	if outdated {
+		httpx.WriteErr(w, http.StatusConflict, "forge_changed",
+			"nothing was changed: a forge connection was changed while the link was made; try again")
+		return
+	}
+	if elsewhere != "" {
+		httpx.WriteErr(w, http.StatusConflict, "other_server",
+			"this session's link to "+key+" is to an item on another server ("+elsewhere+"), so it was not removed; "+
+				"to remove it, give the full key without a url")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, linkResp{Name: name, Changed: changed, Links: linksOrEmpty(session.LinksOf(m))})
@@ -147,23 +215,23 @@ func linkURL(raw string) string {
 }
 
 // linkForgeRepoOf is replaced in tests: "<host>/<path>" of dir's origin on a forge connected as
-// provider, "" when the origin is elsewhere. err is a connection store that cannot be read, which
-// is not "on no forge".
+// provider and that connection's base URL, "" when the origin is elsewhere. err is a connection
+// store that cannot be read, which is not "on no forge".
 var linkForgeRepoOf = forgeRepoForProvider
 
-func forgeRepoForProvider(dir, provider string) (string, error) {
+func forgeRepoForProvider(dir, provider string) (repo, base string, err error) {
 	if dir == "" {
-		return "", nil
+		return "", "", nil
 	}
 	origin, ok := gitx.GitOriginURL(dir)
 	if !ok {
-		return "", nil
+		return "", "", nil
 	}
-	kind, host, repo, _, err := gitx.ForgeOriginSite(origin)
+	kind, host, repo, base, err := gitx.ForgeOriginSite(origin)
 	if err != nil || kind != provider {
-		return "", err
+		return "", "", err
 	}
-	return host + "/" + repo, nil
+	return host + "/" + repo, base, nil
 }
 
 // linkOriginOf is replaced in tests: dir's origin URL, "" when it has none.
@@ -176,23 +244,21 @@ var linkOriginOf = func(dir string) string {
 }
 
 // heldForgeKey is the key of the one forge link in links that a bare number names ("#5", "!5",
-// "5" as #5) in the repository origin points at. Without the connection the origin cannot be
+// "5" as #5) in the repository origin points at, and the base path that link is under. Without the connection the origin cannot be
 // matched to a base URL, so each link's own page (which forgeLinkPage built from the base it was
 // linked under) gives its repository's whole URL, and that must be the origin's: a link to
 // another repository with the same number, or one whose page does not place it, is never taken.
 // ok is false when none matches, or more than one does, which needs the full key.
-func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (string, bool) {
+func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (key, linkBase string, ok bool) {
 	u, err := url.Parse(gitx.SSHToHTTPS(strings.TrimSpace(origin)))
 	if origin == "" || err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", false
+		return "", "", false
 	}
 	originHost := strings.TrimSuffix(strings.ToLower(u.Host), ":443")
-	originPath := "/" + strings.TrimSuffix(strings.Trim(u.EscapedPath(), "/"), ".git")
 	bare = strings.TrimSpace(bare)
 	if !strings.HasPrefix(bare, "#") && !strings.HasPrefix(bare, "!") {
 		bare = "#" + bare
 	}
-	found := ""
 	for _, l := range links {
 		if !strings.EqualFold(l.Provider, provider) || !strings.HasSuffix(l.Key, bare) {
 			continue
@@ -204,33 +270,103 @@ func heldForgeKey(links []session.WorkItemLink, provider, bare, origin string) (
 		// The base path as the connection spelt it, the repository without case, as the origin
 		// match (gitx.ForgeOriginSite) reads them: "/Team" is another application than "/team".
 		base, placed := forgeLinkBase(provider, fk, l.URL)
-		rest, under := strings.CutPrefix(originPath, base+"/")
-		if !placed || !under || !strings.EqualFold(rest, fk.Repo) {
+		if !placed {
 			continue
 		}
-		if found != "" {
-			return "", false
+		repo, under := gitx.ForgeRepoPath(base, u.EscapedPath())
+		if !under || !strings.EqualFold(repo, fk.Repo) {
+			continue
 		}
-		found = l.Key
+		if key != "" {
+			return "", "", false
+		}
+		key, linkBase = l.Key, base
 	}
-	return found, found != ""
+	return key, linkBase, key != ""
 }
 
-// forgeLinkBase is the escaped base path ("" or "/gl") a forge link's page is under; ok is false
-// when page is not the page of fk under some base on fk's host.
+// forgeLinkBase is the escaped base path ("" or "/gl", as the page spells it) a forge link's page is
+// under; ok is false when page is not the page of fk under some base on fk's host.
 func forgeLinkBase(provider string, fk session.ForgeLinkKey, page string) (base string, ok bool) {
 	u, err := url.Parse(page)
 	if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimSuffix(strings.ToLower(u.Host), ":443") != fk.Host {
 		return "", false
 	}
-	// The page's path under an empty base: "/<repo>/-/issues/N" and the like.
-	tail := forgeItemPage(provider, "", fk)
-	p := u.EscapedPath()
-	if len(p) < len(tail) || !strings.EqualFold(p[len(p)-len(tail):], tail) {
+	// The page's path under an empty base: "/<repo>/-/issues/N" and the like. The Console names a
+	// Gitea pull request by its own page, …/pulls/N, where a link has …/issues/N.
+	tails := []string{forgeItemPage(provider, "", fk)}
+	if provider == session.LinkGitea {
+		tails = append(tails, "/"+fk.Repo+"/pulls/"+strconv.Itoa(fk.Number))
+	}
+	// Segment by segment, each decoded on its own: an escaped character of the repository is that
+	// character, while an escaped slash never makes two segments. The base is cut off as written, so
+	// what ValidForgeBasePath refuses in it stays refused.
+	segs := strings.Split(u.EscapedPath(), "/")
+	for _, tail := range tails {
+		want := strings.Split(tail, "/")[1:]
+		cut := len(segs) - len(want)
+		if cut < 1 {
+			continue
+		}
+		if slices.EqualFunc(segs[cut:], want, func(seg, w string) bool {
+			dec, err := url.PathUnescape(seg)
+			return err == nil && strings.EqualFold(dec, w)
+		}) {
+			base = strings.Join(segs[:cut], "/")
+			return base, gitx.ValidForgeBasePath(base)
+		}
+	}
+	return "", false
+}
+
+// forgeBasePath is a connection's base URL as forgeLinkBase answers one.
+func forgeBasePath(base string) (path string, ok bool) {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
 		return "", false
 	}
-	base = p[:len(p)-len(tail)]
-	return base, gitx.ValidForgeBasePath(base)
+	path = strings.TrimRight(u.EscapedPath(), "/")
+	return path, gitx.ValidForgeBasePath(path)
+}
+
+// sameForgeBase compares two base paths (valid ones, see gitx.ValidForgeBasePath) as a server reads
+// them: however they are escaped, and with the path's own case.
+func sameForgeBase(a, b string) bool { return plainEscapes(a) == plainEscapes(b) }
+
+// plainEscapes spells an escaped path one way: an unreserved character written as a percent-escape
+// is that character (RFC 3986 6.2.2), and an escape's digits are upper case. For comparing only: the
+// connection matches an origin to the base as it is written.
+func plainEscapes(path string) string {
+	return pathEscapeRe.ReplaceAllStringFunc(path, func(esc string) string {
+		n, _ := strconv.ParseUint(esc[1:], 16, 8)
+		if c := byte(n); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~' {
+			return string(rune(c))
+		}
+		return strings.ToUpper(esc)
+	})
+}
+
+var pathEscapeRe = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// otherServerLink is the index of the link in links that has provider/key but whose page is under
+// another base path than base: the host's connection was replaced since, and the same key there
+// names another item. -1 when there is none, or when the link's page does not say (one that cannot
+// be placed is taken as the key's, which is all it names).
+func otherServerLink(links []session.WorkItemLink, provider, key, base string) int {
+	for i, l := range links {
+		if !session.SameLinkItem(l, provider, key) {
+			continue
+		}
+		fk, ok := session.ParseForgeLinkKey(provider, l.Key)
+		if !ok {
+			return -1
+		}
+		if held, placed := forgeLinkBase(provider, fk, l.URL); placed && !sameForgeBase(held, base) {
+			return i
+		}
+		return -1
+	}
+	return -1
 }
 
 // linkForgeSite is replaced in tests: the kind and web base URL of the forge connected at host.
