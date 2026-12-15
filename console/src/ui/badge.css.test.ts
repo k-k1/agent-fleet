@@ -162,7 +162,9 @@ describe(".ui-card primitive", () => {
 const splitTop = (s: string, sep: string): string[] => {
   const out: string[] = [];
   let depth = 0, quote = "", cur = "";
-  for (const ch of s) {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "\\") { cur += ch + (s[i + 1] ?? ""); i++; continue; }
     if (quote) { if (ch === quote) quote = ""; }
     else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(" || ch === "[") depth++;
@@ -175,6 +177,42 @@ const splitTop = (s: string, sep: string): string[] => {
 };
 // Compounds of a complex selector, split at top-level combinators.
 const splitCompounds = (s: string): string[] => splitTop(s, " \t\n\r>+~").filter((c) => c.trim() !== "");
+// Index just past the bracket group opening at c[i], skipping quoted strings and escapes.
+const groupEnd = (c: string, i: number): number => {
+  let depth = 0, quote = "";
+  for (let j = i; j < c.length; j++) {
+    const ch = c[j]!;
+    if (ch === "\\") j++;
+    else if (quote) { if (ch === quote) quote = ""; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(" || ch === "[") depth++;
+    else if ((ch === ")" || ch === "]") && --depth === 0) return j + 1;
+  }
+  return c.length;
+};
+// Whether the element a selector matches is a card: a card class on its last compound, alone or
+// inside :is()/:where(); what sits in :not(), :has(), attributes or earlier compounds is not it.
+const targetsCard = (selector: string, own: RegExp): boolean => {
+  const c = (splitCompounds(selector).pop() ?? "").trim();
+  for (let i = 0; i < c.length; ) {
+    const ch = c[i]!;
+    if (ch === "[") i = groupEnd(c, i);
+    else if (ch === ":") {
+      const m = /^:{1,2}([\w-]+)/.exec(c.slice(i))!;
+      i += m[0].length;
+      if (c[i] === "(") {
+        const end = groupEnd(c, i);
+        if (["is", "where", "matches"].includes(m[1]!.toLowerCase()) && splitTop(c.slice(i + 1, end - 1), ",").some((a) => targetsCard(a, own))) return true;
+        i = end;
+      }
+    } else {
+      const m = /^\.[\w-]+/.exec(c.slice(i));
+      if (m && own.test(m[0])) return true;
+      i += m ? m[0].length : 1;
+    }
+  }
+  return false;
+};
 const maxSpec = (a: number[], b: number[]): number[] => {
   for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! > b[i]! ? a : b;
   return a;
@@ -191,7 +229,7 @@ const specificity = (selector: string): number[] => {
       const ch = c[i]!;
       if (ch === "#") { add(0); i++; while (i < c.length && /[\w-]/.test(c[i]!)) i++; }
       else if (ch === ".") { add(1); i++; while (i < c.length && /[\w-]/.test(c[i]!)) i++; }
-      else if (ch === "[") { add(1); i = c.indexOf("]", i) + 1 || c.length; }
+      else if (ch === "[") { add(1); i = groupEnd(c, i); }
       else if (ch === ":") {
         const pseudoElement = c[i + 1] === ":";
         i += pseudoElement ? 2 : 1;
@@ -199,10 +237,9 @@ const specificity = (selector: string): number[] => {
         i += name.length;
         let arg: string | null = null;
         if (c[i] === "(") {
-          let depth = 0, j = i;
-          for (; j < c.length; j++) { if (c[j] === "(") depth++; else if (c[j] === ")" && --depth === 0) break; }
-          arg = c.slice(i + 1, j);
-          i = j + 1;
+          const end = groupEnd(c, i);
+          arg = c.slice(i + 1, end - 1);
+          i = end;
         }
         const lower = name.toLowerCase();
         if (pseudoElement) add(2);
@@ -259,8 +296,7 @@ describe("feature cards on .ui-card (#4785)", () => {
         for (const selector of splitTop(selectors!, ",").map((x) => x.trim())) {
           // Which element the rule matches is read off the last compound as written: a card
           // class inside :where() still matches the card.
-          const subject = splitCompounds(selector).pop() ?? "";
-          if (!own.test(subject)) continue;
+          if (!targetsCard(selector, own)) continue;
           checked++;
           // Has to beat .ui-card's one class, not tie with it.
           const [ids, classes, elements] = specificity(selector);
@@ -281,6 +317,19 @@ describe("feature cards on .ui-card (#4785)", () => {
     expect(weighs(".a:where(:hover, .x)")).toBe("0,1,0");
     expect(splitCompounds(":where( .gal-card ) > .x:hover").pop()).toBe(".x:hover");
     expect(splitCompounds(".a :where( .b )").pop()).toBe(":where( .b )");
+    // Quoted ] and ) are attribute text, not syntax.
+    expect(weighs(':where(.gal-card):is([data-label="]#marker"])')).toBe("0,1,0");
+    expect(weighs(':where(.gal-card):is([data-label=") .other"])')).toBe("0,1,0");
+    // Only a card class that applies to the matched element makes the rule a card rule.
+    const card = /\.gal-card(?![\w-])/;
+    expect(targetsCard(":where(.gal-card .child):hover", card)).toBe(false);
+    expect(targetsCard(":where(.wrapper:has(.gal-card)):hover", card)).toBe(false);
+    expect(targetsCard(".x:not(.gal-card)", card)).toBe(false);
+    expect(targetsCard('[data-a=".gal-card"]', card)).toBe(false);
+    expect(targetsCard(".gal-card .child", card)).toBe(false);
+    expect(targetsCard(":where( .gal-card ):hover", card)).toBe(true);
+    expect(targetsCard(":is(.a, .gal-card):where(:hover)", card)).toBe(true);
+    expect(targetsCard(".x > .gal-card:hover", card)).toBe(true);
     expect(splitTop(":is(.a, .b), .c", ",")).toEqual([":is(.a, .b)", " .c"]);
   });
   it("every call site also carries ui-card", () => {
