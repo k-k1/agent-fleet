@@ -82,7 +82,8 @@ func linkWorkItemSchema() map[string]any {
 		"description": "Agent Fleet: link your session to an issue, ticket or pull request so the Console shows it on your row and in that item. " +
 			"Call it when you start working on, reviewing or watching an item you were not launched for. " +
 			"branch_name with an item and the PR of your branch are linked for you. remove: true unlinks. " +
-			"A GitLab or Gitea / Forgejo item's url is built from its connection; any url you pass for one is ignored.",
+			"A GitLab or Gitea / Forgejo item's url is built from its connection; any url you pass for one is ignored, " +
+			"except with remove: true, where an item page on another server than the link's refuses the removal.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false,
 			"properties": map[string]any{

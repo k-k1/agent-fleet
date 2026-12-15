@@ -81,12 +81,18 @@ func stubLinkForgeSite(t *testing.T, sites map[string][2]string, err error) {
 	}
 }
 
-// stubLinkForgeRepo answers linkForgeRepoOf with repo, or err.
+// stubLinkForgeRepo answers linkForgeRepoOf with repo, or err, and no base URL.
 func stubLinkForgeRepo(t *testing.T, repo string, err error) {
+	t.Helper()
+	stubLinkForgeRepoAt(t, repo, "", err)
+}
+
+// stubLinkForgeRepoAt answers linkForgeRepoOf with repo under base, or err.
+func stubLinkForgeRepoAt(t *testing.T, repo, base string, err error) {
 	t.Helper()
 	old := linkForgeRepoOf
 	t.Cleanup(func() { linkForgeRepoOf = old })
-	linkForgeRepoOf = func(string, string) (string, error) { return repo, err }
+	linkForgeRepoOf = func(string, string) (string, string, error) { return repo, base, err }
 }
 
 func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
@@ -731,5 +737,83 @@ func TestSessionLinkBareRemovalReadsTheBasePathWithItsCase(t *testing.T) {
 	stubLinkOrigin(t, "https://git.example/Team/G/P.git")
 	if w, links := postLink(t, "fg4", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 0 {
 		t.Fatalf("repository case: status=%d links=%+v", w.Code, links)
+	}
+}
+
+// The host's connection was replaced by one at another base path: the same key names another item.
+func TestSessionLinkTellsTwoServersOfOneHostApart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/team-b"}}, nil)
+	const oldPage, newPage = "https://git.example/team-a/o/r/issues/5", "https://git.example/team-b/o/r/issues/5"
+	seed := func(name, page string) {
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitea", Key: "git.example/O/R#5", URL: page, Role: session.LinkCreated, Title: "Old", State: "merged", At: "2026-12-01T00:00:00Z"},
+			{Provider: "gitea", Key: "git.example/o/r#6", URL: "https://git.example/team-a/o/r/issues/6", Role: session.LinkWorking},
+		}})
+	}
+
+	// Linking replaces the other server's item: role, title and state are the new item's.
+	seed("sv1", oldPage)
+	w, links := postLink(t, "sv1", `{"provider":"gitea","key":"git.example/o/r#5","role":"watching","title":"New"}`)
+	if w.Code != http.StatusOK || len(links) != 2 || links[0].URL != newPage || links[0].Role != session.LinkWatching ||
+		links[0].Title != "New" || links[0].State != "" || links[0].Key != "git.example/o/r#5" {
+		t.Fatalf("replace: status=%d links=%+v", w.Code, links)
+	}
+	// The same server's link is kept as it is, its stronger role included.
+	seed("sv2", newPage)
+	if _, links := postLink(t, "sv2", `{"provider":"gitea","key":"git.example/o/r#5","role":"watching","title":"New"}`); len(links) != 2 ||
+		links[0].Role != session.LinkCreated || links[0].Title != "Old" {
+		t.Fatalf("same server: links=%+v, want the held link", links)
+	}
+
+	// A removal that names the other server leaves the link alone: by the page the caller is looking
+	// at (a Gitea pull request's own page too), and by a bare number in the origin's repository.
+	seed("sv3", oldPage)
+	stubLinkForgeRepoAt(t, "git.example/o/r", "https://git.example/team-b/", nil)
+	for _, body := range []string{
+		`{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"` + newPage + `"}`,
+		`{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"https://git.example/team-b/o/r/pulls/5"}`,
+		`{"provider":"gitea","key":"#5","remove":true}`,
+	} {
+		if w, _ := postLink(t, "sv3", body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+			t.Fatalf("%s: status=%d body=%s, want 409 other_server", body, w.Code, w.Body.String())
+		}
+	}
+	if m, _ := session.ReadMeta("sv3"); len(m.Links) != 2 || len(m.Unlinked) != 0 {
+		t.Fatalf("a refused removal changed the meta: %+v unlinked=%v", m.Links, m.Unlinked)
+	}
+	// Its own page, or the full key with no page or with one that says nothing, removes it.
+	for _, url := range []string{oldPage, "", "https://elsewhere.example/o/r/issues/5"} {
+		seed("sv3", oldPage)
+		if w, links := postLink(t, "sv3", `{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"`+url+`"}`); w.Code != http.StatusOK || len(links) != 1 {
+			t.Fatalf("remove with url %q: status=%d links=%+v", url, w.Code, links)
+		}
+	}
+	// So does a bare number under the link's own base.
+	seed("sv3", oldPage)
+	stubLinkForgeRepoAt(t, "git.example/o/r", "https://git.example/team-a", nil)
+	if w, links := postLink(t, "sv3", `{"provider":"gitea","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 1 {
+		t.Fatalf("bare number under the same base: status=%d links=%+v", w.Code, links)
+	}
+}
+
+// A bare number is read off the origin the way the connected path reads it: an extra slash after
+// the base path is dropped, one before it is not the base.
+func TestSessionLinkBareRemovalReadsTheOriginAsTheConnectionDoes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	for origin, want := range map[string]int{
+		"https://git.example/gitlab//g/p.git": http.StatusOK,
+		"https://git.example/gitlab/g/p.git/": http.StatusOK,
+		"https://git.example//gitlab/g/p.git": http.StatusBadRequest,
+		"https://git.example/gitlabs/g/p.git": http.StatusBadRequest,
+	} {
+		session.WriteMeta(session.Meta{Name: "fg5", Dir: "/wt/fg5", Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitlab", Key: "git.example/g/p#5", URL: "https://git.example/gitlab/g/p/-/issues/5", Role: session.LinkWorking},
+		}})
+		stubLinkOrigin(t, origin)
+		if w, _ := postLink(t, "fg5", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != want {
+			t.Errorf("%s: status=%d, want %d", origin, w.Code, want)
+		}
 	}
 }

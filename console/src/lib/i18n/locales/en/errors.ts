@@ -492,6 +492,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.cancel_failed": "The cancel did not reach the engine.",
   "err.no_browse_root": "The workspace's file area could not be read.",
   "err.not_found": "Not found.",
+  "err.other_server": "Not removed: the session's link is to an item with the same name on another server.",
   "err.imagegen_no_provider": "No image engine can serve this request.",
   "err.imagegen_unknown_provider": "This deployment has no such image engine.",
   "err.home_wipe_unsupported": "Not available on this deployment: its workspace homes are out of the control plane's reach, so nothing was stopped.",

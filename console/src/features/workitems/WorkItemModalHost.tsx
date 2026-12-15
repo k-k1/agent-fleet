@@ -23,8 +23,8 @@ import { useWorkItemModal } from "./modal.ts";
 import { WorkItemReportModal } from "./WorkItemReportModal.tsx";
 import { WorkItemDetailModal } from "./WorkItemDetailModal.tsx";
 import { readShelf, resolveSessionRef, useArchivedFor, type ResolvedSessionRef } from "./sessionRefs.ts";
-import { branchForItem, dedupeWorkItems, launchKind, linkChoices, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
-import { forgePageBase } from "./pageUrl.ts";
+import { branchForItem, dedupeWorkItems, launchKind, linkChoices, linkElsewhere, promptForItem, reportSessions, resolveLaunchRepo, sessionsOnItem, startedOnServer, titleForItem, type WorkItem } from "./read.ts";
+import { forgePageBase, isForgeProvider } from "./pageUrl.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { sameWorkItem } from "../sessions/sessionLinks.ts";
 import "./workitems.css";
@@ -182,7 +182,7 @@ export function WorkItemModalHost() {
         }}
         // openReport closes the detail modal in the same update: never stack two modals.
         onReport={openReport}
-        linkChoices={linkChoices(sessions, item.provider, item.key, displayName)}
+        linkChoices={linkChoices(sessions, item.provider, item.key, displayName, item.url)}
         // Only while the Workspace runs: the Agent holds the links, and a stopped one would turn
         // every Link or Remove into an error after the confirmation.
         onLink={running ? async (name, role, resolved) => {
@@ -203,14 +203,17 @@ export function WorkItemModalHost() {
             if (r?.error) return errText(r.error) || t("err.unknown");
             if (!Array.isArray(r?.links)) return t("err.unknown");
             useSessionsStore.getState().setLinks(name, r.links);
-            return r.links.some((l) => sameWorkItem(l, item.provider, item.key)) ? "" : t("wi.link_full");
+            const held = r.links.find((l) => sameWorkItem(l, item.provider, item.key));
+            if (!held) return t("wi.link_full");
+            // An Agent from before it told the servers of one host apart keeps the old link.
+            return linkElsewhere(held, item) ? t("wi.link_other_server") : "";
           } catch (e) {
             return (e instanceof Error ? e.message : String(e)) || t("err.unknown");
           }
         } : undefined}
         onUnlink={running ? async (name) => {
           try {
-            const r = await sessionUnlinkItem(name, item.provider, item.key);
+            const r = await sessionUnlinkItem(name, item.provider, item.key, isForgeProvider(item.provider) ? item.url : "");
             return r?.error ? errText(r.error) : "";
           } catch (e) {
             return e instanceof Error ? e.message : String(e);

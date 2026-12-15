@@ -1042,6 +1042,27 @@ describe("linkChoices", () => {
     ]);
     expect(got[0].label).toBe("label snew");
   });
+
+  it("does not count a link to another server's item of the same forge key", () => {
+    const link = (url: string) => [{ provider: "gitea", key: "git.example/o/r#5", role: "working" as const, url }];
+    const held = (url: string) =>
+      linkChoices(
+        [
+          { name: "sold", links: link("https://git.example/team-a/o/r/issues/5") },
+          { name: "snow", links: link("https://git.example/team-b/o/r/issues/5") },
+          { name: "sunplaced", links: link("") },
+        ],
+        "gitea",
+        "git.example/o/r#5",
+        (s) => s.name,
+        url,
+      )
+        .filter((c) => c.linked)
+        .map((c) => c.name);
+    // Gitea's live read names a pull request by its own page.
+    expect(held("https://git.example/team-b/o/r/pulls/5")).toEqual(["snow", "sunplaced"]);
+    expect(held("")).toEqual(["sold", "snow", "sunplaced"]);
+  });
 });
 
 describe("launchKind (#5062)", () => {

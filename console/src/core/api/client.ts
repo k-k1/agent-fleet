@@ -1321,13 +1321,16 @@ export const sessionLinkItem = (
 
 // Work item link removal (#3166): drops the session's link to one item. The Agent refuses to
 // drop the item a session was launched for, and remembers a removed PR so the branch-PR
-// lookup does not link it again.
+// lookup does not link it again. `url` is the page of a GitLab or Gitea / Forgejo item, whose key
+// names its server by host only: a link to another server's item of that key is then refused, not
+// removed.
 export const sessionUnlinkItem = (
   name: string,
   provider: string,
   key: string,
+  url = "",
 ): Promise<{ changed?: boolean; error?: ApiError }> =>
-  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", { provider, key, remove: true });
+  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", { provider, key, remove: true, ...(url ? { url } : {}) });
 
 // Stop-after-turn arm (docs/log/85): the pin's mirror image — stop this session once the turn
 // it is running ends. The stop is resumable, and a new instruction releases the arm.

@@ -67,19 +67,26 @@ func forgeOriginMatchIn(origin string, lookup func(hostport string) (forgeSite, 
 	if perr != nil || !ValidForgeBasePath(b.EscapedPath()) {
 		return forgeSite{}, "", "", nil
 	}
-	// The escaped path, so an encoded slash or dot never turns into a path segment.
-	path = strings.TrimPrefix(u.EscapedPath(), "/")
-	if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
-		var ok bool
-		if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
-			return forgeSite{}, "", "", nil
-		}
-	}
-	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	if !ValidForgeRepo(site.kind, path) {
+	path, ok := ForgeRepoPath(b.EscapedPath(), u.EscapedPath())
+	if !ok || !ValidForgeRepo(site.kind, path) {
 		return forgeSite{}, "", "", nil
 	}
 	return site, hostport, path, nil
+}
+
+// ForgeRepoPath is the repository path an origin's URL path names under a forge's base path, both
+// escaped so an encoded slash or dot never turns into a path segment. ok is false when the origin
+// is not under the base. Every reader of an origin goes through it: one that cuts the path its own
+// way places "/gitlab//g/p.git" differently from the connection's match. The result is not checked
+// to be a repository (ValidForgeRepo).
+func ForgeRepoPath(basePath, originPath string) (repo string, ok bool) {
+	repo = strings.TrimPrefix(originPath, "/")
+	if basePath = strings.Trim(basePath, "/"); basePath != "" {
+		if repo, ok = strings.CutPrefix(repo, basePath+"/"); !ok {
+			return "", false
+		}
+	}
+	return strings.TrimSuffix(strings.Trim(repo, "/"), ".git"), true
 }
 
 // ForgeConn is one connected forge as an API caller needs it. Authorize puts the token on a

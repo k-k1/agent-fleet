@@ -488,6 +488,7 @@ export const errors = {
   "err.cancel_failed": "エンジンに取消が届きませんでした。",
   "err.no_browse_root": "ワークスペースのファイル領域を読めませんでした。",
   "err.not_found": "見つかりませんでした。",
+  "err.other_server": "外しませんでした。このセッションの紐づけは、別のサーバーにある同じ名前の項目へのものです。",
   "err.imagegen_no_provider": "この要求を処理できる画像エンジンがありません。",
   "err.imagegen_unknown_provider": "その画像エンジンはこのデプロイメントにありません。",
   "err.home_wipe_unsupported": "このデプロイメントでは使えない操作です。ホームが Control Plane から届かない場所にあるため、何も停止せずに断りました。",

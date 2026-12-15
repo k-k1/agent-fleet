@@ -45,6 +45,9 @@ func TestForgeRepoOf(t *testing.T) {
 		{"https://vcs.example.net/g%2Fx/r.git", "", "", ""},
 		{"https://vcs.example.net/g/%2E%2E/r.git", "", "", ""},
 		{"https://vcs.example.net:8443/g/r.git", "", "", ""},
+		// An extra slash after the base is dropped; one before it is not the base.
+		{"https://code.example.org:3000/gitea//o/r.git", "gitea", "code.example.org:3000", "o/r"},
+		{"https://code.example.org:3000//gitea/o/r.git", "", "", ""},
 		{"https://plus.example/team+git/o/r.git", "gitea", "plus.example", "o/r"},
 		{"https://enc.example/a%2Fb/o/r.git", "", "", ""},
 	}

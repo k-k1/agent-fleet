@@ -303,6 +303,22 @@ describe("linking a session to a forge item", () => {
     expect(addButton()).not.toBeNull();
   });
 
+  it("links a session that holds another server's item of the same key, and says when an older Agent kept that one", async () => {
+    const at = (base: string) => ({ provider: "gitlab", key: forgeItem.key, role: "working" as const, url: `https://git.example/${base}/grp/proj/-/issues/3` });
+    useSessionsStore.setState({ sessions: [session("sold", { links: [at("team-b")] }), session("snow", { links: [at("team-a")] })] as Session[] });
+    workItemDetail.mockResolvedValue(answer("https://git.example/team-a"));
+    sessionLinkItem.mockResolvedValue({ changed: false, links: [at("team-b")] });
+    await open(forgeItem, true);
+    await openDialog();
+    expect(choices()).toEqual(["sold"]);
+    await pick(0, "sold");
+    await act(async () => confirmButton().click());
+    expect(alertText()).toBe(t("wi.link_other_server"));
+    sessionLinkItem.mockResolvedValue({ changed: true, links: [at("team-a")] });
+    await act(async () => confirmButton().click());
+    expect(document.querySelector(".confirm")).toBeNull();
+  });
+
   it("offers no link while the forge has not answered, or answered from another server", async () => {
     await open(forgeItem, true); // the read failed
     expect(addButton()).toBeNull();
@@ -344,7 +360,7 @@ describe("linking a session to a forge item whose answer cannot be placed", () =
     expect(document.body.textContent).not.toContain("Other");
   });
 
-  // The link is removed by the item's key alone, so from here it would go from the other server's.
+  // That link is another item's: it is not this panel's to remove.
   it("shows no session linked to another server's item of the same key, nor a way to unlink it", async () => {
     const at = (base: string) => ({ provider: "gitlab", key: forgeItem.key, role: "working" as const, url: `https://git.example/${base}/grp/proj/-/issues/3` });
     useSessionsStore.setState({
@@ -354,5 +370,9 @@ describe("linking a session to a forge item whose answer cannot be placed", () =
     expect(rowTexts()).toHaveLength(1);
     expect(rowTexts()[0]).toContain("snow");
     expect(document.querySelectorAll(".wi-dunlink")).toHaveLength(1);
+    // The page goes with the removal, so the Agent refuses it if the link names another server by now.
+    await act(async () => document.querySelector<HTMLButtonElement>(".wi-dunlink")!.click());
+    await act(async () => buttonNamed(t("wi.unlink_confirm")).click());
+    expect(sessionUnlinkItem).toHaveBeenCalledWith("snow", "gitlab", forgeItem.key, forgeItem.url);
   });
 });
