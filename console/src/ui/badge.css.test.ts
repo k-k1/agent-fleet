@@ -177,6 +177,9 @@ const splitTop = (s: string, sep: string): string[] => {
 };
 // Compounds of a complex selector, split at top-level combinators.
 const splitCompounds = (s: string): string[] => splitTop(s, " \t\n\r>+~").filter((c) => c.trim() !== "");
+// A CSS identifier: name characters and backslash escapes (hex with its trailing space, or one char).
+const IDENT = String.raw`(?:[\w-]|\\(?:[0-9a-fA-F]{1,6}[ \t\n]?|[^\n]))+`;
+const identAt = (c: string, i: number): number => new RegExp("^" + IDENT).exec(c.slice(i))?.[0].length ?? 0;
 // Index just past the bracket group opening at c[i], skipping quoted strings and escapes.
 const groupEnd = (c: string, i: number): number => {
   let depth = 0, quote = "";
@@ -198,17 +201,20 @@ const targetsCard = (selector: string, own: RegExp): boolean => {
     const ch = c[i]!;
     if (ch === "[") i = groupEnd(c, i);
     else if (ch === ":") {
-      const m = /^:{1,2}([\w-]+)/.exec(c.slice(i))!;
-      i += m[0].length;
+      const colons = c[i + 1] === ":" ? 2 : 1;
+      const m = [c.slice(i, i + colons + identAt(c, i + colons)), c.slice(i + colons, i + colons + identAt(c, i + colons))];
+      i += m[0]!.length;
       if (c[i] === "(") {
         const end = groupEnd(c, i);
         if (["is", "where", "matches"].includes(m[1]!.toLowerCase()) && splitTop(c.slice(i + 1, end - 1), ",").some((a) => targetsCard(a, own))) return true;
         i = end;
       }
     } else {
-      const m = /^\.[\w-]+/.exec(c.slice(i));
-      if (m && own.test(m[0])) return true;
-      i += m ? m[0].length : 1;
+      const n = c[i] === "." ? identAt(c, i + 1) : 0;
+      const token = c.slice(i, i + 1 + n);
+      // An escaped name is never one of the plain card class names, whatever it contains.
+      if (n && !token.includes("\\") && own.test(token)) return true;
+      i += n ? 1 + n : 1;
     }
   }
   return false;
@@ -227,13 +233,13 @@ const specificity = (selector: string): number[] => {
     const add = (k: number, n = 1) => { t[k]! += n; };
     while (i < c.length) {
       const ch = c[i]!;
-      if (ch === "#") { add(0); i++; while (i < c.length && /[\w-]/.test(c[i]!)) i++; }
-      else if (ch === ".") { add(1); i++; while (i < c.length && /[\w-]/.test(c[i]!)) i++; }
+      if (ch === "#") { add(0); i += 1 + identAt(c, i + 1); }
+      else if (ch === ".") { add(1); i += 1 + identAt(c, i + 1); }
       else if (ch === "[") { add(1); i = groupEnd(c, i); }
       else if (ch === ":") {
         const pseudoElement = c[i + 1] === ":";
         i += pseudoElement ? 2 : 1;
-        const name = /^[\w-]+/.exec(c.slice(i))?.[0] ?? "";
+        const name = c.slice(i, i + identAt(c, i));
         i += name.length;
         let arg: string | null = null;
         if (c[i] === "(") {
@@ -250,7 +256,7 @@ const specificity = (selector: string): number[] => {
         } else add(1);
       }
       else if (ch === "*") i++;
-      else if (/[a-z]/i.test(ch)) { add(2); while (i < c.length && /[\w-]/.test(c[i]!)) i++; }
+      else if (/[a-z]/i.test(ch)) { add(2); i += identAt(c, i); }
       else i++;
     }
   }
@@ -320,6 +326,10 @@ describe("feature cards on .ui-card (#4785)", () => {
     // Quoted ] and ) are attribute text, not syntax.
     expect(weighs(':where(.gal-card):is([data-label="]#marker"])')).toBe("0,1,0");
     expect(weighs(':where(.gal-card):is([data-label=") .other"])')).toBe("0,1,0");
+    // An escaped character belongs to the name: `.foo\\.bar` is one class.
+    expect(weighs(":where(.gal-card):is(.foo\\.bar)")).toBe("0,1,0");
+    expect(weighs(".a\\31 23.b")).toBe("0,2,0");
+    expect(targetsCard(".foo\\.gal-card", /\.gal-card(?![\w-])/)).toBe(false);
     // Only a card class that applies to the matched element makes the rule a card rule.
     const card = /\.gal-card(?![\w-])/;
     expect(targetsCard(":where(.gal-card .child):hover", card)).toBe(false);
