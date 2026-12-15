@@ -861,9 +861,13 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 		// modelAfter, when set, is the category's model after the create was sent and before the
 		// restarted Control Plane settles it; the retry is then refused once on that model.
 		modelAfter string
-		kept, held bool
+		// readFirst and readSecond: that fire's refusal is read from the create's own answer.
+		readFirst, readSecond bool
+		kept, held            bool
 	}{
 		{name: "repeated", code: "bad_model", kept: true, held: true},
+		{name: "lost, then read", code: "bad_model", readSecond: true, kept: true, held: true},
+		{name: "read, then lost", code: "bad_model", readFirst: true, kept: true, held: true},
 		{name: "recipe changed before the restart", code: "bad_model", modelAfter: "y", kept: true},
 		{name: "older agent", code: "bad_model", notKept: true},
 		{name: "not about the recipe", code: "bad_dir"},
@@ -872,11 +876,12 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 				settings := map[string]any{"enabled": true, "maxActive": 1, "agentKind": "codex", "model": "x", "effort": "high"}
 				agent, q := e.autoQueue("app", "impl", settings, 1)
-				// lostRefusal fires at fireAt and loses the refusal, then settles it from a new runner.
-				lostRefusal := func(fireAt time.Time, between func()) store.MemoDelivery {
+				// refusedFire fires at fireAt. Unless the refusal is read, it is lost and then settled
+				// from a new runner.
+				refusedFire := func(fireAt time.Time, read bool, between func()) store.MemoDelivery {
 					t.Helper()
 					agent.mu.Lock()
-					agent.dropRefusal, agent.refuse400Once, agent.refusalNotKept = true, tc.code, tc.notKept
+					agent.dropRefusal, agent.refuse400Once, agent.refusalNotKept = !read, tc.code, tc.notKept
 					agent.mu.Unlock()
 					known := map[string]bool{}
 					for _, d := range e.allDeliveries(q) {
@@ -892,6 +897,9 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 							d = x
 						}
 					}
+					if read {
+						return d
+					}
 					if d.State != store.DeliverySending {
 						t.Fatalf("a create whose refusal was lost left %+v", d)
 					}
@@ -903,7 +911,7 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 					return e.delivery(d.ID)
 				}
 				now := time.Now()
-				first := lostRefusal(now, func() {
+				first := refusedFire(now, tc.readFirst, func() {
 					if tc.modelAfter == "" {
 						return
 					}
@@ -925,7 +933,7 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 					t.Fatalf("the first refusal must keep the approval: %+v", row)
 				}
 
-				second := lostRefusal(now.Add(6*time.Minute), nil)
+				second := refusedFire(now.Add(6*time.Minute), tc.readSecond, nil)
 				if second.Outcome != store.DeliveryNotSent || second.RefusalHeld != tc.held {
 					t.Fatalf("second: %+v", second)
 				}

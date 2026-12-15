@@ -578,71 +578,115 @@ func TestCreateRefusedKindLeavesNoLedgerEntry(t *testing.T) {
 	}
 }
 
-// A refused durable create keeps its answer and the recipe the request named with the key, and the
-// abandon answer carries them after a restart too: a Control Plane that lost the create's answer
-// reads the reason there. An abandoned key, and a key an earlier Agent refused, carry none.
-func TestRefusedDurableCreateIsToldByTheAbandonAnswer(t *testing.T) {
+// A queue's durable create that is refused because of its recipe keeps the answer and the recipe
+// the request named with the key, and the abandon answer carries them after a restart too: a Control
+// Plane that lost the create's answer reads the reason there. The recipe is the request's own even
+// when the create had resolved the member's default route by then, since the Control Plane compares
+// it with the recipe it sent. Every other refused key answers without it, and leaves nothing of the
+// refusal on disk: a handoff's, whatever it was refused for, and a queue's for another reason.
+func TestRefusedQueueCreateIsToldByTheAbandonAnswer(t *testing.T) {
 	p := newCreateProbe(t)
 	codexModelsFn = func() []agents.ModelChoice { return []agents.ModelChoice{{ID: "gpt-x"}} }
-	abandon := func(key string) (int, string) {
+	usePolicy(t, noSubscriptions)
+	setAnthropicKey(t, "sk-ant-api03-test")
+	writeCreatePrefs(t, map[string]any{
+		"hiddenModels":        map[string]any{"claude": []string{"opus"}},
+		"agentLaunchDefaults": map[string]any{"claude": map[string]any{"route": map[string]any{"route": "anthropic-api"}}},
+	})
+	const notCreated = `{"error":{"code":"not_created","message":"no session was or will be created under this key"}`
+	abandon := func(key string) string {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/sessions-idempotency/"+key+"/abandon", nil)
 		r.SetPathValue("key", key)
 		HandleIdempotencyAbandon(rec, r)
-		if rec.Header().Get(createKeyHeader) != key {
-			t.Fatalf("abandon of %s does not name the key: %v", key, rec.Header())
+		if rec.Code != http.StatusNotFound || rec.Header().Get(createKeyHeader) != key {
+			t.Fatalf("abandon of %s = %d %v", key, rec.Code, rec.Header())
 		}
-		return rec.Code, rec.Body.String()
+		return strings.TrimSpace(rec.Body.String())
 	}
-	const notCreated = `{"error":{"code":"not_created","message":"no session was or will be created under this key"}`
-
-	reserveDurable(p, "k-ref")
-	rec := p.post(map[string]any{"kind": "codex", "dir": p.repo, "model": "opus", "effort": "high",
-		"idempotency_key": "k-ref", "idempotency_durable": true}, "")
-	var sent struct {
-		Error struct{ Code, Message string } `json:"error"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil || rec.Code != http.StatusBadRequest || sent.Error.Code != "bad_model" {
-		t.Fatalf("create = %d %s", rec.Code, rec.Body)
-	}
-	msg, _ := json.Marshal(sent.Error.Message)
-	want := notCreated + `,"refused":{"status":400,"code":"bad_model","message":` + string(msg) +
-		`,"kind":"codex","model":"opus","effort":"high","route":""}}`
-	for _, when := range []string{"same process", "after a restart"} {
-		if code, body := abandon("k-ref"); code != http.StatusNotFound || strings.TrimSpace(body) != want {
-			t.Fatalf("%s: abandon = %d %s\nwant %s", when, code, body, want)
-		}
-		createLedger = &createSessionLedger{m: map[string]*createLedgerEntry{}}
+	long := strings.Repeat("e", refusedCreateRecipeMax)
+	for _, tc := range []struct {
+		name    string
+		set     map[string]any
+		handoff bool
+		code    string
+		recipe  string // "" keeps nothing
+	}{
+		{name: "bad_model", set: map[string]any{"kind": "codex", "model": "opus", "effort": "high"}, code: "bad_model",
+			recipe: `"kind":"codex","model":"opus","effort":"high","route":""`},
+		{name: "refused after the default route was filled in", set: map[string]any{"model": "opus"}, code: "model_hidden",
+			recipe: `"kind":"claude","model":"opus","effort":"","route":""`},
+		{name: "not about the recipe", set: map[string]any{"model": "haiku", "dir": filepath.Join(p.home, "absent")}, code: "bad_dir"},
+		{name: "recipe past the bound", set: map[string]any{"kind": "codex", "model": "opus", "effort": long}, code: "bad_model"},
+		{name: "a handoff's create", set: map[string]any{"kind": "codex", "model": "opus"}, handoff: true, code: "bad_model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "k-" + strings.ReplaceAll(strings.ReplaceAll(tc.name, " ", "-"), "'", "")
+			body := queueBody(p, []map[string]any{{"id": "m-1", "kind": "text", "body": "do it", "provenance": "member"}})
+			if tc.handoff {
+				body = map[string]any{"dir": p.repo, "idempotency_durable": true}
+			}
+			body["idempotency_key"] = key
+			for k, v := range tc.set {
+				body[k] = v
+			}
+			reserveDurable(p, key)
+			rec := p.post(body, "")
+			var sent struct {
+				Error struct{ Code, Message string } `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil || rec.Code != http.StatusBadRequest ||
+				sent.Error.Code != tc.code || rec.Header().Get(createOutcomeHeader) != "refused" {
+				t.Fatalf("create = %d %s", rec.Code, rec.Body)
+			}
+			want := notCreated + "}"
+			if tc.recipe != "" {
+				msg, _ := json.Marshal(sent.Error.Message)
+				want = notCreated + `,"refused":{"status":400,"code":"` + tc.code + `","message":` + string(msg) + `,` + tc.recipe + `}}`
+			}
+			for _, when := range []string{"same process", "after a restart"} {
+				if got := abandon(key); got != want {
+					t.Fatalf("%s: abandon = %s\nwant %s", when, got, want)
+				}
+				createLedger = &createSessionLedger{m: map[string]*createLedgerEntry{}}
+			}
+			raw, err := os.ReadFile(createOutcomePath(key))
+			if err != nil || strings.Contains(string(raw), `"refusal"`) != (tc.recipe != "") {
+				t.Fatalf("record on disk: %s (%v)", raw, err)
+			}
+		})
 	}
 
 	reserveDurable(p, "k-ab")
-	if code, body := abandon("k-ab"); code != http.StatusNotFound || strings.TrimSpace(body) != notCreated+"}" {
-		t.Fatalf("abandoned key = %d %s", code, body)
+	if got := abandon("k-ab"); got != notCreated+"}" {
+		t.Fatalf("abandoned key: %s", got)
 	}
 	if err := os.WriteFile(createOutcomePath("k-old"), []byte(`{"key":"k-old","state":"refused","at":"2026-12-01T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := abandon("k-old"); code != http.StatusNotFound || strings.TrimSpace(body) != notCreated+"}" {
-		t.Fatalf("a refusal recorded without its answer = %d %s", code, body)
+	if got := abandon("k-old"); got != notCreated+"}" {
+		t.Fatalf("a refusal an earlier Agent recorded: %s", got)
 	}
 }
 
-// What is kept of a refused create's answer: an error with a code, its message clipped. The request's
-// recipe is the caller's own, not what the create resolved later.
+// What is kept of a refused create's answer: a 400 about the recipe, its message clipped.
 func TestRefusedCreateAnswered(t *testing.T) {
 	asked := recipeOfCreate(&CreateReq{Kind: "opencode", Model: "m", Effort: "low", Route: &routes.Selection{Route: "bedrock", Connection: "p@r"}})
 	if want := (refusedCreate{Kind: "opencode", Model: "m", Effort: "low", Route: "bedrock"}); asked != want {
 		t.Fatalf("recipe = %+v", asked)
 	}
-	got := asked.answered(400, []byte(`{"error":{"code":"bad_model","message":"`+strings.Repeat("x", 5000)+`"}}`))
-	if got == nil || got.Status != 400 || got.Code != "bad_model" || got.Model != "m" || len(got.Message) > refusedCreateMessageMax+len("…") {
-		t.Fatalf("kept = %+v", got)
+	for _, code := range []string{"bad_model", "model_hidden", "bad_route", "route_unsupported", "route_model_mismatch"} {
+		got := asked.answered(400, []byte(`{"error":{"code":"`+code+`","message":"`+strings.Repeat("x", 5000)+`"}}`))
+		if got == nil || got.Status != 400 || got.Code != code || got.Model != "m" || len(got.Message) > refusedCreateMessageMax+len("…") {
+			t.Fatalf("%s kept as %+v", code, got)
+		}
 	}
 	for _, tc := range []struct {
 		status int
 		body   string
-	}{{0, ""}, {400, "not json"}, {400, `{"error":{"message":"m"}}`}, {201, `{"error":{"code":"c"}}`}} {
+	}{{0, ""}, {400, "not json"}, {400, `{"error":{"message":"m"}}`}, {400, `{"error":{"code":"clone_failed","message":"m"}}`},
+		{500, `{"error":{"code":"bad_model"}}`}} {
 		if got := asked.answered(tc.status, []byte(tc.body)); got != nil {
 			t.Errorf("%d %q kept %+v", tc.status, tc.body, got)
 		}

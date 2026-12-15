@@ -176,7 +176,12 @@ func writeLedgerAnswer(w http.ResponseWriter, idemKey string, prev createLedgerE
 // failure doesn't wedge the key (a completed entry is kept for replay by ledger.fail).
 func (c *createRun) settleClaim() {
 	if c.idemKey != "" && !c.committed {
-		createLedger.fail(c.idemKey, c.asked.answered(c.outcome.status, c.outcome.refusal.Bytes()))
+		// Only a queue's delivery is asked about its refusal (the Control Plane's reconcileSending).
+		var refusal *refusedCreate
+		if c.req.QueueDelivery != nil {
+			refusal = c.asked.answered(c.outcome.status, c.outcome.refusal.Bytes())
+		}
+		createLedger.fail(c.idemKey, refusal)
 	}
 }
 

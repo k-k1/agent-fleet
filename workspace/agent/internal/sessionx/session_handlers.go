@@ -1064,7 +1064,7 @@ func HandleIdempotencyAbandon(w http.ResponseWriter, r *http.Request) {
 }
 
 // createNotCreated is the 404 not_created answer. Refused is what the create under the key was
-// answered when it was refused; absent for an abandoned key and for a refusal recorded without it.
+// answered, when it was a queue delivery's and refused because of its recipe; absent otherwise.
 type createNotCreated struct {
 	Error struct {
 		Code    string `json:"code"`

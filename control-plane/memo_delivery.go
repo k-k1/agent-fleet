@@ -2942,6 +2942,7 @@ const memoRefusalMessageMax = 300
 // memoRecipeRefusalCodes are the Agent's 400 codes (sessionx create, agentroutes) about the run's
 // recipe. Any other 400 after the key was taken (bad_dir for a working copy being cloned again,
 // driver_unsupported from an Agent not updated yet) is not kept and takes the plain not-sent path.
+// The Agent keeps the same codes with a refused key (sessionx keptRefusalCodes): keep them in step.
 var memoRecipeRefusalCodes = map[string]bool{
 	"bad_model":                      true,
 	"model_hidden":                   true,

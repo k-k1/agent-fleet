@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 )
 
 // createLedgerTTL is how long a FINISHED record is kept in memory. It must comfortably exceed
@@ -62,8 +64,8 @@ type createLedgerEntry struct {
 	at    time.Time
 	// durable: the key also has a record on disk, which complete and fail keep in step.
 	durable bool
-	// refusal is what the refused create was answered (state createRefused), nil when its answer
-	// was not an error that could be read, or an earlier Agent recorded the key.
+	// refusal is what the refused create was answered (state createRefused), nil unless the
+	// answer is one that is kept (refusedCreate.answered).
 	refusal *refusedCreate
 }
 
@@ -81,8 +83,25 @@ type refusedCreate struct {
 	Route   string `json:"route"`
 }
 
-// refusedCreateMessageMax bounds the message kept with a refusal, in runes.
-const refusedCreateMessageMax = 1000
+const (
+	// refusedCreateMessageMax bounds the message kept with a refusal, in runes.
+	refusedCreateMessageMax = 1000
+	// refusedCreateRecipeMax bounds the recipe kept with a refusal, in bytes over its four fields.
+	// A longer one is not cut, since two cut recipes could read as the same one: nothing is kept.
+	refusedCreateRecipeMax = 4096
+)
+
+// keptRefusalCodes are the 400 codes about a create's recipe, the ones the Control Plane acts on
+// (control-plane memoRecipeRefusalCodes; keep the two in step). No other answer is kept: it goes to
+// disk and back out of the lookup, and an error of git or of a runtime may quote a remote URL or
+// the runtime's own output.
+var keptRefusalCodes = map[string]bool{
+	"bad_model":                 true,
+	"model_hidden":              true,
+	routes.CodeBadRoute:         true,
+	routes.CodeRouteUnsupported: true,
+	routes.CodeRouteModel:       true,
+}
 
 // recipeOfCreate is a refusal that holds only the request's recipe so far.
 func recipeOfCreate(r *CreateReq) refusedCreate {
@@ -93,7 +112,8 @@ func recipeOfCreate(r *CreateReq) refusedCreate {
 	return ref
 }
 
-// answered is ref with the error the create was answered with, nil when the answer is not one.
+// answered is ref with the error the create was answered with, nil when that is not a refusal of
+// the recipe or the recipe is past refusedCreateRecipeMax.
 func (ref refusedCreate) answered(status int, body []byte) *refusedCreate {
 	var e struct {
 		Error struct {
@@ -101,7 +121,8 @@ func (ref refusedCreate) answered(status int, body []byte) *refusedCreate {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if status < 400 || json.Unmarshal(body, &e) != nil || e.Error.Code == "" {
+	if status != http.StatusBadRequest || len(ref.Kind)+len(ref.Model)+len(ref.Effort)+len(ref.Route) > refusedCreateRecipeMax ||
+		json.Unmarshal(body, &e) != nil || !keptRefusalCodes[e.Error.Code] {
 		return nil
 	}
 	ref.Status, ref.Code, ref.Message = status, e.Error.Code, clipRunes(e.Error.Message, refusedCreateMessageMax)
@@ -170,7 +191,7 @@ func (l *createSessionLedger) complete(key string, body []byte) {
 // fail ends a create that did not succeed. A plain key is dropped, letting a genuine retry
 // through; a durable one becomes refused for good, so that its refusal stays true whatever
 // arrives after it (a retry under the same key is refused too, and its caller starts over
-// under a new key) and keeps refusal, what the caller was answered (nil: not known). done
+// under a new key) and keeps refusal, what the caller was answered (nil: not kept). done
 // records are kept for replay.
 func (l *createSessionLedger) fail(key string, refusal *refusedCreate) {
 	l.mu.Lock()
@@ -275,7 +296,7 @@ type createOutcomeRecord struct {
 	// that create was cut off, and cannot tell whether it made a session.
 	Proc string          `json:"proc,omitempty"`
 	Body json.RawMessage `json:"body,omitempty"`
-	// Refusal is a refused key's answer; a record an earlier Agent wrote has none.
+	// Refusal is a refused key's answer, when it is one that is kept (refusedCreate.answered).
 	Refusal *refusedCreate `json:"refusal,omitempty"`
 	At      string         `json:"at"`
 }

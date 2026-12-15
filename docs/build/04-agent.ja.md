@@ -35,8 +35,11 @@ source_of_truth: "コード（本書は地図と設計意図）"
   別に保存する。**
 - **名前はサーバーが割り当てる**（`allocSessionName`）。作成要求の名前は無視される。二重作成を
   避けたい呼び出し側は `idempotency_key` を送り、`GET /sessions-idempotency/{key}` で引ける。
-  拒否された永続キーは応答を覚えていて、照会と `POST .../abandon` の 404 `not_created` に `refused`
-  （`status`・`code`・`message` と、要求が名指しした `kind`・`model`・`effort`・`route`）を載せる。
+  メッセージキューの作成が永続キーを取ったあとにレシピを理由に拒否されたとき（400 の `bad_model`・
+  `model_hidden`・`bad_route`・`route_unsupported`・`route_model_mismatch`）、キーはその応答を残し、
+  照会と `POST .../abandon` の 404 `not_created` が `refused` として載せる（`status`・`code`・`message` と、
+  要求が名指しした `kind`・`model`・`effort`・`route`）。それ以外の拒否済みのキーは、古い Agent が記録した
+  ものも含めて `refused` なしで答える。
 
 ### メタデータと一覧
 
