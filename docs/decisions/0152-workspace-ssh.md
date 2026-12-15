@@ -115,7 +115,7 @@ For the preview this means a reconnect arrives without any user action, so it mu
 
 ## Evidence (2026-12-15) — Codex Desktop channels on the reference host
 
-The same reference host and Windows client, with all forwarding refused, and Codex CLI 0.177.1 installed under `~/.local` and signed in by device code. Codex Desktop edited the synthetic file and ran the test (exit 0).
+The same reference host and Windows client, with all forwarding refused, and Codex CLI 0.177.1 installed under `~/.local` and signed in by device code. Codex Desktop (ChatGPT for Windows 26.1209.41427, released 2026-12-13) edited the synthetic file and ran the test (exit 0).
 
 It opened `session` channels only, with `exec`; no SFTP. Unlike the other clients it also asked for remote forwarding, where the host listens and the connection leads back to the device: `streamlocal-forward@openssh.com` on a socket under `/tmp/codex-daemon-1000/`, and `tcpip-forward` on a loopback port. The settings refuse both (checked separately with the OpenSSH client), and the edit and test still succeeded. What Codex uses them for was not determined, so which features are lost without them is open.
 
