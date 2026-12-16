@@ -175,12 +175,12 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
   Only a plain `x.y.z` is taken; anything else stays
   a hand bump. Because that CI builds amd64 only, `cli-pin-bump.sh` first checks that every
   per-architecture download the Dockerfile makes for the new version exists (a recipe per
-  tool in `assets_ready`, with short limits and no retry; for `bkt` also exactly one line
+  tool in `assets_ready`, with short limits and no retry; for `bkt` and `glab` also exactly one line
   per asset name in the release's `checksums.txt`, counted as the build counts them; a flagged
   tool without a recipe is left at its pin). A probe that cannot tell (timeout, 5xx) leaves
   the row like an unreadable source; a 404 means the asset is not there yet. L1 asks the
   `aws` and `mcp-grafana` binaries themselves for their version. Today: `awscli`, `gh`,
-  `bkt`, `confluence`, `gcloud`, `mcp_grafana`. For `gcloud`, the script downloads and hashes
+  `bkt`, `glab`, `confluence`, `gcloud`, `mcp_grafana`. For `gcloud`, the script downloads and hashes
   both versioned archives and generates `gcloud_commands.txt.gz` from the x86_64 archive
   (`TestGCloudCommandsMatchPin`). The script also regenerates both editions of the workspace
   image reference from the updated Dockerfile. For `awscli` the workflow regenerates

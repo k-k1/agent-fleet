@@ -193,6 +193,9 @@ assets_ready() {
                        "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_arm64.tar.gz") ;;
     bkt)         urls=("https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/bkt_${v}_linux_x86_64.tar.gz"
                        "https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/bkt_${v}_linux_arm64.tar.gz") ;;
+    glab)        base="https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$v"
+                 urls=("$base/glab_${v}_linux_amd64.tar.gz"
+                       "$base/glab_${v}_linux_arm64.tar.gz") ;;
     mcp_grafana) urls=("https://github.com/grafana/mcp-grafana/releases/download/v$v/mcp-grafana_Linux_x86_64.tar.gz"
                        "https://github.com/grafana/mcp-grafana/releases/download/v$v/mcp-grafana_Linux_arm64.tar.gz") ;;
     confluence)  return 0 ;;  # an npm package: one tarball for every architecture
@@ -212,17 +215,22 @@ assets_ready() {
       *) echo "could not check a release asset: $url"; return 2 ;;
     esac
   done
-  # The bkt build checks its tarball against the release's checksums.txt and needs exactly
+  # The bkt and glab builds check their tarball against the release's checksums.txt and need exactly
   # one line per asset name; count them the way it does, then check that line's hash.
-  if [ "$kind" = bkt ]; then
-    url="https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/checksums.txt"
+  if [ "$kind" = bkt ] || [ "$kind" = glab ]; then
+    case "$kind" in
+      bkt)  url="https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/checksums.txt" ;;
+      glab) url="$base/checksums.txt" ;;
+    esac
     probe "$url" "$WORK/bkt-sums" && prc=0 || prc=$?
     case "$prc" in
       0) ;;
       1) echo "a release asset is not there yet: $url"; return 1 ;;
       *) echo "could not check a release asset: $url"; return 2 ;;
     esac
-    for a in "bkt_${v}_linux_x86_64.tar.gz" "bkt_${v}_linux_arm64.tar.gz"; do
+    local assets=("bkt_${v}_linux_x86_64.tar.gz" "bkt_${v}_linux_arm64.tar.gz")
+    [ "$kind" != glab ] || assets=("glab_${v}_linux_amd64.tar.gz" "glab_${v}_linux_arm64.tar.gz")
+    for a in "${assets[@]}"; do
       awk -v a="$a" '$2 == a { n++; h = $1 } END { exit !(n == 1 && h ~ /^[0-9a-f]{64}$/) }' "$WORK/bkt-sums" ||
         { echo "checksums.txt has no single sha256 line for $a"; return 1; }
     done

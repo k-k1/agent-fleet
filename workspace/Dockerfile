@@ -395,7 +395,7 @@ RUN set -eux; \
 # match the release's own checksums.txt. tea publishes a checksum for its .xz only, so the
 # uncompressed binary is pinned per architecture here: each value is the sha256 of the binary
 # inside the release's tea-<ver>-linux-<arch>.xz, checked against that .xz's published .sha256.
-# Bump GLAB_VERSION, or TEA_VERSION with both of its sums, to upgrade (docs/build/08 §8.3).
+# GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION with both of its sums by hand (docs/build/08 §8.3).
 ARG GLAB_VERSION=1.139.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
