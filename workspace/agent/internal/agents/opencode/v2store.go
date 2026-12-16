@@ -7,7 +7,9 @@ package opencode
 // on it, and a stopped session is not a dependent, so a stopped session's history would read as
 // empty although every message is still in opencode.db. When the daemon cannot be reached the
 // transcript is read from the store, read-only, and run through the same v2Turns as the API's
-// answer: session_message.data is the API's message without its id and type, which are columns.
+// answer: session_message.data is the API's message without its id and type, which are columns,
+// except that an assistant message's content lives in session_part, one row per element (measured
+// on 2.5.1, where data.content is [] beside those rows).
 //
 // The same store reader serves a --standalone Terminal session, whose private server af cannot
 // reach (v2TargetFor). This leans on a private schema, which is why it is not the default where a
@@ -21,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -54,6 +57,9 @@ type v2Conv struct {
 	Info *v2SessionInfo
 	Msgs []v2Msg
 	Kids []v2Kid
+	// Partial: a read of the store failed, so messages or content may be missing. It can be
+	// shown; it must not be accounted.
+	Partial bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -64,6 +70,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if c.Msgs, err = t.messages(info.ID); daemonGone(err) {
 		return c, err
 	}
+	c.Partial = t.offline && err != nil
 	for _, child := range v2Children(c.Msgs) {
 		var k v2Kid
 		ci, err := t.sessionInfo(child)
@@ -73,10 +80,13 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		if err == nil {
 			k.Born = ci.Time.Created
 		}
+		// A child whose record is gone is not a failed read: it stays gone.
+		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
+		c.Partial = c.Partial || (t.offline && err != nil)
 		if err != nil && len(cm) == 0 {
 			continue
 		}
@@ -171,14 +181,22 @@ func storeSession(m session.Meta) (*v2SessionInfo, error) {
 	return s, err
 }
 
-// storeMessages reads a whole conversation, oldest first.
+// storeMessages reads a whole conversation, oldest first, as the API returns it.
 func storeMessages(ses string) ([]v2Msg, error) {
 	db, err := openV2Store()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq`, ses)
+	// One read transaction, so a write between the two queries cannot show a part twice or not at
+	// all while opencode moves a message's inline content into rows.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	parts, partsErr := storeParts(tx, ses)
+	rows, err := tx.Query(`SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq`, ses)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +212,60 @@ func storeMessages(ses string) ([]v2Msg, error) {
 			continue // a payload this reader does not parse is skipped, not a reason to show nothing
 		}
 		msg.ID, msg.Type = id, typ
+		if typ == "assistant" {
+			msg.Content = joinContent(parts[id], msg.Content)
+		}
 		out = append(out, msg)
 	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, partsErr
+}
+
+// storeParts is the conversation's session_part rows as content, by message id, in one query: the
+// pollers read long conversations. A store without the table (an opencode that keeps content
+// inline) has none. A row that does not parse is left out.
+func storeParts(tx *sql.Tx, ses string) (map[string][]v2Content, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_part'`).Scan(&n); err != nil || n == 0 {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal`, ses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]v2Content{}
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return out, err
+		}
+		var c v2Content
+		if json.Unmarshal([]byte(data), &c) != nil {
+			continue
+		}
+		out[id] = append(out[id], c)
+	}
 	return out, rows.Err()
+}
+
+// joinContent is a message's content from its rows and what is still inline: the rows first, then
+// the inline elements, which is opencode's own order, all of them. The one exception is an inline
+// tool call whose id a row has: the row is that call. Text and reasoning carry no id, and two equal
+// ones are two elements.
+func joinContent(parts, inline []v2Content) []v2Content {
+	if len(parts) == 0 {
+		return inline
+	}
+	out := parts
+	for _, c := range inline {
+		if c.Type == "tool" && c.ID != "" &&
+			slices.ContainsFunc(parts, func(p v2Content) bool { return p.Type == "tool" && p.ID == c.ID }) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }

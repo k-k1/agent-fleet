@@ -1,8 +1,10 @@
 package usagesvc
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -303,5 +305,280 @@ func TestFoldCostOnlyCrashWindowIsNotDoubleCounted(t *testing.T) {
 	got := getSeries(t, "from="+day+"&to="+day)
 	if math.Abs(got.Totals.CostUSD-1.5) > 1e-12 {
 		t.Fatalf("totals cost_usd = %v, want 1.5 (each counted once)", got.Totals.CostUSD)
+	}
+}
+
+// A reading of a conversation that had no content for its billed calls put their cost on keyed
+// rows. A later, fuller reading shows the same messages as logical turns, which must not record
+// that cost again, whether the recorded key is the turn's own message or a billed call that shows
+// nothing inside it (a compaction). Turns after them are recorded as usual.
+func TestFoldTurnsWhoseCostAlreadyWentToCostOnlyRows(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc03", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	ts := func(n int) string { return fmt.Sprintf("2026-10-04T00:00:%02dZ", n) }
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, at int) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS = id, ts(at)
+		return tn
+	}
+	before := []transcript.Turn{
+		user, costOnlyID("msg_a", 1, false, ts(1)), costOnlyID("msg_compact", 0.25, false, ts(2)),
+		user, costOnlyID("msg_b", 2, false, ts(3)),
+		user,
+	}
+	if n := foldOnce(t, m, before, false); n != 2 {
+		t.Fatalf("first reading = %d rows, want 2 cost-only", n)
+	}
+	after := []transcript.Turn{
+		user, asst("msg_a", 1, 1), costOnlyID("msg_compact", 0.25, false, ts(2)),
+		user, asst("msg_b", 2, 3),
+		user, asst("msg_d", 4, 4),
+		user,
+	}
+	if n := foldOnce(t, m, after, false); n != 1 {
+		t.Fatalf("second reading = %d rows, want only the new turn's", n)
+	}
+	if n := foldOnce(t, m, after, false); n != 0 {
+		t.Fatalf("third reading added %d rows", n)
+	}
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 7.25 {
+		t.Fatalf("ledger = $%v, want $7.25 (rows %+v)", sum, usagex.ReadRows())
+	}
+}
+
+// The keyed row holds every billed step of its stretch of the main conversation under the last
+// one's id. A later reading that also shows the subagent splits that stretch into several turns;
+// none of the steps already recorded may be appended again, and the subagent's own cost is new.
+func TestFoldKeyedCostStaysCountedWhenASubagentSplitsItsStretch(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc04", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, ts string) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, ts, side
+		return tn
+	}
+	compact := costOnlyID("msg_compact", 0.25, false, "2026-10-04T00:00:02Z")
+	foldOnce(t, m, []transcript.Turn{
+		user, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), compact,
+		costOnlyID("msg_b", 2, false, "2026-10-04T00:00:05Z"), user,
+	}, false)
+	after := []transcript.Turn{
+		user, asst("msg_a", 1, false, "2026-10-04T00:00:01Z"), compact,
+		{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 3, true, "2026-10-04T00:00:03Z"),
+		asst("msg_b", 2, false, "2026-10-04T00:00:05Z"), user,
+	}
+	foldOnce(t, m, after, false)
+	foldOnce(t, m, after, false)
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 6.25 {
+		t.Fatalf("ledger = $%v, want $6.25 (rows %+v)", sum, usagex.ReadRows())
+	}
+}
+
+// A keyed row from a full reading (a step that really showed nothing) covers what came before it,
+// not what the same stretch gets afterwards.
+func TestFoldKeyedCostDoesNotCoverLaterTurns(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc05", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	turns := []transcript.Turn{
+		{Role: "user", Text: "u"}, costOnlyID("msg_empty", 1, false, "2026-10-04T00:00:01Z"),
+		{Role: "user", Text: "task", Sidechain: true},
+	}
+	foldOnce(t, m, turns, false)
+	later := asstCost("big-pickle", 100, 10, 0, 2)
+	later.AnchorID, later.TS = "msg_later", "2026-10-04T00:00:02Z"
+	foldOnce(t, m, append(turns, later, transcript.Turn{Role: "user", Text: "u2"}), false)
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 3 {
+		t.Fatalf("ledger = $%v, want $3 (rows %+v)", sum, usagex.ReadRows())
+	}
+}
+
+// An opencode conversation read with a failure is not folded: its answered calls would come out as
+// cost-only rows, recorded a second time.
+func TestFoldSkipsAnOpencodeReadThatFailed(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc06", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	read := []transcript.Turn{{Role: "user", Text: "u"}, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), {Role: "user", Text: "u2"}}
+	whole := false
+	prev := foldUsageSource
+	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+		return "", func() ([]transcript.Turn, bool) { return read, whole }
+	}
+	t.Cleanup(func() { foldUsageSource = prev })
+	fold := func() int {
+		t.Helper()
+		n, err := commitSessionUsageFold(m, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := fold(); n != 0 {
+		t.Fatalf("a failed read folded %d rows", n)
+	}
+	whole = true
+	if n := fold(); n != 1 {
+		t.Fatalf("the next whole read folded %d rows, want 1", n)
+	}
+}
+
+// The earlier reading had a logical turn after a keyed stretch (content still inline, or a failure
+// it could show), so that turn is recorded under a number. The fuller reading numbers the restored
+// turns ahead of it, which must not make it new, with or without a subagent's turn in between.
+func TestFoldRecordedTurnStaysRecordedWhenRestoredTurnsRenumberIt(t *testing.T) {
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, ts string) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, ts, side
+		return tn
+	}
+	a := asst("msg_a", 1, false, "2026-10-04T00:00:01Z")
+	b := asst("msg_b", 2, false, "2026-10-04T00:00:05Z")
+	child := []transcript.Turn{{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 4, true, "2026-10-04T00:00:03Z")}
+	for name, restored := range map[string][]transcript.Turn{
+		"turns":          {user, a, user, b, user},
+		"with subagents": append(append([]transcript.Turn{user, a}, child...), user, b, user),
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := session.Meta{Name: "oc07", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+			total := func() (sum float64) {
+				for _, r := range usagex.ReadRows() {
+					sum += r.CostUSD
+				}
+				return sum
+			}
+			earlierFold(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, a.TS), user, b, user})
+			foldOnce(t, m, restored, false)
+			foldOnce(t, m, restored, false)
+			if total() != 3 {
+				t.Fatalf("ledger = $%v, want $3 (rows %+v)", total(), usagex.ReadRows())
+			}
+			next := append(restored[:len(restored):len(restored)], asst("msg_c", 8, false, "2026-10-04T00:00:09Z"), user)
+			foldOnce(t, m, next, false)
+			if total() != 11 {
+				t.Fatalf("ledger after a new turn = $%v, want $11 (rows %+v)", total(), usagex.ReadRows())
+			}
+		})
+	}
+}
+
+// earlierFold records turns the way an earlier Agent left them: its state file has no
+// keyedReconciled field.
+func earlierFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
+	t.Helper()
+	foldOnce(t, m, turns, false)
+	var st map[string]map[string]map[string]any
+	b, err := os.ReadFile(usageStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	delete(st["sessions"][m.Name], "keyedReconciled")
+	if b, err = json.Marshal(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(usageStatePath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropUsageStateCache()
+}
+
+// The renumbering of a watermark happens once. Every later pass still sees the keyed turns, and
+// moving Groups again would swallow a turn recorded no later than the newest one.
+func TestFoldKeyedRenumberingHappensOnce(t *testing.T) {
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, sec int) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, fmt.Sprintf("2026-10-04T00:00:%02dZ", sec), side
+		return tn
+	}
+	keyedA := costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z")
+	a, b := asst("msg_a", 1, false, 1), asst("msg_b", 2, false, 5)
+	c, d := asst("msg_c", 4, false, 9), asst("msg_d", 8, false, 9)
+	lateChild := []transcript.Turn{{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 8, true, 4), user}
+	for name, tc := range map[string]struct {
+		earlier []transcript.Turn
+		passes  [][]transcript.Turn
+		want    float64
+	}{
+		"mixed history, then two turns in one second": {
+			earlier: []transcript.Turn{user, keyedA, user, b, user},
+			passes:  [][]transcript.Turn{{user, a, user, b, user}, {c, user}, {d, user}},
+			want:    15,
+		},
+		"a subagent turn that closes late": {
+			earlier: []transcript.Turn{user, keyedA, user, b, user},
+			passes:  [][]transcript.Turn{{user, a, user, b, user}, {c, user}, lateChild},
+			want:    15,
+		},
+		"all keyed, then two turns in one second": {
+			earlier: []transcript.Turn{user, keyedA, user},
+			passes:  [][]transcript.Turn{{user, a, user}, {c, user}, {d, user}},
+			want:    13,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := session.Meta{Name: "oc08", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+			earlierFold(t, m, tc.earlier)
+			var turns []transcript.Turn
+			for _, more := range tc.passes {
+				turns = append(turns, more...)
+				foldOnce(t, m, turns, false)
+			}
+			var sum float64
+			for _, r := range usagex.ReadRows() {
+				sum += r.CostUSD
+			}
+			if sum != tc.want {
+				t.Fatalf("ledger = $%v, want $%v (rows %+v)", sum, tc.want, usagex.ReadRows())
+			}
+		})
+	}
+}
+
+// The pass that renumbers may have nothing to append, and must save the fact all the same.
+func TestFoldKeyedRenumberingIsSavedWithoutRows(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc09", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	user := transcript.Turn{Role: "user", Text: "u"}
+	earlierFold(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), user})
+	a := asstCost("big-pickle", 100, 10, 0, 1)
+	a.AnchorID, a.TS = "msg_a", "2026-10-04T00:00:01Z"
+	prev := foldUsageSource
+	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+		return "", func() ([]transcript.Turn, bool) { return []transcript.Turn{user, a, user}, true }
+	}
+	t.Cleanup(func() { foldUsageSource = prev })
+	if n, err := commitSessionUsageFold(m, false); err != nil || n != 0 {
+		t.Fatalf("fold = %d, %v; want no rows", n, err)
+	}
+	dropUsageStateCache()
+	b, err := os.ReadFile(usageStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]map[string]map[string]any
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st["sessions"][m.Name]["keyedReconciled"] != true {
+		t.Fatalf("state = %s", b)
 	}
 }

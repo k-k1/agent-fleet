@@ -128,3 +128,11 @@ type FullTranscriptReader interface {
 	// (queued, never run) and the files the conversation edited.
 	FullMoveSource(m session.Meta) (turns []transcript.Turn, queued []string, edits []transcript.FileEdit)
 }
+
+// KeyedCostRecorder: an earlier reading of the kind's conversation could show an answered call
+// without content, which the usage fold recorded on a keyed (cost-only) row. The fold then matches
+// those rows against a fuller reading and renumbers the watermark once, and folds nothing from a
+// read reported as failed, which would record answered calls that way again. Default: neither.
+type KeyedCostRecorder interface {
+	KeyedCostRecorder()
+}

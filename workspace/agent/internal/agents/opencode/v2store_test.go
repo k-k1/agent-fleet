@@ -19,7 +19,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-// openTestStore opens (creating it) the workspace's opencode.db with the v2 tables.
+// openTestStore opens (creating it) the workspace's opencode.db with the v2 tables, as opencode
+// 2.5.1 creates them (columns this package does not read are left out of session_v2).
 func openTestStore(t *testing.T) *sql.DB {
 	t.Helper()
 	path := dbPath()
@@ -36,6 +37,9 @@ func openTestStore(t *testing.T) *sql.DB {
 			directory TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
 			seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+			type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+			PRIMARY KEY (message_id, ordinal))`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -57,7 +61,8 @@ func addStoreSession(t *testing.T, db *sql.DB, id, parent string, created, updat
 }
 
 // addStoreMessages stores API-shaped messages (JSON with id and type) as opencode does: id and
-// type are columns, the rest is the data blob.
+// type are columns, the rest is the data blob, and each element of an assistant message's content
+// is a session_part row of its own, leaving content [] in the blob.
 func addStoreMessages(t *testing.T, db *sql.DB, ses string, msgs []json.RawMessage) {
 	t.Helper()
 	for i, raw := range msgs {
@@ -70,10 +75,37 @@ func addStoreMessages(t *testing.T, db *sql.DB, ses string, msgs []json.RawMessa
 		_ = json.Unmarshal(msg["type"], &typ)
 		delete(msg, "id")
 		delete(msg, "type")
+		if typ == "assistant" && msg["content"] != nil {
+			var content []json.RawMessage
+			if err := json.Unmarshal(msg["content"], &content); err != nil {
+				t.Fatal(err)
+			}
+			for n, part := range content {
+				addStorePart(t, db, ses, id, n, string(part))
+			}
+			msg["content"] = json.RawMessage(`[]`)
+		}
 		data, _ := json.Marshal(msg)
 		if _, err := db.Exec(`INSERT INTO session_message VALUES (?, ?, ?, ?, 0, 0, ?)`, id, ses, typ, i+1, string(data)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// addStorePart inserts one session_part row. call_id is the tool call's id, NULL for the rest.
+func addStorePart(t *testing.T, db *sql.DB, ses, msgID string, ordinal int, data string) {
+	t.Helper()
+	var head struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(data), &head) // a row that does not parse is one of the cases
+	var call any
+	if head.Type == "tool" {
+		call = head.ID
+	}
+	if _, err := db.Exec(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, 0, 0, ?)`, msgID, ses, ordinal, head.Type, call, data); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -484,5 +516,120 @@ func TestStandaloneWithoutAConversationIsUnknownNotIdle(t *testing.T) {
 	t.Cleanup(func() { slotModes.Remove(sid) })
 	if got := LiveState(m); got != "" {
 		t.Fatalf("LiveState = %q, want \"\"", got)
+	}
+}
+
+// A store from an opencode that keeps content inline, with no session_part table at all.
+func TestV2StoreReadsInlineContentWithoutTheTable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := openTestStore(t)
+	if _, err := db.Exec(`DROP TABLE session_part`); err != nil {
+		t.Fatal(err)
+	}
+	addStoreSession(t, db, "ses_a", "", 1000, 1000)
+	if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 1, 0, 0,
+		'{"content":[{"type":"text","text":"inline"}]}')`); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := storeMessages("ses_a")
+	if err != nil || len(msgs) != 1 || len(msgs[0].Content) != 1 || msgs[0].Content[0].Text != "inline" {
+		t.Fatalf("storeMessages = %+v, %v", msgs, err)
+	}
+}
+
+// Rows come in ordinal order ahead of anything inline, a tool call present in both places appears
+// once (the row's state), equal texts are all kept, a row that does not parse costs only itself, and only assistant messages take rows.
+func TestV2StoreJoinsPartsAndInlineContent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1000, 1000)
+	addStoreMessages(t, db, "ses_a", []json.RawMessage{
+		json.RawMessage(`{"id":"msg_u","type":"user","text":"hi"}`),
+	})
+	if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 2, 0, 0,
+		'{"content":[{"type":"text","text":"one"},{"type":"tool","id":"call_1","name":"shell","state":{"status":"completed"}},
+		{"type":"text","text":"one"},{"type":"tool","id":"call_2","name":"shell","state":{"status":"running","input":{"command":"ls"}}}]}')`); err != nil {
+		t.Fatal(err)
+	}
+	addStorePart(t, db, "ses_a", "msg_a", 2, `{"type":"tool","id":"call_1","name":"shell","state":{"status":"running","input":{"command":"ls"}}}`)
+	addStorePart(t, db, "ses_a", "msg_a", 1, `{broken`)
+	addStorePart(t, db, "ses_a", "msg_a", 0, `{"type":"text","text":"one"}`)
+	addStorePart(t, db, "ses_a", "msg_u", 0, `{"type":"text","text":"not a user's"}`)
+	msgs, err := storeMessages("ses_a")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("storeMessages = %+v, %v", msgs, err)
+	}
+	if len(msgs[0].Content) != 0 {
+		t.Errorf("a user message took parts: %+v", msgs[0].Content)
+	}
+	var got []string
+	for _, c := range msgs[1].Content {
+		got = append(got, c.Type+":"+c.Text+c.ID+c.State.Status)
+	}
+	if want := "text:one tool:call_1running text:one text:one tool:call_2running"; strings.Join(got, " ") != want {
+		t.Errorf("content = %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+// A step still being written has no time.completed and a part that is not finished. The turn shows
+// what is there without an end time, and the store still claims no running state.
+func TestV2StoreTurnStillBeingWritten(t *testing.T) {
+	isolatedHome(t)
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1000, 1000)
+	if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 1, 0, 0,
+		'{"time":{"created":1000},"model":{"id":"m","providerID":"stub"},"content":[]}')`); err != nil {
+		t.Fatal(err)
+	}
+	addStorePart(t, db, "ses_a", "msg_a", 0, `{"type":"text","text":""}`)
+	addStorePart(t, db, "ses_a", "msg_a", 1, `{"type":"tool","id":"call_1","name":"shell","state":{"status":"streaming","input":"{\"comm"}}`)
+	m := session.Meta{Name: "oc-running", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverTUI}
+	sid := session.UUID(m.Dir, m.Name)
+	sids.Write(sid, "ses_a")
+	markSlotMode(sid, modeStandalone)
+	t.Cleanup(func() { sids.Remove(sid); slotModes.Remove(sid) })
+
+	td, _ := readTranscript(m)
+	if len(td.Turns) != 1 || td.Turns[0].EndTS != "" {
+		t.Fatalf("turns = %+v", td.Turns)
+	}
+	if got := LiveState(m); got != "" {
+		t.Fatalf("LiveState = %q, want \"\"", got)
+	}
+}
+
+// A store whose parts cannot be read still shows what it has and reports the read as not whole,
+// so the ledger's fold records none of it. No table is not a failure.
+func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
+	for name, c := range map[string]struct {
+		break_ string
+		whole  bool
+	}{
+		"parts unreadable": {`ALTER TABLE session_part RENAME COLUMN data TO body`, false},
+		"no parts table":   {`DROP TABLE session_part`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolatedHome(t)
+			db := openTestStore(t)
+			addStoreSession(t, db, "ses_a", "", 1000, 1000)
+			if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 1, 0, 0,
+				'{"time":{"created":1000,"completed":1001},"model":{"id":"m","providerID":"stub"},"cost":1,"content":[]}')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(c.break_); err != nil {
+				t.Fatal(err)
+			}
+			m := session.Meta{Name: "oc-broken", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverTUI}
+			sid := session.UUID(m.Dir, m.Name)
+			sids.Write(sid, "ses_a")
+			markSlotMode(sid, modeStandalone)
+			t.Cleanup(func() { sids.Remove(sid); slotModes.Remove(sid) })
+
+			src, _ := (agentImpl{}).UsageSource(m)
+			turns, ok := src.Turns()
+			if ok != c.whole || len(turns) != 1 {
+				t.Fatalf("usage source = %d turns, ok=%v; want 1 turn, ok=%v", len(turns), ok, c.whole)
+			}
+		})
 	}
 }

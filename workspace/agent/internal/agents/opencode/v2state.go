@@ -2,8 +2,9 @@ package opencode
 
 // Session state on opencode 2, read through the serve API.
 //
-// opencode 2 keeps its data in session_v2 / session_message / session_inbox / session_pending.
-// Reading those ties us to a private schema upstream says not to touch, so every read here goes
+// opencode 2 keeps its data in session_v2 / session_message / session_part / session_inbox /
+// session_pending.
+// Reading those (and session_part) ties us to a private schema upstream says not to touch, so every read here goes
 // through /api/* while a daemon can answer; only a session whose server af cannot reach is read
 // from opencode.db (v2store.go).
 //
@@ -225,6 +226,7 @@ type v2ModelRef struct {
 type v2Content struct {
 	Type  string `json:"type"` // text | reasoning | tool
 	Text  string `json:"text"`
+	ID    string `json:"id"` // tool: the call id
 	Name  string `json:"name"`
 	State struct {
 		Status  string          `json:"status"` // streaming | running | completed | error
@@ -554,9 +556,15 @@ func v2Mode(info *v2SessionInfo, msgs []v2Msg) string {
 }
 
 func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
+	turns, _ := readUsageV2(t, m)
+	return turns
+}
+
+// readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
+func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
 	if err != nil || c.Info == nil {
-		return nil
+		return nil, err == nil
 	}
 	// Only a conversation this slot's recorded id names is known to have run on this slot's server:
 	// without the id the conversation was found by directory and may be another server's.
@@ -564,7 +572,7 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 	if id := sids.Read(session.UUID(m.Dir, m.Name)); id != "" && id == c.Info.ID {
 		bind = ledgerBinder(m)
 	}
-	return v2TurnsBound(c, true, bind)
+	return v2TurnsBound(c, true, bind), !c.Partial
 }
 
 func recallSettingsV2(t apiTarget, m session.Meta) agents.RecalledSettings {

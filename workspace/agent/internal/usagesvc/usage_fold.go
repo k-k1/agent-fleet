@@ -71,6 +71,10 @@ type usageFoldMark struct {
 	// their Groups counts from the first VISIBLE turn, a number that shifts once the head
 	// becomes visible (see rebaseCappedMark).
 	Uncapped bool `json:"uncapped,omitempty"`
+	// KeyedReconciled: the keyed rows an earlier Agent recorded for an opencode session no longer
+	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
+	// none. It is about the ledger, so nothing that happens to the transcript clears it.
+	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -296,6 +300,9 @@ type usageTurnRow struct {
 	// IDs is the uuid of every event of the turn. A copy found later can add events anywhere
 	// in it, so a turn is recognised by any one of them.
 	IDs []string
+	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
+	// zeroed, see dropKeyedCosts), and calls none did.
+	covered, uncovered bool
 	// Orphan marks a cost-only row: the reported cost of CostOnly turns that no logical turn on
 	// their side took in before the next boundary. It is outside the logical turn sequence (Idx
 	// stays 0, so the watermark's Groups never moves) and is identified by OrphanKey, the
@@ -435,6 +442,51 @@ func (r *usageTurnRow) settleRoute() {
 	}
 }
 
+// dropKeyedCosts is turns with the figures of every call a keyed (cost-only) row already recorded
+// set to zero, and those turns' positions. It happens when a later reading shows content for calls
+// that had none: an opencode conversation read from its store without the message parts.
+//
+// A keyed row holds every billed step of one stretch of the main conversation (between its own
+// prompts) up to the step its key names. The later reading also shows subagents, whose turns cut
+// that stretch into several, so the steps are matched here, before the turns are folded. A
+// subagent's turn is covered only by its own id.
+func dropKeyedCosts(turns []transcript.Turn, keys []string) ([]transcript.Turn, map[int]bool) {
+	if len(keys) == 0 {
+		return turns, nil
+	}
+	drop := map[int]bool{}
+	start := 0
+	for i, t := range turns {
+		if !t.CostOnly && t.Role != "assistant" {
+			if !t.Sidechain {
+				start = i + 1
+			}
+			continue
+		}
+		if t.AnchorID == "" || !slices.Contains(keys, t.AnchorID) {
+			continue
+		}
+		drop[i] = true
+		if t.Sidechain {
+			continue
+		}
+		for j := start; j < i; j++ {
+			if u := turns[j]; !u.Sidechain && (u.CostOnly || u.Role == "assistant") {
+				drop[j] = true
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return turns, nil
+	}
+	out := slices.Clone(turns)
+	for i := range drop {
+		out[i].CostUSD = 0
+		out[i].InTok, out[i].OutTok, out[i].CacheRead, out[i].CacheCreate = 0, 0, 0, 0
+	}
+	return out, drop
+}
+
 // foldTurnRows folds a transcript's event sequence into logical turns. The aggregation
 // must match aggregateUsage (session_usage.go) exactly: output tokens add up, while input
 // and cache replace, because every event re-reports the whole context. A divergence here
@@ -449,6 +501,12 @@ func (r *usageTurnRow) settleRoute() {
 // boundary; failing both it becomes an Orphan row at that boundary (or at the end, with
 // includeTrailing). A closed segment is final, so where a cost lands never changes later.
 func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow {
+	return foldCoveredTurnRows(turns, includeTrailing, nil)
+}
+
+// foldCoveredTurnRows is foldTurnRows noting which rows hold the calls at the covered positions.
+// The grouping and numbering do not depend on them.
+func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered map[int]bool) []usageTurnRow {
 	var rows []usageTurnRow
 	var cur usageTurnRow
 	inGroup, sidechain := false, false
@@ -492,9 +550,11 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			pending[i] = usageTurnRow{}
 		}
 	}
-	for _, t := range turns {
+	for i, t := range turns {
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
+				cur.covered = cur.covered || covered[i]
+				cur.uncovered = cur.uncovered || !covered[i]
 				cur.CostUSD += t.CostUSD
 				cur.noteRoute(t.Route, t.Billing, t.Connection)
 				cur.pushCall(t, false)
@@ -543,6 +603,8 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 				*p = usageTurnRow{}
 			}
 		}
+		cur.covered = cur.covered || covered[i]
+		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
 		cur.pushCall(t, true)
 		cur.Tokens.Out += t.OutTok
@@ -622,17 +684,25 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	// it is parsed again next pass instead of being recorded as seen.
 	stamp, load := foldUsageSource(m)
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty := 0, false, false
+	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {
 		turns, ok := load()
+		if !ok && recordsKeyedCosts(m.Kind) {
+			// Its conversation was read with a failure (agents.UsageSourcer): folding what is left
+			// would record an answered call again as a cost-only row. The next pass reads again.
+			turns = nil
+		}
 		empty = ok && len(turns) == 0
 		// An empty or incomplete read (a file that would not open, a cached parse that could not
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
+		reconciled := st.Sessions[m.Name].KeyedReconciled
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
+		// A renumbering with nothing to append still has to be saved.
+		renumbered = st.Sessions[m.Name].KeyedReconciled != reconciled
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -641,7 +711,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty
+	dirty := n > 0 || subDirty || renumbered
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -938,16 +1008,46 @@ func usageEventHash(id string) string {
 // path stays out of the ledger and the indefinite dedup region.
 func usageAgentID(id string) string { return usageRefKey("agent\x00" + id) }
 
+// recordsKeyedCosts reports agents.KeyedCostRecorder, by exact registry key.
+func recordsKeyedCosts(kind string) bool {
+	a, ok := sessionx.RegisteredAgent(kind)
+	if !ok {
+		return false
+	}
+	_, keyed := a.(agents.KeyedCostRecorder)
+	return keyed
+}
+
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
 // can be verified without a real transcript. The returned int is the number of rows
 // appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
 // watermark.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
-	rows := foldTurnRows(turns, includeTrailing)
+	var covered map[int]bool
+	keyed := recordsKeyedCosts(m.Kind)
+	if keyed {
+		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
+	}
+	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
+	// Once per watermark: the keys stay, so every later reading covers them again, and moving
+	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
+	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
+	if keyed && !mark.KeyedReconciled {
+		switch {
+		case len(covered) > 0:
+			mark = rebaseKeyedMark(mark, rows)
+			mark.KeyedReconciled = true
+		case len(mark.OrphanKeys) == 0:
+			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
+		}
+	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
+		if len(covered) > 0 && mark.KeyedReconciled {
+			st.Sessions[m.Name] = mark // the renumbering must not run again on a later pass
+		}
 		// Includes the case where the transcript shrank (archive restore, a manual edit,
 		// a flip to a sibling jsonl). Never lower the watermark: lowering it counts the
 		// same turns a second time.
@@ -985,6 +1085,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		LastTS:     mark.LastTS,
 		LastIdx:    mark.LastIdx,
 		OrphanKeys: mark.OrphanKeys,
+
+		KeyedReconciled: mark.KeyedReconciled,
 	}
 	for _, r := range fresh {
 		if r.Orphan {
@@ -1157,6 +1259,24 @@ func orphanLedgerKey(m session.Meta, r usageTurnRow) string {
 	return m.Kind + ":" + m.Name + ":" + r.OrphanKey
 }
 
+// rebaseKeyedMark renumbers a watermark for a reading that shows turns where keyed rows were
+// recorded (dropKeyedCosts). The restored turns take numbers ahead of the turns already recorded,
+// which would then sit past Groups and be appended again. So Groups is moved up to the newest
+// numbered turn that is no newer than LastTS. A restored subagent turn that old is left out with
+// them: what the earlier reading recorded cannot be told apart from it, and missing a cost is the
+// lesser error than recording one twice. A mark with no numbered turn has nothing to move.
+func rebaseKeyedMark(mark usageFoldMark, rows []usageTurnRow) usageFoldMark {
+	if mark.Groups == 0 || mark.LastTS == "" {
+		return mark
+	}
+	for _, r := range rows {
+		if !r.Orphan && !(r.covered && !r.uncovered) && r.TS != "" && !usageTSAfter(r.TS, mark.LastTS) {
+			mark.Groups = max(mark.Groups, r.Idx)
+		}
+	}
+	return mark
+}
+
 // unfoldedTurnRows returns the logical turns not yet folded. Deciding by both the count
 // and the timestamp is the whole point here (see usageFoldMark):
 //
@@ -1170,6 +1290,8 @@ func orphanLedgerKey(m session.Meta, r usageTurnRow) string {
 //
 // An Orphan row is taken by its key alone, so a session that moved to another conversation
 // (a new conversation, a relaunch that could not resume) still folds the new ones.
+//
+// A logical turn made only of calls a keyed row already recorded is not taken (dropKeyedCosts).
 func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 	var out []usageTurnRow
 	for _, r := range rows {
@@ -1177,6 +1299,9 @@ func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 			if !slices.Contains(mark.OrphanKeys, r.OrphanKey) {
 				out = append(out, r)
 			}
+			continue
+		}
+		if r.covered && !r.uncovered {
 			continue
 		}
 		if r.Idx > mark.Groups || usageTSAfter(r.TS, mark.LastTS) {
