@@ -334,7 +334,7 @@ ARG RUST_VERSION=1.100.1
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.43.7
+ARG AWSCLI_VERSION=2.44.0
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -522,7 +522,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.346
+ARG CLAUDE_CODE_VERSION=2.1.347
 ARG OPENCODE_VERSION=2.5.1
 ARG CODEX_VERSION=0.177.4
 ARG COPILOT_VERSION=1.0.125
@@ -554,10 +554,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.30
-ARG AGY_RELEASE_BUILD=6546581994995712
-ARG AGY_SHA256_X64=716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
-ARG AGY_SHA256_ARM64=7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
+ARG AGY_VERSION=1.5.31
+ARG AGY_RELEASE_BUILD=6688508300099584
+ARG AGY_SHA256_X64=5aa8b7ef5fe9c5d008bfceeb9db6ad9519f5a4be4b32d15711e5991e9138d076
+ARG AGY_SHA256_ARM64=821aa8ed33fc494b53f178b1a77b6fb9e9bbb4fd3f9e41ea32fb6ded19be4d08
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -603,9 +603,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.10-bbb5732
-ARG CURSOR_SHA256_X64=05cc4609d415b89d2ef087739d98c08c1cef8e01f96ffaf8ead766bab7794df5
-ARG CURSOR_SHA256_ARM64=867102a8c063f1dff9333c443eb7f04a4c3a446bae9a4f03227d63afa70395cc
+ARG CURSOR_VERSION=2026.12.14-b001b4d
+ARG CURSOR_SHA256_X64=0459f82c985ffd352d80fcdcfd0bd2eb2e7b6de430a99d18e836d4b8c0581aa0
+ARG CURSOR_SHA256_ARM64=4a99db73671746d5d16e57fec9e99dfdbd3ec93b70282006f3aee45316328f7e
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -644,9 +644,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.10.2
-ARG KIRO_SHA256_X64=5247f4bbef326c63afdb97f333f46477f49cb3e746df85cf331c1aae741a5d59
-ARG KIRO_SHA256_ARM64=1d6f51c73d53923ba79244f9deade5331fddcd481de794c04b9d4505c0365b33
+ARG KIRO_VERSION=3.10.3
+ARG KIRO_SHA256_X64=046d199839e8b3f29b354b7f28ca3c863996d386a76b6c4f48a68248350096d1
+ARG KIRO_SHA256_ARM64=11404607d39f4bf5060e6d53d64aa962a5227c8d412ca5871317fd05a2a6d711
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
@@ -765,9 +765,9 @@ RUN mkdir -p /scratch && chown 1000:1000 /scratch
 # the current release, so a bump downloads both archives
 # (dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-<ver>-linux-{x86_64,arm}.tar.gz)
 # and records `sha256sum` of each here.
-ARG GCLOUD_VERSION=595.0.0
-ARG GCLOUD_SHA256_X64=74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
-ARG GCLOUD_SHA256_ARM64=3b18e6179c79ec5b29b8adc4b8b4084f80c2d59cdd2d438bcc3cd0f960808895
+ARG GCLOUD_VERSION=596.0.0
+ARG GCLOUD_SHA256_X64=766c7843bb19bbdad8699531532af6a7d30b7b39709a245529f92b3410fc4ea8
+ARG GCLOUD_SHA256_ARM64=63ab26852e061b17ec864021e38ef86afc4ef0fe242fb98c786cee409851e353
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
