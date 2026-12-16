@@ -23,7 +23,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -246,17 +245,20 @@ func storeParts(tx *sql.Tx, ses string) (map[string][]v2Content, error) {
 }
 
 // joinContent is a message's content from its rows and what is still inline: the rows first, then
-// the inline elements, which is opencode's own order. Its writers keep an element in one place, so
-// an inline element equal to a row is a leftover and is not repeated.
+// the inline elements, which is opencode's own order, all of them. The one exception is an inline
+// tool call whose id a row has: the row is that call. Text and reasoning carry no id, and two equal
+// ones are two elements.
 func joinContent(parts, inline []v2Content) []v2Content {
 	if len(parts) == 0 {
 		return inline
 	}
 	out := parts
 	for _, c := range inline {
-		if !slices.ContainsFunc(parts, func(p v2Content) bool { return reflect.DeepEqual(p, c) }) {
-			out = append(out, c)
+		if c.Type == "tool" && c.ID != "" &&
+			slices.ContainsFunc(parts, func(p v2Content) bool { return p.Type == "tool" && p.ID == c.ID }) {
+			continue
 		}
+		out = append(out, c)
 	}
 	return out
 }

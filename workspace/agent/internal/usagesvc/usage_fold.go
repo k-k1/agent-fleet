@@ -296,6 +296,8 @@ type usageTurnRow struct {
 	// IDs is the uuid of every event of the turn. A copy found later can add events anywhere
 	// in it, so a turn is recognised by any one of them.
 	IDs []string
+	// costIDs are the message ids of the cost-only turns whose cost the row took in.
+	costIDs []string
 	// Orphan marks a cost-only row: the reported cost of CostOnly turns that no logical turn on
 	// their side took in before the next boundary. It is outside the logical turn sequence (Idx
 	// stays 0, so the watermark's Groups never moves) and is identified by OrphanKey, the
@@ -498,6 +500,7 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 				cur.CostUSD += t.CostUSD
 				cur.noteRoute(t.Route, t.Billing, t.Connection)
 				cur.pushCall(t, false)
+				cur.costIDs = append(cur.costIDs, t.AnchorID)
 				continue
 			}
 			p := &pending[side(t.Sidechain)]
@@ -507,6 +510,7 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			p.CostUSD += t.CostUSD
 			p.noteRoute(t.Route, t.Billing, t.Connection)
 			p.pushCall(t, false)
+			p.costIDs = append(p.costIDs, t.AnchorID)
 			if t.TS != "" {
 				p.TS = t.TS
 			}
@@ -536,6 +540,7 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			inGroup = true
 			if p := &pending[side(sidechain)]; p.CostUSD > 0 {
 				cur.CostUSD = p.CostUSD
+				cur.costIDs = p.costIDs
 				cur.absorbRoute(*p)
 				for _, sg := range p.segs {
 					cur.pushSeg(sg)
@@ -1170,6 +1175,10 @@ func orphanLedgerKey(m session.Meta, r usageTurnRow) string {
 //
 // An Orphan row is taken by its key alone, so a session that moved to another conversation
 // (a new conversation, a relaunch that could not resume) still folds the new ones.
+//
+// A logical turn holding a message whose key is already folded is not taken: its cost is in the
+// ledger. It happens when a later reading shows content for calls that had none (an opencode
+// conversation read from its store without the message parts).
 func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 	var out []usageTurnRow
 	for _, r := range rows {
@@ -1177,6 +1186,10 @@ func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 			if !slices.Contains(mark.OrphanKeys, r.OrphanKey) {
 				out = append(out, r)
 			}
+			continue
+		}
+		folded := func(id string) bool { return slices.Contains(mark.OrphanKeys, id) }
+		if slices.ContainsFunc(r.IDs, folded) || slices.ContainsFunc(r.costIDs, folded) {
 			continue
 		}
 		if r.Idx > mark.Groups || usageTSAfter(r.TS, mark.LastTS) {

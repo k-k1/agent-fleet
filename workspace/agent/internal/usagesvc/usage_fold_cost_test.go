@@ -305,3 +305,46 @@ func TestFoldCostOnlyCrashWindowIsNotDoubleCounted(t *testing.T) {
 		t.Fatalf("totals cost_usd = %v, want 1.5 (each counted once)", got.Totals.CostUSD)
 	}
 }
+
+// A reading of a conversation that had no content for its billed calls put their cost on keyed
+// rows. A later, fuller reading shows the same messages as logical turns, which must not record
+// that cost again, whether the recorded key is the turn's own message or a billed call that shows
+// nothing inside it (a compaction). Turns after them are recorded as usual.
+func TestFoldTurnsWhoseCostAlreadyWentToCostOnlyRows(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc03", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	ts := func(n int) string { return fmt.Sprintf("2026-10-04T00:00:%02dZ", n) }
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, at int) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS = id, ts(at)
+		return tn
+	}
+	before := []transcript.Turn{
+		user, costOnlyID("msg_a", 1, false, ts(1)), costOnlyID("msg_compact", 0.25, false, ts(2)),
+		user, costOnlyID("msg_b", 2, false, ts(3)),
+		user,
+	}
+	if n := foldOnce(t, m, before, false); n != 2 {
+		t.Fatalf("first reading = %d rows, want 2 cost-only", n)
+	}
+	after := []transcript.Turn{
+		user, asst("msg_a", 1, 1), costOnlyID("msg_compact", 0.25, false, ts(2)),
+		user, asst("msg_b", 2, 3),
+		user, asst("msg_d", 4, 4),
+		user,
+	}
+	if n := foldOnce(t, m, after, false); n != 1 {
+		t.Fatalf("second reading = %d rows, want only the new turn's", n)
+	}
+	if n := foldOnce(t, m, after, false); n != 0 {
+		t.Fatalf("third reading added %d rows", n)
+	}
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 7.25 {
+		t.Fatalf("ledger = $%v, want $7.25 (rows %+v)", sum, usagex.ReadRows())
+	}
+}

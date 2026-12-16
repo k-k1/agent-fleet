@@ -226,6 +226,7 @@ type v2ModelRef struct {
 type v2Content struct {
 	Type  string `json:"type"` // text | reasoning | tool
 	Text  string `json:"text"`
+	ID    string `json:"id"` // tool: the call id
 	Name  string `json:"name"`
 	State struct {
 		Status  string          `json:"status"` // streaming | running | completed | error

@@ -537,8 +537,8 @@ func TestV2StoreReadsInlineContentWithoutTheTable(t *testing.T) {
 	}
 }
 
-// Rows come in ordinal order ahead of anything inline, an element present in both places appears
-// once, a row that does not parse costs only itself, and only assistant messages take rows.
+// Rows come in ordinal order ahead of anything inline, a tool call present in both places appears
+// once (the row's state), equal texts are all kept, a row that does not parse costs only itself, and only assistant messages take rows.
 func TestV2StoreJoinsPartsAndInlineContent(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	db := openTestStore(t)
@@ -547,7 +547,8 @@ func TestV2StoreJoinsPartsAndInlineContent(t *testing.T) {
 		json.RawMessage(`{"id":"msg_u","type":"user","text":"hi"}`),
 	})
 	if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 2, 0, 0,
-		'{"content":[{"type":"text","text":"one"},{"type":"text","text":"later"}]}')`); err != nil {
+		'{"content":[{"type":"text","text":"one"},{"type":"tool","id":"call_1","name":"shell","state":{"status":"completed"}},
+		{"type":"text","text":"one"},{"type":"tool","id":"call_2","name":"shell","state":{"status":"running","input":{"command":"ls"}}}]}')`); err != nil {
 		t.Fatal(err)
 	}
 	addStorePart(t, db, "ses_a", "msg_a", 2, `{"type":"tool","id":"call_1","name":"shell","state":{"status":"running","input":{"command":"ls"}}}`)
@@ -563,9 +564,9 @@ func TestV2StoreJoinsPartsAndInlineContent(t *testing.T) {
 	}
 	var got []string
 	for _, c := range msgs[1].Content {
-		got = append(got, c.Type+":"+c.Text+c.Name)
+		got = append(got, c.Type+":"+c.Text+c.ID+c.State.Status)
 	}
-	if want := "text:one tool:shell text:later"; strings.Join(got, " ") != want {
+	if want := "text:one tool:call_1running text:one text:one tool:call_2running"; strings.Join(got, " ") != want {
 		t.Errorf("content = %q, want %q", strings.Join(got, " "), want)
 	}
 }
