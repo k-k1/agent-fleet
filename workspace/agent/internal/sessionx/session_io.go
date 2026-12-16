@@ -845,6 +845,23 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeGateErr(w, err)
 		return "", false
 	}
+	// The boot wait comes first, outside the composer lock and before every guard: a stop and
+	// other sends must not queue behind it, and what it outlasts has to be read again.
+	meta, metaOK := session.ReadMeta(name)
+	stops := stopCount(name)
+	gated := metaOK && gatesOnBoot(meta.Kind)
+	boot := &bootWatch{name: name, pane: pane, kind: meta.Kind}
+	if gated {
+		boot.wait(ctx)
+		if err := boot.refusal(ctx, stops); err != nil {
+			writeSendRefusal(w, err, meta.Kind)
+			return "", false
+		}
+		if err := lease.Check(name); err != nil {
+			writeGateErr(w, err)
+			return "", false
+		}
+	}
 	unlock, err := lockComposer(name, pane, true)
 	switch {
 	case errors.Is(err, errInjectStopInProgress):
@@ -865,7 +882,13 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// Reject it for every prompt sender (Console composer, SendSelectionModal, memo /
 	// scheduler injections, MCP drive tools); decisions must go through {keys}/{seq}
 	// (tui), /plan-respond (plan) or /respond (managed). See promptBlocker.
-	if st := promptBlocker(name); st != "" {
+	// A send that waited reads it in lastLook instead, bounded: unbounded here, under the lock, it
+	// would keep a stop out.
+	st := ""
+	if !boot.waited {
+		st = promptBlocker(name)
+	}
+	if st != "" {
 		blockedKind := ""
 		if bm, ok := session.ReadMeta(name); ok {
 			blockedKind = bm.Kind
@@ -883,28 +906,24 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return "", submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
 		}
 	}
-	// agy: the "Signing in..." boot screen eats typed text entirely (docs/log/32) — a
-	// send_to_session right after create (no initial_prompt) would vanish. Its
-	// composer footer is persistent once drawn ("? for shortcuts" idle / "esc to
-	// cancel" working), so an empty PaneMode here means still booting: wait briefly.
-	// Cap ~15s (slow sign-in) then proceed best-effort; a pending question/permission
-	// was already rejected above, so this can't stall on a widget.
-	// copilot: same shape — even with trust pre-written, there is no composer until the tab
-	// UI is drawn, and text sent to the boot screen disappears silently. The footer is the
-	// readiness signal.
-	if meta, ok := session.ReadMeta(name); ok && sendWaitsForComposer(meta.Kind) {
-		tn := session.TmuxName(name)
-		for i := 0; i < 30 && PaneMode(meta.Kind, tn) == ""; i++ {
-			time.Sleep(500 * time.Millisecond)
-		}
-	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
 	// particular, Codex/OpenCode need bracketed paste so a long prompt's trailing Enter
 	// is not swallowed while their input widget is still consuming the paste.
 	// The turn identity's baseline is taken BEFORE the input reaches the CLI: a turn that ends
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
 	pre := captureTurnMark(name)
-	if err := typeLineAndSubmit(name, pane, prompt); err != nil {
+	var guard func() error
+	if gated {
+		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
+		// here: typed into, it would lose the prompt and leave the session "working".
+		guard = func() error { return boot.lastLook(ctx, stops) }
+	}
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
+		var refused *sendRefused
+		if errors.As(err, &refused) {
+			writeSendRefusal(w, refused, meta.Kind)
+			return "", false
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return "", false
 	}
@@ -1260,6 +1279,7 @@ func typeInitialPrompt(name, prompt string) string {
 		kind = meta.Kind
 	}
 	ready := false
+	boot := &bootWatch{name: name, pane: pane, kind: kind}
 	// A shell has no composer to wait for, and PaneMode has no case for it — so the
 	// loop below would spend its full 30 s finding nothing and only then type. A
 	// shell also cannot eat the input the way a booting CLI does: bash has a
@@ -1269,12 +1289,14 @@ func typeInitialPrompt(name, prompt string) string {
 	if kind == session.KindShell {
 		ready = true
 	}
-	for i := 0; !ready && i < 60; i++ {
-		if PaneMode(kind, tn) != "" {
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), initialReadyBudget)
+	defer cancelReady()
+	for !ready && readyCtx.Err() == nil {
+		if boot.composerUp(readyCtx) {
 			ready = true
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		bootPause(readyCtx, bootPollEvery)
 	}
 	if !ready {
 		time.Sleep(2500 * time.Millisecond) // composer never detected — best-effort send anyway
@@ -1297,7 +1319,13 @@ func typeInitialPrompt(name, prompt string) string {
 	// first-turn ledger counts the turn this prompt starts, and a turn a person started during the
 	// waits above is somebody else's and voids it.
 	status.MarkFirstTurnDelivering(session.UUID(authMeta.Dir, name), "")
-	if typeLineAndSubmit(name, pane, prompt) != nil {
+	guard := func() error {
+		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
+		defer cancel()
+		return boot.screenRefusal(look)
+	}
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
+		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		return session.InitialPromptFailed
 	}
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives

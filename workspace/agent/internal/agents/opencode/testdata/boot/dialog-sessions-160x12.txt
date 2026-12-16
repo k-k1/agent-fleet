@@ -1,0 +1,13 @@
+                                                                                              ▄
+                                                             █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+                                                             █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
+
+                                        Search sessions in w                                                         esc
+
+                                        No sessions available
+
+
+                                        all projects ctrl+a                                delete ctrl+d   rename ctrl+r
+
+                                           ~/w                                       shift+tab agents  ctrl+p commands
+

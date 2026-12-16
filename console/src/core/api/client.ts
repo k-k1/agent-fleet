@@ -185,6 +185,8 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "driver_unsupported",
   "busy_switch",
   "stop_in_progress",
+  "session_starting",
+  "send_stopped",
   "stopped_prompt_in_box",
   "terminal_busy",
   // The Agent's refusal of input to a session it retired: its message only repeats the line.

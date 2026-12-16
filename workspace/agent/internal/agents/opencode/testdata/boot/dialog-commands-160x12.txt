@@ -1,0 +1,13 @@
+                                                                                              ▄
+                                                             █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+                                                             █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
+
+                                                      Search commands                                  esc
+
+                                           ┃
+                                           ┃  Ask anything… "Fix broken tests"
+                                           ┃
+                                           ┃  Build auto · Claude Haiku 4.5 (Global) Amazon Bedrock
+                                           ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                           ~/w                                       shift+tab agents  ctrl+p commands
+

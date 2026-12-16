@@ -123,6 +123,8 @@ export const errors = {
   "err.composer_not_ready": "Claude の入力欄が使える状態になっていません。端末を確認してから送り直してください。",
   "err.composer_not_empty": "端末の入力欄に下書きが残っています。端末で消すか送信してから送り直してください。",
   "err.send_cancelled": "メッセージの送信前にリクエストが終了しました。",
+  "err.session_starting": "CLI がまだ起動中か、モデルのプロバイダーが未設定のため、送信していません。少し待ってから送り直してください。",
+  "err.send_stopped": "送信を待っている間に停止されたため、送信していません。",
   "err.terminal_busy": "このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください。",
   "err.member_origin_required": "この操作は Console からのみ行えます。ログイン中のセッションから送られた要求ではありません。",
   "err.member_origin_invalid": "リクエストが現在のアカウントから送信されたことを確認できませんでした（期限切れの可能性があります）。もう一度お試しください。",

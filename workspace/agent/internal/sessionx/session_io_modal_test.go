@@ -236,8 +236,9 @@ func agyConversation(t *testing.T, conv string) *sql.DB {
 
 // Every agent kind with a Terminal route reads its composer off the pane: without a
 // PaneModeReader its mode chip stays blank and the launch-seed gate waits its full 30 seconds
-// on every first prompt. Exactly agy, copilot, cursor and kiro lose text typed before the
-// composer is drawn, and a send waits for them.
+// on every first prompt. agy, copilot, cursor and kiro lose text typed before the
+// composer is drawn, and their send waits until PaneMode answers. opencode loses it too, but its PaneMode is also
+// empty on a running TUI, so its send waits on agents.SendBootProbe instead.
 func TestPaneModeReaderCoversEveryTerminalKind(t *testing.T) {
 	waiting := map[string]bool{session.KindAgy: true, session.KindCopilot: true, session.KindCursor: true, session.KindKiro: true}
 	for _, kind := range RegisteredKinds() {
@@ -248,6 +249,9 @@ func TestPaneModeReaderCoversEveryTerminalKind(t *testing.T) {
 		}
 		if ok && r.SendWaitsForComposer() != waiting[kind] {
 			t.Errorf("%s: SendWaitsForComposer = %v, want %v", kind, r.SendWaitsForComposer(), waiting[kind])
+		}
+		if _, probes := a.(agents.SendBootProbe); probes != (kind == session.KindOpencode) {
+			t.Errorf("%s: implements agents.SendBootProbe = %v", kind, probes)
 		}
 	}
 }

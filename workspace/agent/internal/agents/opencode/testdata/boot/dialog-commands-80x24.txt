@@ -1,0 +1,25 @@
+
+
+
+
+
+
+
+              Search commands                                  esc
+
+              Suggested
+          ┃   Switch model                                ctrl+x m
+              Open settings
+   ┃
+   ┃  Ask     VCS
+   ┃          Open diff viewer
+   ┃  Buil
+   ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ~/w                                       shift+tab agents  ctrl+p commands
+
+
+
+
+                                                                         2.5.1
+
+
