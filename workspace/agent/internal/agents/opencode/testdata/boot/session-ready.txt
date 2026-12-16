@@ -1,0 +1,37 @@
+   PONG-standin                  +
+
+  ┃
+  ┃  say PONG
+  ┃
+
+     PONG-standin
+
+     Build · Claude Haiku 4.5 (Global) · 73ms · 58.8 tok/s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build auto · Claude Haiku 4.5 (Global) Amazon Bedrock
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ~/w                                                                                  2 (0%) · $0.00  ctrl+p commands
+
+

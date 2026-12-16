@@ -1,0 +1,37 @@
+
+
+
+
+
+
+
+
+
+
+                                 Status                                             esc
+
+                                 No MCP servers
+
+                                         █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
+                                         ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+
+
+                       ┃
+                       ┃  Ask anything… "What is the tech stack of this project?"
+                       ┃
+                       ┃  Build auto · Claude Haiku 4.5 (Global) Amazon Bedrock
+                       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                       ~/w                                       shift+tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+                                                                                                                 2.5.1
+
+

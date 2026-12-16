@@ -1,0 +1,37 @@
+
+
+
+
+
+
+
+
+
+
+                                  Search models                                    esc
+
+                                  DeepSeek V3.2
+                                  GPT OSS Safeguard 120B
+                                  GPT OSS Safeguard 20B
+                                  Claude Haiku 4.5 (JP)
+                                  Claude Haiku 4.5 (AU)
+                                  Claude Haiku 4.5 (US)
+                       ┃      ┃ ▪ Claude Haiku 4.5 (Global)
+                       ┃  Ask     Claude Haiku 4.5 (India)
+                       ┃          Claude Haiku 4.5 (EU)
+                       ┃  Buil    Qwen3 VL 235B A22B Instruct
+                       ╹▀▀▀▀▀▀    Magistral Small 1.2                                     ▀▀▀▀▀▀▀▀
+                       ~/w        Qwen3-Next 80B-A3B Instruct                             commands
+
+
+                                  connect integration ctrl+a           favorite ctrl+f
+
+
+
+
+
+
+
+                                                                                                                 2.5.1
+
+

@@ -14,6 +14,18 @@ type PaneModeReader interface {
 	SendWaitsForComposer() bool
 }
 
+// SendBootProbe is an optional Agent capability for a kind that loses text typed while its TUI
+// starts but whose PaneMode is also empty in states that do take keys, so SendWaitsForComposer
+// would hold every send there. PaneBooting reports, from the whole captured pane, that the TUI is
+// positively still starting; a Terminal send waits while it does, and is refused if it still does
+// when the wait ends.
+type SendBootProbe interface {
+	PaneBooting(pane string) bool
+	// ScreenModal is the blocking state ("permission", …) of a modal only the pane shows, ""
+	// when none: judged on the same snapshot as PaneBooting, of the pane the keys go to.
+	ScreenModal(pane string) string
+}
+
 // ModalProbe is an optional Agent capability for a kind whose Terminal modals (question,
 // permission, approval menus) never reach the status store: PromptModal is the modal it is
 // showing now, "" when none, read from the same source its live state is built on so a refused

@@ -198,6 +198,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		keysDone()
+		noteStop(name)
 		// An interrupt starts no turn, so do not mark working (same reason as /input: no Stop
 		// hook fires and the session would stick at "working"). "interrupt_measured" is false
 		// for a kind whose stop key was never measured: the keys went out, the effect is unknown.

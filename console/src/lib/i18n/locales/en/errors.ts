@@ -124,6 +124,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
   "err.send_cancelled": "The request ended before the prompt was sent.",
+  "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
+  "err.send_stopped": "The session was stopped while the message was waiting, so it was not sent.",
   "err.terminal_busy": "A message is still being typed into this session. Stop again in a moment.",
   "err.member_origin_required": "Only the Console can do this. It was not sent from your signed-in session.",
   "err.member_origin_invalid": "The request could not be verified as yours (it may have expired). Try again.",
