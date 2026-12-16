@@ -429,36 +429,27 @@ var sourceConfirmWindow = 8 * time.Second
 
 // confirmSourceSubmit verifies a confirm send for a kind that judges delivery from its own source
 // and reports turns through a hook (agents.LiveStateTraits.InputSeen without PolledTurnEnd:
-// opencode Terminal). It returns nil when the input is seen, when the hook rewrote the record
-// (a turn started), and whenever it cannot say. Otherwise the record workingRev names goes idle,
-// flagged not delivered, and the error says so. Nothing is retyped: a slow accept would then run
-// the prompt twice.
-func confirmSourceSubmit(ctx context.Context, m session.Meta, workingRev string) error {
+// opencode Terminal). Only the source seeing the input, from the mark taken for this send, counts:
+// a rewritten status record can be another send's write or the previous turn's late idle. It
+// returns nil when the input is seen and whenever the source cannot say. The error means
+// "not seen yet", no more: it writes no state, since the input may still land, and the list poll
+// flags the record after InputWindow (reconcileInputDelivery). Nothing is retyped.
+func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) error {
 	t := liveStateTraits(m.Kind)
-	if workingRev == "" || t.PolledTurnEnd || t.InputSeen == nil {
-		return nil
-	}
-	sid := session.UUID(m.Dir, m.Name)
-	// No mark: a turn was already running (the prompt is queued behind it), or the record was
-	// rewritten since.
-	mark, ok := status.TurnMarkOf(sid)
-	if !ok {
+	if sent.workingRev == "" || !sent.turn.ok || t.PolledTurnEnd || t.InputSeen == nil {
 		return nil
 	}
 	deadline := time.Now().Add(sourceConfirmWindow)
 	for {
-		if st, ok := status.Read(sid); ok && st.Rev != workingRev {
-			return nil
-		}
-		seen, known := t.InputSeen(m, mark)
+		seen, known := t.InputSeen(m, sent.turn.mark)
 		if seen {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			if !known || !status.PersistInputNotDelivered(sid, workingRev, mark) {
+			if !known {
 				return nil
 			}
-			return fmt.Errorf("the prompt did not reach the conversation within %s; check the terminal before sending again", sourceConfirmWindow)
+			return fmt.Errorf("the prompt has not reached the conversation after %s; check the terminal before sending again", sourceConfirmWindow)
 		}
 		select {
 		case <-ctx.Done():

@@ -57,18 +57,33 @@ func ocAccept(t *testing.T, db *sql.DB, dir string) {
 	}
 }
 
-func ocSession(t *testing.T, name string) (session.Meta, string, *sql.DB) {
+// ocSession is an opencode Terminal session on an idle pane, with an empty store.
+func ocSession(t *testing.T, name string) (*bootPane, session.Meta, string, *sql.DB) {
 	t.Helper()
-	withTempHome(t)
-	m := session.Meta{Name: name, Kind: session.KindOpencode, Driver: session.DriverTUI, Dir: t.TempDir(),
-		CreatedAt: time.Now().Add(-time.Minute).Format(time.RFC3339)}
-	session.WriteMeta(m)
-	return m, session.UUID(m.Dir, m.Name), ocStore(t)
+	p := newBootPane(t, name, "ready")
+	p.finishBoot()
+	t.Setenv("XDG_DATA_HOME", "")
+	db := ocStore(t)
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		t.Fatal("no meta")
+	}
+	return p, m, session.UUID(m.Dir, m.Name), db
+}
+
+// sentNow is what submitPromptTUI leaves behind for a prompt typed now.
+func sentNow(t *testing.T, m session.Meta) typedSend {
+	t.Helper()
+	pre := captureTurnMark(m.Name)
+	if !pre.ok {
+		t.Fatal("control: no turn mark")
+	}
+	return typedSend{workingRev: markSessionWorkingFrom(m.Name, pre), turn: pre}
 }
 
 func TestOpencodeLostPromptDoesNotStayWorking(t *testing.T) {
-	m, sid, db := ocSession(t, "oc_lost")
-	startTurn(m)
+	_, m, sid, db := ocSession(t, "oc_lost")
+	sentNow(t, m)
 	if _, ok := status.TurnMarkOf(sid); !ok {
 		t.Fatal("control: the working write recorded no mark")
 	}
@@ -92,8 +107,8 @@ func TestOpencodeLostPromptDoesNotStayWorking(t *testing.T) {
 }
 
 func TestOpencodeAcceptedPromptStaysWorking(t *testing.T) {
-	m, sid, db := ocSession(t, "oc_accepted")
-	startTurn(m)
+	_, m, sid, db := ocSession(t, "oc_accepted")
+	sentNow(t, m)
 	ocAccept(t, db, m.CWD())
 	pastWindow(t)
 	if got := wireSession(m, true); got.InputNotDelivered || got.State != "working" {
@@ -107,53 +122,75 @@ func TestOpencodeAcceptedPromptStaysWorking(t *testing.T) {
 	}
 }
 
+// A launch prompt that is a slash command starts no turn and leaves nothing to judge it by.
+func TestOpencodeInitialSlashCommandIsNotJudged(t *testing.T) {
+	for prompt, judged := range map[string]bool{"/new": false, "reply OK": true} {
+		t.Run(strings.TrimPrefix(prompt, "/"), func(t *testing.T) {
+			_, m, sid, _ := ocSession(t, "oc_initial_"+strings.Fields(strings.TrimPrefix(prompt, "/"))[0])
+			typeInitialPrompt(m.Name, prompt)
+			if _, ok := status.TurnMarkOf(sid); ok != judged {
+				t.Fatalf("mark recorded = %v, want %v", ok, judged)
+			}
+			pastWindow(t)
+			if got := wireSession(m, true); got.InputNotDelivered != judged {
+				t.Fatalf("notDelivered = %v, want %v", got.InputNotDelivered, judged)
+			}
+		})
+	}
+}
+
 func TestConfirmSourceSubmit(t *testing.T) {
 	prev := sourceConfirmWindow
 	sourceConfirmWindow = 50 * time.Millisecond
 	t.Cleanup(func() { sourceConfirmWindow = prev })
 
 	t.Run("lost", func(t *testing.T) {
-		m, sid, _ := ocSession(t, "oc_confirm_lost")
-		rev := startTurn(m)
-		if err := confirmSourceSubmit(context.Background(), m, rev); err == nil {
+		_, m, sid, _ := ocSession(t, "oc_confirm_lost")
+		sent := sentNow(t, m)
+		if err := confirmSourceSubmit(context.Background(), m, sent); err == nil {
 			t.Fatal("want an unconfirmed delivery")
 		}
-		if st, _ := status.Read(sid); st.State != "idle" || !st.InputNotDelivered {
+		// The wait is shorter than the poll's: it flags nothing itself.
+		if st, _ := status.Read(sid); st.State != "working" || st.InputNotDelivered {
 			t.Fatalf("record = %+v", st)
+		}
+		pastWindow(t)
+		if got := wireSession(m, true); !got.InputNotDelivered {
+			t.Fatal("the poll did not flag it")
 		}
 	})
 	t.Run("accepted", func(t *testing.T) {
-		m, sid, db := ocSession(t, "oc_confirm_ok")
-		rev := startTurn(m)
+		_, m, _, db := ocSession(t, "oc_confirm_ok")
+		sent := sentNow(t, m)
 		ocAccept(t, db, m.CWD())
-		if err := confirmSourceSubmit(context.Background(), m, rev); err != nil {
+		if err := confirmSourceSubmit(context.Background(), m, sent); err != nil {
 			t.Fatal(err)
-		}
-		if st, _ := status.Read(sid); st.State != "working" {
-			t.Fatalf("record = %+v", st)
 		}
 	})
-	t.Run("the hook reported the turn", func(t *testing.T) {
-		m, sid, _ := ocSession(t, "oc_confirm_hook")
-		rev := startTurn(m)
-		status.Persist(sid, "idle")
-		if err := confirmSourceSubmit(context.Background(), m, rev); err != nil {
-			t.Fatal(err)
+	// The previous turn's late idle, or a second send's "working", is not this prompt.
+	t.Run("another write is no evidence", func(t *testing.T) {
+		for _, state := range []string{"idle", "working"} {
+			_, m, sid, _ := ocSession(t, "oc_confirm_other_"+state)
+			sent := sentNow(t, m)
+			status.Persist(sid, state)
+			if err := confirmSourceSubmit(context.Background(), m, sent); err == nil {
+				t.Fatalf("%s: a rewritten record passed for delivery", state)
+			}
 		}
-		if st, _ := status.Read(sid); st.InputNotDelivered {
-			t.Fatalf("record = %+v", st)
+	})
+	t.Run("nothing to judge by", func(t *testing.T) {
+		_, m, _, _ := ocSession(t, "oc_confirm_slash")
+		if err := confirmSourceSubmit(context.Background(), m, typedSend{}); err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("caller gave up", func(t *testing.T) {
-		m, sid, _ := ocSession(t, "oc_confirm_cancel")
-		rev := startTurn(m)
+		_, m, _, _ := ocSession(t, "oc_confirm_cancel")
+		sent := sentNow(t, m)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := confirmSourceSubmit(ctx, m, rev); err != nil {
+		if err := confirmSourceSubmit(ctx, m, sent); err != nil {
 			t.Fatal(err)
-		}
-		if st, _ := status.Read(sid); st.State != "working" {
-			t.Fatalf("record = %+v", st)
 		}
 	})
 }
@@ -172,13 +209,10 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 		{"turn accepted", "turn", `{"op":"start","prompt":"reply OK","confirm_submit":true}`, HandleSessionTurn, true, http.StatusOK},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := newBootPane(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"), "ready")
-			p.finishBoot()
+			p, m, _, db := ocSession(t, "oc_send_"+strings.ReplaceAll(c.name, " ", "_"))
 			prev := sourceConfirmWindow
 			t.Cleanup(func() { sourceConfirmWindow = prev })
 			sourceConfirmWindow = 2 * time.Second
-			db := ocStore(t)
-			m, _ := session.ReadMeta(p.name)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -204,8 +238,9 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			if c.want != http.StatusOK && !strings.Contains(w.Body.String(), "delivery_unconfirmed") {
 				t.Fatalf("body %s", w.Body)
 			}
-			if got := status.InputNotDelivered(session.UUID(m.Dir, m.Name)); got != !c.accept {
-				t.Fatalf("inputNotDelivered = %v", got)
+			pastWindow(t)
+			if got := wireSession(m, true).InputNotDelivered; got != !c.accept {
+				t.Fatalf("inputNotDelivered after the window = %v", got)
 			}
 			WaitInputMirrors()
 		})

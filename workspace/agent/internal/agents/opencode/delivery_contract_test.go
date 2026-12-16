@@ -24,8 +24,9 @@ func TestContractV2InputSeen(t *testing.T) {
 	m := session.Meta{Name: "v2deliverycontract", Dir: dir, Kind: session.KindOpencode, Driver: session.DriverTUI}
 	sids.Write(session.UUID(m.Dir, m.Name), ses)
 	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
-	pane := ""
+	pane := idlePane // no TUI here: the serve is what says a turn runs
 	setPane(t, &pane)
+	t.Setenv("XDG_DATA_HOME", "")
 
 	send := func(prompt string) {
 		t.Helper()

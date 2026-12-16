@@ -218,14 +218,14 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt is required for start/steer")
 		return
 	}
-	workingRev, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit)
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit)
 	if !ok {
 		return
 	}
-	// claude is confirmed inside submitPromptTUI (ObserveSubmit, which returns no workingRev).
+	// claude is confirmed inside submitPromptTUI (ObserveSubmit, which leaves sent empty).
 	if req.ConfirmSubmit {
 		if m, ok := session.ReadMeta(name); ok {
-			if err := confirmSourceSubmit(r.Context(), m, workingRev); err != nil {
+			if err := confirmSourceSubmit(r.Context(), m, sent); err != nil {
 				httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 				return
 			}

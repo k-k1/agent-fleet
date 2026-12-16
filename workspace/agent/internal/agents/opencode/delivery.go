@@ -12,11 +12,14 @@ package opencode
 // server cannot be asked at all.
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -30,37 +33,50 @@ const inputWindow = 30 * time.Second
 var capturePane = tmuxx.CapturePane
 
 // TurnMark is agents.LiveStateTraits.TurnMark, for delivery only: the clock before the keys go
-// in. ok=false for Managed (the driver reports its own turns) and while a turn already runs: the
-// prompt typed then is queued behind it, and that turn's end settles the state.
+// in. ok=false for Managed (the driver reports its own turns), while a turn already runs (the
+// prompt typed then is queued behind it, and that turn's end settles the state) and when the pane
+// cannot be read.
 func TurnMark(m session.Meta) (string, bool) {
-	if m.DriverKind() == session.DriverManaged || turnRunning(m) {
+	if m.DriverKind() == session.DriverManaged {
+		return "", false
+	}
+	if running, known := turnRunning(m); running || !known {
 		return "", false
 	}
 	return strconv.FormatInt(time.Now().UnixMilli(), 10), true
 }
 
-// InputSeen is agents.LiveStateTraits.InputSeen: whether opencode accepted a prompt at or after
-// mark. Seen means a message or queued input in the slot's conversation, or in a conversation
-// opened since (the first prompt of a fresh slot, or one typed after /new). A model or agent
-// switch is not input. known=false when the
-// store cannot be read, and when nothing is there but a turn is running: when in doubt the
-// session stays as it is.
+// InputSeen is agents.LiveStateTraits.InputSeen: whether opencode accepted a prompt for this slot
+// at or after mark. Seen means a user message or queued user input in the slot's conversation, or
+// in one opened since that no other slot holds (the first prompt of a fresh slot, or one typed
+// after /new). known=false whenever a negative could be wrong: input turned up in another
+// conversation of the directory (the pane may have been switched to it), a turn is running, or
+// the store or the pane cannot be read. When in doubt the session stays as it is.
 func InputSeen(m session.Meta, mark string) (seen, known bool) {
 	since, err := strconv.ParseInt(mark, 10, 64)
-	if err != nil || m.DriverKind() == session.DriverManaged {
+	if err != nil || m.DriverKind() == session.DriverManaged || storeMoved() {
 		return false, false
 	}
 	seen, known = storeInputSince(m, since)
-	if known && !seen && turnRunning(m) {
-		return false, false
+	if known && !seen {
+		if running, ok := turnRunning(m); running || !ok {
+			return false, false
+		}
 	}
 	return seen, known
 }
 
-// storeInputSince looks for a row written at or after since (epoch ms).
+// storeMoved reports an XDG_DATA_HOME that sends opencode's database somewhere other than
+// dbPath: a store left behind at the default place would then answer "nothing" for everything.
+func storeMoved() bool {
+	v := os.Getenv("XDG_DATA_HOME")
+	return v != "" && filepath.Clean(v) != filepath.Join(paths.HomeDir(), ".local", "share")
+}
+
+// storeInputSince looks for input written at or after since (epoch ms) in the conversations of
+// the slot's directory.
 func storeInputSince(m session.Meta, since int64) (seen, known bool) {
-	// The slot's own conversation; "" when it has none yet. An error other than that leaves the
-	// question open.
+	// The slot's conversation; "" when it has none yet.
 	info, err := storeSession(m)
 	if err != nil {
 		return false, false
@@ -74,28 +90,66 @@ func storeInputSince(m session.Meta, since int64) (seen, known bool) {
 		return false, false
 	}
 	defer db.Close()
-	// A conversation record alone is not evidence: only a row in it is.
-	const conversations = `(session_id = ? OR session_id IN (SELECT id FROM session_v2
-		WHERE directory = ? AND (parent_id IS NULL OR parent_id = '') AND time_created >= ?))`
-	var n int
-	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_message WHERE time_created >= ?
-			AND type NOT IN ('model-switched', 'agent-switched') AND `+conversations+`)
-		OR EXISTS(SELECT 1 FROM session_inbox WHERE time_created >= ? AND `+conversations+`)`,
-		since, own, m.CWD(), since, since, own, m.CWD(), since).Scan(&n)
+	// Only what a person or a sender put in: an assistant or idle row is the previous turn's
+	// tail, a model switch and the other inbox kinds are not prompts.
+	rows, err := db.Query(`SELECT s.id, s.time_created FROM session_v2 s
+		WHERE (s.id = ? OR (s.directory = ? AND (s.parent_id IS NULL OR s.parent_id = '')))
+		AND (EXISTS(SELECT 1 FROM session_message x WHERE x.session_id = s.id AND x.time_created >= ?
+				AND x.type IN ('user', 'shell'))
+			OR EXISTS(SELECT 1 FROM session_inbox i WHERE i.session_id = s.id AND i.time_created >= ?
+				AND i.type = 'user'))`, own, m.CWD(), since, since)
 	if err != nil {
 		return false, false
 	}
-	return n != 0, true
+	defer rows.Close()
+	// The id recorded for this slot is its own even when an older slot still records it too.
+	recorded := sids.Read(session.UUID(m.Dir, m.Name))
+	others := otherSlotSessions(m.Name)
+	elsewhere := false
+	for rows.Next() {
+		var id string
+		var created int64
+		if err := rows.Scan(&id, &created); err != nil {
+			return false, false
+		}
+		if id == recorded || (!others[id] && (id == own || created >= since)) {
+			return true, true
+		}
+		elsewhere = true
+	}
+	if rows.Err() != nil || elsewhere {
+		return false, false
+	}
+	return false, true
+}
+
+// otherSlotSessions is the conversations recorded for every opencode slot but name's.
+func otherSlotSessions(name string) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range session.ListMetas() {
+		if o.Name == name || o.Kind != session.KindOpencode {
+			continue
+		}
+		if id := sids.Read(session.UUID(o.Dir, o.Name)); id != "" {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // turnRunning reports a turn under way: the shared serve lists the session as running or waiting
 // on a form, or the pane's footer offers to interrupt one (a --standalone pane has only that).
-func turnRunning(m session.Meta) bool {
+// known=false when the pane cannot be read and the serve does not say a turn runs.
+func turnRunning(m session.Meta) (running, known bool) {
 	switch LiveState(m) {
 	case "working", "question":
-		return true
+		return true, true
 	}
-	return paneRunning(capturePane(session.TmuxName(m.Name)))
+	pane := capturePane(session.TmuxName(m.Name))
+	if pane == "" {
+		return false, false
+	}
+	return paneRunning(pane), true
 }
 
 // paneRunning reads the line under the composer: "esc interrupt" while a turn runs, "esc again to

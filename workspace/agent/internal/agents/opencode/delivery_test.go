@@ -3,18 +3,24 @@ package opencode
 import (
 	"database/sql"
 	"encoding/json"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
+
+const idlePane = "  ┃  Build auto · Claude\n  ╹▀▀▀▀\n   /work          ctrl+p commands\n"
 
 // deliveryFixture is a Terminal slot whose store holds one old conversation (ses_own) with an old
 // message, the pane idle.
 func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", "")
 	db := openTestStore(t)
 	if _, err := db.Exec(`CREATE TABLE session_inbox (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
 		type TEXT NOT NULL, payload TEXT NOT NULL, time_created INTEGER NOT NULL)`); err != nil {
@@ -26,7 +32,7 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	storedMsg(t, db, "ses_own", "msg_old", 2000)
 	sids.Write(session.UUID(m.Dir, m.Name), "ses_own")
 	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
-	pane := ""
+	pane := idlePane
 	setPane(t, &pane)
 	return m, db
 }
@@ -48,48 +54,95 @@ func storedMsg(t *testing.T, db *sql.DB, ses, id string, created int64) {
 
 const runningPane = "  ┃  Build auto · Claude\n  ╹▀▀▀▀\n   ■■■⬝⬝ esc interrupt          ctrl+p commands\n"
 
+// otherSlot records ses as the conversation of a second opencode slot in the same directory.
+func otherSlot(t *testing.T, ses string) {
+	t.Helper()
+	o := session.Meta{Name: "ocother", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverTUI}
+	session.WriteMeta(o)
+	sids.Write(session.UUID(o.Dir, o.Name), ses)
+	t.Cleanup(func() { sids.Remove(session.UUID(o.Dir, o.Name)) })
+}
+
+func execStore(t *testing.T, db *sql.DB, q string) {
+	t.Helper()
+	if _, err := db.Exec(q); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInputSeen(t *testing.T) {
 	const mark = "5000"
+	const (
+		seen    = iota // the prompt arrived
+		missing        // a definite "nothing arrived"
+		unknown        // a negative could be wrong
+	)
 	cases := []struct {
 		name string
 		add  func(t *testing.T, db *sql.DB)
-		seen bool
+		want int
 	}{
-		{"nothing since the mark", func(*testing.T, *sql.DB) {}, false},
-		{"a message before the mark", func(t *testing.T, db *sql.DB) { storedMsg(t, db, "ses_own", "m", 4999) }, false},
-		{"a message at the mark", func(t *testing.T, db *sql.DB) { storedMsg(t, db, "ses_own", "m", 5000) }, true},
-		{"a model switch", func(t *testing.T, db *sql.DB) {
-			if _, err := db.Exec(`INSERT INTO session_message VALUES ('sw', 'ses_own', 'model-switched', 2, 6000, 6000, '{}')`); err != nil {
-				t.Fatal(err)
+		{"nothing since the mark", func(*testing.T, *sql.DB) {}, missing},
+		{"a message before the mark", func(t *testing.T, db *sql.DB) { storedMsg(t, db, "ses_own", "m", 4999) }, missing},
+		{"a message at the mark", func(t *testing.T, db *sql.DB) { storedMsg(t, db, "ses_own", "m", 5000) }, seen},
+		{"a model switch and the previous turn's tail", func(t *testing.T, db *sql.DB) {
+			for _, typ := range []string{"model-switched", "assistant", "idle"} {
+				execStore(t, db, `INSERT INTO session_message VALUES ('`+typ+`', 'ses_own', '`+typ+`', 2, 6000, 6000, '{}')`)
 			}
-		}, false},
+		}, missing},
 		{"input queued behind a turn", func(t *testing.T, db *sql.DB) {
-			if _, err := db.Exec(`INSERT INTO session_inbox VALUES ('i', 'ses_own', 'user', '{}', 6000)`); err != nil {
-				t.Fatal(err)
-			}
-		}, true},
+			execStore(t, db, `INSERT INTO session_inbox VALUES ('i', 'ses_own', 'user', '{}', 6000)`)
+		}, seen},
+		{"a queued compaction", func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_inbox VALUES ('i', 'ses_own', 'compaction', '{}', 6000)`)
+		}, missing},
 		{"the first message of a conversation opened since", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_new", "", 5500, 5500)
 			storedMsg(t, db, "ses_new", "m", 5600)
-		}, true},
+		}, seen},
 		{"an opened conversation with no message", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_empty", "", 5500, 5500)
-		}, false},
-		{"another slot's older conversation", func(t *testing.T, db *sql.DB) {
-			addStoreSession(t, db, "ses_other", "", 1500, 6000)
-			storedMsg(t, db, "ses_other", "m", 6000)
-		}, false},
+		}, missing},
+		{"a conversation another slot opened since", func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_b", "", 5500, 5500)
+			storedMsg(t, db, "ses_b", "m", 5600)
+			otherSlot(t, "ses_b")
+		}, unknown},
+		{"another slot's older conversation, which the pane may show", func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_b", "", 1600, 6000)
+			storedMsg(t, db, "ses_b", "m", 6000)
+			otherSlot(t, "ses_b")
+		}, unknown},
+		{"the recorded conversation an old slot holds too", func(t *testing.T, db *sql.DB) {
+			sid := session.UUID("/work", "ocdelivery")
+			sids.Write(sid, "ses_own")
+			t.Cleanup(func() { sids.Remove(sid) })
+			otherSlot(t, "ses_own")
+			storedMsg(t, db, "ses_own", "m", 6000)
+		}, seen},
+		{"an older conversation nobody holds", func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_old", "", 1400, 6000)
+			storedMsg(t, db, "ses_old", "m", 6000)
+		}, unknown},
 		{"a subagent's conversation", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_kid", "ses_own", 5500, 5500)
 			storedMsg(t, db, "ses_kid", "m", 5600)
-		}, false},
+		}, missing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			m, db := deliveryFixture(t)
 			c.add(t, db)
-			if seen, known := InputSeen(m, mark); seen != c.seen || !known {
-				t.Fatalf("seen=%v known=%v, want seen=%v known", seen, known, c.seen)
+			gotSeen, known := InputSeen(m, mark)
+			got := unknown
+			switch {
+			case gotSeen && known:
+				got = seen
+			case known:
+				got = missing
+			}
+			if got != c.want {
+				t.Fatalf("seen=%v known=%v, want case %d", gotSeen, known, c.want)
 			}
 		})
 	}
@@ -119,11 +172,15 @@ func TestInputSeenUnknown(t *testing.T) {
 	if _, known := InputSeen(m, "5000"); known {
 		t.Error("a running turn with nothing new must be unknown")
 	}
+	pane = ""
+	if _, known := InputSeen(m, "5000"); known {
+		t.Error("a pane that cannot be read must be unknown")
+	}
 	storedMsg(t, db, "ses_own", "m", 6000)
 	if seen, known := InputSeen(m, "5000"); !seen || !known {
 		t.Error("a new message is seen whatever the pane says")
 	}
-	pane = ""
+	pane = idlePane
 	if _, known := InputSeen(m, "not a mark"); known {
 		t.Error("bad mark")
 	}
@@ -135,6 +192,19 @@ func TestInputSeenUnknown(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	if _, known := InputSeen(m, "5000"); known {
 		t.Error("no store")
+	}
+}
+
+// With opencode's data moved, the store at the default place says nothing either way.
+func TestInputSeenWithTheDataMoved(t *testing.T) {
+	m, _ := deliveryFixture(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if _, known := InputSeen(m, "5000"); known {
+		t.Error("want unknown")
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(paths.HomeDir(), ".local", "share")+"/")
+	if _, known := InputSeen(m, "5000"); !known {
+		t.Error("the default place spelled out is the same store")
 	}
 }
 
@@ -163,6 +233,10 @@ func TestTurnMark(t *testing.T) {
 		t.Error("a running turn gives no mark: the prompt queues behind it")
 	}
 	pane = ""
+	if _, ok := TurnMark(m); ok {
+		t.Error("a pane that cannot be read gives no mark")
+	}
+	pane = idlePane
 	m.Driver = session.DriverManaged
 	if _, ok := TurnMark(m); ok {
 		t.Error("managed gives no mark")
