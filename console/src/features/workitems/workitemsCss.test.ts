@@ -33,4 +33,10 @@ describe("workitems.css", () => {
     expect(base).toMatch(/box-shadow:\s*0 0 0 1px #fff;/);
     expect(rule(".wi-jira-state--in_progress")).toMatch(/linear-gradient\(90deg, currentColor 50%, transparent 50%\), #fff;/);
   });
+
+  it("gives the merge note a line of its own, unclamped", () => {
+    expect(rule(".wi-dmergewhy")).toMatch(/flex:\s*0 0 100%;/);
+    expect(rule(".wi-dmergewhy")).not.toMatch(/line-clamp|overflow:\s*hidden/);
+    expect(rule(".wi-dfoot")).toMatch(/flex-wrap:\s*wrap;/);
+  });
 });
