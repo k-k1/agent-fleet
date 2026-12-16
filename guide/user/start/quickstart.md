@@ -44,7 +44,7 @@ The **Develop in a repository** path includes the following steps:
 
 | Step | Action |
 |---|---|
-| Connect a git provider (optional) | Connect GitHub or Bitbucket if you need to clone or push private repositories ([Connect a Git service](../code/connect-git.md)). |
+| Connect a git provider (optional) | Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo if you need to clone or push private repositories ([Connect a Git service](../code/connect-git.md)). |
 | Clone a repository and start a session | Clone a repository and launch a session together from **"Start"** ([Start a session](../sessions/start.md)). |
 
 To clone a repository beforehand, or if you do not have a repository yet, see [Clone a repository](../code/clone.md).

@@ -87,7 +87,7 @@ Related links can appear below the session name.
 
 | Shown | Meaning |
 |---|---|
-| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. Select it to open the pull request on GitHub or Bitbucket. |
+| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. For GitLab it is the merge request. Select it to open the page on the Git hosting service. |
 | Linked items | Tickets linked to the session. Select a ticket to open its details ([Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked)). |
 | Merged | Every pull request of the session is finished (at least one merged) and the session is not working. Select it to archive the session after confirmation. |
 | A port such as `:5173` | A port the session's processes listen on. Select it to open a preview ([See a web app you started](../user/preview/browser-pane.md)). |
@@ -213,11 +213,11 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 | Group | Items |
 |---|---|
 | Run | Resume · Re-login and resume (SSM) · Stop (resumable later) · Switch to terminal execution / Switch to managed execution · Open the remote session |
-| Display and names | Generated images (N) · Menu of repository {name} · Copy the ID ({name}) · Rename · Rename the branch (worktree sessions) |
+| Display and names | Generated images (N) · Menu of repository {name} · Open working directory · Open work folder ($AF_WORK_DIR) · Copy the ID ({name}) · Rename · Rename the branch (worktree sessions) |
 | Handoff and export | Move to another agent… · Hand off to a member… · Share… · Export as Markdown (three ways) |
 | Working sets | Assign to working sets (sessions that belong to no repository) |
 | Behavior | Lock against deletion / Unlock (allow deletion) · Keep awake (4h) / Stop keeping awake · Stop when this turn ends / Don't stop after this turn · Spend budget… ("Raise budget & resume…" once the budget stopped it) |
-| Cleanup | Archive (remove from the list) · Delete (shell and SSM) · Recreate working copy (worktree)… · Recreate (current conversation goes to the archive) |
+| Cleanup | Archive (remove from the list) · Delete (shell and SSM) · Recreate working copy (worktree)… · Recreate (current conversation goes to the archive) · Delete the working copy (worktree sessions) |
 
 ![The right-click menu of a session row](../assets/sessions-menu-en-light.webp)
 
@@ -225,12 +225,14 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 |---|---|
 | Generated images (N) | The images the session made ([Use the image gallery](../user/images/gallery.md)) |
 | Menu of repository {name} | Opens the menu of that repository in the left pane. Not on a phone, nor while the workspace is stopped |
+| Open working directory · Open work folder ($AF_WORK_DIR) | Shows the session's working copy, or its temporary work folder, in the **Files** view. Not on a phone, nor while the workspace is stopped |
 | Move to another agent… | Once moved it becomes "Open the session it moved to" and "Resume here anyway…"; while unfinished, "Retry or cancel the move…" ([Hand off to another session or agent](../user/sessions/handoff.md#move-to-another-agent)) |
 | Export as Markdown | "Conversation only (no tools)", "Tool names only", "Including tool output" ([Save a conversation as Markdown](../user/sessions/export.md)) |
 | Keep awake · Stop when this turn ends | [Stop when done, or keep a session awake](../user/sessions/auto-stop.md) |
 | Spend budget… | [Stop a session that spends too much with a budget](../user/sessions/budget.md) |
 | Recreate working copy (worktree)… | On a stopped session whose worktree was deleted ([Stop and resume a session](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open)) |
 | Archive · Recreate | [Clear away finished sessions](../user/sessions/cleanup.md) |
+| Delete the working copy | Opens the list of working copies to delete ([Delete one job's working copies](../user/sessions/cleanup.md#delete-one-jobs-working-copies)) |
 
 - A session with a missing working folder cannot be resumed, handed off, or recreated.
 

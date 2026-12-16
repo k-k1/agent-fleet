@@ -44,7 +44,7 @@ Console へのサインインから、最初のチャットまたはセッショ
 
 | 手順 | 操作内容 |
 |---|---|
-| git プロバイダーを接続（任意） | private リポジトリをクローンまたは push する場合は GitHub や Bitbucket を接続します（[Git のサービスを接続する](../code/connect-git.ja.md)）。 |
+| git プロバイダーを接続（任意） | private リポジトリをクローンまたは push する場合は GitHub、Bitbucket、GitLab、Gitea、Forgejo のいずれかを接続します（[Git のサービスを接続する](../code/connect-git.ja.md)）。 |
 | リポジトリをクローンしてセッション開始 | 「**はじめる**」からクローンとセッション起動をまとめて実行します（[セッションを始める](../sessions/start.ja.md)）。 |
 
 クローンだけを先に済ませる場合や、リポジトリがまだない場合は、[リポジトリをクローンする](../code/clone.ja.md)を参照してください。

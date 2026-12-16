@@ -26,7 +26,7 @@ These commands use connections configured in Settings. The same connections appl
 
 | Command | Connection | Guide |
 |---|---|---|
-| `git` | **Git hosting** (GitHub, Bitbucket) | [Connect a Git service](../../user/code/connect-git.md) |
+| `git` | **Git hosting** (GitHub, Bitbucket, GitLab, Gitea / Forgejo) | [Connect a Git service](../../user/code/connect-git.md) |
 | `gh` | **Git hosting**, GitHub | [Use the GitHub CLI](../../user/integrations/github-cli.md) |
 | `bkt` | **Git hosting**, Bitbucket Cloud (bitbucket.org) | [Use the Bitbucket CLI](../../user/integrations/bitbucket-cli.md) |
 | `glab` | **Git hosting**, GitLab | [Use the GitLab and Gitea CLIs](../../user/integrations/gitlab-gitea-cli.md) |

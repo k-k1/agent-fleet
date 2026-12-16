@@ -14,7 +14,7 @@ audience: "ワークスペースでトークンやログイン情報を安全に
 
 | 認証情報の種別 | 保管先 | 詳細ページ |
 |---|---|---|
-| GitHub・Bitbucket のトークン | **⚙設定** →「**Git ホスティング**」 | [Git のサービスを接続する](../code/connect-git.ja.md) |
+| GitHub・Bitbucket・GitLab・Gitea / Forgejo のトークン | **⚙設定** →「**Git ホスティング**」 | [Git のサービスを接続する](../code/connect-git.ja.md) |
 | エージェントのログイン・API キー・接続先 | **⚙設定** →「**モデルの認証情報**」 | [エージェントを選ぶ](../agents/choose.ja.md) |
 | Jira・Confluence | **⚙設定** →「**課題管理**」 | [Jira を使う](../integrations/jira.ja.md) |
 | AWS | **⚙設定** →「**AWS プロファイル/SSM**」の SSO プロファイル | [AWS SSO を使う](../integrations/aws-sso.ja.md) |

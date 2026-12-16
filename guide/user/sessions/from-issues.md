@@ -164,7 +164,7 @@ In an item's detail view, press **"Remove"** beside a session to unlink it witho
 
 ## Opening a pull request
 
-Opening a GitHub or Bitbucket pull request's detail fetches fresh status on demand, displaying draft state, conflicts, reviews, CI, `base ← head`, and diff size.
+Opening the detail of a pull request, or of a GitLab merge request, fetches fresh status on demand, displaying draft state, conflicts, reviews, CI, `base ← head`, and diff size.
 
 ![The detail of GitHub pull request demo/webshop#315. Under "This is the pull request as it is right now" are the author, the branches (develop ← fix/order-history-sort), no conflicts, the diff, reviews and passing CI, then "Link a session…", the folded "Review this pull request" and the Merge and Open in GitHub buttons](../../assets/sessions-pr-en-light.webp)
 
@@ -216,7 +216,7 @@ In the mirror and assistant chats, issue references written by an agent become c
 - `Ctrl`/`⌘`-click or middle-click opens the original tracker directly.
 - Links work even when the left pane is collapsed. Readers viewing a shared session do not see links.
 
-Issues not in the list still open a detail view with their key and link to the original page, allowing you to start a session from there. While the workspace is running, GitHub, Bitbucket, and Jira issues are fetched live; while stopped, the detail shows "**The workspace is stopped, so … was not asked**".
+Issues not in the list still open a detail view with their key and link to the original page, allowing you to start a session from there (for GitLab and Gitea / Forgejo, when the repository is cloned). While the workspace is running, the item is fetched live from its service; while stopped, the detail shows "**The workspace is stopped, so … was not asked**".
 
 For links inside opened files, see [View documents and diagrams](../files/view.md#links-in-documents).
 

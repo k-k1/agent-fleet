@@ -26,7 +26,7 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 
 | コマンド | 接続 | ガイド |
 |---|---|---|
-| `git` | **Git ホスティング**（GitHub、Bitbucket） | [Git のサービスを接続する](../../user/code/connect-git.ja.md) |
+| `git` | **Git ホスティング**（GitHub、Bitbucket、GitLab、Gitea / Forgejo） | [Git のサービスを接続する](../../user/code/connect-git.ja.md) |
 | `gh` | **Git ホスティング**の GitHub | [GitHub の CLI を使う](../../user/integrations/github-cli.ja.md) |
 | `bkt` | **Git ホスティング**の Bitbucket Cloud（bitbucket.org） | [Bitbucket の CLI を使う](../../user/integrations/bitbucket-cli.ja.md) |
 | `glab` | **Git ホスティング**の GitLab | [GitLab と Gitea の CLI を使う](../../user/integrations/gitlab-gitea-cli.ja.md) |

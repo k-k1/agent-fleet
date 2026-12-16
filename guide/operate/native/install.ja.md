@@ -93,7 +93,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 ## リポジトリを OAuth でつなぐ
 
-非公開のリポジトリをクローン・プッシュするには、Console の **設定 → Git ホスティング**から GitHub か Bitbucket をつなぎます。
+非公開のリポジトリをクローン・プッシュするには、Console の **設定 → Git ホスティング**から GitHub、Bitbucket、GitLab、Gitea、Forgejo のいずれかをつなぎます。
 トークンを貼り付けるだけなら、何も設定しなくても動きます。
 
 ワンクリックの「OAuth で接続」も使いたいときは、OAuth アプリを Console のテナントの設定で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。環境変数はありません。
