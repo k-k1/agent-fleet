@@ -71,6 +71,10 @@ type usageFoldMark struct {
 	// their Groups counts from the first VISIBLE turn, a number that shifts once the head
 	// becomes visible (see rebaseCappedMark).
 	Uncapped bool `json:"uncapped,omitempty"`
+	// KeyedReconciled: the keyed rows an earlier Agent recorded for an opencode session no longer
+	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
+	// none. It is about the ledger, so nothing that happens to the transcript clears it.
+	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -680,7 +684,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	// it is parsed again next pass instead of being recorded as seen.
 	stamp, load := foldUsageSource(m)
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty := 0, false, false
+	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {
 		turns, ok := load()
 		if !ok && m.Kind == session.KindOpencode {
@@ -693,9 +697,12 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
+		reconciled := st.Sessions[m.Name].KeyedReconciled
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
+		// A renumbering with nothing to append still has to be saved.
+		renumbered = st.Sessions[m.Name].KeyedReconciled != reconciled
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -704,7 +711,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty
+	dirty := n > 0 || subDirty || renumbered
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -1013,11 +1020,23 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
-	if len(covered) > 0 {
-		mark = rebaseKeyedMark(mark, rows)
+	// Once per watermark: the keys stay, so every later reading covers them again, and moving
+	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
+	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
+	if m.Kind == session.KindOpencode && !mark.KeyedReconciled {
+		switch {
+		case len(covered) > 0:
+			mark = rebaseKeyedMark(mark, rows)
+			mark.KeyedReconciled = true
+		case len(mark.OrphanKeys) == 0:
+			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
+		}
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
+		if len(covered) > 0 && mark.KeyedReconciled {
+			st.Sessions[m.Name] = mark // the renumbering must not run again on a later pass
+		}
 		// Includes the case where the transcript shrank (archive restore, a manual edit,
 		// a flip to a sibling jsonl). Never lower the watermark: lowering it counts the
 		// same turns a second time.
@@ -1055,6 +1074,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		LastTS:     mark.LastTS,
 		LastIdx:    mark.LastIdx,
 		OrphanKeys: mark.OrphanKeys,
+
+		KeyedReconciled: mark.KeyedReconciled,
 	}
 	for _, r := range fresh {
 		if r.Orphan {

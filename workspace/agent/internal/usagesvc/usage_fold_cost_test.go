@@ -1,8 +1,10 @@
 package usagesvc
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -459,7 +461,7 @@ func TestFoldRecordedTurnStaysRecordedWhenRestoredTurnsRenumberIt(t *testing.T) 
 				}
 				return sum
 			}
-			foldOnce(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, a.TS), user, b, user}, false)
+			earlierFold(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, a.TS), user, b, user})
 			foldOnce(t, m, restored, false)
 			foldOnce(t, m, restored, false)
 			if total() != 3 {
@@ -471,5 +473,112 @@ func TestFoldRecordedTurnStaysRecordedWhenRestoredTurnsRenumberIt(t *testing.T) 
 				t.Fatalf("ledger after a new turn = $%v, want $11 (rows %+v)", total(), usagex.ReadRows())
 			}
 		})
+	}
+}
+
+// earlierFold records turns the way an earlier Agent left them: its state file has no
+// keyedReconciled field.
+func earlierFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
+	t.Helper()
+	foldOnce(t, m, turns, false)
+	var st map[string]map[string]map[string]any
+	b, err := os.ReadFile(usageStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	delete(st["sessions"][m.Name], "keyedReconciled")
+	if b, err = json.Marshal(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(usageStatePath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropUsageStateCache()
+}
+
+// The renumbering of a watermark happens once. Every later pass still sees the keyed turns, and
+// moving Groups again would swallow a turn recorded no later than the newest one.
+func TestFoldKeyedRenumberingHappensOnce(t *testing.T) {
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, sec int) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, fmt.Sprintf("2026-10-04T00:00:%02dZ", sec), side
+		return tn
+	}
+	keyedA := costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z")
+	a, b := asst("msg_a", 1, false, 1), asst("msg_b", 2, false, 5)
+	c, d := asst("msg_c", 4, false, 9), asst("msg_d", 8, false, 9)
+	lateChild := []transcript.Turn{{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 8, true, 4), user}
+	for name, tc := range map[string]struct {
+		earlier []transcript.Turn
+		passes  [][]transcript.Turn
+		want    float64
+	}{
+		"mixed history, then two turns in one second": {
+			earlier: []transcript.Turn{user, keyedA, user, b, user},
+			passes:  [][]transcript.Turn{{user, a, user, b, user}, {c, user}, {d, user}},
+			want:    15,
+		},
+		"a subagent turn that closes late": {
+			earlier: []transcript.Turn{user, keyedA, user, b, user},
+			passes:  [][]transcript.Turn{{user, a, user, b, user}, {c, user}, lateChild},
+			want:    15,
+		},
+		"all keyed, then two turns in one second": {
+			earlier: []transcript.Turn{user, keyedA, user},
+			passes:  [][]transcript.Turn{{user, a, user}, {c, user}, {d, user}},
+			want:    13,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := session.Meta{Name: "oc08", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+			earlierFold(t, m, tc.earlier)
+			var turns []transcript.Turn
+			for _, more := range tc.passes {
+				turns = append(turns, more...)
+				foldOnce(t, m, turns, false)
+			}
+			var sum float64
+			for _, r := range usagex.ReadRows() {
+				sum += r.CostUSD
+			}
+			if sum != tc.want {
+				t.Fatalf("ledger = $%v, want $%v (rows %+v)", sum, tc.want, usagex.ReadRows())
+			}
+		})
+	}
+}
+
+// The pass that renumbers may have nothing to append, and must save the fact all the same.
+func TestFoldKeyedRenumberingIsSavedWithoutRows(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc09", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	user := transcript.Turn{Role: "user", Text: "u"}
+	earlierFold(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), user})
+	a := asstCost("big-pickle", 100, 10, 0, 1)
+	a.AnchorID, a.TS = "msg_a", "2026-10-04T00:00:01Z"
+	prev := foldUsageSource
+	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+		return "", func() ([]transcript.Turn, bool) { return []transcript.Turn{user, a, user}, true }
+	}
+	t.Cleanup(func() { foldUsageSource = prev })
+	if n, err := commitSessionUsageFold(m, false); err != nil || n != 0 {
+		t.Fatalf("fold = %d, %v; want no rows", n, err)
+	}
+	dropUsageStateCache()
+	b, err := os.ReadFile(usageStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]map[string]map[string]any
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st["sessions"][m.Name]["keyedReconciled"] != true {
+		t.Fatalf("state = %s", b)
 	}
 }
