@@ -12,17 +12,32 @@ import (
 // ("Plan auto · <model> …" / "Build auto · …"), the ground-truth mode the TUI shows.
 var opencodeStatusAgentRe = regexp.MustCompile(`([A-Za-z][\w-]*) +auto +·`)
 
-// noProviderPrefix is what the composer's status line says until opencode has loaded its provider
-// catalogue: "No provider selected", cut to "No provider select…" on a very narrow pane. The
-// composer is drawn and takes keys by then, but a prompt submitted to it opens the "connect a
-// provider" dialog instead of starting a turn, and is lost.
-const noProviderPrefix = "No provider select"
+// noProviderLabel is what the composer's status line says until opencode has loaded its provider
+// catalogue. The composer is drawn and takes keys by then, but a prompt submitted to it opens the
+// "connect a provider" dialog instead of starting a turn, and is lost.
+const noProviderLabel = "No provider selected"
+
+// statusFieldRe takes the agent name ("Build auto · ", or "auto " alone on a narrow pane) off a
+// status line, leaving the provider field.
+var statusFieldRe = regexp.MustCompile(`^(?:[^·]*· |auto )?(.*)$`)
+
+// noProvider reports that a status line's provider field says none is selected: the label alone
+// or with its "Connect a provider" hint, or the label cut off by a very narrow pane ("No provider
+// sele…"). A model whose name merely contains the words is a provider.
+func noProvider(status string) bool {
+	field := statusFieldRe.FindStringSubmatch(status)[1]
+	if cut, ok := strings.CutSuffix(field, "…"); ok {
+		return len(cut) >= len("No provider") && strings.HasPrefix(noProviderLabel, cut)
+	}
+	rest, ok := strings.CutPrefix(field, noProviderLabel)
+	return ok && (rest == "" || strings.TrimLeft(rest, " ") == "Connect a provider")
+}
 
 // PaneMode is the opencode composer's mode label read off a captured pane, "" while the composer
 // is not drawn or says it has no provider (see sessionx.PaneMode).
 func PaneMode(s string) string {
 	// Judged on the composer's own status line: the same words in the conversation are not a boot.
-	if status, ok := composerStatus(s); ok && strings.Contains(status, noProviderPrefix) {
+	if status, ok := composerStatus(s); ok && noProvider(status) {
 		return ""
 	}
 	// The composer status line ("<Agent> auto · …") sits a few lines above the very
@@ -86,7 +101,7 @@ func firstCells(s string, n int) string {
 // nor be refused there. When in doubt, answer false.
 func PaneBooting(s string) bool {
 	if status, ok := composerStatus(s); ok {
-		if strings.Contains(status, noProviderPrefix) {
+		if noProvider(status) {
 			return true
 		}
 		// A dialog's blank padding over the status line reads as empty too.

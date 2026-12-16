@@ -63,8 +63,8 @@ func TestPaneModeAndBootingOnCapturedFrames(t *testing.T) {
 
 // The label counts on the status line only: a conversation that quotes it is not a boot.
 func TestNoProviderLabelInTheConversationIsNotABoot(t *testing.T) {
-	s := strings.Replace(bootFrame(t, "session-ready"), "PONG-standin", noProviderPrefix+"ed · auto ·", -1)
-	if !strings.Contains(s, noProviderPrefix) {
+	s := strings.Replace(bootFrame(t, "session-ready"), "PONG-standin", noProviderLabel+" · auto ·", -1)
+	if !strings.Contains(s, noProviderLabel) {
 		t.Fatal("the frame did not take the label")
 	}
 	if PaneMode(s) != "Build" || PaneBooting(s) {
@@ -114,8 +114,32 @@ func TestPaneBootingIsNotFooledByLookalikes(t *testing.T) {
 
 // With no composer status line to read, the mode is what it always was.
 func TestPaneModeKeepsItsReadingWithoutAComposerBox(t *testing.T) {
-	s := "  Build auto · " + noProviderPrefix + "ed\n"
+	s := "  Build auto · " + noProviderLabel + "\n"
 	if got := PaneMode(s); got != "Build" {
 		t.Errorf("PaneMode = %q, want Build", got)
+	}
+}
+
+// The provider field decides, not the words anywhere on the status line.
+func TestNoProviderIsReadFromTheProviderField(t *testing.T) {
+	for status, want := range map[string]bool{
+		"Build auto · No provider selected Connect a provider":         true,
+		"Build · No provider selected":                                 true,
+		"auto No provider selected":                                    true,
+		"No provider selected":                                         true,
+		"No provider select…":                                          true,
+		"No provider sele…":                                            true,
+		"Build auto · Local No provider selection test Amazon Bedrock": false,
+		"Build auto · No provider selection test Amazon Bedrock":       false,
+		"Build auto · No provider selected edition Amazon Bedrock":     false,
+		"Build auto · No pro…":                                         false,
+	} {
+		if got := noProvider(status); got != want {
+			t.Errorf("noProvider(%q) = %v, want %v", status, got, want)
+		}
+	}
+	s := strings.Replace(bootFrame(t, "ready"), "Claude Haiku 4.5 (Global)", "Local No provider selection test", 1)
+	if PaneMode(s) != "Build" || PaneBooting(s) {
+		t.Errorf("a custom model name: PaneMode = %q, PaneBooting = %v", PaneMode(s), PaneBooting(s))
 	}
 }

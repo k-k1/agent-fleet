@@ -57,11 +57,11 @@ func newBootPane(t *testing.T, name, first string) *bootPane {
 	p.waitPane("╹▀")
 	p.pane = tmuxx.SessionPaneID(p.tn)
 
-	prevPause, prevBlocker := bootPause, sendBlocker
-	prevSend, prevInitial, prevPoll := bootWaitBudget, initialReadyBudget, bootPollEvery
+	prevPause, prevBlocker, prevCapture := bootPause, sendBlocker, captureBootPane
+	prevSend, prevInitial, prevPoll, prevLook := bootWaitBudget, initialReadyBudget, bootPollEvery, finalLookTimeout
 	t.Cleanup(func() {
-		bootPause, sendBlocker = prevPause, prevBlocker
-		bootWaitBudget, initialReadyBudget, bootPollEvery = prevSend, prevInitial, prevPoll
+		bootPause, sendBlocker, captureBootPane = prevPause, prevBlocker, prevCapture
+		bootWaitBudget, initialReadyBudget, bootPollEvery, finalLookTimeout = prevSend, prevInitial, prevPoll, prevLook
 	})
 	bootPollEvery = 10 * time.Millisecond
 	bootPause = func(ctx context.Context, d time.Duration) bool {
@@ -197,14 +197,78 @@ func TestOpencodeSendRereadsItsGuardsAfterTheWait(t *testing.T) {
 	})
 }
 
+// The caller can also leave during the last checks, after every earlier look at the context.
+func TestOpencodeSendCancelledDuringTheLastLook(t *testing.T) {
+	for _, during := range []string{"blocker", "capture"} {
+		t.Run(during, func(t *testing.T) {
+			p := newBootPane(t, "oclast"+during, "no-provider")
+			booted := false
+			p.onFirstPause = func() { p.finishBoot(); booted = true }
+			if during == "blocker" {
+				sendBlocker = func(string) string {
+					if booted {
+						p.cancel() // only the last look reads it after the boot
+					}
+					return ""
+				}
+			} else {
+				reads := 0
+				captureBootPane = func(ctx context.Context, pane string) (string, error) {
+					s, err := tmuxx.CapturePaneIDContext(ctx, pane)
+					if booted {
+						if reads++; reads == 2 { // the wait's last look, then this one
+							p.cancel()
+						}
+					}
+					return s, err
+				}
+			}
+			p.refused(p.send(), http.StatusRequestTimeout, "send_cancelled")
+		})
+	}
+}
+
+// Once a boot has been seen, a pane that cannot be read is not taken for a booted one.
+func TestOpencodeSendRefusesAnUnreadablePaneAfterABoot(t *testing.T) {
+	p := newBootPane(t, "ocblind", "no-provider")
+	p.onFirstPause = func() {
+		captureBootPane = func(context.Context, string) (string, error) { return "", context.DeadlineExceeded }
+	}
+	bootWaitBudget = 200 * time.Millisecond
+	p.refused(p.send(), http.StatusConflict, "session_starting")
+}
+
+// The wait's budget reaches the pane read itself, not only the loop around it.
+func TestOpencodeSendBoundsThePaneRead(t *testing.T) {
+	p := newBootPane(t, "ochang", "no-provider")
+	bootWaitBudget, finalLookTimeout = 50*time.Millisecond, 50*time.Millisecond
+	p.onFirstPause = func() {}
+	reads := 0
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if reads++; reads == 1 {
+			return tmuxx.CapturePaneIDContext(context.Background(), pane)
+		}
+		select { // a tmux that stopped answering
+		case <-ctx.Done():
+		case <-time.After(20 * time.Second):
+			t.Error("the pane read was given no deadline")
+			return "", context.DeadlineExceeded
+		}
+		return "", ctx.Err()
+	}
+	p.refused(p.send(), http.StatusConflict, "session_starting")
+}
+
 // A running TUI PaneMode cannot read (here a dialog) is not booting: no wait.
 func TestOpencodeSendDoesNotWaitOnAnUnreadableComposer(t *testing.T) {
 	p := newBootPane(t, "ocdlg", "dialog-model")
+	blockers := 0
+	sendBlocker = func(string) string { blockers++; return "" }
 	if w := p.send(); w.Code != http.StatusOK {
 		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
 	}
-	if p.looks != 0 {
-		t.Errorf("the send paused %d times on a dialog", p.looks)
+	if p.looks != 0 || blockers != 0 {
+		t.Errorf("a send that need not wait paused %d times and read the blocker %d times", p.looks, blockers)
 	}
 }
 

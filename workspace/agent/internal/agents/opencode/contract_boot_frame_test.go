@@ -59,7 +59,7 @@ func TestContractV2BootFrame(t *testing.T) {
 		}
 	}
 
-	none := frame("ocnoprov", map[string]any{"enabled_providers": []string{"af-contract-none"}}, noProviderPrefix)
+	none := frame("ocnoprov", map[string]any{"enabled_providers": []string{"af-contract-none"}}, noProviderLabel)
 	if PaneMode(none) != "" || !PaneBooting(none) {
 		t.Errorf("no provider: PaneMode = %q, PaneBooting = %v\n%s", PaneMode(none), PaneBooting(none), none)
 	}

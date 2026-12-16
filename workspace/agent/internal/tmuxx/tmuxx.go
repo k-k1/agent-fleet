@@ -471,6 +471,15 @@ func CapturePane(tn string) string {
 	return CapturePaneID(SessionPaneID(tn))
 }
 
+// CapturePaneIDContext is CapturePaneID for a caller with less time than OneShotTimeout: the
+// tmux client is also killed when ctx ends.
+func CapturePaneIDContext(ctx context.Context, pane string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, OneShotTimeout)
+	defer cancel()
+	out, err := commandContext(ctx, "capture-pane", "-p", "-t", pane).Output()
+	return string(out), err
+}
+
 // CapturePaneID captures a resolved pane so callers that send keys can use the same target.
 func CapturePaneID(pane string) string {
 	if pane == "" {

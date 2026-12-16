@@ -850,9 +850,10 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	meta, metaOK := session.ReadMeta(name)
 	stops := stopCount(name)
 	gated := metaOK && gatesOnBoot(meta.Kind)
+	boot := &bootWatch{name: name, pane: pane, kind: meta.Kind}
 	if gated {
-		waitForBoot(ctx, name, pane, meta.Kind)
-		if err := sendRefusal(ctx, name, pane, meta.Kind, stops, false); err != nil {
+		boot.wait(ctx)
+		if err := boot.refusal(ctx, stops); err != nil {
 			writeSendRefusal(w, err, meta.Kind)
 			return "", false
 		}
@@ -909,7 +910,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
 		// here: typed into, it would lose the prompt and leave the session "working".
-		guard = func() error { return sendRefusal(ctx, name, pane, meta.Kind, stops, true) }
+		guard = func() error { return boot.lastLook(ctx, stops) }
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		var refused *sendRefused
@@ -1272,6 +1273,7 @@ func typeInitialPrompt(name, prompt string) string {
 		kind = meta.Kind
 	}
 	ready := false
+	boot := &bootWatch{name: name, pane: pane, kind: kind}
 	// A shell has no composer to wait for, and PaneMode has no case for it — so the
 	// loop below would spend its full 30 s finding nothing and only then type. A
 	// shell also cannot eat the input the way a booting CLI does: bash has a
@@ -1281,12 +1283,16 @@ func typeInitialPrompt(name, prompt string) string {
 	if kind == session.KindShell {
 		ready = true
 	}
-	for deadline := time.Now().Add(initialReadyBudget); !ready && time.Now().Before(deadline); {
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), initialReadyBudget)
+	defer cancelReady()
+	for !ready && readyCtx.Err() == nil {
 		if PaneMode(kind, tn) != "" {
 			ready = true
 			break
 		}
-		bootPause(context.Background(), bootPollEvery)
+		// Recorded here so that a later unreadable pane is not taken for a booted one.
+		boot.booting(readyCtx)
+		bootPause(readyCtx, bootPollEvery)
 	}
 	if !ready {
 		time.Sleep(2500 * time.Millisecond) // composer never detected — best-effort send anyway
@@ -1310,7 +1316,9 @@ func typeInitialPrompt(name, prompt string) string {
 	// waits above is somebody else's and voids it.
 	status.MarkFirstTurnDelivering(session.UUID(authMeta.Dir, name), "")
 	guard := func() error {
-		if paneBooting(kind, pane) {
+		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
+		defer cancel()
+		if _, probes := bootProbe(kind); probes && boot.booting(look) {
 			return errStillBooting
 		}
 		return nil
