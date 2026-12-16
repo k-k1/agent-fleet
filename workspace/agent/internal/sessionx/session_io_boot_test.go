@@ -49,7 +49,7 @@ func newBootPane(t *testing.T, name, first string, next ...string) *bootPane {
 		t.Fatal(err)
 	}
 	script := `cat "$FRAMES/` + first + `.txt"; while [ ! -e "$FLAG" ]; do read -r -t 0.05 lost; done; ` +
-		`clear; cat "${NEXT:-$FRAMES/ready.txt}"; read -r line; echo "$line" >"$GOT"; sleep 60`
+		`clear; cat "${NEXT:-$FRAMES/ready.txt}"; : >"$FLAG.booted"; read -r line; echo "$line" >"$GOT"; sleep 60`
 	after := ""
 	if len(next) > 0 {
 		if after, err = filepath.Abs("../agents/opencode/testdata/" + next[0]); err != nil {
@@ -102,6 +102,16 @@ func (p *bootPane) finishBoot() {
 		want = p.ends
 	}
 	p.waitPane(want)
+	// The first frame may already show want: only this proves the discarding loop has ended, so
+	// that nothing typed from here on is lost to it.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(p.flag + ".booted"); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatal("the pane never left its boot")
+		}
+	}
 }
 
 func (p *bootPane) send() *httptest.ResponseRecorder {
