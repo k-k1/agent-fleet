@@ -31,15 +31,16 @@ func Status(githubConnected bool) map[string]any {
 	return m
 }
 
-// Token returns the gh transparent-auth OAuth token for explicit injection into
-// the managed child's env (COPILOT_GITHUB_TOKEN). The TUI route relies on
-// copilot's own gh fallback, which works only because workspace/gh-auth-wrapper.sh answers
-// `auth token --user`; this is for the ACP child, whose env we control deterministically. Cached briefly: Resume/reconcile bursts
-// shouldn't spawn a gh process per session. "" when gh has no token.
 var tokenMu sync.Mutex
 var tokenAt time.Time
 var tokenVal string
 
+// Token returns the gh token for explicit injection into the managed child's env
+// (COPILOT_GITHUB_TOKEN), "" when gh has none. It is for the ACP child, whose env we control
+// deterministically. A TUI session that signs in through the GitHub connection relies on
+// copilot's own gh fallback instead, which needs workspace/gh-auth-wrapper.sh to answer
+// `auth token --user`; a member's own gh login works without it. Cached briefly: Resume and
+// reconcile bursts shouldn't spawn a gh process per session.
 func Token() string {
 	tokenMu.Lock()
 	defer tokenMu.Unlock()

@@ -14,34 +14,46 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 mkdir "$T/bin"
 
-# The credential helper answers with $T/conn when it exists (the connection's token).
+# The credential helper answers with $T/conn when it exists (the connection's token), and hangs
+# in a child of its own, deaf to TERM, when $T/git-hang exists.
 cat >"$T/bin/git" <<'STUB'
 #!/bin/sh
 cat >/dev/null
+echo "prompt=${GIT_TERMINAL_PROMPT-} askpass=${GIT_ASKPASS-}" >"$STUB_DIR/git.env"
+if [ -f "$STUB_DIR/git-hang" ]; then trap '' TERM; sleep 60; fi
 [ -f "$STUB_DIR/conn" ] && printf 'username=x-access-token\npassword=%s\n' "$(cat "$STUB_DIR/conn")"
 exit 0
 STUB
-# The stub gh: `auth token --user` knows only the account in $T/stored; `api user` answers
-# $T/login, fails without it, and hangs when $T/hang exists.
+# The stub gh, after gh 2.107.0's `auth token`: `--user` in any spelling knows only the account in
+# $T/stored (which warns on stderr, as for a refreshable token), fails with $T/stored-error for
+# every account when that exists, and hangs when $T/stored-hang does. `api user` answers $T/login,
+# fails without it, and hangs deaf to TERM when $T/hang exists.
 cat >"$T/bin/gh-real" <<'STUB'
 #!/bin/sh
 echo "$*" >>"$STUB_DIR/calls"
-case "$1 $2" in
-  "auth token")
+case "$*" in
+  *"auth"*"token"*)
     user=""
     while [ $# -gt 0 ]; do
-      case "$1" in --user | -u) user="$2" ;; --user=*) user="${1#--user=}" ;; esac
+      case "$1" in
+        --user | -u) user="$2"; shift ;;
+        --user=* | -u=*) user="${1#*=}" ;;
+        -u?*) user="${1#-u}" ;;
+      esac
       shift
     done
     if [ -z "$user" ]; then printf '%s\n' "${GH_TOKEN:-}"; exit 0; fi
+    [ -f "$STUB_DIR/stored-hang" ] && { trap '' TERM; sleep 60; exit 1; }
+    if [ -f "$STUB_DIR/stored-error" ]; then cat "$STUB_DIR/stored-error" >&2; exit 1; fi
     if [ -f "$STUB_DIR/stored" ] && [ "$user" = "$(cat "$STUB_DIR/stored")" ]; then
+      echo "! This token will expire" >&2
       echo stored-token; exit 0
     fi
     echo "no oauth token found for github.com account $user" >&2
     exit 1
     ;;
-  "api --hostname")
-    [ -f "$STUB_DIR/hang" ] && exec sleep 60
+  "api --hostname "*)
+    [ -f "$STUB_DIR/hang" ] && { trap '' TERM; sleep 60; exit 1; }
     [ -f "$STUB_DIR/login" ] || { echo '{"message":"Bad credentials"}'; exit 1; }
     cat "$STUB_DIR/login"
     ;;
@@ -54,7 +66,7 @@ fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
 
 reset() {
-  rm -f "$T/stored" "$T/hang" "$T/calls"
+  rm -f "$T/stored" "$T/stored-error" "$T/stored-hang" "$T/git-hang" "$T/hang" "$T/calls"
   echo conn-token >"$T/conn"
   echo Octo-Cat >"$T/login"
 }
@@ -82,6 +94,7 @@ reset
 run -- auth token --hostname github.com --user octo-cat
 expect "own account, any case" 0 conn-token
 grep -q conn-token "$T/calls" && fail "own account: token in gh's argv"
+[ "$(cat "$T/git.env")" = "prompt=0 askpass=true" ] || fail "token call: git could prompt: $(cat "$T/git.env")"
 [ -s "$T/err" ] && fail "own account: stderr = '$(cat "$T/err")'"
 
 for form in "--user=Octo-Cat" "-u Octo-Cat" "-h github.com --user Octo-Cat" "--hostname=github.com -u=Octo-Cat"; do
@@ -96,7 +109,35 @@ refused "another account" someone-else
 echo member >"$T/stored"
 run -- auth token --hostname github.com --user member
 expect "gh's own stored account" 0 stored-token
+[ "$(cat "$T/err")" = "! This token will expire" ] || fail "stored account: stderr = '$(cat "$T/err")'"
 grep -q '^api ' "$T/calls" && fail "stored account: asked the API"
+
+# Any failure of gh's but "no such account" stands, even for the connection's login.
+reset
+expired="the token for github.com has expired for account Octo-Cat; please run 'gh auth login' to re-authenticate"
+echo "$expired" >"$T/stored-error"
+run -- auth token --hostname github.com --user Octo-Cat
+expect "expired stored login" 1 ""
+[ "$(cat "$T/err")" = "$expired" ] || fail "expired stored login: stderr = '$(cat "$T/err")'"
+[ "$(wc -l <"$T/calls")" = 1 ] || fail "expired stored login: calls = '$(cat "$T/calls")'"
+
+reset
+run -- auth token --hostname github.com --user someone-else
+[ "$(grep -c '^auth token' "$T/calls")" = 1 ] || fail "another account: gh ran more than once"
+
+# A trailing newline makes it another name.
+run -- auth token --hostname github.com --user "Octo-Cat"$'\n'
+expect "login with a newline" 1 ""
+
+# Only the spellings below are answered; the rest reach gh untouched.
+for form in "-uOcto-Cat" "-hgithub.com --user Octo-Cat" "-h=github.com --user Octo-Cat" "--user Octo-Cat --no-refresh"; do
+  # shellcheck disable=SC2086
+  run -- auth token $form
+  [ "$rc" = 1 ] || fail "unsupported $form: rc = $rc, want 1"
+  [ "$(cat "$T/calls")" = "auth token $form" ] || fail "unsupported $form: calls = '$(cat "$T/calls")'"
+done
+run -- --hostname github.com auth token --user Octo-Cat
+[ "$rc" = 1 ] || fail "flags first: rc = $rc, want 1"
 
 reset
 run -- auth token --hostname ghe.example.com --user Octo-Cat
@@ -131,8 +172,40 @@ refused "hanging lookup" Octo-Cat
 reset
 run -- auth token --hostname github.com
 expect "active account" 0 conn-token
+for args in "--help" "auth git-credential get"; do
+  # shellcheck disable=SC2086
+  run -- $args
+  expect "$args" 0 token=conn-token
+  [ "$(cat "$T/calls")" = "$args" ] || fail "$args: calls = '$(cat "$T/calls")'"
+done
+run --
+expect "no arguments" 0 token=conn-token
+
+run SHELLOPTS=xtrace -- auth token --hostname github.com --user Octo-Cat
+expect "xtrace" 0 conn-token
+grep -q conn-token "$T/err" && fail "xtrace: token on stderr"
+
+reset
+touch "$T/git-hang"
+for args in "auth token --hostname github.com" "auth token --hostname github.com --user Octo-Cat"; do
+  start=$SECONDS
+  # shellcheck disable=SC2086
+  run AF_GH_TOKEN_TIMEOUT=2 -- $args
+  [ $((SECONDS - start)) -lt 20 ] || fail "hanging helper, $args: took $((SECONDS - start)) s"
+done
+
+reset
+touch "$T/stored-hang"
+start=$SECONDS
+run AF_GH_TOKEN_TIMEOUT=2 -- auth token --hostname github.com --user Octo-Cat
+[ "$rc" != 0 ] || fail "hanging stored lookup: rc = 0"
+[ ! -s "$T/out" ] || fail "hanging stored lookup: stdout = '$(cat "$T/out")'"
+[ $((SECONDS - start)) -lt 20 ] || fail "hanging stored lookup: took $((SECONDS - start)) s"
+
+reset
 run -- pr list --user Octo-Cat
 expect "other command" 0 token=conn-token
+[ "$(cat "$T/git.env")" = "prompt= askpass=" ] || fail "other command: helper environment changed: $(cat "$T/git.env")"
 [ "$(cat "$T/calls")" = "pr list --user Octo-Cat" ] || fail "other command: calls = '$(cat "$T/calls")'"
 
 if [ "$fails" -ne 0 ]; then

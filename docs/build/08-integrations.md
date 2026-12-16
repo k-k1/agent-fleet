@@ -113,15 +113,20 @@ as git**, and it self-heals across rotation because it fetches each time.
 - **GitHub Enterprise is not covered** — the wrapper injects a github.com token only.
 - **`gh auth token --user <login>`** is answered by the wrapper for the connection's own
   account: gh looks a named account up only in its own config, never in `GH_TOKEN`, and a
-  Copilot Terminal session signs in through exactly that call. gh's stored accounts come
-  first, any other account fails as gh fails, and the login is read with `gh api user`
-  (5 s limit).
+  Copilot Terminal session signs in through exactly that call. gh answers first; only its
+  "no oauth token found" leads to the connection (the login is read with `gh api user`, 5 s
+  limit), and every other result or account is gh's own. Supported syntax: `auth token`
+  first, then only `-h`/`--hostname` and `-u`/`--user` with a separate value, `--hostname=`,
+  `--user=` or `-u=`; other spellings reach gh untouched. On `auth token` the credential
+  helper and gh's own lookup are limited to 40 s (above the helper's own 30 s).
 - **An explicit token wins**: if `GH_TOKEN` or `GITHUB_TOKEN` is already set, the
   wrapper does not override it.
 - **Cost**: one helper invocation per `gh` call, comparable to a git push or fetch.
 - **Home shadowing**: a real `gh` in the user's own `~/.local/bin` would come first on
   `PATH` and hide the wrapper, so the entrypoint removes a non-symlink there at start.
-- **Only in the image**: the `native` target has no wrapper.
+- **Comes with the rootfs**: the wrapper is part of the Workspace image, and the native
+  rootfs is built from the same Dockerfile. Only a native run that uses the host's own `gh`
+  without that rootfs has no wrapper.
 
 ## 8.4 Bitbucket
 
