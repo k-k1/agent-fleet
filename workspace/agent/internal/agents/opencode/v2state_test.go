@@ -397,6 +397,64 @@ func TestV2SubagentTurnsAreSidechains(t *testing.T) {
 	}
 }
 
+// A running subagent's turn can still grow while the parent is idle, so its newest turn is
+// marked for the /output cursor, whether that is its answer or the prompt it has not answered.
+func TestV2RunningSubagentsNewestTurnIsOpen(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"tool","id":"call_s","name":"subagent","state":{"status":"completed","input":{},"metadata":{"sessionID":"ses_kid"}}}]}`,
+	}
+	d.addSession(t, "ses_kid", "ses_a", "1791931000002", "")
+	prompt := `{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`
+	answer := `{"id":"msg_c2","type":"assistant","time":{"created":1791931000005},"content":[{"type":"text","text":"partial"}]}`
+
+	open := func() (out []string) {
+		td, _ := readTranscript(m)
+		for _, tn := range td.Turns {
+			if tn.Open {
+				out = append(out, tn.AnchorID)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		msgs   []string
+		active []string
+		want   string
+	}{
+		{"running, answering", []string{prompt, answer}, []string{"ses_kid"}, "msg_c2"},
+		{"running, no answer yet", []string{prompt}, []string{"ses_kid"}, "msg_c1"},
+		{"finished", []string{prompt, answer}, nil, ""},
+		{"only the parent runs", []string{prompt, answer}, []string{"ses_a"}, ""},
+	} {
+		d.messages["ses_kid"], d.active = tc.msgs, tc.active
+		if got := strings.Join(open(), " "); got != tc.want {
+			t.Errorf("%s: open turns = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// A list cached before the child started must not decide it.
+	d.messages["ses_kid"], d.active = []string{prompt, answer}, nil
+	v2ActiveTTL = time.Hour
+	if _, err := v2TargetFor(m).activeNow(); err != nil {
+		t.Fatal(err)
+	}
+	d.active = []string{"ses_kid"}
+	if got := strings.Join(open(), " "); got != "msg_c2" {
+		t.Errorf("behind a cached list: open turns = %q, want %q", got, "msg_c2")
+	}
+	// A list that cannot be read leaves the conversation whole and no turn marked.
+	d.activeSt = http.StatusInternalServerError
+	if got := strings.Join(open(), " "); got != "" {
+		t.Errorf("active list failing: open turns = %q, want none", got)
+	}
+	if td, _ := readTranscript(m); len(td.Turns) != 4 {
+		t.Errorf("active list failing: %d turns, want 4", len(td.Turns))
+	}
+}
+
 func TestV2QueuedInputComesFromTheInbox(t *testing.T) {
 	d := newV2Daemon(t)
 	d.addSession(t, "ses_a", "", "1000", "")

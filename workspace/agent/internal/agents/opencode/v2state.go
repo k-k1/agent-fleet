@@ -378,6 +378,13 @@ func (t apiTarget) active() (map[string]bool, error) {
 		return m, err
 	}
 	c.mu.Unlock()
+	return t.activeNow()
+}
+
+// activeNow asks for the running set now, for a reader whose answer must not predate what it has
+// already read, and shares the answer with active's callers.
+func (t apiTarget) activeNow() (map[string]bool, error) {
+	c := &v2ActiveCache
 	var w struct {
 		Data map[string]struct {
 			Type string `json:"type"`
@@ -653,7 +660,13 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	cwd := c.Info.Location.Directory
 	all := v2SessionTurnsBound(c.Msgs, cwd, c.Info.Time.Created, false, usage, win, bind)
 	for _, k := range c.Kids {
-		all = append(all, v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)...)
+		kid := v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)
+		// Everything a running child can still add, growth of this turn included, sorts at or
+		// after its newest turn, whatever that turn's role is.
+		if k.Running && len(kid) > 0 {
+			kid[len(kid)-1].turn.Open = true
+		}
+		all = append(all, kid...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].created < all[j].created })
 	out := make([]transcript.Turn, len(all))

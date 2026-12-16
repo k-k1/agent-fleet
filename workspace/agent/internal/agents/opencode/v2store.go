@@ -44,11 +44,12 @@ func daemonGone(err error) bool {
 	return errors.Is(err, errV2Down) || errors.As(err, &ue) || errors.As(err, &ne) || errors.As(err, &be)
 }
 
-// v2Kid is a subagent's conversation: when it was created (messages older than that are copies)
-// and what it said.
+// v2Kid is a subagent's conversation: when it was created (messages older than that are copies),
+// what it said, and whether the daemon listed it as running.
 type v2Kid struct {
-	Born int64
-	Msgs []v2Msg
+	Born    int64
+	Msgs    []v2Msg
+	Running bool
 }
 
 // v2Conv is a conversation read as one unit, the target it came from, and its subagents'.
@@ -71,8 +72,16 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		return c, err
 	}
 	c.Partial = t.offline && err != nil
-	for _, child := range v2Children(c.Msgs) {
-		var k v2Kid
+	children := v2Children(c.Msgs)
+	// Asked before the children's messages: one that ends in between is then only re-sent once.
+	// Not from the cache, which can predate the child. The store says nothing about what runs, and
+	// a failed read leaves every child finished.
+	var running map[string]bool
+	if len(children) > 0 && !t.offline {
+		running, _ = t.activeNow()
+	}
+	for _, child := range children {
+		k := v2Kid{Running: running[child]}
 		ci, err := t.sessionInfo(child)
 		if daemonGone(err) {
 			return c, err

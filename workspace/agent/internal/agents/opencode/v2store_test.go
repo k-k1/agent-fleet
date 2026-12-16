@@ -394,14 +394,17 @@ func TestV2StoreTakesOverWhenASubagentReadIsCut(t *testing.T) {
 		`{"id":"msg_c1","type":"user","text":"subagent task: say hi","time":{"created":1791931541420}}`,
 		`{"id":"msg_c2","type":"assistant","agent":"general","model":{"id":"m","providerID":"stub"},"time":{"created":1791931541430,"completed":1791931541440},"content":[{"type":"text","text":"hi from the child"}]}`,
 	}
-	for _, cut := range []string{"info", "messages"} {
+	for _, cut := range []string{"info", "messages", "active"} {
 		t.Run(cut, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			d, m, parent, child := subagentConversation(t, childMsgs)
 			storeSubagentConversation(t, parent, child, childMsgs)
 			cutPath := "/api/session/" + child
-			if cut == "messages" {
+			switch cut {
+			case "messages":
 				cutPath += "/message"
+			case "active":
+				cutPath = "/api/session/active"
 			}
 			inner := d.f.srv.Config.Handler
 			d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

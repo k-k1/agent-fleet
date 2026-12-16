@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1715,25 +1716,57 @@ func sessionInputReady(meta session.Meta, alive bool) bool {
 	return PaneMode(meta.Kind, session.TmuxName(meta.Name)) != ""
 }
 
-// outputTurnCursor is the /output cursor for a kind read through generic transcript turns. A
-// turn has no completeness marker, and an assistant turn the session is still writing grows
-// without changing the turn count, so a cursor that counted it would make the next
-// continue-read skip the rest of that turn. While the session is "working" the last assistant
-// turn is therefore left out, and the next read re-sends that one turn whole. Only "working"
-// holds back: a session parked on a question, approval or limit has a finished last turn, and
-// holding it back would re-send it on every poll indefinitely.
+// outputTurnCursor is the /output cursor for a kind read through generic transcript turns: a
+// count of turns that never passes the earliest one that can still grow. A turn that grows keeps
+// its position, so a cursor that counted it would make the next continue-read skip the rest; one
+// that is not counted is re-sent whole, with every turn after it.
 //
-// The state is read before the transcript, so the remaining race is one-directional: a turn
-// that starts growing between an idle verdict and the transcript read is still counted and its
-// rest skipped (narrow), while working-then-finished only repeats a finished turn once
-// (harmless). Do not swap the read order; that would make the harmless direction the lossy one.
+// Two things can still grow. The turn the session is writing (writingTurn), held back while the
+// state is "working"; only "working" does, because a session parked on a question, approval or
+// limit would have that turn re-sent on every poll indefinitely. And any turn the reader marked
+// Open, held back in every state.
+//
+// The state is read before the transcript, so a turn that starts between an idle verdict and the
+// transcript read is seen as finished. While it has no text yet it is not counted either way
+// (nothing is re-sent; a --standalone opencode pane stores a text part empty until it completes);
+// once it has some, its rest is skipped (narrow), while working-then-finished only repeats a
+// finished turn once (harmless). Do not swap the read order; that would make the harmless
+// direction the lossy one.
 func outputTurnCursor(turns []transcript.Turn, state string) int {
-	n := len(turns)
-	if n > 0 && turns[n-1].Role == "assistant" && state == "working" {
-		return n - 1
+	n := writingTurn(turns)
+	if state != "working" && slices.ContainsFunc(turns[n:], hasOutput) {
+		// Something from there on is sent, so it counts, up to trailing turns with nothing yet.
+		for n = len(turns); turns[n-1].Role == "assistant" && !hasOutput(turns[n-1]); n-- {
+		}
+	}
+	if open := slices.IndexFunc(turns[:n], func(t transcript.Turn) bool { return t.Open }); open >= 0 {
+		return open
 	}
 	return n
 }
+
+// writingTurn is the position of the turn a working session is writing, len(turns) when there is
+// none: the newest main-chain turn when it is the assistant's. Subagent turns are skipped on the
+// way, because they can follow that turn while it is still being written. When the newest
+// main-chain turn is a prompt, it is the first assistant turn after it.
+func writingTurn(turns []transcript.Turn) int {
+	i := len(turns) - 1
+	for i >= 0 && turns[i].Sidechain {
+		i--
+	}
+	if i >= 0 && turns[i].Role == "assistant" {
+		return i
+	}
+	for i++; i < len(turns); i++ {
+		if turns[i].Role == "assistant" {
+			return i
+		}
+	}
+	return len(turns)
+}
+
+// hasOutput reports whether /output sends anything for t.
+func hasOutput(t transcript.Turn) bool { return t.Role == "assistant" && t.Text != "" }
 
 // stepCursorBase tags an /output cursor as a source index (Turn.Idx) instead of a turn count.
 // The MCP client keeps the cursor on disk across Agent upgrades, so a bare integer from before
@@ -1864,7 +1897,7 @@ func HandleSessionOutput(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := first; i < len(td.Turns); i++ {
 			t := td.Turns[i]
-			if t.Role == "assistant" && t.Text != "" {
+			if hasOutput(t) {
 				if gb.Len() > 0 {
 					gb.WriteString("\n\n")
 				}
