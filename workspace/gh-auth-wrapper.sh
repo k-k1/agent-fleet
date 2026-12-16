@@ -25,8 +25,10 @@ set +x
 
 real="${AF_GH_REAL:-/usr/local/libexec/gh}"
 
-# Copilot waits on `auth token`, so what this script runs for it is bounded. The limit is above
-# the credential helper's own 30 s: cutting a token renewal half-way can lose the new refresh token.
+# Copilot waits on `auth token`, so on that command the credential helper is bounded, and so is
+# gh's own lookup where a named account may fall back to the connection; every other call execs gh
+# unbounded. The limit is above the helper's own 30 s: cutting a token renewal half-way can lose
+# the new refresh token.
 bound=() quiet=()
 if [ "${1:-}" = auth ] && [ "${2:-}" = token ]; then
   bound=(timeout -k 2 "${AF_GH_TOKEN_TIMEOUT:-40}")
@@ -36,7 +38,7 @@ fi
 
 injected=""
 if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
-  tok="$(printf 'protocol=https\nhost=github.com\n\n' | "${quiet[@]}" "${bound[@]}" git credential fill 2>/dev/null | sed -n 's/^password=//p')"
+  tok="$(printf 'protocol=https\nhost=github.com\n\n' | "${quiet[@]}" "${bound[@]}" git credential fill 2>/dev/null | sed -n 's/^password=//p')" || tok=""
   [ -n "${tok:-}" ] && export GH_TOKEN="$tok" && injected=1
 fi
 
@@ -64,8 +66,9 @@ if [ -n "$injected" ] && asked_login "$@"; then
   # gh runs once, and a login of the member's own (`gh auth login`) comes first: its token goes
   # straight to the caller, its stderr is kept to tell "no such account" from every other failure.
   exec 3>&1
-  err="$("${bound[@]}" "$real" "$@" 2>&1 >&3)"
-  rc=$?
+  # The status is taken in a list: an inherited errexit would otherwise end the script here.
+  rc=0
+  err="$("${bound[@]}" "$real" "$@" 2>&1 >&3)" || rc=$?
   exec 3>&-
   if [ "$rc" -eq 1 ] && [ "$err" = "no oauth token found for github.com account $login" ] &&
     own="$(timeout -k 2 5 "$real" api --hostname github.com user --jq .login 2>/dev/null)" &&

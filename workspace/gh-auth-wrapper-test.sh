@@ -21,6 +21,7 @@ cat >"$T/bin/git" <<'STUB'
 cat >/dev/null
 echo "prompt=${GIT_TERMINAL_PROMPT-} askpass=${GIT_ASKPASS-}" >"$STUB_DIR/git.env"
 if [ -f "$STUB_DIR/git-hang" ]; then trap '' TERM; sleep 60; fi
+[ -f "$STUB_DIR/git-fail" ] && exit 1
 [ -f "$STUB_DIR/conn" ] && printf 'username=x-access-token\npassword=%s\n' "$(cat "$STUB_DIR/conn")"
 exit 0
 STUB
@@ -66,7 +67,7 @@ fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
 
 reset() {
-  rm -f "$T/stored" "$T/stored-error" "$T/stored-hang" "$T/git-hang" "$T/hang" "$T/calls"
+  rm -f "$T/stored" "$T/stored-error" "$T/stored-hang" "$T/git-hang" "$T/git-fail" "$T/hang" "$T/calls"
   echo conn-token >"$T/conn"
   echo Octo-Cat >"$T/login"
 }
@@ -184,6 +185,20 @@ expect "no arguments" 0 token=conn-token
 run SHELLOPTS=xtrace -- auth token --hostname github.com --user Octo-Cat
 expect "xtrace" 0 conn-token
 grep -q conn-token "$T/err" && fail "xtrace: token on stderr"
+
+# A caller's errexit (inherited SHELLOPTS, or a BASH_ENV file) must not end the script at gh's or
+# the helper's failure.
+printf 'set -eo pipefail\nset -u\n' >"$T/bashenv"
+for opts in SHELLOPTS=errexit "BASH_ENV=$T/bashenv"; do
+  reset
+  run "$opts" -- auth token --hostname github.com --user Octo-Cat
+  expect "$opts, own account" 0 conn-token
+  run "$opts" -- auth token --hostname github.com --user someone-else
+  refused "$opts, another account" someone-else
+  touch "$T/git-fail"
+  run "$opts" -- auth token --hostname github.com --user Octo-Cat
+  refused "$opts, failing helper" Octo-Cat
+done
 
 reset
 touch "$T/git-hang"
