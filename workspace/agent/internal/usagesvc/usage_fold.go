@@ -687,8 +687,8 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {
 		turns, ok := load()
-		if !ok && m.Kind == session.KindOpencode {
-			// Its conversation was read with a failure (opencode.UsageSource): folding what is left
+		if !ok && recordsKeyedCosts(m.Kind) {
+			// Its conversation was read with a failure (agents.UsageSourcer): folding what is left
 			// would record an answered call again as a cost-only row. The next pass reads again.
 			turns = nil
 		}
@@ -1008,6 +1008,16 @@ func usageEventHash(id string) string {
 // path stays out of the ledger and the indefinite dedup region.
 func usageAgentID(id string) string { return usageRefKey("agent\x00" + id) }
 
+// recordsKeyedCosts reports agents.KeyedCostRecorder, by exact registry key.
+func recordsKeyedCosts(kind string) bool {
+	a, ok := sessionx.RegisteredAgent(kind)
+	if !ok {
+		return false
+	}
+	_, keyed := a.(agents.KeyedCostRecorder)
+	return keyed
+}
+
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
 // can be verified without a real transcript. The returned int is the number of rows
 // appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
@@ -1015,7 +1025,8 @@ func usageAgentID(id string) string { return usageRefKey("agent\x00" + id) }
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
-	if m.Kind == session.KindOpencode {
+	keyed := recordsKeyedCosts(m.Kind)
+	if keyed {
 		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
@@ -1023,7 +1034,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	// Once per watermark: the keys stay, so every later reading covers them again, and moving
 	// Groups again would swallow a turn recorded no later than the newest one. A mark with no key
 	// yet has nothing from an earlier Agent; keys it gets from here on call for no renumbering.
-	if m.Kind == session.KindOpencode && !mark.KeyedReconciled {
+	if keyed && !mark.KeyedReconciled {
 		switch {
 		case len(covered) > 0:
 			mark = rebaseKeyedMark(mark, rows)

@@ -99,6 +99,10 @@ func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 // UsageTurns implements agents.UsageReader.
 func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurns(m) }
 
+// KeyedCostRecorder implements agents.KeyedCostRecorder: a store read without session_part showed
+// billed messages with no content.
+func (agentImpl) KeyedCostRecorder() {}
+
 // UsageSource implements agents.UsageSourcer. There is no stamp, so every read parses; the point is
 // ok: a conversation read with a failure is missing messages or content, and the ledger's fold
 // would record its calls as cost-only rows, a second time for turns already recorded. The turns
