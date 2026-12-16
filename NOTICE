@@ -84,6 +84,12 @@ Runtimes and tools:
     bundled in the docker workspace image; the native lean rootfs downloads a
     pinned build on demand instead)
   GitHub CLI (gh) — MIT License (https://github.com/cli/cli)
+  Bitbucket CLI (bkt) — MIT License (https://github.com/avivsinai/bitbucket-cli;
+    built from the upstream tag pinned in workspace/Dockerfile; license text in the
+    image and rootfs at /usr/local/share/doc/bkt/copyright)
+  Gitea CLI (tea) — MIT License (https://gitea.com/gitea/tea; built from the
+    upstream tag pinned in workspace/Dockerfile, with golang.org/x/net updated;
+    license text at /usr/local/share/doc/tea/copyright)
   Docker CLI — Apache-2.0 (control-plane image; https://github.com/docker/cli)
   uv / uvx (Astral) — MIT or Apache-2.0 (https://github.com/astral-sh/uv)
   mcp-grafana — Apache-2.0 (https://github.com/grafana/mcp-grafana)
@@ -106,7 +112,7 @@ the version pinned in deploy/release/native/Dockerfile.tools:
   bubblewrap (bin/bwrap) — LGPL-2.0-or-later
     (https://github.com/containers/bubblewrap)
   git (bin/git, bin/git-http-backend) — GPL-2.0
-    (https://git-scm.com; source: https://mirrors.edge.kernel.org/pub/software/scm/git/)
+    (https://git-scm.com; source: https://cdn.kernel.org/pub/software/scm/git/)
   zstd (bin/zstd) — dual BSD-3-Clause / GPL-2.0, used under BSD-3-Clause
     (https://github.com/facebook/zstd)
   musl libc (statically linked into the above) — MIT License (https://musl.libc.org)

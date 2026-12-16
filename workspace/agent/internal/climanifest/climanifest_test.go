@@ -99,7 +99,9 @@ func TestPRGatedRowsHaveRecipesForExtraPins(t *testing.T) {
 			if !strings.HasPrefix(line, "ARG "+prefix) || arg == e.Arg {
 				continue
 			}
-			if e.Name != "gcloud" || (arg != "GCLOUD_SHA256_X64" && arg != "GCLOUD_SHA256_ARM64") {
+			recipe := e.Name == "gcloud" && (arg == "GCLOUD_SHA256_X64" || arg == "GCLOUD_SHA256_ARM64") ||
+				e.Name == "bkt" && arg == "BKT_COMMIT"
+			if !recipe {
 				t.Errorf("%s is pr-gated, but the Dockerfile also pins %q, which the bump does not rewrite", e.Name, line)
 			}
 		}

@@ -195,9 +195,11 @@ for one `exec` of the real binary:
 - **Unverified**: whether Bitbucket Cloud accepts a *user* OAuth access token as a bearer for
   user-scoped commands (`bkt`'s README only shows bearer with resource access tokens) has not
   been exercised against a real OAuth connection; the API-token path has.
-- **Pin**: `BKT_VERSION` in the Dockerfile; the tarball must match the release's
-  `checksums.txt`. It is not in the agent-CLI drift/pin-bump tooling, like `gh`; the image
-  smoke (`deploy/local/e2e-smoke.sh`) checks the pinned version.
+- **Pin**: `BKT_VERSION` and `BKT_COMMIT` in the Dockerfile. The binary is built from that tag in
+  the `bktbuild` stage with our Go (upstream's latest release, 0.42.8, is built with go1.26.11;
+  #6417), with upstream's ldflags and no module bumps; the stage fails when the tag's commit is not
+  `BKT_COMMIT`. A `pr-gated` manifest row: the pin-bump PR moves both pins. The image smoke
+  (`deploy/local/e2e-smoke.sh`) checks the pinned version.
 
 ### Making `glab` and `tea` work without a separate login
 
@@ -256,11 +258,12 @@ is about and exports the answer into the one exec'd process:
   host carries glab's `PRIVATE-TOKEN` (glab refuses cross-host redirects only for its artifact
   client). The server is the one the token belongs to, and the wrapper cannot see the request.
 - **Fails closed** and never puts the token in argv or a file; `set +x` first, as in the others.
-- **Pins**: `GLAB_VERSION` (tarball checked against the release's `checksums.txt`) and
-  `TEA_VERSION` with a sha256 per architecture of the uncompressed binary (tea publishes a sum
-  for its `.xz` only; the pinned value is the hash of the binary inside that verified `.xz`).
-  Both are watch-only `gittags` rows of the CLI manifest, bumped by hand; the image smoke checks
-  the versions. `workspace/forge-cli-wrappers-test.sh` is the stub-based test of both wrappers.
+- **Pins**: `GLAB_VERSION` (tarball checked against the release's `checksums.txt`; a `pr-gated`
+  manifest row) and `TEA_VERSION` with `TEA_COMMIT`. tea is built from that tag in the `teabuild`
+  stage with our Go and a bumped `x/net` (upstream's latest release, 0.16.0, is built with go1.26.6;
+  #6417), and the stage fails when the tag's commit is not `TEA_COMMIT`. tea is a watch-only
+  `gittags` row, bumped by hand (both pins, then `govulncheck -mode=binary` on the result). The image
+  smoke checks the versions. `workspace/forge-cli-wrappers-test.sh` is the stub-based test of both wrappers.
 
 ### 8.4.1 The OAuth apps belong to **the tenant**
 

@@ -182,9 +182,11 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
 - **未検証**: Bitbucket Cloud が*ユーザーの* OAuth アクセストークンを bearer として
   ユーザー系コマンドに受け付けるかは（`bkt` の README は resource access token の例しか
   示さない）、実際の OAuth 接続では確かめていない。API トークン経路は確認済み。
-- **ピン**: Dockerfile の `BKT_VERSION`。tarball はリリースの `checksums.txt` と一致が必須。
-  `gh` と同じくエージェント CLI のドリフト/ピン更新の仕組みには載せていない。イメージ
-  スモーク（`deploy/local/e2e-smoke.sh`）がピンの版を確認する。
+- **ピン**: Dockerfile の `BKT_VERSION` と `BKT_COMMIT`。バイナリは `bktbuild` ステージで、そのタグを
+  固定の Go で、上流の ldflags のまま、モジュールは上げずにビルドする（上流の最新リリース 0.42.8 は
+  go1.26.11 でビルドされている。#6417）。タグのコミットが `BKT_COMMIT` でなければステージが失敗する。
+  マニフェストの `pr-gated` の行で、ピン更新 PR が両方の pin を動かす。イメージスモーク
+  （`deploy/local/e2e-smoke.sh`）がピンの版を確認する。
 
 ### `glab` と `tea` を別ログインなしで動かす
 
@@ -238,10 +240,11 @@ GitLab の接続（`glab`、gitlab-org/cli）と Gitea / Forgejo の接続（`te
   glab の `PRIVATE-TOKEN` が付く（glab が別ホストへのリダイレクトを拒むのは成果物用のクライアントだけ）。
   送り先を決めているのはトークンの持ち主のサーバーで、ラッパーからはリクエストが見えない。
 - **フェイルクローズ**で、トークンは引数にもファイルにも出さない。ほかと同じく最初に `set +x`。
-- **ピン**: `GLAB_VERSION`（tarball をリリースの `checksums.txt` で確認）と、`TEA_VERSION` および
-  アーキテクチャごとの展開後バイナリの sha256（tea は `.xz` の分しか公開しないため、検証済みの `.xz` の
-  中身のハッシュを固定）。どちらも CLI マニフェストの監視のみの `gittags` 行で、更新は手で行う。
-  イメージスモークが版を確認する。`workspace/forge-cli-wrappers-test.sh` が両ラッパーのスタブテスト。
+- **ピン**: `GLAB_VERSION`（tarball をリリースの `checksums.txt` で確認。マニフェストの `pr-gated` の行）と、
+  `TEA_VERSION` および `TEA_COMMIT`。tea は `teabuild` ステージで、そのタグを固定の Go と更新した
+  `x/net` でビルドする（上流の最新リリース 0.16.0 は go1.26.6 でビルドされている。#6417）。タグの
+  コミットが `TEA_COMMIT` でなければステージが失敗する。tea は監視のみの `gittags` 行で、更新は手で行う
+  （両方の pin を直し、成果物に `govulncheck -mode=binary` をかける）。イメージスモークが版を確認する。`workspace/forge-cli-wrappers-test.sh` が両ラッパーのスタブテスト。
 
 ### 8.4.1 OAuth アプリの持ち主は**テナント**
 

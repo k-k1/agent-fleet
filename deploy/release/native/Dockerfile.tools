@@ -13,6 +13,8 @@
 FROM alpine:3.22 AS build
 ARG BUBBLEWRAP_VERSION=0.11.0
 ARG GIT_VERSION=2.47.3
+# The git tarball's line in https://cdn.kernel.org/pub/software/scm/git/sha256sums.asc; bump with GIT_VERSION.
+ARG GIT_SHA256=9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501
 ARG ZSTD_VERSION=1.5.7
 RUN apk add --no-cache build-base meson ninja pkgconf curl xz \
       libcap-dev libcap-static zlib-dev zlib-static
@@ -31,9 +33,13 @@ RUN set -eux; \
 
 # git — static NO_CURL build (for the CP's internal git provider: local operations +
 # the git-http-backend CGI only, no https, so libcurl+openssl can be skipped entirely).
+# Downloaded to a file, not piped into tar, so a failed download fails on curl's own status.
 RUN set -eux; \
-    curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
-      | tar -xJ; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+      "https://cdn.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" -o git.tar.xz; \
+    echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -; \
+    tar -xJf git.tar.xz; \
+    rm git.tar.xz; \
     cd "git-${GIT_VERSION}"; \
     make -j"$(nproc)" CC=cc LDFLAGS="-static" \
       NO_CURL=1 NO_OPENSSL=1 NO_EXPAT=1 NO_TCLTK=1 NO_GETTEXT=1 \

@@ -46,7 +46,7 @@
 # 10 secret_hint  extra words after the secret names in the update issue
 # 11 flags        `,` separated: major-manual (a new major is never bumped automatically)
 #                | pr-gated (contract `-` only: bumped by the pin-bump PR with its CI as the
-#                gate; the bump must resolve all checksum pins and regenerate companion files.
+#                gate; the bump must resolve all checksum and commit pins and regenerate companion files.
 #                Pair it with major-manual if a new major needs a hand bump)
 #
 # name|arg|source|locator|contract|install|dispatch|input|secrets|secret_hint|flags

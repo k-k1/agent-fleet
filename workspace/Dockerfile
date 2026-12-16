@@ -12,6 +12,10 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
+ARG BKT_VERSION=0.42.8
+ARG BKT_COMMIT=96d2e83c9db889b73c641c21098eda5797da6365
+ARG TEA_VERSION=0.16.0
+ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 
 # --- build the agent (Go) ---
 # Native on the builder, cross-compiling to the target — the same trick, and for the
@@ -103,6 +107,70 @@ RUN set -eux; \
     go build -trimpath -tags=gore2regex \
       -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
       -o /out/gitleaks .
+
+# --- build bkt from source ---
+# Upstream's latest release (avivsinai/bitbucket-cli v0.42.8, 2026-12-15) is built with go1.26.11,
+# which carries HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
+# with our pinned Go and its own go.mod: no module needs a bump. The -trimpath and ldflags stamps are
+# upstream's .goreleaser.yaml settings, so `bkt --version` still reports the release (the date is the
+# commit's, not the build's). BKT_COMMIT pins the tag's commit: a moved tag, or a version bumped
+# without it, fails the build. The pin-bump PR moves both. Drop this stage for the release tarball
+# once upstream ships a release built with a fixed Go.
+# Native on the builder, cross-compiled like agentbuild (CGO off, so no cross toolchain).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS bktbuild
+ARG BKT_VERSION
+ARG BKT_COMMIT
+ARG TARGETARCH
+# GOTOOLCHAIN=local: never let go download another toolchain than the pinned one.
+ENV GOTOOLCHAIN=local
+WORKDIR /src
+RUN set -eux; \
+    n=0; \
+    until git clone --quiet --depth 1 --branch "v${BKT_VERSION}" https://github.com/avivsinai/bitbucket-cli.git .; do \
+      find . -mindepth 1 -delete; \
+      n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
+    done; \
+    test "$(git rev-parse HEAD)" = "${BKT_COMMIT}"; \
+    date="$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"; \
+    pkg=github.com/avivsinai/bitbucket-cli/internal/build; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    go build -trimpath -ldflags="-s -w \
+      -X ${pkg}.versionFromLdflags=${BKT_VERSION} \
+      -X ${pkg}.commitFromLdflags=${BKT_COMMIT} \
+      -X ${pkg}.dateFromLdflags=${date}" \
+      -o /out/bkt ./cmd/bkt
+
+# --- build tea from source ---
+# Upstream's latest release (gitea/tea v0.16.0, 2026-09-10) is built with go1.26.6 and
+# golang.org/x/net 0.57.0, which carry HIGH Go findings in the image scan (#6417), and no newer
+# release exists. The same tag is rebuilt with our pinned Go and a bumped x/net. The version and
+# SDK stamps are upstream's .goreleaser.yaml settings, so `tea --version` still reports the release.
+# TEA_COMMIT pins the tag's commit: a moved tag, or a version bumped without it, fails the build.
+# Re-run govulncheck on the result when bumping TEA_VERSION or GO_VERSION (and check that the x/net
+# line does not downgrade what upstream requires by then), and drop this stage for the release
+# binary once upstream ships a release built with a fixed Go.
+# Native on the builder, cross-compiled like agentbuild (CGO off, so no cross toolchain).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS teabuild
+ARG TEA_VERSION
+ARG TEA_COMMIT
+ARG TARGETARCH
+# GOTOOLCHAIN=local: the bumped x/net raises the go directive; never let go download another toolchain.
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=mod
+WORKDIR /src
+RUN set -eux; \
+    n=0; \
+    until git clone --quiet --depth 1 --branch "v${TEA_VERSION}" https://gitea.com/gitea/tea.git .; do \
+      find . -mindepth 1 -delete; \
+      n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
+    done; \
+    test "$(git rev-parse HEAD)" = "${TEA_COMMIT}"; \
+    go get golang.org/x/net@v0.64.0; \
+    go mod tidy; \
+    sdk="$(go list -m -f '{{.Version}}' gitea.dev/sdk)"; \
+    pkg=gitea.dev/tea/modules/version; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    go build -trimpath -ldflags="-s -w -X ${pkg}.Version=${TEA_VERSION} -X ${pkg}.Tags= -X ${pkg}.SDK=${sdk}" \
+      -o /out/tea .
 
 # --- runtime ---
 FROM node:24-trixie-slim
@@ -369,33 +437,24 @@ RUN set -eux; \
     rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_${gharch}"; \
     /usr/local/libexec/gh --version
 
-# Bitbucket CLI (bkt, avivsinai/bitbucket-cli): the Bitbucket counterpart of gh, same shape.
-# The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
-# wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
-# release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.42.8
-RUN set -eux; \
-    arch="$(dpkg --print-architecture)"; \
-    case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
-    base="https://github.com/avivsinai/bitbucket-cli/releases/download/v${BKT_VERSION}"; \
-    asset="bkt_${BKT_VERSION}_linux_${bktarch}.tar.gz"; \
-    mkdir /tmp/bkt; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/${asset}" -o "/tmp/bkt/${asset}"; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/checksums.txt" -o /tmp/bkt/checksums.txt; \
-    (cd /tmp/bkt && awk -v a="${asset}" '$2 == a { print; n++ } END { exit n != 1 }' checksums.txt >sum && sha256sum -c sum); \
-    tar -C /tmp/bkt -xzf "/tmp/bkt/${asset}" bkt; \
-    install -D -m 0755 /tmp/bkt/bkt /usr/local/libexec/bkt; \
-    rm -rf /tmp/bkt; \
-    /usr/local/libexec/bkt --version
+# Bitbucket CLI (bkt, avivsinai/bitbucket-cli): the Bitbucket counterpart of gh, same shape, but
+# built from source in the bktbuild stage (see there for why). The real binary goes to
+# /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth wrapper (bkt-auth-wrapper.sh,
+# COPY'd with the other wrappers below). Bump BKT_VERSION and BKT_COMMIT (top of file) to upgrade
+# (docs/build/08 §8.3).
+ARG BKT_VERSION
+COPY --from=bktbuild /out/bkt /usr/local/libexec/bkt
+# MIT: the copyright and permission notice travel with the binary (see NOTICE).
+COPY --from=bktbuild /src/LICENSE /usr/local/share/doc/bkt/copyright
+RUN /usr/local/libexec/bkt --version
 
 # GitLab CLI (glab, gitlab-org/cli) and Gitea / Forgejo CLI (tea, gitea/tea): same shape as bkt.
 # The real binaries go to /usr/local/libexec and /usr/local/bin/{glab,tea} are the
 # transparent-auth wrappers (glab-/tea-auth-wrapper.sh, COPY'd with the other wrappers below),
 # which inject the GitLab / Gitea connection from Settings > Connections. glab's tarball must
-# match the release's own checksums.txt. tea publishes a checksum for its .xz only, so the
-# uncompressed binary is pinned per architecture here: each value is the sha256 of the binary
-# inside the release's tea-<ver>-linux-<arch>.xz, checked against that .xz's published .sha256.
-# GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION with both of its sums by hand (docs/build/08 §8.3).
+# match the release's own checksums.txt; tea is built from source in the teabuild stage (see there
+# for why). GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION and
+# TEA_COMMIT (top of file) by hand (docs/build/08 §8.3).
 ARG GLAB_VERSION=1.140.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -410,17 +469,10 @@ RUN set -eux; \
     install -D -m 0755 /tmp/glab/bin/glab /usr/local/libexec/glab; \
     rm -rf /tmp/glab; \
     /usr/local/libexec/glab --version
-ARG TEA_VERSION=0.16.0
-ARG TEA_SHA256_X64=9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636
-ARG TEA_SHA256_ARM64=0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879
-RUN set -eux; \
-    arch="$(dpkg --print-architecture)"; \
-    case "$arch" in amd64) sum="${TEA_SHA256_X64}" ;; arm64) sum="${TEA_SHA256_ARM64}" ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://gitea.com/gitea/tea/releases/download/v${TEA_VERSION}/tea-${TEA_VERSION}-linux-${arch}" -o /tmp/tea; \
-    echo "${sum}  /tmp/tea" | sha256sum -c -; \
-    install -D -m 0755 /tmp/tea /usr/local/libexec/tea; \
-    rm -f /tmp/tea; \
-    /usr/local/libexec/tea --version
+ARG TEA_VERSION
+COPY --from=teabuild /out/tea /usr/local/libexec/tea
+COPY --from=teabuild /src/LICENSE /usr/local/share/doc/tea/copyright
+RUN /usr/local/libexec/tea --version
 
 # gitleaks (gitleaks/gitleaks): scans a repository's history or working tree for committed
 # credentials, so a session can check before it pushes. Only the binary is installed; nothing
