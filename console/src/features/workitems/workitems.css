@@ -1009,29 +1009,21 @@
   margin: 0;
   padding-inline-start: 1.25em;
 }
-.wi-dfoot--wrap {
-  flex-wrap: wrap;
-}
-
-/* The reason beside the footer's Merge button. It wraps to at most two lines (the whole text is
-   also the element's title): one line cut a Japanese note down to its first few characters beside
-   four buttons. The footer centres its items so a two-line note never stretches the buttons. */
+/* The note about the footer's Merge button (why it is off, or how the merge went). It takes a
+   line of its own above the buttons: as a flex item beside them it got only what they left, a
+   few pixels in the dialog, and no line clamp, since a touch screen has no tooltip to fall back
+   on. */
 .wi-dfoot {
+  flex-wrap: wrap;
   align-items: center;
 }
 .wi-dmergewhy {
-  flex: 1;
+  flex: 0 0 100%;
   min-width: 0;
-  align-self: center;
   font-size: var(--fs-11);
   line-height: 1.35;
   color: var(--muted);
   overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
 }
 .wi-dmergewhy.wi-dmergewhy--bad {
   color: var(--warn);

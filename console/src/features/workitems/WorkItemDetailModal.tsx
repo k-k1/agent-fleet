@@ -1136,7 +1136,7 @@ export function WorkItemDetailModal({
         </StartSection>
         )}
       </div>
-      <footer className={`ui-modal-foot wi-dfoot${bitbucketMergeInfo ? " wi-dfoot--wrap" : ""}`}>
+      <footer className="ui-modal-foot wi-dfoot">
         {mergeSlot.note && (
           <span
             id="wi-dmerge-why"
