@@ -111,11 +111,15 @@ func (b *bootWatch) screen(ctx context.Context) (string, bool) {
 	return s, err == nil && s != ""
 }
 
-// booting reports that typing into the pane now would lose the text. A pane that cannot be read
-// stays booting once a probe has seen it boot, and is not held against a send before that. A
-// kind that only waits for its composer counts as booting while the composer cannot be read.
+// booting reports that typing into the pane now would lose the text.
 func (b *bootWatch) booting(ctx context.Context) bool {
-	s, ok := b.screen(ctx)
+	return b.judge(b.screen(ctx))
+}
+
+// judge is booting's reading of one screen. A pane that cannot be read stays booting once a
+// probe has seen it boot, and is not held against a send before that. A kind that only waits for
+// its composer counts as booting while the composer cannot be read.
+func (b *bootWatch) judge(s string, ok bool) bool {
 	if sendWaitsForComposer(b.kind) {
 		r, _ := paneModeReader(b.kind)
 		return !ok || r.PaneMode(s) == ""
@@ -132,15 +136,56 @@ func (b *bootWatch) booting(ctx context.Context) bool {
 	return booting
 }
 
+// composerUp is the initial prompt's readiness: PaneMode answering on the target pane.
+func (b *bootWatch) composerUp(ctx context.Context) bool {
+	s, ok := b.screen(ctx)
+	b.judge(s, ok) // records a boot, so that a later unreadable pane is not taken for a booted one
+	r, reads := paneModeReader(b.kind)
+	return ok && reads && r.PaneMode(s) != ""
+}
+
+// blocker is sendBlocker bounded by ctx; false when it did not answer in time. Its tmux calls
+// and serve requests have longer limits of their own, and the call is left to finish by them.
+func (b *bootWatch) blocker(ctx context.Context) (string, bool) {
+	read, name := sendBlocker, b.name
+	ch := make(chan string, 1)
+	go func() { ch <- read(name) }()
+	select {
+	case st := <-ch:
+		return st, true
+	case <-ctx.Done():
+		return "", false
+	}
+}
+
+// screenRefusal judges one snapshot of the pane the keys go to, for both a modal and a boot, so
+// that neither answer is older than the other. A probe kind only.
+func (b *bootWatch) screenRefusal(ctx context.Context) error {
+	p, probes := bootProbe(b.kind)
+	if !probes {
+		return nil
+	}
+	s, ok := b.screen(ctx)
+	if ok {
+		if st := p.ScreenModal(s); st != "" {
+			return &sendRefused{blocked: st}
+		}
+	}
+	if b.judge(s, ok) {
+		return errStillBooting
+	}
+	return nil
+}
+
 // wait returns once a send need not wait any longer: the CLI is up, a modal is pending, ctx
-// ended or bootWaitBudget ran out. It judges nothing; refusal does.
+// ended or bootWaitBudget ran out. It judges nothing; refusal and lastLook do.
 func (b *bootWatch) wait(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, bootWaitBudget)
 	defer cancel()
 	for ctx.Err() == nil && b.booting(ctx) {
 		b.waited = true
 		// The blocker can be slow (opencode asks its serve), so it is read only while waiting.
-		if sendBlocker(b.name) != "" || !bootPause(ctx, bootPollEvery) {
+		if st, ok := b.blocker(ctx); !ok || st != "" || !bootPause(ctx, bootPollEvery) {
 			return
 		}
 	}
@@ -161,24 +206,26 @@ func (b *bootWatch) refusal(ctx context.Context, stopsBefore uint64) error {
 	return nil
 }
 
-// lastLook is refusal right before the keys, under the terminal lock. It also reads again what
-// a wait may have outlasted. A kind that only waits for its composer is typed into anyway: an
-// unreadable composer is no proof of a boot.
+// lastLook is refusal right before the keys, under the terminal lock, where finalLookTimeout
+// covers all of it. It also reads again what a wait may have outlasted: the blocker (a form the
+// shared serve holds is on no screen), then the pane. A kind that only waits for its composer is
+// typed into anyway: an unreadable composer is no proof of a boot.
 func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
+	look, cancel := context.WithTimeout(ctx, finalLookTimeout)
+	defer cancel()
 	var err error
 	if b.waited {
-		if st := sendBlocker(b.name); st != "" {
+		switch st, ok := b.blocker(look); {
+		case !ok:
+			err = errStillBooting
+		case st != "":
 			err = &sendRefused{blocked: st}
 		}
 	}
-	if _, probes := bootProbe(b.kind); probes && err == nil {
-		look, cancel := context.WithTimeout(ctx, finalLookTimeout)
-		if b.booting(look) {
-			err = errStillBooting
-		}
-		cancel()
+	if err == nil {
+		err = b.screenRefusal(look)
 	}
-	// Last, because both checks above can take long enough for the caller to leave.
+	// Last, because the checks above can take long enough for the caller to leave.
 	if gone := b.refusal(ctx, stopsBefore); gone != nil {
 		return gone
 	}

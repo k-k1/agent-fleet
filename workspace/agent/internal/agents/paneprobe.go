@@ -21,6 +21,9 @@ type PaneModeReader interface {
 // when the wait ends.
 type SendBootProbe interface {
 	PaneBooting(pane string) bool
+	// ScreenModal is the blocking state ("permission", …) of a modal only the pane shows, ""
+	// when none: judged on the same snapshot as PaneBooting, of the pane the keys go to.
+	ScreenModal(pane string) string
 }
 
 // ModalProbe is an optional Agent capability for a kind whose Terminal modals (question,

@@ -882,7 +882,13 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// Reject it for every prompt sender (Console composer, SendSelectionModal, memo /
 	// scheduler injections, MCP drive tools); decisions must go through {keys}/{seq}
 	// (tui), /plan-respond (plan) or /respond (managed). See promptBlocker.
-	if st := promptBlocker(name); st != "" {
+	// A send that waited reads it in lastLook instead, bounded: unbounded here, under the lock, it
+	// would keep a stop out.
+	st := ""
+	if !boot.waited {
+		st = promptBlocker(name)
+	}
+	if st != "" {
 		blockedKind := ""
 		if bm, ok := session.ReadMeta(name); ok {
 			blockedKind = bm.Kind
@@ -1286,12 +1292,10 @@ func typeInitialPrompt(name, prompt string) string {
 	readyCtx, cancelReady := context.WithTimeout(context.Background(), initialReadyBudget)
 	defer cancelReady()
 	for !ready && readyCtx.Err() == nil {
-		if PaneMode(kind, tn) != "" {
+		if boot.composerUp(readyCtx) {
 			ready = true
 			break
 		}
-		// Recorded here so that a later unreadable pane is not taken for a booted one.
-		boot.booting(readyCtx)
 		bootPause(readyCtx, bootPollEvery)
 	}
 	if !ready {
@@ -1318,10 +1322,7 @@ func typeInitialPrompt(name, prompt string) string {
 	guard := func() error {
 		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
 		defer cancel()
-		if _, probes := bootProbe(kind); probes && boot.booting(look) {
-			return errStillBooting
-		}
-		return nil
+		return boot.screenRefusal(look)
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)

@@ -26,9 +26,10 @@ type bootPane struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	onFirstPause   func()
+	ends           string // text of the booted screen, "" for the ready frame
 }
 
-func newBootPane(t *testing.T, name, first string) *bootPane {
+func newBootPane(t *testing.T, name, first string, next ...string) *bootPane {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("needs tmux")
@@ -47,9 +48,15 @@ func newBootPane(t *testing.T, name, first string) *bootPane {
 		t.Fatal(err)
 	}
 	script := `cat "$FRAMES/` + first + `.txt"; while [ ! -e "$FLAG" ]; do read -r -t 0.05 lost; done; ` +
-		`clear; cat "$FRAMES/ready.txt"; read -r line; echo "$line" >"$GOT"; sleep 60`
+		`clear; cat "${NEXT:-$FRAMES/ready.txt}"; read -r line; echo "$line" >"$GOT"; sleep 60`
+	after := ""
+	if len(next) > 0 {
+		if after, err = filepath.Abs("../agents/opencode/testdata/" + next[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
-		"-e", "FRAMES="+frames, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got, "bash --norc -c "+session.ShellQuote(script))
+		"-e", "NEXT="+after, "-e", "FRAMES="+frames, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got, "bash --norc -c "+session.ShellQuote(script))
 	if err != nil {
 		t.Fatalf("tmux new-session: %v %s", err, out)
 	}
@@ -89,7 +96,11 @@ func (p *bootPane) finishBoot() {
 	if err := os.WriteFile(p.flag, nil, 0o600); err != nil {
 		p.t.Fatal(err)
 	}
-	p.waitPane("Build auto · Claude")
+	want := "Build auto · Claude"
+	if p.ends != "" {
+		want = p.ends
+	}
+	p.waitPane(want)
 }
 
 func (p *bootPane) send() *httptest.ResponseRecorder {
@@ -259,6 +270,69 @@ func TestOpencodeSendBoundsThePaneRead(t *testing.T) {
 	p.refused(p.send(), http.StatusConflict, "session_starting")
 }
 
+// The permission prompt is read on the pane the keys go to, even when another pane is active by
+// then, and on the same snapshot as the boot.
+func TestOpencodeSendReadsPermissionOnItsTargetPane(t *testing.T) {
+	for _, switched := range []bool{false, true} {
+		name := map[bool]string{false: "ocperm", true: "ocpermsw"}[switched]
+		t.Run(name, func(t *testing.T) {
+			p := newBootPane(t, name, "no-provider", "pane-permission.txt")
+			p.ends = "Permission required"
+			p.onFirstPause = func() {
+				p.finishBoot()
+				if switched {
+					if out, err := tmuxx.CombinedOutput("split-window", "-t", p.pane, "sleep 60"); err != nil {
+						t.Fatalf("split-window: %v %s", err, out)
+					}
+				}
+			}
+			sendBlocker = func(string) string { return "" } // the active pane shows no modal
+			p.refused(p.send(), http.StatusConflict, "permission_pending")
+		})
+	}
+}
+
+// A blocker that does not answer keeps neither the wait nor the last look past their limits.
+func TestOpencodeSendBoundsTheBlocker(t *testing.T) {
+	for _, during := range []string{"wait", "last"} {
+		t.Run(during, func(t *testing.T) {
+			p := newBootPane(t, "ocslowmodal"+during, "no-provider")
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			hang := func() string {
+				select { // a serve or tmux that stopped answering
+				case <-release:
+				case <-time.After(20 * time.Second):
+					t.Error("the send waited on the blocker")
+				}
+				return ""
+			}
+			finalLookTimeout = 500 * time.Millisecond
+			if during == "wait" {
+				bootWaitBudget = 200 * time.Millisecond
+				sendBlocker = func(string) string { return hang() }
+			} else {
+				booted := make(chan struct{})
+				p.onFirstPause = func() { p.finishBoot(); close(booted) }
+				sendBlocker = func(string) string {
+					select {
+					case <-booted:
+						return hang()
+					default:
+						return ""
+					}
+				}
+			}
+			start := time.Now()
+			w := p.send()
+			if took := time.Since(start); took > 15*time.Second {
+				t.Errorf("the send took %s", took)
+			}
+			p.refused(w, http.StatusConflict, "session_starting")
+		})
+	}
+}
+
 // A running TUI PaneMode cannot read (here a dialog) is not booting: no wait.
 func TestOpencodeSendDoesNotWaitOnAnUnreadableComposer(t *testing.T) {
 	p := newBootPane(t, "ocdlg", "dialog-model")
@@ -270,6 +344,21 @@ func TestOpencodeSendDoesNotWaitOnAnUnreadableComposer(t *testing.T) {
 	if p.looks != 0 || blockers != 0 {
 		t.Errorf("a send that need not wait paused %d times and read the blocker %d times", p.looks, blockers)
 	}
+}
+
+// The initial prompt's readiness reads are inside its budget too.
+func TestOpencodeInitialPromptBoundsThePaneRead(t *testing.T) {
+	p := newBootPane(t, "ocinithang", "no-provider")
+	initialReadyBudget, finalLookTimeout = 50*time.Millisecond, 50*time.Millisecond
+	captureBootPane = func(ctx context.Context, _ string) (string, error) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(20 * time.Second):
+			t.Error("the pane read was given no deadline")
+		}
+		return "", context.DeadlineExceeded
+	}
+	typeInitialPrompt(p.name, "reply OK")
 }
 
 // The initial prompt does not fall back to typing into a boot it can see.

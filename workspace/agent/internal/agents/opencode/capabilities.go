@@ -53,6 +53,14 @@ func (agentImpl) SendWaitsForComposer() bool { return false }
 // PaneBooting is agents.SendBootProbe: this package's PaneBooting.
 func (agentImpl) PaneBooting(pane string) bool { return PaneBooting(pane) }
 
+// ScreenModal is agents.SendBootProbe: the permission prompt, which exists only on the pane.
+func (agentImpl) ScreenModal(pane string) string {
+	if panePermission(pane) {
+		return "permission"
+	}
+	return ""
+}
+
 // PromptModal is agents.ModalProbe: a form the shared serve holds for the pane's session
 // (TerminalModal); its plugin reports working/idle at most. Terminal route only: the managed driver refuses free text itself
 // (ErrQuestionPending).
