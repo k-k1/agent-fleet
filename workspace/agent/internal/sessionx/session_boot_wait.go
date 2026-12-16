@@ -211,6 +211,11 @@ func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 	installDeadline := time.Now().Add(initialInstallBudget)
 	readyBy := time.Now().Add(initialReadyBudget)
 	for {
+		// Ahead of the install check: an install still running must not keep a dropped prompt
+		// waiting, and the next launch may be installing under the same pane id.
+		if err := b.abandoned(stopsBefore); err != nil {
+			return false, err
+		}
 		if paneInstalling(b.kind, b.pane) {
 			if !time.Now().Before(installDeadline) {
 				return false, errInstallTooLong
@@ -219,9 +224,6 @@ func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 			bootPause(context.Background(), bootPollEvery)
 			readyBy = time.Now().Add(initialReadyBudget)
 			continue
-		}
-		if err := b.abandoned(stopsBefore); err != nil {
-			return false, err
 		}
 		if !time.Now().Before(readyBy) {
 			return false, nil

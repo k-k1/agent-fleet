@@ -118,15 +118,17 @@ func TestKiroInitialPromptFailsOnAnInstallThatOutlastsItsBudget(t *testing.T) {
 	}
 }
 
+// The stop's Escape does not end the install, so the prompt must be given up while it still runs.
 func TestKiroInitialPromptIsDroppedByAStopDuringTheInstall(t *testing.T) {
-	p, release := newInstallPane(t, "kirostop")
-	p.onFirstPause = func() {
-		noteStop(p.name)
-		release()
-		p.finishBoot()
-	}
+	p, _ := newInstallPane(t, "kirostop")
+	initialInstallBudget = time.Minute
+	p.onFirstPause = func() { noteStop(p.name) }
+	start := time.Now()
 	if got := typeInitialPrompt(p.name, "reply OK"); got != session.InitialPromptFailed {
 		t.Errorf("typeInitialPrompt = %q, want failed", got)
+	}
+	if took := time.Since(start); took >= initialInstallBudget/2 {
+		t.Errorf("the stopped prompt still waited %s", took)
 	}
 	if got := p.read(); got != "SENTINEL" {
 		t.Errorf("the pane read %q, want nothing typed", got)
@@ -145,45 +147,52 @@ func TestKiroInjectionIsRefusedWhileTheLaunchInstalls(t *testing.T) {
 }
 
 // A halt during the install drops the prompt at once. The halt ends the only tmux server, so the
-// next launch gets the same pane id: nothing may be typed into it.
+// next launch gets the same pane id: nothing may be typed into it, and its own install must not
+// keep the old prompt waiting.
 func TestKiroInitialPromptIsNotTypedIntoTheNextLaunch(t *testing.T) {
-	p, release := newInstallPane(t, "kirohalt")
-	initialReadyBudget = time.Minute
-	got := filepath.Join(t.TempDir(), "next")
-	p.onFirstPause = func() {
-		if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-			t.Fatal(err)
-		}
-		release()
-		script := `echo 'ask a question or describe a task'; read -r line; echo "$line" >"$GOT"; sleep 60`
-		if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
-			"-e", "GOT="+got, "bash --norc -c "+session.ShellQuote(script)); err != nil {
-			t.Fatalf("tmux new-session: %v %s", err, out)
-		}
-		p.waitPane("ask a question")
-	}
-	start := time.Now()
-	if state := typeInitialPrompt(p.name, "reply OK"); state != session.InitialPromptFailed {
-		t.Errorf("typeInitialPrompt = %q, want failed", state)
-	}
-	if took := time.Since(start); took >= initialReadyBudget/2 {
-		t.Errorf("the dropped prompt still waited %s", took)
-	}
-	pane := tmuxx.SessionPaneID(p.tn)
-	if err := tmuxx.Run("send-keys", "-t", pane, "SENTINEL", "Enter"); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		b, _ := os.ReadFile(got)
-		if strings.HasSuffix(string(b), "\n") {
-			if line := strings.TrimSpace(string(b)); line != "SENTINEL" {
-				t.Errorf("the next launch read %q", line)
+	for name, installs := range map[string]bool{"ready": false, "installing": true} {
+		t.Run(name, func(t *testing.T) {
+			p, release := newInstallPane(t, "kirohalt"+name)
+			initialReadyBudget, initialInstallBudget = time.Minute, time.Minute
+			got := filepath.Join(t.TempDir(), "next")
+			p.onFirstPause = func() {
+				if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+					t.Fatal(err)
+				}
+				release()
+				script := `echo 'ask a question or describe a task'; read -r line; echo "$line" >"$GOT"; sleep 60`
+				if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
+					"-e", "GOT="+got, "bash --norc -c "+session.ShellQuote(script)); err != nil {
+					t.Fatalf("tmux new-session: %v %s", err, out)
+				}
+				p.waitPane("ask a question")
+				if installs {
+					t.Cleanup(kiro.HoldPaneInstall(tmuxx.SessionPaneID(p.tn)))
+				}
 			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the next launch read no line")
-		}
+			start := time.Now()
+			if state := typeInitialPrompt(p.name, "reply OK"); state != session.InitialPromptFailed {
+				t.Errorf("typeInitialPrompt = %q, want failed", state)
+			}
+			if took := time.Since(start); took >= initialReadyBudget/2 {
+				t.Errorf("the dropped prompt still waited %s", took)
+			}
+			if err := tmuxx.Run("send-keys", "-t", tmuxx.SessionPaneID(p.tn), "SENTINEL", "Enter"); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+				b, _ := os.ReadFile(got)
+				if strings.HasSuffix(string(b), "\n") {
+					if line := strings.TrimSpace(string(b)); line != "SENTINEL" {
+						t.Errorf("the next launch read %q", line)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the next launch read no line")
+				}
+			}
+		})
 	}
 }
 
