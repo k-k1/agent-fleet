@@ -156,6 +156,7 @@ export const workitems = {
   "wi.detail_checks": "CI",
   "wi.detail_checks_ok": "成功（{total}）",
   "wi.detail_checks_failed": "失敗 {failed} / {total}",
+  "wi.detail_checks_failed_running": "失敗 {failed} / {total}（実行中 {pending}）",
   "wi.detail_checks_pending": "実行中 {pending} / {total}",
   "wi.detail_comments": "コメント数",
   "wi.detail_start_head_pr": "このプルリクエストをレビューする",

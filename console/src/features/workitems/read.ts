@@ -517,7 +517,8 @@ export const MERGE_RECHECK_DELAYS_MS: readonly number[] = [2000, 3000, 5000, 800
 export function checksPending(d: WorkItemDetail | null): boolean {
   if (!d || d.kind !== "pr" || !MERGE_PROVIDERS.includes(d.provider)) return false;
   if (d.merged || d.state === "done") return false;
-  return d.checks.state === "pending";
+  // The count, not the state: the state is "failure" from the first red check while others still run.
+  return d.checks.pending > 0;
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
@@ -690,7 +691,10 @@ export function checksTone(checks: WorkItemChecks): "ok" | "warn" | "bad" | "mut
 export function checksText(c: WorkItemChecks): string {
   switch (c.state) {
     case "failure":
-      return t("wi.detail_checks_failed", { failed: c.failed, total: c.total });
+      // A failure does not end the run: without the pending count the line reads as if CI had finished.
+      return c.pending > 0
+        ? t("wi.detail_checks_failed_running", { failed: c.failed, total: c.total, pending: c.pending })
+        : t("wi.detail_checks_failed", { failed: c.failed, total: c.total });
     case "pending":
       return t("wi.detail_checks_pending", { pending: c.pending, total: c.total });
     case "success":
