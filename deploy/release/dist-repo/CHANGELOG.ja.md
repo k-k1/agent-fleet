@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.58.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.58.0) — 2026-12-16
+
+GitLab と Gitea／Forgejo を、Console で GitHub とほぼ同じように使えるようになりました。セッション行でのマージリクエストの状態表示、「課題管理」への一覧表示、コメント、マージ、Issue やマージリクエストからのセッション開始に対応します。デプロイ提供の Bedrock ルートではモデルを選んで残り予算を確認でき、起動中の OpenCode のターミナルに送ったプロンプトが失われる問題も直りました。
+
 ## [0.57.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.57.0) — 2026-12-13
 
 Console から MCP カタログのサーバーを追加・配布し、GitLab や Gitea／Forgejo に接続し、Zabbix を読み取り専用で利用できるようになりました。単一 EC2 構成は Graviton に対応し、Docker Compose では同梱の Caddy を起動せずに外部で TLS を終端できます。

@@ -12,6 +12,33 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.58.0](0.58.0.ja.md) — 2026-12-16
+
+**CLI ピン** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0
+
+**New / Improved**
+
+- **[課題管理]** GitLab と Gitea／Forgejo の項目を一覧に表示し、検索、コメント、マージ、セッション開始、レビュー、自動実行に対応 ([#6297](https://github.com/k-k1/agent-fleet/issues/6297), [#6351](https://github.com/k-k1/agent-fleet/issues/6351))
+- **[git]** GitLab と Gitea／Forgejo のマージリクエストの状態をセッション行に表示し、ウォッチとセッションへの紐づけに対応 ([#6293](https://github.com/k-k1/agent-fleet/issues/6293), [#6295](https://github.com/k-k1/agent-fleet/issues/6295), [#6296](https://github.com/k-k1/agent-fleet/issues/6296))
+- **[ワークスペース]** 認証済みの GitLab／Gitea・Forgejo 用 CLI（`glab` と `tea`）を同梱 ([#6294](https://github.com/k-k1/agent-fleet/issues/6294))
+- **[codex]** 待機中の子セッションの報告を実行中のターンに渡し、Codex が断った報告をキューに戻せる ([#6200](https://github.com/k-k1/agent-fleet/issues/6200), [#6226](https://github.com/k-k1/agent-fleet/issues/6226))
+- **[codex]** デフォルトでの起動に使われるモデル名を表示し、一覧にないモデルや提供終了予定のモデルを警告 ([#5640](https://github.com/k-k1/agent-fleet/issues/5640), [#5645](https://github.com/k-k1/agent-fleet/issues/5645), [#6273](https://github.com/k-k1/agent-fleet/issues/6273))
+- **[モデルアクセス]** デプロイ提供の Bedrock ルートでモデルの選択、残り予算の表示、AWS の価格表に基づく単価、長い応答待ちに対応 ([#6256](https://github.com/k-k1/agent-fleet/issues/6256), [#6262](https://github.com/k-k1/agent-fleet/issues/6262), [#6332](https://github.com/k-k1/agent-fleet/issues/6332))
+- **[セッション]** セッションのメニューから作業ディレクトリと作業フォルダを開く ([#6370](https://github.com/k-k1/agent-fleet/issues/6370))
+- **[MCP]** おすすめ一覧の署名の確認と取得状況の表示 ([#6122](https://github.com/k-k1/agent-fleet/issues/6122), [#6172](https://github.com/k-k1/agent-fleet/issues/6172))
+- **[メモリ]** スペースのメモリをバンドルから復元し、ネイティブメモリを取り込む ([#5225](https://github.com/k-k1/agent-fleet/issues/5225))
+- **[ミラー]** 質問カードの選択肢の説明を全文表示 ([#6263](https://github.com/k-k1/agent-fleet/issues/6263))
+
+**Fixed**
+
+- **[opencode]** 起動中のターミナル（CLI）に送ったプロンプトは失われず、準備を待つか、送信せずに知らせる ([#6368](https://github.com/k-k1/agent-fleet/issues/6368))
+- **[自動実行]** エージェントが実行できないモデルを指定したメッセージだけを理由付きで保留 ([#6335](https://github.com/k-k1/agent-fleet/issues/6335), [#4864](https://github.com/k-k1/agent-fleet/issues/4864), [#6211](https://github.com/k-k1/agent-fleet/issues/6211))
+- **[セッション]** 利用上限後の再開を二重に予約せず、作業の再開まで予約を保持 ([#5217](https://github.com/k-k1/agent-fleet/issues/5217), [#6219](https://github.com/k-k1/agent-fleet/issues/6219), [#5807](https://github.com/k-k1/agent-fleet/issues/5807))
+- **[Console]** 起動ダイアログで使えない「デフォルト」を選択肢から外し、モデルがないルートではその旨を表示 ([#6270](https://github.com/k-k1/agent-fleet/issues/6270), [#6054](https://github.com/k-k1/agent-fleet/issues/6054))
+- **[MCP]** 完了処理中のサインインを失敗と表示せず、名前の衝突をより広く検出し、特殊な書き方の Codex の設定ファイルを変更しない ([#6016](https://github.com/k-k1/agent-fleet/issues/6016), [#6015](https://github.com/k-k1/agent-fleet/issues/6015), [#6155](https://github.com/k-k1/agent-fleet/issues/6155), [#6208](https://github.com/k-k1/agent-fleet/issues/6208))
+- **[ワークツリー]** 以前の版で作成したセッションにも作業コピーの削除を表示 ([#6230](https://github.com/k-k1/agent-fleet/issues/6230))
+- **[ミラー]** チャットの入力中に Tab を押しても入力欄に留まる ([#6321](https://github.com/k-k1/agent-fleet/issues/6321))
+
 ## [0.57.0](0.57.0.ja.md) — 2026-12-13
 
 **CLI ピン** — Claude Code 2.1.346 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.30 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2
