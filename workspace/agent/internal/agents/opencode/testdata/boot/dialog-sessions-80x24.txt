@@ -1,0 +1,25 @@
+
+
+
+
+
+
+
+     Search sessions in w                                               esc
+
+     No sessions available
+
+
+     all projects ctrl+a                      delete ctrl+d   rename ctrl+r
+
+   ┃
+   ┃  Build auto · Claude Haiku 4.5 (Global) Amazon Bedrock
+   ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ~/w                                       shift+tab agents  ctrl+p commands
+
+
+
+
+                                                                         2.5.1
+
+

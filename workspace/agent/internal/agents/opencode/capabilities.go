@@ -46,9 +46,12 @@ func (agentImpl) ListModels(q agents.ModelQuery) agents.ModelListing {
 // PaneMode is agents.PaneModeReader: this package's PaneMode.
 func (agentImpl) PaneMode(pane string) string { return PaneMode(pane) }
 
-// SendWaitsForComposer is agents.PaneModeReader: false, a Terminal send is typed without
-// waiting for the composer.
+// SendWaitsForComposer is agents.PaneModeReader: false, because PaneMode is also empty on a
+// running TUI that takes keys. A send waits on PaneBooting instead.
 func (agentImpl) SendWaitsForComposer() bool { return false }
+
+// PaneBooting is agents.SendBootProbe: this package's PaneBooting.
+func (agentImpl) PaneBooting(pane string) bool { return PaneBooting(pane) }
 
 // PromptModal is agents.ModalProbe: a form the shared serve holds for the pane's session
 // (TerminalModal); its plugin reports working/idle at most. Terminal route only: the managed driver refuses free text itself

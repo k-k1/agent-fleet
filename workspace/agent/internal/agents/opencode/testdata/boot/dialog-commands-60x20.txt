@@ -1,0 +1,21 @@
+
+
+
+
+
+
+     Search commands                                esc
+
+     Suggested
+ ┃   Switch model                              ctrl+x m
+     Open settings
+
+
+  ┃
+  ┃  Build · Claude Haiku 4.5 (Global) Amazon Bedrock
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ~/w                    shift+tab agents  ctrl+p commands
+
+
+
+

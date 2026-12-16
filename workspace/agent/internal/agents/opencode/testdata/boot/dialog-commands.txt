@@ -1,0 +1,37 @@
+
+
+
+
+
+
+
+
+
+
+                                  Search commands                                  esc
+
+                                  Suggested
+                              ┃   Switch model                                ctrl+x m
+                                  Open settings
+
+                                  VCS
+                                  Open diff viewer
+                       ┃
+                       ┃  Ask     System
+                       ┃          Usage statistics
+                       ┃  Buil    Plugins
+                       ╹▀▀▀▀▀▀    Show release highlights                                 ▀▀▀▀▀▀▀▀
+                       ~/w        Open settings                                           commands
+
+
+
+
+
+
+
+
+
+
+                                                                                                                 2.5.1
+
+

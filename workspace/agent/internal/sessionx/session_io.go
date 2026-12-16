@@ -892,9 +892,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// copilot: same shape — even with trust pre-written, there is no composer until the tab
 	// UI is drawn, and text sent to the boot screen disappears silently. The footer is the
 	// readiness signal.
-	if meta, ok := session.ReadMeta(name); ok && sendWaitsForComposer(meta.Kind) {
+	// opencode: a send right after create would be typed into a TUI that is still starting, and
+	// lost. It waits only while the pane positively shows that (agents.SendBootProbe).
+	if meta, ok := session.ReadMeta(name); ok {
 		tn := session.TmuxName(name)
-		for i := 0; i < 30 && PaneMode(meta.Kind, tn) == ""; i++ {
+		for i := 0; i < 30 && sendMustWait(meta.Kind, tn); i++ {
 			time.Sleep(500 * time.Millisecond)
 		}
 	}
@@ -980,6 +982,21 @@ func composerCheck(name, pane string) (blocks bool, lift func()) {
 func sendWaitsForComposer(kind string) bool {
 	r, ok := paneModeReader(kind)
 	return ok && r.SendWaitsForComposer()
+}
+
+// sendMustWait reports that a Terminal send to the pane of tn would be lost if typed now.
+func sendMustWait(kind, tn string) bool {
+	if sendWaitsForComposer(kind) {
+		return PaneMode(kind, tn) == ""
+	}
+	a, _ := RegisteredAgent(kind)
+	probe, ok := a.(agents.SendBootProbe)
+	if !ok {
+		return false
+	}
+	// "" is a capture that failed, not a blank pane (that is a screenful of newlines).
+	s := tmuxx.CapturePane(tn)
+	return s != "" && probe.PaneBooting(s)
 }
 
 // slashCmdRe matches a single-token slash command like "/plan" or "/model foo" (but not a
