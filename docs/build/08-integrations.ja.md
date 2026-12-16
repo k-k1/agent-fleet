@@ -104,11 +104,23 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
   読み込むため `read:org` が無く失敗する（個人リポジトリでも。上流 cli/cli#13575）。`read:org` が要る項目を読む呼び出しは失敗し得る。
   回避策は `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>`。広げる設定は無く、必要な人は scope の広いトークンを貼る。
 - **GitHub Enterprise 非対応** — ラッパーは github.com のトークンだけを注入する。
+- **`gh auth token --user <login>`** は、接続自身のアカウントならラッパーが答える。gh は
+  名前指定のアカウントを自分の設定からしか引かず `GH_TOKEN` を見ないが、Copilot の Terminal
+  セッションはまさにこの呼び出しでサインインする。先に gh が答え、接続を使うのは gh が
+  stderr の 1 行だけで「no oauth token found」と言ったときだけ（ログイン名は `gh api user`、
+  5 秒で TERM、さらに 2 秒で KILL）。ほかの結果やアカウントは gh のまま。対応する構文は、先頭が `auth token`、後ろは
+  `-h`/`--hostname` と `-u`/`--user`（値は別引数）、`--hostname=`、`--user=`、`-u=` だけで、
+  ほかの綴りは素通しする。`auth token` では資格情報ヘルパーを 40 秒で打ち切る
+  （ヘルパー自身の 30 秒より長い）。gh 自身の参照に同じ上限が付くのは、接続へのフォールバックを
+  試す場合（注入したトークン・名前指定・対応する構文）だけで、ほかの呼び出しは上限なしで
+  gh を exec する。
 - **明示トークン優先**: `GH_TOKEN` か `GITHUB_TOKEN` が既にあればラッパーは上書きしない。
 - **コスト**: `gh` 呼び出しごとにヘルパーを 1 回起動する（git の push / fetch と同程度）。
 - **home の影**: 利用者自身の `~/.local/bin` に実体の `gh` があると PATH で先に当たって
   ラッパーを隠すので、entrypoint が起動時にシンボリックリンク以外のそれを除去する。
-- **イメージ内だけ**: `native` ターゲットにはラッパーが無い。
+- **rootfs にも入る**: ラッパーは Workspace イメージの一部で、native の rootfs も同じ
+  Dockerfile から作る。ラッパーが無いのは、その rootfs を使わずホストの `gh` を使う native
+  実行だけ。
 
 ## 8.4 Bitbucket
 
