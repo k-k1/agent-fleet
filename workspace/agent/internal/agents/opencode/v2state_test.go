@@ -434,6 +434,25 @@ func TestV2RunningSubagentsNewestTurnIsOpen(t *testing.T) {
 			t.Errorf("%s: open turns = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+
+	// A list cached before the child started must not decide it.
+	d.messages["ses_kid"], d.active = []string{prompt, answer}, nil
+	v2ActiveTTL = time.Hour
+	if _, err := v2TargetFor(m).activeNow(); err != nil {
+		t.Fatal(err)
+	}
+	d.active = []string{"ses_kid"}
+	if got := strings.Join(open(), " "); got != "msg_c2" {
+		t.Errorf("behind a cached list: open turns = %q, want %q", got, "msg_c2")
+	}
+	// A list that cannot be read leaves the conversation whole and no turn marked.
+	d.activeSt = http.StatusInternalServerError
+	if got := strings.Join(open(), " "); got != "" {
+		t.Errorf("active list failing: open turns = %q, want none", got)
+	}
+	if td, _ := readTranscript(m); len(td.Turns) != 4 {
+		t.Errorf("active list failing: %d turns, want 4", len(td.Turns))
+	}
 }
 
 func TestV2QueuedInputComesFromTheInbox(t *testing.T) {

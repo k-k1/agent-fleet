@@ -32,10 +32,12 @@ import (
 const stubSummary = "## Objective\n- o\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n- (none)\n\n## Important Context\n- (none)"
 
 // stubProvider answers by the last user text: FAIL → 401, RETRY → 500 (retried by opencode),
-// SLOW → a stream that takes ~8 s, SPAWNBG → a subagent whose own answer is SLOW (the parent's is not),
+// SLOW → a stream that takes ~8 s, SPAWNBG → a subagent whose own answer is HOLD (the parent's is not),
+// HOLD → a stream that stops half way until the test closes hold,
 // TOOL → one shell call first, THINK → reasoning before the answer, SPAWN → one subagent call, a
 // compaction request → the template filled in, anything else → "ok". It records every request, so the test can say the stub saw them.
 type stubProvider struct {
+	hold chan struct{}
 	mu   sync.Mutex
 	seen int
 	// log is one line per request: the last user text (clipped) and whether a tool result followed,
@@ -121,7 +123,7 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(text, "SPAWN") && !afterTool:
 		child := "child says hi"
 		if strings.Contains(text, "SPAWNBG") {
-			child = "child says hi SLOW"
+			child = "child says hi HOLD"
 		}
 		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_s", "type": "function",
 			"function": map[string]any{"name": "subagent", "arguments": `{"agent":"general","description":"do sub","prompt":"` + child + `"}`}}}}, nil)
@@ -136,6 +138,12 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 			for i := 0; i < 8; i++ {
 				time.Sleep(time.Second)
 				send(map[string]any{"content": "."}, nil)
+			}
+		}
+		if strings.Contains(text, "HOLD") {
+			select {
+			case <-s.hold:
+			case <-r.Context().Done():
 			}
 		}
 		send(map[string]any{"content": "done"}, nil)
@@ -161,7 +169,7 @@ func startStubbedV2(t *testing.T) (stub *stubProvider, addr, dir string) {
 // 8000 tokens the tool, question and todo contracts all went red).
 func startStubbedV2With(t *testing.T, extra map[string]any) (stub *stubProvider, addr, dir string) {
 	t.Helper()
-	stub = &stubProvider{}
+	stub = &stubProvider{hold: make(chan struct{})}
 	addr, dir = startV2Serve(t, http.HandlerFunc(stub.handler), map[string]any{"m": map[string]any{"name": "m", "tool_call": true,
 		"cost": map[string]any{"input": 1, "output": 2}, "limit": map[string]any{"context": 32000, "output": 1000}}}, extra)
 	return stub, addr, dir
@@ -452,7 +460,7 @@ func TestContractV2Todo(t *testing.T) {
 // /output keeps its cursor behind a turn marked Open, and the mark rests on two things only the
 // real opencode can say: a subagent runs beside its parent, and the active list names it.
 func TestContractV2StateMarksARunningSubagentsTurnOpen(t *testing.T) {
-	_, addr, dir := startStubbedV2(t)
+	stub, addr, dir := startStubbedV2(t)
 	ses, err := serveCreateSession(addr, dir, "subagent")
 	if err != nil {
 		t.Fatal(err)
@@ -495,6 +503,7 @@ func TestContractV2StateMarksARunningSubagentsTurnOpen(t *testing.T) {
 	until("an open turn of a running subagent, with its parent idle", func(last transcript.Turn) bool {
 		return last.Open && LiveState(m) == "idle"
 	})
+	close(stub.hold)
 	until("the finished subagent's answer, no longer open", func(last transcript.Turn) bool {
 		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done")
 	})

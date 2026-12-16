@@ -74,10 +74,11 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	c.Partial = t.offline && err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
-	// The store says nothing about what runs, and a failed read leaves every child finished.
+	// Not from the cache, which can predate the child. The store says nothing about what runs, and
+	// a failed read leaves every child finished.
 	var running map[string]bool
 	if len(children) > 0 && !t.offline {
-		running, _ = t.active()
+		running, _ = t.activeNow()
 	}
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}

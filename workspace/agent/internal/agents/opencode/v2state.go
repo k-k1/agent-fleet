@@ -378,6 +378,13 @@ func (t apiTarget) active() (map[string]bool, error) {
 		return m, err
 	}
 	c.mu.Unlock()
+	return t.activeNow()
+}
+
+// activeNow asks for the running set now, for a reader whose answer must not predate what it has
+// already read, and shares the answer with active's callers.
+func (t apiTarget) activeNow() (map[string]bool, error) {
+	c := &v2ActiveCache
 	var w struct {
 		Data map[string]struct {
 			Type string `json:"type"`

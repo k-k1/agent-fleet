@@ -99,6 +99,7 @@ func TestOutputTurnCursor(t *testing.T) {
 	mute := transcript.Turn{Role: "assistant"} // a tool call and no text yet
 	su := transcript.Turn{Role: "user", Sidechain: true}
 	sa := transcript.Turn{Role: "assistant", Sidechain: true, Text: "x"}
+	smute := transcript.Turn{Role: "assistant", Sidechain: true}
 	open := transcript.Turn{Role: "assistant", Sidechain: true, Text: "x", Open: true}
 	for _, tc := range []struct {
 		name  string
@@ -125,6 +126,7 @@ func TestOutputTurnCursor(t *testing.T) {
 		{"working, a running subagent's turn before the growing one wins", []transcript.Turn{u, open, u, a}, "working", 1},
 		{"working, the growing turn before a running subagent's wins", []transcript.Turn{u, a, open}, "working", 1},
 		{"idle, a last turn with no text yet is not counted", []transcript.Turn{u, mute}, "idle", 1},
+		{"idle, a trailing subagent turn with no text yet is not counted", []transcript.Turn{u, a, su, smute}, "idle", 3},
 		{"idle, a turn with no text followed by one with text is counted", []transcript.Turn{u, mute, sa}, "idle", 3},
 	} {
 		if got := outputTurnCursor(tc.turns, tc.state); got != tc.want {

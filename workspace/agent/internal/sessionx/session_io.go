@@ -1735,7 +1735,9 @@ func sessionInputReady(meta session.Meta, alive bool) bool {
 func outputTurnCursor(turns []transcript.Turn, state string) int {
 	n := writingTurn(turns)
 	if state != "working" && slices.ContainsFunc(turns[n:], hasOutput) {
-		n = len(turns)
+		// Something from there on is sent, so it counts, up to trailing turns with nothing yet.
+		for n = len(turns); turns[n-1].Role == "assistant" && !hasOutput(turns[n-1]); n-- {
+		}
 	}
 	if open := slices.IndexFunc(turns[:n], func(t transcript.Turn) bool { return t.Open }); open >= 0 {
 		return open
