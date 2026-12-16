@@ -366,5 +366,9 @@ describe("the deployment's provided route", () => {
     expect(document.querySelector(".launch-used-up-kind")?.textContent).toContain("Claude Code");
     // Not "authenticate one": the reason is the budget.
     expect(document.querySelector(".launch-noagents")).toBeNull();
+    // Reachable now, and still unable to start anything.
+    expect(launchBtn().disabled).toBe(true);
+    await press();
+    expect(onLaunch).not.toHaveBeenCalled();
   });
 });
