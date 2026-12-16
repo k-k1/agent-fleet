@@ -15,7 +15,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 ---
 ## [0.58.0](0.58.0.md) — 2026-12-16
 
-**CLI pins** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0
+**CLI pins** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0 / rtk 1.4.0
 
 **New / Improved**
 
@@ -33,6 +33,8 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 **Fixed**
 
 - **[opencode]** A prompt sent to a Terminal session that is still starting waits or is refused instead of being lost ([#6368](https://github.com/k-k1/agent-fleet/issues/6368))
+- **[opencode]** Answers of Terminal sessions on a Bedrock route, or without an OpenCode connection, appear in the chat view ([#6404](https://github.com/k-k1/agent-fleet/issues/6404))
+- **[copilot]** Terminal sessions sign in through the GitHub connection ([#6407](https://github.com/k-k1/agent-fleet/issues/6407))
 - **[auto-run]** A model the agent cannot run holds only its own messages, with the reason ([#6335](https://github.com/k-k1/agent-fleet/issues/6335), [#4864](https://github.com/k-k1/agent-fleet/issues/4864), [#6211](https://github.com/k-k1/agent-fleet/issues/6211))
 - **[sessions]** No duplicate resume bookings after a usage limit, and bookings stay until work resumes ([#5217](https://github.com/k-k1/agent-fleet/issues/5217), [#6219](https://github.com/k-k1/agent-fleet/issues/6219), [#5807](https://github.com/k-k1/agent-fleet/issues/5807))
 - **[console]** No unusable Default route in the launch dialog, and a clear message for a route without models ([#6270](https://github.com/k-k1/agent-fleet/issues/6270), [#6054](https://github.com/k-k1/agent-fleet/issues/6054))
