@@ -732,6 +732,12 @@ STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_
   STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$G_MINOR-rc1" run_bump
 body_has "| gh | \`$P_GH\` | \`$G_MINOR-rc1\` | not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`GH_VERSION\` by hand |"
 
+STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+  STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
+  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$P_BKT-hotfix" run_bump
+code_is 0
+body_has "by hand, moving \`BKT_COMMIT\` to that tag's commit (the image build fails otherwise) |"
+
 echo "== case 17: gcloud needs both archives and bumps the companion files with the pin =="
 L_GCLOUD="$(( ${P_GCLOUD%%.*} + 1 )).0.0"
 gcloud_base="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-$L_GCLOUD-linux"

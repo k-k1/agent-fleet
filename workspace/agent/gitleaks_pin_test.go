@@ -307,6 +307,10 @@ func TestForgeCLIBuildStepsPinTheCommit(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^ARG ` + prefix + `_COMMIT=[0-9a-f]{40}\s*$`).Match(df) {
 			t.Errorf("workspace/Dockerfile has no `ARG %s_COMMIT=<40 hex>` pin", prefix)
 		}
+		tool := strings.ToLower(prefix)
+		if !strings.Contains(string(df), "COPY --from="+stage+" /src/LICENSE /usr/local/share/doc/"+tool+"/copyright") {
+			t.Errorf("the runtime stage does not ship %s's LICENSE with the binary", tool)
+		}
 		run := buildStageRun(t, stage)
 		for head, want := range map[string]bool{pinned: true, strings.Repeat("0", 40): false} {
 			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls.log")

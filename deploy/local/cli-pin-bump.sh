@@ -420,7 +420,12 @@ for row in "${KINDS[@]}"; do
   # Before the generic shape check, so a pr-gated tag like `v2.106.0/preview` gets the same
   # hand-bump steps its update issue gives.
   if [ "$workflow" = - ] && ! manifest_plain_version "$latest"; then
-    left+=("$kind|$pin|$latest|not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`$arg\` by hand")
+    reason="not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`$arg\` by hand"
+    # A tool built from source pins its tag's commit beside the version.
+    if arg_value "${arg%VERSION}COMMIT" > /dev/null; then
+      reason="$reason, moving \`${arg%VERSION}COMMIT\` to that tag's commit (the image build fails otherwise)"
+    fi
+    left+=("$kind|$pin|$latest|$reason")
     continue
   fi
   [[ "$latest" =~ $VALUE_RE ]] || { left+=("$kind|$pin|$latest|the published version has an unexpected shape"); continue; }

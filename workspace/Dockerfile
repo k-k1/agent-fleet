@@ -444,6 +444,8 @@ RUN set -eux; \
 # (docs/build/08 §8.3).
 ARG BKT_VERSION
 COPY --from=bktbuild /out/bkt /usr/local/libexec/bkt
+# MIT: the copyright and permission notice travel with the binary (see NOTICE).
+COPY --from=bktbuild /src/LICENSE /usr/local/share/doc/bkt/copyright
 RUN /usr/local/libexec/bkt --version
 
 # GitLab CLI (glab, gitlab-org/cli) and Gitea / Forgejo CLI (tea, gitea/tea): same shape as bkt.
@@ -469,6 +471,7 @@ RUN set -eux; \
     /usr/local/libexec/glab --version
 ARG TEA_VERSION
 COPY --from=teabuild /out/tea /usr/local/libexec/tea
+COPY --from=teabuild /src/LICENSE /usr/local/share/doc/tea/copyright
 RUN /usr/local/libexec/tea --version
 
 # gitleaks (gitleaks/gitleaks): scans a repository's history or working tree for committed

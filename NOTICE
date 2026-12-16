@@ -85,9 +85,11 @@ Runtimes and tools:
     pinned build on demand instead)
   GitHub CLI (gh) — MIT License (https://github.com/cli/cli)
   Bitbucket CLI (bkt) — MIT License (https://github.com/avivsinai/bitbucket-cli;
-    built from the upstream tag pinned in workspace/Dockerfile)
+    built from the upstream tag pinned in workspace/Dockerfile; license text in the
+    image and rootfs at /usr/local/share/doc/bkt/copyright)
   Gitea CLI (tea) — MIT License (https://gitea.com/gitea/tea; built from the
-    upstream tag pinned in workspace/Dockerfile, with golang.org/x/net updated)
+    upstream tag pinned in workspace/Dockerfile, with golang.org/x/net updated;
+    license text at /usr/local/share/doc/tea/copyright)
   Docker CLI — Apache-2.0 (control-plane image; https://github.com/docker/cli)
   uv / uvx (Astral) — MIT or Apache-2.0 (https://github.com/astral-sh/uv)
   mcp-grafana — Apache-2.0 (https://github.com/grafana/mcp-grafana)
