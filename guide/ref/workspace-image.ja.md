@@ -53,11 +53,11 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
-| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.347` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
-| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.177.4` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.177.4/LICENSE) |
+| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic のコーディングエージェント | `2.1.348` | [提供元の規約](https://www.anthropic.com/legal/commercial-terms) |
+| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI のコーディングエージェント | `0.178.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.178.0/LICENSE) |
 | [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.5.1` | [MIT](https://github.com/anomalyco/opencode/blob/v2.5.1/LICENSE) |
-| [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.125` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.125/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.5.31` | [提供元の規約](https://antigravity.google/terms) |
+| [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.127` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.127/LICENSE.md) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.5.32` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.15-99da7c2` | [提供元の規約](https://cursor.com/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.11.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.4.28-R10562.1` | [提供元の規約](https://dev.meta.ai/legal) |
