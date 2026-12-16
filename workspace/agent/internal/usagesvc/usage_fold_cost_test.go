@@ -432,3 +432,44 @@ func TestFoldSkipsAnOpencodeReadThatFailed(t *testing.T) {
 		t.Fatalf("the next whole read folded %d rows, want 1", n)
 	}
 }
+
+// The earlier reading had a logical turn after a keyed stretch (content still inline, or a failure
+// it could show), so that turn is recorded under a number. The fuller reading numbers the restored
+// turns ahead of it, which must not make it new, with or without a subagent's turn in between.
+func TestFoldRecordedTurnStaysRecordedWhenRestoredTurnsRenumberIt(t *testing.T) {
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, ts string) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, ts, side
+		return tn
+	}
+	a := asst("msg_a", 1, false, "2026-10-04T00:00:01Z")
+	b := asst("msg_b", 2, false, "2026-10-04T00:00:05Z")
+	child := []transcript.Turn{{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 4, true, "2026-10-04T00:00:03Z")}
+	for name, restored := range map[string][]transcript.Turn{
+		"turns":          {user, a, user, b, user},
+		"with subagents": append(append([]transcript.Turn{user, a}, child...), user, b, user),
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := session.Meta{Name: "oc07", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+			total := func() (sum float64) {
+				for _, r := range usagex.ReadRows() {
+					sum += r.CostUSD
+				}
+				return sum
+			}
+			foldOnce(t, m, []transcript.Turn{user, costOnlyID("msg_a", 1, false, a.TS), user, b, user}, false)
+			foldOnce(t, m, restored, false)
+			foldOnce(t, m, restored, false)
+			if total() != 3 {
+				t.Fatalf("ledger = $%v, want $3 (rows %+v)", total(), usagex.ReadRows())
+			}
+			next := append(restored[:len(restored):len(restored)], asst("msg_c", 8, false, "2026-10-04T00:00:09Z"), user)
+			foldOnce(t, m, next, false)
+			if total() != 11 {
+				t.Fatalf("ledger after a new turn = $%v, want $11 (rows %+v)", total(), usagex.ReadRows())
+			}
+		})
+	}
+}

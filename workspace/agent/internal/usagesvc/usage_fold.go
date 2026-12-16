@@ -1013,6 +1013,9 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
+	if len(covered) > 0 {
+		mark = rebaseKeyedMark(mark, rows)
+	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
 		// Includes the case where the transcript shrank (archive restore, a manual edit,
@@ -1222,6 +1225,24 @@ func orphanLedgerKey(m session.Meta, r usageTurnRow) string {
 		return ""
 	}
 	return m.Kind + ":" + m.Name + ":" + r.OrphanKey
+}
+
+// rebaseKeyedMark renumbers a watermark for a reading that shows turns where keyed rows were
+// recorded (dropKeyedCosts). The restored turns take numbers ahead of the turns already recorded,
+// which would then sit past Groups and be appended again. So Groups is moved up to the newest
+// numbered turn that is no newer than LastTS. A restored subagent turn that old is left out with
+// them: what the earlier reading recorded cannot be told apart from it, and missing a cost is the
+// lesser error than recording one twice. A mark with no numbered turn has nothing to move.
+func rebaseKeyedMark(mark usageFoldMark, rows []usageTurnRow) usageFoldMark {
+	if mark.Groups == 0 || mark.LastTS == "" {
+		return mark
+	}
+	for _, r := range rows {
+		if !r.Orphan && !(r.covered && !r.uncovered) && r.TS != "" && !usageTSAfter(r.TS, mark.LastTS) {
+			mark.Groups = max(mark.Groups, r.Idx)
+		}
+	}
+	return mark
 }
 
 // unfoldedTurnRows returns the logical turns not yet folded. Deciding by both the count
