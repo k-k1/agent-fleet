@@ -16,6 +16,8 @@ import (
 // agents.PaneModeReader.SendWaitsForComposer (the composer is not drawn yet) and
 // agents.SendBootProbe (the pane positively shows a boot). Text typed into such a screen (agy's
 // sign-in, copilot before its tab UI) vanishes without a trace, and create returns long before.
+// An agents.PaneInstaller launch can put minutes of CLI install before all that, and nothing is
+// typed while it runs.
 
 var (
 	// bootWaitBudget bounds a send's wait by the clock, the pane reads in it included.
@@ -25,6 +27,9 @@ var (
 	// finalLookTimeout bounds the pane read right before the keys: it runs under the terminal
 	// lock, where a stop waits no longer than stopLockWait.
 	finalLookTimeout = 3 * time.Second
+	// initialInstallBudget bounds how long a launch prompt waits for an install in its pane
+	// (kiro's download is about 554 MB). Past it the prompt is given up visibly.
+	initialInstallBudget = 20 * time.Minute
 	// bootPause sleeps between two looks; false when ctx ended first. Tests replace it to act
 	// between a look that saw a boot and the next one.
 	bootPause = func(ctx context.Context, d time.Duration) bool {
@@ -89,6 +94,13 @@ func bootProbe(kind string) (agents.SendBootProbe, bool) {
 	a, _ := RegisteredAgent(kind)
 	p, ok := a.(agents.SendBootProbe)
 	return p, ok
+}
+
+// paneInstalling reports that the launch in pane is still installing kind's CLI.
+func paneInstalling(kind, pane string) bool {
+	a, _ := RegisteredAgent(kind)
+	p, ok := a.(agents.PaneInstaller)
+	return ok && p.PaneInstalling(pane)
 }
 
 // gatesOnBoot reports that a send to a Terminal session of kind looks for a boot first.
@@ -159,6 +171,50 @@ func (b *bootWatch) blocker(ctx context.Context) (string, bool) {
 	}
 }
 
+var (
+	// errStopWhileInstalling and errInstallTooLong end a launch prompt's wait for an install.
+	errStopWhileInstalling = errors.New("the session was stopped while this prompt waited for its CLI install")
+	errInstallTooLong      = errors.New("the CLI install did not end in time")
+)
+
+// awaitComposer is a launch prompt's wait for the composer of a session just created: ready is
+// false when initialReadyBudget ran out, and the caller then types best-effort. The budget does
+// not run while the pane installs the CLI, and starts again once the install is over, since the
+// TUI has yet to boot. An error means nothing may be typed: the install outlasted
+// initialInstallBudget, or one was seen and a stop was delivered since stopsBefore.
+func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
+	installDeadline := time.Now().Add(initialInstallBudget)
+	readyBy := time.Now().Add(initialReadyBudget)
+	installed := false
+	for {
+		// A member who pressed stop during minutes of install must not find the task typed after it.
+		if installed && stopCount(b.name) != stopsBefore {
+			return false, errStopWhileInstalling
+		}
+		if paneInstalling(b.kind, b.pane) {
+			if !time.Now().Before(installDeadline) {
+				return false, errInstallTooLong
+			}
+			installed = true
+			bootPause(context.Background(), bootPollEvery)
+			readyBy = time.Now().Add(initialReadyBudget)
+			continue
+		}
+		if !time.Now().Before(readyBy) {
+			return false, nil
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), readyBy)
+		up := b.composerUp(ctx)
+		if !up {
+			bootPause(ctx, bootPollEvery)
+		}
+		cancel()
+		if up {
+			return true, nil
+		}
+	}
+}
+
 // screenRefusal judges one snapshot of the pane the keys go to, for both a modal and a boot, so
 // that neither answer is older than the other. A pane that cannot be read is refused, boot seen
 // or not: a permission prompt may be on it. A probe kind only.
@@ -212,7 +268,8 @@ func (b *bootWatch) refusal(ctx context.Context, stopsBefore uint64) error {
 // lastLook is refusal right before the keys, under the terminal lock, where finalLookTimeout
 // covers all of it. It also reads again what a wait may have outlasted: the blocker (a form the
 // shared serve holds is on no screen), then the pane. A kind that only waits for its composer is
-// typed into anyway: an unreadable composer is no proof of a boot.
+// typed into anyway, unless its launch is still installing: an unreadable composer is no proof of
+// a boot.
 func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
 	look, cancel := context.WithTimeout(ctx, finalLookTimeout)
 	defer cancel()
@@ -227,6 +284,11 @@ func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
 	}
 	if err == nil {
 		err = b.screenRefusal(look)
+	}
+	// A kind that only waits for its composer is otherwise typed into past the wait, and an
+	// install outlasts any wait: the text would be lost and the send answered as delivered.
+	if err == nil && paneInstalling(b.kind, b.pane) {
+		err = errStillBooting
 	}
 	// Last, because the checks above can take long enough for the caller to leave.
 	if gone := b.refusal(ctx, stopsBefore); gone != nil {

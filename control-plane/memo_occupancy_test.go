@@ -1509,3 +1509,17 @@ func TestMemoOccupancyStaleReadResetsOnExpiredContext(t *testing.T) {
 		}
 	})
 }
+
+// A session whose launch prompt is not typed yet reads idle (kiro installing its CLI can do so
+// for minutes) and still holds its delivery: closing on it would stop it mid-install.
+func TestSessionHoldPendingInitialPrompt(t *testing.T) {
+	now := time.Now()
+	row := sessionWire{Name: "s", Alive: true, State: "idle", InitialPromptState: "pending"}
+	if got := sessionHold(row, now); got != store.HeldMachine {
+		t.Errorf("hold = %q, want %q", got, store.HeldMachine)
+	}
+	row.InitialPromptState = "delivered"
+	if got := sessionHold(row, now); got != "" {
+		t.Errorf("hold after delivery = %q, want none", got)
+	}
+}

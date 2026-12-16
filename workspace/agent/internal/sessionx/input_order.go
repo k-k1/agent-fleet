@@ -30,9 +30,9 @@ type orderTail struct {
 	ahead             *orderTail
 }
 
-// initialInputOrderWait is longer than a delivery's own worst case (about 30 s for tmux, 30 s
-// for the composer, then delivery confirmation).
-const initialInputOrderWait = 5 * time.Minute
+// initialInputOrderWait is longer than a delivery's own worst case (about 30 s for tmux, a CLI
+// install up to initialInstallBudget, 30 s for the composer, then delivery confirmation).
+const initialInputOrderWait = 25 * time.Minute
 
 var initialInputOrder = &inputOrder{tails: map[string]*orderTail{}, wait: initialInputOrderWait}
 
