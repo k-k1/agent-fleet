@@ -597,3 +597,39 @@ func TestV2StoreTurnStillBeingWritten(t *testing.T) {
 		t.Fatalf("LiveState = %q, want \"\"", got)
 	}
 }
+
+// A store whose parts cannot be read still shows what it has and reports the read as not whole,
+// so the ledger's fold records none of it. No table is not a failure.
+func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
+	for name, c := range map[string]struct {
+		break_ string
+		whole  bool
+	}{
+		"parts unreadable": {`ALTER TABLE session_part RENAME COLUMN data TO body`, false},
+		"no parts table":   {`DROP TABLE session_part`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolatedHome(t)
+			db := openTestStore(t)
+			addStoreSession(t, db, "ses_a", "", 1000, 1000)
+			if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'assistant', 1, 0, 0,
+				'{"time":{"created":1000,"completed":1001},"model":{"id":"m","providerID":"stub"},"cost":1,"content":[]}')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(c.break_); err != nil {
+				t.Fatal(err)
+			}
+			m := session.Meta{Name: "oc-broken", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverTUI}
+			sid := session.UUID(m.Dir, m.Name)
+			sids.Write(sid, "ses_a")
+			markSlotMode(sid, modeStandalone)
+			t.Cleanup(func() { sids.Remove(sid); slotModes.Remove(sid) })
+
+			src, _ := (agentImpl{}).UsageSource(m)
+			turns, ok := src.Turns()
+			if ok != c.whole || len(turns) != 1 {
+				t.Fatalf("usage source = %d turns, ok=%v; want 1 turn, ok=%v", len(turns), ok, c.whole)
+			}
+		})
+	}
+}

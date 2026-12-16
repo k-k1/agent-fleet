@@ -348,3 +348,87 @@ func TestFoldTurnsWhoseCostAlreadyWentToCostOnlyRows(t *testing.T) {
 		t.Fatalf("ledger = $%v, want $7.25 (rows %+v)", sum, usagex.ReadRows())
 	}
 }
+
+// The keyed row holds every billed step of its stretch of the main conversation under the last
+// one's id. A later reading that also shows the subagent splits that stretch into several turns;
+// none of the steps already recorded may be appended again, and the subagent's own cost is new.
+func TestFoldKeyedCostStaysCountedWhenASubagentSplitsItsStretch(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc04", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	user := transcript.Turn{Role: "user", Text: "u"}
+	asst := func(id string, cost float64, side bool, ts string) transcript.Turn {
+		tn := asstCost("big-pickle", 100, 10, 0, cost)
+		tn.AnchorID, tn.TS, tn.Sidechain = id, ts, side
+		return tn
+	}
+	compact := costOnlyID("msg_compact", 0.25, false, "2026-10-04T00:00:02Z")
+	foldOnce(t, m, []transcript.Turn{
+		user, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), compact,
+		costOnlyID("msg_b", 2, false, "2026-10-04T00:00:05Z"), user,
+	}, false)
+	after := []transcript.Turn{
+		user, asst("msg_a", 1, false, "2026-10-04T00:00:01Z"), compact,
+		{Role: "user", Text: "task", Sidechain: true}, asst("msg_child", 3, true, "2026-10-04T00:00:03Z"),
+		asst("msg_b", 2, false, "2026-10-04T00:00:05Z"), user,
+	}
+	foldOnce(t, m, after, false)
+	foldOnce(t, m, after, false)
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 6.25 {
+		t.Fatalf("ledger = $%v, want $6.25 (rows %+v)", sum, usagex.ReadRows())
+	}
+}
+
+// A keyed row from a full reading (a step that really showed nothing) covers what came before it,
+// not what the same stretch gets afterwards.
+func TestFoldKeyedCostDoesNotCoverLaterTurns(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc05", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	turns := []transcript.Turn{
+		{Role: "user", Text: "u"}, costOnlyID("msg_empty", 1, false, "2026-10-04T00:00:01Z"),
+		{Role: "user", Text: "task", Sidechain: true},
+	}
+	foldOnce(t, m, turns, false)
+	later := asstCost("big-pickle", 100, 10, 0, 2)
+	later.AnchorID, later.TS = "msg_later", "2026-10-04T00:00:02Z"
+	foldOnce(t, m, append(turns, later, transcript.Turn{Role: "user", Text: "u2"}), false)
+	var sum float64
+	for _, r := range usagex.ReadRows() {
+		sum += r.CostUSD
+	}
+	if sum != 3 {
+		t.Fatalf("ledger = $%v, want $3 (rows %+v)", sum, usagex.ReadRows())
+	}
+}
+
+// An opencode conversation read with a failure is not folded: its answered calls would come out as
+// cost-only rows, recorded a second time.
+func TestFoldSkipsAnOpencodeReadThatFailed(t *testing.T) {
+	UseTempUsageDir(t)
+	m := session.Meta{Name: "oc06", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
+	read := []transcript.Turn{{Role: "user", Text: "u"}, costOnlyID("msg_a", 1, false, "2026-10-04T00:00:01Z"), {Role: "user", Text: "u2"}}
+	whole := false
+	prev := foldUsageSource
+	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+		return "", func() ([]transcript.Turn, bool) { return read, whole }
+	}
+	t.Cleanup(func() { foldUsageSource = prev })
+	fold := func() int {
+		t.Helper()
+		n, err := commitSessionUsageFold(m, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := fold(); n != 0 {
+		t.Fatalf("a failed read folded %d rows", n)
+	}
+	whole = true
+	if n := fold(); n != 1 {
+		t.Fatalf("the next whole read folded %d rows, want 1", n)
+	}
+}

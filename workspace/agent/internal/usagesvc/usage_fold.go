@@ -296,8 +296,9 @@ type usageTurnRow struct {
 	// IDs is the uuid of every event of the turn. A copy found later can add events anywhere
 	// in it, so a turn is recognised by any one of them.
 	IDs []string
-	// costIDs are the message ids of the cost-only turns whose cost the row took in.
-	costIDs []string
+	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
+	// zeroed, see dropKeyedCosts), and calls none did.
+	covered, uncovered bool
 	// Orphan marks a cost-only row: the reported cost of CostOnly turns that no logical turn on
 	// their side took in before the next boundary. It is outside the logical turn sequence (Idx
 	// stays 0, so the watermark's Groups never moves) and is identified by OrphanKey, the
@@ -437,6 +438,51 @@ func (r *usageTurnRow) settleRoute() {
 	}
 }
 
+// dropKeyedCosts is turns with the figures of every call a keyed (cost-only) row already recorded
+// set to zero, and those turns' positions. It happens when a later reading shows content for calls
+// that had none: an opencode conversation read from its store without the message parts.
+//
+// A keyed row holds every billed step of one stretch of the main conversation (between its own
+// prompts) up to the step its key names. The later reading also shows subagents, whose turns cut
+// that stretch into several, so the steps are matched here, before the turns are folded. A
+// subagent's turn is covered only by its own id.
+func dropKeyedCosts(turns []transcript.Turn, keys []string) ([]transcript.Turn, map[int]bool) {
+	if len(keys) == 0 {
+		return turns, nil
+	}
+	drop := map[int]bool{}
+	start := 0
+	for i, t := range turns {
+		if !t.CostOnly && t.Role != "assistant" {
+			if !t.Sidechain {
+				start = i + 1
+			}
+			continue
+		}
+		if t.AnchorID == "" || !slices.Contains(keys, t.AnchorID) {
+			continue
+		}
+		drop[i] = true
+		if t.Sidechain {
+			continue
+		}
+		for j := start; j < i; j++ {
+			if u := turns[j]; !u.Sidechain && (u.CostOnly || u.Role == "assistant") {
+				drop[j] = true
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return turns, nil
+	}
+	out := slices.Clone(turns)
+	for i := range drop {
+		out[i].CostUSD = 0
+		out[i].InTok, out[i].OutTok, out[i].CacheRead, out[i].CacheCreate = 0, 0, 0, 0
+	}
+	return out, drop
+}
+
 // foldTurnRows folds a transcript's event sequence into logical turns. The aggregation
 // must match aggregateUsage (session_usage.go) exactly: output tokens add up, while input
 // and cache replace, because every event re-reports the whole context. A divergence here
@@ -451,6 +497,12 @@ func (r *usageTurnRow) settleRoute() {
 // boundary; failing both it becomes an Orphan row at that boundary (or at the end, with
 // includeTrailing). A closed segment is final, so where a cost lands never changes later.
 func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow {
+	return foldCoveredTurnRows(turns, includeTrailing, nil)
+}
+
+// foldCoveredTurnRows is foldTurnRows noting which rows hold the calls at the covered positions.
+// The grouping and numbering do not depend on them.
+func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered map[int]bool) []usageTurnRow {
 	var rows []usageTurnRow
 	var cur usageTurnRow
 	inGroup, sidechain := false, false
@@ -494,13 +546,14 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			pending[i] = usageTurnRow{}
 		}
 	}
-	for _, t := range turns {
+	for i, t := range turns {
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
+				cur.covered = cur.covered || covered[i]
+				cur.uncovered = cur.uncovered || !covered[i]
 				cur.CostUSD += t.CostUSD
 				cur.noteRoute(t.Route, t.Billing, t.Connection)
 				cur.pushCall(t, false)
-				cur.costIDs = append(cur.costIDs, t.AnchorID)
 				continue
 			}
 			p := &pending[side(t.Sidechain)]
@@ -510,7 +563,6 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			p.CostUSD += t.CostUSD
 			p.noteRoute(t.Route, t.Billing, t.Connection)
 			p.pushCall(t, false)
-			p.costIDs = append(p.costIDs, t.AnchorID)
 			if t.TS != "" {
 				p.TS = t.TS
 			}
@@ -540,7 +592,6 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 			inGroup = true
 			if p := &pending[side(sidechain)]; p.CostUSD > 0 {
 				cur.CostUSD = p.CostUSD
-				cur.costIDs = p.costIDs
 				cur.absorbRoute(*p)
 				for _, sg := range p.segs {
 					cur.pushSeg(sg)
@@ -548,6 +599,8 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 				*p = usageTurnRow{}
 			}
 		}
+		cur.covered = cur.covered || covered[i]
+		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
 		cur.pushCall(t, true)
 		cur.Tokens.Out += t.OutTok
@@ -630,6 +683,11 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	n, seen, empty := 0, false, false
 	if !skip {
 		turns, ok := load()
+		if !ok && m.Kind == session.KindOpencode {
+			// Its conversation was read with a failure (opencode.UsageSource): folding what is left
+			// would record an answered call again as a cost-only row. The next pass reads again.
+			turns = nil
+		}
 		empty = ok && len(turns) == 0
 		// An empty or incomplete read (a file that would not open, a cached parse that could not
 		// be brought up to date) is never recorded as seen: the next pass reads again.
@@ -949,7 +1007,11 @@ func usageAgentID(id string) string { return usageRefKey("agent\x00" + id) }
 // watermark.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
-	rows := foldTurnRows(turns, includeTrailing)
+	var covered map[int]bool
+	if m.Kind == session.KindOpencode {
+		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
+	}
+	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
@@ -1176,9 +1238,7 @@ func orphanLedgerKey(m session.Meta, r usageTurnRow) string {
 // An Orphan row is taken by its key alone, so a session that moved to another conversation
 // (a new conversation, a relaunch that could not resume) still folds the new ones.
 //
-// A logical turn holding a message whose key is already folded is not taken: its cost is in the
-// ledger. It happens when a later reading shows content for calls that had none (an opencode
-// conversation read from its store without the message parts).
+// A logical turn made only of calls a keyed row already recorded is not taken (dropKeyedCosts).
 func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 	var out []usageTurnRow
 	for _, r := range rows {
@@ -1188,8 +1248,7 @@ func unfoldedTurnRows(rows []usageTurnRow, mark usageFoldMark) []usageTurnRow {
 			}
 			continue
 		}
-		folded := func(id string) bool { return slices.Contains(mark.OrphanKeys, id) }
-		if slices.ContainsFunc(r.IDs, folded) || slices.ContainsFunc(r.costIDs, folded) {
+		if r.covered && !r.uncovered {
 			continue
 		}
 		if r.Idx > mark.Groups || usageTSAfter(r.TS, mark.LastTS) {

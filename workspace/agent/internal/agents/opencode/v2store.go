@@ -57,6 +57,9 @@ type v2Conv struct {
 	Info *v2SessionInfo
 	Msgs []v2Msg
 	Kids []v2Kid
+	// Partial: a read of the store failed, so messages or content may be missing. It can be
+	// shown; it must not be accounted.
+	Partial bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -67,6 +70,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if c.Msgs, err = t.messages(info.ID); daemonGone(err) {
 		return c, err
 	}
+	c.Partial = t.offline && err != nil
 	for _, child := range v2Children(c.Msgs) {
 		var k v2Kid
 		ci, err := t.sessionInfo(child)
@@ -76,10 +80,13 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		if err == nil {
 			k.Born = ci.Time.Created
 		}
+		// A child whose record is gone is not a failed read: it stays gone.
+		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
+		c.Partial = c.Partial || (t.offline && err != nil)
 		if err != nil && len(cm) == 0 {
 			continue
 		}
