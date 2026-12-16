@@ -14,13 +14,15 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 mkdir "$T/bin"
 
-# The credential helper answers with $T/conn when it exists (the connection's token), and hangs
-# in a child of its own, deaf to TERM, when $T/git-hang exists.
+# The credential helper answers with $T/conn when it exists (the connection's token), and hangs,
+# deaf to TERM, when $T/git-hang exists. Every hanging stub execs its sleep so that it stays one
+# process: Ubuntu 26.04's timeout (uutils) sends KILL to its direct child only, and a surviving
+# sleep would hold the wrapper's pipe. The image's GNU timeout signals the whole group.
 cat >"$T/bin/git" <<'STUB'
 #!/bin/sh
 cat >/dev/null
 echo "prompt=${GIT_TERMINAL_PROMPT-} askpass=${GIT_ASKPASS-}" >"$STUB_DIR/git.env"
-if [ -f "$STUB_DIR/git-hang" ]; then trap '' TERM; sleep 60; fi
+if [ -f "$STUB_DIR/git-hang" ]; then trap '' TERM; exec sleep 60; fi
 [ -f "$STUB_DIR/git-fail" ] && exit 1
 [ -f "$STUB_DIR/conn" ] && printf 'username=x-access-token\npassword=%s\n' "$(cat "$STUB_DIR/conn")"
 exit 0
@@ -44,7 +46,7 @@ case "$*" in
       shift
     done
     if [ -z "$user" ]; then printf '%s\n' "${GH_TOKEN:-}"; exit 0; fi
-    [ -f "$STUB_DIR/stored-hang" ] && { trap '' TERM; sleep 60; exit 1; }
+    [ -f "$STUB_DIR/stored-hang" ] && { trap '' TERM; exec sleep 60; }
     if [ -f "$STUB_DIR/stored-error" ]; then cat "$STUB_DIR/stored-error" >&2; exit 1; fi
     if [ -f "$STUB_DIR/stored" ] && [ "$user" = "$(cat "$STUB_DIR/stored")" ]; then
       echo "! This token will expire" >&2
@@ -54,7 +56,7 @@ case "$*" in
     exit 1
     ;;
   "api --hostname "*)
-    [ -f "$STUB_DIR/hang" ] && { trap '' TERM; sleep 60; exit 1; }
+    [ -f "$STUB_DIR/hang" ] && { trap '' TERM; exec sleep 60; }
     [ -f "$STUB_DIR/login" ] || { echo '{"message":"Bad credentials"}'; exit 1; }
     cat "$STUB_DIR/login"
     ;;
