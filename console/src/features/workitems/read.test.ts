@@ -106,6 +106,7 @@ describe("readWorkItems", () => {
 describe("checksText", () => {
   it("keeps the counts in the line, and says nothing for no checks", () => {
     expect(checksText({ state: "failure", total: 40, failed: 3, pending: 0 })).toBe(t("wi.detail_checks_failed", { failed: 3, total: 40 }));
+    expect(checksText({ state: "failure", total: 23, failed: 1, pending: 3 })).toBe(t("wi.detail_checks_failed_running", { failed: 1, total: 23, pending: 3 }));
     expect(checksText({ state: "pending", total: 5, failed: 0, pending: 2 })).toBe(t("wi.detail_checks_pending", { pending: 2, total: 5 }));
     expect(checksText({ state: "success", total: 7, failed: 0, pending: 0 })).toBe(t("wi.detail_checks_ok", { total: 7 }));
     expect(checksText({ state: "", total: 0, failed: 0, pending: 0 })).toBe("");
@@ -1014,6 +1015,10 @@ describe("checksPending", () => {
     for (const provider of ["bitbucket", "gitlab", "gitea"]) expect(checksPending(pr({ provider })), provider).toBe(true);
     expect(checksPending(pr({ provider: "jira" }))).toBe(false);
     expect(checksPending(pr({ draft: true }))).toBe(true);
+  });
+
+  it("holds after a failure while other checks still run", () => {
+    expect(checksPending(pr({ checks: { state: "failure", total: 23, failed: 1, pending: 3 } }))).toBe(true);
   });
 
   it("stops once they settle", () => {

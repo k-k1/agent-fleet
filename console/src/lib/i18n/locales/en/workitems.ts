@@ -158,6 +158,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.detail_checks": "CI",
   "wi.detail_checks_ok": "Passing ({total})",
   "wi.detail_checks_failed": "{failed} of {total} failing",
+  "wi.detail_checks_failed_running": "{failed} of {total} failing, {pending} still running",
   "wi.detail_checks_pending": "{pending} of {total} running",
   "wi.detail_comments": "Comments",
   "wi.detail_start_head_pr": "Review this pull request",
