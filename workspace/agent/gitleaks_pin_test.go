@@ -151,29 +151,29 @@ func TestGitleaksPinsParse(t *testing.T) {
 	}
 }
 
-// gitleaksbuildStage returns the Dockerfile's gitleaksbuild stage: from its FROM line up to the
-// next FROM.
-func gitleaksbuildStage(t *testing.T) string {
+// buildStage returns the Dockerfile's build stage of that name: from its FROM line up to the next
+// FROM.
+func buildStage(t *testing.T, name string) string {
 	t.Helper()
 	df, err := os.ReadFile("../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(df), " AS gitleaksbuild\n")
+	_, rest, ok := strings.Cut(string(df), " AS "+name+"\n")
 	if !ok {
-		t.Fatal("workspace/Dockerfile has no `AS gitleaksbuild` stage")
+		t.Fatalf("workspace/Dockerfile has no `AS %s` stage", name)
 	}
 	stage, _, _ := strings.Cut(rest, "\nFROM ")
 	return stage
 }
 
-// gitleaksbuildRun returns the stage's build `RUN` as the shell receives it: the instruction
+// buildStageRun returns the stage's build `RUN` as the shell receives it: the instruction
 // after `RUN`, with its backslash line continuations joined.
-func gitleaksbuildRun(t *testing.T) string {
+func buildStageRun(t *testing.T, name string) string {
 	t.Helper()
 	var cmd []string
 	in := false
-	for _, line := range strings.Split(gitleaksbuildStage(t), "\n") {
+	for _, line := range strings.Split(buildStage(t, name), "\n") {
 		if !in {
 			rest, ok := strings.CutPrefix(line, "RUN ")
 			if !ok {
@@ -189,7 +189,7 @@ func gitleaksbuildRun(t *testing.T) string {
 		break
 	}
 	if len(cmd) == 0 {
-		t.Fatal("no RUN instruction in the gitleaksbuild stage")
+		t.Fatalf("no RUN instruction in the %s stage", name)
 	}
 	return strings.Join(cmd, " ")
 }
@@ -202,7 +202,7 @@ func gitleaksbuildRun(t *testing.T) string {
 // files behind, as a failed checkout does) and then succeeds must still build, and one that never
 // succeeds must stop after 5 attempts.
 func TestGitleaksBuildStepPins(t *testing.T) {
-	run := gitleaksbuildRun(t)
+	run := buildStageRun(t, "gitleaksbuild")
 	const pinned = "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
 	cases := []struct {
 		name       string
@@ -277,7 +277,7 @@ func TestGitleaksBuildStageShape(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^ARG GITLEAKS_COMMIT=[0-9a-f]{40}\s*$`).Match(df) {
 		t.Error("workspace/Dockerfile has no `ARG GITLEAKS_COMMIT=<40 hex>` pin")
 	}
-	stage := gitleaksbuildStage(t)
+	stage := buildStage(t, "gitleaksbuild")
 	for _, want := range []string{
 		`--branch "v${GITLEAKS_VERSION}"`,
 		`-X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}`,
@@ -291,5 +291,47 @@ func TestGitleaksBuildStageShape(t *testing.T) {
 	}
 	if !strings.Contains(string(df), "COPY --from=gitleaksbuild /out/gitleaks /usr/local/bin/gitleaks") {
 		t.Error("the runtime stage does not copy the gitleaksbuild binary to /usr/local/bin/gitleaks")
+	}
+}
+
+// bkt and tea are built from source like gitleaks, so the commit pin is their only check on what
+// was fetched: the whole RUN from the Dockerfile must reach `go build` on the pinned commit and
+// make no `go` call on any other.
+func TestForgeCLIBuildStepsPinTheCommit(t *testing.T) {
+	df, err := os.ReadFile("../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := strings.Repeat("a", 40)
+	for stage, prefix := range map[string]string{"bktbuild": "BKT", "teabuild": "TEA"} {
+		if !regexp.MustCompile(`(?m)^ARG ` + prefix + `_COMMIT=[0-9a-f]{40}\s*$`).Match(df) {
+			t.Errorf("workspace/Dockerfile has no `ARG %s_COMMIT=<40 hex>` pin", prefix)
+		}
+		run := buildStageRun(t, stage)
+		for head, want := range map[string]bool{pinned: true, strings.Repeat("0", 40): false} {
+			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls.log")
+			for name, body := range map[string]string{
+				"git": `[ "$1" != rev-parse ] || echo "$HEAD_SHA"` + "\n",
+				"go":  `echo "go $*" >> "$LOG"` + "\n",
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", run)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"LOG="+log, "HEAD_SHA="+head, "TARGETARCH=amd64",
+				prefix+"_VERSION=1.2.3", prefix+"_COMMIT="+pinned)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != want {
+				t.Fatalf("%s at %s: exit err = %v, want ok=%v\n%s", stage, head, err, want, out)
+			}
+			calls, _ := os.ReadFile(log)
+			if strings.Contains(string(calls), "go build") != want || (!want && len(calls) != 0) {
+				t.Errorf("%s at %s: go calls = %q, want a build: %v", stage, head, calls, want)
+			}
+		}
 	}
 }

@@ -892,6 +892,7 @@ releases jira=1.7.0:1.8.0 gitleaks=8.30.0:8.31.0
 sync_ok jira gitleaks
 title_is jira "jira CLI: bump the pin to 1.8.0"
 has jira 'JIRA_CLI_VERSION'
+has jira 'Move `JIRA_CLI_COMMIT`'
 hasnt jira 'gh workflow run'
 title_is gitleaks "gitleaks CLI: bump the pin to 8.31.0"
 has gitleaks 'GITLEAKS_VERSION'
@@ -956,6 +957,7 @@ releases bkt=0.41.0:1.0.0
 sync_ok bkt
 title_is bkt "bkt CLI: bump the pin to 1.0.0"
 has bkt 'BKT_VERSION'
+has bkt 'Move `BKT_COMMIT`'
 echo "== case 30g: a 0.x minor of a pr-gated row is a new line too; a 0.x patch goes back to the PR =="
 releases bkt=0.41.0:0.42.0
 sync_ok bkt

@@ -175,9 +175,10 @@ It is not triggered by `workflow_run`: the watcher dispatches the contracts with
   Only a plain `x.y.z` is taken; anything else stays
   a hand bump. Because that CI builds amd64 only, `cli-pin-bump.sh` first checks that every
   per-architecture download the Dockerfile makes for the new version exists (a recipe per
-  tool in `assets_ready`, with short limits and no retry; for `bkt` and `glab` also exactly one line
+  tool in `assets_ready`, with short limits and no retry; for `glab` also exactly one line
   per asset name in the release's `checksums.txt`, counted as the build counts them; a flagged
-  tool without a recipe is left at its pin). A probe that cannot tell (timeout, 5xx) leaves
+  tool without a recipe is left at its pin). `bkt` is built from source and downloads no asset;
+  instead the script reads the tag's commit (`git ls-remote`) into `BKT_COMMIT`. A probe that cannot tell (timeout, 5xx) leaves
   the row like an unreadable source; a 404 means the asset is not there yet. L1 asks the
   `aws` and `mcp-grafana` binaries themselves for their version. Today: `awscli`, `gh`,
   `bkt`, `glab`, `confluence`, `gcloud`, `mcp_grafana`. For `gcloud`, the script downloads and hashes
@@ -809,7 +810,7 @@ What matters in both:
   versions disagree, and the stage fails the image build when `GITLEAKS_COMMIT` is not the tag's
   commit. Then run `govulncheck -mode=binary` on the built binary: the module bumps in the
   stage are the ones that scan flagged, and a new release may need others. It is not
-  in `cli-pin-bump.sh` (that covers the agent CLIs), like `gh` and `bkt`; the image smoke
+  in `cli-pin-bump.sh` (a watch-only manifest row with no `pr-gated` flag); the image smoke
   (`deploy/local/e2e-smoke.sh`) checks the pinned version, and the guide page is regenerated with
   `python3 scripts/workspace_image.py`.
 
