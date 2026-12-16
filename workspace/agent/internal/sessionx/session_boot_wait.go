@@ -116,9 +116,10 @@ func (b *bootWatch) booting(ctx context.Context) bool {
 	return b.judge(b.screen(ctx))
 }
 
-// judge is booting's reading of one screen. A pane that cannot be read stays booting once a
-// probe has seen it boot, and is not held against a send before that. A kind that only waits for
-// its composer counts as booting while the composer cannot be read.
+// judge is booting's reading of one screen, for the wait and the initial prompt's readiness. A
+// pane that cannot be read stays booting once a probe has seen it boot; before that it starts no
+// wait. A kind that only waits for its composer counts as booting while the composer cannot be
+// read.
 func (b *bootWatch) judge(s string, ok bool) bool {
 	if sendWaitsForComposer(b.kind) {
 		r, _ := paneModeReader(b.kind)
@@ -159,17 +160,19 @@ func (b *bootWatch) blocker(ctx context.Context) (string, bool) {
 }
 
 // screenRefusal judges one snapshot of the pane the keys go to, for both a modal and a boot, so
-// that neither answer is older than the other. A probe kind only.
+// that neither answer is older than the other. A pane that cannot be read is refused, boot seen
+// or not: a permission prompt may be on it. A probe kind only.
 func (b *bootWatch) screenRefusal(ctx context.Context) error {
 	p, probes := bootProbe(b.kind)
 	if !probes {
 		return nil
 	}
 	s, ok := b.screen(ctx)
-	if ok {
-		if st := p.ScreenModal(s); st != "" {
-			return &sendRefused{blocked: st}
-		}
+	if !ok {
+		return errStillBooting
+	}
+	if st := p.ScreenModal(s); st != "" {
+		return &sendRefused{blocked: st}
 	}
 	if b.judge(s, ok) {
 		return errStillBooting

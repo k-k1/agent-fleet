@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -359,6 +360,47 @@ func TestOpencodeInitialPromptBoundsThePaneRead(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}
 	typeInitialPrompt(p.name, "reply OK")
+}
+
+// The last look refuses a screen it cannot read, a boot seen or not: what it would have shown,
+// a permission prompt among it, is unknown.
+func TestOpencodeSendRefusesAnUnreadableLastLook(t *testing.T) {
+	// onSecondRead readies the pane, then fails the read after the readiness one: the last look.
+	onSecondRead := func(p *bootPane, fail func(context.Context) error) {
+		p.finishBoot()
+		reads := 0
+		captureBootPane = func(ctx context.Context, pane string) (string, error) {
+			if reads++; reads == 2 {
+				return "", fail(ctx)
+			}
+			return tmuxx.CapturePaneID(pane), nil
+		}
+	}
+	failures := map[string]func(context.Context) error{
+		"fails": func(context.Context) error { return errors.New("tmux failed") },
+		"times out": func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	for how, fail := range failures {
+		t.Run(how, func(t *testing.T) {
+			p := newBootPane(t, "ocunread"+how[:1], "ready")
+			onSecondRead(p, fail)
+			finalLookTimeout = 200 * time.Millisecond
+			p.refused(p.send(), http.StatusConflict, "session_starting")
+		})
+	}
+	t.Run("initial prompt", func(t *testing.T) {
+		p := newBootPane(t, "ocunreadinit", "ready")
+		onSecondRead(p, failures["fails"])
+		if got := typeInitialPrompt(p.name, "reply OK"); got != session.InitialPromptFailed {
+			t.Errorf("typeInitialPrompt = %q, want failed", got)
+		}
+		if got := p.read(); got != "SENTINEL" {
+			t.Errorf("the pane read %q, want nothing typed", got)
+		}
+	})
 }
 
 // The initial prompt does not fall back to typing into a boot it can see.
