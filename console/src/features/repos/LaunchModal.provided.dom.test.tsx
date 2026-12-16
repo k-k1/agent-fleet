@@ -364,5 +364,7 @@ describe("the deployment's provided route", () => {
   it("explains a harness that has nothing but the used-up route", async () => {
     await render({ ...usedUp, routes: [], usableRoutes: [] }, []);
     expect(document.querySelector(".launch-used-up-kind")?.textContent).toContain("Claude Code");
+    // Not "authenticate one": the reason is the budget.
+    expect(document.querySelector(".launch-noagents")).toBeNull();
   });
 });

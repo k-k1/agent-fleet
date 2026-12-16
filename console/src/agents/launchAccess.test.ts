@@ -9,6 +9,7 @@ import {
   quickLaunchRoute,
   routelessOk,
   unaffordableMin,
+  usedUpKinds,
   type LiveKindAccess,
 } from "./launchAccess.ts";
 
@@ -201,5 +202,24 @@ describe("a provided route's budget", () => {
     expect(defaultRouteUsable(k, saved)).toBe(false);
     expect(quickLaunchRoute("claude", live(k), saved)).toBe("dialog");
     expect(exhaustedRoutes({ ...k, providedRoutes: [p] })).toEqual([]);
+  });
+});
+
+describe("usedUpKinds", () => {
+  const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+  const only: LiveKindAccess = { kind: "claude", routes: [], usableRoutes: [], providedRoutes: [spent] };
+
+  it("names a kind with nothing usable and a used-up provided route", () => {
+    expect(usedUpKinds(live(only))).toEqual([{ kind: "claude", route: spent }]);
+  });
+
+  it("leaves out a kind that can still be launched, or that says nothing about usable routes", () => {
+    expect(usedUpKinds(live({ ...only, routes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] }))).toEqual([]);
+    expect(usedUpKinds(live({ kind: "claude", providedRoutes: [spent] }))).toEqual([]);
+  });
+
+  it("leaves out a kind that is unusable for another reason, and an unconfirmed catalogue", () => {
+    expect(usedUpKinds(live(claude(["anthropic-subscription"], [])))).toEqual([]);
+    expect(usedUpKinds(null)).toEqual([]);
   });
 });

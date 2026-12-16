@@ -692,6 +692,28 @@ describe("ActiveSection", () => {
       expect(mainButton().title).toBe("No available agents");
       expect(caretButton().disabled).toBe(true);
     });
+
+    // #6333: nothing can start, but only because a provided route's budget is used up.
+    it("keeps both parts when the only harness is used up, and says so in them", async () => {
+      rail.launchKinds = [];
+      const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+      const before = rail.access;
+      rail.access = { ...before, kinds: new Map([["claude", { kind: "claude", usableRoutes: [], providedRoutes: [spent] }]]) as never };
+      try {
+        useReposStore.setState({ repos: [worktree, base] });
+        await render([sess("wt", { repo: worktree.name, worktree: true })]);
+        expect(mainButton().disabled).toBe(false);
+        expect(mainButton().title).toContain("used up this month's budget");
+        expect(caretButton().disabled).toBe(false);
+        await act(async () => caretButton().click());
+        expect(kindItems().map((b) => b.getAttribute("aria-disabled"))).toEqual(["true"]);
+        expect(kindItems()[0].textContent).toContain("budget used up");
+        await act(async () => kindItems()[0].click());
+        expect(quickLaunch).not.toHaveBeenCalled();
+      } finally {
+        rail.access = before;
+      }
+    });
   });
 
   describe("unattended groups", () => {

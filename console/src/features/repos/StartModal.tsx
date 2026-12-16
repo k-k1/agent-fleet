@@ -4,6 +4,7 @@
 // SSM, clone, new folder). One draft is shown in every section. Entry points that already know
 // the place (the repo row's launch) skip this hub.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
+import { usedUpKinds } from "../../agents/launchAccess.ts";
 import { useEffectiveDefaults } from "../../core/store/uiState.ts";
 import type { TeamCloneTarget } from "./tenantLaunchDefaults.ts";
 import { teamCloneHost, teamCloneTargets, teamFirst } from "./tenantLaunchDefaults.ts";
@@ -321,7 +322,8 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
           <HubSection open={section === "other"} disabled={pickPending || !!seedSpace} icon="ellipsis" label={tr("start.sec_other")} onOpen={() => openSection("other")}>
             <HubComposer draft={draft} busy={busy} note={tr("start.draft_note_other")} />
             <div className="start-list">
-              {kinds.length > 0 && (
+              {/* Also with a used-up route and nothing else: the dialog is where that is said. */}
+              {(kinds.length > 0 || usedUpKinds(access.kinds).length > 0) && (
                 <button type="button" className="start-row" onClick={onPickHome}>
                   <Icon name="home" className="start-row-ic" />
                   <span className="start-row-body">

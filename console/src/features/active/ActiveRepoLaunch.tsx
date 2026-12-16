@@ -9,6 +9,7 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { LaunchKindItems, LaunchSplit } from "../repos/LaunchSplit.tsx";
+import type { UsedUpKind } from "../../agents/launchAccess.ts";
 import { useLaunchTarget, type Repo } from "../repos/store.ts";
 import type { QuickLaunch } from "../repos/useQuickLaunch.ts";
 
@@ -25,11 +26,15 @@ export interface ActiveRepoLaunchProps {
   kinds: string[];
   /** At least one of them runs in a directory: without one the dialog has nothing to offer. */
   hasAgents: boolean;
+  /** Agents left out of kinds because a provided route's budget is used up; both parts say so. */
+  usedUp?: UsedUpKind[];
   quickLaunch: QuickLaunch;
 }
 
-export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, quickLaunch }: ActiveRepoLaunchProps) {
+export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, usedUp = [], quickLaunch }: ActiveRepoLaunchProps) {
   const tr = useT();
+  const canDialog = hasAgents || usedUp.length > 0;
+  const hasItems = kinds.length > 0 || usedUp.length > 0;
   const [step, setStep] = useState<Step | null>(null);
   const split = useRef<HTMLDivElement>(null);
   const mainBtn = useRef<HTMLButtonElement>(null);
@@ -42,8 +47,8 @@ export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, qui
   const kindsCopy = step?.menu === "kinds" ? copies.find((c) => c.name === step.copy) : undefined;
   // The clone menu belongs to the part that opened it, so it closes when that part is disabled
   // (▷ needs an agent that runs in a directory, ▼ needs a kind to list), not only when it is gone.
-  const cloneOpen = step?.menu === "clone" && running && multiple && (step.then === "dialog" ? hasAgents : kinds.length > 0);
-  const kindsOpen = step?.menu === "kinds" && running && !!kindsCopy && kinds.length > 0;
+  const cloneOpen = step?.menu === "clone" && running && multiple && (step.then === "dialog" ? canDialog : hasItems);
+  const kindsOpen = step?.menu === "kinds" && running && !!kindsCopy && hasItems;
   const open = cloneOpen || kindsOpen;
   const noCopy = copies.length === 0;
   const unavailable = !running ? tr("active.launch_stopped") : noCopy ? tr("active.launch_missing") : undefined;
@@ -113,8 +118,9 @@ export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, qui
       <LaunchSplit
         running={running}
         hasAgents={hasAgents}
+        usedUp={usedUp}
         unavailable={unavailable}
-        caretDisabled={noCopy || kinds.length === 0}
+        caretDisabled={noCopy || !hasItems}
         mainLabel={action}
         splitRef={split}
         mainRef={mainBtn}
@@ -156,7 +162,7 @@ export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, qui
       {kindsOpen && kindsCopy && createPortal(
         <div className="ui-menu launch-menu" ref={kindMenu} role="menu" aria-label={tr("repo.quick_launch")} onMouseDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => { if (e.key === "Tab") close(); }}>
-          <LaunchKindItems menu kinds={kinds} onPick={(kind, newPane) => pick(kindsCopy, kind, newPane)} />
+          <LaunchKindItems menu kinds={kinds} usedUp={usedUp} onPick={(kind, newPane) => pick(kindsCopy, kind, newPane)} />
         </div>,
         document.body,
       )}
