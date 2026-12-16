@@ -12,6 +12,7 @@ package opencode
 // server cannot be asked at all.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,23 +31,18 @@ import (
 const inputWindow = 30 * time.Second
 
 // capturePane is tmuxx.CapturePane, replaceable by tests.
-// probeTimeout bounds the pane read. TurnMark runs while the send holds the composer lock, so a
-// tmux that stops answering must not hold it for tmux's own limit.
+// probeTimeout bounds the look for a running turn (the serve and the pane together). TurnMark
+// runs while the send holds the composer lock, so neither may hold it for its own limit.
 var probeTimeout = 2 * time.Second
 
-var rawCapturePane = tmuxx.CapturePane
-
-// capturePane is the pane's text, "" when it cannot be read within probeTimeout.
-func capturePane(tn string) string {
-	out := make(chan string, 1)
-	read := rawCapturePane
-	go func() { out <- read(tn) }()
-	select {
-	case s := <-out:
-		return s
-	case <-time.After(probeTimeout):
+// capturePane is the pane's text, "" when it cannot be read before ctx ends (which also kills the
+// capture).
+var capturePane = func(ctx context.Context, tn string) string {
+	out, err := tmuxx.CapturePaneIDContext(ctx, tmuxx.SessionPaneID(tn))
+	if err != nil {
 		return ""
 	}
+	return out
 }
 
 // TurnMark is agents.LiveStateTraits.TurnMark, for delivery only: the clock before the keys go
@@ -93,32 +89,28 @@ func storeMoved() bool {
 	return v != "" && filepath.Clean(v) != filepath.Join(paths.HomeDir(), ".local", "share")
 }
 
-// storeInputSince looks for input written at or after since (epoch ms) in every root
-// conversation: seen when it is in one the slot's pane took, known=false when it is only in
-// others.
+// inputSinceQuery lists the root conversations holding input written since a time (epoch ms,
+// bound twice). Only what a person or a sender put in: an assistant or idle row is the previous
+// turn's tail, a model switch and the other inbox kinds are not prompts. Driven from the rows, so
+// the message time index bounds it rather than the size of the store (the contract test pins the
+// plan; the inbox holds only what still waits).
+const inputSinceQuery = `SELECT s.id, s.time_created, s.directory
+	FROM (SELECT session_id FROM session_message WHERE time_created >= ? AND type IN ('user', 'shell')
+		UNION ALL SELECT session_id FROM session_inbox WHERE time_created >= ? AND type = 'user') x
+	CROSS JOIN session_v2 s ON s.id = x.session_id
+	WHERE s.parent_id IS NULL OR s.parent_id = ''`
+
+// storeInputSince looks for input written at or after since in every root conversation: seen when
+// it is in one the slot's pane took, known=false when it is only in others. Only the recorded id
+// and a conversation opened since are taken as the slot's: a guess at an older one could be
+// anybody's.
 func storeInputSince(m session.Meta, since int64) (seen, known bool) {
-	// The slot's conversation; "" when it has none yet.
-	info, err := storeSession(m)
-	if err != nil {
-		return false, false
-	}
-	own := ""
-	if info != nil {
-		own = info.ID
-	}
 	db, err := openV2Store()
 	if err != nil {
 		return false, false
 	}
 	defer db.Close()
-	// Only what a person or a sender put in: an assistant or idle row is the previous turn's
-	// tail, a model switch and the other inbox kinds are not prompts. Driven from the rows so the
-	// time_created index bounds it, not the size of the store.
-	rows, err := db.Query(`SELECT s.id, s.time_created, s.directory FROM session_v2 s
-		JOIN (SELECT session_id FROM session_message WHERE time_created >= ? AND type IN ('user', 'shell')
-			UNION SELECT session_id FROM session_inbox WHERE time_created >= ? AND type = 'user') x
-		ON x.session_id = s.id
-		WHERE s.parent_id IS NULL OR s.parent_id = ''`, since, since)
+	rows, err := db.Query(inputSinceQuery, since, since)
 	if err != nil {
 		return false, false
 	}
@@ -139,7 +131,7 @@ func storeInputSince(m session.Meta, since int64) (seen, known bool) {
 		if others == nil {
 			others = otherSlotSessions(m.Name)
 		}
-		if !others[id] && (id == own || (created >= since && dir == m.CWD())) {
+		if !others[id] && created >= since && dir == m.CWD() {
 			return true, true
 		}
 		elsewhere = true
@@ -166,17 +158,29 @@ func otherSlotSessions(name string) map[string]bool {
 
 // turnRunning reports a turn under way: the shared serve lists the session as running or waiting
 // on a form, or the pane's footer offers to interrupt one (a --standalone pane has only that).
-// known=false when the pane cannot be read and the serve does not say a turn runs.
+// known=false when the pane cannot be read and the serve does not say a turn runs, or neither
+// answers within probeTimeout.
 func turnRunning(m session.Meta) (running, known bool) {
-	switch LiveState(m) {
-	case "working", "question":
-		return true, true
-	}
-	pane := capturePane(session.TmuxName(m.Name))
-	if pane == "" {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	type answer struct{ running, known bool }
+	out := make(chan answer, 1)
+	capture := capturePane
+	go func() {
+		switch LiveState(m) {
+		case "working", "question":
+			out <- answer{true, true}
+			return
+		}
+		pane := capture(ctx, session.TmuxName(m.Name))
+		out <- answer{pane != "" && paneRunning(pane), pane != ""}
+	}()
+	select {
+	case a := <-out:
+		return a.running, a.known
+	case <-ctx.Done():
 		return false, false
 	}
-	return paneRunning(pane), true
 }
 
 // paneRunning reads the line under the composer: "esc interrupt" while a turn runs, "esc again to

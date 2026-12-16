@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -34,14 +35,17 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
 	pane := idlePane
 	setPane(t, &pane)
+	sid := session.UUID(m.Dir, m.Name)
+	sids.Write(sid, "ses_own")
+	t.Cleanup(func() { sids.Remove(sid) })
 	return m, db
 }
 
 func setPane(t *testing.T, pane *string) {
 	t.Helper()
-	prev := rawCapturePane
-	rawCapturePane = func(string) string { return *pane }
-	t.Cleanup(func() { rawCapturePane = prev })
+	prev := capturePane
+	capturePane = func(context.Context, string) string { return *pane }
+	t.Cleanup(func() { capturePane = prev })
 }
 
 func storedMsg(t *testing.T, db *sql.DB, ses, id string, created int64) {
@@ -114,9 +118,6 @@ func TestInputSeen(t *testing.T) {
 			otherSlot(t, "ses_b")
 		}, unknown},
 		{"the recorded conversation an old slot holds too", func(t *testing.T, db *sql.DB) {
-			sid := session.UUID("/work", "ocdelivery")
-			sids.Write(sid, "ses_own")
-			t.Cleanup(func() { sids.Remove(sid) })
 			otherSlot(t, "ses_own")
 			storedMsg(t, db, "ses_own", "m", 6000)
 		}, seen},
@@ -133,6 +134,10 @@ func TestInputSeen(t *testing.T) {
 			addStoreSession(t, db, "ses_far", "", 5500, 5500)
 			execStore(t, db, `UPDATE session_v2 SET directory = '/elsewhere' WHERE id = 'ses_far'`)
 			storedMsg(t, db, "ses_far", "m", 5600)
+		}, unknown},
+		{"a conversation this slot has not recorded, opened before the mark", func(t *testing.T, db *sql.DB) {
+			sids.Remove(session.UUID("/work", "ocdelivery"))
+			storedMsg(t, db, "ses_own", "m", 6000)
 		}, unknown},
 		{"a subagent's conversation", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_kid", "ses_own", 5500, 5500)
@@ -269,9 +274,9 @@ func TestPaneRunning(t *testing.T) {
 // The prompt may be taken while the pane is being read, by a turn that is over by then.
 func TestInputSeenReadsTheStoreAfterThePane(t *testing.T) {
 	m, db := deliveryFixture(t)
-	prev := rawCapturePane
-	t.Cleanup(func() { rawCapturePane = prev })
-	rawCapturePane = func(string) string {
+	prev := capturePane
+	t.Cleanup(func() { capturePane = prev })
+	capturePane = func(context.Context, string) string {
 		storedMsg(t, db, "ses_own", "late", 6000)
 		return idlePane
 	}
@@ -283,11 +288,11 @@ func TestInputSeenReadsTheStoreAfterThePane(t *testing.T) {
 // A tmux that stops answering costs a send probeTimeout, and is not read as an idle pane.
 func TestTurnMarkWithAHungPane(t *testing.T) {
 	m, _ := deliveryFixture(t)
-	prev, prevTimeout := rawCapturePane, probeTimeout
+	prev, prevTimeout := capturePane, probeTimeout
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release); rawCapturePane, probeTimeout = prev, prevTimeout })
+	t.Cleanup(func() { close(release); capturePane, probeTimeout = prev, prevTimeout })
 	probeTimeout = 20 * time.Millisecond
-	rawCapturePane = func(string) string { <-release; return idlePane }
+	capturePane = func(context.Context, string) string { <-release; return idlePane }
 	start := time.Now()
 	if _, ok := TurnMark(m); ok {
 		t.Error("want no mark")

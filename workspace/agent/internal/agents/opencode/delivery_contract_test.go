@@ -8,6 +8,7 @@ package opencode
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,4 +86,28 @@ func TestContractV2InputSeen(t *testing.T) {
 		t.Fatalf("inbox rows = %d: opencode no longer queues input where InputSeen looks", n)
 	}
 	close(stub.hold)
+
+	// The query is re-run by every poll: it must not read the whole message history.
+	db, err := openV2Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+inputSinceQuery, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if got := strings.Join(plan, "\n"); !strings.Contains(got, "session_message_time_created_idx") {
+		t.Errorf("plan does not use the message time index:\n%s", got)
+	}
 }
