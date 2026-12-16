@@ -334,7 +334,7 @@ ARG RUST_VERSION=1.100.1
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.44.0
+ARG AWSCLI_VERSION=2.44.1
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -373,7 +373,7 @@ RUN set -eux; \
 # The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
 # wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
 # release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.42.6
+ARG BKT_VERSION=0.42.8
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -396,7 +396,7 @@ RUN set -eux; \
 # uncompressed binary is pinned per architecture here: each value is the sha256 of the binary
 # inside the release's tea-<ver>-linux-<arch>.xz, checked against that .xz's published .sha256.
 # GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION with both of its sums by hand (docs/build/08 §8.3).
-ARG GLAB_VERSION=1.139.0
+ARG GLAB_VERSION=1.140.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64|arm64) ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -603,9 +603,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.14-b001b4d
-ARG CURSOR_SHA256_X64=0459f82c985ffd352d80fcdcfd0bd2eb2e7b6de430a99d18e836d4b8c0581aa0
-ARG CURSOR_SHA256_ARM64=4a99db73671746d5d16e57fec9e99dfdbd3ec93b70282006f3aee45316328f7e
+ARG CURSOR_VERSION=2026.12.15-99da7c2
+ARG CURSOR_SHA256_X64=af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343
+ARG CURSOR_SHA256_ARM64=9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -644,9 +644,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.10.3
-ARG KIRO_SHA256_X64=046d199839e8b3f29b354b7f28ca3c863996d386a76b6c4f48a68248350096d1
-ARG KIRO_SHA256_ARM64=11404607d39f4bf5060e6d53d64aa962a5227c8d412ca5871317fd05a2a6d711
+ARG KIRO_VERSION=3.11.0
+ARG KIRO_SHA256_X64=b150fa90ac489d9654367bad9eb27f35163265768c51694e338b190ab4ae6d6d
+ARG KIRO_SHA256_ARM64=4d2357c51f96bb5813e28e871b455beb9b450337d380dd437916217c2ab8245d
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
