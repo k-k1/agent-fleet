@@ -14,7 +14,7 @@
 ---
 ## [0.58.0](0.58.0.ja.md) — 2026-12-16
 
-**CLI ピン** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0
+**CLI ピン** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0 / rtk 1.4.0
 
 **New / Improved**
 
@@ -32,6 +32,8 @@
 **Fixed**
 
 - **[opencode]** 起動中のターミナル（CLI）に送ったプロンプトは失われず、準備を待つか、送信せずに知らせる ([#6368](https://github.com/k-k1/agent-fleet/issues/6368))
+- **[opencode]** Bedrock ルートや OpenCode 未接続のターミナル（CLI）でも、チャット表示に回答を表示 ([#6404](https://github.com/k-k1/agent-fleet/issues/6404))
+- **[copilot]** ターミナル（CLI）が GitHub 接続でサインインできる ([#6407](https://github.com/k-k1/agent-fleet/issues/6407))
 - **[自動実行]** エージェントが実行できないモデルを指定したメッセージだけを理由付きで保留 ([#6335](https://github.com/k-k1/agent-fleet/issues/6335), [#4864](https://github.com/k-k1/agent-fleet/issues/4864), [#6211](https://github.com/k-k1/agent-fleet/issues/6211))
 - **[セッション]** 利用上限後の再開を二重に予約せず、作業の再開まで予約を保持 ([#5217](https://github.com/k-k1/agent-fleet/issues/5217), [#6219](https://github.com/k-k1/agent-fleet/issues/6219), [#5807](https://github.com/k-k1/agent-fleet/issues/5807))
 - **[Console]** 起動ダイアログで使えない「デフォルト」を選択肢から外し、モデルがないルートではその旨を表示 ([#6270](https://github.com/k-k1/agent-fleet/issues/6270), [#6054](https://github.com/k-k1/agent-fleet/issues/6054))
