@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 const idlePane = "  ┃  Build auto · Claude\n  ╹▀▀▀▀\n   /work          ctrl+p commands\n"
@@ -35,9 +39,6 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
 	pane := idlePane
 	setPane(t, &pane)
-	sid := session.UUID(m.Dir, m.Name)
-	sids.Write(sid, "ses_own")
-	t.Cleanup(func() { sids.Remove(sid) })
 	return m, db
 }
 
@@ -299,5 +300,26 @@ func TestTurnMarkWithAHungPane(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("waited %s", d)
+	}
+}
+
+// A pane that cannot be resolved must not read as whatever pane tmux has current.
+func TestCapturePaneOfAMissingSession(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("needs tmux")
+	}
+	testguard.IsolateTmux(t)
+	if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", "claude_ocother", "echo OTHERPANE; sleep 60"); err != nil {
+		t.Fatalf("tmux new-session: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = tmuxx.Run("kill-session", "-t", session.ExactTarget("claude_ocother")) })
+	ctx := context.Background()
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(capturePane(ctx, "claude_ocother"), "OTHERPANE"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("control: the live pane was never read")
+		}
+	}
+	if got := capturePane(ctx, "claude_ocgone"); got != "" {
+		t.Fatalf("read another session's pane: %q", got)
 	}
 }

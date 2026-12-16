@@ -38,7 +38,11 @@ var probeTimeout = 2 * time.Second
 // capturePane is the pane's text, "" when it cannot be read before ctx ends (which also kills the
 // capture).
 var capturePane = func(ctx context.Context, tn string) string {
-	out, err := tmuxx.CapturePaneIDContext(ctx, tmuxx.SessionPaneID(tn))
+	pane := tmuxx.SessionPaneID(tn)
+	if pane == "" {
+		return "" // tmux takes an empty target as the current pane, which is somebody else's
+	}
+	out, err := tmuxx.CapturePaneIDContext(ctx, pane)
 	if err != nil {
 		return ""
 	}

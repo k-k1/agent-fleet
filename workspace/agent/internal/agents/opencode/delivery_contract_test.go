@@ -107,7 +107,12 @@ func TestContractV2InputSeen(t *testing.T) {
 		}
 		plan = append(plan, detail)
 	}
-	if got := strings.Join(plan, "\n"); !strings.Contains(got, "session_message_time_created_idx") {
-		t.Errorf("plan does not use the message time index:\n%s", got)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	// SEARCH with the range, not a SCAN that merely walks the index.
+	const want = "SEARCH session_message USING INDEX session_message_time_created_idx (time_created>?)"
+	if got := strings.Join(plan, "\n"); !strings.Contains(got, want) {
+		t.Errorf("plan does not search messages by time:\n%s", got)
 	}
 }
