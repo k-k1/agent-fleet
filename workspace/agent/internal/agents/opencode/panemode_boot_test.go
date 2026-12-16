@@ -16,7 +16,7 @@ func bootFrame(t *testing.T, name string) string {
 	return string(b)
 }
 
-// Frames captured from opencode 2.5.1 (#6368). A prompt typed into a "booting" one is lost; a
+// Frames captured from opencode 2.5.1: a prompt typed into a "booting" one is lost; a
 // send must not wait on any other, whatever PaneMode can make of it.
 func TestPaneModeAndBootingOnCapturedFrames(t *testing.T) {
 	for _, c := range []struct {
@@ -28,6 +28,9 @@ func TestPaneModeAndBootingOnCapturedFrames(t *testing.T) {
 		{"resume-no-composer", "", true},
 		{"no-status", "", true},
 		{"no-provider", "", true},
+		{"no-provider-40", "", true},
+		{"no-provider-24", "", true},
+		{"multiline-draft", "Build", false},
 		{"ready", "Build", false},
 		{"session-ready", "Build", false},
 		{"mid-turn", "Build", false},
@@ -60,11 +63,59 @@ func TestPaneModeAndBootingOnCapturedFrames(t *testing.T) {
 
 // The label counts on the status line only: a conversation that quotes it is not a boot.
 func TestNoProviderLabelInTheConversationIsNotABoot(t *testing.T) {
-	s := strings.Replace(bootFrame(t, "session-ready"), "PONG-standin", noProviderLabel+" · auto ·", -1)
-	if !strings.Contains(s, noProviderLabel) {
+	s := strings.Replace(bootFrame(t, "session-ready"), "PONG-standin", noProviderPrefix+"ed · auto ·", -1)
+	if !strings.Contains(s, noProviderPrefix) {
 		t.Fatal("the frame did not take the label")
 	}
 	if PaneMode(s) != "Build" || PaneBooting(s) {
 		t.Errorf("PaneMode = %q, PaneBooting = %v", PaneMode(s), PaneBooting(s))
+	}
+}
+
+// Screens built on captured ones, for the shapes that look like a boot and are not one.
+func TestPaneBootingIsNotFooledByLookalikes(t *testing.T) {
+	ready := bootFrame(t, "ready")
+	lines := strings.Split(ready, "\n")
+	rule := -1
+	for i, l := range lines {
+		if strings.Contains(l, "╹▀") {
+			rule = i
+		}
+	}
+	if rule < 1 {
+		t.Fatal("no composer in the ready frame")
+	}
+	col := len(lines[rule]) - len(strings.TrimLeft(lines[rule], " "))
+	pad := strings.Repeat(" ", col)
+	with := func(status string) string {
+		l := append([]string(nil), lines...)
+		l[rule-1] = status
+		return strings.Join(l, "\n")
+	}
+	cells := strings.Count(lines[rule], "▀") + 1
+	for name, s := range map[string]string{
+		"a bar and a rule in the conversation": "  ┃\n  text\n  ╹▀▀▀▀▀▀▀▀\n  more\n  and more\n",
+		"a short running screen":               "  an answer\n  its second line\n",
+		"a single line of a running screen":    "  an answer\n",
+		"a sidebar beside a drawn status":      with(pad + "┃  Build auto · m p" + strings.Repeat(" ", cells) + "~/w"),
+		"a dialog's padding over the status":   "      Select model          esc\n" + with(pad+"┃"),
+		"a CJK agent name":                     with(pad + "┃  設計担当 auto · モデル Amazon Bedrock"),
+		"a custom agent name":                  with(pad + "┃  my-reviewer auto · m p"),
+	} {
+		if PaneBooting(s) {
+			t.Errorf("%s: PaneBooting = true\n%s", name, s)
+		}
+	}
+	// A sidebar does not hide an empty status line.
+	if !PaneBooting(with(pad + "┃" + strings.Repeat(" ", cells+4) + "~/w")) {
+		t.Error("an empty status line with a sidebar beside it is a boot")
+	}
+}
+
+// With no composer status line to read, the mode is what it always was.
+func TestPaneModeKeepsItsReadingWithoutAComposerBox(t *testing.T) {
+	s := "  Build auto · " + noProviderPrefix + "ed\n"
+	if got := PaneMode(s); got != "Build" {
+		t.Errorf("PaneMode = %q, want Build", got)
 	}
 }

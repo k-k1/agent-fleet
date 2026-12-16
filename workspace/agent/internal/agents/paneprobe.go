@@ -17,7 +17,8 @@ type PaneModeReader interface {
 // SendBootProbe is an optional Agent capability for a kind that loses text typed while its TUI
 // starts but whose PaneMode is also empty in states that do take keys, so SendWaitsForComposer
 // would hold every send there. PaneBooting reports, from the whole captured pane, that the TUI is
-// positively still starting; a Terminal send waits while it does.
+// positively still starting; a Terminal send waits while it does, and is refused if it still does
+// when the wait ends.
 type SendBootProbe interface {
 	PaneBooting(pane string) bool
 }

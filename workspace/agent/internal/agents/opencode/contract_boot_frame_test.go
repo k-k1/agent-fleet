@@ -1,7 +1,7 @@
 //go:build contract
 
 // The words the composer of a REAL opencode 2 TUI writes while it has no provider, which PaneMode
-// and PaneBooting key on (#6368), and that both still read a composer with one. No model is called.
+// and PaneBooting key on, and that both still read a composer with one. No model is called.
 //
 //	PATH=<dir with opencode 2>:$PATH go test -tags contract -run V2BootFrame ./internal/agents/opencode/
 package opencode
@@ -59,7 +59,7 @@ func TestContractV2BootFrame(t *testing.T) {
 		}
 	}
 
-	none := frame("ocnoprov", map[string]any{"enabled_providers": []string{"af-contract-none"}}, noProviderLabel)
+	none := frame("ocnoprov", map[string]any{"enabled_providers": []string{"af-contract-none"}}, noProviderPrefix)
 	if PaneMode(none) != "" || !PaneBooting(none) {
 		t.Errorf("no provider: PaneMode = %q, PaneBooting = %v\n%s", PaneMode(none), PaneBooting(none), none)
 	}

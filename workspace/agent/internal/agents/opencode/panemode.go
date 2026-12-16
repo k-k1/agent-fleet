@@ -5,76 +5,95 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"golang.org/x/text/width"
 )
 
 // opencodeStatusAgentRe pulls the current agent from opencode's composer status line
 // ("Plan auto · <model> …" / "Build auto · …"), the ground-truth mode the TUI shows.
 var opencodeStatusAgentRe = regexp.MustCompile(`([A-Za-z][\w-]*) +auto +·`)
 
-// noProviderLabel is what the composer's status line says until opencode has loaded its provider
-// catalogue. The composer is drawn and takes keys by then, but a prompt submitted to it opens the
-// "connect a provider" dialog instead of starting a turn, and is lost (#6368).
-const noProviderLabel = "No provider selected"
+// noProviderPrefix is what the composer's status line says until opencode has loaded its provider
+// catalogue: "No provider selected", cut to "No provider select…" on a very narrow pane. The
+// composer is drawn and takes keys by then, but a prompt submitted to it opens the "connect a
+// provider" dialog instead of starting a turn, and is lost.
+const noProviderPrefix = "No provider select"
 
 // PaneMode is the opencode composer's mode label read off a captured pane, "" while the composer
-// is not drawn or cannot take a prompt yet (see sessionx.PaneMode).
+// is not drawn or says it has no provider (see sessionx.PaneMode).
 func PaneMode(s string) string {
+	// Judged on the composer's own status line: the same words in the conversation are not a boot.
+	if status, ok := composerStatus(s); ok && strings.Contains(status, noProviderPrefix) {
+		return ""
+	}
 	// The composer status line ("<Agent> auto · …") sits a few lines above the very
 	// bottom (above the border + token/commands footer). The agent name IS the mode.
-	// PaneTail answers bottom-up, so the first match is the lowest one.
-	for _, line := range strings.Split(agents.PaneTail(s, 8), "\n") {
-		if m := opencodeStatusAgentRe.FindStringSubmatch(line); m != nil {
-			// Judged on the status line alone: the same words in the conversation are not a boot.
-			if strings.Contains(line, noProviderLabel) {
-				return ""
-			}
-			return titleFirst(m[1]) // "Plan" / "Build" / …
-		}
+	if m := opencodeStatusAgentRe.FindStringSubmatch(agents.PaneTail(s, 8)); m != nil {
+		return titleFirst(m[1]) // "Plan" / "Build" / …
 	}
 	return ""
 }
 
-const (
-	// composerBorder is the rule under the composer box; the status line is the row above it.
-	composerBorder = "╹▀"
-	// bootMaxLines is the most non-blank lines a pane without a composer may hold and still count
-	// as starting: a resumed conversation shows its title before the composer (measured, 2.5.1).
-	bootMaxLines = 3
-	// sidebarGap is the indent after the composer's left bar from which the text on that row
-	// belongs to the sidebar, not to the status line.
-	sidebarGap = 10
+var (
+	// dialogHeaderRe is the "esc" at the right of an open dialog's title row.
+	dialogHeaderRe = regexp.MustCompile(`(?m) {3,}esc( {3,}| *$)`)
+	// titleOnlyRe is the tab bar's "+" after a resumed conversation's title.
+	titleOnlyRe = regexp.MustCompile(` {3,}\+ *$`)
 )
 
+// composerStatus is the text of the composer's status line, and false when the pane holds no
+// composer box. The box is found by its shape, not by its characters appearing somewhere: the
+// rule "╹▀▀▀" at the left of a line with the bar "┃" at the same column on the two rows above.
+// The rule's length is the box's width, so what a sidebar writes beside it is not read.
+func composerStatus(s string) (string, bool) {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 2; i-- {
+		rule := strings.TrimLeft(lines[i], " ")
+		rest, ok := strings.CutPrefix(rule, "╹▀")
+		if !ok {
+			continue
+		}
+		col := len(lines[i]) - len(rule)
+		boxed := strings.Repeat(" ", col) + "┃"
+		if !strings.HasPrefix(lines[i-1], boxed) || !strings.HasPrefix(lines[i-2], boxed) {
+			continue
+		}
+		cells := 1 + len([]rune(rest)) - len([]rune(strings.TrimLeft(rest, "▀")))
+		return strings.TrimSpace(firstCells(lines[i-1][len(boxed):], cells)), true
+	}
+	return "", false
+}
+
+// firstCells is the start of s that fits in n display cells.
+func firstCells(s string, n int) string {
+	for i, r := range s {
+		w := 1
+		if k := width.LookupRune(r).Kind(); k == width.EastAsianWide || k == width.EastAsianFullwidth {
+			w = 2
+		}
+		if n -= w; n < 0 {
+			return s[:i]
+		}
+	}
+	return s
+}
+
 // PaneBooting reports that the pane shows a TUI that is still starting, so a prompt typed now is
-// lost: nothing drawn yet, no composer and next to nothing else, or a composer whose status line
-// is empty or says no provider is selected.
+// lost: nothing drawn yet, only the title of a resumed conversation, or a composer whose status
+// line is empty or says no provider is selected.
 //
 // It is deliberately not "PaneMode is empty". PaneMode is also empty for a running TUI that takes
-// keys (a dialog, shell mode, a 40-column pane, auto-approve off), and a send must not wait there.
-// When in doubt, answer false. All shapes measured on 2.5.1 (testdata/boot/).
+// keys (a dialog, shell mode, a 40-column pane, auto-approve off), and a send must neither wait
+// nor be refused there. When in doubt, answer false.
 func PaneBooting(s string) bool {
-	lines := strings.Split(s, "\n")
-	border, drawn := -1, 0
-	for i, l := range lines {
-		if strings.TrimSpace(l) != "" {
-			drawn++
+	if status, ok := composerStatus(s); ok {
+		if strings.Contains(status, noProviderPrefix) {
+			return true
 		}
-		if strings.Contains(l, composerBorder) {
-			border = i
-		}
+		// A dialog's blank padding over the status line reads as empty too.
+		return status == "" && !dialogHeaderRe.MatchString(s)
 	}
-	if border < 0 {
-		return drawn <= bootMaxLines
-	}
-	if border == 0 {
-		return false
-	}
-	_, row, ok := strings.Cut(lines[border-1], "┃")
-	if !ok {
-		return false // something covers the status line: not a boot frame
-	}
-	text := strings.TrimLeft(row, " ")
-	return text == "" || len(row)-len(text) >= sidebarGap || strings.Contains(text, noProviderLabel)
+	drawn := strings.TrimSpace(s)
+	return drawn == "" || (!strings.Contains(drawn, "\n") && titleOnlyRe.MatchString(drawn))
 }
 
 // titleFirst upper-cases the first rune ("plan" → "Plan", "build" → "Build").

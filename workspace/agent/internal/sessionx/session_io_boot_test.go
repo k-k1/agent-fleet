@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,10 +16,19 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
-// sendToOpencodePane starts a pane running script in a session of kind opencode, sends prompt
-// to it through /input once the first frame is up, and returns how long the send took and the
-// line the pane read.
-func sendToOpencodePane(t *testing.T, name, script string) (time.Duration, string) {
+// bootPane is an opencode session whose pane shows first (a captured frame), discards what is
+// typed until finishBoot, and then records the next line it reads.
+type bootPane struct {
+	t              *testing.T
+	name, tn, pane string
+	flag, got      string
+	looks          int // times a send paused on a boot
+	ctx            context.Context
+	cancel         context.CancelFunc
+	onFirstPause   func()
+}
+
+func newBootPane(t *testing.T, name, first string) *bootPane {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("needs tmux")
@@ -26,56 +36,186 @@ func sendToOpencodePane(t *testing.T, name, script string) (time.Duration, strin
 	testguard.IsolateTmux(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
-	got := filepath.Join(t.TempDir(), "got")
+	dir := t.TempDir()
+	p := &bootPane{t: t, name: name, tn: session.TmuxName(name),
+		flag: filepath.Join(dir, "flag"), got: filepath.Join(dir, "got")}
+	p.ctx, p.cancel = context.WithCancel(context.Background())
+	t.Cleanup(p.cancel)
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindOpencode, Driver: session.DriverTUI})
 	frames, err := filepath.Abs("../agents/opencode/testdata/boot")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tn := session.TmuxName(name)
-	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", tn, "-x", "200", "-y", "50",
-		"-e", "FRAMES="+frames, "-e", "GOT="+got, "bash --norc -c "+session.ShellQuote(script+"; sleep 60"))
+	script := `cat "$FRAMES/` + first + `.txt"; while [ ! -e "$FLAG" ]; do read -r -t 0.05 lost; done; ` +
+		`clear; cat "$FRAMES/ready.txt"; read -r line; echo "$line" >"$GOT"; sleep 60`
+	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
+		"-e", "FRAMES="+frames, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got, "bash --norc -c "+session.ShellQuote(script))
 	if err != nil {
 		t.Fatalf("tmux new-session: %v %s", err, out)
 	}
-	t.Cleanup(func() { _ = tmuxx.Run("kill-session", "-t", session.ExactTarget(tn)) })
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(tmuxx.CapturePane(tn), "╹▀"); time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the pane never drew a frame:\n%s", tmuxx.CapturePane(tn))
+	t.Cleanup(func() { _ = tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)) })
+	p.waitPane("╹▀")
+	p.pane = tmuxx.SessionPaneID(p.tn)
+
+	prevPause, prevBlocker := bootPause, sendBlocker
+	prevSend, prevInitial, prevPoll := bootWaitBudget, initialReadyBudget, bootPollEvery
+	t.Cleanup(func() {
+		bootPause, sendBlocker = prevPause, prevBlocker
+		bootWaitBudget, initialReadyBudget, bootPollEvery = prevSend, prevInitial, prevPoll
+	})
+	bootPollEvery = 10 * time.Millisecond
+	bootPause = func(ctx context.Context, d time.Duration) bool {
+		p.looks++
+		if p.looks == 1 && p.onFirstPause != nil {
+			p.onFirstPause()
 		}
+		return prevPause(ctx, d)
 	}
-	req := httptest.NewRequest("POST", "/sessions/"+name+"/input", strings.NewReader(`{"prompt":"reply OK"}`))
-	req.SetPathValue("name", name)
-	w := httptest.NewRecorder()
-	start := time.Now()
-	HandleSessionInput(w, req)
-	took := time.Since(start)
-	if w.Code != http.StatusOK {
-		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
-	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		b, _ := os.ReadFile(got)
-		if strings.HasSuffix(string(b), "\n") || time.Now().After(deadline) {
-			return took, strings.TrimSpace(string(b))
+	return p
+}
+
+// waitPane blocks until the pane shows want; the bound only keeps a broken test from hanging.
+func (p *bootPane) waitPane(want string) {
+	p.t.Helper()
+	for deadline := time.Now().Add(time.Minute); !strings.Contains(tmuxx.CapturePane(p.tn), want); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			p.t.Fatalf("the pane never showed %q:\n%s", want, tmuxx.CapturePane(p.tn))
 		}
 	}
 }
 
-// A send right after create reaches a TUI that is still starting and throws the input away
-// (#6368): it must wait until the composer can take it.
+func (p *bootPane) finishBoot() {
+	p.t.Helper()
+	if err := os.WriteFile(p.flag, nil, 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+	p.waitPane("Build auto · Claude")
+}
+
+func (p *bootPane) send() *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/sessions/"+p.name+"/input", strings.NewReader(`{"prompt":"reply OK"}`)).WithContext(p.ctx)
+	req.SetPathValue("name", p.name)
+	w := httptest.NewRecorder()
+	HandleSessionInput(w, req)
+	return w
+}
+
+// read is the first line the booted pane read. A sentinel typed now is that line exactly when
+// the send typed nothing.
+func (p *bootPane) read() string {
+	p.t.Helper()
+	if _, err := os.Stat(p.flag); err != nil {
+		p.finishBoot()
+	}
+	if err := tmuxx.Run("send-keys", "-t", p.pane, "SENTINEL", "Enter"); err != nil {
+		p.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		b, _ := os.ReadFile(p.got)
+		if strings.HasSuffix(string(b), "\n") {
+			// A stop's own Escape keys sit in the line.
+			return strings.TrimSpace(strings.ReplaceAll(string(b), "\x1b", ""))
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatal("the pane read no line")
+		}
+	}
+}
+
+func (p *bootPane) refused(w *httptest.ResponseRecorder, status int, code string) {
+	p.t.Helper()
+	if w.Code != status || !strings.Contains(w.Body.String(), code) {
+		p.t.Errorf("/input = %d %s, want %d %s", w.Code, w.Body.String(), status, code)
+	}
+	if got := p.read(); got != "SENTINEL" {
+		p.t.Errorf("the refused send typed: the pane read %q", got)
+	}
+}
+
+// A send right after create reaches a TUI that is still starting and throws the input away: it
+// must wait until the composer can take it.
 func TestOpencodeSendWaitsOutTheBoot(t *testing.T) {
-	_, got := sendToOpencodePane(t, "ocboot6368",
-		`cat "$FRAMES/no-provider.txt"; timeout --foreground 3 cat >/dev/null; `+
-			`clear; cat "$FRAMES/ready.txt"; read -r line; echo "$line" >"$GOT"`)
-	if !strings.Contains(got, "reply OK") {
+	p := newBootPane(t, "ocboot", "no-provider")
+	p.onFirstPause = p.finishBoot
+	if w := p.send(); w.Code != http.StatusOK {
+		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
+	}
+	if got := p.read(); !strings.HasPrefix(got, "reply OK") {
 		t.Errorf("the pane read %q after its boot, want the prompt", got)
 	}
 }
 
+// A boot longer than the wait is refused with a retryable error instead of typed into.
+func TestOpencodeSendRefusesABootThatOutlastsTheWait(t *testing.T) {
+	p := newBootPane(t, "ocslow", "no-provider")
+	bootWaitBudget = 50 * time.Millisecond
+	p.refused(p.send(), http.StatusConflict, "session_starting")
+}
+
+// What appears during the wait is read again before anything is typed.
+func TestOpencodeSendRereadsItsGuardsAfterTheWait(t *testing.T) {
+	t.Run("a modal", func(t *testing.T) {
+		p := newBootPane(t, "ocmodal", "no-provider")
+		p.onFirstPause = func() {
+			p.finishBoot()
+			sendBlocker = func(string) string { return "question" }
+		}
+		p.refused(p.send(), http.StatusConflict, "question_pending")
+	})
+	t.Run("a stop", func(t *testing.T) {
+		p := newBootPane(t, "ocstop", "no-provider")
+		p.onFirstPause = func() {
+			req := httptest.NewRequest("POST", "/sessions/"+p.name+"/turn", strings.NewReader(`{"op":"interrupt"}`))
+			req.SetPathValue("name", p.name)
+			w := httptest.NewRecorder()
+			HandleSessionTurn(w, req)
+			if w.Code != http.StatusOK {
+				t.Errorf("interrupt = %d %s", w.Code, w.Body.String())
+			}
+			p.finishBoot()
+		}
+		p.refused(p.send(), http.StatusConflict, "send_stopped")
+	})
+	t.Run("the caller gone", func(t *testing.T) {
+		p := newBootPane(t, "ocgone", "no-provider")
+		p.onFirstPause = func() { p.cancel(); p.finishBoot() }
+		p.refused(p.send(), http.StatusRequestTimeout, "send_cancelled")
+	})
+	t.Run("the composer lock", func(t *testing.T) {
+		p := newBootPane(t, "oclock", "no-provider")
+		p.onFirstPause = func() {
+			// The wait holds no lock, so a stop can take the pane meanwhile.
+			unlock, ok := lockTerminal(p.name, 0)
+			if !ok {
+				t.Error("the boot wait holds the terminal lock")
+			} else {
+				unlock()
+			}
+			p.finishBoot()
+		}
+		p.send()
+	})
+}
+
 // A running TUI PaneMode cannot read (here a dialog) is not booting: no wait.
 func TestOpencodeSendDoesNotWaitOnAnUnreadableComposer(t *testing.T) {
-	took, got := sendToOpencodePane(t, "ocdlg6368", `cat "$FRAMES/dialog-model.txt"; read -r line; echo "$line" >"$GOT"`)
-	if !strings.Contains(got, "reply OK") || took > 8*time.Second {
-		t.Errorf("read %q after %s, want the prompt without the 15s boot wait", got, took)
+	p := newBootPane(t, "ocdlg", "dialog-model")
+	if w := p.send(); w.Code != http.StatusOK {
+		t.Fatalf("/input = %d %s", w.Code, w.Body.String())
+	}
+	if p.looks != 0 {
+		t.Errorf("the send paused %d times on a dialog", p.looks)
+	}
+}
+
+// The initial prompt does not fall back to typing into a boot it can see.
+func TestOpencodeInitialPromptFailsOnABootThatOutlastsTheWait(t *testing.T) {
+	p := newBootPane(t, "ocinit", "no-provider")
+	initialReadyBudget = 50 * time.Millisecond
+	if got := typeInitialPrompt(p.name, "reply OK"); got != session.InitialPromptFailed {
+		t.Errorf("typeInitialPrompt = %q, want failed", got)
+	}
+	if got := p.read(); got != "SENTINEL" {
+		t.Errorf("the pane read %q, want nothing typed", got)
 	}
 }
