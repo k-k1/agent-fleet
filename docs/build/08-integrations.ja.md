@@ -104,6 +104,10 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
   読み込むため `read:org` が無く失敗する（個人リポジトリでも。上流 cli/cli#13575）。`read:org` が要る項目を読む呼び出しは失敗し得る。
   回避策は `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>`。広げる設定は無く、必要な人は scope の広いトークンを貼る。
 - **GitHub Enterprise 非対応** — ラッパーは github.com のトークンだけを注入する。
+- **`gh auth token --user <login>`** は、接続自身のアカウントならラッパーが答える。gh は
+  名前指定のアカウントを自分の設定からしか引かず `GH_TOKEN` を見ないが、Copilot の Terminal
+  セッションはまさにこの呼び出しでサインインする。gh に保存済みのアカウントが先、ほかの
+  アカウントは gh どおりに失敗し、ログイン名は `gh api user`（上限 5 秒）で確かめる。
 - **明示トークン優先**: `GH_TOKEN` か `GITHUB_TOKEN` が既にあればラッパーは上書きしない。
 - **コスト**: `gh` 呼び出しごとにヘルパーを 1 回起動する（git の push / fetch と同程度）。
 - **home の影**: 利用者自身の `~/.local/bin` に実体の `gh` があると PATH で先に当たって

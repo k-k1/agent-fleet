@@ -10,8 +10,8 @@ import (
 
 // copilot rides on the GitHub connection for authentication (docs/log/36 contract): the
 // Copilot CLI officially supports COPILOT_GITHUB_TOKEN > GH_TOKEN > GITHUB_TOKEN plus the
-// gh CLI app's OAuth token, and measured, this Workspace's gh transparent auth alone was
-// enough to run it with no extra sign-in. There is no dedicated start/complete flow;
+// gh CLI app's OAuth token, so this Workspace's gh transparent auth is enough to run it with no
+// extra sign-in. There is no dedicated start/complete flow;
 // Status() reports whether gh has a token (i.e. whether the GitHub connection exists) and
 // whether the CLI binary is present.
 
@@ -33,8 +33,8 @@ func Status(githubConnected bool) map[string]any {
 
 // Token returns the gh transparent-auth OAuth token for explicit injection into
 // the managed child's env (COPILOT_GITHUB_TOKEN). The TUI route relies on
-// copilot's own gh fallback (measured to work) — this is for the ACP child, whose env
-// we control deterministically. Cached briefly: Resume/reconcile bursts
+// copilot's own gh fallback, which works only because workspace/gh-auth-wrapper.sh answers
+// `auth token --user`; this is for the ACP child, whose env we control deterministically. Cached briefly: Resume/reconcile bursts
 // shouldn't spawn a gh process per session. "" when gh has no token.
 var tokenMu sync.Mutex
 var tokenAt time.Time

@@ -111,6 +111,11 @@ as git**, and it self-heals across rotation because it fetches each time.
   Workaround: `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>`. There is no setting to
   widen it — a user who needs more pastes a token with more scope.
 - **GitHub Enterprise is not covered** — the wrapper injects a github.com token only.
+- **`gh auth token --user <login>`** is answered by the wrapper for the connection's own
+  account: gh looks a named account up only in its own config, never in `GH_TOKEN`, and a
+  Copilot Terminal session signs in through exactly that call. gh's stored accounts come
+  first, any other account fails as gh fails, and the login is read with `gh api user`
+  (5 s limit).
 - **An explicit token wins**: if `GH_TOKEN` or `GITHUB_TOKEN` is already set, the
   wrapper does not override it.
 - **Cost**: one helper invocation per `gh` call, comparable to a git push or fetch.

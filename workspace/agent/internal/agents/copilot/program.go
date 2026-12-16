@@ -41,8 +41,10 @@ func defaultFlags() string {
 	return strings.Join(append([]string{"--allow-all"}, privacyFlags("copilot")...), " ")
 }
 
-// buildProgram returns the tmux pane program for a copilot session. Auth is ambient (copilot
-// picks up gh's transparent-auth token itself — measured), so no token is injected.
+// buildProgram returns the tmux pane program for a copilot session. No token is injected:
+// copilot asks gh for one, so a member's own /login or token variable keeps winning. It asks
+// for a named account, which gh alone cannot answer for the GitHub connection;
+// workspace/gh-auth-wrapper.sh does (without it the session cannot sign in).
 // --session-id covers creating a new session and resuming one in the same shape.
 // bypass=false means "do not skip the permission prompts" (the user's choice from
 // docs/log/76, or a plan launch), and only --allow-all is dropped. The privacy flags (keeping
