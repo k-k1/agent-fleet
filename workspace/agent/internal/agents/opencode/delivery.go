@@ -30,7 +30,24 @@ import (
 const inputWindow = 30 * time.Second
 
 // capturePane is tmuxx.CapturePane, replaceable by tests.
-var capturePane = tmuxx.CapturePane
+// probeTimeout bounds the pane read. TurnMark runs while the send holds the composer lock, so a
+// tmux that stops answering must not hold it for tmux's own limit.
+var probeTimeout = 2 * time.Second
+
+var rawCapturePane = tmuxx.CapturePane
+
+// capturePane is the pane's text, "" when it cannot be read within probeTimeout.
+func capturePane(tn string) string {
+	out := make(chan string, 1)
+	read := rawCapturePane
+	go func() { out <- read(tn) }()
+	select {
+	case s := <-out:
+		return s
+	case <-time.After(probeTimeout):
+		return ""
+	}
+}
 
 // TurnMark is agents.LiveStateTraits.TurnMark, for delivery only: the clock before the keys go
 // in. ok=false for Managed (the driver reports its own turns), while a turn already runs (the
@@ -48,22 +65,25 @@ func TurnMark(m session.Meta) (string, bool) {
 
 // InputSeen is agents.LiveStateTraits.InputSeen: whether opencode accepted a prompt for this slot
 // at or after mark. Seen means a user message or queued user input in the slot's conversation, or
-// in one opened since that no other slot holds (the first prompt of a fresh slot, or one typed
-// after /new). known=false whenever a negative could be wrong: input turned up in another
-// conversation of the directory (the pane may have been switched to it), a turn is running, or
-// the store or the pane cannot be read. When in doubt the session stays as it is.
+// in one opened since in its directory that no other slot holds (the first prompt of a fresh
+// slot, or one typed after /new). known=false whenever a negative could be wrong: input turned up
+// in any other conversation (the pane may have been switched to it, whatever its directory), a
+// turn is running, or the store or the pane cannot be read. When in doubt the session stays as
+// it is.
 func InputSeen(m session.Meta, mark string) (seen, known bool) {
 	since, err := strconv.ParseInt(mark, 10, 64)
 	if err != nil || m.DriverKind() == session.DriverManaged || storeMoved() {
 		return false, false
 	}
-	seen, known = storeInputSince(m, since)
-	if known && !seen {
-		if running, ok := turnRunning(m); running || !ok {
-			return false, false
-		}
+	if seen, known = storeInputSince(m, since); seen || !known {
+		return seen, known
 	}
-	return seen, known
+	if running, ok := turnRunning(m); running || !ok {
+		return false, false
+	}
+	// Those probes take time; a negative has to be as of after them, or a prompt taken meanwhile
+	// by a turn already over would be called lost.
+	return storeInputSince(m, since)
 }
 
 // storeMoved reports an XDG_DATA_HOME that sends opencode's database somewhere other than
@@ -73,8 +93,9 @@ func storeMoved() bool {
 	return v != "" && filepath.Clean(v) != filepath.Join(paths.HomeDir(), ".local", "share")
 }
 
-// storeInputSince looks for input written at or after since (epoch ms) in the conversations of
-// the slot's directory.
+// storeInputSince looks for input written at or after since (epoch ms) in every root
+// conversation: seen when it is in one the slot's pane took, known=false when it is only in
+// others.
 func storeInputSince(m session.Meta, since int64) (seen, known bool) {
 	// The slot's conversation; "" when it has none yet.
 	info, err := storeSession(m)
@@ -91,28 +112,34 @@ func storeInputSince(m session.Meta, since int64) (seen, known bool) {
 	}
 	defer db.Close()
 	// Only what a person or a sender put in: an assistant or idle row is the previous turn's
-	// tail, a model switch and the other inbox kinds are not prompts.
-	rows, err := db.Query(`SELECT s.id, s.time_created FROM session_v2 s
-		WHERE (s.id = ? OR (s.directory = ? AND (s.parent_id IS NULL OR s.parent_id = '')))
-		AND (EXISTS(SELECT 1 FROM session_message x WHERE x.session_id = s.id AND x.time_created >= ?
-				AND x.type IN ('user', 'shell'))
-			OR EXISTS(SELECT 1 FROM session_inbox i WHERE i.session_id = s.id AND i.time_created >= ?
-				AND i.type = 'user'))`, own, m.CWD(), since, since)
+	// tail, a model switch and the other inbox kinds are not prompts. Driven from the rows so the
+	// time_created index bounds it, not the size of the store.
+	rows, err := db.Query(`SELECT s.id, s.time_created, s.directory FROM session_v2 s
+		JOIN (SELECT session_id FROM session_message WHERE time_created >= ? AND type IN ('user', 'shell')
+			UNION SELECT session_id FROM session_inbox WHERE time_created >= ? AND type = 'user') x
+		ON x.session_id = s.id
+		WHERE s.parent_id IS NULL OR s.parent_id = ''`, since, since)
 	if err != nil {
 		return false, false
 	}
 	defer rows.Close()
 	// The id recorded for this slot is its own even when an older slot still records it too.
 	recorded := sids.Read(session.UUID(m.Dir, m.Name))
-	others := otherSlotSessions(m.Name)
+	var others map[string]bool // read only when there is a row to judge
 	elsewhere := false
 	for rows.Next() {
-		var id string
+		var id, dir string
 		var created int64
-		if err := rows.Scan(&id, &created); err != nil {
+		if err := rows.Scan(&id, &created, &dir); err != nil {
 			return false, false
 		}
-		if id == recorded || (!others[id] && (id == own || created >= since)) {
+		if id == recorded {
+			return true, true
+		}
+		if others == nil {
+			others = otherSlotSessions(m.Name)
+		}
+		if !others[id] && (id == own || (created >= since && dir == m.CWD())) {
 			return true, true
 		}
 		elsewhere = true

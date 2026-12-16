@@ -39,9 +39,9 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 
 func setPane(t *testing.T, pane *string) {
 	t.Helper()
-	prev := capturePane
-	capturePane = func(string) string { return *pane }
-	t.Cleanup(func() { capturePane = prev })
+	prev := rawCapturePane
+	rawCapturePane = func(string) string { return *pane }
+	t.Cleanup(func() { rawCapturePane = prev })
 }
 
 func storedMsg(t *testing.T, db *sql.DB, ses, id string, created int64) {
@@ -123,6 +123,16 @@ func TestInputSeen(t *testing.T) {
 		{"an older conversation nobody holds", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_old", "", 1400, 6000)
 			storedMsg(t, db, "ses_old", "m", 6000)
+		}, unknown},
+		{"a conversation of another directory, picked in the pane", func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_far", "", 1400, 6000)
+			execStore(t, db, `UPDATE session_v2 SET directory = '/elsewhere' WHERE id = 'ses_far'`)
+			storedMsg(t, db, "ses_far", "m", 6000)
+		}, unknown},
+		{"a conversation opened since in another directory", func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_far", "", 5500, 5500)
+			execStore(t, db, `UPDATE session_v2 SET directory = '/elsewhere' WHERE id = 'ses_far'`)
+			storedMsg(t, db, "ses_far", "m", 5600)
 		}, unknown},
 		{"a subagent's conversation", func(t *testing.T, db *sql.DB) {
 			addStoreSession(t, db, "ses_kid", "ses_own", 5500, 5500)
@@ -253,5 +263,36 @@ func TestPaneRunning(t *testing.T) {
 		if got := paneRunning(pane); got != want {
 			t.Errorf("paneRunning(%q) = %v", pane, got)
 		}
+	}
+}
+
+// The prompt may be taken while the pane is being read, by a turn that is over by then.
+func TestInputSeenReadsTheStoreAfterThePane(t *testing.T) {
+	m, db := deliveryFixture(t)
+	prev := rawCapturePane
+	t.Cleanup(func() { rawCapturePane = prev })
+	rawCapturePane = func(string) string {
+		storedMsg(t, db, "ses_own", "late", 6000)
+		return idlePane
+	}
+	if seen, known := InputSeen(m, "5000"); !seen || !known {
+		t.Fatalf("seen=%v known=%v", seen, known)
+	}
+}
+
+// A tmux that stops answering costs a send probeTimeout, and is not read as an idle pane.
+func TestTurnMarkWithAHungPane(t *testing.T) {
+	m, _ := deliveryFixture(t)
+	prev, prevTimeout := rawCapturePane, probeTimeout
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release); rawCapturePane, probeTimeout = prev, prevTimeout })
+	probeTimeout = 20 * time.Millisecond
+	rawCapturePane = func(string) string { <-release; return idlePane }
+	start := time.Now()
+	if _, ok := TurnMark(m); ok {
+		t.Error("want no mark")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("waited %s", d)
 	}
 }
