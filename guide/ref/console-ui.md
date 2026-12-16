@@ -37,7 +37,7 @@ Each session in the left pane has a status icon at the end of its entry. Hover o
 
 #### Status details
 
-**Not delivered** is the short label in the session list for GitHub Copilot, Cursor, and Antigravity sessions. Resend the input or open the terminal to check the CLI output. The label clears on resend or at the start of the next turn. Background work takes precedence over **Not delivered**, which takes precedence over a pending handoff and the watch count.
+**Not delivered** is the short label in the session list for GitHub Copilot, Cursor, Antigravity, and OpenCode **Terminal (CLI)** sessions. Resend the input or open the terminal to check the CLI output. The label clears on resend or at the start of the next turn. Background work takes precedence over **Not delivered**, which takes precedence over a pending handoff and the watch count.
 
 The watch count comes from the chat watch list and includes timers. It excludes the agent's own PR feedback subscriptions and notices in delivery. It also appears in the session list and on Home cards. Background work and pending handoffs take precedence. An older Agent that does not report a count displays **Ready**. See [managing watches](../user/fleet/pr-feedback.md#manage-watches).
 

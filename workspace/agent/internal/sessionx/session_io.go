@@ -574,6 +574,10 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 			return
 		}
+		if err := confirmSourceSubmit(r.Context(), confirmMeta, workingRev); err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
+			return
+		}
 	}
 	// For the usage-limit auto-resume, the truth source for "resumed" is this point — where
 	// delivery was confirmed — not the scheduled time. Deduplication and matching the

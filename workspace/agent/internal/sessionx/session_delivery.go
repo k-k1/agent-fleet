@@ -423,6 +423,51 @@ func squashSpace(s string) string {
 	}, s)
 }
 
+// sourceConfirmWindow bounds confirmSourceSubmit; a variable so tests shorten it. It is the same
+// wait as claudeSubmitWindow, which the callers' timeouts already allow for.
+var sourceConfirmWindow = 8 * time.Second
+
+// confirmSourceSubmit verifies a confirm send for a kind that judges delivery from its own source
+// and reports turns through a hook (agents.LiveStateTraits.InputSeen without PolledTurnEnd:
+// opencode Terminal). It returns nil when the input is seen, when the hook rewrote the record
+// (a turn started), and whenever it cannot say. Otherwise the record workingRev names goes idle,
+// flagged not delivered, and the error says so. Nothing is retyped: a slow accept would then run
+// the prompt twice.
+func confirmSourceSubmit(ctx context.Context, m session.Meta, workingRev string) error {
+	t := liveStateTraits(m.Kind)
+	if workingRev == "" || t.PolledTurnEnd || t.InputSeen == nil {
+		return nil
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	// No mark: a turn was already running (the prompt is queued behind it), or the record was
+	// rewritten since.
+	mark, ok := status.TurnMarkOf(sid)
+	if !ok {
+		return nil
+	}
+	deadline := time.Now().Add(sourceConfirmWindow)
+	for {
+		if st, ok := status.Read(sid); ok && st.Rev != workingRev {
+			return nil
+		}
+		seen, known := t.InputSeen(m, mark)
+		if seen {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			if !known || !status.PersistInputNotDelivered(sid, workingRev, mark) {
+				return nil
+			}
+			return fmt.Errorf("the prompt did not reach the conversation within %s; check the terminal before sending again", sourceConfirmWindow)
+		}
+		select {
+		case <-ctx.Done():
+			return nil // the caller gave up; the list poll still judges it
+		case <-time.After(deliveryPoll):
+		}
+	}
+}
+
 const (
 	// A cursor Terminal send is watched for cursorSubmitPolls reads, cursorSubmitPoll apart,
 	// after its Enter. cursor takes a prompt it will refuse for about a second (the composer

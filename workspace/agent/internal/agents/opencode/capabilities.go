@@ -93,9 +93,10 @@ func (agentImpl) ManagedLifecycle() agents.ManagedLifecycle {
 func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any { return Status(in.Secrets) }
 
 // LiveStateTraits is agents.LiveStater: opencode's own store (LiveState), since its status plugin
-// is unreliable.
+// is unreliable. Turn ends are the plugin's and the driver's to report (no PolledTurnEnd); the
+// turn mark is only for telling a lost Terminal prompt (delivery.go).
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState}
+	return agents.LiveStateTraits{State: LiveState, TurnMark: TurnMark, InputSeen: InputSeen, InputWindow: inputWindow}
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredExact.

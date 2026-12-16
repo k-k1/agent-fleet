@@ -86,7 +86,8 @@ func captureTurnMark(name string) turnMarkBaseline {
 		return turnMarkBaseline{}
 	}
 	t := liveStateTraits(m.Kind)
-	if !t.PolledTurnEnd || t.TurnMark == nil || t.EndedAfter == nil {
+	// A mark is read by the polled turn end (EndedAfter) or by the delivery check (InputSeen).
+	if t.TurnMark == nil || (t.EndedAfter == nil && t.InputSeen == nil) {
 		return turnMarkBaseline{}
 	}
 	mark, ok := t.TurnMark(m)
@@ -183,20 +184,21 @@ func recordPolledTurnEnd(m session.Meta, state string) {
 // a long running turn does not re-scan its source from the mark on every list poll.
 var seenInputRev sync.Map
 
-// reconcileInputDelivery settles the two ways a hook-less kind's stored state can disagree with
-// whether its input arrived, on POSITIVE evidence from the source (never on elapsed time alone):
+// reconcileInputDelivery settles the two ways the stored state of a kind with InputSeen (the
+// hook-less ones, and opencode Terminal) can disagree with whether its input arrived, on POSITIVE evidence from the source (never on elapsed time alone):
 //
 //   - "working" past the kind's InputWindow with a readable source that has no new user line
 //     after the turn mark: the input was not taken. The record goes idle, flagged, with no turn
 //     end (status.PersistInputNotDelivered).
 //   - flagged idle whose input has appeared since: back to working with the same mark, so the
-//     real end is counted as a normal turn end.
+//     real end is counted as a normal turn end. PolledTurnEnd kinds only: another kind's hook
+//     reports the late turn itself, and a "working" written here would have no end to clear it.
 //
 // A source that cannot say (unreadable, rotated, no mark) changes nothing. A turn whose input is
 // seen is never touched, however long it runs. Both routes call it before they read the state.
 func reconcileInputDelivery(m session.Meta) {
 	t := liveStateTraits(m.Kind)
-	if !t.PolledTurnEnd || t.InputSeen == nil || t.InputWindow <= 0 {
+	if t.InputSeen == nil || t.InputWindow <= 0 {
 		return
 	}
 	sid := session.UUID(m.Dir, m.Name)
@@ -225,7 +227,7 @@ func reconcileInputDelivery(m session.Meta) {
 		default:
 			status.PersistInputNotDelivered(sid, st.Rev, mark)
 		}
-	case st.State == "idle" && st.InputNotDelivered:
+	case st.State == "idle" && st.InputNotDelivered && t.PolledTurnEnd:
 		mark, ok := status.TurnMarkOf(sid)
 		if !ok {
 			return
