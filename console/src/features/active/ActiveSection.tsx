@@ -15,6 +15,7 @@ import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { useQuickLaunch } from "../repos/useQuickLaunch.ts";
+import { usedUpKinds } from "../../agents/launchAccess.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -85,6 +86,7 @@ export const ActiveSection = memo(function ActiveSection() {
   const rail = useRepoRailContext();
   const quickLaunch = useQuickLaunch(rail.access);
   const hasAgents = rail.launchKinds.some((k) => agentOf(k).caps.runsInDir);
+  const usedUp = usedUpKinds(rail.access.kinds);
   const layout = useLayoutStore((s) => s.layout);
   const sPanes = useMemo(() => (paneCount(layout) > 1 ? sessionPanes(layout) : null), [layout]);
   const activeSession = activePane(layout)?.session ?? null;
@@ -160,7 +162,7 @@ export const ActiveSection = memo(function ActiveSection() {
                     )}
                   </button>
                 </h3>
-                {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} quickLaunch={quickLaunch} />}
+                {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
               </div>
               {!isFolded(g) && (
               <div className="act-cards" role="list">

@@ -692,6 +692,57 @@ describe("ActiveSection", () => {
       expect(mainButton().title).toBe("No available agents");
       expect(caretButton().disabled).toBe(true);
     });
+
+    // #6333: nothing can start, but only because a provided route's budget is used up. Two clones
+    // first: the clone menu has to stay open for both parts with no agent to start.
+    it("asks which clone first when the only harness is used up", async () => {
+      rail.launchKinds = [];
+      const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+      const before = rail.access;
+      rail.access = { ...before, kinds: new Map([["claude", { kind: "claude", usableRoutes: [], providedRoutes: [spent] }]]) as never };
+      try {
+        await openCloneMenu("main");
+        await act(async () => cloneItems()[1].click());
+        expect(useLaunchTarget.getState().target).toEqual(second);
+        useLaunchTarget.setState({ target: null });
+        await openCloneMenu("caret");
+        await act(async () => cloneItems()[0].click());
+        expect(kindItems().map((b) => b.getAttribute("aria-disabled"))).toEqual(["true"]);
+      } finally {
+        rail.access = before;
+      }
+    });
+
+    it("keeps both parts when the only harness is used up, and says so in them", async () => {
+      rail.launchKinds = [];
+      const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+      const before = rail.access;
+      rail.access = { ...before, kinds: new Map([["claude", { kind: "claude", usableRoutes: [], providedRoutes: [spent] }]]) as never };
+      try {
+        useReposStore.setState({ repos: [worktree, base] });
+        await render([sess("wt", { repo: worktree.name, worktree: true })]);
+        expect(mainButton().disabled).toBe(false);
+        expect(mainButton().title).toContain("used up this month's budget");
+        expect(caretButton().disabled).toBe(false);
+        await act(async () => caretButton().click());
+        expect(kindItems().map((b) => b.getAttribute("aria-disabled"))).toEqual(["true"]);
+        expect(kindItems()[0].textContent).toContain("budget used up");
+        await act(async () => kindItems()[0].click());
+        expect(quickLaunch).not.toHaveBeenCalled();
+        expect(anyMenu()).toBe(1);
+        // The inactive item is still the menu's to focus, and Escape hands the focus back.
+        expect(document.activeElement).toBe(kindItems()[0]);
+        await act(async () => {
+          document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(anyMenu()).toBe(0);
+        expect(document.activeElement).toBe(caretButton());
+        await act(async () => mainButton().click());
+        expect(useLaunchTarget.getState().target).toEqual(base);
+      } finally {
+        rail.access = before;
+      }
+    });
   });
 
   describe("unattended groups", () => {

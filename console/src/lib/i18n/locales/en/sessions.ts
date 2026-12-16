@@ -582,6 +582,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.provided_none_affordable": "Every model needs more for one call than is left of this month's budget, so no call would be admitted. Choose another route, or wait for the reset.",
   "launch.route_used_up": "The deployment's Bedrock route has used up this month's budget. It resets {reset}.",
   "launch.route_used_up_short": "used up, resets {reset}",
+  "launch.menu_used_up": "budget used up, resets {reset}",
   "launch.provided_kind_used_up": "{agent}: the deployment's Bedrock route has used up this month's budget. It resets {reset}.",
   "launch.copilot_free_model": "Your Copilot plan is Free, which allows Auto only, so a session started with this model will fail with \"Model is not available\". Set the model to \"Default\"; see Troubleshooting › Agents.",
   "launch.field.permissions": "Tool permissions",

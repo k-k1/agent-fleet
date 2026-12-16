@@ -23,9 +23,9 @@ import { Icon } from "../../ui/Icon.tsx";
 import { FieldLabel } from "../../ui/FieldLabel.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
-import { AGENTS, MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
+import { MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
 import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
-import { defaultRouteUsable, emptyRouteOk, exhaustedRoutes, routeUsable, unaffordableMin, type LiveKinds, type ProvidedRouteAccess } from "../../agents/launchAccess.ts";
+import { defaultRouteUsable, emptyRouteOk, exhaustedRoutes, routeUsable, unaffordableMin, usedUpKinds, type LiveKinds, type ProvidedRouteAccess } from "../../agents/launchAccess.ts";
 import { bedrockConnection, bedrockModelOk, regionOk, rememberBedrockModel, rememberedBedrockModel, routeModelFilter, useModelRouteProfiles } from "./bedrockProfiles.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
@@ -1373,24 +1373,22 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           ),
         }
       : null;
+  // A harness whose only way to run was a used-up route is not offered at all; say why, or it
+  // disappears from the dialog with no explanation. The held kind already says so under its route.
+  const goneUsedUp = usedUpKinds(access.kinds).filter(
+    (u) => !kinds.includes(u.kind) && !(u.kind === kind && pickedExhausted && kinds.length),
+  );
   const noAgentsNote = !settling && access.kinds && access.allOff ? (
     <OwnSettingsLine hidden line="launch.all_off_line" onReset={() => access.refresh?.()} />
-  ) : (
+  ) : !settling && access.kinds && !access.noRoute && goneUsedUp.length ? null : (
+    // Above: with a used-up route to name, "authenticate one" would give the wrong reason.
     <div className="muted launch-noagents" data-testid="launch-noagents">
       {tr(settling ? "launch.agents_checking" : !access.kinds ? "launch.policy.policy_unconfirmed" : access.noRoute ? "launch.no_route_line" : "launch.agents_none")}
     </div>
   );
-  // A harness whose only way to run was a used-up route is not offered at all; say why, or it
-  // disappears from the dialog with no explanation.
-  const goneUsedUp = Object.keys(AGENTS).flatMap((id) => {
-    const k = access.kinds?.get(id);
-    // The held kind already says so under its route.
-    if (!k || kinds.includes(id) || k.usableRoutes?.length !== 0 || (id === kind && pickedExhausted && kinds.length)) return [];
-    return exhaustedRoutes(k).slice(0, 1).map((p) => ({ kind: id, p }));
-  });
   const stripBelow = (
     <>
-      {goneUsedUp.map(({ kind: k, p }) => (
+      {goneUsedUp.map(({ kind: k, route: p }) => (
         <span key={k} className="ui-field-hint ui-field-hint--warn launch-used-up-kind">
           {tr("launch.provided_kind_used_up", { agent: kindDisplayName(k), reset: resetAt(p) })}
         </span>

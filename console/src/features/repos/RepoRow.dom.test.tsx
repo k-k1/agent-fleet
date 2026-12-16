@@ -29,6 +29,7 @@ vi.mock("../imagegen/parts/StartStudioModal.tsx", () => ({ StartStudioModal: ({ 
 
 const { RepoRow } = await import("./RepoRow.tsx");
 import { setLocale } from "../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { noteImagegenStatus, _imagegenAvailability } from "../imagegen/available.ts";
 import type { Repo } from "./store.ts";
@@ -135,6 +136,48 @@ describe("RepoRow worktree row", () => {
     expect(itemFor("画像スタジオを始める")).toBeTruthy();
     _imagegenAvailability.reset();
     useWorkspaceStore.setState({ state: "…" });
+  });
+});
+
+// #6333: a member whose only route is a provided one, with its budget used up.
+describe("RepoRow with a harness that is only used up", () => {
+  const reset = "2027-01-01T00:00:00Z";
+  const access = {
+    kinds: new Map([["claude", { kind: "claude", routes: [], usableRoutes: [], providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset, exhausted: true }] }]]),
+    noRoute: false,
+    allOff: false,
+  };
+  const onLaunch = vi.fn();
+  const renderUsedUp = async (kinds: string[]) => {
+    await act(async () => {
+      root!.render(<RepoRow r={WT} kinds={kinds} access={access} onOpen={() => {}} onLaunch={onLaunch} onStartWork={async () => ({ ok: true }) as never} />);
+    });
+  };
+  afterEach(() => {
+    useWorkspaceStore.setState({ state: "…" });
+    onLaunch.mockClear();
+  });
+
+  it("keeps Launch available and says why on it", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    await renderUsedUp(["shell"]);
+    const main = host.querySelector<HTMLButtonElement>(".launch-main")!;
+    expect(main.disabled).toBe(false);
+    expect(main.title).toContain("Claude Code");
+    expect(main.title).toContain(fmtDateTime(new Date(reset)));
+  });
+
+  it("lists the harness in the ▼ menu with its reset time, and launches nothing from it", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    await renderUsedUp(["shell"]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".launch-caret")!.click());
+    const item = document.querySelector<HTMLButtonElement>(".launch-menu .launch-used-up-item")!;
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("Claude");
+    expect(item.textContent).toContain(fmtDateTime(new Date(reset)));
+    await act(async () => item.click());
+    expect(onLaunch).not.toHaveBeenCalled();
+    expect(document.querySelector(".launch-menu")).not.toBeNull();
   });
 });
 

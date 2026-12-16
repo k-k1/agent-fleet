@@ -5,15 +5,20 @@
 import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
-import { kindIcon, kindLabel } from "../../lib/sessionkind.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
+import { kindDisplayName, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
+import type { UsedUpKind } from "../../agents/launchAccess.ts";
 
 type ButtonExtras = Omit<ComponentPropsWithRef<"button">, "className" | "type" | "children">;
 
 export interface LaunchSplitProps {
   running: boolean;
   /** At least one coding agent can be started in a directory: without one the dialog has
-   *  nothing to offer, so the main button stays disabled. */
+   *  nothing to offer, so the main button stays disabled, unless usedUp gives it a reason to show. */
   hasAgents: boolean;
+  /** Agents left out because a provided route's budget is used up: the dialog says when it
+   *  resets, so it stays reachable even with nothing to launch. */
+  usedUp?: UsedUpKind[];
   /** Replaces the main button's disabled state and tooltip when the caller knows a more
    *  specific reason (a missing checkout). */
   unavailable?: string;
@@ -31,10 +36,13 @@ export interface LaunchSplitProps {
   onCaret: () => void;
 }
 
-export function LaunchSplit({ running, hasAgents, unavailable, mainLabel, caretDisabled, mainRef, caretRef, splitRef, mainProps, caretProps, onMain, onCaret }: LaunchSplitProps) {
+export function LaunchSplit({ running, hasAgents, usedUp, unavailable, mainLabel, caretDisabled, mainRef, caretRef, splitRef, mainProps, caretProps, onMain, onCaret }: LaunchSplitProps) {
   const tr = useT();
-  const mainTitle = unavailable ?? (running ? (hasAgents ? tr("repo.launch_title") : tr("repo.no_agents")) : tr("mirror.ws_stopped"));
-  const mainDisabled = !running || !hasAgents || !!unavailable;
+  const usedUpWhy = (usedUp ?? [])
+    .map((u) => tr("launch.provided_kind_used_up", { agent: kindDisplayName(u.kind), reset: fmtDateTime(new Date(u.route.reset)) }))
+    .join("\n");
+  const mainTitle = unavailable ?? (running ? (hasAgents ? tr("repo.launch_title") : usedUpWhy || tr("repo.no_agents")) : tr("mirror.ws_stopped"));
+  const mainDisabled = !running || (!hasAgents && !usedUp?.length) || !!unavailable;
   return (
     <div className="launch-split" ref={splitRef}>
       <button
@@ -69,7 +77,7 @@ export function LaunchSplit({ running, hasAgents, unavailable, mainLabel, caretD
  *  its image studio entry there). `menu`: the items carry role=menuitem themselves, for a parent that is
  *  a role=menu: the roving-focus hook stamps roles only on the items present when the menu opens,
  *  so an item added by a later poll would otherwise have none. */
-export function LaunchKindItems({ kinds, onPick, menu, children }: { kinds: string[]; onPick: (kind: string, split: boolean) => void; menu?: boolean; children?: ReactNode }) {
+export function LaunchKindItems({ kinds, usedUp, onPick, menu, children }: { kinds: string[]; usedUp?: UsedUpKind[]; onPick: (kind: string, split: boolean) => void; menu?: boolean; children?: ReactNode }) {
   const tr = useT();
   return (
     <>
@@ -92,6 +100,23 @@ export function LaunchKindItems({ kinds, onPick, menu, children }: { kinds: stri
           <Icon name={kindIcon(k)} /> {kindLabel(k)}
         </button>
       ))}
+      {/* aria-disabled rather than disabled: the reason stays reachable by keyboard. */}
+      {usedUp?.map((u) => {
+        const reset = fmtDateTime(new Date(u.route.reset));
+        return (
+          <button
+            key={u.kind}
+            type="button"
+            className="ui-menu-item launch-used-up-item"
+            aria-disabled="true"
+            {...(menu ? { role: "menuitem", tabIndex: -1 } : null)}
+            title={tr("launch.provided_kind_used_up", { agent: kindDisplayName(u.kind), reset })}
+          >
+            <Icon name={kindIcon(u.kind)} /> {kindLabel(u.kind)}
+            <span className="launch-used-up-reason">{tr("launch.menu_used_up", { reset })}</span>
+          </button>
+        );
+      })}
       {children && (
         <>
           <div className="ui-menu-sep" role="separator" />

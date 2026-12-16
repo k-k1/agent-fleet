@@ -708,6 +708,16 @@
    split button with placeFixed, so near the rail's foot it slides up on-screen
    instead of dropping below the viewport. */
 
+/* A harness left out of the quick menu because its budget is used up: the item does nothing, but
+   its reason has to be read, so it is muted rather than faded like a disabled one. */
+button.launch-used-up-item[aria-disabled="true"] {
+  opacity: 1;
+  color: var(--muted);
+}
+.launch-used-up-reason {
+  font-size: var(--fs-12);
+}
+
 /* Launch modal bits. */
 
 /* Collapsible sections (LaunchSection) — place / details. While collapsed each is one

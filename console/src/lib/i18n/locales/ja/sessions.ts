@@ -590,6 +590,7 @@ export const sessions = {
   "launch.provided_none_affordable": "どのモデルも、1 回の呼び出しに今月の残り予算より多くの枠が必要なので、呼び出しは受け付けられません。別の経路を選ぶか、リセットを待ってください。",
   "launch.route_used_up": "このデプロイメントの Bedrock 経路は、今月の予算を使い切りました。{reset} にリセットされます。",
   "launch.route_used_up_short": "使い切り、{reset} にリセット",
+  "launch.menu_used_up": "予算を使い切り、{reset} にリセット",
   "launch.provided_kind_used_up": "{agent}：このデプロイメントの Bedrock 経路は、今月の予算を使い切りました。{reset} にリセットされます。",
   "launch.copilot_free_model": "Copilot のプランは Free で、使えるのは Auto のみです。このモデルで起動したセッションは「Model is not available」で失敗します。モデルを「デフォルト」にしてください（トラブルシューティング › エージェント を参照）。",
   "launch.field.permissions": "権限確認",

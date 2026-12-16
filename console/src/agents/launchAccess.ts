@@ -51,6 +51,21 @@ export function exhaustedRoutes(k: LiveKindAccess | undefined): ProvidedRouteAcc
 
 export type LiveKinds = ReadonlyMap<string, LiveKindAccess>;
 
+/** A kind no launch menu offers because nothing of it is usable and a provided route of it is used
+ *  up: whoever leaves it out has to say why, or it just disappears. */
+export interface UsedUpKind {
+  kind: string;
+  route: ProvidedRouteAccess;
+}
+
+export function usedUpKinds(live: LiveKinds | null | undefined): UsedUpKind[] {
+  return Object.keys(AGENTS).flatMap((kind) => {
+    const k = live?.get(kind);
+    if (k?.usableRoutes?.length !== 0) return [];
+    return exhaustedRoutes(k).slice(0, 1).map((route) => ({ kind, route }));
+  });
+}
+
 /** A saved default route (agentLaunchDefaults[kind].route). */
 export interface RouteSel {
   route: string;
