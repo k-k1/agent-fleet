@@ -14,7 +14,7 @@ Register service credentials in their dedicated **⚙ Settings** tabs. Agents in
 
 | Credential type | Location | Details |
 |---|---|---|
-| GitHub and Bitbucket tokens | **⚙ Settings** → "**Git hosting**" | [Connect a Git service](../code/connect-git.md) |
+| GitHub, Bitbucket, GitLab and Gitea / Forgejo tokens | **⚙ Settings** → "**Git hosting**" | [Connect a Git service](../code/connect-git.md) |
 | Agent sign-ins, API keys, and endpoints | **⚙ Settings** → "**Model credentials**" | [Choose an agent](../agents/choose.md) |
 | Jira and Confluence | **⚙ Settings** → "**Issue tracker**" | [Use Jira](../integrations/jira.md) |
 | AWS | An SSO profile in **⚙ Settings** → "**AWS profiles/SSM**" | [Use AWS SSO](../integrations/aws-sso.md) |

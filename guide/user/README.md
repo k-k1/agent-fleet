@@ -50,7 +50,7 @@ Each page covers one task or workflow.
 
 | Page | Covers |
 |---|---|
-| [Connect a Git service](code/connect-git.md) | Connect GitHub or Bitbucket to clone and push private repositories |
+| [Connect a Git service](code/connect-git.md) | Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone and push private repositories |
 | [Clone a repository](code/clone.md) | Bring a repository into the workspace, or start from nothing |
 | [Use the built-in Git](code/internal-git.md) | Keep repositories inside the tenant, with no external service |
 | [Launch a session from a repository](code/launch-from-repo.md) | Launch a session from a repository row and read the row's badges |
