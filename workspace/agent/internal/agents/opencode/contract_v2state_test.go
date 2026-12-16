@@ -32,8 +32,8 @@ const stubSummary = "## Objective\n- o\n\n## Requirements\n- (none)\n\n## Decisi
 
 // stubProvider answers by the last user text: FAIL → 401, RETRY → 500 (retried by opencode),
 // SLOW → a stream that takes ~8 s,
-// TOOL → one shell call first, a compaction request → the template filled in, anything else →
-// "ok". It records every request, so the test can say the stub saw them.
+// TOOL → one shell call first, THINK → reasoning before the answer, SPAWN → one subagent call, a
+// compaction request → the template filled in, anything else → "ok". It records every request, so the test can say the stub saw them.
 type stubProvider struct {
 	mu   sync.Mutex
 	seen int
@@ -112,6 +112,14 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"content": "report", "status": "pending", "priority": "low"}}})
 		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_t", "type": "function",
 			"function": map[string]any{"name": "todowrite", "arguments": string(args)}}}}, nil)
+		send(map[string]any{}, "tool_calls")
+	case strings.Contains(text, "THINK"):
+		send(map[string]any{"role": "assistant", "reasoning_content": "weighing it"}, nil)
+		send(map[string]any{"content": "thought done"}, nil)
+		send(map[string]any{}, "stop")
+	case strings.Contains(text, "SPAWN") && !afterTool:
+		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_s", "type": "function",
+			"function": map[string]any{"name": "subagent", "arguments": `{"agent":"general","description":"do sub","prompt":"child says hi"}`}}}}, nil)
 		send(map[string]any{}, "tool_calls")
 	case strings.Contains(text, "TOOL") && !afterTool:
 		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_1", "type": "function",

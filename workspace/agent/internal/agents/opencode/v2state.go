@@ -2,8 +2,9 @@ package opencode
 
 // Session state on opencode 2, read through the serve API.
 //
-// opencode 2 keeps its data in session_v2 / session_message / session_inbox / session_pending.
-// Reading those ties us to a private schema upstream says not to touch, so every read here goes
+// opencode 2 keeps its data in session_v2 / session_message / session_part / session_inbox /
+// session_pending.
+// Reading those (and session_part) ties us to a private schema upstream says not to touch, so every read here goes
 // through /api/* while a daemon can answer; only a session whose server af cannot reach is read
 // from opencode.db (v2store.go).
 //
