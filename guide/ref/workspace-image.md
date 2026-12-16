@@ -78,7 +78,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [uv](https://github.com/astral-sh/uv) | Python package and tool manager (`uv`, `uvx`) | Latest at image build | [MIT OR Apache-2.0](https://github.com/astral-sh/uv#license) |
 | [npm](https://github.com/npm/cli) | Node.js package manager | `11.21.2` | [Artistic-2.0](https://github.com/npm/cli/blob/v11.21.2/LICENSE) |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | Scan for committed credentials before pushing | `8.30.1` | [MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE) |
-| [rtk](https://github.com/rtk-ai/rtk) | Shorter command output to reduce agent token usage | `1.3.0` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.3.0/LICENSE) |
+| [rtk](https://github.com/rtk-ai/rtk) | Shorter command output to reduce agent token usage | `1.4.0` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.4.0/LICENSE) |
 
 ## Language runtimes
 
