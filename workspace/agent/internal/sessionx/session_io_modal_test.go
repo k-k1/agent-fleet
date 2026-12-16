@@ -253,5 +253,8 @@ func TestPaneModeReaderCoversEveryTerminalKind(t *testing.T) {
 		if _, probes := a.(agents.SendBootProbe); probes != (kind == session.KindOpencode) {
 			t.Errorf("%s: implements agents.SendBootProbe = %v", kind, probes)
 		}
+		if _, installs := a.(agents.PaneInstaller); installs != (kind == session.KindKiro) {
+			t.Errorf("%s: implements agents.PaneInstaller = %v", kind, installs)
+		}
 	}
 }

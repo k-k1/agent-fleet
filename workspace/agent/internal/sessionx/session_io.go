@@ -1253,6 +1253,8 @@ func typeInitialPrompt(name, prompt string) string {
 		return session.InitialPromptFailed
 	}
 	tn := session.TmuxName(name)
+	// Read before any wait, so that a stop during any of them counts (bootWatch.abandoned).
+	stops := stopCount(name)
 	// Wait for tmux + a resolvable pane id (the agent process is up). Cap ~30s to match
 	// the Console's give-up budget, polling on the same cadence.
 	var pane string
@@ -1279,31 +1281,27 @@ func typeInitialPrompt(name, prompt string) string {
 	if metaOK {
 		kind = meta.Kind
 	}
-	ready := false
 	boot := &bootWatch{name: name, pane: pane, kind: kind}
+	boot.launch, _, _ = tmuxx.PaneLaunch(tn)
 	// A shell has no composer to wait for, and PaneMode has no case for it — so the
-	// loop below would spend its full 30 s finding nothing and only then type. A
+	// wait would spend its full 30 s finding nothing and only then type. A
 	// shell also cannot eat the input the way a booting CLI does: bash has a
 	// line-disciplined tty from the moment it execs, and anything typed before the
 	// prompt is drawn is buffered by the terminal driver rather than dropped. So
 	// wait only for the pane, which the caller already did.
-	if kind == session.KindShell {
-		ready = true
-	}
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), initialReadyBudget)
-	defer cancelReady()
-	for !ready && readyCtx.Err() == nil {
-		if boot.composerUp(readyCtx) {
-			ready = true
-			break
+	ready := kind == session.KindShell
+	if !ready {
+		var err error
+		if ready, err = boot.awaitComposer(stops); err != nil {
+			log.Printf("initial prompt NOT typed for %s: %v", name, err)
+			return session.InitialPromptFailed
 		}
-		bootPause(readyCtx, bootPollEvery)
 	}
 	if !ready {
 		time.Sleep(2500 * time.Millisecond) // composer never detected — best-effort send anyway
 	}
-	// Only from here: the waits above can take a minute, and a move must not wait behind a
-	// boot. This runs detached from whatever request started it, so it takes its own lease
+	// Only from here: the waits above can take minutes (a CLI install), and a move must not wait
+	// behind a boot. This runs detached from whatever request started it, so it takes its own lease
 	// rather than borrowing one (ADR 0115 decision 11.1).
 	lease, err := lifegate.Enter(context.Background(), name)
 	if err != nil {
@@ -1321,6 +1319,12 @@ func typeInitialPrompt(name, prompt string) string {
 	// waits above is somebody else's and voids it.
 	status.MarkFirstTurnDelivering(session.UUID(authMeta.Dir, name), "")
 	guard := func() error {
+		if err := boot.abandoned(stops); err != nil {
+			return err
+		}
+		if paneInstalling(kind, pane) {
+			return errStillBooting
+		}
 		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
 		defer cancel()
 		return boot.screenRefusal(look)

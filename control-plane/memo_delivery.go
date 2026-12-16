@@ -1190,6 +1190,11 @@ func sessionHold(s sessionWire, now time.Time) string {
 	case act == activityUnknown:
 		why = store.HeldUnknown
 	}
+	// The launch prompt is not typed yet (a CLI install in the pane takes minutes): the session
+	// reads idle and has done nothing, and closing on it would stop it mid-install.
+	if s.Alive && s.InitialPromptState == "pending" {
+		why = store.HeldMachine
+	}
 	// Started again with the question / plan / permission still unanswered: a person has to
 	// act, until the card is answered, discarded or expired. A machine at work outranks it.
 	if s.Alive && s.CarriedLive != "" && memoHoldRank[why] < memoHoldRank[store.HeldPerson] {

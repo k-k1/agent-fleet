@@ -35,3 +35,11 @@ type SendBootProbe interface {
 type ModalProbe interface {
 	PromptModal(m session.Meta) string
 }
+
+// PaneInstaller is an optional Agent capability for a kind whose Terminal pane program may install
+// or update its CLI before the TUI starts. PaneInstalling reports that the launch in paneID is
+// still at that step, which takes minutes: nothing typed into the pane then reaches the CLI, so a
+// Terminal send is refused while it lasts and a launch prompt waits for it to end.
+type PaneInstaller interface {
+	PaneInstalling(paneID string) bool
+}

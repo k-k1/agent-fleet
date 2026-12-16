@@ -146,6 +146,10 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		if err := injectRefusal(name, origin); err != nil {
 			return err
 		}
+		// The launch is still installing the CLI: the text would be lost and counted as sent.
+		if paneInstalling(meta.Kind, pane) {
+			return errStillBooting
+		}
 		lift = l
 		return nil
 	}
@@ -184,7 +188,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 // caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
 // failure is returned as it is.
 func unwrapRefusal(err error) error {
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting} {
 		if errors.Is(err, r) {
 			return r
 		}
@@ -318,6 +322,9 @@ func injectFailureReason(err error) string {
 	case errors.Is(err, errInjectPromptInBox):
 		return Fb(en, "⚠️ 止めたメッセージが端末の入力欄に残っています。Console の端末で消してから返信し直してください",
 			"⚠️ The stopped message is still in the terminal's input box — clear it in the Console's terminal, then reply again")
+	case errors.Is(err, errStillBooting):
+		return Fb(en, "⚠️ セッションの CLI がまだ起動中です。少し待ってから返信し直してください",
+			"⚠️ The session's CLI is still starting — reply again in a moment")
 	case errors.Is(err, errInjectNotRunning):
 		return Fb(en, "⚠️ セッションが停止しています。開始してから返信してください",
 			"⚠️ The session isn't running — start it, then reply")
