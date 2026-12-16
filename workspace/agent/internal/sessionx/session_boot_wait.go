@@ -9,6 +9,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -106,7 +107,9 @@ func paneInstalling(kind, pane string) bool {
 // gatesOnBoot reports that a send to a Terminal session of kind looks for a boot first.
 func gatesOnBoot(kind string) bool {
 	_, probes := bootProbe(kind)
-	return probes || sendWaitsForComposer(kind)
+	a, _ := RegisteredAgent(kind)
+	_, installs := a.(agents.PaneInstaller)
+	return probes || installs || sendWaitsForComposer(kind)
 }
 
 // bootWatch is one send's looks at the pane its keys go to.
@@ -114,6 +117,10 @@ type bootWatch struct {
 	name, pane, kind string
 	seen             bool // a probe has shown a boot
 	waited           bool // the send paused for it
+	// Set for a launch prompt only: the launch it is for (tmuxx.PaneLaunch), and that an
+	// install was seen in it.
+	launch    string
+	installed bool
 }
 
 // screen reads the pane; false when it could not be read ("" too: a blank pane is a screenful
@@ -172,33 +179,49 @@ func (b *bootWatch) blocker(ctx context.Context) (string, bool) {
 }
 
 var (
-	// errStopWhileInstalling and errInstallTooLong end a launch prompt's wait for an install.
+	// errStopWhileInstalling, errLaunchGone and errInstallTooLong end a launch prompt that had an
+	// install to wait for.
 	errStopWhileInstalling = errors.New("the session was stopped while this prompt waited for its CLI install")
+	errLaunchGone          = errors.New("the launch this prompt waited for has ended")
 	errInstallTooLong      = errors.New("the CLI install did not end in time")
 )
+
+// abandoned is why a launch prompt that sat through an install must not be typed anymore: a stop
+// was delivered since stopsBefore, or its launch is gone. The launch, not the pane id: a halt of
+// the last session ends the tmux server, and the next one hands the same id to another session.
+func (b *bootWatch) abandoned(stopsBefore uint64) error {
+	if !b.installed {
+		return nil
+	}
+	if stopCount(b.name) != stopsBefore {
+		return errStopWhileInstalling
+	}
+	if id, _, ok := tmuxx.PaneLaunch(session.TmuxName(b.name)); !ok || id != b.launch {
+		return errLaunchGone
+	}
+	return nil
+}
 
 // awaitComposer is a launch prompt's wait for the composer of a session just created: ready is
 // false when initialReadyBudget ran out, and the caller then types best-effort. The budget does
 // not run while the pane installs the CLI, and starts again once the install is over, since the
 // TUI has yet to boot. An error means nothing may be typed: the install outlasted
-// initialInstallBudget, or one was seen and a stop was delivered since stopsBefore.
+// initialInstallBudget, or abandoned says so.
 func (b *bootWatch) awaitComposer(stopsBefore uint64) (ready bool, err error) {
 	installDeadline := time.Now().Add(initialInstallBudget)
 	readyBy := time.Now().Add(initialReadyBudget)
-	installed := false
 	for {
-		// A member who pressed stop during minutes of install must not find the task typed after it.
-		if installed && stopCount(b.name) != stopsBefore {
-			return false, errStopWhileInstalling
-		}
 		if paneInstalling(b.kind, b.pane) {
 			if !time.Now().Before(installDeadline) {
 				return false, errInstallTooLong
 			}
-			installed = true
+			b.installed = true
 			bootPause(context.Background(), bootPollEvery)
 			readyBy = time.Now().Add(initialReadyBudget)
 			continue
+		}
+		if err := b.abandoned(stopsBefore); err != nil {
+			return false, err
 		}
 		if !time.Now().Before(readyBy) {
 			return false, nil

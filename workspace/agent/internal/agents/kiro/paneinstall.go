@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"syscall"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
@@ -41,11 +42,12 @@ func HoldPaneInstall(paneID string) (release func()) {
 		f.Close()
 		return release
 	}
-	return func() {
+	// Once: a second call would remove the file a later holder of this pane id has locked.
+	return sync.OnceFunc(func() {
 		// Removed while still locked, so no probe finds an unlocked leftover to clean up.
 		_ = os.Remove(path)
 		_ = f.Close()
-	}
+	})
 }
 
 // PaneInstalling reports that paneID's launch guard is still running. The probe takes a shared

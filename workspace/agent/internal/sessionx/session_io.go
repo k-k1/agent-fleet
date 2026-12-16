@@ -1252,6 +1252,8 @@ func typeInitialPrompt(name, prompt string) string {
 		return session.InitialPromptFailed
 	}
 	tn := session.TmuxName(name)
+	// Read before any wait, so that a stop during any of them counts (bootWatch.abandoned).
+	stops := stopCount(name)
 	// Wait for tmux + a resolvable pane id (the agent process is up). Cap ~30s to match
 	// the Console's give-up budget, polling on the same cadence.
 	var pane string
@@ -1279,6 +1281,7 @@ func typeInitialPrompt(name, prompt string) string {
 		kind = meta.Kind
 	}
 	boot := &bootWatch{name: name, pane: pane, kind: kind}
+	boot.launch, _, _ = tmuxx.PaneLaunch(tn)
 	// A shell has no composer to wait for, and PaneMode has no case for it — so the
 	// wait would spend its full 30 s finding nothing and only then type. A
 	// shell also cannot eat the input the way a booting CLI does: bash has a
@@ -1288,7 +1291,7 @@ func typeInitialPrompt(name, prompt string) string {
 	ready := kind == session.KindShell
 	if !ready {
 		var err error
-		if ready, err = boot.awaitComposer(stopCount(name)); err != nil {
+		if ready, err = boot.awaitComposer(stops); err != nil {
 			log.Printf("initial prompt NOT typed for %s: %v", name, err)
 			return session.InitialPromptFailed
 		}
@@ -1315,6 +1318,9 @@ func typeInitialPrompt(name, prompt string) string {
 	// waits above is somebody else's and voids it.
 	status.MarkFirstTurnDelivering(session.UUID(authMeta.Dir, name), "")
 	guard := func() error {
+		if err := boot.abandoned(stops); err != nil {
+			return err
+		}
 		if paneInstalling(kind, pane) {
 			return errStillBooting
 		}

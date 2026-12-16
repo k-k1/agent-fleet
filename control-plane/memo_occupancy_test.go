@@ -1518,6 +1518,16 @@ func TestSessionHoldPendingInitialPrompt(t *testing.T) {
 	if got := sessionHold(row, now); got != store.HeldMachine {
 		t.Errorf("hold = %q, want %q", got, store.HeldMachine)
 	}
+	// A stopped session's pending prompt holds nothing, and a pending one is not progress: an
+	// overdue run is still retired.
+	if sessionProgress(row) {
+		t.Error("a pending prompt counted as progress")
+	}
+	stopped := row
+	stopped.Alive = false
+	if got := sessionHold(stopped, now); got != "" {
+		t.Errorf("hold of a stopped session = %q, want none", got)
+	}
 	row.InitialPromptState = "delivered"
 	if got := sessionHold(row, now); got != "" {
 		t.Errorf("hold after delivery = %q, want none", got)
