@@ -426,20 +426,18 @@ describe("boardCards: one PR, one entry", () => {
   });
   it.each([
     ["older than the verdict", at(9)],
-    ["in the second before the verdict", "2026-12-01T09:59:59Z"],
+    ["the verdict's own instant", at(10)],
     ["missing", ""],
   ])("keeps ready while the row's tracker update is %s", (_, updatedAt) => {
     const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
     // The row itself was read after the verdict: only the tracker's update time counts.
     expect(laneIn([s], [prRow(PR, { updatedAt }, 11)])).toBe("ready");
   });
-  it.each([
-    ["the verdict's own instant", "2026-12-01T10:00:00Z"],
-    // The tracker's time is cut to the second, so it can be later than a verdict inside that second.
-    ["cut to a second the verdict is inside", "2026-12-01T10:00:00.020Z"],
-  ])("retires ready on an update at %s", (_, observedAt) => {
-    const s = sess("s1", [prLink(PR, {}, { ready: true, observedAt }, 10)]);
-    expect(only([s], [prRow(PR, { updatedAt: at(10) }, 11)]).ready).toBe(false);
+  it("keeps ready on an update cut to the second the verdict is inside", () => {
+    // The update may have come before the read the verdict is from, which then already saw it.
+    const s = sess("s1", [prLink(PR, {}, { ready: true, observedAt: "2026-12-01T10:00:00.800Z" }, 10)]);
+    expect(only([s], [prRow(PR, { updatedAt: at(10) }, 11)]).ready).toBe(true);
+    expect(only([s], [prRow(PR, { updatedAt: "2026-12-01T10:00:01Z" }, 11)]).ready).toBe(false);
   });
   it("retires ready on the latest update any row reports, whichever row was read last", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);

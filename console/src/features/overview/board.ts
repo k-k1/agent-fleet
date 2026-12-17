@@ -220,12 +220,12 @@ function mergePR(e: Entry): BoardPR {
   // re-read moves a ready card back and forth (decision 1). Retiring only takes ready away; it
   // comes back with a newer Agent verdict. Nothing is stored: a disagreement stops counting once
   // the inbox replaces that row, and an update time counts for as long as a row reports it.
-  // Update times arrive in whole seconds (GitHub sends no more, and the Agent cuts the fraction
-  // off the others), so one in the verdict's own second cannot be shown older and retires too.
+  // Update times arrive in whole seconds, cut down. Keep the comparison strict: a cut time is never
+  // later than the real one, so a verdict that already saw an update is never retired by it.
   const updatedAt = lastUpdate(e.rows);
   const retired =
     !!verdict &&
-    ((updatedAt > 0 && updatedAt >= Math.floor(verdict.at / 1000) * 1000) ||
+    (updatedAt > verdict.at ||
       e.rows.some(
         (r) =>
           (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
