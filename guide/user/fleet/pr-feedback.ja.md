@@ -214,8 +214,8 @@ GitHub や Atlassian クラウドで障害が起きたとき、エージェン�
   - **ウォッチの作成と読み取り。** GitHub、Bitbucket Cloud、Jira Cloud で添えます。Jira はサイトが `atlassian.net` の下にあるときだけです。セルフホストの Jira には公開のステータスページがないためです。
   - **`gh` コマンド。** エージェントの `gh` が github.com の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。エラー出力が端末のときと、`gh auth`・`gh codespace`・拡張では足しません。
   - **`bkt` コマンド。** エージェントの `bkt` が bitbucket.org の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。エラー出力が端末のときは足しません。`bkt api` と `bkt pipeline logs`（別のホストが応答した可能性があるため）、`bkt auth`・`bkt project`・`bkt skill`・拡張でも足しません。[自分の `bkt` の設定](../integrations/bitbucket-cli.ja.md#自分の設定で使う)を使っているときも、Data Center のホストかもしれないため足しません。
-  - **`jira` コマンド。** エージェントの `jira` が Jira Cloud のサイト（`atlassian.net` の下）の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。Agent Fleet が jira-cli の代わりに自分で Jira に送るコメント・添付ファイル・説明文でも足します。
-  - **`jira` が足さないとき。** jira-cli が動かすコマンドでは、端末がつながっているとき、変更するコマンドの時間の上限を `AF_JIRA_TIMEOUT=0` で外したとき、自分の `jira` の設定・`JIRA_API_TOKEN`・`JIRA_SERVER` を使うとき（セルフホストの Jira かもしれないため）は足しません。端末なしで動く変更するコマンドのエラー出力は、コマンドが終わったときにまとめて出ます。
+  - **`jira` コマンド。** エージェントの `jira` が Jira Cloud のサイト（`atlassian.net` の下）の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。読み取るだけのコマンドと、Agent Fleet が jira-cli の代わりに自分で Jira に送るコメント・添付ファイル・説明文で足します。
+  - **`jira` が足さないとき。** そのほかの変更するコマンド（課題の移動・担当者の設定・作成など）、出力かエラー出力が端末のとき、自分の `jira` の設定・`JIRA_API_TOKEN`・`JIRA_SERVER` を使うとき（セルフホストの Jira かもしれないため）は足しません。
   - `confluence` コマンドでは足しません。
 
 #### 解決済みインシデント

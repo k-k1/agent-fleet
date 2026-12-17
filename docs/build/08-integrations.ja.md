@@ -436,12 +436,12 @@ Jira は git でなく作業項目インボックス
   だけ存在する（ラッパーはトークンを持つ前に、引き継いだ xtrace と allexport を切る）。`jira version` はヘルパーを呼ばないので、Toolchains の確認でストアのロックは
   取られない。
 - **5xx のヒント**: Jira Cloud のサイト（`watch.JiraCloudHost` の判定で `atlassian.net` の下のホスト）が
-  5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli については、
-  接続を注入してラッパーがもともと捕まえるか時間を区切る実行の stderr を見る。読み取りは最後の試行、書き込みは
-  端末が無く時間の上限がかかるときで、そのとき書き込みの stderr は jira が終わるまで溜めてから出す。数えるのは
-  jira-cli 1.7.0 の `ExitIfError` の形（出力が Jira のエラー本文で始まり、「Received unexpected response
-  '<status>'」とその定型の 1 行で終わる）だけで、Jira のメッセージや jira-cli 自身のエラーに含まれるステータスは
-  数えない。Agent の `jira-comment`・`jira-attachment`・`jira-description` は自分でこの行を足す。
+  5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli では
+  読み取り専用のコマンドだけで、ラッパーが再実行のために捕まえる stderr（最後の試行）を見る。書き込みの
+  stderr はそのまま流れるので付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（出力が Jira の
+  エラー本文で始まり、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の
+  メッセージや jira-cli 自身のエラーに含まれるステータスは数えない。Agent の `jira-comment`・
+  `jira-attachment`・`jira-description` は自分でこの行を足す。
 
 **知っておくべき制限:**
 

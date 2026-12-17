@@ -483,12 +483,12 @@ those variables in for one `exec`:
   Toolchains probe takes no store lock.
 - **5xx hint**: when a Jira Cloud site (a host under `atlassian.net`, as `watch.JiraCloudHost`
   decides) answered a call with a 5xx, one line after the error names the `status` watch (ADR 0133).
-  For jira-cli the wrapper reads the stderr of the runs it already holds or bounds with the
-  connection injected: a read's last attempt, and a write with no terminal and a bound in force,
-  whose stderr is then held until jira exits. Only jira-cli 1.7.0's `ExitIfError` form counts
-  (the output starts with Jira's error body and ends with "Received unexpected response
-  '<status>'" and its fixed line), not a status in Jira's message or in an error of jira-cli's own.
-  The Agent's `jira-comment`, `jira-attachment` and `jira-description` add the line themselves.
+  For jira-cli only the read-only commands get it, from the stderr the wrapper captures for their
+  re-runs (the last attempt). A write's stderr goes straight through and gets none. Only jira-cli
+  1.7.0's `ExitIfError` form counts (the output starts with Jira's error body and ends with
+  "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
+  in an error of jira-cli's own. The Agent's `jira-comment`, `jira-attachment` and
+  `jira-description` add the line themselves.
 
 **Limits worth knowing:**
 

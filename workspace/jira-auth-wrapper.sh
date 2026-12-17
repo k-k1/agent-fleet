@@ -73,11 +73,11 @@
 #     the Agent helpers (30 s). A timed-out read counts as a transport failure and is re-run like
 #     one. A timed-out write is never re-run: it exits 124 and says the change may exist, because
 #     `issue create` is not idempotent and the agent cannot tell the two apart.
-# - When a Jira Cloud site answered a jira-cli call with a 5xx, one line after jira's own error
-#   names the status watch that waits for recovery (ADR 0133; outage_hint below). Only on the runs
-#   that already capture or bound jira (no terminal, a bound in force) with this connection
-#   injected: a read's last attempt, and a write, whose stderr is then held until jira exits. The
-#   Agent's own subcommands (comment, attachment, description) add the same line themselves.
+# - When a Jira Cloud site answered a read-only jira-cli command with a 5xx, one line after jira's
+#   own error names the status watch that waits for recovery (ADR 0133; outage_hint below). Only
+#   the captured read path has the stderr to look at, and only its last attempt counts. A write's
+#   stderr goes straight through and gets none. The Agent's own subcommands (comment, attachment,
+#   description) add the same line themselves.
 # - The token only ever lives in this shell's variables and, at the very end, in the exec'd
 #   jira's environment: never argv, never a file, never printed. xtrace and allexport are
 #   switched off first, and the variables are unset so none inherits an export attribute:
@@ -88,6 +88,7 @@ unset eff key cdir types derived yaml hint basekey soft npos ikey haveproj hasas
 unset sbody stmpl spos spbody ssum injected fpid fsig fout spos3 spos4 nobody brc bin bout
 unset dkey dfile dout derr skip rest lim rc berr bwhat snoinput sweb sskip sbad shelp attach_cmd bdef
 unset cloud h
+cloud="" injected=""
 
 real="${AF_JIRA_REAL:-/usr/local/libexec/jira}"
 
@@ -299,24 +300,17 @@ run_bounded() {
 # and the like in that message; bdef replaces the default bound of 120 s. Signals meant for the wrapper are forwarded: a bash that dies on
 # TERM would leave timeout and jira behind. A timeout or a signal ends the wrapper here.
 run_write() {
-  local lim pid="" rc start sig="" what e="${berr:-}" herr="" jr=""
+  local lim pid="" rc start sig="" what
   lim="$(attempt_limit "${bdef:-120}")"
-  # jira-cli's stderr is held to look for a 5xx in it (outage_hint), on a run with no terminal.
-  if [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && nontty; then
-    jr=1
-    if [ -z "$e" ]; then herr="$(mktemp 2>/dev/null)" && e="$herr"; fi
-  fi
   # Duplicated, not reopened: /dev/stdin cannot be reopened when it is a socket.
   if [ -n "${bin:-}" ]; then exec 3<"$bin"; else exec 3<&0; fi
   if [ -n "${bout:-}" ]; then exec 4>"$bout"; else exec 4>&1; fi
-  if [ -n "$e" ]; then exec 5>"$e"; else exec 5>&2; fi
+  if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
   if ! nontty || [ -z "$lim" ] || ! command -v timeout >/dev/null 2>&1; then
     "$@" <&3 >&4 2>&5 3<&- 4>&- 5>&-; brc=$?
     exec 3<&- 4>&- 5>&-
     [ -z "${bout:-}" ] || cat "$bout"
-    [ -z "$e" ] || cat "$e" >&2
-    [ -z "$jr" ] || outage_hint "$e" "$brc"
-    [ -z "$herr" ] || rm -f "$herr"
+    [ -z "${berr:-}" ] || cat "$berr" >&2
     return 0
   fi
   start=$SECONDS
@@ -329,9 +323,7 @@ run_write() {
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
   trap - INT TERM HUP
   [ -z "${bout:-}" ] || cat "$bout"
-  [ -z "$e" ] || cat "$e" >&2
-  [ -z "$jr" ] || [ -n "$sig" ] || timed_out "$rc" "$start" "$lim" || outage_hint "$e" "$rc"
-  [ -z "$herr" ] || rm -f "$herr"
+  [ -z "${berr:-}" ] || cat "$berr" >&2
   [ -z "$sig" ] || exit "$rc"
   if timed_out "$rc" "$start" "$lim"; then
     case "$sub2" in
@@ -425,9 +417,10 @@ jira_5xx() {
 # outage_hint FILE RC: after a failed jira-cli run whose stderr is in FILE (already relayed), one
 # line naming the status watch when Jira Cloud answered it with a 5xx (ADR 0133). Only for this
 # connection's site under atlassian.net ($cloud): a self-hosted Jira has no public status page.
-# jira-cli sends every call to the injected server (the site, or api.atlassian.com for OAuth),
-# which answers it in place. A hint only: nothing creates the watch. The wording is
-# watch.StatusHint("jira"); a Go test compares the two.
+# jira-cli sends every call to the injected server (the site, or api.atlassian.com for OAuth). Its
+# HTTP client follows a redirect to any host without saying so; Jira Cloud's REST API answers in
+# place, so the status is taken as the site's. A hint only: nothing creates the watch. The wording
+# is watch.StatusHint("jira"); a Go test compares the two.
 outage_hint() {
   local st
   [ -n "$cloud" ] && [ -n "$injected" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0

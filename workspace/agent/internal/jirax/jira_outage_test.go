@@ -113,3 +113,44 @@ func TestJiraHelpersHintStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
 		}
 	}
 }
+
+// Only the final answer counts: a PUT that failed with 503 after its GET answered names the watch,
+// and a 503 that a re-sent attempt turned into a success or a 4xx names none.
+func TestJiraHelpersHintOnlyTheLastAttempt(t *testing.T) {
+	oldWait := jiraRetryBase
+	jiraRetryBase = time.Millisecond
+	t.Cleanup(func() { jiraRetryBase = oldWait })
+	for _, tc := range []struct {
+		name string
+		puts []int // the answers of successive PUTs; the last repeats
+		rc   int
+		hint bool
+	}{
+		{"put 503", []int{503}, 1, true},
+		{"503 then 200", []int{503, 200}, 0, false},
+		{"503 then 404", []int{503, 404}, 1, false},
+		{"404", []int{404}, 1, false},
+	} {
+		var puts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if r.Method == "GET" {
+				io.WriteString(w, `{}`)
+				return
+			}
+			code := tc.puts[min(puts, len(tc.puts)-1)]
+			puts++
+			w.WriteHeader(code)
+			io.WriteString(w, `{"errorMessages":["x"]}`)
+		}))
+		old := CloudAPIBase
+		CloudAPIBase = srv.URL
+		c := &secrets.JiraCreds{AuthKind: "oauth", AccessToken: "at", CloudID: "cid", Site: "https://acme.atlassian.net"}
+		rc, _, errs := runComment(c, "", "issue", "comment", "edit", "T-1", "10", "-b", "hi")
+		CloudAPIBase = old
+		srv.Close()
+		if rc != tc.rc || strings.Contains(errs, "agent-fleet: ") != tc.hint || puts < len(tc.puts) {
+			t.Errorf("%s: rc=%d puts=%d stderr %q, want rc=%d hint=%v", tc.name, rc, puts, errs, tc.rc, tc.hint)
+		}
+	}
+}
