@@ -501,6 +501,10 @@ export function WorkItemDetailModal({
 
   const rel = relTime(view.updatedAt);
   const d = live.detail;
+  // What the headline says about a failed read, and the server's own reason under it. In the panel,
+  // not in a tooltip: a touch screen has no hover. An answer that is only the headline says it once.
+  const liveFailedText = reference ? tr("wi.detail_live_failed_ref", { name: providerName }) : tr("wi.detail_live_failed");
+  const liveReason = live.err.trim() === liveFailedText ? "" : live.err.trim();
 
   const mergeInfoId = useId();
   const [mergeDlg, setMergeDlg] = useState<MergeDialog | null>(null);
@@ -782,7 +786,7 @@ export function WorkItemDetailModal({
             row looks exactly like one showing the live pull request, and the difference is the
             whole point of the live read (§80.24). */}
         {canReadLive(item, reference) && (
-          <p className={"wi-dlive" + (live.err ? " wi-dlive--bad" : "")} role="status" title={live.err || undefined}>
+          <p className={"wi-dlive" + (live.err ? " wi-dlive--bad" : "")} role="status">
             <Icon
               name={reading ? "sync" : live.err ? "warning" : live.stopped ? "debug-pause" : "check"}
               spin={reading}
@@ -791,10 +795,13 @@ export function WorkItemDetailModal({
               {reading
                 ? tr("wi.detail_live_loading")
                 : live.err
-                  ? reference ? tr("wi.detail_live_failed_ref", { name: providerName }) : tr("wi.detail_live_failed")
+                  ? liveFailedText
                   : live.stopped
                     ? reference ? tr("wi.detail_live_stopped_ref", { name: providerName }) : tr("wi.detail_live_stopped")
                     : reference || forge ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
+              {/* The space keeps the two sentences apart when read aloud or copied. */}
+              {!reading && liveReason && " "}
+              {!reading && liveReason && <span className="wi-dlive-why">{liveReason}</span>}
             </span>
             {!reading && (live.err || live.stopped) && (
               <button type="button" className="linklike" onClick={live.retry}>
@@ -1069,7 +1076,7 @@ export function WorkItemDetailModal({
             <span className="wi-dskel wi-dskel-field" />
           </div>
         ) : (
-        <StartSection fold={isPR} title={tr(isPR ? "wi.detail_start_head_pr" : "wi.detail_start_head")}>
+        <StartSection fold={isPR} title={tr(isPR ? (gitlab ? "wi.detail_start_head_mr" : "wi.detail_start_head_pr") : "wi.detail_start_head")}>
           {bases.length === 0 ? (
             <p className="wi-shint">{tr("wi.start_no_repos")}</p>
           ) : (
@@ -1121,7 +1128,7 @@ export function WorkItemDetailModal({
                 {shownWhere === NEW_WORKTREE
                   ? branchUnread
                     ? tr("wi.start_new_worktree_hint_unread", { name: providerName })
-                    : tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
+                    : tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : gitlab ? "wi.start_new_worktree_hint_mr" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
                   : tr("wi.start_existing_hint")}
               </p>
             </>
