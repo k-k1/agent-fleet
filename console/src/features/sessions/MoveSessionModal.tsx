@@ -243,7 +243,7 @@ function MoveForm({
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
-  const { connected, pending: catalogPending, loggedIn, barred, listed } = useMoveGate();
+  const { connected, pending: catalogPending, loggedIn, barred } = useMoveGate();
   // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
   // default to, and could confirm, a kind the policy forbids.
   const offered = useMemo(
@@ -263,7 +263,7 @@ function MoveForm({
   const chosen = useRef(false);
   // A choice of the user's the route policy has since turned against is kept, unconfirmable, rather
   // than swapped for another agent under them: a move stops the source.
-  const heldPick = chosen.current && !!kind && listed(kind) && barred(kind);
+  const heldPick = chosen.current && !!kind && barred(kind);
   useEffect(() => onHeld(heldPick), [heldPick, onHeld]);
   // The source's own kind is offered but never the default: a move to another kind is what the
   // dialog is named for, and a same-kind restart is a choice the user makes.

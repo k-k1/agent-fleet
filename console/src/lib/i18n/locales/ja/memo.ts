@@ -165,6 +165,7 @@ export const memo = {
   "memo.recipe_label": "実行する設定",
   "memo.recipe_default": "カテゴリの設定",
   "memo.recipe_default_with": "カテゴリの設定（{value}）",
+  "memo.q_err_no_agent": "いま {kind} では自動実行できないため、オンにできません。オフのまま保存するか、実行できるエージェントを選んでください。",
   "memo.recipe_model_ph": "空欄: カテゴリの設定",
   "memo.recipe_effort_ph": "空欄: カテゴリの設定",
   "memo.recipe_hint": "空欄の項目はカテゴリの自動実行の設定を使います。別のエージェントを選ぶと、カテゴリのモデルと effort は引き継ぎません。設定が違うメモは別のセッションで実行されます。",

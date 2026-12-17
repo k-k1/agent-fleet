@@ -147,9 +147,13 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     setDraft((d) => ({ ...d, agentKind: replacement }));
   }, [answered, replacement, queue, dirty]);
   // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
-  const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, (k) => namedRoute(k) ?? savedRoute(k)?.route).filter((u) =>
+  const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, namedRoute, (k) => savedRoute(k)?.route).filter((u) =>
     (scheduledKinds as string[]).includes(u.kind),
   );
+  // Every run of a new queue turned on for an agent no run can start would be refused. A used-up
+  // one comes back at its reset. An existing queue stays editable whatever its agent can do now.
+  const cannotRun =
+    !queue && draft.enabled && answered && !allowed.includes(draft.agentKind) && !goneUsedUp.some((u) => u.kind === draft.agentKind);
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,
@@ -172,13 +176,13 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const repoSettings = useQueueSettingsCache((st) => st.repoSettings) && isRepositoryBucket(repo);
 
   const save = async () => {
-    if (blocked || busy || repoBusy || stale) return;
+    if (blocked || busy || repoBusy || stale || cannotRun) return;
     setTried(true);
     if (Object.keys(errors).length > 0) return;
     setBusy(true);
     try {
       const scope = queueScope(); // the answer is applied only if it still belongs to this scope
-      const res = await memoQueuePut(categoryId, draftBody(draft, queue?.route ?? ""));
+      const res = await memoQueuePut(categoryId, draftBody(draft, namedRoute(draft.agentKind) ?? ""));
       if (res?.error) {
         toast(errText(res.error) || t("memo.q_save_failed"), { kind: "warn" });
         return;
@@ -545,6 +549,11 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             <input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={(e) => set("enabled", e.target.checked)} />
             <span>{tr("memo.q_enabled")}</span>
           </FieldLabel>
+          {cannotRun && (
+            <div className="ui-field-hint ui-field-hint--warn" role="alert">
+              {tr("memo.q_err_no_agent", { kind: draft.agentKind })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -557,7 +566,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
         <Button variant="ghost" onClick={onClose} type="button" disabled={repoBusy}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale}>
+        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale || cannotRun}>
           {tr("common.save")}
         </Button>
       </footer>

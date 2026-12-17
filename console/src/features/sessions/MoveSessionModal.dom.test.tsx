@@ -178,6 +178,23 @@ describe("MoveSessionModal: before the move", () => {
     expect(confirmBtn()!.disabled).toBe(false);
   });
 
+  it("keeps a chosen target whose whole row the policy removes", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    const opencode = { kind: "opencode", fixedRoutes: ["opencode-zen"] };
+    const claude = { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] };
+    routes["GET api/agents/kinds"] = { kinds: [claude, opencode], access: { policyConfirmed: true } };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render({ ...src, kind: "codex" }, false);
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    routes["GET api/agents/kinds"] = { kinds: [opencode], access: { policyConfirmed: true } };
+    await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+    await flush();
+    vi.useRealTimers();
+    expect(document.querySelector(".seg-btn--active")).toBeNull();
+    expect(document.querySelector(".move-pick-gone")?.textContent).toContain("Claude Code");
+    expect(confirmBtn()!.disabled).toBe(true);
+  });
+
   it("offers no pick for a chosen-route-only kind while the connections are unread", async () => {
     routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "opencode", eligible: true }] });
     routes["GET api/agents/kinds"] = { kinds: [{ kind: "opencode", routes: ["bedrock"] }], access: { policyConfirmed: true, restricted: true } };

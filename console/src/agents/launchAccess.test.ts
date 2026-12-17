@@ -294,14 +294,23 @@ describe("usedUpRunKinds", () => {
   const row = live({ kind: "claude", usableRoutes: [], providedRoutes: [spent] });
   const named = [{ kind: "claude", route: spent }];
 
+  const none = () => undefined;
+  const provided = () => "bedrock-deployment";
+
   it("names a kind whose run would be on the used-up route", () => {
-    expect(usedUpRunKinds(row, true, () => "bedrock-deployment")).toEqual(named);
-    expect(usedUpRunKinds(row, false, () => undefined)).toEqual(named);
+    expect(usedUpRunKinds(row, true, provided, none)).toEqual(named);
+    expect(usedUpRunKinds(row, true, none, provided)).toEqual(named);
+    expect(usedUpRunKinds(row, false, provided, none)).toEqual(named);
   });
 
   it("names nothing the reset would not bring back under a restriction", () => {
-    expect(usedUpRunKinds(row, true, () => undefined)).toEqual([]);
-    expect(usedUpRunKinds(row, true, () => "anthropic-api")).toEqual([]);
+    expect(usedUpRunKinds(row, true, none, none)).toEqual([]);
+    expect(usedUpRunKinds(row, true, () => "anthropic-api", provided)).toEqual([]);
+  });
+
+  it("does not count a saved default without a restriction, where no create is filled in from it", () => {
+    expect(usedUpRunKinds(row, false, none, provided)).toEqual([]);
+    expect(usedUpRunKinds(row, false, none, none)).toEqual([]);
   });
 });
 

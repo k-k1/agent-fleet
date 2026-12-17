@@ -1344,7 +1344,11 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       onCancelEdit={cancelEdit}
                       onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
                       isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
-                      recipeAgent={isQueue && (m.state === "held" || m.state === "pending") ? (queue?.agentKind ?? "") : undefined}
+                      recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
+                      recipeAgentOf={(category) => {
+                        const target = cats.find((c) => c.repo === m.repo && c.name === category);
+                        return (target && queueByCat.get(target.id)?.agentKind) || "";
+                      }}
                       recipeRouteOf={(category, kind) => {
                         // The note's own route outranks any queue's, whatever agent is picked; a
                         // queue's applies to its own agent only, and a moved note takes the new one's.
@@ -2032,9 +2036,10 @@ interface MemoRowProps {
   /** after is the notes it waits for when the member changed them, absent otherwise. */
   /** after and startAfter are sent only when the member changed them (absent keeps them). */
   onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
-  /** The category's own agent when the note may carry a run recipe of its own (a held or waiting note
-   *  of an auto-run category; "" when its settings are not read); absent elsewhere. */
-  recipeAgent?: string;
+  /** The note may carry a run recipe of its own: a held or waiting note of an auto-run category. */
+  recipeEditable?: boolean;
+  /** The agent of the typed category's settings, "" when it has none. */
+  recipeAgentOf?: (category: string) => string;
   /** The route a run would carry on kind, were the note saved under category. */
   recipeRouteOf?: (category: string, kind: string) => string | undefined;
   /** Whether a category name (as typed in the edit) is an auto-run category of this note's repo. */
@@ -2152,7 +2157,7 @@ function MemoRow(props: MemoRowProps) {
     // Only the recipe fields the member changed, so a text edit never rewrites them.
     // A move out of every auto-run category drops the recipe at the Control Plane, and a recipe sent
     // there would be refused, so it is not sent.
-    const recipeChange = props.recipeAgent === undefined || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
+    const recipeChange = !props.recipeEditable || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
     const gen = d.gen;
     savingGen.current = gen;
     props.onDraft({ saving: true, refusal: null }, gen);
@@ -2250,8 +2255,8 @@ function MemoRow(props: MemoRowProps) {
               {tr("common.cancel")}
             </Button>
           </div>
-          {props.recipeAgent !== undefined && (
-            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgent} dropped={!recipeApplies} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
+          {props.recipeEditable && (
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
           )}
           {afterOptions && (
             <fieldset className="memo-edit-after">
