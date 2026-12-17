@@ -470,7 +470,6 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, errScheduleEditStale)
 		return
 	}
-	oldReuseTarget, oldSessionMode := sch.ReuseTarget, sch.SessionMode
 	before := sch
 	specChanged, aerr := p.apply(&sch)
 	if aerr != nil {
@@ -484,11 +483,6 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		before.SpecKind == sch.SpecKind && before.Spec == sch.Spec && before.TZ == sch.TZ {
 		specChanged = false
 	}
-	// Re-pin (P6): an edited reuse_target / session_mode must actually take effect.
-	// The adopted-session ledger otherwise keeps pointing at the old session for as
-	// long as it lives, and fires never move to the new target.
-	reuseChanged := (p.ReuseTarget != nil && sch.ReuseTarget != oldReuseTarget) ||
-		(p.SessionMode != nil && sch.SessionMode != oldSessionMode)
 	if aerr := validateScheduleFields(sch); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -538,7 +532,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
 		if errors.Is(err, store.ErrScheduleChanged) {
 			// The same refusal covers two cases the member answers differently. With the generation
-			// unmoved only the booking changed (a fire was recorded, a run-now was pressed): what they
+			// unmoved only the booking changed (errScheduleEditRaced): what they
 			// saw is still the schedule, and the same edit can be sent again.
 			if cur, ok, gerr := a.store.GetSchedule(r.Context(), id); gerr == nil && ok && cur.Generation == before.Generation {
 				writeAPIErr(w, errScheduleEditRaced)
@@ -559,11 +553,8 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		sch.GateFiredFingerprint, sch.GateFiredAt, sch.GateWindowStart, sch.GateWindowCount = "", "", "", 0
 		sch.GateLastEvalAt, sch.GateLastVerdict = "", ""
 	}
-	if reuseChanged {
-		if err := a.store.SetScheduleReuse(r.Context(), sch.ID, "", "", 0, sch.UpdatedAt); err != nil {
-			writeAPIErr(w, internalErr(err))
-			return
-		}
+	// UpdateSchedule emptied the stored ledger on the same condition; the answer shows the row as it is.
+	if sch.ReuseTarget != before.ReuseTarget || sch.SessionMode != before.SessionMode {
 		sch.ReuseSession, sch.ReuseStartedAt, sch.ReuseRunCount = "", "", 0
 	}
 	d := scheduleToDTO(sch)
@@ -576,9 +567,10 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 // errScheduleEditStale refuses an edit made from a version of the schedule that is no longer current.
 var errScheduleEditStale = &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request since it was read; read it again and retry"}
 
-// errScheduleEditRaced refuses an edit whose write met a run of the same version of the schedule:
-// nothing was written and sending it again is safe.
-var errScheduleEditRaced = &apiError{http.StatusConflict, "schedule_run_raced", "the schedule ran, or a run was requested, while the edit was being saved; nothing was changed, send the edit again"}
+// errScheduleEditRaced refuses an edit whose write met a change of the booking on the same version of
+// the schedule: a run was recorded or requested, or a gate check moved the next run without one.
+// Nothing was written and sending it again is safe.
+var errScheduleEditRaced = &apiError{http.StatusConflict, "schedule_run_raced", "the schedule's next run changed while the edit was being saved; nothing was changed, send the edit again"}
 
 // errScheduleGenerationRequired has a code of its own because a Console loaded before the field
 // existed shows the message of a code it does not know, and its own words for bad_request.
