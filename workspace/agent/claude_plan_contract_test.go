@@ -168,7 +168,11 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		}
 		up := time.Now()
 		for ; time.Since(up) < 10*time.Second; time.Sleep(100 * time.Millisecond) {
-			if id = claude.ReadPlanCall(claude.TranscriptLines(sid), "").Latest; id != "" {
+			var c claude.PlanCall
+			for _, ln := range claude.TranscriptLines(sid) {
+				c.Add(ln)
+			}
+			if id = c.Latest; id != "" {
 				if open, _ := claude.PlanCallState(sid, id); open {
 					t.Logf("the %s plan's call %s reads as open %s after its dialog was seen", which, id, time.Since(up))
 					return id

@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -1290,58 +1291,56 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 	return time.Time{}, time.Time{}, false
 }
 
-// PlanCall is what a conversation shows of one ExitPlanMode call.
+// PlanCall is what a conversation shows of the ExitPlanMode call ID. Add takes its lines in order.
+//
+// While a plan's dialog is up claude adds neither another plan nor a prompt to the conversation, so
+// either one after the call closes it: a claude that ended with the dialog open never wrote a result.
 type PlanCall struct {
+	ID     string
 	Latest string // the id of the last such call, "" without one
-	Closed bool   // the call asked about has a result, or the conversation went on after it
+	Closed bool   // the call has a result, or the conversation went on after it
+	seen   bool
 }
 
-// ReadPlanCall looks for the call id. While a plan's dialog is up claude adds neither another plan
-// nor a prompt to the conversation, so either one after the call closes it: a claude that ended with
-// the dialog open never wrote a result.
-func ReadPlanCall(lines [][]byte, id string) (c PlanCall) {
-	seen := false
-	for _, ln := range lines {
-		if !bytes.Contains(ln, []byte(`"user"`)) && !bytes.Contains(ln, []byte(`"ExitPlanMode"`)) {
-			continue
-		}
-		var ev struct {
-			Type        string `json:"type"`
-			IsSidechain bool   `json:"isSidechain"`
-			Message     struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
-			continue
-		}
-		var blocks []struct {
-			Type      string `json:"type"`
-			Name      string `json:"name"`
-			ID        string `json:"id"`
-			ToolUseID string `json:"tool_use_id"`
-		}
-		if ev.Type == "user" && ev.Message.Content[0] == '"' {
-			c.Closed = c.Closed || seen
-			continue
-		}
-		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			switch {
-			case ev.Type == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
-				c.Latest = b.ID
-				c.Closed = c.Closed || seen && b.ID != id
-				seen = seen || b.ID == id
-			case ev.Type == "user" && b.Type == "tool_result":
-				c.Closed = c.Closed || b.ToolUseID == id
-			case ev.Type == "user":
-				c.Closed = c.Closed || seen
-			}
+func (c *PlanCall) Add(ln []byte) {
+	if !bytes.Contains(ln, []byte(`"user"`)) && !bytes.Contains(ln, []byte(`"ExitPlanMode"`)) {
+		return
+	}
+	var ev struct {
+		Type        string `json:"type"`
+		IsSidechain bool   `json:"isSidechain"`
+		Message     struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
+		return
+	}
+	if ev.Type == "user" && ev.Message.Content[0] == '"' {
+		c.Closed = c.Closed || c.seen
+		return
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		Name      string `json:"name"`
+		ID        string `json:"id"`
+		ToolUseID string `json:"tool_use_id"`
+	}
+	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		switch {
+		case ev.Type == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
+			c.Latest = b.ID
+			c.Closed = c.Closed || c.seen && b.ID != c.ID
+			c.seen = c.seen || b.ID == c.ID
+		case ev.Type == "user" && b.Type == "tool_result":
+			c.Closed = c.Closed || b.ToolUseID == c.ID
+		case ev.Type == "user":
+			c.Closed = c.Closed || c.seen
 		}
 	}
-	return c
 }
 
 // PlanCallState reads what the session's files prove of the ExitPlanMode call id: closed, when any
@@ -1354,20 +1353,57 @@ func PlanCallState(sid, id string) (open, closed bool) {
 	paths, whole := everyJSONL(sid)
 	live, latest := false, ""
 	for _, p := range paths {
-		lines, err := readJSONLLinesErr(p, true)
-		if err != nil {
-			whole = false
-			lines = readJSONLLines(p) // what it does hold still counts
-		}
-		c := ReadPlanCall(lines, id)
+		c := PlanCall{ID: id}
+		conversation, read := c.addFile(p)
 		if c.Closed {
 			return false, true
 		}
-		if !live && HasConversation(lines) {
+		whole = whole && read
+		if !live && conversation {
 			live, latest = true, c.Latest
 		}
 	}
 	return whole && latest == id, false
+}
+
+// What PlanCallState reads of one file, and of one line in it, which is held in memory. The read goes
+// on after its caller gave up on it, so it must not be able to exhaust the Agent's memory.
+var (
+	planCallFileMax int64 = 1 << 30
+	planCallLineMax       = 32 << 20
+)
+
+// addFile adds the file's lines one at a time. whole=false: not all of it was read, or a record in it
+// is broken or unfinished.
+func (c *PlanCall) addFile(p string) (conversation, whole bool) {
+	f, err := os.Open(p)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+	limited := &io.LimitedReader{R: f, N: planCallFileMax}
+	r := bufio.NewReaderSize(limited, 64<<10)
+	whole = true
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > planCallLineMax {
+			return conversation, false
+		}
+		line = append(line, part...)
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case err != nil: // the end, inside a line unless nothing is left of one
+			return conversation, whole && errors.Is(err, io.EOF) && len(line) == 0 && limited.N > 0
+		}
+		if len(bytes.TrimSpace(line)) > 0 {
+			whole = whole && json.Valid(line)
+			conversation = conversation || HasConversation([][]byte{line})
+			c.Add(line)
+		}
+		line = line[:0]
+	}
 }
 
 // everyJSONL lists the session's transcripts in every project directory, newest first, under its own

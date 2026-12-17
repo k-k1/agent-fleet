@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +111,45 @@ func TestPlanCallStateLooksInEveryProject(t *testing.T) {
 	write("-elsewhere", `{"type":"summary"}`+"\n")
 	if open, closed := PlanCallState(sid, "A"); !open || closed {
 		t.Errorf("without the answer: open %v, closed %v", open, closed)
+	}
+}
+
+// A file or a line past the limit is not held in memory, and proves nothing it might have shown.
+func TestPlanCallStateLimits(t *testing.T) {
+	const (
+		call   = `{"type":"user","message":{"content":"plan it"}}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode","input":{}}]}}` + "\n"
+		result = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}` + "\n"
+	)
+	long := `{"type":"system","text":"` + strings.Repeat("x", 200<<10) + `"}` + "\n" // longer than the read buffer
+	oldFile, oldLine := planCallFileMax, planCallLineMax
+	t.Cleanup(func() { planCallFileMax, planCallLineMax = oldFile, oldLine })
+	for name, c := range map[string]struct {
+		body         string
+		file         int64
+		line         int
+		open, closed bool
+	}{
+		"within both":            {long + call, oldFile, oldLine, true, false},
+		"a long line":            {long + call, oldFile, 100 << 10, false, false},
+		"a long line after it":   {call + long, oldFile, 100 << 10, false, false},
+		"closed before the line": {call + result + long, oldFile, 100 << 10, false, true},
+		"a long file":            {call + long, 100 << 10, oldLine, false, false},
+		"cut between two lines":  {call + result, int64(len(call)), oldLine, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			planCallFileMax, planCallLineMax = c.file, c.line
+			cfg := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+			p := filepath.Join(cfg, "projects", "p", "sid.jsonl")
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if open, closed := PlanCallState("sid", "A"); open != c.open || closed != c.closed {
+				t.Errorf("open %v, closed %v", open, closed)
+			}
+		})
 	}
 }

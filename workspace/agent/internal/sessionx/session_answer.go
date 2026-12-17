@@ -240,6 +240,10 @@ var (
 type planKeyState struct {
 	status.PlanKeys
 	loaded bool // the record on disk is in it; until then only Console can be set
+
+	// unnamedAt is when a key last went out with no pending plan on file in a state that allows for
+	// one. It counts for a plan captured before it, whose file was missing then.
+	unnamedAt time.Time
 }
 
 // planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
@@ -330,7 +334,7 @@ func setPlanKeys(ctx context.Context, sid string, change func(*status.PlanKeys))
 }
 
 // claimChatPlanKey reserves the presentation id for one chat key. When it fails, sent tells whether a
-// chat key is why; otherwise the Console typed one, or the reservation could not be stored in time.
+// chat key is why; otherwise the Console typed one, or may have, or the reservation could not be stored in time.
 // The caller keeps every other key for the session out meanwhile.
 func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
 	k, known := loadPlanKeys(ctx, sid)
@@ -338,14 +342,22 @@ func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
 		return false, known && samePlan(k.Chat, id)
 	}
 	k.Chat = id
-	err, ok := planIO(ctx, sid, func() error { return status.WritePlanKeys(sid, k) })
+	planKeysMu.Lock()
+	unnamedAt := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	err, ok := planIO(ctx, sid, func() error {
+		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
+			return errors.New("a key from elsewhere may have gone to this plan")
+		}
+		return status.WritePlanKeys(sid, k)
+	})
 	if !ok || err != nil {
-		log.Printf("chat plan button: %s: the key could not be recorded, so none is sent (in time: %v): %v", sid, ok, err)
+		log.Printf("chat plan button: %s: no key is sent, because none could be reserved (in time: %v): %v", sid, ok, err)
 		return false, false
 	}
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
-	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true}
+	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamedAt}
 	return true, false
 }
 
@@ -363,6 +375,15 @@ func notePlanKey(ctx context.Context, sid, id string) {
 	if k, known := loadPlanKeys(ctx, sid); id != "" && (!known || k.Console != id) {
 		setPlanKeys(ctx, sid, func(k *status.PlanKeys) { k.Console = id })
 	}
+}
+
+// noteUnnamedPlanKey records a key typed while a plan may have waited whose pending record is missing.
+func noteUnnamedPlanKey(sid string) {
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	s := planKeys[sid]
+	s.unnamedAt = time.Now()
+	planKeys[sid] = s
 }
 
 // planCallState is claude.PlanCallState for a presentation id, with neither known once ctx is done.
@@ -440,7 +461,10 @@ func noteWaitingPlanKey(meta session.Meta, elsewhere func() bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
 	defer cancel()
 	sid := session.UUID(meta.Dir, meta.Name)
-	if id, _ := waitingPlan(ctx, sid); id != "" && !elsewhere() {
+	switch id, may := waitingPlan(ctx, sid); {
+	case may && id == "":
+		noteUnnamedPlanKey(sid) // not asking elsewhere: nearly always there is no plan
+	case may && !elsewhere():
 		notePlanKey(ctx, sid, id)
 	}
 }

@@ -742,9 +742,6 @@ func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
 
 			sid, button, tok = overwrittenPlan(t, "permission")
 			sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
-			if c.missing && name != "state, missing" {
-				return // nothing names the plan then, and the chat refuses a click for none
-			}
 			mend = breakRecord(sid)
 			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
 				t.Fatalf("the Console without a chat key: %d %s, keys %q", rec.Code, rec.Body, sent())
