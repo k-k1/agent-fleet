@@ -144,6 +144,8 @@ The view includes running sessions and sessions that stopped within the last 24 
 
 Running memo auto-run and scheduled executions appear at the bottom of **Active** and in **Auto-run** and **Schedules**, respectively. The groups start collapsed.
 
+When the queue list loads or changes, a run can move between **Other runs** and its queue's heading. If the run was under an expanded heading, the heading it moves to expands too, unless you had collapsed that one yourself.
+
 - Memo runs are grouped by `repository / category`, or category alone for a queue with no repository, as in **Auto-run**. Within a repository, groups follow category order. Review and support sessions share their parent run's heading.
 - **Other runs** groups runs without a known queue, such as older runs with no recorded category or runs from a deleted queue. This heading has no repository name.
 - Scheduled runs appear under **Schedules**. For a schedule with **Also show in the Sessions view** enabled, its runs still appear in the **Schedules** view. Their Git worktree sessions appear once under the regular headings and are omitted from the **Schedules** group in **Active**.

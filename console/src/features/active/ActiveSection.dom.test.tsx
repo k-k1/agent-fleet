@@ -746,6 +746,7 @@ describe("ActiveSection", () => {
   });
 
   describe("unattended groups", () => {
+    const storedFoldedKeys = () => JSON.parse(readFoldValue(ACTIVE_GROUPS_FOLDED_KEY) || "[]") as string[];
     const headBtn = (key: string) => host.querySelector<HTMLButtonElement>(`[data-active-group="${key}"] .act-gfold`)!;
     const list = [
       sess("home"),
@@ -796,10 +797,112 @@ describe("ActiveSection", () => {
       await act(async () => headBtn("u:autorun:a").click());
       expect(cards()).toEqual(["run-a"]);
       expect(JSON.parse(readFoldValue(ACTIVE_GROUPS_OPENED_KEY) || "[]")).toEqual(["u:autorun:a"]);
-      // Its queue settings vanish: the run folds into the one "Other runs" group.
+      // Its queue settings vanish: the run moves to the one "Other runs" group, which opens for it.
       await act(async () => cache.applyRemoved(queueScope(), "a"));
       expect(heads()).toEqual(["app / Builds", "Other runs"]);
-      expect(cards()).toEqual([]);
+      expect(cards()).toEqual(["run-a"]);
+      expect(headBtn("u:autorun:b").getAttribute("aria-expanded")).toBe("false");
+    });
+
+    describe("a queue list that re-files the runs", () => {
+      const opened = () => JSON.parse(readFoldValue(ACTIVE_GROUPS_OPENED_KEY) || "[]") as string[];
+      const publish = (...ids: string[]) =>
+        act(async () => {
+          const cache = useQueueSettingsCache.getState();
+          cache.publish(queueScope(), cache.begin(), readMemoQueues({
+            queues: ids.map((id, i) => ({ categoryId: id, category: "Queue " + id, repo: "app", categoryPosition: i })),
+          })!);
+        });
+      const press = (key: string) => act(async () => headBtn(key).click());
+      const expanded = (key: string) => headBtn(key).getAttribute("aria-expanded");
+      const runs = [
+        sess("run-a", { origin: "queue", queueCategoryId: "a" }),
+        sess("run-b", { origin: "queue", queueCategoryId: "b" }),
+        sess("run-c", { origin: "queue", queueCategoryId: "c" }),
+      ];
+
+      it("opens every queue heading a run on screen moves into when the list arrives, and remembers it", async () => {
+        await render(runs.slice(0, 2));
+        await press("u:autorun");
+        expect(cards()).toEqual(["run-a", "run-b"]);
+        await publish("a", "b");
+        expect(cards()).toEqual(["run-a", "run-b"]);
+        expect(opened()).toEqual(["u:autorun", "u:autorun:a", "u:autorun:b"]);
+      });
+
+      it("leaves a heading the member folded folded, and opens the one never touched", async () => {
+        await publish("a", "b");
+        await render(runs.slice(0, 2));
+        await press("u:autorun:a");
+        await press("u:autorun:a");
+        expect(storedFoldedKeys()).toEqual(["u:autorun:a"]);
+        // The settings go: both runs are under "Other runs", which the member opens.
+        await publish();
+        await press("u:autorun");
+        expect(cards()).toEqual(["run-a", "run-b"]);
+        await publish("a", "b");
+        expect(expanded("u:autorun:a")).toBe("false");
+        expect(expanded("u:autorun:b")).toBe("true");
+        expect(cards()).toEqual(["run-b"]);
+        // Opening it again forgets the fold.
+        await press("u:autorun:a");
+        expect(storedFoldedKeys()).toEqual([]);
+        expect(cards()).toEqual(["run-a", "run-b"]);
+      });
+
+      it("honors a folded Other runs when a run goes back into it", async () => {
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await press("u:autorun");
+        await publish("a");
+        await press("u:autorun:a");
+        await publish();
+        expect(expanded("u:autorun")).toBe("false");
+        expect(cards()).toEqual([]);
+      });
+
+      it("opens nothing for runs nobody had on screen", async () => {
+        await render(runs);
+        await publish("a", "b", "c");
+        expect(cards()).toEqual([]);
+        expect(opened()).toEqual([]);
+        // A run arriving after the list did has moved from nowhere.
+        await render([...runs, sess("run-d", { origin: "queue", queueCategoryId: "d" })]);
+        await publish("a", "b", "c", "d");
+        expect(opened()).toEqual([]);
+      });
+
+      it("does not carry a run on screen across a tenant switch", async () => {
+        // The other tenant has "Other runs" open too, so the previous tenant's rows show under it.
+        setFoldScope({ tenant: "t2" });
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun"]));
+        setFoldScope({ tenant: "t1" });
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await act(async () => setFoldScope({ tenant: "t2" }));
+        expect(cards()).toEqual(["run-a"]);
+        // The new list and the new queue list in one commit: the same name was never on screen here.
+        await act(async () => {
+          useSessionsStore.setState({ sessions: [...runs.slice(0, 1)], owner: foldScopeKey() });
+          const cache = useQueueSettingsCache.getState();
+          cache.publish(queueScope(), cache.begin(), readMemoQueues({ queues: [{ categoryId: "a", category: "Queue a", repo: "app" }] })!);
+        });
+        expect(expanded("u:autorun:a")).toBe("false");
+        expect(opened()).toEqual(["u:autorun"]);
+      });
+
+      it("writes nothing while the rows on screen are still the previous tenant's", async () => {
+        await publish("a");
+        await render(runs.slice(0, 1));
+        await press("u:autorun:a");
+        // The switch drops the queue list too, so the old rows move to "Other runs" at once.
+        await act(async () => {
+          setFoldScope({ tenant: "t2" });
+          useQueueSettingsCache.getState().reset();
+        });
+        expect(heads()).toEqual(["Other runs"]);
+        expect(opened()).toEqual([]);
+      });
     });
 
     it("Schedules folds, opens and is stored like Auto-run, and a shown schedule worktree child is listed once", async () => {
