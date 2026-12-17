@@ -84,20 +84,22 @@ func SavePastedImageTo(w http.ResponseWriter, r *http.Request, dir string) {
 	savePastedImage(w, r, dir, nil, nil)
 }
 
-// SavePastedImageStored is SavePastedImageTo that also calls stored with the file's name once it
-// is in dir, before the answer is written: what must be true of the file by the time its client
-// can name it goes there.
-func SavePastedImageStored(w http.ResponseWriter, r *http.Request, dir string, stored func(name string)) {
-	savePastedImage(w, r, dir, nil, stored)
+// SavePastedImageVia is SavePastedImageTo with the caller's own last step: publish moves the
+// received temp file to dest, and with it does what must be true of the file from the moment it
+// has its name. An error must leave no dest behind; the upload then fails.
+func SavePastedImageVia(w http.ResponseWriter, r *http.Request, dir string, publish func(tmp, dest string) error) {
+	savePastedImage(w, r, dir, nil, publish)
 }
 
 // savePastedImage is SavePastedImageTo with a step before the file is published: afterSave reads
 // the bytes just received (the same open file, never a path opened again, so the copy is exactly
 // what was stored) with the client's file name, and the path it answers goes into the 201 answer
 // as spaceCopy. An error stores nothing and answers 500 space_copy_failed, so an upload is never
-// reported as taken when the step it promised did not happen. stored (nil for none) is
-// SavePastedImageStored's.
-func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSave func(content io.Reader, origName string) (string, error), stored func(name string)) {
+// reported as taken when the step it promised did not happen. publish nil is a plain rename.
+func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSave func(content io.Reader, origName string) (string, error), publish func(tmp, dest string) error) {
+	if publish == nil {
+		publish = renameFn
+	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_form", "expected multipart/form-data")
@@ -156,16 +158,13 @@ func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSa
 		}
 		fname := fmt.Sprintf("paste-%d%s", time.Now().UnixNano(), suffix)
 		dest := filepath.Join(dir, fname)
-		if err := renameFn(tmp.Name(), dest); err != nil {
+		if err := publish(tmp.Name(), dest); err != nil {
 			_ = os.Remove(tmp.Name())
 			if spaceCopy != "" {
 				_ = os.Remove(spaceCopy) // an upload that failed leaves no copy behind
 			}
 			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
 			return
-		}
-		if stored != nil {
-			stored(fname)
 		}
 		out := map[string]any{"path": dest, "name": fname}
 		if spaceCopy != "" {

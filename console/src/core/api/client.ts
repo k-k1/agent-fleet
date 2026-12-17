@@ -1491,12 +1491,13 @@ export const memoImageGC = (keep: string[]): Promise<Response> =>
 
 // Renew, or with `release` drop, the holds an unsent draft has on its uploaded images. A held
 // image survives a sweep asked for by any tab or device until it is released or the hold
-// expires unrenewed (memoImageHoldTTL in the agent). keepalive: a release is sent while the
-// page goes away.
-export const memoImageHold = (names: string[], release = false): Promise<Response> =>
+// expires unrenewed (memoImageHoldTTL in the agent). Renewing one that is not held does
+// nothing. `tenant` is the one the images were uploaded to, which a draft can outlive.
+// keepalive: a release is sent while the page goes away.
+export const memoImageHold = (names: string[], tenant: string, release = false): Promise<Response> =>
   raw("api/memos/images/hold", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(tenant ? { "X-AF-Tenant": tenant } : {}) },
     body: JSON.stringify({ names, release }),
     keepalive: true,
   });

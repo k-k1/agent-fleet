@@ -53,7 +53,7 @@ import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
 import type { Memo, MemoAfterItem, MemoCategory, MemoAttachment } from "../../types/memo.ts";
-import { errText } from "../../core/api/client.ts";
+import { errText, getTenant } from "../../core/api/client.ts";
 import { MemoQueueSettingsModal } from "./MemoQueueSettingsModal.tsx";
 import { useQueueSettings, useQueueSettingsCache } from "./queueSettingsCache.ts";
 import { MemoProducerText } from "./MemoProducerText.tsx";
@@ -78,7 +78,7 @@ import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, hel
 import { MemoTidyModal } from "./MemoTidyModal.tsx";
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { MemoImageThumb } from "./MemoImageThumb.tsx";
-import { releaseMemoImages, useComposerHold } from "./composerHold.ts";
+import { useComposerHold } from "./composerHold.ts";
 import { consumeShare } from "./share.ts";
 import { setMemoDragData } from "./dnd.ts";
 import { canStartFromMemo, pendingMemoUploads, startFromMemo } from "./launchStash.ts";
@@ -267,14 +267,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // rather than the closure of the click.
   const newImagesRef = useRef(newImages);
   newImagesRef.current = newImages;
-  useComposerHold(newImages, workspaceRunning);
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const adoptHold = useComposerHold(newImages, newText, tenant ?? "", workspaceRunning);
   const [imgBusy, setImgBusy] = useState(false);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -634,13 +627,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     setImgBusy(true);
     try {
       for (const f of imgs) {
+        const owner = getTenant(); // the one this upload is sent to
         const res = await memoPasteImage(f, { hold: true });
         if (res.status === 201 && res.path && res.name) {
-          // The composer went away meanwhile: no draft will ever hold or release this file.
-          if (!mounted.current) {
-            releaseMemoImages([res.name]);
-            return;
-          }
+          if (!adoptHold(res.name, owner)) return; // the composer is gone
           setNewImages((cur) => [...cur, { path: res.path!, name: res.name! }]);
         } else {
           toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));

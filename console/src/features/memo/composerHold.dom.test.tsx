@@ -5,25 +5,33 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MemoAttachment } from "../../types/memo.ts";
 
-const memoImageHold = vi.fn(async (_names: string[], _release?: boolean) => ({ ok: true }));
-vi.mock("./api.ts", () => ({ memoImageHold: (n: string[], r?: boolean) => memoImageHold(n, r) }));
+const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
+vi.mock("./api.ts", () => ({ memoImageHold: (n: string[], t: string, r?: boolean) => memoImageHold(n, t, r) }));
 
-const { HOLD_RENEW_MS, useComposerHold } = await import("./composerHold.ts");
+const { HOLD_RENEW_MS, HOLD_RETRY_MS, useComposerHold } = await import("./composerHold.ts");
 
 const img = (name: string): MemoAttachment => ({ path: `/x/${name}`, name });
 const A = img("paste-1.png");
 const B = img("paste-2.png");
 
-function Probe({ images, running }: { images: MemoAttachment[]; running: boolean }) {
-  useComposerHold(images, running);
+let adopt: (name: string, owner: string) => boolean;
+interface P { images?: MemoAttachment[]; text?: string; tenant?: string; running?: boolean }
+function Probe({ images = [], text = "", tenant = "t1", running = true }: P) {
+  adopt = useComposerHold(images, text, tenant, running);
   return null;
 }
 
 let root: Root;
 let hidden = false;
-const draw = (images: MemoAttachment[], running = true) => act(async () => root.render(<Probe images={images} running={running} />));
-const renewals = () => memoImageHold.mock.calls.filter((c) => !c[1]).map((c) => c[0]);
-const releases = () => memoImageHold.mock.calls.filter((c) => c[1]).map((c) => c[0]);
+const draw = (p: P) => act(async () => root.render(<Probe {...p} />));
+// An upload's answer: the hold is adopted, then the image joins the draft.
+const attach = async (p: P, owner = p.tenant ?? "t1") => {
+  for (const a of p.images ?? []) adopt(a.name, owner);
+  await draw(p);
+};
+const renewals = () => memoImageHold.mock.calls.filter((c) => !c[2]).map((c) => c.slice(0, 2));
+const releases = () => memoImageHold.mock.calls.filter((c) => c[2]).map((c) => c.slice(0, 2));
+const later = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
 const comeBack = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
 const pagehide = (persisted: boolean) =>
   act(async () => void window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted })));
@@ -43,13 +51,16 @@ afterEach(async () => {
 
 describe("useComposerHold", () => {
   it("renews when the person comes back, at most once per period, and never on a timer", async () => {
-    await draw([]);
+    await draw({});
+    await comeBack();
     expect(memoImageHold).not.toHaveBeenCalled();
-    await draw([A, B]);
-    expect(renewals()).toEqual([["paste-1.png", "paste-2.png"]]);
+    await attach({ images: [A, B] });
+    await comeBack();
+    expect(renewals()).toEqual([[["paste-1.png", "paste-2.png"], "t1"]]);
+    await later(HOLD_RENEW_MS - 1);
     await comeBack();
     expect(renewals()).toHaveLength(1);
-    await act(async () => void vi.advanceTimersByTime(HOLD_RENEW_MS * 30));
+    await later(HOLD_RENEW_MS * 30);
     expect(renewals()).toHaveLength(1);
     hidden = true;
     await comeBack();
@@ -59,33 +70,79 @@ describe("useComposerHold", () => {
     expect(renewals()).toHaveLength(2);
   });
 
-  it("tries a failed renewal again on the next return", async () => {
+  it("counts writing in the composer as being there", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    await later(HOLD_RENEW_MS);
+    await draw({ images: [A], text: "a" });
+    expect(renewals()).toHaveLength(2);
+  });
+
+  it("tries a failed renewal again after a pause, not an hour later", async () => {
+    await draw({});
+    await attach({ images: [A] });
     memoImageHold.mockImplementationOnce(async () => ({ ok: false }));
-    await draw([A]);
+    await comeBack();
+    await comeBack();
+    expect(renewals()).toHaveLength(1);
+    await later(HOLD_RETRY_MS);
     await comeBack();
     expect(renewals()).toHaveLength(2);
   });
 
-  it("waits for the workspace to run", async () => {
-    await draw([A], false);
-    expect(renewals()).toHaveLength(0);
-    await draw([A], true);
-    expect(renewals()).toEqual([["paste-1.png"]]);
+  it("renews as soon as the workspace runs again, whatever became of a request from before", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    let answer: (r: { ok: boolean }) => void = () => {};
+    memoImageHold.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await comeBack();
+    await draw({ images: [A], running: false });
+    await comeBack();
+    expect(renewals()).toHaveLength(1);
+    await later(1);
+    await draw({ images: [A], running: true });
+    expect(renewals()).toHaveLength(2);
+    await act(async () => answer({ ok: false }));
+  });
+
+  it("renews and releases each image in the tenant it was uploaded to", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await draw({ images: [A], tenant: "t2" });
+    await comeBack();
+    expect(renewals()).toEqual([]);
+    await draw({ images: [A], tenant: "t1" });
+    expect(renewals()).toEqual([[["paste-1.png"], "t1"]]);
+    await draw({ images: [A], tenant: "t2" });
+    await draw({ images: [], tenant: "t2" });
+    expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
   });
 
   it("releases an image that leaves the draft, and the rest when the composer unmounts", async () => {
-    await draw([A, B]);
-    await draw([B]);
-    expect(releases()).toEqual([["paste-1.png"]]);
+    await draw({});
+    await attach({ images: [A, B] });
+    await draw({ images: [B] });
+    expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
     await act(async () => root.render(null));
-    expect(releases()).toEqual([["paste-1.png"], ["paste-2.png"]]);
+    expect(releases().slice(1)).toEqual([[["paste-2.png"], "t1"]]);
+  });
+
+  it("releases an upload adopted before its image was drawn, or after the composer is gone", async () => {
+    await draw({});
+    expect(adopt("paste-1.png", "t1")).toBe(true);
+    await act(async () => root.render(null));
+    expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
+    expect(adopt("paste-2.png", "t1")).toBe(false);
+    expect(releases().slice(1)).toEqual([[["paste-2.png"], "t1"]]);
   });
 
   it("releases on a page close, but not when the page is kept for the back button", async () => {
-    await draw([A]);
+    await draw({});
+    await attach({ images: [A] });
     await pagehide(true);
     expect(releases()).toEqual([]);
     await pagehide(false);
-    expect(releases()).toEqual([["paste-1.png"]]);
+    expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
   });
 });

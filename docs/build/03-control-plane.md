@@ -256,8 +256,9 @@ Memos you accumulate and send to a session in one go (the tables are
   own composer use; the agent removes the others, except a file stored or released in the last
   10 minutes and a file an unsent draft **holds**. A composer acquires the hold with the upload
   (`?hold=1`) and releases it when the image is removed, the memo is added, or the page closes.
-  A draft whose page went away without a release expires 7 days after its last renewal. The
-  Console renews only when a person returns to the tab, never on a timer, because a relayed
+  A hold whose page went away without a release expires 7 days after its last renewal; the
+  sweep that finds it expired starts the same 10 minutes. The Console renews only when a person
+  returns to the tab or writes in the composer, never on a timer, because a relayed
   `POST` counts as activity and would keep an idle workspace running.
 - **Flush** (`POST /api/memos/flush`) takes a list of ids (one representation covering
   "the whole repository", "a category" and "these ones"), joins them into a single

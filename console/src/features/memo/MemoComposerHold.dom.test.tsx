@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 type Upload = { status: number; path?: string; name?: string };
 const uploaded: Upload = { status: 201, path: "/x/paste-1.png", name: "paste-1.png" };
 const memoPasteImage = vi.fn(async (_f: File, _o?: { hold?: boolean }): Promise<Upload> => uploaded);
-const memoImageHold = vi.fn(async (_names: string[], _release?: boolean) => ({ ok: true }));
+const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
 const memoCreate = vi.fn(async (_in: unknown): Promise<object> => ({ id: "m1" }));
 
 vi.mock("./api.ts", () => ({
@@ -15,7 +15,7 @@ vi.mock("./api.ts", () => ({
   memoCategoryList: async () => [],
   memoCreate: (i: unknown) => memoCreate(i),
   memoPasteImage: (f: File, o?: { hold?: boolean }) => memoPasteImage(f, o),
-  memoImageHold: (n: string[], r?: boolean) => memoImageHold(n, r),
+  memoImageHold: (n: string[], t: string, r?: boolean) => memoImageHold(n, t, r),
   memoImageGC: async () => ({}),
   memoImageURL: (n: string) => n,
   memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
@@ -34,7 +34,7 @@ let host: HTMLDivElement;
 async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 }
-const releases = () => memoImageHold.mock.calls.filter((c) => c[1]).map((c) => c[0]);
+const releases = () => memoImageHold.mock.calls.filter((c) => c[2]).map((c) => c[0]);
 
 async function pasteImage(): Promise<void> {
   const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -80,9 +80,15 @@ describe("the memo composer's image holds", () => {
     expect(memoCreate).toHaveBeenCalledTimes(1);
     expect(releases()).toEqual([]);
 
+    // While the memo is not there yet, nothing else would save the image.
+    let created: (r: object) => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (created = r)));
     await act(async () => add.click());
     await settle();
     expect(memoCreate).toHaveBeenCalledTimes(2);
+    expect(releases()).toEqual([]);
+    created({ id: "m1" });
+    await settle();
     expect(releases()).toEqual([["paste-1.png"]]);
   });
 
