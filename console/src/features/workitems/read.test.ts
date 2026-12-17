@@ -111,6 +111,23 @@ describe("checksText", () => {
     expect(checksText({ state: "success", total: 7, failed: 0, pending: 0 })).toBe(t("wi.detail_checks_ok", { total: 7 }));
     expect(checksText({ state: "", total: 0, failed: 0, pending: 0 })).toBe("");
   });
+
+  // #6460: workflows held for approval are part of `pending`, and nothing is running them.
+  it("words workflows held for approval apart from running ones", () => {
+    const vars = { failed: 1, total: 6, awaiting: 3, pending: 2 };
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval", { ...vars, pending: 0 }));
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval_pending", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval_pending", vars));
+  });
+
+  it("keeps the approval count through the read, and drops a zero or malformed one", () => {
+    const read = (awaitingApproval: unknown) =>
+      readWorkItems({ items: [{ id: "1", checks: { state: "pending", total: 3, failed: 0, pending: 3, awaitingApproval } }], queries: [] }).payload!.items[0].checks;
+    expect(read(3).awaitingApproval).toBe(3);
+    expect(read(0)).not.toHaveProperty("awaitingApproval");
+    expect(read("3")).not.toHaveProperty("awaitingApproval");
+  });
 });
 
 describe("railLabels", () => {
@@ -897,6 +914,7 @@ describe("mergeGate", () => {
     const checks = (state: string, failed = 0, pending = 0) => ({ state, total: 39, failed, pending });
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("failure", 1, 2) })).whyKey).toBe("wi.merge_why_unstable");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("pending", 0, 1) })).whyKey).toBe("wi.merge_why_pending");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: { ...checks("pending", 0, 3), awaitingApproval: 3 } })).whyKey).toBe("wi.merge_why_approval");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("success") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable" })).whyKey).toBe("wi.merge_why_other");

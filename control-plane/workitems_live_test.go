@@ -111,6 +111,19 @@ func TestWorkItemDetailWritesThePullRequestRows(t *testing.T) {
 	}
 }
 
+// #6460: the count of workflows held for approval reaches the rail rows with the rest of the line.
+func TestWorkItemDetailKeepsAwaitingApproval(t *testing.T) {
+	t.Parallel()
+	answer := strings.Replace(livePRAnswer, `"pending":8}`, `"pending":8,"awaitingApproval":3}`, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, answer }, nil)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	r := env.rows(t)["q1 acme/web#7"]
+	if got := workItemToDTO(r).Checks; got.AwaitingApproval != 3 || got.Pending != 8 {
+		t.Errorf("row checks = %+v (stored %s), want awaitingApproval 3 of 8 pending", got, r.Checks)
+	}
+}
+
 // A closed pull request is written the way the list writes one: no CI or mergeability marker.
 func TestWorkItemDetailClosedPullRequestClearsTheMarkers(t *testing.T) {
 	t.Parallel()

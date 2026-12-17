@@ -221,7 +221,14 @@ function oneOf(v: unknown, known: readonly string[]): string {
 
 function readChecks(v: unknown): WorkItemChecks {
   const c = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
-  return { state: oneOf(c.state, CHECK_STATES), total: num(c.total), failed: num(c.failed), pending: num(c.pending) };
+  const awaiting = num(c.awaitingApproval);
+  return {
+    state: oneOf(c.state, CHECK_STATES),
+    total: num(c.total),
+    failed: num(c.failed),
+    pending: num(c.pending),
+    ...(awaiting > 0 ? { awaitingApproval: awaiting } : {}),
+  };
 }
 
 /** One reviewer's standing on a pull request. `state` is "approved", "changes_requested" or
@@ -238,6 +245,8 @@ export interface WorkItemChecks {
   total: number;
   failed: number;
   pending: number;
+  /** How many of `pending` are workflows held until a maintainer approves them (GitHub only). */
+  awaitingApproval?: number;
 }
 
 export const BITBUCKET_MERGE_BLOCKER_LABELS = {
@@ -451,6 +460,7 @@ export type MergeWhyKey =
   | "wi.merge_why_dirty"
   | "wi.merge_why_unstable"
   | "wi.merge_why_pending"
+  | "wi.merge_why_approval"
   | "wi.merge_why_unknown"
   | "wi.merge_why_other";
 
@@ -481,7 +491,9 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
       d.checks.state === "failure"
         ? "wi.merge_why_unstable"
         : d.checks.state === "pending"
-          ? "wi.merge_why_pending"
+          ? d.checks.awaitingApproval
+            ? "wi.merge_why_approval"
+            : "wi.merge_why_pending"
           : "wi.merge_why_other";
     return { show: true, enabled: false, whyKey };
   }
@@ -689,6 +701,15 @@ export function checksTone(checks: WorkItemChecks): "ok" | "warn" | "bad" | "mut
 /** The CI line with its counts: "failing" alone cannot say whether one job of forty is red.
  * "" when there is nothing to say. */
 export function checksText(c: WorkItemChecks): string {
+  const awaiting = c.awaitingApproval ?? 0;
+  if (awaiting > 0 && (c.state === "failure" || c.state === "pending")) {
+    // Held workflows are counted in `pending`, but nothing runs them until someone approves.
+    const vars = { failed: c.failed, total: c.total, awaiting, pending: c.pending - awaiting };
+    if (c.state === "failure") {
+      return t(vars.pending > 0 ? "wi.detail_checks_failed_approval_pending" : "wi.detail_checks_failed_approval", vars);
+    }
+    return t(vars.pending > 0 ? "wi.detail_checks_approval_pending" : "wi.detail_checks_approval", vars);
+  }
   switch (c.state) {
     case "failure":
       // A failure does not end the run: without the pending count the line reads as if CI had finished.

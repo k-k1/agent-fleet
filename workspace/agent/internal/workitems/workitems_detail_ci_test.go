@@ -536,3 +536,40 @@ func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
 		t.Errorf("read=%v counts=%+v, want the red of page one kept", read, c)
 	}
 }
+
+// #6460: a fork's workflows held for a maintainer's approval are runs completed as action_required
+// with no job. They wait; a real red beside them, or a workflow that could not start, stays red.
+func TestGitHubPanelCIWorkflowRunsAwaitingApproval(t *testing.T) {
+	held := `{"status":"completed","conclusion":"action_required","check_suite_id":7},
+	  {"status":"completed","conclusion":"action_required","check_suite_id":8},
+	  {"status":"completed","conclusion":"action_required","check_suite_id":9}`
+	noChecks := `{"total_count":0,"check_runs":[]}`
+	for name, tc := range map[string]struct {
+		checkRuns, runs string
+		want            workItemChecksOut
+	}{
+		"three held, no check run": {noChecks, `{"total_count":3,"workflow_runs":[` + held + `]}`,
+			workItemChecksOut{State: "pending", Total: 3, Pending: 3, AwaitingApproval: 3}},
+		"held beside a failed check": {
+			`{"total_count":1,"check_runs":[{"name":"dco","status":"completed","conclusion":"failure","check_suite":{"id":1}}]}`,
+			`{"total_count":3,"workflow_runs":[` + held + `]}`,
+			workItemChecksOut{State: "failure", Total: 4, Failed: 1, Pending: 3, AwaitingApproval: 3}},
+		"held beside a startup failure": {noChecks,
+			`{"total_count":4,"workflow_runs":[` + held + `,{"status":"completed","conclusion":"startup_failure","check_suite_id":10}]}`,
+			workItemChecksOut{State: "failure", Total: 4, Failed: 1, Pending: 3, AwaitingApproval: 3}},
+		"an action_required check run is still a failure": {
+			`{"total_count":1,"check_runs":[{"name":"cla","status":"completed","conclusion":"action_required","check_suite":{"id":1}}]}`,
+			`{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"action_required","check_suite_id":1}]}`,
+			workItemChecksOut{State: "failure", Total: 1, Failed: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ciDetail(t, ciRoutes(map[string]string{
+				ciBase + "/commits/" + mergeSHA + "/check-runs": tc.checkRuns,
+				ciBase + "/actions/runs":                        tc.runs,
+			}))
+			if got != tc.want {
+				t.Errorf("= %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

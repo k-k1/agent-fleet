@@ -125,6 +125,9 @@ type workItemChecksDTO struct {
 	Total   int    `json:"total"`
 	Failed  int    `json:"failed"`
 	Pending int    `json:"pending"`
+	// AwaitingApproval is how many of Pending are workflow runs held for a maintainer's approval.
+	// Only a panel's live read sets it; dropping it here would word the rail row as running.
+	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
 type workItemQueryDTO struct {

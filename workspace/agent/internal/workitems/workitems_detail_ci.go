@@ -32,7 +32,7 @@ import (
 // a 10% rate budget served by ETag 304s), so the watch and the rail can read lower than the
 // panel exactly when such a run or context exists, and never otherwise.
 
-// githubFoldExtraChecks adds commit statuses, unfinished workflow runs and unreported required
+// githubFoldExtraChecks adds commit statuses, workflow runs without check runs and unreported required
 // contexts to out.Checks, which already holds the folded check runs (checkRunsBody).
 func githubFoldExtraChecks(
 	token, base, key, head string, out *workItemDetailOut, checkRunsBody []byte,
@@ -80,6 +80,7 @@ func githubFoldExtraChecks(
 		_, statusesFull = githubFoldStatuses(statusBody, reported, &c)
 	}
 	runsFull := !judge
+	awaiting := 0
 	if runsBody != nil {
 		var runs struct {
 			TotalCount   *int `json:"total_count"`
@@ -98,6 +99,14 @@ func githubFoldExtraChecks(
 				}
 				// A run whose suite already has check runs is counted through them.
 				if suites[r.CheckSuiteID] {
+					continue
+				}
+				// A workflow held for a maintainer's approval (a fork's, a first-time
+				// contributor's) is a run completed as action_required with no job. Nothing ran,
+				// so it waits; cifold's red for that conclusion is meant for check runs.
+				if strings.EqualFold(r.Status, "completed") && strings.EqualFold(r.Conclusion, "action_required") {
+					c.Add(cifold.Pending, 1)
+					awaiting++
 					continue
 				}
 				// A workflow that could not start (broken YAML) creates no jobs, so no check run
@@ -119,6 +128,7 @@ func githubFoldExtraChecks(
 		}
 	}
 	out.Checks = workItemChecksFrom(c)
+	out.Checks.AwaitingApproval = awaiting
 	// A red found in a source read in part is still a certain red (another page cannot make a
 	// failed job pass), so it is written, with counts that are a lower bound. Failed is only ever
 	// counted from a body that parsed. Nothing else is certain from a partial read: pending can

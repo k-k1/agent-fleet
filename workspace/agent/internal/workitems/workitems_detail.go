@@ -57,6 +57,9 @@ type workItemChecksOut struct {
 	Total   int    `json:"total"`
 	Failed  int    `json:"failed"`
 	Pending int    `json:"pending"`
+	// AwaitingApproval is how many of Pending are workflow runs held until a maintainer approves
+	// them. Nothing runs those meanwhile, so the panel must not word them as running.
+	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
 // settle derives State from the counts. Any failure outranks anything still running: a red job
