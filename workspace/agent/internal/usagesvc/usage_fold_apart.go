@@ -1,11 +1,9 @@
 package usagesvc
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -67,15 +65,14 @@ func foldApart(m session.Meta, st *usageFoldState, mark usageFoldMark, turns []t
 	}
 	mark.Uncapped, mark.KeyedReconciled = true, true
 	st.Sessions[m.Name] = mark
-	sub, err := foldSubagentCalls(m, st, turns)
+	sub, err := foldSubagentCalls(m, st, turns, includeTrailing)
 	return n + sub, err
 }
 
-// foldSubagentCalls brings the ledger up to what each subagent call reads now. A call still
-// running is recorded as it stands; one whose figures changed has its row taken back as it was
-// written and a new one appended, so a change of model, route or input size cancels out exactly.
-// The count includes a replayed batch, so that the mark without it is saved.
-func foldSubagentCalls(m session.Meta, st *usageFoldState, turns []transcript.Turn) (int, error) {
+// foldSubagentCalls records each subagent call once, when it has stopped growing, as the
+// conversation's own turns are recorded; a settle takes the ones still running. A row is never
+// revised. The count includes a replayed batch, so that the mark without it is saved.
+func foldSubagentCalls(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	key := subagentMarkKey(m, subagentCallsID)
 	mark := st.Subagents[key]
 	replayed := len(mark.Pending)
@@ -86,37 +83,33 @@ func foldSubagentCalls(m session.Meta, st *usageFoldState, turns []transcript.Tu
 		mark.Pending = nil
 		st.Subagents[key] = mark
 	}
-	next := usageAgentMark{Seq: mark.Seq, Wrote: maps.Clone(mark.Wrote)}
-	if next.Wrote == nil {
-		next.Wrote = map[string]usagex.Record{}
+	done := map[string]bool{}
+	for _, t := range mark.Turns {
+		for _, id := range t.IDs {
+			done[id] = true
+		}
 	}
+	next := usageAgentMark{Seq: mark.Seq, Turns: slices.Clip(mark.Turns)}
 	agent := usageAgentID(subagentCallsID)
 	var out []usagex.Record
-	for _, r := range subagentCallRows(turns) {
+	for _, r := range subagentCallRows(turns, includeTrailing) {
 		id := usageEventHash(r.IDs[0])
-		was, known := next.Wrote[id]
-		rec := usageRecordOf(m, r, agent)
-		rec.Ctx = rec.In + rec.CacheRead + rec.CacheCreate // the call's input size picks its price tier
-		switch {
-		case !known && sameFigures(rec, usagex.Record{}):
-			continue // counted by the first row it has
-		case known && sameFigures(rec, was):
-			continue
-		case known:
-			next.Seq++
-			out = append(out, takenBack(was, next.Seq))
-			rec.TokensOnly = true // the call is counted by its first row
+		if done[id] || r.Tokens == (usagex.Tokens{}) && r.CostUSD == 0 {
+			continue // one with nothing billed is taken when it has something
 		}
 		next.Seq++
-		rec.Idx = next.Seq
-		next.Wrote[id] = rec
+		r.Idx = next.Seq
+		rec := usageRecordOf(m, r, agent)
+		rec.Ctx = rec.In + rec.CacheRead + rec.CacheCreate // the call's input size picks its price tier
 		out = append(out, rec)
+		next.Turns = append(next.Turns, usageAgentTurn{IDs: []string{id}})
+	}
+	if len(next.Turns) == len(mark.Turns) {
+		return replayed, nil // no entry either for a session that has no subagent
 	}
 	out = dropGatewayCounted(m, out)
 	if len(out) == 0 {
-		if len(next.Wrote) > 0 { // no entry for a session that has no subagent
-			st.Subagents[key] = next
-		}
+		st.Subagents[key] = next
 		return replayed, nil
 	}
 	saved := next
@@ -133,27 +126,15 @@ func foldSubagentCalls(m session.Meta, st *usageFoldState, turns []transcript.Tu
 	return replayed + len(out), nil
 }
 
-// sameFigures compares what a row adds up to, not how it is filed: that is stamped partly from
-// the session's current launch, which must not move calls already recorded.
-func sameFigures(a, b usagex.Record) bool {
-	return a.In == b.In && a.Out == b.Out && a.CacheRead == b.CacheRead && a.CacheCreate == b.CacheCreate && a.CostUSD == b.CostUSD
-}
-
-// takenBack is the row that cancels r, filed exactly as r was.
-func takenBack(r usagex.Record, idx int) usagex.Record {
-	r.Call, r.Idx, r.TokensOnly = chatx.RandUUID(), idx, true
-	r.In, r.Out, r.CacheRead, r.CacheCreate = -r.In, -r.Out, -r.CacheRead, -r.CacheCreate
-	r.Spend, r.CostUSD = -r.Spend, -r.CostUSD
-	return r
-}
-
 // subagentCallRows gives each subagent call a row of its own, named by its id: grouping them as
-// the conversation's turns are grouped would change a row when a call turns up between two.
-func subagentCallRows(turns []transcript.Turn) []usageTurnRow {
+// the conversation's turns are grouped would change a row when a call turns up between two. A call
+// still running is left out unless includeTrailing.
+func subagentCallRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow {
 	trigger := usagex.TriggerUser
 	var ids []string
 	calls := map[string][]transcript.Turn{}
 	triggers := map[string]string{}
+	running := map[string]bool{}
 	for _, t := range turns {
 		if t.Role != "assistant" && !t.CostOnly {
 			if t.Role == "user" && !t.Compact {
@@ -169,9 +150,13 @@ func subagentCallRows(turns []transcript.Turn) []usageTurnRow {
 			triggers[t.AnchorID] = trigger
 		}
 		calls[t.AnchorID] = append(calls[t.AnchorID], t)
+		running[t.AnchorID] = running[t.AnchorID] || t.Open
 	}
 	var rows []usageTurnRow
 	for _, id := range ids {
+		if running[id] && !includeTrailing {
+			continue
+		}
 		for _, r := range foldTurnRows(calls[id], true) { // one call: one row
 			// A cost-only call is a row like any other here: a keyed one could not grow.
 			r.Trigger, r.IDs, r.Orphan, r.OrphanKey = triggers[id], []string{id}, false, ""

@@ -81,43 +81,36 @@ func TestFoldLateSubagentTurn(t *testing.T) {
 	wantApart(t, m, turns, 63, 6, 600)
 }
 
-// A subagent call that changed has its row taken back and written anew, as one call. Its input is
-// the last step's figure, which can be smaller than before, and its model can change.
-func TestFoldGrowingSubagentCall(t *testing.T) {
+// A subagent call still running waits, and is recorded once with what it came to. Like a turn of
+// the conversation it is not revised afterwards.
+func TestFoldRunningSubagentCallWaits(t *testing.T) {
 	UseTempUsageDir(t)
 	m := apartMeta("oc11")
-	sub := apartCall("msg_s", 2, true, 3)
-	sub.Model = "model-a"
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 2, 1, 100)
-	sub.CostUSD, sub.InTok, sub.CacheRead, sub.Model = 5, 40, 90, "model-b"
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 5, 1, 40)
-	rows := usagex.ReadRows()
-	in := map[string]int{}
-	for _, r := range rows {
-		in[r.ModelRaw] += r.In
+	a, sub := apartCall("msg_a", 1, false, 1), apartCall("msg_s", 2, true, 3)
+	sub.Open = true
+	wantApart(t, m, []transcript.Turn{apartUser, a, apartTask, sub, apartUser}, 1, 1, 100)
+	sub.Open, sub.CostUSD, sub.InTok, sub.CacheRead = false, 5, 40, 90
+	wantApart(t, m, []transcript.Turn{apartUser, a, apartTask, sub, apartUser}, 6, 2, 140)
+	if r := usagex.ReadRows()[1]; r.Ctx != 130 || r.Agent == "" {
+		t.Fatalf("row = %+v, want its input size 130", r)
 	}
-	if in["model-a"] != 0 || in["model-b"] != 40 {
-		t.Fatalf("input per model = %v (rows %+v)", in, rows)
-	}
-	if first, back := rows[0], rows[1]; back.In != -first.In || back.Out != -first.Out || back.Spend != -first.Spend ||
-		back.CostUSD != -first.CostUSD || back.Ctx != first.Ctx || first.Ctx != 100 || rows[2].Ctx != 130 {
-		t.Fatalf("rows = %+v", rows)
-	}
-	// A read without it takes nothing back.
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask}, 5, 1, 40)
+	sub.CostUSD, sub.Model = 7, "other"
+	wantApart(t, m, []transcript.Turn{apartUser, a, apartTask, sub, apartUser}, 6, 2, 140)
 }
 
-// A call whose figures go to zero for a while, as a free model's next step does, is not counted
-// again when they come back.
-func TestFoldSubagentCallBackFromZero(t *testing.T) {
+// A settle takes a call still running, once.
+func TestFoldSettleTakesARunningSubagentCall(t *testing.T) {
 	UseTempUsageDir(t)
 	m := apartMeta("oc19")
-	sub := apartCall("msg_s", 0, true, 3)
-	zero := sub
-	zero.InTok, zero.OutTok = 0, 0
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 0, 1, 100)
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, zero}, 0, 1, 0)
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 0, 1, 100)
+	sub := apartCall("msg_s", 2, true, 3)
+	sub.Open = true
+	turns := []transcript.Turn{apartUser, apartTask, sub}
+	wantApart(t, m, turns, 0, 0, 0)
+	if n := foldOnce(t, m, turns, true); n != 1 {
+		t.Fatalf("settle = %d rows, want 1", n)
+	}
+	sub.Open = false
+	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 2, 1, 100)
 }
 
 // The session's budget folds the calls as the ledger does: each subagent's input is its own.
@@ -149,8 +142,8 @@ func TestFoldSubagentCallStillEmpty(t *testing.T) {
 	wantApart(t, m, []transcript.Turn{apartUser, apartTask, apartCall("msg_s", 2, true, 1)}, 2, 1, 100)
 }
 
-// Cost-only subagent calls are recorded by id too: two side by side, one of which grows, and an
-// error turn that shares its id with the cost-only one.
+// Cost-only subagent calls are recorded by id too: two side by side, and an error turn that shares
+// its id with the cost-only one.
 func TestFoldCostOnlySubagentCalls(t *testing.T) {
 	UseTempUsageDir(t)
 	m := apartMeta("oc13")
@@ -158,11 +151,9 @@ func TestFoldCostOnlySubagentCalls(t *testing.T) {
 	y := costOnlyID("msg_y", 4, true, "2026-10-04T00:00:03Z")
 	failed := transcript.Turn{Role: "assistant", AnchorID: "msg_y", Sidechain: true, TS: y.TS}
 	wantApart(t, m, []transcript.Turn{apartUser, apartTask, x, failed, y}, 5, 2, 0)
-	y.CostUSD = 8
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, x, failed, y}, 9, 2, 0)
 	// A call read late, ahead of them, moves both along.
 	early := costOnlyID("msg_w", 16, true, "2026-10-04T00:00:01Z")
-	wantApart(t, m, []transcript.Turn{apartUser, apartTask, early, x, failed, y}, 25, 3, 0)
+	wantApart(t, m, []transcript.Turn{apartUser, apartTask, early, x, failed, y}, 21, 3, 0)
 }
 
 // A crash after the subagent rows were appended and before the mark without them was saved replays

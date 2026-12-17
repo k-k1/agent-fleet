@@ -110,9 +110,6 @@ type usageAgentMark struct {
 	// later change is folded as the difference between the transcript's sum and Total: exact in
 	// token and cost sums, but written as one row stamped with the newest turn.
 	Total *usageAgentTurn `json:"total,omitempty"`
-	// Wrote is, for the mark of a session's subagent calls (foldSubagentCalls), the row that
-	// stands for each call, keyed by the hash of its id.
-	Wrote map[string]usagex.Record `json:"wrote,omitempty"`
 	// Pending is the batch being written: it is saved before the append, so a crash or a failed
 	// save in between replays the identical rows (same Idx, same time), which the ledger's
 	// dedup drops when they had already landed. Recomputing the difference instead would pick

@@ -35,7 +35,7 @@ func sessionSpendRows(m session.Meta, turns []transcript.Turn) []usageTurnRow {
 			own = append(own, t)
 		}
 	}
-	rows := append(foldTurnRows(own, true), subagentCallRows(turns)...)
+	rows := append(foldTurnRows(own, true), subagentCallRows(turns, true)...)
 	sort.SliceStable(rows, func(i, j int) bool { return rowEnd(rows[i].TS).Before(rowEnd(rows[j].TS)) })
 	return rows
 }
