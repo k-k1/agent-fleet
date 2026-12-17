@@ -308,6 +308,9 @@ func TestBuiltinsTakeNoInputWhileSavesAreRefused(t *testing.T) {
 	if e.TakesBuiltins() {
 		t.Fatal("takes built-in input while saves are refused")
 	}
+	if _, ok := e.BuiltinCursors(); ok {
+		t.Fatal("answers the fallback's cursors while the stored state cannot be read")
+	}
 	e.SyncBuiltins("n", []BuiltinSpec{sp})
 	observe(e, ev("pr.merged", "t"))
 	e.Tick(ctx)
@@ -319,6 +322,9 @@ func TestBuiltinsTakeNoInputWhileSavesAreRefused(t *testing.T) {
 	st.broken = false
 	c.add(loadRetryEvery)
 	e.Tick(ctx)
+	if _, ok := e.BuiltinCursors(); !ok {
+		t.Fatal("answers no cursors after the read passed")
+	}
 	if !e.TakesBuiltins() || len(sink.member) != 0 {
 		t.Fatalf("after the read passed: takes=%v member=%v", e.TakesBuiltins(), sink.member)
 	}

@@ -518,6 +518,12 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir
+		// Before any row is judged: one poll can hold an open and an older closed read of a PR.
+		if s.PR != nil {
+			if provider, key, ok := prLinkKey(s.PR); ok {
+				forgetPRClose(provider, key, s.PR)
+			}
+		}
 	}
 	var notices []prNoticeHold
 	// While the watch state cannot be read the engine takes no notice input
@@ -526,7 +532,9 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	eng := prNoticesEngine()
 	takes := eng.TakesBuiltins()
 	var toldNow map[watch.SubjectID]bool
-	if !takes {
+	if takes {
+		seedPRCloseIDs(eng)
+	} else {
 		toldNow = tellClosesNow(sessions, dirOf, now)
 	}
 	for i := range sessions {
@@ -542,7 +550,6 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		if s.OriginSession != "" && dirOf[s.OriginSession] == s.Dir {
 			role = session.LinkWatching
 		}
-		forgetPRClose(provider, key, s.PR)
 		state := prLinkState(s.PR)
 		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
@@ -555,10 +562,11 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// not be recorded either: a merge recorded here but never observed by a PR notice made on
 		// this poll would be baselined as history on the next. The hold still goes to the notices,
 		// or its subscription would be retired.
-		behind := held && prReadBehind(eng, prSubject(provider, key), s.PR.ObservedAt)
+		subject := prSubject(provider, key)
+		behind := held && (prReadBehind(eng, subject, s.PR.ObservedAt) || prCloseIsOver(subject, s.PR))
 		if held && !takes && cur.State != state {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
-				!toldNow[prSubject(provider, key)] {
+				!toldNow[subject] {
 				continue // facts included: they are one read with the state, tried again next poll
 			}
 		}
@@ -611,7 +619,8 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 // unlinked or its session deleted before the read passes). The once key is the one the engine's
 // notice uses, so the two never both tell it: GitHub's close time is stable, and a Bitbucket close,
 // whose time is its last update and moves, is keyed by the version both share (settlePRClose). One
-// that cannot be named that way (nameablePRClose) is left unrecorded for the engine to tell.
+// that may have been told under a version nobody can know now (canTellPRCloseNow) is left unrecorded
+// for the engine to tell.
 func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
 	type cand struct {
 		hold prNoticeHold
@@ -632,7 +641,7 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
-			nameablePRClose(prSubject(provider, key), s.PR, s.Name, sessions) {
+			canTellPRCloseNow(prSubject(provider, key), s.PR) {
 			cands = append(cands, cand{prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR}, s})
 		}
 	}
@@ -643,8 +652,8 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 		if _, done := told[subject]; done {
 			continue
 		}
-		kind, extra := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
-		told[subject] = tellPRClose(c.row, kind, c.hold.provider, c.hold.key, extra, c.hold.pr)
+		kind, _ := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
+		told[subject] = tellPRClose(c.row, kind, c.hold.provider, c.hold.key, c.hold.pr)
 	}
 	return told
 }

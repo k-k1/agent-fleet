@@ -174,7 +174,11 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		if !at.IsZero() && at.Before(reads[subject].at) {
 			return nil, cur, false
 		}
-		events, next, ok := watch.PRConditions(subject, namedPRClose(subject, pr, cur), cur, now)
+		named, err := namedPRClose(subject, pr)
+		if err != nil {
+			return nil, cur, false
+		}
+		events, next, ok := watch.PRConditions(subject, named, cur, now)
 		if ok && !at.IsZero() {
 			reads[subject] = prRead{at: at, fed: time.Now()}
 			if time.Since(prReads.pruned) >= prReadsKeep {
@@ -191,25 +195,23 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 }
 
 // namedPRClose is pr as the engine is to see it: a Bitbucket close under the version every teller
-// shares (settlePRClose). A close the cursor already pinned keeps the cursor's version, which is
-// the one to share. When the record cannot be read or kept, pr goes to the engine as it is: its
-// link may hold the close already, so an observation skipped here could be lost.
-func namedPRClose(subject watch.SubjectID, pr *branchpr.PR, cursor json.RawMessage) *branchpr.PR {
+// shares (settlePRClose). errPRReopened is the one error: such a read is no observation. When the
+// record cannot be read or kept, pr goes to the engine as it is: its link may hold the close
+// already, so an observation skipped for that could be lost.
+func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error) {
 	if !hasPRCloseID(subject, pr) {
-		return pr
+		return pr, nil
 	}
-	version := pr.ClosedAt
-	var cur watch.PRCursor
-	if len(cursor) > 0 && json.Unmarshal(cursor, &cur) == nil && cur.Closed == pr.State {
-		version = cur.ClosedAt
+	version, err := settlePRClose(subject, pr)
+	if errors.Is(err, errPRReopened) {
+		return nil, err
 	}
-	version, err := settlePRClose(subject, version, pr)
 	if err != nil {
-		return pr
+		return pr, nil
 	}
 	named := *pr
 	named.ClosedAt = version
-	return &named
+	return &named, nil
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:

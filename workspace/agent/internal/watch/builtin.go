@@ -93,6 +93,22 @@ func (e *Engine) TakesBuiltins() bool {
 	return !e.savesRefusedLocked()
 }
 
+// BuiltinCursors is a copy of every subject's built-in cursor, retired subscriptions' included; ok is
+// false while the stored state cannot be read (TakesBuiltins).
+func (e *Engine) BuiltinCursors() (cursors map[SubjectID]json.RawMessage, ok bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	if e.savesRefusedLocked() {
+		return nil, false
+	}
+	cursors = make(map[SubjectID]json.RawMessage, len(e.state.Cursors))
+	for id, c := range e.state.Cursors {
+		cursors[id] = append(json.RawMessage(nil), c...)
+	}
+	return cursors, true
+}
+
 // BuiltinID is the ID of purpose's subscription to subject.
 func BuiltinID(purpose string, subject SubjectID) string {
 	return "b:" + purpose + ":" + string(subject)

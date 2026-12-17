@@ -42,7 +42,7 @@ func capturePRNotices(t *testing.T) *[]sentNotice {
 func resetPRCloses() {
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
-	prCloses.open, prCloses.pruned = nil, time.Time{}
+	prCloses.prs, prCloses.pruned, prCloses.seeded = nil, time.Time{}, false
 }
 
 func TestPRNoticeTellsAChangeSeenFromOpenAndReadinessPerHead(t *testing.T) {
@@ -876,7 +876,7 @@ func TestABitbucketPRDeclinedAgainAfterAReopenIsToldAgain(t *testing.T) {
 			f, store, restart, _, pr, notices := bbMergeFixture(t)
 			store.broken = true
 			restart()
-			at := time.Now()
+			at := time.Now().Add(-time.Hour)
 			declined := pr("closed", "2026-11-01T00:00:00Z")
 			declined.ObservedAt = at
 			f.poll(prRowsOf(declined, "a"))
@@ -948,102 +948,248 @@ func TestABitbucketCloseAfterAReopenIsToldWhileTheWatchStateIsReadable(t *testin
 }
 
 // What a reopen ends stays ended across an Agent restart, which forgets the open reads: a record on
-// disk is removed, and a closed read that lands after a newer open one leaves none.
+// disk is removed, a damaged one too, and a closed read that lands after a newer open one is no
+// close and leaves none.
 func TestAReopenEndsABitbucketCloseAcrossARestart(t *testing.T) {
-	for _, late := range []bool{false, true} {
-		t.Run("late closed read="+strconv.FormatBool(late), func(t *testing.T) {
+	for _, c := range []string{"record", "damaged record", "late closed read"} {
+		t.Run(c, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			resetPRCloses()
+			const subject = "bitbucket:w/r#7"
 			at := time.Now().Add(-time.Hour)
 			open := func(after time.Duration) {
 				forgetPRClose("bitbucket", "w/r#7", &branchpr.PR{State: "open", ObservedAt: at.Add(after)})
 			}
-			settle := func(version string, after time.Duration) {
-				t.Helper()
-				pr := &branchpr.PR{State: "closed", ObservedAt: at.Add(after)}
-				if v, err := settlePRClose("bitbucket:w/r#7", version, pr); v != version || err != nil {
-					t.Fatalf("settled %q, %v, want %q of its own", v, err, version)
-				}
+			settle := func(version string, after time.Duration) (string, error) {
+				return settlePRClose(subject, &branchpr.PR{State: "closed", ClosedAt: version, ObservedAt: at.Add(after)})
 			}
 			open(0)
-			if late {
+			if c == "late closed read" {
 				open(2 * time.Minute)
-				settle("t1", time.Minute)
-			} else {
-				settle("t1", time.Minute)
-				open(2 * time.Minute)
-			}
-			resetPRCloses()
-			settle("t2", 3*time.Minute)
-		})
-	}
-}
-
-// A close already told, whose record is missing (an Agent from before the records told it) or
-// damaged, is not told under a newer version while the watch state cannot be read: another
-// session's link is left open, and the engine settles it once the read passes.
-func TestABitbucketCloseToldWithoutAUsableRecordIsLeftToTheEngine(t *testing.T) {
-	for _, damaged := range []bool{false, true} {
-		t.Run("damaged="+strconv.FormatBool(damaged), func(t *testing.T) {
-			f, store, restart, reread, pr, notices := bbMergeFixture(t)
-			session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("open")})
-			f.poll(prRowsOf(pr("merged", "2026-11-01T00:00:00Z"), "a"))
-			path := prCloseIDs.Path(prCloseIDKey(prSubject("bitbucket", "w/r#7")))
-			lose := func() {
-				t.Helper()
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
+				if _, err := settle("t1", time.Minute); !errors.Is(err, errPRReopened) {
+					t.Fatalf("a late closed read settled with %v, want errPRReopened", err)
 				}
-				if damaged {
-					if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			} else {
+				if v, err := settle("t1", time.Minute); v != "t1" || err != nil {
+					t.Fatalf("settled %q, %v", v, err)
+				}
+				if c == "damaged record" {
+					if err := os.WriteFile(prCloseIDs.Path(prCloseIDKey(subject)), []byte("{"), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
+				open(2 * time.Minute)
 			}
-			lose()
-			store.broken = true
-			restart()
-			moved := pr("merged", "2026-11-01T01:00:00Z")
-			f.poll(prRowsOf(moved, "a", "b"))
-			if m, _ := session.ReadMeta("b"); len(notices()) != 1 || m.Links[0].State != "open" {
-				t.Fatalf("while unreadable: outbox %v, b's link %q, want nothing new and open kept", notices(), m.Links[0].State)
+			resetPRCloses()
+			if _, found, err := prCloseIDs.Load(prCloseIDKey(subject)); found || err != nil {
+				t.Fatalf("a record is left: found=%v err=%v", found, err)
 			}
-			store.broken = false
-			reread()
-			f.poll(prRowsOf(moved, "a", "b"))
-			if m, _ := session.ReadMeta("b"); len(notices()) != 1 || m.Links[0].State != "merged" {
-				t.Fatalf("once readable: outbox %v, b's link %q, want nothing new and the merge recorded", notices(), m.Links[0].State)
-			}
-			// The engine's version was recorded for the others to use.
-			if id, _ := prCloseIDs.Read(prCloseIDKey(prSubject("bitbucket", "w/r#7"))); id.Version != "2026-11-01T00:00:00Z" {
-				t.Fatalf("recorded version %q, want the one told", id.Version)
+			if v, err := settle("t2", 3*time.Minute); v != "t2" || err != nil {
+				t.Fatalf("settled %q, %v, want the next close under its own version", v, err)
 			}
 		})
 	}
 }
 
-// Only another session's working link says a close was told: a link that merely watches records it
-// without a notice, and the holder's own link is the one being told about.
-func TestOnlyAnotherWorkingLinkMakesAnUnrecordedCloseUnnameable(t *testing.T) {
+// A closed read from before a reopen, landing while the watch state cannot be read, is neither
+// told nor recorded: on its own poll, in one poll with the open read, or in the feedback tick.
+func TestABitbucketClosedReadFromBeforeAReopenIsNotTold(t *testing.T) {
+	for _, by := range []string{"own poll", "same poll", "tick"} {
+		t.Run(by, func(t *testing.T) {
+			f, store, restart, _, pr, notices := bbMergeFixture(t)
+			session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("open")})
+			store.broken = true
+			restart()
+			at := time.Now().Add(-time.Hour)
+			read := func(state, updated string, after time.Duration) *branchpr.PR {
+				p := pr(state, updated)
+				p.ObservedAt = at.Add(after)
+				return p
+			}
+			f.poll(prRowsOf(read("closed", "t1", 0), "b"))
+			open, late := prRowsOf(read("open", "", 2*time.Minute), "b"), prRowsOf(read("closed", "t1-moved", time.Minute), "a")
+			switch by {
+			case "own poll":
+				f.poll(open)
+				f.poll(late)
+			case "same poll":
+				f.poll(append(late, open...))
+			case "tick":
+				f.poll(open)
+				recordWatchedLinkStates([]*prWatched{{provider: "bitbucket", linkKey: "w/r#7", pr: late[0].PR, holders: []prHolder{{name: "a"}}}}, time.Now())
+			}
+			if m, _ := session.ReadMeta("a"); len(notices()) != 1 || m.Links[0].State != "open" {
+				t.Fatalf("outbox %v, a's link %q, want the first close alone and open kept", notices(), m.Links[0].State)
+			}
+		})
+	}
+}
+
+// The same with the watch state readable, when only the feedback tick saw the PR open (its notices
+// off): the late closed read reaches neither the engine nor the link.
+func TestABitbucketClosedReadFromBeforeAReopenTheTickSawIsNoObservation(t *testing.T) {
+	f, _, _, _, pr, notices := bbMergeFixture(t)
+	resetPRCloses() // the fixture's open read carries no time and counts as read just now
+	at := time.Now().Add(-time.Hour)
+	open, late := pr("open", ""), pr("closed", "t1")
+	open.ObservedAt, late.ObservedAt = at, at.Add(-time.Minute)
+	recordWatchedLinkStates([]*prWatched{{provider: "bitbucket", linkKey: "w/r#7", pr: open}}, time.Now())
+	f.poll(prRowsOf(late, "a"))
+	if m, _ := session.ReadMeta("a"); len(notices()) != 0 || m.Links[0].State != "open" {
+		t.Fatalf("outbox %v, link %q, want nothing told and open kept", notices(), m.Links[0].State)
+	}
+}
+
+// While the watch state cannot be read, a session that linked the PR after its merge records the
+// merge as history. That is no notice, so it must not keep the one another link is owed.
+func TestABitbucketMergeRecordedAsHistoryIsStillToldToAnOpenLink(t *testing.T) {
+	f, store, restart, reread, pr, notices := bbMergeFixture(t)
+	session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("")})
+	store.broken = true
+	restart()
+	merged := pr("merged", "2026-11-01T00:00:00Z")
+	f.poll(prRowsOf(merged, "b"))
+	if m, _ := session.ReadMeta("b"); len(notices()) != 0 || m.Links[0].State != "merged" {
+		t.Fatalf("setup: outbox %v, b's link %q, want history", notices(), m.Links[0].State)
+	}
+	f.poll(prRowsOf(merged, "a", "b"))
+	for _, n := range []string{"a", "b"} {
+		session.WriteMeta(session.Meta{Name: n, Dir: "/wt", Kind: session.KindClaude})
+	}
+	store.broken = false
+	reread()
+	f.poll(nil)
+	if got := notices(); len(got) != 1 || got[0] != prMergedNotice+":a" {
+		t.Fatalf("outbox %v, want the merge told to a", got)
+	}
+}
+
+// A reopen only the feedback tick saw (its notices off, so the engine's cursor still holds the
+// first close) ends the close for every teller, also after a restart.
+func TestABitbucketReopenSeenOnlyByTheTickLetsTheNextCloseBeTold(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run("restarted="+strconv.FormatBool(restarted), func(t *testing.T) {
+			f, _, restart, _, pr, notices := bbMergeFixture(t)
+			session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("open")})
+			tick := func(p *branchpr.PR) {
+				recordWatchedLinkStates([]*prWatched{{provider: "bitbucket", linkKey: "w/r#7", pr: p, holders: []prHolder{{name: "b"}}}}, time.Now())
+			}
+			f.poll(prRowsOf(pr("closed", "t1"), "a"))
+			tick(pr("closed", "t1"))
+			tick(pr("open", ""))
+			if restarted {
+				restart()
+			}
+			again := pr("closed", "t2")
+			f.poll(prRowsOf(again, "a"))
+			tick(again)
+			if got := notices(); len(got) != 2 {
+				t.Fatalf("outbox %v, want both closes", got)
+			}
+		})
+	}
+}
+
+// A close told by an Agent from before the records, or whose record is damaged, is not told under a
+// newer version while the watch state cannot be read, whether or not the session told still holds
+// the PR: the link is left open, and the engine settles it once the read passes.
+func TestABitbucketCloseToldWithoutAUsableRecordIsLeftToTheEngine(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		for _, unlinked := range []bool{false, true} {
+			t.Run("damaged="+strconv.FormatBool(damaged)+",unlinked="+strconv.FormatBool(unlinked), func(t *testing.T) {
+				f, store, restart, reread, pr, notices := bbMergeFixture(t)
+				session.WriteMeta(session.Meta{Name: "b", Dir: "/wt/b", Kind: session.KindClaude, Links: bbLinks("open")})
+				f.poll(prRowsOf(pr("merged", "2026-11-01T00:00:00Z"), "a"))
+				key := prCloseIDKey(prSubject("bitbucket", "w/r#7"))
+				if damaged {
+					if err := os.WriteFile(prCloseIDs.Path(key), []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.RemoveAll(prCloseIDs.Dir()); err != nil { // as an older Agent left it
+					t.Fatal(err)
+				}
+				holders := []string{"a", "b"}
+				if unlinked {
+					session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude})
+					holders = holders[1:]
+				}
+				store.broken = true
+				restart()
+				moved := pr("merged", "2026-11-01T01:00:00Z")
+				f.poll(prRowsOf(moved, holders...))
+				if m, _ := session.ReadMeta("b"); len(notices()) != 1 || m.Links[0].State != "open" {
+					t.Fatalf("while unreadable: outbox %v, b's link %q, want nothing new and open kept", notices(), m.Links[0].State)
+				}
+				store.broken = false
+				reread()
+				f.poll(prRowsOf(moved, holders...))
+				if m, _ := session.ReadMeta("b"); len(notices()) != 1 || m.Links[0].State != "merged" {
+					t.Fatalf("once readable: outbox %v, b's link %q, want nothing new and the merge recorded", notices(), m.Links[0].State)
+				}
+				if id, _ := prCloseIDs.Read(key); !damaged && id.Version != "2026-11-01T00:00:00Z" {
+					t.Fatalf("recorded version %q, want the one the engine told", id.Version)
+				}
+			})
+		}
+	}
+}
+
+// The closes the watch state pinned are taken over once. A PR seen open since is skipped, a record
+// that exists is kept, and a failed read or write leaves the step for the next poll.
+func TestSeedPRCloseIDsTakesOverThePinnedClosesOnce(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	resetPRCloses()
-	link := func(name, role, state string) session.Session {
-		return session.Session{Name: name, Links: []session.WorkItemLink{{Provider: "bitbucket", Key: "W/R#7", Role: role, State: state}}}
+	store := &memWatchStore{}
+	cursors := map[watch.SubjectID]json.RawMessage{
+		"bitbucket:w/r#1": json.RawMessage(`{"closed":"merged","closed_at":"t1"}`),
+		"bitbucket:w/r#2": json.RawMessage(`{"closed":"closed","closed_at":"t1"}`),
+		"bitbucket:w/r#3": json.RawMessage(`{"closed":"merged","closed_at":"t1"}`),
+		"bitbucket:w/r#4": json.RawMessage(`{"head":"h"}`),
+		"github:o/r#5":    json.RawMessage(`{"closed":"merged","closed_at":"t1"}`),
 	}
-	merged := &branchpr.PR{Number: 7, State: "merged", ClosedAt: "t1"}
-	for _, c := range []struct {
-		name string
-		s    session.Session
-		want bool
-	}{
-		{"working elsewhere", link("b", session.LinkWorking, "merged"), false},
-		{"watching elsewhere", link("b", session.LinkWatching, "merged"), true},
-		{"still open elsewhere", link("b", session.LinkWorking, "open"), true},
-		{"its own link", link("a", session.LinkWorking, "merged"), true},
-	} {
-		if got := nameablePRClose("bitbucket:w/r#7", merged, "a", []session.Session{c.s}); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+	if err := store.Save(watch.State{Cursors: cursors}); err != nil {
+		t.Fatal(err)
+	}
+	e := watch.New(store, newWatchSink())
+	forgetPRClose("bitbucket", "w/r#2", &branchpr.PR{State: "open"})
+	if _, err := settlePRClose("bitbucket:w/r#3", &branchpr.PR{State: "merged", ClosedAt: "t0"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{prCloseIDs.Dir(), prCloseIDs.Path(prCloseIDKey("bitbucket:w/r#3"))} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		mode := os.FileMode(0) // the record cannot be read
+		if fi.IsDir() {
+			mode = 0o500 // nothing can be written
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		seedPRCloseIDs(e)
+		if err := os.Chmod(path, fi.Mode()); err != nil {
+			t.Fatal(err)
+		}
+		if prCloses.seeded {
+			t.Fatalf("seeded with %s unusable", path)
+		}
+	}
+	seedPRCloseIDs(e)
+	got := map[string]string{}
+	for id := range cursors {
+		if v, ok := prCloseIDs.Read(prCloseIDKey(id)); ok {
+			got[string(id)] = v.Version
+		}
+	}
+	if len(got) != 2 || got["bitbucket:w/r#1"] != "t1" || got["bitbucket:w/r#3"] != "t0" {
+		t.Fatalf("records %v, want #1 at t1 and #3 at t0", got)
+	}
+	resetPRCloses()
+	prCloseIDs.Remove(prCloseIDKey("bitbucket:w/r#1"))
+	seedPRCloseIDs(e)
+	if _, ok := prCloseIDs.Read(prCloseIDKey("bitbucket:w/r#1")); ok {
+		t.Fatal("seeded again by a later process")
 	}
 }
 
@@ -1096,7 +1242,7 @@ func TestPRCloseIdentitiesArePrunedAndDamageIsReplaced(t *testing.T) {
 	resetPRCloses()
 	settle := func(key, version string) string {
 		t.Helper()
-		v, err := settlePRClose(prSubject("bitbucket", key), version, &branchpr.PR{State: "merged"})
+		v, err := settlePRClose(prSubject("bitbucket", key), &branchpr.PR{State: "merged", ClosedAt: version})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1113,6 +1259,7 @@ func TestPRCloseIdentitiesArePrunedAndDamageIsReplaced(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("stat = %v, want the old identity pruned", err)
 	}
+	resetPRCloses()
 	if err := os.WriteFile(prCloseIDs.Path(prCloseIDKey("bitbucket:w/r#2")), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

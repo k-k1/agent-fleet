@@ -956,9 +956,9 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
 			if moved {
-				if kind, extra := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
+				if kind, _ := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
 					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
-					if !tellPRClose(&s, kind, w.provider, w.linkKey, extra, w.pr) {
+					if !tellPRClose(&s, kind, w.provider, w.linkKey, w.pr) {
 						continue
 					}
 				}
