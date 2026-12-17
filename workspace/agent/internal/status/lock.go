@@ -111,27 +111,30 @@ func PersistIf(sid, state string, wasRev string, existed bool) bool {
 	return true
 }
 
-// RevOf is the Rev of sid's record as it stands, "" when there is none.
-func RevOf(sid string) string {
-	st, _ := Read(sid)
-	return st.Rev
-}
-
 // PersistWorkingSince is PersistRev(sid, "working") for a sender that writes some time after
-// its Enter, when the CLI's hooks may already have reported on the turn: wasRev is RevOf(sid)
-// read before the keys went in. A record written since then stands, because overwriting it
-// would leave a turn that already ended "working" with nothing left to end it, or lift the
-// free-text block of a question, plan or permission dialog. A plain idle (the SessionStart
-// reset) is the exception: it reports on no turn. It returns the Rev of the working record the
-// turn now stands under, this write's or a hook's, "" when the record says something else.
-func PersistWorkingSince(sid, wasRev string) (rev string) {
-	unlock, _ := lockSid(sid) // a lock timeout still decides and writes, as persistDroppingKey does
+// its Enter, when the CLI's hooks may already have reported on the turn: before is the record
+// read before the keys went in. A record written since then stands when it is
+//   - a "working": the hook's own;
+//   - a question, plan or permission dialog: "working" would lift its free-text block;
+//   - a turn end, which "working" would leave with nothing to end it. Not when before showed a
+//     turn in flight: the end may be that turn's (a poll of a hook-less kind), and the new
+//     turn would then run unrecorded.
+//
+// Anything else (the SessionStart reset) reports on no turn and is replaced. It returns the Rev
+// of the working record the turn now stands under, this write's or a hook's, "" when the record
+// says something else.
+func PersistWorkingSince(sid string, before SessionStatus) (rev string) {
+	unlock, _ := lockSid(sid) // a lock timeout still decides and writes: giving way would leave a hook-less kind with no "working" at all
 	defer unlock()
-	if st, ok := Read(sid); ok && st.Rev != wasRev && (st.State != "idle" || st.TurnEnd) {
-		if st.State == "working" {
+	if st, ok := Read(sid); ok && st.Rev != before.Rev {
+		switch {
+		case st.State == "working":
 			return st.Rev
+		case ModalState(st.State):
+			return ""
+		case st.TurnEnd && (before.State == "" || before.State == "idle"):
+			return ""
 		}
-		return ""
 	}
 	rev = persistLocked(sid, SessionStatus{State: "working"})
 	RemoveCompletionKey(sid)

@@ -1,83 +1,102 @@
 package sessionx
 
-// A launch prompt's turn can end before typeInitialPrompt writes its optimistic "working"
-// (#6431): what the CLI's hooks recorded meanwhile has to stand.
+// A launch prompt's turn can end, or stop at a dialog, before typeInitialPrompt's nudge and its
+// optimistic "working" (#6431): what the CLI's hooks recorded meanwhile has to stand.
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
-// onPromptRead runs report once the pane has read the typed prompt, which is inside the 900 ms
-// between the Enter and the optimistic write. The returned channel closes when report is done.
-func onPromptRead(t *testing.T, p *bootPane, report func()) <-chan struct{} {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-			if b, _ := os.ReadFile(p.got); strings.HasSuffix(string(b), "\n") {
-				report()
-				return
-			}
-		}
-		t.Error("the pane never read the prompt")
-	}()
-	return done
-}
-
 func TestInitialPromptKeepsWhatTheHooksReported(t *testing.T) {
+	ended := func(sid string) {
+		status.PersistOpen(sid, "working", "")
+		status.PersistTurnEnd(sid, "idle")
+	}
 	for _, tc := range []struct {
 		name   string
 		before func(sid string)
 		report func(sid string)
 		want   string
-		marked bool
+		// kept: the record left is the very one the report wrote.
+		kept, marked, noNudge bool
 	}{
-		{name: "turn ended", want: "idle", report: func(sid string) {
-			status.PersistOpen(sid, "working", "")
-			status.PersistTurnEnd(sid, "idle")
+		{name: "turn ended", want: "idle", kept: true, report: ended},
+		{name: "turn ended after a boot reset", want: "idle", kept: true, report: func(sid string) {
+			status.Persist(sid, "idle")
+			ended(sid)
 		}},
-		{name: "turn ended after a boot reset", want: "idle",
-			before: func(sid string) { status.Persist(sid, "idle") },
-			report: func(sid string) { status.PersistTurnEnd(sid, "idle") }},
-		{name: "permission prompt", want: "permission", report: func(sid string) {
+		{name: "permission prompt", want: "permission", kept: true, noNudge: true, report: func(sid string) {
 			status.Persist(sid, "permission")
 		}},
 		// The hook's working stands, and takes the turn mark the delivery check reads.
-		{name: "turn running", want: "working", marked: true, report: func(sid string) {
+		{name: "turn running", want: "working", kept: true, marked: true, report: func(sid string) {
 			status.PersistOpen(sid, "working", "hook-prompt")
 		}},
-		// Controls: a boot reset reports on no turn, and an end from before the send is not this
-		// turn's.
+		// Controls: a boot reset reports on no turn, an end or a dialog from before the send is
+		// not this turn's, and neither is the end of a turn that was running at the send.
 		{name: "boot reset", want: "working", marked: true, report: func(sid string) {
 			status.Persist(sid, "idle")
 		}},
 		{name: "earlier turn end", want: "working", marked: true,
 			before: func(sid string) { status.PersistTurnEnd(sid, "idle") },
 			report: func(string) {}},
+		{name: "earlier dialog", want: "working", marked: true,
+			before: func(sid string) { status.Persist(sid, "permission") },
+			report: func(string) {}},
+		{name: "running turn ended", want: "working", marked: true,
+			before: func(sid string) { status.PersistOpen(sid, "working", "") },
+			report: func(sid string) { status.PersistTurnEnd(sid, "idle") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, m, sid, _ := ocSession(t, "oc_initial_"+strings.ReplaceAll(tc.name, " ", "_"))
 			if tc.before != nil {
 				tc.before(sid)
 			}
-			done := onPromptRead(t, p, func() { tc.report(sid) })
+			var reported status.SessionStatus
+			var reportedKey string
+			prev := initialNudgePause
+			t.Cleanup(func() { initialNudgePause = prev })
+			initialNudgePause = func() {
+				tc.report(sid)
+				reported, _ = status.Read(sid)
+				reportedKey, _ = status.ReadCompletionKey(sid)
+			}
 			typeInitialPrompt(m.Name, "reply OK")
-			<-done
 			got, _ := status.Read(sid)
 			if got.State != tc.want {
 				t.Fatalf("record = %+v, want state %q", got, tc.want)
 			}
-			if tc.name == "turn running" && got.PromptID != "hook-prompt" {
-				t.Errorf("the hook's record was rewritten: %+v", got)
+			if tc.kept && got.Rev != reported.Rev {
+				t.Errorf("the hook's record was rewritten: %+v, was %+v", got, reported)
+			}
+			if key, _ := status.ReadCompletionKey(sid); tc.kept && key != reportedKey {
+				t.Errorf("completion key = %q, was %q", key, reportedKey)
 			}
 			if _, ok := status.TurnMarkOf(sid); ok != tc.marked {
 				t.Errorf("turn mark recorded = %v, want %v", ok, tc.marked)
+			}
+			// The pane read the first Enter's line; a key typed now lands right under it, one
+			// line further down when the nudge went in.
+			if err := tmuxx.Run("send-keys", "-t", p.pane, "-l", "Z"); err != nil {
+				t.Fatal(err)
+			}
+			want := "reply OK\n\nZ"
+			if tc.noNudge {
+				want = "reply OK\nZ"
+			}
+			var screen string
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+				if screen = tmuxx.CapturePane(p.tn); strings.Contains(screen, "Z") && strings.Contains(screen, want) {
+					break
+				}
+				if time.Now().After(deadline) || strings.Contains(screen, "\nZ") {
+					t.Fatalf("want %q on the pane (nudge sent = %v):\n%s", want, !tc.noNudge, screen)
+				}
 			}
 		})
 	}
