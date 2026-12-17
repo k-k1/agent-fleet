@@ -233,7 +233,13 @@ func TestMemoImageUploadFailsWithoutItsHold(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := memoImagesDir()
 	t.Cleanup(func() { memoImageWriteFile = os.WriteFile })
-	memoImageWriteFile = func(string, []byte, os.FileMode) error { return errors.New("no space left on device") }
+	// os.WriteFile can fail after it created the file.
+	memoImageWriteFile = func(name string, data []byte, perm os.FileMode) error {
+		if err := os.WriteFile(name, data, perm); err != nil {
+			t.Error(err)
+		}
+		return errors.New("no space left on device")
+	}
 	rec := httptest.NewRecorder()
 	handleMemoPasteImage(rec, memoUploadRequest(t, "/memos/paste-image?hold=1"))
 	if rec.Code != http.StatusInternalServerError {
@@ -267,12 +273,73 @@ func TestMemoImageHoldOutlivesTheGrace(t *testing.T) {
 	// Abandoned: nobody renewed it. The sweep that finds it expired starts the grace, and one
 	// after the grace collects the image.
 	ageMemoFile(t, marker, memoImageHoldTTL+time.Minute)
-	if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) || memoFileExists(marker) {
-		t.Fatalf("removed = %d, image present = %v, hold present = %v; want only the hold gone", got, memoFileExists(img), memoFileExists(marker))
+	if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {
+		t.Fatalf("removed = %d, image present = %v; want the grace started", got, memoFileExists(img))
 	}
+	if info, err := os.Lstat(img); err != nil || time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("image after the expiry: %v, %v; want it dated now", info, err)
+	}
+	ageMemoFile(t, marker, memoImageHoldTTL+memoImageGCGrace+2*time.Minute)
 	ageMemoFile(t, img, memoImageGCGrace+time.Minute)
-	if got := postMemoImageGC(t, nil); got != 1 || memoFileExists(img) {
-		t.Fatalf("removed = %d, image present = %v; want the abandoned image gone", got, memoFileExists(img))
+	if got := postMemoImageGC(t, nil); got != 1 || memoFileExists(img) || memoFileExists(marker) {
+		t.Fatalf("removed = %d, image present = %v, hold present = %v; want both gone", got, memoFileExists(img), memoFileExists(marker))
+	}
+}
+
+// TestMemoImageHoldComesBackWithinTheGrace: a person who returns after the expiry was found, but
+// before the image is collected, has a held draft again; a memo saved then gets a full grace.
+func TestMemoImageHoldComesBackWithinTheGrace(t *testing.T) {
+	for name, release := range map[string]bool{"renewed": false, "saved": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			img := storeOldMemoImage(t, "paste-1.png")
+			marker := holdMemoImage(t, "paste-1.png")
+			ageMemoFile(t, marker, memoImageHoldTTL+memoImageGCGrace)
+			postMemoImageGC(t, nil) // starts the grace
+			ageMemoFile(t, img, memoImageGCGrace-time.Second)
+
+			if code := postMemoImageHold(t, release, "paste-1.png"); code != http.StatusNoContent {
+				t.Fatalf("status = %d", code)
+			}
+			if !release {
+				ageMemoFile(t, img, memoImageGCGrace+time.Minute) // only the hold can save it now
+			}
+			if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {
+				t.Fatalf("removed = %d, image present = %v", got, memoFileExists(img))
+			}
+		})
+	}
+}
+
+// staleEntry is a directory entry whose Info is as old as the listing, as os.ReadDir gives where
+// the filesystem reports no entry types.
+type staleEntry struct {
+	os.DirEntry
+	info os.FileInfo
+}
+
+func (e staleEntry) Info() (os.FileInfo, error) { return e.info, nil }
+
+// TestMemoImageExpiryGraceWithStaleListing: the sweep that starts a grace does not judge the
+// image by what the listing said before.
+func TestMemoImageExpiryGraceWithStaleListing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	img := storeOldMemoImage(t, "paste-1.png")
+	ageMemoFile(t, holdMemoImage(t, "paste-1.png"), memoImageHoldTTL+time.Second)
+	t.Cleanup(func() { memoImageReadDir = os.ReadDir })
+	memoImageReadDir = func(dir string) ([]os.DirEntry, error) {
+		all, err := os.ReadDir(dir)
+		for i, e := range all {
+			info, ierr := e.Info()
+			if ierr != nil {
+				return nil, ierr
+			}
+			all[i] = staleEntry{e, info}
+		}
+		return all, err
+	}
+	if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {
+		t.Fatalf("removed = %d, image present = %v", got, memoFileExists(img))
 	}
 }
 

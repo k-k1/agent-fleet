@@ -46,6 +46,7 @@ func handleMemoPasteImage(w http.ResponseWriter, r *http.Request) {
 		defer memoImageHoldMu.Unlock()
 		marker := filepath.Join(dir, memoImageHoldPrefix+filepath.Base(dest))
 		if err := memoImageWriteFile(marker, nil, 0o600); err != nil {
+			_ = os.Remove(marker) // it can fail after creating the file
 			return err
 		}
 		if err := os.Rename(tmp, dest); err != nil {
@@ -78,8 +79,8 @@ const memoImageGCGrace = 10 * time.Minute
 // a person comes back to that composer, and released when the image is removed, the memo is
 // added or the page closes. A renewal never creates a hold, so one that arrives after the
 // release cannot bring it back. Expiry is only for a draft whose page went away without a
-// release (a crash, a discarded tab); the sweep that finds it releases the image, so its grace
-// still runs. It is long because renewal must not run on a timer: a request from
+// release (a crash, a discarded tab); the sweep that finds it only starts the image's grace.
+// It is long because renewal must not run on a timer: a request from
 // an unattended tab counts as activity and would keep the workspace from stopping when idle.
 const memoImageHoldTTL = 7 * 24 * time.Hour
 
@@ -163,28 +164,44 @@ func handleMemoImageHold(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// sweepMemoImageHolds answers which images are held. It releases the expired holds, which starts
-// their images' grace, and removes the ones whose image is gone. entries must be the whole
-// directory: a hold missing from it is a draft's image deleted. Callers hold memoImageHoldMu.
+// sweepMemoImageHolds answers which images this sweep must leave alone for their hold, and
+// removes the holds whose image is gone. An expired hold still spares its image in the sweep that
+// first finds it, which starts the image's grace; the hold stays until the image goes, so a
+// person who comes back within the grace can renew it. entries must be the whole directory: a
+// hold missing from it is a draft's image deleted. Callers hold memoImageHoldMu.
 func sweepMemoImageHolds(dir string, entries []os.DirEntry) map[string]bool {
-	present := make(map[string]bool, len(entries))
+	byName := make(map[string]os.DirEntry, len(entries))
 	for _, e := range entries {
-		present[e.Name()] = true
+		byName[e.Name()] = e
 	}
-	cutoff := time.Now().Add(-memoImageHoldTTL)
+	now := time.Now()
 	held := map[string]bool{}
 	for _, e := range entries {
 		name, ok := strings.CutPrefix(e.Name(), memoImageHoldPrefix)
 		if !ok {
 			continue
 		}
-		if !present[name] {
+		image, ok := byName[name]
+		if !ok {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 			continue
 		}
-		info, err := e.Info()
-		if err != nil || info.ModTime().After(cutoff) || releaseMemoImage(dir, name) != nil {
-			held[name] = true // unreadable, or not released: when in doubt, keep
+		hold, err := e.Info()
+		if err != nil {
+			held[name] = true // unreadable: when in doubt, keep
+			continue
+		}
+		expiry := hold.ModTime().Add(memoImageHoldTTL)
+		if now.Before(expiry) {
+			held[name] = true
+			continue
+		}
+		// An image dated after the expiry has its grace running already. Info can be as old as
+		// the listing, so a grace started here is judged by the next sweep, not by this one; one
+		// that could not be started is tried again there.
+		if info, err := image.Info(); err != nil || !info.ModTime().After(expiry) {
+			held[name] = true
+			_ = memoImageChtimes(filepath.Join(dir, name), now, now)
 		}
 	}
 	return held
@@ -250,6 +267,7 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 		}
 		if os.Remove(filepath.Join(dir, name)) == nil {
 			removed++
+			_ = os.Remove(filepath.Join(dir, memoImageHoldPrefix+name))
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"removed": removed})

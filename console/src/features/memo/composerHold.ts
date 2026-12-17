@@ -41,13 +41,17 @@ export function useComposerHold(
   workspaceRunning: boolean,
 ): (name: string, owner: string) => boolean {
   const held = useRef(new Map<string, string>());
+  // The names the last effect saw in `images`. Only one of them can have left the list: an
+  // adopted image may still be waiting to be drawn when the effect of an older list runs.
+  const drawn = useRef<string[]>([]);
   const mounted = useRef(false);
   const renewedAt = useRef(0);
   const triedAt = useRef(0);
 
   useEffect(() => {
-    const now = new Set(images.map((a) => a.name));
-    release(held.current, [...held.current.keys()].filter((n) => !now.has(n)));
+    const now = images.map((a) => a.name);
+    release(held.current, drawn.current.filter((n) => !now.includes(n)));
+    drawn.current = now;
   }, [images]);
 
   // Renewed when the person is at the tab, never on a timer: the Control Plane counts a POST as
@@ -79,14 +83,16 @@ export function useComposerHold(
 
   useEffect(() => {
     mounted.current = true;
-    const letGo = () => release(held.current, [...held.current.keys()]);
+    const letGo = () => {
+      mounted.current = false; // an upload still on its way is released when it arrives
+      release(held.current, [...held.current.keys()]);
+    };
     // A page kept for the back button comes back with its draft, so it keeps its holds.
     const pagehide = (e: PageTransitionEvent) => {
       if (!e.persisted) letGo();
     };
     window.addEventListener("pagehide", pagehide);
     return () => {
-      mounted.current = false;
       window.removeEventListener("pagehide", pagehide);
       letGo();
     };

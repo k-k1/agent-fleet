@@ -145,4 +145,24 @@ describe("useComposerHold", () => {
     await pagehide(false);
     expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
   });
+
+  it("releases an upload that finishes after the page closed, not one after it was kept", async () => {
+    await draw({});
+    await pagehide(true);
+    expect(adopt("paste-1.png", "t1")).toBe(true);
+    await pagehide(false);
+    expect(adopt("paste-2.png", "t1")).toBe(false);
+    expect(releases()).toEqual([[["paste-1.png"], "t1"], [["paste-2.png"], "t1"]]);
+  });
+
+  it("does not take an upload waiting to be drawn for one that was removed", async () => {
+    await draw({});
+    adopt("paste-1.png", "t1");
+    adopt("paste-2.png", "t1");
+    await draw({ images: [A] });
+    await draw({ images: [A, B] });
+    expect(releases()).toEqual([]);
+    await draw({ images: [A] });
+    expect(releases()).toEqual([[["paste-2.png"], "t1"]]);
+  });
 });
