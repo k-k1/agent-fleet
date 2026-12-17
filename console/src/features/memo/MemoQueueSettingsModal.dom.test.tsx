@@ -7,8 +7,9 @@ import type { MemoQueue } from "../../types/memo.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 
 let liveKinds: Record<string, unknown>[] = [];
+let restricted = false;
 vi.mock("../../core/api/client.ts", () => ({
-  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true } } : {}),
+  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
   apiJSON: async () => ({}),
   getTenant: () => "",
   getUser: () => "",
@@ -34,6 +35,16 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useQueueSettingsCache } = await import("./queueSettingsCache.ts");
 const { t } = await import("../../lib/i18n/index.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
+
+const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
+// A claude the policy allows only the deployment's route, with budget left or used up.
+const providedOnly = (usedUp: boolean) => ({
+  kind: "claude",
+  ...(usedUp ? { usableRoutes: [] } : { routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }),
+  providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: usedUp ? 0 : 1, reset: "2027-01-01T00:00:00Z", exhausted: usedUp }],
+});
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -66,10 +77,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  restricted = false;
+  saveDefaultRoute(undefined);
   act(() => root?.unmount());
   root = null;
   host.remove();
 });
+
+// The catalogue's own periodic refresh, without waiting for it (vi.useFakeTimers before render).
+async function refreshCatalog() {
+  await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+  for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+}
 
 describe("MemoQueueSettingsModal agent picker", () => {
   it("lists only allowed kinds with something usable", async () => {
@@ -83,20 +102,79 @@ describe("MemoQueueSettingsModal agent picker", () => {
 });
 
 describe("MemoQueueSettingsModal used-up provided route", () => {
-  it("says why the agent left the picker and when it returns", async () => {
-    liveKinds = [
-      {
-        kind: "claude",
-        routes: [],
-        usableRoutes: [],
-        providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
-      },
-      { kind: "agy" },
-    ];
+  const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+
+  it("says why the saved default's agent left the picker and when it returns", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedOnly(true), { kind: "agy" }];
     await render();
-    const hint = document.querySelector(".launch-used-up-kind")?.textContent;
-    expect(hint).toContain("Claude Code");
-    expect(hint).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+    expect(hint()).toContain("Claude Code");
+    expect(hint()).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+  });
+
+  // A run names no route: without that default the reset would not bring the agent back.
+  it("promises no return without a saved default to run on", async () => {
+    restricted = true;
+    liveKinds = [providedOnly(true), { kind: "agy" }];
+    await render();
+    expect(hint()).toBeNull();
+  });
+});
+
+describe("MemoQueueSettingsModal agents a run can start without naming a route", () => {
+  it("leaves out an agent that has only a route to be chosen, and starts a new queue on another", async () => {
+    restricted = true;
+    liveKinds = [providedOnly(false), { kind: "agy" }];
+    await render();
+    expect(agentOptions()).toEqual(["agy"]);
+    expect(document.querySelector<HTMLSelectElement>("#memo-q-agent")!.value).toBe("agy");
+  });
+
+  it("offers it once a usable default route is saved", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedOnly(false), { kind: "agy" }];
+    await render();
+    expect(agentOptions()).toContain("claude");
+  });
+
+  // Unrestricted the Agent refuses nothing, and the CLI may hold a login the catalogue cannot see.
+  it("takes no agent away without a restriction", async () => {
+    liveKinds = [{ kind: "claude", usableRoutes: ["anthropic-api"] }, { kind: "agy" }];
+    await render();
+    expect(agentOptions()).toContain("claude");
+  });
+
+  it("keeps an agent the member chose when a refresh takes it off", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedOnly(false), { kind: "agy" }];
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render();
+    const sel = () => document.querySelector<HTMLSelectElement>("#memo-q-agent")!;
+    for (const v of ["agy", "claude"])
+      await act(async () => {
+        sel().value = v;
+        sel().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    liveKinds = [providedOnly(true), { kind: "agy" }];
+    await refreshCatalog();
+    expect(document.querySelector(".launch-used-up-kind")).not.toBeNull(); // the new answer arrived
+    expect(sel().value).toBe("claude");
+    vi.useRealTimers();
+  });
+
+  it("keeps the queue's own agent when its settings carry the route", async () => {
+    restricted = true;
+    liveKinds = [providedOnly(false), { kind: "codex" }];
+    await render("", () => {}, { agentKind: "claude", route: "bedrock-deployment" } as MemoQueue);
+    const sel = document.querySelector<HTMLSelectElement>("#memo-q-agent")!;
+    await act(async () => {
+      sel.value = "codex";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(agentOptions()).toContain("claude");
   });
 });
 

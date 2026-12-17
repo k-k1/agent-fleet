@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getTenant, isTransientErr } from "../../../core/api/client.ts";
 import { agentOf } from "../../../agents/registry.ts";
-import { usedUpKinds } from "../../../agents/launchAccess.ts";
+import { routelessCreateOk, usedUpRunKinds } from "../../../agents/launchAccess.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindColorClasses, kindDisplayName } from "../../../lib/sessionkind.ts";
 import { resolveModel } from "../../../lib/repoLast.ts";
@@ -101,12 +101,21 @@ export function AttachAgentModal({
   const [folded, setFolded] = useState(!!last);
 
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
-  const choices = useMemo(() => studioKindChoices(driver, ctx.launchKinds), [driver, ctx.launchKinds]);
+  // The attach names no route, so a kind the policy would refuse such a create of is not offered.
+  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const restricted = !!ctx.access.restricted;
+  // A kind with no row to judge by stays as launchKinds has it.
+  const launchable = ctx.launchKinds.filter((k) => !ctx.access.kinds?.has(k) || routelessCreateOk(k, ctx.access.kinds, savedRoute(k), restricted));
+  const choices = useMemo(() => studioKindChoices(driver, launchable), [driver, launchable]);
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
   // Left out for its used-up budget, and listed again under this method once it resets: a kind the
   // method blocks anyway would still not be selectable, so its budget is not the reason to give.
-  const goneUsedUp = usedUpKinds(ctx.access.kinds).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
+  const goneUsedUp = usedUpRunKinds(ctx.access.kinds, restricted, (k) => savedRoute(k)?.route).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
+  // A kind the user picked that the route policy has since turned against is kept and blocks Start,
+  // rather than being swapped for another one under them.
+  const picked = useRef("");
+  const heldPick = !!kind && picked.current === kind && ctx.launchKinds.includes(kind) && !launchable.includes(kind);
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");
   const [skipPerm, setSkipPerm] = useState<boolean | undefined>(last?.skipPermissions);
@@ -186,12 +195,12 @@ export function AttachAgentModal({
   // Keep the kind among the offered ones when the execution method (or the connections) change.
   // Not while the connection check is out: its empty list would wipe a remembered kind.
   useEffect(() => {
-    if (ctx.connsSettling) return;
+    if (ctx.connsSettling || heldPick) return;
     if (!choices.some((c) => c.kind === kind && !c.blocked)) {
       setKind(firstOpen);
       setFolded(false);
     }
-  }, [choices, kind, firstOpen, ctx.connsSettling]);
+  }, [choices, kind, firstOpen, ctx.connsSettling, heldPick]);
   useEffect(() => {
     if (!kind) return;
     if (seeded.current === kind) {
@@ -266,7 +275,7 @@ export function AttachAgentModal({
     .filter(Boolean)
     .join(" · ");
 
-  const blocked = !kind || !!plan.blocked || spaceUnavailable || spaceGone || spaceBusy;
+  const blocked = !kind || heldPick || !!plan.blocked || spaceUnavailable || spaceGone || spaceBusy;
   // A remembered choice this place cannot host is shown open, with the reason, not folded.
   const showFolded = folded && !plan.blocked && !plan.wantUnmet && !spaceUnavailable && !spaceGone && !spaceBusy;
   const go = async () => {
@@ -386,7 +395,10 @@ export function AttachAgentModal({
                       title={reason || tr(ag.launchHintKey)}
                       data-kind={c.kind}
                       className={"seg-btn " + kindColorClasses(ag.cssClass, "seg-btn") + (kind === c.kind ? " seg-btn--active" : "")}
-                      onClick={() => setKind(c.kind)}
+                      onClick={() => {
+                        picked.current = c.kind;
+                        setKind(c.kind);
+                      }}
                     >
                       <Icon name={ag.icon} className="seg-ic" />
                       {kindDisplayName(c.kind)}
@@ -535,6 +547,11 @@ export function AttachAgentModal({
         {(spacePick || spaceSupport === "failed") && <SpaceSupportHint support={spaceSupport} onRecheck={recheckSpaces} />}
         {spaceGone && <p className="igen-warn">{tr(refusedFolder && refusedFolder === spacePick?.folder ? "imggen.attach_space_refused" : "imggen.attach_space_gone")}</p>}
         {spaceBusy && <p className="igen-warn">{tr("imggen.attach_space_busy")}</p>}
+        {heldPick && (
+          <p className="igen-warn igen-pick-gone" role="alert">
+            {tr("imggen.attach_kind_gone", { kind: kindDisplayName(kind) })}
+          </p>
+        )}
         {plan.blocked === "needs_repo" && kind && <p className="igen-warn">{tr("imggen.attach_needs_repo")}</p>}
         {plan.blocked === "no_worktree" && kind && <p className="igen-warn">{tr("imggen.start_no_worktree")}</p>}
         {plan.blocked === "no_parent" && kind && <p className="igen-warn">{tr("imggen.start_no_parent")}</p>}

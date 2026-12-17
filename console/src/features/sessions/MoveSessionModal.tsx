@@ -75,6 +75,8 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
   const [failure, setFailure] = useState<MoveRefusal | null>(null);
   const [result, setResult] = useState<MoveResult | null>(null);
   const [note, setNote] = useState("");
+  // The form holds a picked target the policy has since turned against: nothing to confirm.
+  const [held, setHeld] = useState(false);
 
   // seq counts finished reads: an unchanged preview can come back as the very same object (the
   // api() ETag cache), and the re-read below has to be rescheduled after every read regardless.
@@ -177,6 +179,7 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
             preview={preview}
             fromLimit={fromLimit}
             busy={busy === "move"}
+            onHeld={setHeld}
             onMove={(kind, model, driver, promptNote) =>
               run("move", () => moveSession(session.name, kind, model, driver, promptNote), (d) => setResult(d))
             }
@@ -213,7 +216,7 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
           {tr(result || phase !== "move" ? "common.close" : "common.cancel")}
         </button>
         {!result && phase === "move" && (
-          <button type="submit" form="move-form" className="ui-btn ui-btn-primary" disabled={busy !== "" || !!preview?.refusal}>
+          <button type="submit" form="move-form" className="ui-btn ui-btn-primary" disabled={busy !== "" || held || !!preview?.refusal}>
             {tr("move.confirm")}
           </button>
         )}
@@ -229,16 +232,18 @@ function MoveForm({
   preview,
   fromLimit,
   busy,
+  onHeld,
   onMove,
 }: {
   session: Session;
   preview: MovePreview;
   fromLimit: boolean;
   busy: boolean;
+  onHeld: (held: boolean) => void;
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
-  const { connected, pending: catalogPending, loggedIn } = useMoveGate();
+  const { connected, pending: catalogPending, loggedIn, barred, listed } = useMoveGate();
   // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
   // default to, and could confirm, a kind the policy forbids.
   const offered = useMemo(
@@ -256,12 +261,16 @@ function MoveForm({
   // Usage arrives after the first paint and reorders the picks: until the user chooses, the
   // default follows the head of the list instead of the head the list had before it.
   const chosen = useRef(false);
+  // A choice of the user's the route policy has since turned against is kept, unconfirmable, rather
+  // than swapped for another agent under them: a move stops the source.
+  const heldPick = chosen.current && !!kind && listed(kind) && barred(kind);
+  useEffect(() => onHeld(heldPick), [heldPick, onHeld]);
   // The source's own kind is offered but never the default: a move to another kind is what the
   // dialog is named for, and a same-kind restart is a choice the user makes.
   useEffect(() => {
-    if (kind && picks.includes(kind) && (chosen.current || !fromLimit)) return;
+    if (heldPick || (kind && picks.includes(kind) && (chosen.current || !fromLimit))) return;
     setKind(picks.find((k) => k !== preview.kind) ?? picks[0] ?? "");
-  }, [picks, kind, fromLimit, preview.kind]);
+  }, [picks, kind, fromLimit, preview.kind, heldPick]);
   const [model, setModel] = useState("");
   const [promptNote, setPromptNote] = useState("");
   // null = untouched: follows the kind's default, including one that arrives with the kind catalog.
@@ -278,13 +287,14 @@ function MoveForm({
     setDriverPick(null);
   }, [kind, folder]);
 
-  // A connected kind the policy forbids or the member switched off is not named here, as the launch
-  // dialog names nothing it hides (ADR 0138 D10a); it would read as "not connected" and no
-  // reconnecting fixes it. Nothing is listed while the catalogue is out.
+  // A kind the policy forbids or the member switched off is not named here, as the launch dialog
+  // names nothing it hides (ADR 0138 D10a), and neither is one the policy leaves only routes a move
+  // cannot name: either would read as "not connected", which no login fixes. So would a connected
+  // kind that is hidden. Nothing is listed while the catalogue is out.
   const notOffered = catalogPending
     ? []
     : preview.targets.filter(
-        (t) => !offered.includes(t.kind) && !(t.eligible && connected && !connected(t.kind) && loggedIn(t.kind)),
+        (t) => !offered.includes(t.kind) && !(t.eligible && (barred(t.kind) || (connected && !connected(t.kind) && loggedIn(t.kind)))),
       );
   const reasonText = (k: SessionKind, reason?: string): string => {
     // Only an Agent older than same-kind moves still answers same_kind.
@@ -305,7 +315,7 @@ function MoveForm({
       className="move-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (kind && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver, promptNote);
+        if (kind && !heldPick && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver, promptNote);
       }}
     >
       <div className="ui-field-hint">{tr("move.intro", { kind: kindDisplayName(preview.kind) })}</div>
@@ -346,6 +356,11 @@ function MoveForm({
             );
           })}
         </div>
+        {heldPick && (
+          <div className="ui-field-hint ui-field-hint--warn move-pick-gone" role="alert">
+            {tr("move.pick_gone", { kind: kindDisplayName(kind) })}
+          </div>
+        )}
         {kind && kind === preview.kind && (
           <div className="ui-field-hint move-same-kind">
             {tr("move.same_kind_hint", { kind: kindDisplayName(kind) })}

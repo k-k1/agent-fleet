@@ -397,6 +397,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "move.intro": "Writes the conversation so far to a file, starts a new session in the same working copy and has it read that file first. No AI writes a summary. Afterwards this {kind} session stops and takes no more input.",
   "move.target_label": "Target agent",
   "move.no_targets": "No agent can take this session",
+  "move.pick_gone": "This session can no longer be moved to {kind}. Choose another agent.",
   "move.reason.same_kind": "The same agent. It draws on the same account's quota, so pick another kind",
   "move.reason.same_kind_fork": "The same agent. To continue in this kind, use “Branch here” on a message in the conversation, which carries the history as it is",
   "move.reason.cannot_read_file": "Cannot read the handover file outside its working folder",
