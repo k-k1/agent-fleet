@@ -179,6 +179,20 @@ describe("assistant backends", () => {
   });
 });
 
+// The move dialog names no budget for a harness it leaves out: the Console's move carries no route,
+// so a harness whose only route is a provided one is no target with budget left either.
+describe("a session move and a provided route", () => {
+  it("offers a provided-only harness neither with budget left nor with it used up", () => {
+    const conns = { claude: { connected: false } };
+    const left = claude(["bedrock-deployment"], ["bedrock-deployment"]);
+    const usedUp = claude([], []);
+    expect(kindLaunchable("claude", { conns }, live(left), { routeless: true })).toBe(false);
+    expect(kindLaunchable("claude", { conns }, live(usedUp), { routeless: true })).toBe(false);
+    // The same member can launch it where the route can be named.
+    expect(kindLaunchable("claude", { conns }, live(left))).toBe(true);
+  });
+});
+
 describe("a provided route's budget", () => {
   const p = { route: "bedrock-deployment", models: ["a", "b"], remainingMicro: 5_930_000, reset: "2027-01-01T00:00:00Z" };
 

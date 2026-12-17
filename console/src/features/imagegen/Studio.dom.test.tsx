@@ -10,6 +10,7 @@ vi.mock("../repos/useRepoRail.ts", () => ({
   useRepoRailContext: () => ({
     launchKinds: ["claude", "codex", "cursor", "copilot", "kiro", "agy", "opencode", "lcpp", "muse", "shell"],
     connsSettling: false,
+    access: { kinds: null },
   }),
 }));
 // The attach dialog reads the fleet's image models before it lets anything start.

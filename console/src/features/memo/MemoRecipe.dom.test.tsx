@@ -25,6 +25,11 @@ vi.mock("./api.ts", () => ({
   memoRelease: async () => ({}),
   memoQueueResume: async () => ({}),
 }));
+let liveKinds: Record<string, unknown>[] = [];
+vi.mock("../../core/api/client.ts", async (orig) => ({
+  ...(await orig<typeof import("../../core/api/client.ts")>()),
+  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true } } : {}),
+}));
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
@@ -32,6 +37,7 @@ const { MemoReleaseCard } = await import("./MemoReleaseCard.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -110,6 +116,8 @@ beforeEach(() => {
   servedCats = [queueCat];
   memoUpdate.mockClear();
   memoUpdate.mockResolvedValue({});
+  liveKinds = [];
+  useWorkspaceStore.setState({ state: "running" } as never);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -180,6 +188,24 @@ describe("a note with its own run recipe", () => {
     expect(editRow().textContent).toContain(t("memo.recipe_dropped"));
     await click(btn(editRow(), t("memo.save")));
     expect(memoUpdate).toHaveBeenLastCalledWith("a", { body: "own job", category: "plain" });
+  });
+
+  it("says why a used-up provided route took an agent off, unless the recipe is being dropped", async () => {
+    liveKinds = [
+      {
+        kind: "claude",
+        routes: [],
+        usableRoutes: [],
+        providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+      },
+    ];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const hint = () => editRow().querySelector(".launch-used-up-kind")?.textContent ?? null;
+    expect(hint()).toContain("Claude Code");
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
+    expect(hint()).toBeNull();
   });
 
   it("offers no recipe row on a note outside an auto-run category", async () => {

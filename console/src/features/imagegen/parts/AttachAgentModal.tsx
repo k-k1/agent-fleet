@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getTenant, isTransientErr } from "../../../core/api/client.ts";
 import { agentOf } from "../../../agents/registry.ts";
+import { usedUpKinds } from "../../../agents/launchAccess.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindColorClasses, kindDisplayName } from "../../../lib/sessionkind.ts";
 import { resolveModel } from "../../../lib/repoLast.ts";
@@ -22,6 +23,7 @@ import { Modal } from "../../../ui/Modal.tsx";
 import { EffortPicker, ModelPicker } from "../../../ui/ModelPicker.tsx";
 import { BranchList, type Branch } from "../../repos/BranchList.tsx";
 import { SubdirPicker } from "../../repos/SubdirPicker.tsx";
+import { UsedUpKindHints } from "../../repos/UsedUpKindHints.tsx";
 import { useReposStore, type Repo } from "../../repos/store.ts";
 import { useRepoRailContext } from "../../repos/useRepoRail.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
@@ -101,6 +103,9 @@ export function AttachAgentModal({
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
   const choices = useMemo(() => studioKindChoices(driver, ctx.launchKinds), [driver, ctx.launchKinds]);
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
+  // Left out for its used-up budget, and listed again under this method once it resets: a kind the
+  // method blocks anyway would still not be selectable, so its budget is not the reason to give.
+  const goneUsedUp = usedUpKinds(ctx.access.kinds).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");
@@ -400,6 +405,7 @@ export function AttachAgentModal({
                     ))}
                 </ul>
               )}
+              <UsedUpKindHints usedUp={goneUsedUp} />
             </div>
             {kind && a.caps.model && (
               <div className="ui-field">

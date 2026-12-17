@@ -5,7 +5,8 @@ import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useMemo } from "react";
 import { useT } from "../../lib/i18n/index.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { Memo } from "../../types/memo.ts";
@@ -71,6 +72,8 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped }: Fi
     const allowed = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds));
     return value.agentKind && !allowed.includes(value.agentKind as never) ? [value.agentKind, ...allowed] : [...allowed];
   }, [value.agentKind, catalog.kinds]);
+  // Nothing to say of an agent whose setting is being dropped anyway.
+  const goneUsedUp = dropped ? [] : usedUpKinds(catalog.kinds).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   return (
     <fieldset className="memo-edit-recipe">
       <legend>{tr("memo.recipe_label")}</legend>
@@ -106,6 +109,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped }: Fi
           ))}
         </datalist>
       </div>
+      <UsedUpKindHints usedUp={goneUsedUp} />
       <div className="memo-edit-hint">{tr(dropped ? "memo.recipe_dropped" : "memo.recipe_hint")}</div>
     </fieldset>
   );

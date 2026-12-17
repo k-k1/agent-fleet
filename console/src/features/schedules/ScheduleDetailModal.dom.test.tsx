@@ -601,6 +601,53 @@ describe("ScheduleDetailModal under the credential policy", () => {
     expect(agentOptions()).toEqual(["claude"]);
   });
 
+  it("says why a used-up provided route took an agent off, also while the schedule's own", async () => {
+    const usedUp = {
+      kind: "claude",
+      routes: [],
+      usableRoutes: [],
+      providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+    };
+    const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+    liveKinds = [usedUp, { kind: "agy" }];
+    await render("agy");
+    expect(agentOptions()).toEqual(["agy"]);
+    expect(hint()).toContain("Claude Code");
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude");
+    expect(agentOptions()).toEqual(["claude", "agy"]);
+    expect(hint()).toContain("Claude Code");
+    // Whether a fire reads the agent: only then is there something to say.
+    const pinned = { session_mode: "reuse", reuse_target: "s123" };
+    const cases: [Record<string, unknown>, boolean][] = [
+      [{ session_mode: "assistant" }, false],
+      [{ session_mode: "wake" }, false],
+      [{ ...pinned, missing_target_policy: "fail" }, false],
+      [{ ...pinned, missing_target_policy: "recreate" }, true],
+      [pinned, true],
+      [{ session_mode: "reuse", missing_target_policy: "fail" }, true],
+    ];
+    for (const [extra, says] of cases) {
+      act(() => root?.unmount());
+      root = createRoot(host);
+      await render("agy", extra);
+      expect(agentOptions()).toEqual(["agy"]);
+      expect(hint() !== null, JSON.stringify(extra)).toBe(says);
+    }
+    // A named route is judged at every fire, so the line stays until the editor drops it.
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude", { ...pinned, missing_target_policy: "fail", route: "bedrock-deployment" });
+    expect(hint()).toContain("Claude Code");
+    const sel = document.querySelector<HTMLSelectElement>("#sched-route")!;
+    await act(async () => {
+      sel.value = "";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(hint()).toBeNull();
+  });
+
   it("offers the allowed routes and the default route, and patches the one chosen", async () => {
     liveKinds = [{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] }];
     setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: { route: "anthropic-api" } } } });
