@@ -10,26 +10,40 @@ import (
 	"strings"
 )
 
-// maxLine is how much of one stderr line is looked at. The rest is relayed but not classified:
-// a GraphQL 5xx carries the whole HTML error page in its line.
-const maxLine = 8 << 10
+// maxLine is how much of one stderr line is held. A longer one (a GraphQL 5xx carries the whole HTML
+// error page in its line) is looked at in pieces that overlap by overlap bytes.
+const (
+	maxLine = 8 << 10
+	overlap = 64
+)
 
 // How gh 2.107.0 words an HTTP status:
 //
 //	HTTP 503: Service Unavailable (https://api.github.com/…)   a REST or GraphQL call; often prefixed
-//	gh: HTTP 503        gh: Server Error (HTTP 503)            `gh api`, without a URL
 //	non-200 OK status code: 502 Bad Gateway body: "…"          a GraphQL query or mutation, without a URL
+//	gh: HTTP 503        gh: Server Error (HTTP 503)            `gh api`, without a URL
+//
+// `gh api` uses only the last form, and prints the API's own text as "gh: …" (several lines for a
+// message or an error list with line breaks); the other commands print it as "GraphQL: …" when the
+// call itself was answered with 200. A status quoted in such text is not gh's report.
 var (
-	anyStatus  = regexp.MustCompile(`\b(?:HTTP|status code:?) ([0-9]{3})\b`)
-	withURL    = regexp.MustCompile(`\bHTTP (5[0-9]{2})(?:: .*)? \((https?://\S+)\)$`)
-	fromAPI    = regexp.MustCompile(`^gh: (?:.* \(HTTP (5[0-9]{2})\)|HTTP (5[0-9]{2}))$`)
-	fromGraphQ = regexp.MustCompile(`\bnon-200 OK status code: (5[0-9]{2})\b`)
+	anyStatus   = regexp.MustCompile(`\b(?:HTTP|status code:?) ([0-9]{3})\b`)
+	withURL     = regexp.MustCompile(`\bHTTP (5[0-9]{2})(?:: .*)? \((https?://\S+)\)$`)
+	fromGraphQL = regexp.MustCompile(`\bnon-200 OK status code: (5[0-9]{2})\b`)
+	apiBare     = regexp.MustCompile(`^gh: HTTP (5[0-9]{2})$`)
+	apiMessage  = regexp.MustCompile(` \(HTTP (5[0-9]{2})\)$`)
 )
 
 // classifier reads gh's stderr as it passes and remembers whether it reported an upstream 5xx.
-// Its memory is one line head, whatever gh writes.
+// Its memory is one piece of a line, whatever gh writes.
 type classifier struct {
+	// api is set for `gh api`, which words its errors in its own way.
+	api  bool
 	line []byte
+	// long is set while line holds a later piece of a longer line.
+	long bool
+	// message is set from the first "gh: " line of `gh api` on.
+	message bool
 	// other is set by any status that is not a 5xx. An API message can quote one ("HTTP 500" in a
 	// 422, possibly on a line of its own), and then the failure is not GitHub's: no hint.
 	other bool
@@ -40,37 +54,56 @@ type classifier struct {
 func (c *classifier) Write(p []byte) {
 	for len(p) > 0 {
 		chunk, rest, ended := bytes.Cut(p, []byte{'\n'})
-		if room := maxLine - len(c.line); room > 0 {
-			c.line = append(c.line, chunk[:min(room, len(chunk))]...)
+		for len(chunk) > 0 {
+			n := min(maxLine-len(c.line), len(chunk))
+			c.line = append(c.line, chunk[:n]...)
+			chunk = chunk[n:]
+			if len(c.line) == maxLine {
+				c.look(false)
+				c.line = c.line[:copy(c.line, c.line[maxLine-overlap:])]
+				c.long = true
+			}
 		}
 		if ended {
-			c.endLine()
+			c.look(true)
+			c.line, c.long = c.line[:0], false
 		}
 		p = rest
 	}
 }
 
-func (c *classifier) endLine() {
+// look classifies the held piece; end tells that the line ends with it.
+func (c *classifier) look(end bool) {
 	line := strings.TrimRight(string(c.line), "\r")
-	c.line = c.line[:0]
 	for _, m := range anyStatus.FindAllStringSubmatch(line, -1) {
 		if m[1][0] != '5' {
 			c.other = true
 		}
 	}
-	if m := withURL.FindStringSubmatch(line); m != nil {
-		c.status, c.url = m[1], m[2]
-	} else if m := fromAPI.FindStringSubmatch(line); m != nil {
-		c.status, c.url = m[1]+m[2], ""
-	} else if m := fromGraphQ.FindStringSubmatch(line); m != nil {
+	if c.api {
+		c.message = c.message || !c.long && strings.HasPrefix(line, "gh: ")
+		if !end || !c.message {
+			return
+		}
+		if m := apiBare.FindStringSubmatch(line); m != nil && !c.long {
+			c.status, c.url = m[1], ""
+		} else if m := apiMessage.FindStringSubmatch(line); m != nil {
+			c.status, c.url = m[1], ""
+		}
+		return
+	}
+	if m := fromGraphQL.FindStringSubmatch(line); m != nil {
 		c.status, c.url = m[1], ""
+	} else if m := withURL.FindStringSubmatch(line); m != nil && end && !c.long && !strings.Contains(line, "GraphQL: ") {
+		c.status, c.url = m[1], m[2]
 	}
 }
 
 // upstream5xx returns the 5xx gh reported and the URL it named, after the last byte was written.
 func (c *classifier) upstream5xx() (status, url string) {
 	if len(c.line) > 0 {
-		c.endLine()
+		c.look(true)
+		c.line = c.line[:0]
 	}
 	if c.other {
 		return "", ""
@@ -86,19 +119,30 @@ func isGitHub(host string) bool {
 }
 
 // targetsGitHub reports whether the failed call went to github.com. The URL gh reported settles
-// it. Without one a host named on the command line does, then one in GH_REPO / GH_HOST, and last
-// what gh is signed in to: gh only picks another host by itself when it has an account there.
-// When in doubt, it answers false.
+// it, then what `gh api` was told on its command line. Otherwise every host named by -R, GH_REPO
+// and GH_HOST has to be github.com, and with none named gh must have no account elsewhere: it
+// picks another host by itself only then. When in doubt, it answers false.
 func targetsGitHub(reported string, args []string, getenv func(string) string) bool {
 	if reported != "" {
 		u, err := url.Parse(reported)
 		return err == nil && isGitHub(u.Hostname())
 	}
-	if h := flagHost(args); h != "" {
-		return isGitHub(h)
+	hosts := []string{getenv("GH_HOST"), repoHost(getenv("GH_REPO"))}
+	if len(args) > 0 && args[0] == "api" {
+		host, absolute, ok := apiTarget(args[1:])
+		switch {
+		case !ok:
+			return false
+		case absolute:
+			return isGitHub(host)
+		case host != "":
+			hosts = []string{host}
+		}
+	} else {
+		hosts = append(hosts, repoFlagHosts(args)...)
 	}
 	named := false
-	for _, h := range []string{repoHost(getenv("GH_REPO")), getenv("GH_HOST")} {
+	for _, h := range hosts {
 		if h == "" {
 			continue
 		}
@@ -107,45 +151,95 @@ func targetsGitHub(reported string, args []string, getenv func(string) string) b
 		}
 		named = true
 	}
-	return named || !otherAccount(getenv)
+	accounts, redirected := logins(getenv)
+	return !redirected && (named || !accounts)
 }
 
-// flagHost is the host --hostname, a host-qualified -R / --repo or the absolute URL given to
-// `gh api` names, "" for none.
-func flagHost(args []string) string {
-	host := ""
-	if len(args) > 0 && args[0] == "api" {
-		for _, a := range args[1:] {
-			if strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "http://") {
-				return repoHost(a)
-			}
-		}
+// The flags of `gh api` (2.107.0) that take a value, and those that do not.
+var (
+	apiValueFlags = map[string]bool{
+		"hostname": true, "method": true, "field": true, "raw-field": true, "header": true,
+		"preview": true, "input": true, "template": true, "jq": true, "cache": true,
 	}
-	for i := 0; i < len(args) && args[i] != "--"; i++ {
+	apiBoolFlags = map[string]bool{
+		"include": true, "slurp": true, "paginate": true, "silent": true, "verbose": true,
+		"allow-escape-sequences": true, "help": true,
+	}
+)
+
+const (
+	apiValueShorthands = "XFfHptq"
+	apiBoolShorthands  = "ih"
+)
+
+// apiTarget reads the arguments of `gh api` as gh does: the host of an absolute URL given as the
+// endpoint (absolute), else of the last --hostname ("" without one). ok is false for a flag it
+// does not know, because what follows may then be a value or the endpoint.
+func apiTarget(args []string) (host string, absolute, ok bool) {
+	endpoint, seen := "", false
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		next := ""
-		if i+1 < len(args) {
-			next = args[i+1]
-		}
 		switch {
-		case a == "--hostname":
-			host = next
-		case strings.HasPrefix(a, "--hostname="):
-			host = strings.TrimPrefix(a, "--hostname=")
-		case a == "-R" || a == "--repo":
-			host = repoHost(next)
-		case strings.HasPrefix(a, "--repo="):
-			host = repoHost(strings.TrimPrefix(a, "--repo="))
-		case strings.HasPrefix(a, "-R"):
-			host = repoHost(strings.TrimPrefix(strings.TrimPrefix(a, "-R"), "="))
-		default:
-			continue
-		}
-		if host != "" {
-			return host
+		case a == "--":
+			if !seen && i+1 < len(args) {
+				endpoint, seen = args[i+1], true
+			}
+			i = len(args)
+		case strings.HasPrefix(a, "--"):
+			name, value, inline := strings.Cut(a[2:], "=")
+			switch {
+			case apiValueFlags[name]:
+				if !inline {
+					i++
+					if i < len(args) {
+						value = args[i]
+					}
+				}
+				if name == "hostname" {
+					host = value
+				}
+			case !apiBoolFlags[name]:
+				return "", false, false
+			}
+		case len(a) > 1 && a[0] == '-':
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(apiValueShorthands, a[j]) >= 0 {
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte(apiBoolShorthands, a[j]) < 0 {
+					return "", false, false
+				}
+			}
+		case !seen:
+			endpoint, seen = a, true
 		}
 	}
-	return ""
+	if strings.Contains(endpoint, "://") {
+		return repoHost(endpoint), true, true
+	}
+	return host, false, true
+}
+
+// repoFlagHosts are the hosts that -R / --repo may name. A value of another flag can look like one;
+// that can only add a host, and every host has to be github.com.
+func repoFlagHosts(args []string) []string {
+	var hosts []string
+	for i, a := range args {
+		switch {
+		case a == "-R" || a == "--repo":
+			if i+1 < len(args) {
+				hosts = append(hosts, repoHost(args[i+1]))
+			}
+		case strings.HasPrefix(a, "--repo="):
+			hosts = append(hosts, repoHost(strings.TrimPrefix(a, "--repo=")))
+		case strings.HasPrefix(a, "-R"):
+			hosts = append(hosts, repoHost(strings.TrimPrefix(strings.TrimPrefix(a, "-R"), "=")))
+		}
+	}
+	return hosts
 }
 
 // repoHost is the host in a repository as gh accepts it: HOST/OWNER/REPO, a URL or git@HOST:….
@@ -168,11 +262,10 @@ func repoHost(repo string) string {
 	return ""
 }
 
-// otherAccount reports whether gh has, or may have, credentials for a host other than github.com.
-func otherAccount(getenv func(string) string) bool {
-	if getenv("GH_ENTERPRISE_TOKEN") != "" || getenv("GITHUB_ENTERPRISE_TOKEN") != "" {
-		return true
-	}
+// logins reads what gh is signed in to: whether it has, or may have, credentials for a host other
+// than github.com, and whether an api_host sends a host's API calls somewhere else.
+func logins(getenv func(string) string) (other, redirected bool) {
+	other = getenv("GH_ENTERPRISE_TOKEN") != "" || getenv("GITHUB_ENTERPRISE_TOKEN") != ""
 	dir := getenv("GH_CONFIG_DIR")
 	if dir == "" {
 		if x := getenv("XDG_CONFIG_HOME"); x != "" {
@@ -183,19 +276,25 @@ func otherAccount(getenv func(string) string) bool {
 	}
 	f, err := os.Open(filepath.Join(dir, "hosts.yml"))
 	if err != nil {
-		return !os.IsNotExist(err)
+		unknown := !os.IsNotExist(err)
+		return other || unknown, unknown
 	}
 	defer f.Close()
-	// Only the top-level keys are looked at; they are the host names.
+	// The top-level keys are the host names; nothing else of the file is looked at but api_host.
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		key, _, ok := strings.Cut(sc.Text(), ":")
-		if !ok || key == "" || strings.ContainsAny(key[:1], " \t#") {
+		if !ok || key == "" {
 			continue
 		}
-		if !isGitHub(strings.Trim(key, `"' `)) {
-			return true
+		name := strings.Trim(key, `"'`+" \t")
+		switch {
+		case name == "api_host":
+			redirected = true
+		case !strings.ContainsAny(key[:1], " \t#") && !isGitHub(name):
+			other = true
 		}
 	}
-	return sc.Err() != nil
+	unknown := sc.Err() != nil
+	return other || unknown, redirected || unknown
 }

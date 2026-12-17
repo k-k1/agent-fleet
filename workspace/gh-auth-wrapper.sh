@@ -86,7 +86,7 @@ fi
 # call GitHub's API; a terminal on stderr keeps gh's plain exec, as does a missing agent binary.
 if [ ! -t 2 ] && command -v workspace-agent >/dev/null 2>&1; then
   case "${1:-}" in
-    api | attestation | cache | co | discussion | gist | gpg-key | issue | label | org | pr | project | release | repo | ruleset | run | search | secret | skill | ssh-key | status | variable | workflow)
+    agent | agent-task | agent-tasks | agents | api | at | attestation | cache | co | discussion | event | gist | gpg-key | issue | label | org | pr | project | release | repo | rs | ruleset | run | search | secret | skill | skills | ssh-key | status | variable | workflow)
       exec workspace-agent gh-run "$real" "$@"
       ;;
   esac

@@ -3,6 +3,7 @@ package ghrun
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
@@ -123,7 +126,7 @@ func TestHintFollowsAFailed5xxOnly(t *testing.T) {
 	}
 }
 
-// Every byte is in the caller's file when gh-run has exited, not some time later.
+// Every byte is in the caller's file, in order, when gh-run has exited, not some time later.
 func TestStderrIsCompleteAtExit(t *testing.T) {
 	cmd := ghRun(t, `i=0; while [ $i -lt 20000 ]; do echo "line $i"; i=$((i+1)); done >&2; echo "`+serverError+`" >&2; exit 1`)
 	path := filepath.Join(t.TempDir(), "err")
@@ -135,10 +138,13 @@ func TestStderrIsCompleteAtExit(t *testing.T) {
 	cmd.Stderr = f
 	start(t, cmd)
 	finish(t, cmd)
-	b, _ := os.ReadFile(path)
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	if len(lines) != 20002 || lines[19999] != "line 19999" || !strings.HasPrefix(lines[20001], "agent-fleet: ") {
-		t.Fatalf("%d lines, last %q", len(lines), lines[len(lines)-1])
+	var want bytes.Buffer
+	for i := range 20000 {
+		fmt.Fprintf(&want, "line %d\n", i)
+	}
+	fmt.Fprintf(&want, "%s\nagent-fleet: GitHub answered 503 (%s)\n", serverError, watch.GitHubStatusHint)
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, want.Bytes()) {
+		t.Fatalf("%d bytes, want %d; end %q", len(b), want.Len(), b[max(0, len(b)-300):])
 	}
 }
 
@@ -205,26 +211,37 @@ func TestGroupInterruptKeepsGhsStatus(t *testing.T) {
 }
 
 func TestKilledWrapperTakesGhAndLeavesNoFile(t *testing.T) {
-	cmd := ghRun(t, `echo $$ >"$DIR/pid.tmp"; mv "$DIR/pid.tmp" "$DIR/pid"; echo x >&2; exec sleep 60`)
-	tmp := t.TempDir()
-	cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
-	start(t, cmd)
-	pidFile := filepath.Join(dirOf(cmd), "pid")
-	waitFor(t, "gh", func() bool { return exists(pidFile) })
-	b, _ := os.ReadFile(pidFile)
+	for _, stopped := range []bool{false, true} {
+		cmd := ghRun(t, `trap '' TERM HUP; echo $$ >"$DIR/pid.tmp"; mv "$DIR/pid.tmp" "$DIR/pid"; echo x >&2; exec sleep 60`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		tmp := t.TempDir()
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
+		start(t, cmd)
+		pid := ghPid(t, cmd)
+		if stopped {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGSTOP)
+			waitFor(t, "both to stop", func() bool { return procState(pid) == "T" && procState(cmd.Process.Pid) == "T" })
+		}
+		_ = cmd.Process.Kill()
+		finish(t, cmd)
+		waitFor(t, "gh to die", func() bool { st := procState(pid); return st == "" || st == "Z" })
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("left behind: %v", left)
+		}
+	}
+}
+
+// ghPid waits for the stand-in gh to write its process id.
+func ghPid(t *testing.T, cmd *exec.Cmd) int {
+	t.Helper()
+	path := filepath.Join(dirOf(cmd), "pid")
+	waitFor(t, "gh", func() bool { return exists(path) })
+	b, _ := os.ReadFile(path)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Process.Kill()
-	finish(t, cmd)
-	waitFor(t, "gh to die", func() bool {
-		st, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		return err != nil || strings.Contains(string(st), ") Z ")
-	})
-	if left, _ := os.ReadDir(tmp); len(left) != 0 {
-		t.Errorf("left behind: %v", left)
-	}
+	return pid
 }
 
 // A process gh leaves running may keep its stderr; the caller does not wait for it.
@@ -250,90 +267,200 @@ func TestLeftoverProcessDoesNotHoldTheCaller(t *testing.T) {
 	}
 }
 
-// Descriptors reach gh as the caller set them: a closed stdout, and an open one above 2
-// (`--body-file <(…)`).
+// A leftover that keeps writing does not hold the caller either, nor hide gh's own last words.
+func TestLeftoverWriterDoesNotHoldTheCaller(t *testing.T) {
+	for range 5 {
+		cmd := ghRun(t, `echo "`+serverError+`" >&2; yes >&2 & exit 7`)
+		f, err := os.Create(filepath.Join(t.TempDir(), "err"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = f
+		began := time.Now()
+		start(t, cmd)
+		ws := finish(t, cmd)
+		f.Close()
+		b, _ := os.ReadFile(f.Name())
+		if ws.ExitStatus() != 7 || !strings.HasPrefix(string(b), serverError+"\n") {
+			t.Errorf("status %v, stderr starts %q", ws, b[:min(len(b), 100)])
+		}
+		if d := time.Since(began); d > 10*time.Second {
+			t.Errorf("took %v", d)
+		}
+	}
+}
+
+// Descriptors reach gh as the caller set them: its stdin, a closed stdout (which Go, and so gh
+// itself, opens as /dev/null) and an open one above 2 (`--body-file <(…)`).
 func TestDescriptorsReachGh(t *testing.T) {
-	inner := ghRun(t, `echo to-stdout; cat <&5 >"$DIR/five"; echo "`+serverError+`" >&2; exit 1`)
-	sh := append([]string{"-c", `exec "$@" 1>&- 5<"$DIR/in"`, "sh"}, inner.Args...)
-	cmd := exec.Command("bash", sh...)
+	inner := ghRun(t, `in=$(readlink /proc/$$/fd/0); out=$(readlink /proc/$$/fd/1); printf "%s\\n" "$in" "$out" >"$DIR/fds"; cat <&5 >"$DIR/five"; echo "`+serverError+`" >&2; exit 1`)
+	dir := dirOf(inner)
+	cmd := exec.Command("bash", append([]string{"-c", `exec "$@" <"$DIR/stdin" 1>&- 5<"$DIR/in"`, "sh"}, inner.Args...)...)
 	cmd.Env = inner.Env
-	if err := os.WriteFile(filepath.Join(dirOf(cmd), "in"), []byte("body"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{"stdin": "", "in": "body"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	start(t, cmd)
 	ws := finish(t, cmd)
-	five, _ := os.ReadFile(filepath.Join(dirOf(cmd), "five"))
+	five, _ := os.ReadFile(filepath.Join(dir, "five"))
 	if ws.ExitStatus() != 1 || string(five) != "body" || !strings.Contains(stderr.String(), watch.GitHubStatusHint) {
 		t.Errorf("status %v, fd 5 %q, stderr %q", ws, five, stderr.String())
 	}
+	if fds, _ := os.ReadFile(filepath.Join(dir, "fds")); string(fds) != filepath.Join(dir, "stdin")+"\n/dev/null\n" {
+		t.Errorf("gh's stdin and stdout are %q", fds)
+	}
 }
 
-// Nobody reading stderr does not take gh down before it has finished its work.
-func TestClosedStderrReaderKeepsGhsStatus(t *testing.T) {
+// O_NONBLOCK belongs to the open file the caller shares with gh, so it stays as it was.
+func TestNonblockOfTheCallersDescriptorsIsKept(t *testing.T) {
+	for _, flag := range []int{0, unix.O_NONBLOCK} {
+		cmd := ghRun(t, `echo out; echo err >&2`)
+		var files []*os.File
+		for range 2 {
+			var p [2]int
+			if err := unix.Pipe2(p[:], unix.O_CLOEXEC|flag); err != nil {
+				t.Fatal(err)
+			}
+			r, w := os.NewFile(uintptr(p[0]), "r"), os.NewFile(uintptr(p[1]), "w")
+			defer r.Close()
+			defer w.Close()
+			files = append(files, w)
+		}
+		cmd.Stdout, cmd.Stderr = files[0], files[1]
+		start(t, cmd)
+		if ws := finish(t, cmd); ws.ExitStatus() != 0 {
+			t.Errorf("status %v", ws)
+		}
+		for i, f := range files {
+			if got, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0); err != nil || got&unix.O_NONBLOCK != flag {
+				t.Errorf("fd %d: O_NONBLOCK %#x (%v), want %#x", i+1, got&unix.O_NONBLOCK, err, flag)
+			}
+		}
+	}
+}
+
+// With nobody reading stderr the call ends by SIGPIPE, as gh itself does, whether the reader was
+// gone before gh started or left while it ran.
+func TestClosedStderrReaderIsSIGPIPE(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := ghRun(t, `: >"$DIR/up"; while [ ! -e "$DIR/go" ]; do sleep 0.02; done; echo one >&2; : >"$DIR/after"; exit 3`)
+		cmd.Stderr = w
+		if before {
+			r.Close()
+		}
+		start(t, cmd)
+		w.Close()
+		waitFor(t, "gh", func() bool { return exists(filepath.Join(dirOf(cmd), "up")) })
+		r.Close()
+		_ = os.WriteFile(filepath.Join(dirOf(cmd), "go"), nil, 0o600)
+		if ws := finish(t, cmd); !ws.Signaled() || ws.Signal() != syscall.SIGPIPE {
+			t.Errorf("gone before the start %v: status %v (signaled %v)", before, ws, ws.Signaled())
+		}
+		// Without a reader from the start, gh itself is what ends, at that write.
+		if before && exists(filepath.Join(dirOf(cmd), "after")) {
+			t.Error("gh went on after a write nobody could read")
+		}
+	}
+}
+
+// filledPipe is a small pipe with room left for `room` bytes and nobody reading.
+func filledPipe(t *testing.T, room int) (r, w *os.File, held int) {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := ghRun(t, `echo one >&2; sleep 0.1; : >"$DIR/done"; exit 3`)
-	cmd.Stderr = w
-	r.Close()
-	start(t, cmd)
-	w.Close()
-	if ws := finish(t, cmd); ws.ExitStatus() != 3 || !exists(filepath.Join(dirOf(cmd), "done")) {
-		t.Errorf("status %v (signaled %v)", ws, ws.Signaled())
+	t.Cleanup(func() { r.Close(); w.Close() })
+	size, err := unix.FcntlInt(w.Fd(), unix.F_SETPIPE_SZ, 4096)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if _, err := w.Write(bytes.Repeat([]byte{'.'}, size-room)); err != nil {
+		t.Fatal(err)
+	}
+	return r, w, size - room
 }
 
-// A signal ends the call even when the caller has stopped reading a full stderr.
+// A signal ends the call even when nobody empties a full stderr, whether gh dies of it or handles
+// it and exits.
 func TestSignalEndsTheCallWhenStderrIsStalled(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	for name, c := range map[string]struct {
+		script string
+		sig    syscall.Signal
+		ok     func(syscall.WaitStatus) bool
+	}{
+		"dies": {`echo x >&2; : >"$DIR/up"; exec sleep 60`, syscall.SIGTERM,
+			func(ws syscall.WaitStatus) bool { return ws.Signaled() && ws.Signal() == syscall.SIGTERM }},
+		"handles": {`trap 'exit 2' INT; echo x >&2; : >"$DIR/up"; while :; do sleep 0.02; done`, syscall.SIGINT,
+			func(ws syscall.WaitStatus) bool { return ws.ExitStatus() == 2 }},
+	} {
+		_, w, _ := filledPipe(t, 0)
+		cmd := ghRun(t, c.script)
+		cmd.Stderr = w
+		start(t, cmd)
+		waitFor(t, "gh", func() bool { return exists(filepath.Join(dirOf(cmd), "up")) })
+		_ = cmd.Process.Signal(c.sig)
+		if ws := finish(t, cmd); !c.ok(ws) {
+			t.Errorf("%s: status %v", name, ws)
+		}
 	}
-	defer r.Close()
-	cmd := ghRun(t, `: >"$DIR/up"; exec yes >&2`)
+}
+
+// The hint is dropped rather than waited for when only it does not fit.
+func TestHintDoesNotHoldACallThatWouldHaveEnded(t *testing.T) {
+	_, w, _ := filledPipe(t, len(serverError)+1)
+	cmd := ghRun(t, `echo "`+serverError+`" >&2; exit 1`)
 	cmd.Stderr = w
 	start(t, cmd)
-	w.Close()
-	waitFor(t, "gh", func() bool { return exists(filepath.Join(dirOf(cmd), "up")) })
-	time.Sleep(200 * time.Millisecond)
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	if ws := finish(t, cmd); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+	if ws := finish(t, cmd); ws.ExitStatus() != 1 {
 		t.Errorf("status %v", ws)
 	}
 }
 
-func TestMissingGhFails(t *testing.T) {
-	cmd := ghRun(t, "")
-	cmd.Args[1] = "/nonexistent/gh"
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	start(t, cmd)
-	if ws := finish(t, cmd); ws.ExitStatus() != 126 || stderr.Len() == 0 {
-		t.Errorf("status %v, stderr %q", ws, stderr.String())
+// The shell's codes for a command that cannot be run.
+func TestUnrunnableGh(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for gh, code := range map[string]int{
+		filepath.Join(dir, "none"): 127, plain + "/gh": 127, "no-such-gh": 127, plain: 126,
+	} {
+		cmd := ghRun(t, "")
+		cmd.Args[1] = gh
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		start(t, cmd)
+		if ws := finish(t, cmd); ws.ExitStatus() != code || stderr.Len() == 0 {
+			t.Errorf("%s: status %v, want %d, stderr %q", gh, ws, code, stderr.String())
+		}
 	}
 }
 
-// What is still in the pipe when gh exits reaches a caller that reads late.
+// What is still in gh's pipe when it exits reaches a caller that reads late.
 func TestLateReaderGetsWhatGhLeftInThePipe(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	// More than the caller's 64 KiB pipe and one relay buffer, less than those and gh's own pipe.
-	const size = 130_000
-	cmd := ghRun(t, `head -c `+strconv.Itoa(size)+` /dev/zero >&2; : >"$DIR/done"`)
+	r, w, held := filledPipe(t, 0)
+	// The relay takes the first write and is stuck with it; the second stays in the pipe.
+	cmd := ghRun(t, `echo $$ >"$DIR/pid.tmp"; mv "$DIR/pid.tmp" "$DIR/pid"; echo first >&2; sleep 0.2; echo second >&2`)
 	cmd.Stderr = w
 	start(t, cmd)
 	w.Close()
-	waitFor(t, "gh to finish writing", func() bool { return exists(filepath.Join(dirOf(cmd), "done")) })
-	time.Sleep(200 * time.Millisecond)
-	n, err := io.Copy(io.Discard, r)
-	if err != nil || n != size {
-		t.Errorf("read %d bytes (%v), want %d", n, err, size)
+	pid := ghPid(t, cmd)
+	waitFor(t, "gh to exit", func() bool { st := procState(pid); return st == "" || st == "Z" })
+	time.Sleep(50 * time.Millisecond)
+	_ = r.SetReadDeadline(time.Now().Add(20 * time.Second))
+	b, err := io.ReadAll(r)
+	if err != nil || string(b[min(held, len(b)):]) != "first\nsecond\n" {
+		t.Errorf("read %d bytes (%v), end %q", len(b), err, b[min(held, len(b)):])
 	}
 	if ws := finish(t, cmd); ws.ExitStatus() != 0 {
 		t.Errorf("status %v", ws)
@@ -353,12 +480,7 @@ func TestStopAndContinueReachGh(t *testing.T) {
 	cmd := ghRun(t, `echo $$ >"$DIR/pid.tmp"; mv "$DIR/pid.tmp" "$DIR/pid"; while [ ! -e "$DIR/go" ]; do sleep 0.02; done; exit 5`)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	start(t, cmd)
-	waitFor(t, "gh", func() bool { return exists(filepath.Join(dirOf(cmd), "pid")) })
-	b, _ := os.ReadFile(filepath.Join(dirOf(cmd), "pid"))
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	pid := ghPid(t, cmd)
 	_ = cmd.Process.Signal(syscall.SIGTSTP)
 	waitFor(t, "both to stop", func() bool { return procState(pid) == "T" && procState(cmd.Process.Pid) == "T" })
 	_ = os.WriteFile(filepath.Join(dirOf(cmd), "go"), nil, 0o600)

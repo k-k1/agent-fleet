@@ -44,9 +44,13 @@ type Supervision struct {
 	// CommandStderr is the command's stderr, os.Stderr when nil.
 	CommandStderr *os.File
 	// ForwardAll also forwards SIGTSTP, and SIGINT and SIGQUIT from within the terminal's
-	// foreground group, so that one sent to this process alone always arrives. Only for a
-	// command that may see the same Ctrl-C twice.
+	// foreground group, so that one sent to this process alone always arrives. A signal to the
+	// whole group then reaches the command twice (os/signal does not tell who sent it), so this is
+	// only for a command whose answer to the second one is the same.
 	ForwardAll bool
+	// DeathSignal is sent to the command when this process dies, SIGTERM when zero. SIGKILL also
+	// ends a command that is stopped or ignores SIGTERM.
+	DeathSignal syscall.Signal
 }
 
 // Outcome is how a supervised command ended. Signal is set when the command died of one
@@ -54,6 +58,9 @@ type Supervision struct {
 type Outcome struct {
 	Code   int
 	Signal syscall.Signal
+	// Interrupted is set when this process was asked to end (SIGINT, SIGQUIT, SIGTERM or SIGHUP)
+	// while the command ran, whatever the command made of it.
+	Interrupted bool
 }
 
 // Supervise starts the command and returns when it has ended, with what the caller should
@@ -67,7 +74,7 @@ type Outcome struct {
 //     and in the command;
 //   - a command that stops (SIGSTOP, or a SIGTSTP it got from here) stops this process too, so the caller's shell
 //     sees the job stopped, and SIGCONT here continues the command;
-//   - the command is sent SIGTERM if this process dies of anything, SIGKILL included
+//   - the command is sent SIGTERM (or DeathSignal) if this process dies of anything, SIGKILL included
 //     (PR_SET_PDEATHSIG). That is the direct child only, and a child may ignore SIGTERM:
 //     its own children are not reached, and a killed wrapper does not remove the token
 //     file (a later run sweeps it). Nothing of this process outlives the command: the Side
@@ -94,6 +101,9 @@ func Supervise(s Supervision) (Outcome, error) {
 		cmd.Stderr = s.CommandStderr
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	if s.DeathSignal != 0 {
+		cmd.SysProcAttr.Pdeathsig = s.DeathSignal
+	}
 
 	// Handlers go in before the command starts, so a signal in between is not lost.
 	// SIGINT/SIGQUIT are caught either way, so this process outlives the Ctrl-C it shares
@@ -160,6 +170,7 @@ func Supervise(s Supervision) (Outcome, error) {
 	var stopped *Stop
 	var killTimer <-chan time.Time
 	var ws unix.WaitStatus
+	interrupted := false
 loop:
 	for {
 		select {
@@ -177,6 +188,10 @@ loop:
 				break loop
 			}
 		case sig := <-sigs:
+			switch sig {
+			case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
+				interrupted = true
+			}
 			switch sig {
 			case syscall.SIGINT, syscall.SIGQUIT:
 				if !s.ForwardAll && foregroundOfTerminal() {
@@ -222,9 +237,9 @@ loop:
 	}
 	switch {
 	case ws.Signaled():
-		return Outcome{Signal: syscall.Signal(ws.Signal()), Code: 128 + int(ws.Signal())}, nil
+		return Outcome{Signal: syscall.Signal(ws.Signal()), Code: 128 + int(ws.Signal()), Interrupted: interrupted}, nil
 	case ws.Exited():
-		return Outcome{Code: ws.ExitStatus()}, nil
+		return Outcome{Code: ws.ExitStatus(), Interrupted: interrupted}, nil
 	}
 	return Outcome{}, errors.New("the command's status could not be read")
 }

@@ -127,10 +127,11 @@ as git**, and it self-heals across rotation because it fetches each time.
 - **5xx hint**: the commands that call GitHub's API (`pr`, `run`, `api`, …; the list is in the
   wrapper) run under `workspace-agent gh-run` (`internal/ghrun`) when stderr is not a terminal.
   It stays `gh`'s parent, relays stderr as it comes and adds one line naming the `status` watch
-  when the call failed on a 5xx from github.com (ADR 0133). Signals, descriptors and the wait
-  status pass through. Two differences from an exec'd `gh` remain: with `2>&1`, a stdout write
-  right after a stderr write can overtake it, and a process `gh` leaves running loses its stderr
-  when `gh` exits.
+  when the call failed on a 5xx from github.com (ADR 0133). Catchable signals, descriptors and the
+  wait status pass through. Differences from an exec'd `gh` that remain: with `2>&1`, a stdout
+  write right after a stderr write can overtake it; a process `gh` leaves running loses its stderr
+  when `gh` exits; a SIGSTOP sent to the wrapper alone does not stop `gh`; and a signal to the whole
+  process group reaches `gh` twice, which changes nothing for gh 2.107.0.
 - **Cost**: one helper invocation per `gh` call, comparable to a git push or fetch, and for the
   commands above one more short process start (about 60 ms) and that process for as long as `gh` runs.
 - **Home shadowing**: a real `gh` in the user's own `~/.local/bin` would come first on

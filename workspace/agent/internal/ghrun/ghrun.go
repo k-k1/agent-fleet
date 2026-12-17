@@ -2,15 +2,17 @@
 // stderr line when gh failed because GitHub answered with a 5xx: a `status` watch can wait for the
 // recovery (ADR 0133). Nothing creates that watch by itself.
 //
-// Reading gh's stderr means staying its parent, so everything a caller could see of an exec'd gh
-// has to be kept: signals, wait status, stdin, stdout and inherited descriptors (cloudexec does
-// the process part), and every stderr byte in order and before this process exits.
+// Reading gh's stderr means staying its parent, so what a caller could see of an exec'd gh has to
+// be kept: catchable signals, wait status, stdin, stdout and inherited descriptors (cloudexec does
+// the process part), and every stderr byte in order and before this process exits. SIGSTOP sent to
+// this process alone is the one signal that cannot be passed on.
 package ghrun
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"syscall"
 	"time"
 
@@ -20,9 +22,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
-// killedDrain bounds the wait for a stalled stderr reader once a signal ended gh: an exec'd gh
-// would be gone at once, whoever was reading.
-const killedDrain = time.Second
+// stalledWait bounds every wait for a stderr reader that an exec'd gh would not have had: after a
+// signal asked it to end, and for the hint.
+const stalledWait = time.Second
 
 // Run is `workspace-agent gh-run <real gh> [args…]`. It does not return. When the supervision
 // cannot be set up, gh is exec'd as the wrapper would have done.
@@ -31,48 +33,73 @@ func Run(args []string) {
 		fmt.Fprintln(os.Stderr, "usage: workspace-agent gh-run <gh binary> [args…]")
 		os.Exit(2)
 	}
-	out, err := supervise(args)
-	if err != nil {
-		err = syscall.Exec(args[0], args, os.Environ())
-		fmt.Fprintf(os.Stderr, "gh: %v\n", err)
-		os.Exit(126)
+	prog, err := exec.LookPath(args[0])
+	if err == nil {
+		var out cloudexec.Outcome
+		if out, err = supervise(prog, args); err == nil {
+			out.Exit()
+		}
+		err = syscall.Exec(prog, args, os.Environ())
 	}
-	out.Exit()
+	// The shell's codes for a command it cannot run.
+	fmt.Fprintf(os.Stderr, "%s: %v\n", args[0], err)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) || errors.Is(err, syscall.ENOTDIR) {
+		os.Exit(127)
+	}
+	os.Exit(126)
 }
 
-func supervise(argv []string) (cloudexec.Outcome, error) {
-	// Not os.Stderr: Go ends the process on EPIPE for descriptors 1 and 2, and gh must not be
-	// taken down in the middle of a change because nobody reads its messages any more.
+// supervise returns an error only when gh was not started.
+func supervise(prog string, argv []string) (cloudexec.Outcome, error) {
+	var none cloudexec.Outcome
+	// With nobody reading, gh ends at its first message. Only its own write can do that in time.
+	pfd := []unix.PollFd{{Fd: 2}}
+	if _, err := unix.Poll(pfd, 0); err != nil || pfd[0].Revents != 0 {
+		return none, errors.New("stderr has no reader")
+	}
+	// Not os.Stderr: Go ends the process on EPIPE for descriptors 1 and 2, before gh's own end.
 	fd, err := unix.FcntlInt(2, unix.F_DUPFD_CLOEXEC, 3)
 	if err != nil {
-		return cloudexec.Outcome{}, err
+		return none, err
 	}
 	dst := os.NewFile(uintptr(fd), "stderr")
 	r, w, err := os.Pipe()
 	if err != nil {
-		return cloudexec.Outcome{}, err
+		return none, err
+	}
+	// The end of the relay hangs on a read deadline, which a pipe the poller did not take lacks.
+	if err := r.SetReadDeadline(time.Time{}); err != nil {
+		return none, err
 	}
 	rl := &relay{src: r, dst: dst, done: make(chan struct{})}
+	rl.seen.api = len(argv) > 1 && argv[1] == "api"
 	go rl.run()
 
 	out, err := cloudexec.Supervise(cloudexec.Supervision{
-		Prog: argv[0], Argv: argv, Env: os.Environ(),
-		CommandStderr: w, ForwardAll: true,
+		Prog: prog, Argv: argv, Env: os.Environ(),
+		CommandStderr: w, ForwardAll: true, DeathSignal: syscall.SIGKILL,
 	})
 	if err != nil {
-		return out, err
+		return none, err
 	}
-	// gh is gone and the signals are back to their defaults, so a stalled reader can still be
-	// interrupted.
+	// gh is gone and the signals are back to their defaults. A reader that is merely slow is waited
+	// for, as gh would have; one that stalls must not hold a call that was told to end.
 	_ = r.SetReadDeadline(time.Unix(1, 0))
-	if out.Signal != 0 {
+	if out.Signal != 0 || out.Interrupted {
 		select {
 		case <-rl.done:
-		case <-time.After(killedDrain):
+		case <-time.After(stalledWait):
+			return out, nil
 		}
-		return out, nil
 	}
 	<-rl.done
+	if out.Signal != 0 {
+		return out, nil
+	}
+	if rl.unread {
+		// gh's write went into our pipe; on the caller's it would have been its end.
+		return cloudexec.Outcome{Signal: syscall.SIGPIPE, Code: 128 + int(syscall.SIGPIPE)}, nil
+	}
 	if out.Code == 0 {
 		return out, nil
 	}
@@ -81,24 +108,36 @@ func supervise(argv []string) (cloudexec.Outcome, error) {
 		if rl.last != '\n' {
 			nl = "\n"
 		}
-		fmt.Fprintf(dst, "%sagent-fleet: GitHub answered %s (%s)\n", nl, status, watch.GitHubStatusHint)
+		wrote := make(chan struct{})
+		go func() {
+			defer close(wrote)
+			fmt.Fprintf(dst, "%sagent-fleet: GitHub answered %s (%s)\n", nl, status, watch.GitHubStatusHint)
+		}()
+		select {
+		case <-wrote:
+		case <-time.After(stalledWait):
+		}
 	}
 	return out, nil
 }
 
 // relay copies gh's stderr to the caller's as it comes and shows every byte to the classifier.
+// Its other fields are read only after done is closed.
 type relay struct {
 	src, dst *os.File
 	seen     classifier
 	last     byte
-	done     chan struct{}
+	// unread is set when the caller's side was closed (EPIPE).
+	unread bool
+	done   chan struct{}
 }
 
-// run copies until end of file or, once gh has exited (the read deadline), until the pipe is
-// empty. It does not wait for end of file then: something gh left running may hold the pipe.
+// run copies until end of file or, once gh has exited (the read deadline), what the pipe holds at
+// that moment. It does not wait for end of file then: something gh left running may hold the pipe,
+// and even keep writing to it.
 func (rl *relay) run() {
 	defer close(rl.done)
-	// Closed as soon as the caller's side is: gh's next write then fails as it would have.
+	// Closed as soon as the caller's side is, so that gh's next write fails as it would have.
 	defer rl.src.Close()
 	buf := make([]byte, 32<<10)
 	for {
@@ -118,12 +157,16 @@ func (rl *relay) run() {
 	if err != nil {
 		return
 	}
-	for {
+	left := 0
+	if err := conn.Control(func(fd uintptr) { left, _ = unix.IoctlGetInt(int(fd), unix.TIOCINQ) }); err != nil {
+		return
+	}
+	for left > 0 {
 		var n int
 		var rerr error
 		if err := conn.Read(func(fd uintptr) bool {
-			n, rerr = syscall.Read(int(fd), buf)
-			return true // never wait: an empty pipe is the end
+			n, rerr = syscall.Read(int(fd), buf[:min(left, len(buf))])
+			return true // never wait
 		}); err != nil {
 			return
 		}
@@ -133,11 +176,16 @@ func (rl *relay) run() {
 		if rerr != nil || n <= 0 || !rl.pass(buf[:n]) {
 			return
 		}
+		left -= n
 	}
 }
 
+// pass reports whether to go on. A write that fails for another reason than a closed reader (a
+// full disk) loses the message and nothing else, as it does in gh.
 func (rl *relay) pass(p []byte) bool {
-	if _, err := rl.dst.Write(p); err != nil {
+	_, err := rl.dst.Write(p)
+	if errors.Is(err, syscall.EPIPE) {
+		rl.unread = true
 		return false
 	}
 	rl.seen.Write(p)
