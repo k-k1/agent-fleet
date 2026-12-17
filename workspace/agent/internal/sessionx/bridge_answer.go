@@ -254,16 +254,17 @@ func planButtonToken(id string) string {
 // It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
 // Console answered takes no second decision here. It does not add to that record: the state "plan"
 // is set before claude draws the dialog, so a quick click can type into nothing, and the Console
-// must then still be able to answer.
+// must then still be able to answer. planClicked refuses a second chat click instead.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
 	// Resolved before the checks, so that nothing slow stands between them and the keys.
 	pane, paneErr := claudePane(meta.Name)
 	sid := session.UUID(meta.Dir, meta.Name)
-	st, _ := status.Read(sid)
+	_, waiting := planWaiting(sid)
 	id := status.PendingPlanID(sid)
 	done, _ := planDecided.Load(meta.Name)
-	if st.State != "plan" || id == "" || done == id {
+	clicked, _ := planClicked.Load(meta.Name)
+	if !waiting || id == "" || done == id || clicked == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
@@ -273,10 +274,10 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	if paneErr != nil {
 		return "", paneErr
 	}
-	if err := sendNamedKeys(pane, planKeys(pi.Choice)); err != nil {
+	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
 		return "", err
 	}
-	markSessionWorking(meta.Name)
+	planClicked.Store(meta.Name, id)
 	return decisionFeedback(pi.Choice, en), nil
 }
 
@@ -305,15 +306,6 @@ func answerClaudePermission(meta session.Meta, expect string, en bool) string {
 	default:
 		return Fb(en, "Console のターミナルで許可リクエストの内容を確認して回答してください", "Review and answer the permission request in the Console terminal.")
 	}
-}
-
-// planKeys mirrors the sequence the plan card drives: Approve = Enter, Reject = Down Down Down
-// Enter (the "tell what to change" option).
-func planKeys(choice string) []string {
-	if choice == "reject" {
-		return []string{"Down", "Down", "Down", "Enter"}
-	}
-	return []string{"Enter"} // approve
 }
 
 // claudePane resolves the running session's tmux pane, erroring like injectSessionPrompt.

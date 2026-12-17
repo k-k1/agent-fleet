@@ -80,14 +80,12 @@ func TestBuildClaudeSingleSelectKeys(t *testing.T) {
 	}
 }
 
-// TestDecisionKeys pins the plan sequences to exactly what the plan card drives. Permission
-// prompts are answered by label instead (session_permission_test.go).
-func TestDecisionKeys(t *testing.T) {
-	if got := planKeys("approve"); !reflect.DeepEqual(got, []string{"Enter"}) {
-		t.Errorf("plan approve=%v", got)
-	}
-	if got := planKeys("reject"); !reflect.DeepEqual(got, []string{"Down", "Down", "Down", "Enter"}) {
-		t.Errorf("plan reject=%v", got)
+// Only an explicit approval may press Enter, whatever else a button id carries.
+func TestPlanDecisionKey(t *testing.T) {
+	for choice, want := range map[string]string{"approve": "Enter", "reject": "Escape", "": "Escape", "x": "Escape"} {
+		if got := planDecisionKey(choice); got != want {
+			t.Errorf("planDecisionKey(%q) = %q, want %q", choice, got, want)
+		}
 	}
 }
 

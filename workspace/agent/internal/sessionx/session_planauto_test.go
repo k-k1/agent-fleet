@@ -585,6 +585,13 @@ func TestPlanRespondWithExpectPlanChecksPresentationAndDialog(t *testing.T) {
 // fakeTmuxLogging answers like a live pane and appends every send-keys call to a log.
 func fakeTmuxLogging(t *testing.T) (keysSent func() int) {
 	t.Helper()
+	log := fakeTmuxKeyLog(t)
+	return func() int { return len(log()) }
+}
+
+// fakeTmuxKeyLog is fakeTmuxLogging that returns the send-keys calls themselves, one per entry.
+func fakeTmuxKeyLog(t *testing.T) (calls func() []string) {
+	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(t.TempDir(), "keys.log")
 	script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n  send-keys) echo \"$@\" >> " + log + " ;;\nesac\n"
@@ -592,9 +599,9 @@ func fakeTmuxLogging(t *testing.T) (keysSent func() int) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	return func() int {
+	return func() []string {
 		b, _ := os.ReadFile(log)
-		return strings.Count(string(b), "\n")
+		return strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' })
 	}
 }
 

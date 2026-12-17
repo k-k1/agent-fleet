@@ -26,6 +26,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -213,6 +214,12 @@ var planRespondMu sync.Map // session name -> *sync.Mutex
 // just started.
 var planDecided sync.Map // session name -> status.PendingPlanID
 
+// planClicked remembers, per session, the presentation a chat button has sent its key for. The
+// pending plan outlives the key until a hook or the transcript retires it, so without this a
+// repeated click would type a second key into the composer or the running turn. Read and written
+// under planRespondLock.
+var planClicked sync.Map // session name -> status.PendingPlanID
+
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that
 // the handler re-checks under planRespondLock. Unexported, so no request can set it.
 type planGuardKey struct{}
@@ -221,6 +228,44 @@ func planRespondLock(name string) (unlock func()) {
 	mu, _ := planRespondMu.LoadOrStore(name, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	return mu.(*sync.Mutex).Unlock
+}
+
+// planWaiting reports whether a plan approval is waiting for a decision, with the raw state it was
+// read from. Every path that decides a plan goes through it.
+//
+// effectiveModal, not the raw state: ExitPlanMode's own permission_prompt overwrites "plan" with
+// "permission" while its approval dialog is still up (session_status.go). That also makes a plan
+// payload outrank "working", and a plan rejected in the terminal leaves its payload behind with no
+// hook to retire it, so a payload the transcript shows as decided is dropped first: a key sent for
+// it would interrupt the turn that went on.
+func planWaiting(sid string) (state string, waiting bool) {
+	lines, _, _ := claude.TranscriptRead(sid)
+	sweepSettledPending(sid, lines)
+	st, _ := status.Read(sid)
+	return st.State, effectiveModal(sid, st.State) == "plan"
+}
+
+// planDecisionKey is the key that gives claude's plan approval dialog a decision: Enter takes the
+// highlighted row, which is always an approving one; anything else is Escape, which closes the
+// dialog on every menu shape. Never reject by row position: the number of rows depends on the CLI
+// version, and Down x3 + Enter wrapped around to a "Yes" row on a short menu.
+func planDecisionKey(decision string) string {
+	if decision == "approve" {
+		return "Enter"
+	}
+	return "Escape"
+}
+
+// sendPlanDecision types the decision into the dialog. Only an approval marks the session working:
+// an Escape interrupts the turn and returns to the composer, and no hook would clear the mark.
+func sendPlanDecision(name, pane, decision string) error {
+	if err := sendNamedKeys(pane, []string{planDecisionKey(decision)}); err != nil {
+		return err
+	}
+	if decision == "approve" {
+		markSessionWorking(name)
+	}
+	return nil
 }
 
 // answersPendingQuestion reports whether a Terminal session of the kind records a structured
@@ -248,13 +293,9 @@ func planRespondSupported(kind string) bool {
 // applies the operator's decision to a pending ExitPlanMode approval (claude TUI —
 // plan mode is a claude concept).
 //
-//   - approve: Enter on the approval dialog (the same as the bridge's planKeys; the
-//     contract that the first option is the approving one is shared with the Console
-//     mirror).
+//   - approve: Enter on the approval dialog (planDecisionKey, shared with the chat buttons).
 //   - reject: Escape closes the approval dialog and interrupts, then feedback, if any, is
-//     sent as a correction once the composer is back. Rejecting with position-fixed keys
-//     (Down x3) is not used: measured, a CLI update turned it into an approval, whereas
-//     interrupt then normal prompt does not depend on the version. The feedback is
+//     sent as a correction once the composer is back. The feedback is
 //     delivered here to close the misfire path where a send_to_session issued with the
 //     plan modal still open has its text eaten by the modal and its Enter read as an
 //     approval.
@@ -299,16 +340,13 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := session.UUID(meta.Dir, meta.Name)
-	// effectiveModal, not the raw state: ExitPlanMode's own permission_prompt overwrites
-	// "plan" with "permission" while its approval dialog is still up (session_status.go),
-	// and judging by the raw state refused every decision taken after that hook fired.
 	// One decision per session at a time, from the check to the keys: without it a member's
 	// approve and an automatic reject both pass the check and send Enter then Escape, and the
 	// Escape interrupts the work the approval just started.
 	unlock := planRespondLock(name)
 	defer unlock()
-	st, _ := status.Read(sid)
-	if effectiveModal(sid, st.State) != "plan" {
+	state, waiting := planWaiting(sid)
+	if !waiting {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "no pending plan approval (already handled?)")
 		return
 	}
@@ -326,7 +364,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "no_plan", "the plan on the card is not the one this decision was for")
 			return
 		}
-		if st.State != "permission" {
+		if state != "permission" {
 			httpx.WriteErr(w, http.StatusConflict, "dialog_not_shown", "the approval dialog is not on screen yet")
 			return
 		}
@@ -336,24 +374,18 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
-	if req.Decision == "approve" {
-		if err := sendNamedKeys(pane, []string{"Enter"}); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
-			return
-		}
-		planDecided.Store(name, planID)
-		markSessionWorking(name)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "decision": "approve"})
-		return
-	}
-	// reject: interrupt the dialog, then (best-effort) deliver the feedback once the
-	// composer is back. If the composer never shows, report it so the operator falls
-	// back to send_to_session (delivery-confirmed) instead of silently losing text.
-	if err := sendNamedKeys(pane, []string{"Escape"}); err != nil {
+	if err := sendPlanDecision(name, pane, req.Decision); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}
 	planDecided.Store(name, planID)
+	if req.Decision == "approve" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "decision": "approve"})
+		return
+	}
+	// reject: the dialog is interrupted; deliver the feedback (best-effort) once the
+	// composer is back. If the composer never shows, report it so the operator falls
+	// back to send_to_session (delivery-confirmed) instead of silently losing text.
 	resp := map[string]any{"responded": name, "decision": "reject"}
 	if req.Feedback != "" {
 		delivered := false
