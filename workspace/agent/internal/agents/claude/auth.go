@@ -279,9 +279,9 @@ var (
 	statusColdBudget = 25 * time.Second
 )
 
-// A safety net on the abandoned probe itself, so a CLI that never returns cannot pile up
-// one stranded process per poll for the life of the agent.
-const statusExecCeiling = 60 * time.Second
+// A safety net on the abandoned probe itself, so a CLI that never returns cannot hold the one
+// probe slot for the life of the agent. A var so the tests can shrink it.
+var statusExecCeiling = 60 * time.Second
 
 var (
 	stMu      sync.Mutex
@@ -322,20 +322,32 @@ func Status() map[string]any {
 	}
 	select {
 	case m := <-done:
+		if m == nil {
+			return last
+		}
 		return m
 	case <-time.After(budget):
 		return last // nil on a cold miss: unknown, which the card reads as not-connected
 	}
 }
 
-// probeStatus is Status's actual work: the CLI call and the shape the card reads. A var so a
-// test can stand in for the CLI — the bounding above is the behaviour under test, and it can
-// only be exercised by a probe whose duration the test controls.
+// probeStatus is Status's actual work: the CLI call and the shape the card reads, nil when the
+// CLI was killed before it answered. A var so a test can stand in for the CLI — the bounding
+// above is the behaviour under test, and it can only be exercised by a probe whose duration the
+// test controls.
 var probeStatus = func() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), statusExecCeiling)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "claude", "auth", "status").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "claude", "auth", "status")
+	KillAfterRefresh(cmd)
+	cmd.WaitDelay = time.Second // a child that outlives the CLI must not hold the probe slot
+	// Read off how the process ended, not off the error: a kill that meets a process which has just
+	// exited 0 makes Output report the deadline all the same.
+	out, _ := cmd.Output()
+	if killedBySignal(cmd) {
+		return nil // not evidence of being signed out, least of all right after a refresh
+	}
+	if cmd.ProcessState == nil || !cmd.ProcessState.Success() {
 		return map[string]any{"connected": false}
 	}
 	var st struct {
