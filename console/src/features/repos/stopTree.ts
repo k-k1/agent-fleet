@@ -22,7 +22,7 @@
 import type { Repo } from "./store.ts";
 import type { Session } from "../../types/session.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
-import { childNodes, sessionPlaceKey, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
+import { childNodes, preselector, sessionPlaceKey, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { remainingShort } from "../../lib/sessionview.ts";
 
@@ -65,7 +65,7 @@ export interface StopGroup {
   detached: boolean;
 }
 
-function rowFor(s: Session, copy: string): StopRow {
+function rowFor(s: Session, copy: string, tickable: boolean): StopRow {
   const busy = BUSY_STATES.has(String(s.state || "")) || !!s.backgroundBusy;
   // fixedAliveChip is exactly "this kind has no working/idle model": af cannot tell a running
   // build from an abandoned pager in a shell, and no hook will ever say the turn ended.
@@ -76,15 +76,18 @@ function rowFor(s: Session, copy: string): StopRow {
   // that will be armed rather than cut off. The two that are left out are the two where af is
   // NOT the one who knows — a shell whose command it cannot see, and a session the user pinned
   // awake on purpose. Ticking those is the user saying it, the same deliberate act the delete
-  // plan asks for on a row that would lose work.
-  const pick = canArm && !pinned;
+  // plan asks for on a row that would lose work. The rail filter holds a row back too
+  // (preselector).
+  const pick = canArm && !pinned && tickable;
   const whyKey: MsgKey | "" = pinned
     ? "rp.stop.why_pinned"
     : !canArm
       ? "rp.stop.why_opaque"
-      : armed
-        ? "rp.stop.why_armed"
-        : "";
+      : !tickable
+        ? "rp.stop.why_filter"
+        : armed
+          ? "rp.stop.why_armed"
+          : "";
   return { session: s, copy, busy, canArm, pinned, armed, pick, whyKey };
 }
 
@@ -103,11 +106,12 @@ export function planStopTree(
   // See deleteTree.planTree: a detached copy may be reachable twice; plan it once.
   if (seen.has(node.repo.name)) return [];
   seen.add(node.repo.name);
+  const tickable = preselector(node, depth === 0, sessions);
   // A caller that names its sessions (an Auto-run's own) groups them by where each runs, home and
   // spaces included (sessionPlaceKey); the rail's copy action takes only what it may touch.
   const rows = (only ? sessions.filter((s) => only.has(s.name) && sessionPlaceKey(s) === node.repo.name) : sessionsActedOnInFolder(sessions, node.repo.name))
     .filter((s) => s.alive)
-    .map((s) => rowFor(s, node.repo.name));
+    .map((s) => rowFor(s, node.repo.name, tickable([s])));
   const here: StopGroup[] = rows.length ? [{ repo: node.repo, depth, rows, detached }] : [];
   return [
     ...here,

@@ -445,6 +445,10 @@ export interface RepoTreeNode {
    *  back to the group's root so hand-started work is not buried in a group). Display
    *  ignores them; stop / delete scope them back in, as it did before grouping. */
   detached?: RepoTreeNode[];
+  /** Set by filterRepoTree on a copy the filter does not match by its name or its stored rows:
+   *  stop / delete still list it but do not tick all of it (preselector). `leads` = something
+   *  below it matches; false = it is listed only for a row placed by working-copy id. */
+  unmatched?: { leads: boolean; shown?: ReadonlySet<string> };
   /** CSS colour of this copy's lineage spine; "" = it belongs to no family. */
   spine: string;
 }
@@ -636,6 +640,19 @@ export function countRepoNodes(nodes: RepoTreeNode[]): number {
   return nodes.reduce((n, t) => n + 1 + countRepoNodes(childNodes(t)), 0);
 }
 
+/** What a stop / delete plan opened on `n` may tick by itself, given the sessions a tick would act
+ *  on; `asked` = the member opened the plan on this very copy, `all` = every stored row. On a copy
+ *  the filter does not match, an unattended run is never ticked: the copy is listed to lead to a
+ *  match, which says nothing about that run (#5729). One listed only for a placed row, and not
+ *  asked about, gets no tick at all: the stored rows do not reach it. */
+export function preselector(n: RepoTreeNode, asked: boolean, all: Session[]): (at: readonly Session[]) => boolean {
+  const off = n.unmatched;
+  if (!off) return () => true;
+  if (!off.leads && !asked) return () => false;
+  const byName = new Map(all.map((s) => [s.name, s]));
+  return (at) => !at.some((s) => sessionAutoKind(s, byName, off.shown));
+}
+
 // filterRepoTree prunes a forest to the nodes that match, keeping every ancestor of a
 // match as its anchor — the same rule the flat layout used when a base with no match
 // of its own stayed to carry a matching worktree, now applied at every level.
@@ -647,38 +664,51 @@ export function countRepoNodes(nodes: RepoTreeNode[]): number {
 // leaves no trace.
 //
 // `keep` decides what is displayed; `scopeKeep` (default: the same) decides what the operational
-// tree reaches. They differ because hidden auto-run sessions are not matched for display, while
-// stop / delete must narrow exactly as they did when those sessions were matched.
-export function filterRepoTree(nodes: RepoTreeNode[], keep: (r: Repo) => boolean, scopeKeep: (r: Repo) => boolean = keep): RepoTreeNode[] {
-  return pruneForest(nodes, keep, scopeKeep).kept;
+// tree reaches, so that stop / delete list a copy whose match is a hidden auto-run session.
+// `scopeKeep` must accept everything `keep` does: a plan walks a copy once (`seen`), so a
+// narrower operational copy of a node would drop the children the displayed one has.
+//
+// Which rows a plan ticks is narrower than which it lists: `tick.matched` marks the copies the
+// filter matches by themselves (`unmatched` on the rest), and `tick.shown` is repoTree's, for
+// judging what is unattended.
+export function filterRepoTree(
+  nodes: RepoTreeNode[],
+  keep: (r: Repo) => boolean,
+  scopeKeep: (r: Repo) => boolean = keep,
+  tick: { matched?: (r: Repo) => boolean; shown?: ReadonlySet<string> } = {},
+): RepoTreeNode[] {
+  return pruneForest(nodes, keep, scopeKeep, { matched: tick.matched ?? scopeKeep, shown: tick.shown }).kept;
 }
 
 function pruneForest(
   nodes: RepoTreeNode[],
   keep: (r: Repo) => boolean,
   scopeKeep: (r: Repo) => boolean,
+  tick: { matched: (r: Repo) => boolean; shown?: ReadonlySet<string> },
 ): { kept: RepoTreeNode[]; scope: RepoTreeNode[] } {
   const kept: RepoTreeNode[] = [];
   const scope: RepoTreeNode[] = [];
   for (const n of nodes) {
-    const ch = pruneForest(n.children, keep, scopeKeep);
+    const ch = pruneForest(n.children, keep, scopeKeep, tick);
     const rest = [...ch.scope];
     // Copies the display drops but the operational rule matches (a mixed copy whose hidden
     // auto-run session carries the match) are still reached through this node.
-    const opOnly = (all: RepoTreeNode[], shown: RepoTreeNode[]): RepoTreeNode[] => {
+    const opOnly = (all: RepoTreeNode[], listed: RepoTreeNode[]): RepoTreeNode[] => {
       if (scopeKeep === keep) return [];
-      const have = new Set(shown.map((x) => x.repo.name));
-      const op = pruneForest(all, scopeKeep, scopeKeep);
+      const have = new Set(listed.map((x) => x.repo.name));
+      const op = pruneForest(all, scopeKeep, scopeKeep, tick);
       return [...op.kept, ...op.scope].filter((x) => !have.has(x.repo.name));
     };
     rest.push(...opOnly(n.children, [...ch.kept, ...ch.scope]));
     // Detached copies are never displayed, so only the operational rule applies to them.
-    const det = pruneForest(n.detached ?? [], scopeKeep, scopeKeep);
+    const det = pruneForest(n.detached ?? [], scopeKeep, scopeKeep, tick);
     const detached = [...det.kept, ...det.scope, ...rest];
+    const leads = [...ch.kept, ...detached].some((c) => c.unmatched?.leads !== false);
+    const mark = tick.matched(n.repo) ? {} : { unmatched: { leads, shown: tick.shown } };
     if (ch.kept.length > 0 || keep(n.repo)) {
-      kept.push({ repo: n.repo, children: ch.kept, detached: detached.length > 0 ? detached : undefined, spine: n.spine });
+      kept.push({ repo: n.repo, children: ch.kept, detached: detached.length > 0 ? detached : undefined, spine: n.spine, ...mark });
     } else if (detached.length > 0) {
-      scope.push({ repo: n.repo, children: [], detached, spine: n.spine });
+      scope.push({ repo: n.repo, children: [], detached, spine: n.spine, ...mark });
     }
   }
   return { kept, scope };
