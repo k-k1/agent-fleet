@@ -38,6 +38,10 @@ type prCloseID struct {
 	// ObservedAt is when that read was sent. An open PR read before it is an older answer, not a
 	// reopen.
 	ObservedAt time.Time `json:"observed_at"`
+	// Legacy marks a close from before there were records (seedPRCloseIDs). It may have been told
+	// under several versions, so it has none to share: each teller keeps the one it holds, and the
+	// list poll leaves the close to the engine while the watch state cannot be read.
+	Legacy bool `json:"legacy,omitempty"`
 }
 
 var prCloseIDs = fstore.JSON[prCloseID](paths.AgentStateDir, "pr-close-id", ".json")
@@ -136,6 +140,9 @@ func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 	defer prCloses.mu.Unlock()
 	k := prCloseIDKey(subject)
 	id, ok, err := loadPRCloseLocked(k, pr)
+	if ok && id.Legacy {
+		return pr.ClosedAt, nil
+	}
 	if ok {
 		return id.Version, nil
 	}
@@ -158,16 +165,16 @@ func prCloseIsOver(subject watch.SubjectID, pr *branchpr.PR) bool {
 
 // canTellPRCloseNow reports whether the list poll can tell the close of pr while the watch state
 // cannot be read. Without a record it can only once the records hold every close the watch state
-// had pinned (seedPRCloseIDs): before that, or with a damaged record, the close may have been told
-// under a version only the watch state knows.
+// had pinned (seedPRCloseIDs): before that, for a close from before it, or with a damaged record,
+// the close may have been told under a version nobody can know now.
 func canTellPRCloseNow(subject watch.SubjectID, pr *branchpr.PR) bool {
 	if !hasPRCloseID(subject, pr) {
 		return true
 	}
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
-	_, ok, err := loadPRCloseLocked(prCloseIDKey(subject), pr)
-	return err == nil && (ok || prCloseIDsSeededLocked())
+	id, ok, err := loadPRCloseLocked(prCloseIDKey(subject), pr)
+	return err == nil && !(ok && id.Legacy) && (ok || prCloseIDsSeededLocked())
 }
 
 // prCloseIDsSeedMark is the file that says the records were seeded.
@@ -181,8 +188,8 @@ func prCloseIDsSeededLocked() bool {
 	return prCloses.seeded
 }
 
-// seedPRCloseIDs records, once per workspace, the closes the watch engine pinned before there were
-// records, from its cursors. It does nothing while the watch state cannot be read, and is tried
+// seedPRCloseIDs marks, once per workspace, the closes the watch engine pinned before there were
+// records as such (prCloseID.Legacy), from its cursors. It does nothing while the watch state cannot be read, and is tried
 // again on the next poll when a record cannot be written.
 func seedPRCloseIDs(e *watch.Engine) {
 	prCloses.mu.Lock()
@@ -213,7 +220,7 @@ func seedPRCloseIDs(e *watch.Engine) {
 			return
 		}
 		// No read time: the cursor is older than every read of this process, so any open one ends it.
-		if writePRCloseLocked(k, prCloseID{State: cur.Closed, Version: cur.ClosedAt}) != nil {
+		if writePRCloseLocked(k, prCloseID{State: cur.Closed, Legacy: true}) != nil {
 			return
 		}
 	}
@@ -223,13 +230,13 @@ func seedPRCloseIDs(e *watch.Engine) {
 // forgetPRClose drops the identity of a close once the PR is read open again, so that its next
 // close is news. Asked on every read of an open PR, not only on a change of a link's state: the
 // link that saw the close may be gone.
-func forgetPRClose(provider, key string, pr *branchpr.PR) {
-	if provider != "bitbucket" || pr == nil || pr.State != "open" {
+func forgetPRClose(subject watch.SubjectID, pr *branchpr.PR) {
+	if !strings.HasPrefix(string(subject), "bitbucket:") || pr == nil || pr.State != "open" {
 		return
 	}
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
-	k := prCloseIDKey(prSubject(provider, key))
+	k := prCloseIDKey(subject)
 	known, at := prCloses.prs[k], prReadAt(pr)
 	if at.After(known.open) {
 		known.open = at
@@ -254,11 +261,13 @@ func prunePRCloseIDsLocked(now time.Time) {
 		return
 	}
 	prCloses.pruned = now
-	for k, known := range prCloses.prs {
-		if known.clear && now.Sub(known.open) >= prReadsKeep {
-			delete(prCloses.prs, k) // no longer polled, and no read that old is still under way
+	defer func() {
+		for k, known := range prCloses.prs {
+			if known.clear && now.Sub(known.open) >= prReadsKeep {
+				delete(prCloses.prs, k) // no longer polled, and no read that old is still under way
+			}
 		}
-	}
+	}()
 	entries, err := os.ReadDir(prCloseIDs.Dir())
 	if err != nil {
 		return
@@ -268,7 +277,14 @@ func prunePRCloseIDsLocked(now time.Time) {
 			continue
 		}
 		if fi, err := ent.Info(); err == nil && now.Sub(fi.ModTime()) >= prCloseIDKeep {
-			_ = os.Remove(filepath.Join(prCloseIDs.Dir(), ent.Name()))
+			if os.Remove(filepath.Join(prCloseIDs.Dir(), ent.Name())) != nil {
+				continue
+			}
+			k := strings.TrimSuffix(ent.Name(), ".json")
+			if known, ok := prCloses.prs[k]; ok {
+				known.id, known.clear = nil, true
+				prCloses.prs[k] = known
+			}
 		}
 	}
 }

@@ -521,7 +521,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// Before any row is judged: one poll can hold an open and an older closed read of a PR.
 		if s.PR != nil {
 			if provider, key, ok := prLinkKey(s.PR); ok {
-				forgetPRClose(provider, key, s.PR)
+				forgetPRClose(prSubject(provider, key), s.PR)
 			}
 		}
 	}
@@ -563,7 +563,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// this poll would be baselined as history on the next. The hold still goes to the notices,
 		// or its subscription would be retired.
 		subject := prSubject(provider, key)
-		behind := held && (prReadBehind(eng, subject, s.PR.ObservedAt) || prCloseIsOver(subject, s.PR))
+		behind := prCloseIsOver(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
 		if held && !takes && cur.State != state {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[subject] {

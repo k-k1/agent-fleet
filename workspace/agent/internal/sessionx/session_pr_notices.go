@@ -162,7 +162,11 @@ func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
 // wall-clock step can neither hold every later read off as older nor let an older one through,
 // and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
 // built outside the cache) is fed unordered and moves nothing.
+//
+// An open PR ends the shared identity of its last close before the engine sees it: a next close fed
+// between the two would be pinned under the old version.
 func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
+	forgetPRClose(subject, pr)
 	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 		var at time.Time
 		if pr != nil {
