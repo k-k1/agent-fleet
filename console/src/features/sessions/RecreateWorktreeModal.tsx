@@ -8,7 +8,7 @@
 // instead, never a detached HEAD. "sessions" lists the shelf's sessions of that folder to
 // restore — folders named after a branch are reused across generations, so the dates are
 // shown and a start branch that differs from the recreated one is flagged.
-import { watchWorktreePointers } from "../repos/worktreePointers.ts";
+import { announceWorktreePointers } from "../repos/worktreePointers.ts";
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
@@ -121,7 +121,6 @@ export function RecreateWorktreeModal({ dir, sessions, onClose, onChanged }: Rec
     try {
       const body: Record<string, string> = { source: cand.source, branch: cand.branch };
       if (needsNewBranch) body.new_branch = nb;
-      const announcePointers = watchWorktreePointers();
       const res = await apiJSON(`api/repos/${encodeURIComponent(name)}/recreate`, "POST", body);
       if (res?.error) {
         toast(errText(res.error));
@@ -135,7 +134,7 @@ export function RecreateWorktreeModal({ dir, sessions, onClose, onChanged }: Rec
       setCreated(typeof res?.branch === "string" ? res.branch : cand.branch);
       onChanged();
       toast(tr("rwt.created", { name }), { kind: "success" });
-      void announcePointers();
+      void announceWorktreePointers(name);
       if (sessions.length === 0) onClose();
     } catch {
       toast(tr("rwt.create_failed"));

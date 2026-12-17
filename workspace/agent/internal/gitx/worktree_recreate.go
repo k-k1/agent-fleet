@@ -249,6 +249,7 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 		return err
 	}
 	created := spec.newBranch // taken away again if the recreate fails
+	fallback := lfsFallback{output: lfsOutput}
 	finishNewWorktree(dir, parent)
 	if c.Source == RecreateDeleted && c.Snapshot != "" {
 		// The working tree as it was deleted, over a checkout of its HEAD. The index stays at
@@ -259,7 +260,8 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 		out, err := Combined(dir, restore...)
 		if err != nil && lfsSmudgeFailed(out) {
 			if out, err = combinedEnv(dir, []string{lfsSkipDownloadErrors}, restore...); err == nil {
-				lfsOutput = out
+				fallback.output = out
+				fallback.also = changedPaths(dir, c.Snapshot)
 			}
 		}
 		if err != nil {
@@ -274,17 +276,26 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 		}
 	}
 	// Before the fast-forward, which reports again if it has to leave more pointers.
-	if lfsOutput != "" {
-		reportLFSPointers(dir, lfsOutput)
+	if fallback.output != "" {
+		reportLFSPointers(dir, fallback)
 	}
 	switch {
 	case newBranch != "":
 	case c.Source == RecreateLocal || c.Source == RecreateRemote:
 		FastForwardWorktree(dir, true) // the branch as it is now, same as an existing-branch launch
 	case c.Source == RecreateNew:
-		FastForwardNewWorktreeToOrigin(dir, c.Ref)
+		FastForwardNewWorktreeToOrigin(dir, c.Ref, true)
 	}
 	return nil
+}
+
+// changedPaths lists what differs between HEAD and commit.
+func changedPaths(dir, commit string) []string {
+	raw, err := Cmd(dir, "diff", "--name-only", "-z", "--no-renames", "HEAD", commit, "--").Output()
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 }
 
 // ValidBranchName reports whether git accepts name as a branch name. It never starts with

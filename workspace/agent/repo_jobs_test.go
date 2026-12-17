@@ -323,8 +323,8 @@ func TestReportWorktreeLFSPointersRow(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	reportWorktreeLFSPointers("lfs@work", dir, []string{"a.bin"}, 1, "first")
-	reportWorktreeLFSPointers("lfs@work", dir, []string{"a.bin", "b.bin"}, 2, "Object does not exist")
+	reportWorktreeLFSPointers(dir, &gitx.LFSIncompleteError{Files: []string{"a.bin"}, Count: 1, Detail: "first"})
+	reportWorktreeLFSPointers(dir, &gitx.LFSIncompleteError{Files: []string{"a.bin", "b.bin"}, Count: 2, Detail: "Object does not exist"})
 	jobs := listRepoJobs()
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %+v, want one row", jobs)
@@ -337,6 +337,11 @@ func TestReportWorktreeLFSPointersRow(t *testing.T) {
 	if repoJobActive("lfs@work") {
 		t.Error("the row hides the worktree from the list")
 	}
+	reportWorktreeLFSPointers(dir, nil)
+	if jobs := listRepoJobs(); len(jobs) != 0 {
+		t.Errorf("jobs = %+v, want none after a clean report", jobs)
+	}
+	reportWorktreeLFSPointers(dir, &gitx.LFSIncompleteError{Count: 1})
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}

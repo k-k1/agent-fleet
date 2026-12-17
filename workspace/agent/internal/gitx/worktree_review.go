@@ -178,7 +178,7 @@ func UpstreamBranch(dir, branch string) (remote, ref string) {
 func FastForwardToCommit(dir, commit string, fresh bool) error {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	out, err := Combined(dir, "merge", "--ff-only", commit)
-	if err != nil && fresh && lfsSmudgeFailed(out) && fastForwardPastSmudge(dir, commit) == nil {
+	if err != nil && fresh && lfsSmudgeFailed(out) && fastForwardPastSmudge(context.Background(), dir, commit) == nil {
 		err = nil
 	}
 	if err != nil {
@@ -188,6 +188,7 @@ func FastForwardToCommit(dir, commit string, fresh bool) error {
 		return fmt.Errorf("cannot fast-forward to origin's commit: %v: %s", err, out)
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
+		refreshLFSPointers(dir)
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
 	}
 	return nil

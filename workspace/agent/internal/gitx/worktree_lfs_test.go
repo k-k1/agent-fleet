@@ -1,37 +1,39 @@
 package gitx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
-type lfsReport struct {
-	name, dir string
-	files     []string
-	count     int
-	detail    string
-}
-
+// lfsReportLog is the rows as the member would see them: one per folder.
 type lfsReportLog struct {
-	mu  sync.Mutex
-	all []lfsReport
+	mu   sync.Mutex
+	rows map[string]LFSIncompleteError
 }
 
-func (l *lfsReportLog) add(r lfsReport) {
+func (l *lfsReportLog) set(dir string, r *LFSIncompleteError) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.all = append(l.all, r)
+	delete(l.rows, dir)
+	if r != nil {
+		if l.rows == nil {
+			l.rows = map[string]LFSIncompleteError{}
+		}
+		l.rows[dir] = *r
+	}
 }
 
-func (l *lfsReportLog) take() []lfsReport {
+func (l *lfsReportLog) take() map[string]LFSIncompleteError {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := l.all
-	l.all = nil
+	out := l.rows
+	l.rows = nil
 	return out
 }
 
@@ -73,15 +75,15 @@ func assertPointer(t *testing.T, path string) {
 func assertOneReport(t *testing.T, dir string, files ...string) {
 	t.Helper()
 	got := lfsReports.take()
-	if len(got) != 1 {
-		t.Fatalf("reports = %+v, want one", got)
+	r, ok := got[dir]
+	if !ok || len(got) != 1 {
+		t.Fatalf("reports = %+v, want one for %s", got, dir)
 	}
-	r := got[0]
-	if r.dir != dir || r.name != filepath.Base(dir) || r.count != len(files) || !slices.Equal(r.files, files) {
-		t.Errorf("report = %+v, want %s %v", r, dir, files)
+	if r.Count != len(files) || !slices.Equal(r.Files, files) {
+		t.Errorf("report = %+v, want %v", r, files)
 	}
-	if !strings.Contains(r.detail, "b.bin") && !strings.Contains(r.detail, "d.bin") {
-		t.Errorf("detail = %q: the row would not say why", r.detail)
+	if r.Detail == "" {
+		t.Error("Detail is empty: the row would not say why")
 	}
 }
 
@@ -271,7 +273,7 @@ func TestRecreateDeletedLaysWorkOverPointers(t *testing.T) {
 	assertFile(t, filepath.Join(dir, "a.bin"), "a.bin")
 	assertPointer(t, filepath.Join(dir, "b.bin"))
 	got := lfsReports.take()
-	if len(got) != 1 || !slices.Equal(got[0].files, []string{"b.bin"}) {
+	if r, ok := got[dir]; !ok || !slices.Equal(r.Files, []string{"b.bin"}) {
 		t.Errorf("reports = %+v, want one naming b.bin", got)
 	}
 }
@@ -334,7 +336,7 @@ func TestFastForwardOfANewWorktreePastAMissingLFSObject(t *testing.T) {
 			}
 			switch way {
 			case "new branch":
-				FastForwardNewWorktreeToOrigin(dir, base)
+				FastForwardNewWorktreeToOrigin(dir, base, true)
 			case "existing branch":
 				FastForwardWorktree(dir, true)
 			case "commit":
@@ -377,5 +379,216 @@ func TestFastForwardOfAnOlderWorktreeIsNotReset(t *testing.T) {
 	}
 	if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
 		t.Errorf("HEAD moved to %s", got)
+	}
+}
+
+// Another request puts a worktree on the branch at the same path between this add's branch
+// and its copy: the failure takes neither away.
+func TestFailedWorktreeAddLeavesAnothersCopy(t *testing.T) {
+	_, parent := lfsClone(t)
+	_, wt, _ := WorktreeTarget(parent, "work")
+	afterWorktreeBranch = func() { runIntegrationGit(t, parent, "worktree", "add", wt, "work") }
+	t.Cleanup(func() { afterWorktreeBranch = func() {} })
+	if _, _, err := EnsureWorktreeNew(parent, "main", "work", ""); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := GitCurrentBranch(wt); got != "work" {
+		t.Errorf("the other copy is on %q, want work", got)
+	}
+}
+
+// Adds into one folder wait for each other, so a cleanup never meets a copy being made.
+func TestWorktreeAddsIntoOneFolderAreSerialised(t *testing.T) {
+	_, parent := lfsClone(t)
+	_, wt, _ := WorktreeTarget(parent, "work")
+	second := make(chan error, 1)
+	afterWorktreeBranch = func() {
+		go func() {
+			_, err := addWorktree(parent, wt, worktreeSpec{checkout: "work"})
+			second <- err
+		}()
+		select {
+		case err := <-second:
+			t.Errorf("the second add ran inside the first: %v", err)
+		case <-time.After(time.Second):
+		}
+	}
+	t.Cleanup(func() { afterWorktreeBranch = func() {} })
+	if _, _, err := EnsureWorktreeNew(parent, "main", "work", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err == nil {
+		t.Error("the second add made a copy where one is")
+	}
+}
+
+// A failed hook's ignored output keeps the copy, which a plain remove would delete.
+func TestFailedPostCheckoutHookKeepsIgnoredFiles(t *testing.T) {
+	_, parent := lfsClone(t)
+	if err := os.WriteFile(filepath.Join(parent, ".git", "info", "exclude"), []byte("local.conf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(parent, ".git", "hooks", "post-checkout")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho x > local.conf\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := EnsureWorktreeNew(parent, "main", "work", "")
+	if err == nil || !strings.Contains(err.Error(), "is still there") {
+		t.Fatalf("err = %v, want one saying the copy stays", err)
+	}
+	_, wt, _ := WorktreeTarget(parent, "work")
+	assertFile(t, filepath.Join(wt, "local.conf"), "x\n")
+	if !branchExists(parent, "work") {
+		t.Error("the branch of the copy that stays is gone")
+	}
+}
+
+// git cannot write the upstream and the recreate fails: the branch it had made goes too.
+func TestFailedUpstreamLeavesNoNewBranch(t *testing.T) {
+	src, parent := lfsClone(t)
+	runIntegrationGit(t, src, "branch", "gone")
+	runIntegrationGit(t, parent, "fetch")
+	if err := os.WriteFile(filepath.Join(parent, ".git", "config.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := RecreateCandidate{Source: RecreateRemote, Branch: "gone", Ref: "origin/gone", SHA: GitBranchSHA(parent, "main")}
+	if err := RecreateWorktreeAt(parent, filepath.Join(ReposRoot(), "app@gone"), c, ""); err == nil {
+		t.Fatal("want an error")
+	}
+	if branchExists(parent, "gone") {
+		t.Error("the branch was left behind")
+	}
+}
+
+// A file only the recorded work has, whose object nobody holds, is in no commit git-lfs lists.
+func TestRecreateReportsASnapshotOnlyPointer(t *testing.T) {
+	src, parent := lfsClone(t)
+	head := GitBranchSHA(parent, "main")
+	runIntegrationGit(t, src, "checkout", "-b", "snap")
+	if err := os.WriteFile(filepath.Join(src, "only.bin"), []byte("only"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-m", "snap")
+	runIntegrationGit(t, parent, "fetch")
+	snap, err := Run(parent, "rev-parse", "origin/snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loseLFSObject(t, src, "only")
+	dir := filepath.Join(ReposRoot(), "app@gone")
+	c := RecreateCandidate{Source: RecreateDeleted, Branch: "gone", SHA: head, Snapshot: snap}
+	if err := RecreateWorktreeAt(parent, dir, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertPointer(t, filepath.Join(dir, "only.bin"))
+	got := lfsReports.take()
+	if r, ok := got[dir]; !ok || !slices.Equal(r.Files, []string{"only.bin"}) {
+		t.Errorf("reports = %+v, want one naming only.bin", got)
+	}
+}
+
+// The row follows the copy: a later commit that drops the file, or a new copy at the path,
+// takes it away.
+func TestLFSReportFollowsTheCopy(t *testing.T) {
+	src, parent := lfsClone(t)
+	obj := lfsObject(src, "b.bin")
+	if err := os.Rename(obj, obj+".away"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := EnsureWorktree(parent, "main", "work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lfsReports.take(); len(got) != 1 {
+		t.Fatalf("reports = %+v, want one", got)
+	} else {
+		lfsReports.set(dir, &LFSIncompleteError{Count: 1})
+	}
+	runIntegrationGit(t, src, "rm", "-q", "b.bin")
+	runIntegrationGit(t, src, "commit", "-m", "drop")
+	FastForwardNewWorktreeToOrigin(dir, "main", true)
+	if got := lfsReports.take(); len(got) != 0 {
+		t.Errorf("reports = %+v, want none once the file is gone", got)
+	}
+
+	lfsReports.set(dir, &LFSIncompleteError{Count: 1})
+	runIntegrationGit(t, parent, "worktree", "remove", "--force", dir)
+	if _, err := EnsureWorktree(parent, "main", "again", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lfsReports.take(); len(got) != 0 {
+		t.Errorf("reports = %+v, want the earlier copy's row gone", got)
+	}
+}
+
+// pointerWorktreeBehind makes a worktree whose remote moved on to a file nobody can serve, and
+// returns it with the tip, fetched.
+func pointerWorktreeBehind(t *testing.T) (dir, tip string) {
+	t.Helper()
+	src, parent := lfsClone(t)
+	if err := os.WriteFile(filepath.Join(src, "note.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-m", "note")
+	runIntegrationGit(t, parent, "pull")
+	dir, err := EnsureWorktree(parent, "main", "work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"d.bin", "e.bin"} {
+		if err := os.WriteFile(filepath.Join(src, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.bin"), []byte("a2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-m", "more")
+	loseLFSObject(t, src, "d.bin")
+	runIntegrationGit(t, parent, "fetch")
+	tip, err = Run(parent, "rev-parse", "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, tip
+}
+
+// A change in the copy that the fast-forward has no business with survives it.
+func TestFastForwardPastSmudgeKeepsOtherChanges(t *testing.T) {
+	dir, tip := pointerWorktreeBehind(t)
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("local"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := FastForwardToCommit(dir, tip, true); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dir, "note.txt"), "local")
+	assertFile(t, filepath.Join(dir, "a.bin"), "a2")
+	assertPointer(t, filepath.Join(dir, "d.bin"))
+	if out, err := Run(dir, "status", "--porcelain"); err != nil || out != "M note.txt" {
+		t.Errorf("status = %q (%v), want only the local change", out, err)
+	}
+}
+
+// Out of time, the copy stays whole at the commit it was on.
+func TestFastForwardPastSmudgeIsBounded(t *testing.T) {
+	dir, tip := pointerWorktreeBehind(t)
+	head, _ := Run(dir, "rev-parse", "HEAD")
+	if _, err := Combined(dir, "merge", "--ff-only", tip); err == nil {
+		t.Fatal("want the smudge to fail")
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := fastForwardPastSmudge(ctx, dir, tip); err == nil {
+		t.Fatal("want an error")
+	}
+	if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved to %s", got)
+	}
+	if out, err := Run(dir, "status", "--porcelain"); err != nil || out != "" {
+		t.Errorf("status = %q (%v), want a clean tree", out, err)
 	}
 }

@@ -98,9 +98,9 @@ type Deps struct {
 	// as JSON and never reads inside it.
 	RepoJobActive func(name string) bool
 	StartRepoJob  func(kind, name, dir, url string, run func(ctx context.Context, sink RepoJobSink) error) any
-	// ReportLFSPointers says that the working copy name (at dir) holds count Git LFS files as
-	// pointers, files being the first of them; count is 0 when they could not be listed.
-	ReportLFSPointers func(name, dir string, files []string, count int, detail string)
+	// ReportLFSPointers says which Git LFS files the worktree at dir holds as pointers, in place
+	// of what was said before; nil says none, or that the copy there is a new one.
+	ReportLFSPointers func(dir string, r *LFSIncompleteError)
 
 	// --- SVN (internal/svnx/svn.go) ---
 	//

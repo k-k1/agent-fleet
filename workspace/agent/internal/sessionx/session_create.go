@@ -900,7 +900,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			case forge:
 				bringForward(dir, tip, c.createdWorktree != "")
 			default:
-				gitx.FastForwardNewWorktreeToOrigin(dir, pullBase)
+				gitx.FastForwardNewWorktreeToOrigin(dir, pullBase, c.createdWorktree != "")
 			}
 		}
 		if errors.Is(err, errWorktreeTaken) {

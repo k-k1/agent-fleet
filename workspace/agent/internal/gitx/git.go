@@ -1729,18 +1729,20 @@ func NewWorktreeStartPoint(dir, base string) (string, error) {
 // actually moved HEAD re-syncs submodules, whose pinned commits differ per commit.
 //
 // fresh says the caller has just made dir, which is what allows fastForwardPastSmudge.
+// The ctx bounds that second try too.
 func FastForwardWorktree(dir string, fresh bool) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
 	if out, err := CmdContext(ctx, dir, "pull", "--ff-only").CombinedOutput(); err != nil {
-		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(dir, "FETCH_HEAD") != nil {
+		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(ctx, dir, "FETCH_HEAD") != nil {
 			// Not an error path — log it so a "why am I behind?" question is answerable.
 			log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
 			return
 		}
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
+		refreshLFSPointers(dir)
 		gitSubmodulesUpdate(dir)
 	}
 }
@@ -1767,8 +1769,8 @@ func FastForwardWorktree(dir string, fresh bool) {
 // each case. `pull` with an explicit refspec sets no upstream, so the new branch keeps
 // the same tracking state (none) it has today.
 //
-// dir must be a copy the caller has just made (fastForwardPastSmudge).
-func FastForwardNewWorktreeToOrigin(dir, base string) {
+// fresh and the ctx are as in FastForwardWorktree.
+func FastForwardNewWorktreeToOrigin(dir, base string, fresh bool) {
 	base = strings.TrimSpace(base)
 	if base == "" || strings.HasPrefix(base, "-") {
 		return
@@ -1780,7 +1782,7 @@ func FastForwardNewWorktreeToOrigin(dir, base string) {
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
 	if out, err := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base).CombinedOutput(); err != nil {
-		if !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(dir, "FETCH_HEAD") != nil {
+		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(ctx, dir, "FETCH_HEAD") != nil {
 			// Not an error path — log it so "why did my branch start behind?" is answerable.
 			log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
 				filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
@@ -1788,6 +1790,7 @@ func FastForwardNewWorktreeToOrigin(dir, base string) {
 		}
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
+		refreshLFSPointers(dir)
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
 	}
 }
@@ -2076,7 +2079,7 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 	}
 	finishNewWorktree(dir, parentDir)
 	if lfsOutput != "" {
-		reportLFSPointers(dir, lfsOutput)
+		reportLFSPointers(dir, lfsFallback{output: lfsOutput})
 	}
 	return dir, true, nil
 }
@@ -2131,6 +2134,7 @@ func commonGitDir(dir string) string {
 // Only call it right after `git worktree add`: the scratch relocation below must not run on
 // an existing worktree.
 func finishNewWorktree(dir, parentDir string) {
+	forgetLFSPointers(dir)
 	applyGitIdentity(dir) // commit identity for the worktree (config is shared, but explicit)
 	// A worktree's submodules live in their own object store, so without this they are fetched
 	// from the remote all over again — see git_submodule_seed.go. Seed from the parent's copy

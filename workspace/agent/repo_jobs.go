@@ -379,9 +379,10 @@ func listRepoJobs() []RepoJob {
 	return out
 }
 
-// reportWorktreeLFSPointers adds the row naming the files a new worktree holds as pointers,
-// in place of an earlier one for the same folder.
-func reportWorktreeLFSPointers(name, dir string, files []string, count int, detail string) {
+// reportWorktreeLFSPointers puts the row naming the files the worktree at dir holds as
+// pointers in place of an earlier one for the same folder; nil only takes that one away.
+func reportWorktreeLFSPointers(dir string, r *gitx.LFSIncompleteError) {
+	name := filepath.Base(dir)
 	now := time.Now()
 	repoJobs.mu.Lock()
 	defer repoJobs.mu.Unlock()
@@ -390,11 +391,14 @@ func reportWorktreeLFSPointers(name, dir string, files []string, count int, deta
 			delete(repoJobs.m, id)
 		}
 	}
+	if r == nil {
+		return
+	}
 	repoJobs.seq++
 	id := fmt.Sprintf("rj%d-%d", now.UnixNano(), repoJobs.seq)
 	repoJobs.m[id] = &repoJobEntry{job: RepoJob{
 		ID: id, Kind: "git", Name: name, Path: dir, State: repoJobIncomplete, Op: repoJobOpWorktree,
-		Error: detail, Pointers: files, PointerCount: count,
+		Error: r.Detail, Pointers: r.Files, PointerCount: r.Count,
 		StartedAt: now.Format(time.RFC3339), EndedAt: now.Format(time.RFC3339),
 	}}
 }
