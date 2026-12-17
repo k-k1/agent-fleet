@@ -59,7 +59,8 @@ func TestGitWiringIsLive(t *testing.T) {
 		"WithDeletionGate":      func(t *testing.T) { sameGitFunc(t, w.WithDeletionGate, sessionx.WithDeletionGate) },
 		"RecordDeletedWorktree": func(t *testing.T) { sameGitFunc(t, w.RecordDeletedWorktree, recordDeletedWorktree) },
 
-		"RepoJobActive": func(t *testing.T) { sameGitFunc(t, w.RepoJobActive, repoJobActive) },
+		"RepoJobActive":     func(t *testing.T) { sameGitFunc(t, w.RepoJobActive, repoJobActive) },
+		"ReportLFSPointers": func(t *testing.T) { sameGitFunc(t, w.ReportLFSPointers, reportWorktreeLFSPointers) },
 		// StartRepoJob alone is not the real function: it goes through an adapter that
 		// repacks the sink (startGitRepoJob in git_wiring.go). Check that it IS that
 		// adapter — the bare startRepoJob has an incompatible type so a mix-up cannot

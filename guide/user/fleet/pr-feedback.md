@@ -77,6 +77,24 @@ The wildcard `pr.checks.*` includes the early failure, so an existing wildcard w
 - **Deduplication with automatic feedback.** With PR feedback on, a session that watches its own pull request for failed checks, a change request or new unresolved threads hears that from its watch only, and PR feedback does not repeat it after the watch ends. What it does not watch still comes from PR feedback.
 - In the session it arrives as a line starting with `[agent-fleet:notice kind=watch`. Text from the pull request (check names, reviewer names) is quoted and marked as data, not instructions.
 
+### GitLab merge requests and Gitea / Forgejo pull requests
+
+An agent can also watch a merge request on a connected GitLab, or a pull request on a connected Gitea or Forgejo server ([Connect Git](../code/connect-git.md)).
+
+| Ref | Watches |
+|---|---|
+| The request's page URL, under the connection's server URL (sub-path included) | That merge request or pull request. The URL picks GitLab or Gitea by itself |
+| `!7` with source `gitlab`, or `#7` with source `gitea` (or `forgejo`) | Number 7 in the session's own repository, when its origin is on that server. Without the source, `#7` means a GitHub pull request |
+| `gitlab.example.com/group/project!7` with source `gitlab`, `gitea.example.com:3000/owner/repo#7` with source `gitea` | Number 7 of that repository on the server connected at that host |
+
+- The events are the same as for a GitHub pull request, except new unresolved review threads.
+- The request is read with your connection, through the same reads that show it on the session's row, about every 3 minutes while it is open.
+- If the checks finish and the request is merged between two reads, only the merge is told: a merged request's checks are not read.
+- A Gitea pull request is called conflicting only after two reads at least 30 seconds apart agree, so a conflict notice can come a read later than on GitHub.
+- If the connection is removed, saved as another kind of server, or saved under another server URL on the same host, the watch is not read until the connection it was made under is back; it ends at its expiry. A new token or certificate for the same server URL keeps it.
+- A repository path so long that the watch's name passes 200 characters cannot be watched.
+- A workspace holds at most 20 watches of each kind.
+
 ### CI runs in GitHub Actions and Bitbucket Pipelines
 
 A workflow run that is not tied to a pull request (a nightly or release workflow, or one the agent started by hand) can be watched too. The agent passes a run or a workflow instead of a pull request, with the types `ci.run.completed` (every finished run) or `ci.run.failed` (only failures). The same two types work on GitHub and on Bitbucket, so one subscription fits both. The older names `github.workflow_run.completed` and `github.workflow_run.failed` still work and mean the same; a run is told once even if both spellings are asked for. Pull request types are refused for these.
@@ -190,6 +208,7 @@ When GitHub or an Atlassian cloud service has an outage, an agent can wait for t
 - A degraded watch tells again when the set or state of the broken components changes; a recovery after a new outage is told again.
 - A component that disappears from the page ends the watch with a notice.
 - **Egress allowlist.** Where outbound access is restricted, allow HTTPS to the hosts of the services you watch: `www.githubstatus.com` (GitHub), `bitbucket.status.atlassian.com`, `jira-software.status.atlassian.com`, `confluence.status.atlassian.com`.
+- **Hint after a 5xx.** When a watch on GitHub fails to be created or read because GitHub answered with a 5xx error, the error says that a `status` watch can wait for the recovery. A `gh` command an agent runs adds the same line to its error output when github.com answered it with a 5xx (not when the error output is a terminal, and not for `gh auth`, `gh codespace` or extensions). It is only a hint: no watch is created by itself.
 
 #### Resolved incidents
 
@@ -238,6 +257,9 @@ An agent can wait for another session of the workspace instead of setting a time
 - Kiro lacks that record. For Kiro and sessions with unreadable or replaced records, the workspace ignores idle state within 10 seconds of turn start. Stale idle lasting longer can trigger an early notice or miss the actual end. A notification can arrive a polling interval late. Verify session state before acting.
 - If a message never appears in the agent's record, the session returns to idle after 45 seconds for Agy or 30 seconds for Copilot and Cursor. `list_child_sessions` marks the session `inputNotDelivered`. It does not emit `fleet.session.idle` because a turn did not end. Resend the message.
 - If a message appears in the record after a delay, the system treats it as a normal turn and notifies when it ends.
+- An OpenCode **Terminal (CLI)** session is checked the same way: a message that OpenCode does not record within 30 seconds, with no turn running, marks the session `inputNotDelivered`.
+- A sender that asks for confirmation, such as a message from another session, gets a `delivery_unconfirmed` error when OpenCode has not recorded that message's text after 8 seconds. Another message typed into the conversation does not count. It may still arrive, so check before resending.
+- The check cannot reach a verdict in some cases, such as OpenCode in the terminal storing its data elsewhere (`XDG_DATA_HOME`). The session is left as it is, and a memo sent to it reports that delivery could not be confirmed.
 
 ### Manage watches
 

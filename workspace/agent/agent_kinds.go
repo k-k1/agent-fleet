@@ -195,7 +195,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 		out.Access = &a
 	}
 	for _, k := range kinds {
-		if live && (hiding && hide.HidesKind(kindRoutesOf(k)) || sessionx.KindSwitchedOff(k)) {
+		if live && (hiding && hide.HidesKind(listedRoutesOf(k)) || sessionx.KindSwitchedOff(k)) {
 			continue
 		}
 		c := sessionx.AgentOf(k).Caps()
@@ -236,6 +236,12 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			}
 			if hiding {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
+				// Listed only to say when a used-up route resets (listedRoutesOf): nothing here can
+				// be launched, and that has to be said even when the probe missed its budget, since
+				// an absent list reads as "unknown", which a caller may offer.
+				if hide.HidesKind(kindRoutesOf(k)) {
+					e.UsableRoutes = &[]string{}
+				}
 			}
 			e.ProvidedRoutes = providedRoutesOf(e.Routes)
 			if uo, ok := sessionx.AgentOf(k).(agents.UsedUpOfferer); ok {
@@ -265,7 +271,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 func memberAccessOf(kinds []string, hide routepolicy.Policy, hiding bool, switchedOff func(string) bool) memberAccessWire {
 	allowed, on := 0, 0
 	for _, k := range kinds {
-		rs := kindRoutesOf(k)
+		rs := listedRoutesOf(k)
 		if len(rs) == 0 || hiding && hide.HidesKind(rs) {
 			continue
 		}
@@ -312,6 +318,25 @@ func kindRoutesOf(kind string) []string {
 		out = append(out, ra.Routes()...)
 	}
 	return append(out, agents.FixedRoutesOf(a)...)
+}
+
+// listedRoutesOf decides whether the kind catalog and its member summary hide a kind: kindRoutesOf
+// plus a provided route that is only used up until its reset. Without it, whether the policy hides
+// a kind would turn on the month's budget, and a member allowed only that route would lose the
+// harness with no reason given. The model and connection listings keep kindRoutesOf: a row kept to
+// say why launches nothing.
+func listedRoutesOf(kind string) []string {
+	out := kindRoutesOf(kind)
+	a, ok := sessionx.RegisteredAgent(kind)
+	if !ok {
+		return out
+	}
+	if uo, ok := a.(agents.UsedUpOfferer); ok {
+		for _, p := range usedUpRoutesOf(uo.BudgetRoutes(), out) {
+			out = append(out, p.Route)
+		}
+	}
+	return out
 }
 
 // warmRoutes is the call to agents.RouteWarmer; a seam so tests can see which routes the catalog

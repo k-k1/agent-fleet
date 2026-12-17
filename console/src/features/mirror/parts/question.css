@@ -23,7 +23,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-bottom: 4px;
 }
 .mq-header {
@@ -31,7 +31,7 @@
   color: var(--chat-accent);
 }
 .mq-multi {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mq-text {
   line-height: 1.5;
@@ -88,7 +88,7 @@
 }
 .mq-declined-note {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* opacity: 1 beats the mirror shell's generic `button:disabled { opacity: 0.4 }`, which is scoped
    with :where() and so loses to this selector. Without it the answered card's text fades to about
@@ -124,12 +124,12 @@
   color: var(--fg);
 }
 .mq-done {
-  font-size: 11px;
+  font-size: var(--fs-11);
   margin-left: auto;
 }
 .mq-answer {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   /* Free-text answers can be multi-line — keep the line breaks the user typed. */
   white-space: pre-wrap;
   word-break: break-word;
@@ -153,12 +153,12 @@
   color: color-mix(in srgb, var(--chat-accent) 85%, transparent);
 }
 .mq-free-text {
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1.5;
   color: var(--fg);
 }
 .mq-page {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
 }
 /* A toggled option in a multi-select / multi-question form (before submit). */
@@ -197,7 +197,7 @@
   overflow-wrap: anywhere;
 }
 .mq-opt-desc {
-  font-size: 11px;
+  font-size: var(--fs-11);
   /* Same rendering as the former opacity 0.68, but derived from --fg so Text contrast moves it. */
   color: color-mix(in srgb, var(--fg) 68%, transparent);
   line-height: 1.35;
@@ -216,7 +216,7 @@
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--fg) 4%, var(--bg));
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
   white-space: pre;
   tab-size: 2;
@@ -235,7 +235,7 @@
   background: var(--bg);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   resize: vertical;
   line-height: 1.4;
 }
@@ -254,7 +254,7 @@
 }
 .mq-freetext-note {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mq-submit-row {
   display: flex;
@@ -280,7 +280,7 @@
   margin-top: 6px;
 }
 .mq-footer .mq-terminal-hint {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mq-cancel {
   margin-right: auto;

@@ -708,6 +708,16 @@
    split button with placeFixed, so near the rail's foot it slides up on-screen
    instead of dropping below the viewport. */
 
+/* A harness left out of the quick menu because its budget is used up: the item does nothing, but
+   its reason has to be read, so it is muted rather than faded like a disabled one. */
+button.launch-used-up-item[aria-disabled="true"] {
+  opacity: 1;
+  color: var(--muted);
+}
+.launch-used-up-reason {
+  font-size: var(--fs-12);
+}
+
 /* Launch modal bits. */
 
 /* Collapsible sections (LaunchSection) — place / details. While collapsed each is one
@@ -1774,6 +1784,8 @@ button.start-place-chip--gone {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* An Agent's refusal can carry a long path with nowhere to break. */
+  overflow-wrap: anywhere;
 }
 .wcdel-result.is-failed {
   color: var(--err);
@@ -2091,7 +2103,7 @@ button.start-place-chip--gone {
   min-width: 0;
   min-height: 30px;
   padding: 4px 10px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
 }

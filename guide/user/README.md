@@ -50,7 +50,7 @@ Each page covers one task or workflow.
 
 | Page | Covers |
 |---|---|
-| [Connect a Git service](code/connect-git.md) | Connect GitHub or Bitbucket to clone and push private repositories |
+| [Connect a Git service](code/connect-git.md) | Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone and push private repositories |
 | [Clone a repository](code/clone.md) | Bring a repository into the workspace, or start from nothing |
 | [Use the built-in Git](code/internal-git.md) | Keep repositories inside the tenant, with no external service |
 | [Launch a session from a repository](code/launch-from-repo.md) | Launch a session from a repository row and read the row's badges |
@@ -124,6 +124,7 @@ Each page covers one task or workflow.
 | [Use Confluence](integrations/confluence.md) | Have agents find and write Confluence pages |
 | [Use the GitHub CLI](integrations/github-cli.md) | Have agents create and read GitHub pull requests with `gh` |
 | [Use the Bitbucket CLI](integrations/bitbucket-cli.md) | Have agents create and read Bitbucket pull requests and check pipelines with `bkt` |
+| [Use the GitLab and Gitea CLIs](integrations/gitlab-gitea-cli.md) | Have agents work with GitLab merge requests and Gitea / Forgejo pull requests with `glab` and `tea` |
 | [Connect Discord and Slack](integrations/chat-bridge.md) | Get session notifications in Discord or Slack, and answer by replying or with buttons |
 | [Connect monitoring tools](integrations/ops-monitoring.md) | Have the assistant help sort out an incident while it looks at PagerDuty, Grafana, CloudWatch, Zabbix and AWS |
 

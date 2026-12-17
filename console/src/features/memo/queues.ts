@@ -146,6 +146,7 @@ export function readQueue(v: unknown): MemoQueue | null {
     noTidyAt: str(v.noTidyAt),
     enabled: v.enabled === true,
     generation: num(v.generation, 0),
+    revision: str(v.revision),
     createdAt: str(v.createdAt),
     updatedAt: str(v.updatedAt),
     waiting: readWaiting(v.waiting),
@@ -223,6 +224,15 @@ export function readDeliveries(raw: unknown): MemoDelivery[] | null {
         ? d.returnBlocked.filter(isObj).map((b) => ({ id: str(b.id), by: str(b.by) })).filter((b) => b.id !== "")
         : [],
       returnedAt: str(d.returnedAt),
+      refusal: isObj(d.refusal)
+        ? {
+            status: num(d.refusal.status, 0),
+            code: str(d.refusal.code),
+            message: str(d.refusal.message),
+            held: d.refusal.held === true,
+            heldIds: Array.isArray(d.refusal.heldIds) ? d.refusal.heldIds.filter((x): x is string => typeof x === "string") : [],
+          }
+        : null,
     });
   }
   return out;
@@ -369,10 +379,29 @@ export function continuationHeldKey(reason: string | undefined): MsgKey | null {
 }
 const CONTINUATION_REASONS = ["origin", "delivery", "batch", "given", "reference", "root", "off", "used", "limit", "stopped"] as const;
 
-/** The words for a held reason that is not about a prerequisite: today only a run recipe the
- *  category's settings cannot create a run with (`recipe_invalid`). Null for any other reason. */
+/** The words for a held reason that is not about a prerequisite: a run recipe the category's
+ *  settings cannot create a run with (`recipe_invalid`), or a run the Agent refused to create
+ *  (`create_refused`, worded with heldRecipeParams). Null for any other reason. */
 export function heldRecipeKey(reason: string | undefined): MsgKey | null {
-  return reason === "recipe_invalid" ? "memo.held_recipe_invalid" : null;
+  if (reason === "recipe_invalid") return "memo.held_recipe_invalid";
+  return reason === "create_refused" ? "memo.held_create_refused" : null;
+}
+
+/** The parameters of heldRecipeKey's words: the Agent's refusal, as "code: message". */
+export function heldRecipeParams(h: Pick<NonNullable<Memo["heldReason"]>, "code" | "message"> | undefined): { why: string } {
+  return { why: refusalText(h?.code ?? "", h?.message ?? "") };
+}
+
+/** The words for what a run the Agent refused to start did with its notes, as it happened then:
+ *  all held for approval, some held and the rest returned for a retry, or all returned. */
+export function refusalWords(r: NonNullable<MemoDelivery["refusal"]>): { key: MsgKey; params: { why: string; count: number } } {
+  const key: MsgKey = r.held ? "memo.d_refused" : r.heldIds.length > 0 ? "memo.d_refused_some" : "memo.d_refused_retry";
+  return { key, params: { why: refusalText(r.code, r.message), count: r.heldIds.length } };
+}
+
+/** A refusal of the Agent as one line: its error code, and its message when it has one. */
+export function refusalText(code: string, message: string): string {
+  return [code, message].filter(Boolean).join(": ");
 }
 
 /** The run recipe a message asks for; every field "" when it follows the category's setting. */

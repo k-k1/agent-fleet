@@ -302,9 +302,9 @@ func command(h *acp.Handle, st agents.ThreadSettings) *exec.Cmd {
 	cmd := exec.Command(bin, args...)
 	env := append(os.Environ(), "COPILOT_AUTO_UPDATE=false")
 	if tok := Token(); tok != "" {
-		// Inject the gh transparent-auth token explicitly. The ambient fallback does work
-		// (measured) but is undocumented, and a child process's env can be made deterministic,
-		// so this is the path of record.
+		// Inject the gh transparent-auth token explicitly. The ambient gh fallback is
+		// undocumented and asks gh for a named account (see gh-auth-wrapper.sh), while a
+		// child process's env can be made deterministic, so this is the path of record.
 		env = append(env, "COPILOT_GITHUB_TOKEN="+tok)
 	}
 	// One child per session, and copilot hands its own environment to MCP children

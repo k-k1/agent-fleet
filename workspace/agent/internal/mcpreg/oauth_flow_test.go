@@ -245,6 +245,8 @@ func restartInMemory() {
 	forgetRetiredSnap()
 	pendingMu.Lock()
 	pendingAuths = map[string]*pendingAuth{}
+	exchanging = map[string]int{}
+	attemptMoves = map[string]uint64{}
 	pendingMu.Unlock()
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
@@ -1397,6 +1399,118 @@ func TestCompleteClearsThePendingMarkerOfThatServerOnly(t *testing.T) {
 			}
 			if o, _ := OAuthStatusOf(other); o.PendingRegistration != OAuthRegCIMD {
 				t.Errorf("another server's marker = %q, want it kept", o.PendingRegistration)
+			}
+		})
+	}
+}
+
+// While a callback exchanges its code the attempt is no longer pending but has not failed: the
+// status says so until the callback returns, whether the exchange succeeded or was refused, and
+// only for the server the attempt was for.
+func TestStatusReportsTheTokenExchangeWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refuse  bool
+		wantErr string
+	}{
+		{"exchange succeeds", false, ""},
+		{"exchange refused", true, OAuthErrTokenExchange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			id := registerServer(t, f)
+			fo := newASFake(t, nil)
+			od, err := Create(ServerDef{Name: "elsewhere", Transport: TransportHTTP, URL: fo.url("/mcp"), Auth: AuthOAuth, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = Delete(od.ID) })
+			req := startReq(nil)
+			mustStart(t, id, req)
+			if st, _ := OAuthStatusOf(id); st.Exchanging || st.PendingRegistration == "" {
+				t.Fatalf("before the callback: %+v, want pending and not exchanging", st)
+			}
+			var during, other OAuthStatus
+			f.tokenReply = func(n int, _ url.Values) (int, string) {
+				during, _ = OAuthStatusOf(id)
+				other, _ = OAuthStatusOf(od.ID)
+				if tc.refuse {
+					return 400, `{"error":"invalid_grant"}`
+				}
+				return 200, fmt.Sprintf(`{"access_token":"at-%d","token_type":"Bearer","expires_in":3600}`, n)
+			}
+			_, err = CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			if tc.wantErr != "" {
+				wantCode(t, err, tc.wantErr)
+			} else if err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+			if !during.Exchanging || during.PendingRegistration != "" {
+				t.Errorf("during the exchange: %+v, want exchanging and no pending marker", during)
+			}
+			if other.Exchanging {
+				t.Error("another server reads exchanging during this server's exchange")
+			}
+			st, _ := OAuthStatusOf(id)
+			if st.Exchanging {
+				t.Errorf("after the callback returned: %+v, want not exchanging", st)
+			}
+			if connected := st.State == OAuthStateConnected; connected == tc.refuse {
+				t.Errorf("after the callback returned: state = %s", st.State)
+			}
+		})
+	}
+}
+
+// A status read that loaded the store before an exchange finished and looks at what is in flight
+// after it must not answer the old grant with nothing in flight: that pair reads as a failed attempt.
+func TestStatusReadAcrossTheEndOfAnExchangeReadsAsExchanging(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connected before=%v", connected), func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			var id, was string
+			if connected {
+				id = signedIn(t, f)
+				st, _ := OAuthStatusOf(id)
+				was = st.GrantGeneration
+			} else {
+				id = registerServer(t, f)
+			}
+			req := startReq(nil)
+			mustStart(t, id, req)
+			// A read starts during the exchange and stops right after it loaded the store; the callback
+			// then stores the grant and returns before the read goes on.
+			loaded, resume := make(chan struct{}), make(chan struct{})
+			got := make(chan OAuthStatus, 1)
+			f.tokenReply = func(n int, _ url.Values) (int, string) {
+				var once sync.Once
+				grantLoadedHook = func() {
+					once.Do(func() {
+						close(loaded)
+						<-resume
+					})
+				}
+				go func() {
+					st, _ := OAuthStatusOf(id)
+					got <- st
+				}()
+				<-loaded
+				return 200, fmt.Sprintf(`{"access_token":"at-x%d","token_type":"Bearer","expires_in":3600}`, n)
+			}
+			t.Cleanup(func() { grantLoadedHook = nil })
+			if _, err := CompleteOAuth(context.Background(), id, CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+			close(resume)
+			if st := <-got; st.GrantGeneration != was || st.Exchanging != true {
+				t.Errorf("read across the end of the exchange: generation changed %v, exchanging %v; want the old grant read as exchanging",
+					st.GrantGeneration != was, st.Exchanging)
+			}
+			grantLoadedHook = nil
+			if st, _ := OAuthStatusOf(id); st.Exchanging || st.State != OAuthStateConnected {
+				t.Errorf("the next read: %+v, want connected and not exchanging", st)
 			}
 		})
 	}

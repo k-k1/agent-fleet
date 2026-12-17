@@ -79,4 +79,13 @@ describe("work item unread baseline (#2779)", () => {
       "github:x#1": { u: "2026-10-01T00:00:00Z", c: 1 },
     });
   });
+
+  it("keeps two servers' items of one forge key apart", () => {
+    const of = (base: string, updatedAt: string) =>
+      ({ ...item("git.example/a/b#7", updatedAt), provider: "gitlab", url: `https://git.example${base}/a/b/-/issues/7` }) as WorkItem;
+    const m = seedSeen({}, [of("/old", "2026-10-05T00:00:00Z"), of("/new", "2026-10-01T00:00:00Z")]);
+    const moved = of("/new", "2026-10-03T00:00:00Z");
+    expect(unreadOf(m, moved)).toBe("updated");
+    expect(unreadOf(markSeenIn(m, of("/old", "2026-10-06T00:00:00Z")), moved)).toBe("updated");
+  });
 });

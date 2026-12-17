@@ -12,16 +12,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getTenant, isTransientErr } from "../../../core/api/client.ts";
 import { agentOf } from "../../../agents/registry.ts";
+import { routelessCreateOk, unaffordableMin, usedUpRunKinds, savedRouteOf } from "../../../agents/launchAccess.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindColorClasses, kindDisplayName } from "../../../lib/sessionkind.ts";
 import { resolveModel } from "../../../lib/repoLast.ts";
 import { agentLaunchDefault, useSettings } from "../../../lib/settings.ts";
 import { Button } from "../../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Modal } from "../../../ui/Modal.tsx";
 import { EffortPicker, ModelPicker } from "../../../ui/ModelPicker.tsx";
 import { BranchList, type Branch } from "../../repos/BranchList.tsx";
 import { SubdirPicker } from "../../repos/SubdirPicker.tsx";
+import { bedrockModelOk, rememberBedrockModel, rememberedBedrockModel } from "../../repos/bedrockProfiles.ts";
+import { savedModelFits, savedModelRule, useHeldBindings } from "../../repos/savedDefault.ts";
+import { SavedDefaultHints } from "../../repos/SavedDefaultHints.tsx";
+import { useTenantStore } from "../../../core/store/tenant.ts";
+import { UsedUpKindHints } from "../../repos/UsedUpKindHints.tsx";
 import { useReposStore, type Repo } from "../../repos/store.ts";
 import { useRepoRailContext } from "../../repos/useRepoRail.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
@@ -99,9 +106,31 @@ export function AttachAgentModal({
   const [folded, setFolded] = useState(!!last);
 
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
-  const choices = useMemo(() => studioKindChoices(driver, ctx.launchKinds), [driver, ctx.launchKinds]);
+  // The attach names no route, so a kind the policy would refuse such a create of is not offered.
+  const savedRoute = (k: string) => savedRouteOf(settings.agentLaunchDefaults[k]?.route);
+  const restricted = !!ctx.access.restricted;
+  const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
+  const held = useHeldBindings(restricted ? Object.keys(settings.agentLaunchDefaults).map((k) => savedRoute(k)?.route) : [], identity);
+  const createOk = (k: string) => routelessCreateOk(k, ctx.access.kinds, savedRoute(k), restricted, held);
+  // A kind with no row to judge by stays as launchKinds has it.
+  const launchable = ctx.launchKinds.filter((k) => !ctx.access.kinds?.has(k) || createOk(k));
+  // Left out only because the connection its saved default names is gone: said, not just dropped.
+  const staleDefaults = ctx.launchKinds.filter(
+    (k) => !createOk(k) && routelessCreateOk(k, ctx.access.kinds, savedRoute(k), restricted) && studioKindChoices(driver, [k]).some((c) => !c.blocked),
+  );
+  const choices = useMemo(() => studioKindChoices(driver, launchable), [driver, launchable]);
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
+  // Left out for its used-up budget, and listed again under this method once it resets: a kind the
+  // method blocks anyway would still not be selectable, so its budget is not the reason to give.
+  const goneUsedUp = usedUpRunKinds(ctx.access.kinds, restricted, () => undefined, (k) => savedRoute(k)?.route).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
+  // A kind the user picked that the route policy has since turned against is kept and blocks Start,
+  // rather than being swapped for another one under them.
+  const picked = useRef("");
+  // Judged on the catalogue alone: a row the policy removed, or left with nothing usable, is out of
+  // launchKinds too.
+  const heldPick =
+    !!kind && picked.current === kind && !!ctx.access.kinds && !createOk(kind);
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");
   const [skipPerm, setSkipPerm] = useState<boolean | undefined>(last?.skipPermissions);
@@ -181,12 +210,12 @@ export function AttachAgentModal({
   // Keep the kind among the offered ones when the execution method (or the connections) change.
   // Not while the connection check is out: its empty list would wipe a remembered kind.
   useEffect(() => {
-    if (ctx.connsSettling) return;
+    if (ctx.connsSettling || heldPick) return;
     if (!choices.some((c) => c.kind === kind && !c.blocked)) {
       setKind(firstOpen);
       setFolded(false);
     }
-  }, [choices, kind, firstOpen, ctx.connsSettling]);
+  }, [choices, kind, firstOpen, ctx.connsSettling, heldPick]);
   useEffect(() => {
     if (!kind) return;
     if (seeded.current === kind) {
@@ -216,6 +245,29 @@ export function AttachAgentModal({
       alive = false;
     };
   }, [baseOpen, repo, branches]);
+
+  // A saved Bedrock default is filled in by the Agent and runs none of the kind's usual models, so
+  // the model is asked for here. Kept apart from `model`, which is remembered for later starts that
+  // may run on another route.
+  const rule = savedModelRule(kind, ctx.access.kinds?.get(kind), savedRoute(kind), restricted);
+  const ruleKey =
+    rule?.type === "bedrock-id" ? rule.profileId : rule?.type === "provided" ? rule.provided.route : rule ? `picker.${kind}` : "";
+  const [ownModels, setOwnModels] = useState<Record<string, string>>({});
+  const typed = ruleKey ? (ownModels[ruleKey] ?? rememberedBedrockModel(ruleKey)) : "";
+  const affordable = rule?.type === "provided" ? rule.provided.models.filter((id) => unaffordableMin(rule.provided, id) === undefined) : [];
+  const ownModel = !rule
+    ? null
+    : rule.type === "bedrock-id"
+      ? typed.trim()
+      : rule.type === "provided"
+        ? affordable.includes(typed)
+          ? typed
+          : (affordable[0] ?? "")
+        : rule.fits(typed)
+          ? typed
+          : "";
+  const sentModel = ownModel ?? model;
+  const modelFits = savedModelFits(rule, sentModel, true);
 
   const a = agentOf(kind);
   const showEffort = a.caps.effort && (driver === "managed" || a.caps.tuiEffort);
@@ -253,7 +305,7 @@ export function AttachAgentModal({
   const summary = [
     kindDisplayName(kind),
     tr(driver === "tui" ? "imggen.attach_driver_tui" : "imggen.attach_driver_managed"),
-    a.caps.model ? model || tr("imggen.start_sum_model_default") : "",
+    a.caps.model ? sentModel || tr("imggen.start_sum_model_default") : "",
     showEffort && effort ? tr("launch.sum.effort", { v: effort }) : "",
     showPerm && !skipEffective ? tr("launch.sum.permissions_on") : "",
     placeLabel(repo) + (repo && subdir ? ` / ${subdir}` : ""),
@@ -261,9 +313,9 @@ export function AttachAgentModal({
     .filter(Boolean)
     .join(" · ");
 
-  const blocked = !kind || !!plan.blocked || spaceUnavailable || spaceGone || spaceBusy;
+  const blocked = !kind || heldPick || !modelFits || !!plan.blocked || spaceUnavailable || spaceGone || spaceBusy;
   // A remembered choice this place cannot host is shown open, with the reason, not folded.
-  const showFolded = folded && !plan.blocked && !plan.wantUnmet && !spaceUnavailable && !spaceGone && !spaceBusy;
+  const showFolded = folded && modelFits && !plan.blocked && !plan.wantUnmet && !spaceUnavailable && !spaceGone && !spaceBusy;
   const go = async () => {
     if (blocked || !imageOk) return;
     setBusy(true);
@@ -271,7 +323,7 @@ export function AttachAgentModal({
     const ok = await onAttach({
       kind,
       driver,
-      model,
+      model: sentModel,
       effort,
       dir: plan.dir,
       subdir: repo ? subdir : "",
@@ -292,6 +344,7 @@ export function AttachAgentModal({
       void refreshSessions();
     }
     if (ok !== true) return;
+    if (ownModel) rememberBedrockModel(ruleKey, ownModel);
     writeAttachLast(tenant, {
       driver,
       kind,
@@ -381,7 +434,10 @@ export function AttachAgentModal({
                       title={reason || tr(ag.launchHintKey)}
                       data-kind={c.kind}
                       className={"seg-btn " + kindColorClasses(ag.cssClass, "seg-btn") + (kind === c.kind ? " seg-btn--active" : "")}
-                      onClick={() => setKind(c.kind)}
+                      onClick={() => {
+                        picked.current = c.kind;
+                        setKind(c.kind);
+                      }}
                     >
                       <Icon name={ag.icon} className="seg-ic" />
                       {kindDisplayName(c.kind)}
@@ -400,18 +456,69 @@ export function AttachAgentModal({
                     ))}
                 </ul>
               )}
+              <UsedUpKindHints usedUp={goneUsedUp} />
+              <SavedDefaultHints kinds={staleDefaults} />
             </div>
-            {kind && a.caps.model && (
+            {kind && a.caps.model && rule?.type === "bedrock-id" && (
+              <div className="ui-field">
+                <span className="ui-field-label">{tr("launch.field.bedrock_model")}</span>
+                <input
+                  {...NO_AUTOFILL}
+                  type="text"
+                  value={typed}
+                  spellCheck={false}
+                  placeholder="us.anthropic.claude-opus-4-6-v1" // model-id-lint:allow an example of the id form; it chooses no model
+                  aria-label={tr("launch.field.bedrock_model")}
+                  aria-invalid={(typed.trim() !== "" && !bedrockModelOk(typed.trim())) || undefined}
+                  onChange={(e) => {
+                    setOwnModels((m) => ({ ...m, [ruleKey]: e.target.value }));
+                    setEffort("");
+                  }}
+                />
+                <span className="ui-field-hint">
+                  {tr(typed.trim() && !modelFits ? "launch.bedrock_model_invalid" : "launch.bedrock_model_hint")}
+                </span>
+              </div>
+            )}
+            {kind && a.caps.model && rule?.type === "provided" && (
+              <div className="ui-field">
+                <span className="ui-field-label">{tr("launch.field.bedrock_model")}</span>
+                <select
+                  value={sentModel}
+                  aria-label={tr("launch.field.bedrock_model")}
+                  onChange={(e) => {
+                    setOwnModels((m) => ({ ...m, [ruleKey]: e.target.value }));
+                    setEffort("");
+                  }}
+                >
+                  {!affordable.length && (
+                    <option value="" disabled>
+                      {tr("launch.provided_no_model")}
+                    </option>
+                  )}
+                  {rule.provided.models.map((id) => (
+                    <option key={id} value={id} disabled={!affordable.includes(id)}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+                <span className="ui-field-hint">{tr("launch.provided_model_hint")}</span>
+              </div>
+            )}
+            {kind && a.caps.model && (!rule || rule.type === "filter") && (
               <div className="ui-field">
                 <span className="ui-field-label">{tr("imggen.start_agent_model")}</span>
                 <ModelPicker
                   kind={kind}
-                  model={model}
+                  model={sentModel}
+                  filter={rule?.type === "filter" ? rule.fits : undefined}
                   onChange={(next) => {
-                    setModel(next);
+                    if (rule) setOwnModels((m) => ({ ...m, [ruleKey]: next }));
+                    else setModel(next);
                     setEffort("");
                   }}
                 />
+                {!modelFits && <span className="ui-field-hint ui-field-hint--warn">{tr("launch.bedrock_model_needed")}</span>}
               </div>
             )}
             {kind && (showEffort || showPerm) && (
@@ -419,7 +526,7 @@ export function AttachAgentModal({
                 {showEffort && (
                   <div className="ui-field">
                     <span className="ui-field-label">{tr("launch.field.effort")}</span>
-                    <EffortPicker kind={kind} model={model} effort={effort} onChange={setEffort} />
+                    <EffortPicker kind={kind} model={sentModel} effort={effort} onChange={setEffort} />
                   </div>
                 )}
                 {showPerm && (
@@ -529,6 +636,11 @@ export function AttachAgentModal({
         {(spacePick || spaceSupport === "failed") && <SpaceSupportHint support={spaceSupport} onRecheck={recheckSpaces} />}
         {spaceGone && <p className="igen-warn">{tr(refusedFolder && refusedFolder === spacePick?.folder ? "imggen.attach_space_refused" : "imggen.attach_space_gone")}</p>}
         {spaceBusy && <p className="igen-warn">{tr("imggen.attach_space_busy")}</p>}
+        {heldPick && (
+          <p className="igen-warn igen-pick-gone" role="alert">
+            {tr("imggen.attach_kind_gone", { kind: kindDisplayName(kind) })}
+          </p>
+        )}
         {plan.blocked === "needs_repo" && kind && <p className="igen-warn">{tr("imggen.attach_needs_repo")}</p>}
         {plan.blocked === "no_worktree" && kind && <p className="igen-warn">{tr("imggen.start_no_worktree")}</p>}
         {plan.blocked === "no_parent" && kind && <p className="igen-warn">{tr("imggen.start_no_parent")}</p>}

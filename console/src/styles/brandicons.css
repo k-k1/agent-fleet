@@ -65,8 +65,14 @@
 .bi-service-gcp {
   mask-image: url("../assets/brandicons/services/gcp.svg");
 }
+.bi-service-gitea {
+  mask-image: url("../assets/brandicons/services/gitea.svg");
+}
 .bi-service-github {
   mask-image: url("../assets/brandicons/services/github.svg");
+}
+.bi-service-gitlab {
+  mask-image: url("../assets/brandicons/services/gitlab.svg");
 }
 .bi-service-grafana {
   mask-image: url("../assets/brandicons/services/grafana.svg");

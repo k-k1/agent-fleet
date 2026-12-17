@@ -33,4 +33,28 @@ describe("openWorkItemRef", () => {
     useWorkItemModal.getState().close();
     useWorkItemStore.getState().reset();
   });
+
+  // A forge's key names its host only: a link made under the host's previous connection must not
+  // open the row another server left under the same key.
+  it("opens a forge's cached row only for a link to the same server", () => {
+    const key = "git.example/acme/web!7";
+    const page = "https://git.example/gitlab/acme/web/-/merge_requests/7";
+    const mr = { ...row("q"), provider: "gitlab", kind: "pr", key, url: page };
+    const open = (url: string) => {
+      openWorkItemRef({ provider: "gitlab", key }, url);
+      const d = useWorkItemModal.getState().detail;
+      useWorkItemModal.getState().close();
+      return [d?.reference, d?.item.url];
+    };
+    useWorkItemStore.setState({ payload: { items: [row("j"), mr], queries: [], sessions: [], fetchedAt: "", running: true } });
+    expect(open(page)).toEqual([false, page]);
+    expect(open("")).toEqual([false, page]); // no page recorded says nothing about the server
+    const old = "https://git.example/acme/web/-/merge_requests/7";
+    expect(open(old)).toEqual([true, old]);
+    // Other providers still find their rows, and Jira its site from them.
+    openWorkItemRef({ provider: "jira", key: "PROJ-2" });
+    expect(useWorkItemModal.getState().detail?.item.url).toBe("https://jira.example/browse/PROJ-2");
+    useWorkItemModal.getState().close();
+    useWorkItemStore.getState().reset();
+  });
 });

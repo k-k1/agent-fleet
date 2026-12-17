@@ -253,11 +253,15 @@ const (
 	errCodeMemoAfterInvalid        = "memo_after_invalid"
 	errCodeMemoStartAfterInvalid   = "memo_start_after_invalid"
 	errCodeMemoRecipeInvalid       = "memo_recipe_invalid"
+	errCodeMemoModelUnavailable    = "memo_model_unavailable"
 	errCodeMemoRunNextInvalid      = "memo_run_next_invalid"
 	errCodeMemoTidyNotUndoable     = "memo_tidy_not_undoable"
 	errCodeMemoTidyStale           = "memo_tidy_stale"
 	errCodeMemoTidyInvalid         = "memo_tidy_invalid"
 	errCodeMemoTidyBusy            = "memo_tidy_busy"
+	// The revision a settings PUT carries (#4920, memo_queue.go).
+	errCodeMemoQueueSettingsStale    = "memo_queue_settings_stale"
+	errCodeMemoQueueRevisionRequired = "memo_queue_revision_required"
 	// Repository settings of a queue (#4881, memo_queue_repo.go).
 	errCodeMemoQueueNoRepo         = "memo_queue_no_repo"
 	errCodeMemoQueueRepoUnreadable = "memo_queue_repo_unreadable"

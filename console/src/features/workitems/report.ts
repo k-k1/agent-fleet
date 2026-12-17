@@ -11,12 +11,31 @@
 // So the draft opens with an empty line for the human, and everything below it is fact.
 import { t } from "../../lib/i18n/index.ts";
 import { folderBase } from "../../lib/workingSets.ts";
+import type { ApiError } from "../../core/api/client.ts";
 import type { SessionFile } from "../mirror/sessionFiles.ts";
 import type { WorkItem, WorkItemSessionRef } from "./read.ts";
 
 /** How many file paths the draft lists before it stops and says how many are left. A
  * hundred-line comment is not a report, and the reader can see the branch. */
 export const REPORT_FILE_CAP = 20;
+
+/** How a post came out. "unknown": the comment may be on the item all the same, so posting again
+ * can duplicate it; the draft is kept and the reader sent to the page. */
+export type CommentOutcome = { outcome: "posted" | "unknown" } | { outcome: "refused"; error?: ApiError | string };
+
+// The Agent's own 5xx answers: the tracker's refusal, worded by the Agent (which says so when a
+// comment may exist), and a credential store it could not read, before anything was sent.
+const AGENT_5XX = new Set(["provider_error", "store_failed"]);
+
+/** Reads the answer to a post. Something between the browser and the Agent can answer in its place
+ * after the comment was posted, so success is a 2xx with the Agent's {url}, a refusal is a 4xx or
+ * one of the Agent's own 5xx, and anything else is unknown. */
+export function commentOutcome(status: number, res: unknown): CommentOutcome {
+  const { error, url } = (res ?? {}) as { error?: ApiError | string; url?: unknown };
+  if (status >= 200 && status < 300) return { outcome: !error && typeof url === "string" ? "posted" : "unknown" };
+  const own = typeof error === "object" && AGENT_5XX.has(error?.code ?? "");
+  return own || (status >= 400 && status < 500) ? { outcome: "refused", error } : { outcome: "unknown" };
+}
 
 export interface ReportDraftInput {
   item: WorkItem;

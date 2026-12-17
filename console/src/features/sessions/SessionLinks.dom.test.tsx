@@ -186,6 +186,30 @@ describe("SessionRow link line", () => {
     useWorkItemModal.getState().close();
   });
 
+  it("opens a forge item's panel with the page the Agent built, and only when it is that item's (#6296)", async () => {
+    await render({
+      links: [
+        { provider: "gitlab", key: "git.example/grp/proj!12", role: "working", url: "https://git.example/gl/grp/proj/-/merge_requests/12" },
+        { provider: "gitea", key: "gitea.example/o/r#5", role: "watching", url: "https://evil.example/o/r/issues/5" },
+      ],
+    });
+    const chips = () => [...host.querySelectorAll<HTMLButtonElement>(".sess-item")];
+    expect(chips().map((c) => c.textContent)).toEqual(["grp/proj!12", "o/r#5"]);
+    expect(chips()[0].title).toContain("git.example/grp/proj!12");
+
+    await act(async () => chips()[0].click());
+    let detail = useWorkItemModal.getState().detail;
+    expect(detail?.item).toMatchObject({ provider: "gitlab", key: "git.example/grp/proj!12", kind: "pr", url: "https://git.example/gl/grp/proj/-/merge_requests/12" });
+    expect(detail?.reference).toBe(true);
+    useWorkItemModal.getState().close();
+
+    // A recorded page on another host is not this item's: the stand-in carries none.
+    await act(async () => chips()[1].click());
+    detail = useWorkItemModal.getState().detail;
+    expect(detail?.item).toMatchObject({ provider: "gitea", key: "gitea.example/o/r#5", url: "" });
+    useWorkItemModal.getState().close();
+  });
+
   it("opens the work item modal from the PR chip: a reference stand-in when uncached, the row when cached", async () => {
     await render({ pr: { number: 7, state: "open", url: "https://github.com/o/r/pull/7" } });
     await act(async () => prLink()!.click());

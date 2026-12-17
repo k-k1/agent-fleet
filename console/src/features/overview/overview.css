@@ -164,9 +164,6 @@
   gap: 6px;
   min-width: 0;
   padding: 10px 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
   text-align: left;
   color: var(--fg);
 }

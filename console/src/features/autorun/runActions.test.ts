@@ -4,6 +4,7 @@ import type { Repo } from "../repos/store.ts";
 import { buildRuns, type RunDelivery } from "./runs.ts";
 import { ancestorNames, planClearFinished, survivingDescendants, runStopScope, runWorktreeNode } from "./runActions.ts";
 import { planStopTree } from "../repos/stopTree.ts";
+import { defaultSelection, planTree } from "../repos/deleteTree.ts";
 
 const sess = (name: string, extra: Partial<Session>): Session => ({ name, kind: "claude", alive: true, ...extra });
 const closed: RunDelivery = { id: "d", categoryId: "c", state: "closed", outcome: "clean", turnOutcome: "clean", sentAt: "", createdAt: "", closedAt: "", heldBy: "" };
@@ -284,6 +285,16 @@ describe("planClearFinished", () => {
         const p = plan(wt(extra));
         expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
         expect(p.archive).toEqual([]);
+      }
+    });
+
+    // The copy is still offered (or no run would list it any more), but the dialog's default
+    // tick is the part that needs a clean copy.
+    it("ticks an offered clean copy and not one whose status could not be read", () => {
+      for (const [statusOk, ticked] of [[true, ["base@wip-a"]], [false, []]] as const) {
+        const p = plan(wt({ integration: integ("same"), statusOk }));
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+        expect([...defaultSelection(p.nodes.flatMap((n) => planTree(n, tree)))]).toEqual(ticked);
       }
     });
 

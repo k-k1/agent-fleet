@@ -111,12 +111,34 @@ as git**, and it self-heals across rotation because it fetches each time.
   Workaround: `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>`. There is no setting to
   widen it — a user who needs more pastes a token with more scope.
 - **GitHub Enterprise is not covered** — the wrapper injects a github.com token only.
+- **`gh auth token --user <login>`** is answered by the wrapper for the connection's own
+  account: gh looks a named account up only in its own config, never in `GH_TOKEN`, and a
+  Copilot Terminal session signs in through exactly that call. gh answers first; only its
+  "no oauth token found", as the one line on stderr, leads to the connection (the login is
+  read with `gh api user`: TERM after 5 s, KILL 2 s later), and every other result or account
+  is gh's own. Supported syntax: `auth token`
+  first, then only `-h`/`--hostname` and `-u`/`--user` with a separate value, `--hostname=`,
+  `--user=` or `-u=`; other spellings reach gh untouched. On `auth token` the credential
+  helper is limited to 40 s (above the helper's own 30 s); gh's own lookup gets the same limit
+  only where the connection fallback is tried (injected token, named account, supported
+  syntax). Every other call execs gh with no limit.
 - **An explicit token wins**: if `GH_TOKEN` or `GITHUB_TOKEN` is already set, the
   wrapper does not override it.
-- **Cost**: one helper invocation per `gh` call, comparable to a git push or fetch.
+- **5xx hint**: the commands that call GitHub's API (`pr`, `run`, `api`, …; the list is in the
+  wrapper) run under `workspace-agent gh-run` (`internal/ghrun`) when stderr is not a terminal.
+  It stays `gh`'s parent, relays stderr as it comes and adds one line naming the `status` watch
+  when the call failed on a 5xx from github.com (ADR 0133). Catchable signals, descriptors and the
+  wait status pass through. Differences from an exec'd `gh` that remain: with `2>&1`, a stdout
+  write right after a stderr write can overtake it; a process `gh` leaves running loses its stderr
+  when `gh` exits; a SIGSTOP sent to the wrapper alone does not stop `gh`; and a signal to the whole
+  process group reaches `gh` twice, which changes nothing for gh 2.107.0.
+- **Cost**: one helper invocation per `gh` call, comparable to a git push or fetch, and for the
+  commands above one more short process start (about 60 ms) and that process for as long as `gh` runs.
 - **Home shadowing**: a real `gh` in the user's own `~/.local/bin` would come first on
   `PATH` and hide the wrapper, so the entrypoint removes a non-symlink there at start.
-- **Only in the image**: the `native` target has no wrapper.
+- **Comes with the rootfs**: the wrapper is part of the Workspace image, and the native
+  rootfs is built from the same Dockerfile. Only a native run that uses the host's own `gh`
+  without that rootfs has no wrapper.
 
 ## 8.4 Bitbucket
 
@@ -182,9 +204,75 @@ for one `exec` of the real binary:
 - **Unverified**: whether Bitbucket Cloud accepts a *user* OAuth access token as a bearer for
   user-scoped commands (`bkt`'s README only shows bearer with resource access tokens) has not
   been exercised against a real OAuth connection; the API-token path has.
-- **Pin**: `BKT_VERSION` in the Dockerfile; the tarball must match the release's
-  `checksums.txt`. It is not in the agent-CLI drift/pin-bump tooling, like `gh`; the image
-  smoke (`deploy/local/e2e-smoke.sh`) checks the pinned version.
+- **Pin**: `BKT_VERSION` and `BKT_COMMIT` in the Dockerfile. The binary is built from that tag in
+  the `bktbuild` stage with our Go (upstream's latest release, 0.42.8, is built with go1.26.11;
+  #6417), with upstream's ldflags and no module bumps; the stage fails when the tag's commit is not
+  `BKT_COMMIT`. A `pr-gated` manifest row: the pin-bump PR moves both pins. The image smoke
+  (`deploy/local/e2e-smoke.sh`) checks the pinned version.
+
+### Making `glab` and `tea` work without a separate login
+
+The same shape for a GitLab connection (`glab`, gitlab-org/cli) and a Gitea / Forgejo
+connection (`tea`, gitea/tea): the real binaries are `/usr/local/libexec/{glab,tea}`, and
+`/usr/local/bin/{glab,tea}` are `workspace/glab-auth-wrapper.sh` and `tea-auth-wrapper.sh`.
+Neither CLI reads git's credential helper, so each wrapper asks
+`workspace-agent forge-cred <glab|tea>` (`internal/gitx/forge_cli.go`) which server the command
+is about and exports the answer into the one exec'd process:
+
+- **Which server**: the repository the command names (glab `-R`, whose `HOST/…` form counts from
+  three segments, as glab's does, and is matched by host only, as glab keeps the whole path; tea
+  `--remote` or its preferences' default remote, or `--repo` as a local path, whose remotes
+  `--remote` then names), else the directory's remotes. glab reads them as `git remote -v`
+  resolves them and takes `origin` first. tea gets the remote tea 0.16 picks (the remote main /
+  master / trunk tracks, judged by their `remote` / `merge` keys only, then upstream, origin,
+  else any, in which case all must agree) with its raw URLs (`git config --get-all`, no
+  insteadOf, all of them on one forge), and nothing when that remote is unconnected while
+  another is on a connected forge. The tea wrapper trims arguments with Go's `unicode.IsSpace`
+  set, as urfave/cli does, and keeps a value given as the next argument untrimmed. URLs are
+  matched with the same rule as the session-row chips (`forgeOriginMatchIn`, against one
+  snapshot of the store read with a 30 s bound). With no remote on a connected forge the only
+  connection of the CLI's kind is used; with two, none. A named repository on a host that is
+  not such a connection gets nothing.
+- **glab**: `GITLAB_TOKEN`, `GITLAB_HOST=<host[:port]>` and always `GLAB_CONFIG_DIR`, a token-free
+  `config.yml` under `AgentStateDir/forge-glab/<host>` that lists that host alone (plus
+  `api_host: <host>/<path>` for a sub-path, which glab has no variable for). glab sends an
+  environment token to its default host and to every host its config lists, so the member's own
+  config (which lists gitlab.com by default) must not be in play. One directory per base URL, so
+  a connection moving paths never pairs one base's token with the other's config; a base path
+  outside `[A-Za-z0-9._~/-]` is refused (glab joins it into the URL as text, so `%3F` would become
+  a query). `glab api` with a full URL, `--hostname`, `--placeholder` or a text placeholder
+  (`:fullpath`, `:repo`, `:branch`…; glab tells a full URL by `://` anywhere after filling them,
+  and their text keeps `:`) builds its own request with the token, so the wrapper leaves those calls
+  alone, as it does `glab alias`, any `--`, and any variable that moves glab's server, API, TLS
+  or credential.
+- **tea**: its environment login, `GITEA_INSTANCE_URL=<base URL>` and `GITEA_TOKEN`; tea sends it
+  only to that URL. `GITEA_INSTANCE_INSECURE` is cleared. Left alone: `clone`, `pulls checkout`,
+  `pulls clean` and `pulls create --agit`, whose git backend passes the token as
+  `-c http.extraHeader=…` in git's argv and prints that argv when git fails; `--debug` / `--vvv`,
+  which print the login; `api` with a full URL, which tea checks by host only, with `--repo`,
+  or with `{owner}` / `{repo}` / `{branch}` in an endpoint not starting with `/` (tea fills them
+  unescaped and then tells a full URL by its `http(s)://` start); and any `--`, which urfave/cli
+  ends one command level's flags with before the subcommand parses the rest again. The scan
+  reads each argument trimmed, as urfave/cli does.
+- **Pinned CA**: `SSL_CERT_FILE` at `AgentStateDir/forge-ca/<host>.bundle.pem`, the system roots
+  plus the connection's certificate (Go replaces its whole trust list with that file).
+- **The member's own setup wins**: an explicit variable or tea's `--login` skips the helper, and
+  forge-cred answers nothing when any glab config glab could read holds a credential (token, job
+  token, OAuth token, `valueFromCommand` / `valueFromEnv`, keyring, any custom header) or any tea
+  config a login, for any host, read
+  as YAML (a file that does not parse counts as a login). glab writes a
+  default config on first run, so the file existing means nothing. `glab auth` / `glab config`
+  and `tea login` / `logout` run unchanged.
+- **Not covered**: a redirect or a pagination `Link` from the connected server itself to another
+  host carries glab's `PRIVATE-TOKEN` (glab refuses cross-host redirects only for its artifact
+  client). The server is the one the token belongs to, and the wrapper cannot see the request.
+- **Fails closed** and never puts the token in argv or a file; `set +x` first, as in the others.
+- **Pins**: `GLAB_VERSION` (tarball checked against the release's `checksums.txt`; a `pr-gated`
+  manifest row) and `TEA_VERSION` with `TEA_COMMIT`. tea is built from that tag in the `teabuild`
+  stage with our Go and a bumped `x/net` (upstream's latest release, 0.16.0, is built with go1.26.6;
+  #6417), and the stage fails when the tag's commit is not `TEA_COMMIT`. tea is a watch-only
+  `gittags` row, bumped by hand (both pins, then `govulncheck -mode=binary` on the result). The image
+  smoke checks the versions. `workspace/forge-cli-wrappers-test.sh` is the stub-based test of both wrappers.
 
 ### 8.4.1 The OAuth apps belong to **the tenant**
 

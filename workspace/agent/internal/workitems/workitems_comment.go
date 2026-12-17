@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // Posting a comment back to the ticket (docs/log/80 §80.10 / ADR 0061 decision 6).
@@ -37,7 +38,7 @@ import (
 // worst case the CP can send; 2 MiB leaves room.
 const WorkItemCommentMaxRequest = 2 << 20
 
-// HandleWorkItemsComment — POST /work-items/comment {provider, key, body}.
+// HandleWorkItemsComment — POST /work-items/comment {provider, key, body, url}.
 func HandleWorkItemsComment(w http.ResponseWriter, r *http.Request) {
 	// Registered behind memberorigin.Require; refusing here as well keeps a route that is ever
 	// registered without the wrapper closed rather than open.
@@ -48,6 +49,9 @@ func HandleWorkItemsComment(w http.ResponseWriter, r *http.Request) {
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
 		Body     string `json:"body"`
+		// URL is the item's page as the panel showed it. Required for a GitLab or Gitea / Forgejo
+		// item, whose key names only a host (forgePostComment); the others ignore it.
+		URL string `json:"url"`
 	}
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
@@ -56,6 +60,10 @@ func HandleWorkItemsComment(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(in.Key)
 	if key == "" || body == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "key and body are required")
+		return
+	}
+	if p := strings.TrimSpace(in.Provider); session.IsForgeLinkProvider(p) {
+		handleForgeComment(w, r, p, key, body, strings.TrimSpace(in.URL))
 		return
 	}
 	s, err := secrets.Load()

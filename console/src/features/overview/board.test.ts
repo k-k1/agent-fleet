@@ -166,6 +166,10 @@ describe("laneOf: Ready to merge, In review, In progress, To do", () => {
       const other = sess("s3", [link(PR, "working", { url: wrong })]);
       expect(card(boardCards([other, launched], []), `github:${PR}`).url).toBe("https://github.com/o/r/pull/2");
     }
+    // A forge's page cannot be built from the key: the link's own is the only one there is.
+    const mr = { provider: "gitlab", kind: "pull_request" as const, url: "https://git.example/g/web/-/merge_requests/12" };
+    const forge = boardCards([sess("s4", [link("git.example/g/web!12", "started", mr)])], []);
+    expect(forge.map((x) => [x.type, x.url])).toEqual([["pr", mr.url]]);
     const issue = sess("s2", [link(TICKET, "started", { kind: "issue" })]);
     expect(card(boardCards([issue], []), `github:${TICKET}`).type).toBe("item");
   });
@@ -378,7 +382,7 @@ describe("boardCards: one PR, one entry", () => {
     const rows = [prRow(PR, { checks: ci("failure") }, 11), prRow(PR, { checks: ci("success") }, 12)];
     expect(only([s], rows).ready).toBe(false);
   });
-  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one", () => {
+  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one not updated since", () => {
     // The cache replaces a query's rows on every read, and the board stores nothing (decision 3).
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     expect(only([s], [prRow(PR, { checks: ci("failure") }, 11)]).ready).toBe(false);
@@ -407,6 +411,39 @@ describe("boardCards: one PR, one entry", () => {
   it("does not retire ready for a later row that observed neither", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     expect(only([s], [prRow(PR, {}, 11)]).ready).toBe(true);
+  });
+  it.each([
+    ["says nothing else", {}],
+    ["agrees", { checks: ci("success"), mergeable: "clean" }],
+  ])("retires ready once the tracker updated the PR after the verdict, though the row %s", (_, over) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    const c = card(boardCards([s], [prRow(PR, { ...over, updatedAt: at(11) }, 12)]), `github:${TICKET}`);
+    expect(c.prs[0].ready).toBe(false);
+    expect(laneOf(c).lane).toBe("in_review");
+    // A newer Agent verdict brings it back while the row still reports that update.
+    const again = sess("s2", [link(TICKET), prLink(PR, {}, { ready: true }, 12)]);
+    expect(laneOf(card(boardCards([s, again], [prRow(PR, { ...over, updatedAt: at(11) }, 12)]), `github:${TICKET}`)).lane).toBe("ready");
+  });
+  it.each([
+    ["older than the verdict", at(9)],
+    ["the verdict's own instant", at(10)],
+    ["missing", ""],
+  ])("keeps ready while the row's tracker update is %s", (_, updatedAt) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    // The row itself was read after the verdict: only the tracker's update time counts.
+    expect(laneIn([s], [prRow(PR, { updatedAt }, 11)])).toBe("ready");
+  });
+  it("keeps ready on an update cut to the second the verdict is inside", () => {
+    // The update may have come before the read the verdict is from, which then already saw it.
+    const s = sess("s1", [prLink(PR, {}, { ready: true, observedAt: "2026-12-01T10:00:00.800Z" }, 10)]);
+    expect(only([s], [prRow(PR, { updatedAt: at(10) }, 11)]).ready).toBe(true);
+    expect(only([s], [prRow(PR, { updatedAt: "2026-12-01T10:00:01Z" }, 11)]).ready).toBe(false);
+  });
+  it("retires ready on the latest update any row reports, whichever row was read last", () => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    const rows = [prRow(PR, { updatedAt: at(11) }, 11), prRow(PR, { queryId: "q2", updatedAt: at(9) }, 12)];
+    expect(only([s], rows).ready).toBe(false);
+    expect(only([s], rows.reverse()).ready).toBe(false);
   });
 });
 
@@ -448,5 +485,49 @@ describe("the inbox payload", () => {
     const stamps = { fetchedAt: at(1), observedAt: at(2), checksAt: at(3), mergeableAt: at(4) };
     const { payload } = readWorkItems({ items: [{ provider: "github", key: TICKET, ...stamps }], queries: [] });
     expect(payload?.items[0]).toMatchObject(stamps);
+  });
+});
+
+// #6297: a GitLab or Gitea / Forgejo key names its server by host only.
+describe("a forge key on two servers", () => {
+  const KEY = "git.example/acme/web#7";
+  const page = (base: string) => `https://git.example${base}/acme/web/-/issues/7`;
+  const of = (base: string, over: Partial<WorkItem> = {}, hh = 9) => row(KEY, { provider: "gitlab", url: page(base), ...over }, hh);
+  const linked = (name: string, url?: string) => sess(name, [link(KEY, "working", { provider: "gitlab", url })]);
+  const drivers = (cards: BoardCard[]) => cards.map((c) => [c.id, c.sessions.map((s) => s.name), c.url]);
+
+  it("does not let a session of the previous server drive the current one's card", () => {
+    expect(drivers(boardCards([linked("old", page("/old")), linked("now", page("/new"))], [of("/new")]))).toEqual([
+      [`gitlab:${KEY}@https://git.example/old`, ["old"], page("/old")],
+      [`gitlab:${KEY}`, ["now"], page("/new")],
+    ]);
+  });
+
+  it("keeps two servers apart with no row to say which is current, whatever the sessions' order", () => {
+    const both = [linked("old", page("/old")), linked("now", page("/new")), linked("plain")];
+    const by = (list: Session[]) => drivers(boardCards(list, [])).map(([id, names]) => [id, [...(names as string[])].sort()]).sort();
+    expect(by(both)).toEqual([
+      [`gitlab:${KEY}`, ["now", "plain"]],
+      [`gitlab:${KEY}@https://git.example/old`, ["old"]],
+    ]);
+    expect(by([...both].reverse())).toEqual(by(both));
+  });
+
+  it("gives a row the previous connection left a card of its own", () => {
+    const cards = boardCards([], [of("/old", { title: "old" }, 8), of("/new", { title: "new" }, 9)]);
+    expect(cards.map((c) => c.title).sort()).toEqual(["new", "old"]);
+  });
+
+  it("keeps a link with no page on the card of its key", () => {
+    expect(drivers(boardCards([linked("plain")], [of("/new")]))).toEqual([[`gitlab:${KEY}`, ["plain"], page("/new")]]);
+  });
+
+  it("puts a link and a row on one card when they spell the server's host in two ways", () => {
+    const url = "https://git.example:8443/o/r/issues/5";
+    const cards = boardCards(
+      [sess("a", [link("git.example:8443/o/r#5", "working", { provider: "gitea", url })])],
+      [row("git.example:08443/o/r#5", { provider: "gitea", url: "https://git.example:08443/o/r/issues/5" }, 9)],
+    );
+    expect(drivers(cards)).toEqual([["gitea:git.example:8443/o/r#5", ["a"], "https://git.example:08443/o/r/issues/5"]]);
   });
 });

@@ -26,6 +26,9 @@ import { isOpenPR } from "./board.ts";
 import type { BoardOnlooker, BoardPR } from "./board.ts";
 import { asOfText, boardItemURL, boardPRURL } from "./laneView.ts";
 import type { LaneEntry } from "./laneView.ts";
+import { isForgeProvider, reposOfForgeItem } from "../workitems/pageUrl.ts";
+import { useReposStore } from "../repos/store.ts";
+import { shortKey } from "../workitems/read.ts";
 import type { WorkItem } from "../workitems/read.ts";
 import type { Session } from "../../types/session.ts";
 import "../workitems/workitems.css";
@@ -50,9 +53,15 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
   const url = boardItemURL(card, items);
   const open = () => openWorkItemRef({ provider: card.provider, key: card.key }, url ?? "");
   const title = card.title || card.key;
+  // Offered only where the panel it opens can start one: a GitLab or Gitea / Forgejo item needs a
+  // working copy of its own repository.
+  const repos = useReposStore((s) => s.repos);
+  const startable =
+    !isForgeProvider(card.provider) ||
+    reposOfForgeItem({ provider: card.provider, key: card.key, url: url ?? "" }, repos).some((r) => !r.worktree);
   return (
     <article
-      className={"ovw-card ovw-wcard" + (verdict.lane === "needs_you" ? " ovw-wcard--needs" : "")}
+      className={"ui-card ovw-card ovw-wcard" + (verdict.lane === "needs_you" ? " ovw-wcard--needs" : "")}
       aria-label={`${card.key} ${card.title}`.trim()}
     >
       <header className="ovw-head">
@@ -69,7 +78,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
       {title !== card.key && <div className="ovw-wkey">{card.key}</div>}
       {card.prs.map((pr) => (
         <PRRow
-          key={`${pr.provider}:${pr.key}`.toLowerCase()}
+          key={`${pr.provider}:${pr.key}`.toLowerCase() + pr.url}
           pr={pr}
           own={card.type === "pr"}
           merge={verdict.lane === "ready" && pr.ready}
@@ -87,7 +96,7 @@ export function WorkCard({ entry, items, beside, running, actions }: WorkCardPro
       )}
       {(verdict.lane === "todo" || verdict.asOf !== null) && (
         <footer className="ovw-wfoot">
-          {verdict.lane === "todo" && (
+          {verdict.lane === "todo" && startable && (
             <Button small title={tr("ovw.board.start_hint")} onClick={open}>
               {tr("ovw.board.start")}
             </Button>
@@ -132,7 +141,7 @@ function PRRow({ pr, own, merge }: { pr: BoardPR; own: boolean; merge: boolean }
     (state ? ` — ${tr(`srow.pr_state.${state}`)}` : "") +
     (ci ? tr(`srow.pr_checks.${ci}`) : "") +
     flags.map((f) => tr(`srow.pr_flag.${f}`)).join("");
-  const num = pr.key.slice(Math.max(pr.key.lastIndexOf("#"), 0));
+  const num = shortKey(pr.key);
   return (
     <div className="ovw-wpr">
       <button type="button" className={"sess-pr" + (state ? " pr-" + state : "")} title={label} aria-label={label} onClick={open}>

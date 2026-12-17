@@ -57,3 +57,16 @@ describe("RepoJobRow: incomplete clone", () => {
     expect(host.querySelector(".repo-job-hint")?.textContent).toBe(t("pj.job_pointers_unknown"));
   });
 });
+
+describe("RepoJobRow: worktree with LFS pointers", () => {
+  it("says the worktree was created, not cloned", async () => {
+    await render({ name: "assets@work", op: "worktree", pointers: ["c.bin"], pointerCount: 1 });
+    expect(host.querySelector(".repo-job-hint")?.textContent).toBe(t("pj.job_pointers_worktree", { n: "1" }));
+    expect(host.querySelector(".repo-job-pointers li")?.textContent).toBe("c.bin");
+  });
+
+  it("says so too when the files could not be listed", async () => {
+    await render({ name: "assets@work", op: "worktree" });
+    expect(host.querySelector(".repo-job-hint")?.textContent).toBe(t("pj.job_pointers_worktree_unknown"));
+  });
+});

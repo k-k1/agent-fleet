@@ -7,7 +7,7 @@
 .file-external-note button {
   margin-left: 6px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 16px;
   color: inherit;
   background: transparent;
@@ -64,7 +64,7 @@
 .file-merge-reference pre {
   margin: 0;
   padding: 6px 8px;
-  font: 12px/1.45 var(--mono);
+  font: var(--fs-12)/1.45 var(--mono);
   white-space: pre;
 }
 .file-diff-column span {
@@ -85,7 +85,7 @@
   box-sizing: border-box;
   width: 100%;
   padding: 6px 8px;
-  font: 13px/1.5 var(--sans, inherit);
+  font: var(--fs-13)/1.5 var(--sans, inherit);
   color: inherit;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -101,7 +101,7 @@
 .file-suggest-diff pre {
   margin: 0;
   padding: 6px 8px;
-  font: 12px/1.45 var(--mono);
+  font: var(--fs-12)/1.45 var(--mono);
   white-space: pre;
 }
 .file-suggest-diff span {

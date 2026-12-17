@@ -93,7 +93,7 @@ The agent CLIs are not in the package.
 
 ## Connect repositories through OAuth
 
-To clone and push private repositories, connect GitHub or Bitbucket under **Settings → Git hosting** in the Console.
+To clone and push private repositories, connect GitHub, Bitbucket, GitLab, Gitea or Forgejo under **Settings → Git hosting** in the Console.
 Pasting a token works with no configuration at all.
 
 To also enable the one-click "Connect via OAuth", register the OAuth app in the Console's tenant settings ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)). There is no environment variable for it.

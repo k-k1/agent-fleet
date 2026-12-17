@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// longGitLabPath is a 254-character path: nine 20-character groups and a 65-character project.
+var longGitLabPath = strings.Repeat(strings.Repeat("g", 20)+"/", 9) + strings.Repeat("p", 65)
+
 func TestNormalizeLinkKey(t *testing.T) {
 	cases := []struct {
 		provider, key, repo, want string
@@ -19,14 +22,127 @@ func TestNormalizeLinkKey(t *testing.T) {
 		{"bitbucket", "7", "ws/app", "ws/app#7", true},
 		{"jira", "proj-12", "", "PROJ-12", true},
 		{"jira", "45", "o/r", "45", false},
+		// A forge key carries its host: a bare o/r#1 cannot say which server it is on.
 		{"gitlab", "o/r#1", "", "", false},
 		{"github", "o/r#0", "", "o/r#0", false},
+		{"gitlab", "GitLab.Example.com/grp/sub/Proj#12", "", "gitlab.example.com/grp/sub/Proj#12", true},
+		{"gitlab", "gitlab.example.com/grp/proj!7", "", "gitlab.example.com/grp/proj!7", true},
+		{"gitlab", "!7", "git.example:8443/grp/proj", "git.example:8443/grp/proj!7", true},
+		{"gitlab", "7", "git.example/grp/proj", "git.example/grp/proj#7", true},
+		{"gitlab", "#7", "", "", false},
+		{"gitea", "#3", "gitea.example/o/r", "gitea.example/o/r#3", true},
+		{"Gitea", "gitea.example/o/r#3", "", "gitea.example/o/r#3", true},
+		// Gitea writes a pull request #N, and its repositories are exactly owner/name.
+		{"gitea", "!3", "gitea.example/o/r", "", false},
+		{"gitea", "gitea.example/o/r!3", "", "", false},
+		{"gitea", "gitea.example/a/b/c#3", "", "", false},
+		{"gitlab", "gitlab.example/grp/../proj#1", "", "", false},
+		{"gitlab", "gitlab.example/grp/proj#0", "", "", false},
+		{"gitlab", "gitlab.example/proj#1", "", "", false},
+		{"gitlab", "https://gitlab.example/grp/proj/-/issues/1", "", "", false},
+		{"gitea", "Gitea.Example:443/o/r#3", "", "gitea.example/o/r#3", true},
+		// GitLab takes a project path of up to 255 characters; the key has room for it and the host.
+		{"gitlab", "gitlab.example/" + longGitLabPath + "!7", "", "gitlab.example/" + longGitLabPath + "!7", true},
+		{"gitlab", "!7", "gitlab.example/" + longGitLabPath, "gitlab.example/" + longGitLabPath + "!7", true},
+		{"gitlab", "gitlab.example/" + strings.Repeat("g/", 300) + "p#1", "", "", false},
 	}
 	for _, c := range cases {
 		got, ok := NormalizeLinkKey(c.provider, c.key, c.repo)
 		if ok != c.ok || (ok && got != c.want) {
 			t.Errorf("NormalizeLinkKey(%q, %q, %q) = %q, %v; want %q, %v", c.provider, c.key, c.repo, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+func TestParseForgeLinkKey(t *testing.T) {
+	got, ok := ParseForgeLinkKey("gitlab", "git.example:8443/grp/sub/proj!12")
+	if !ok || got != (ForgeLinkKey{Host: "git.example:8443", Repo: "grp/sub/proj", MR: true, Number: 12}) {
+		t.Fatalf("GitLab MR: %+v, %v", got, ok)
+	}
+	got, ok = ParseForgeLinkKey("gitea", "gitea.example/o/r#3")
+	if !ok || got != (ForgeLinkKey{Host: "gitea.example", Repo: "o/r", Number: 3}) {
+		t.Fatalf("Gitea item: %+v, %v", got, ok)
+	}
+	for _, c := range [][2]string{{"github", "o/r#1"}, {"gitea", "gitea.example/o/r!3"}, {"gitlab", "gitlab.example/g/p"}} {
+		if _, ok := ParseForgeLinkKey(c[0], c[1]); ok {
+			t.Errorf("ParseForgeLinkKey(%q, %q) took it", c[0], c[1])
+		}
+	}
+}
+
+// A forge host is spelled one way in a key, and a key a meta holds from before that names the same
+// item: one link to the outside, found, removed and remembered as removed under either spelling.
+func TestForgeKeysOfOneServerAreOneItem(t *testing.T) {
+	for in, want := range map[string]string{
+		"git.example:08443/g/p#1":         "git.example:8443/g/p#1",
+		"git.example:0443/g/p#1":          "git.example/g/p#1",
+		"[2001:DB8:0::1]:08443/Own/Rep#1": "[2001:db8::1]:8443/Own/Rep#1",
+		"[2001:db8::1]/o/r#1":             "[2001:db8::1]/o/r#1",
+	} {
+		if got, ok := NormalizeLinkKey(LinkGitea, in, ""); !ok || got != want {
+			t.Errorf("NormalizeLinkKey(%q) = %q %v, want %q", in, got, ok, want)
+		}
+	}
+	if got, ok := NormalizeLinkKey(LinkGitea, "#5", "git.example:08443/o/r"); !ok || got != "git.example:8443/o/r#5" {
+		t.Errorf("bare number = %q %v", got, ok)
+	}
+	for _, bad := range []string{"[fe80::1%eth0]/o/r#1", "[::::]/o/r#1", "[192.0.2.1]/o/r#1", "2001:db8::1/o/r#1", "[]/o/r#1"} {
+		if got, ok := NormalizeLinkKey(LinkGitea, bad, ""); ok {
+			t.Errorf("NormalizeLinkKey(%q) = %q, want it refused", bad, got)
+		}
+	}
+	if fk, ok := ParseForgeLinkKey(LinkGitea, "git.example:08443/o/r#5"); !ok || fk.Host != "git.example:8443" {
+		t.Errorf("held key = %+v %v", fk, ok)
+	}
+
+	const held, now = "git.example:08443/o/r#5", "git.example:8443/o/r#5"
+	m := Meta{Links: []WorkItemLink{
+		{Provider: LinkGitea, Key: held, Role: LinkWorking},
+		{Provider: LinkGitea, Key: now, Role: LinkWatching},
+		{Provider: LinkGitea, Key: "git.example:8443/o/r#6", Role: LinkWorking},
+	}}
+	if got := LinksOf(m); len(got) != 2 || got[0].Key != now || got[0].Role != LinkWorking || m.Links[0].Key != held {
+		t.Fatalf("LinksOf = %+v", got)
+	}
+	if AddLink(&m, WorkItemLink{Provider: LinkGitea, Key: now, Role: LinkWatching}) || len(m.Links) != 3 {
+		t.Fatalf("a held item was linked again: %+v", m.Links)
+	}
+	if !RemoveLink(&m, LinkGitea, now) || len(m.Links) != 1 || m.Links[0].Key != "git.example:8443/o/r#6" {
+		t.Fatalf("after the removal: %+v", m.Links)
+	}
+	m.Unlinked = []string{"gitea:" + held, "gitea:" + now}
+	if !IsUnlinked(m, LinkGitea, now) || IsUnlinked(m, LinkGitLab, now) || !ForgetUnlinked(&m, LinkGitea, now) || len(m.Unlinked) != 0 {
+		t.Fatalf("unlinked: %v", m.Unlinked)
+	}
+	m = Meta{WorkItem: &WorkItemRef{Provider: LinkGitea, Key: held}, Links: []WorkItemLink{{Provider: LinkGitea, Key: now, Role: LinkWorking}}}
+	if got := LinksOf(m); len(got) != 1 || got[0].Key != now || got[0].Role != LinkStarted {
+		t.Fatalf("launch item = %+v", got)
+	}
+}
+
+func TestForgeLinksAreUnlinkedApartFromOtherProviders(t *testing.T) {
+	var m Meta
+	AddLink(&m, WorkItemLink{Provider: "gitlab", Key: "git.example:8443/g/p!1", Role: LinkWorking})
+	AddLink(&m, WorkItemLink{Provider: "gitea", Key: "git.example:8443/g/p#1", Role: LinkWorking})
+	if !RemoveLink(&m, "gitlab", "git.example:8443/g/p!1") || !IsUnlinked(m, "gitlab", "git.example:8443/g/p!1") {
+		t.Fatalf("the GitLab link was not removed: %+v", m)
+	}
+	if IsUnlinked(m, "gitea", "git.example:8443/g/p#1") || len(m.Links) != 1 || m.Links[0].Provider != "gitea" {
+		t.Fatalf("removing the GitLab link touched the Gitea one: %+v", m)
+	}
+}
+
+func TestPRsAllMergedIgnoresAForgeMergeRequestWithNoState(t *testing.T) {
+	m := Meta{Links: []WorkItemLink{
+		{Provider: "github", Key: "o/r#1", Role: LinkWorking, State: "merged"},
+		{Provider: "gitlab", Key: "git.example/g/p!2", Role: LinkWorking, URL: "https://git.example/g/p/-/merge_requests/2"},
+	}}
+	if !PRsAllMerged(m) {
+		t.Fatal("a forge merge request nothing reads kept the merged offer away")
+	}
+	m = Meta{WorkItem: &WorkItemRef{Provider: "gitea", Key: "git.example/o/r#7", Kind: ItemKindPR}, Links: m.Links[:1]}
+	if !PRsAllMerged(m) {
+		t.Fatal("a forge pull request the session was launched from kept the merged offer away")
 	}
 }
 

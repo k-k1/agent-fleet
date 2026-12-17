@@ -13,7 +13,7 @@
 .pdfview.pdf-failed {
   align-items: center;
   justify-content: center;
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
   color: var(--muted);
 }
 .pdfview-scroll {
@@ -24,7 +24,7 @@
 }
 .pdfview-loading {
   margin: 16px;
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
 }
 .pdfview-doc {
   display: flex;
@@ -141,7 +141,7 @@
   padding: 3px 8px;
   border-top: 1px solid var(--border);
   background: var(--bar);
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--fg);
 }
 .pdfview-bar button {
@@ -189,7 +189,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 2px 8px rgb(0 0 0 / 40%);
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--fg);
 }
 .pdfview-find input {

@@ -40,7 +40,7 @@ Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed 
 | Field | Description |
 |---|---|
 | Instruction | Standing prompt followed by every session receiving memos from this category. Required to enable auto-run (up to 16 KB); memos are appended as data. |
-| Agent | Agent executing the memos unless overridden per memo ([Run a memo with its own agent, model or effort](#run-a-memo-with-its-own-agent-model-or-effort)). Defaults to `claude`; choose from agents that support unattended execution ([Agents reference](../../ref/agents.md)). |
+| Agent | Agent executing the memos unless overridden per memo ([Run a memo with its own agent, model or effort](#run-a-memo-with-its-own-agent-model-or-effort)). Defaults to `claude`; choose from agents that support unattended execution ([Agents reference](../../ref/agents.md)). A run names no model route unless the queue's settings or the memo already hold one. While the organization restricts routes, an agent that needs a route named (such as Claude Code) is therefore listed only when one is held, or saved as the agent's default in **⚙ Settings → Agents**. A stored route is dropped when you change the queue's agent. A new queue cannot be turned on while its agent could not run it, unless only its provided budget is used up; save it turned off instead. |
 | Model | Leave blank for the agent's default, or override per memo. |
 | Effort | Leave blank for the default, or choose `low`, `medium`, `high`, `xhigh`, or `max`. Can be overridden per memo. |
 | Spend limit (USD) | Per-run budget cap from `0` to `10,000` (`0` means unlimited). Defaults to `0`. |
@@ -66,6 +66,7 @@ Choose one trigger under "**When it runs**":
 
 - "**Runs per day**" counts runs created in the past 24 hours (excluding workspace starts solely for checking prerequisite PRs). "**Run now**" runs count toward the total, though "**Run now**" itself is never blocked by this limit.
 - Invalid field values display their allowed range beneath the field.
+- If the settings changed after you opened the dialog (for example, in another tab), saving is refused with `The auto-run settings changed after you opened them, so your edits were not saved. …`. Copy anything you want to keep, then close the dialog and open it again to edit the current settings.
 
 ### Remove the settings
 
@@ -99,6 +100,7 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 3. Choose **"Repository"** and **"Category"**, optionally enter **"Your note (optional)"**, and click **"Add"**.
 
 - **Repository** defaults to the repo used when launching from that item (parent repository for worktrees), or empty if unknown.
+- GitLab and Gitea / Forgejo items offer only clones of the item's repository on its own server. If the origin no longer matches when the memo runs, it goes back to **Waiting for approval** with the reason.
 - Auto-run categories appear first (**Auto-run** / **Auto-run off**), followed by ordinary categories (where links save as regular memos).
 - Item body text is **not** copied; only the key, URL, and your optional note are stored.
 - Because you added it, the memo starts in **Waiting to run** without approval.
@@ -113,7 +115,8 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 
 #### What the session receives
 
-- The session receives the memo text along with the item key and URL; it reads the item via `gh`, `jira`, or `bkt`.
+- The session receives the memo text, item key, and URL. It reads the item via `gh`, `jira`, `bkt`, `glab` (GitLab), or `tea` (Gitea / Forgejo).
+- Each memo linked to a GitLab or Gitea / Forgejo item starts its own run, even in a category that batches memos.
 - A run is linked to a work item only when it receives **exactly one** linked memo (0 or 2+ leave it unlinked).
 - When a run is linked to a single work item and "**Run each time in a new worktree**" is on, the branch follows the repository's [branch naming rules](../sessions/from-issues.md#branch-names) (default `feature/<number>`), reusing an existing branch of that name or falling back to a temporary branch if checked out elsewhere or unnamed.
 
@@ -123,11 +126,16 @@ The category's agent, model, and effort act as **defaults** that individual memo
 
 - **Configuration**: Set agent, model, and effort in the "**Runs with**" row of the memo edit view ("**Category setting**" or blank inherits the category). Sessions (`add_memo` / `update_memo`) and the Console API also accept `agentKind`, `model`, `effort`, and `route` (pass empty strings to clear; Console has no `route` field, though badges display set routes).
 - **Resolution**: Blank fields inherit from the category, except selecting a different agent drops the category's model, effort, and route. The spend limit always comes from the category.
-- **Validation**: The agent must exist and allow unattended runs, model/effort must be well-formed, and `route` must be valid for that agent; invalid values fail with an error rather than being silently dropped. Model/effort compatibility is not checked at save time—unsupported values can cause run failures or be ignored. Per-memo overrides are unavailable outside auto-run categories and are cleared if moved out.
+- **Validation**: The agent must exist and allow unattended runs, model/effort must be well-formed, and `route` must be valid for that agent; invalid values fail with an error rather than being silently dropped. Effort is not checked against the agent—an unsupported value can cause run failures or be ignored. Per-memo overrides are unavailable outside auto-run categories and are cleared if moved out.
 - **Session isolation**: Runs take oldest eligible memos first; the first eligible memo fixes the run's recipe. Memos with differing effective recipes wait for separate runs, while matching ones batch up to "**Memos per session**". Tidies never merge memos with different recipes, and splits preserve the source recipe.
 - **Continuations**: Follow-ups (`continuation: true`) inherit the parent memo's recipe unless specifying their own override.
 - **Approval and badges**: Overrides appear on approval cards, memo rows, and run history (`opus · high`). Session edits to overrides send approved memos back to **Waits for approval**; user edits re-record approval.
+- **Model check**: Saving a model that the agent cannot run (for example `opus` under `codex`), or one you turned off in settings, is refused with an error, both on a memo and in the category's settings. The check asks your running workspace and covers the model lists of Codex and OpenCode. When the workspace is stopped, or its list cannot be read or may still be incomplete (OpenCode starting up, or waiting for a restart), the model is saved, and a wrong one shows up when the run starts (see **Runs the Agent refuses** below).
 - **Unlaunchable recipes**: If a category change invalidates a memo's recipe (such as an incompatible route), the memo returns to **Waits for approval** with `the agent, model or effort set on this memo cannot start a run`. Fix or clear it (use `update_memo` or the API for `route`) and re-approve.
+- **Runs the Agent refuses**: When the workspace's Agent refuses to start a run because of the memo's agent, model or route, the run is marked **Not sent** with the Agent's reason.
+  - **First refusal**: The memos return to **Waiting to run** and are tried once more after the usual wait, since the Agent's model list may not have been complete yet.
+  - **Refused again**: When the retry is refused for the same reason, with the same agent, model and route and no new approval or run in between, the memo returns to **Waits for approval** with `the Agent refused to start a run for this memo (<code>: <message>)`. Fix the memo's agent or model, or the category's settings, and re-approve.
+  - **Waiting**: A run that sent all of its memos back for approval adds no wait: the category's next memo runs as its other conditions (runs per day, free slots) allow. A run that returned any memo for a retry gets the usual wait.
 
 ### Make a memo wait for another
 
@@ -280,7 +288,7 @@ The "**Auto-run**" view in the left pane (icon after "**Memo queue**") lists all
 
 - **Filtering and working sets**: Filter case-insensitively by category, work item (title, key, `#N`, `PROJ-12`), or session/child name, slug, branch, or worktree (**Esc**/× clears, **Enter** jumps to first row; expands **Ended N** while filtering; shows `No runs match the filter.` when none match). Spaces, including full-width spaces, require all terms. For example, `release review -draft` excludes runs matching `draft`. Follows your selected [working set](../fleet/working-sets.md) (repoless and uncategorized runs always show).
 - **Grouping and rows**: Runs stay under their originating category (or **Other runs** if deleted/unrecorded), whose **...** menu offers "**Run now**", "**Run history**", and "**Show in Memo queue**", split into **Running / waiting N** and folded **Ended N**. Rows show state, work item, PR status, elapsed time, and nested child sessions; right-click or press Menu for session actions. Manually resumed/taken-over runs show a **resumed** tag under **Running / waiting**.
-- **Stopping, deleting, and clearing**: Row **...** offers "**Stop this run's sessions**" (stops only the run and its children) and "**Delete the worktree**" (hidden for base clones or worktrees recorded as owned by another session; falls back to first listed session for older worktrees). "**Clear finished runs**" at the top archives stopped sessions of ended runs and offers created worktrees (including children's) for deletion: clean remote-reachable worktrees are pre-checked, uncommitted/unpushed worktrees are listed unticked, worktrees holding your own sessions are excluded, and child worktrees delete before parents.
+- **Stopping, deleting, and clearing**: Row **...** offers "**Stop this run's sessions**" (stops only the run and its children) and "**Delete the worktree**" (hidden for base clones or worktrees recorded as owned by another session; falls back to first listed session for older worktrees). "**Clear finished runs**" at the top archives stopped sessions of ended runs and offers created worktrees (including children's) for deletion: clean remote-reachable worktrees are pre-checked, uncommitted or unpushed worktrees, and ones whose Git status could not be read, are listed unticked, worktrees holding your own sessions are excluded, and child worktrees delete before parents.
 - **Tree separation**: Auto-run worktrees and sessions are hidden from the **Sessions** tree, though stopping/deleting a repository in the tree still includes them under **Listed elsewhere**.
 
 ### Read the run history
@@ -313,7 +321,7 @@ Run states:
 | Stopped | Session was archived or deleted while open. |
 | Ended by you | Ended manually via "**End**" ([End a run yourself](#end-a-run-yourself)). |
 | Needs a look | Session launch confirmation failed (memos also marked **Needs a look**). |
-| Not sent | Session failed to start; memos returned to **Waiting to run**. |
+| Not sent | Session failed to start; memos returned to **Waiting to run**. When the Agent refused the run because of its agent, model or route, the run shows the Agent's reason; refused again on the retry, its memos return to **Waits for approval** instead. |
 
 Memo states in the category list (**Starting** memos cannot be edited):
 
@@ -457,7 +465,7 @@ When waiting memos do not start, check the status line below the category header
 | `Every waiting memo (<n>) waits for its start time.`<br>`Every waiting memo (<n>) waits for its start time. The next may run at <time>.` | Held until "**Do not run before**"; clear the timestamp to run sooner ([Run a memo no earlier than a given time](#run-a-memo-no-earlier-than-a-given-time)). |
 | `A memo was just added. Runs start once nothing new has come in for a minute.`<br>`A memo was just added. Runs start once nothing new has come in for a minute, at <time>.` | Debouncing for 1 minute without new memo additions. |
 | `The number of runs allowed per day has been reached, so nothing starts by itself.`<br>`The number of runs allowed per day has been reached. The next run can start at <time>.` | Reached "**Runs per day**" in the past 24 hours; wait or raise the limit ("**Run now**" still works). |
-| `The last run could not be sent, so auto-run is waiting a while before it tries again.`<br>`The last run could not be sent, so auto-run is waiting until <time> before it tries again.` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. |
+| `The last run could not be sent, so auto-run is waiting a while before it tries again.`<br>`The last run could not be sent, so auto-run is waiting until <time> before it tries again.` | Exponential backoff from 5 minutes up to 4 hours after send failures; inspect **Not sent** runs in history. A run that sent all of its memos back for approval after a repeated refusal does not cause this wait. |
 | `A session is waiting for the <agent> usage limit to lift, so no new run starts.` | Another run on the same agent awaits a usage-limit reset. |
 | `This category is already running as many memos at once as it may. The next one starts when a run finishes.` | Reached "**Sessions at the same time**"; wait or raise up to 6. |
 | `Your limit is <N> open auto-runs across all categories. New runs can start when the open count drops below it.` | Reached your global concurrent auto-run cap; wait for an open run to finish. |

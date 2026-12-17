@@ -6,6 +6,8 @@
 //
 // A save replaces the whole row, so draftBody sends every setting the dialog loaded, including
 // the route it does not show. The read-only state (paused, noReportAt, ...) is never sent.
+// It names the revision of the settings the form was opened on, and the Control Plane refuses it
+// when those are no longer the current ones.
 //
 // When the category belongs to a repository, the dialog also offers the repository settings card
 // (MemoRepoSettingsCard): the difference from .agent-fleet/autorun.yaml, its approval, the export.
@@ -13,7 +15,7 @@
 // With the tenant's switch off the dialog says so instead of offering to save. Removing the
 // settings stays possible then: the Control Plane does not gate DELETE.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -21,7 +23,12 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, usedUpRunKinds, savedRouteOf } from "../../agents/launchAccess.ts";
+import { useSettings } from "../../lib/settings.ts";
+import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
+import { savedModelFits, savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
+import { SavedDefaultHints } from "../repos/SavedDefaultHints.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { MemoQueue } from "../../types/memo.ts";
@@ -99,12 +106,15 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
-  const [initial] = useState(() => {
+  const [initial, setInitial] = useState(() => {
     // A destination that is no longer an auto-run category would make the save fail: leave it out.
     const d = draftOf(queue);
     return { ...d, tidyDestinations: d.tidyDestinations.filter((id) => destinations.some((x) => x.id === id)) };
   });
   const [draft, setDraft] = useState(initial);
+  // Of the settings the draft was made from. `queue` follows the cache while the form is open: a
+  // later row's revision would let the old draft through.
+  const [revision] = useState(() => queue?.revision ?? "");
   const [busy, setBusy] = useState(false);
   // An approval of repository settings is on its way (MemoRepoSettingsCard): nothing else in the
   // dialog writes or closes until it lands.
@@ -112,6 +122,10 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   // An approval saved (or may have saved) the settings: the draft predates it and is never sent,
   // even if the dialog is still on screen until the caller closes it.
   const [stale, setStale] = useState(false);
+  // A save was refused because the settings are no longer the ones this form was opened on (the
+  // scope it was sent in). The form stays so that what was typed can be copied out; nothing more
+  // is written from it.
+  const [outdated, setOutdated] = useState<string | null>(null);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(initial), [draft, initial]);
   // Errors show once the person has tried to save, so an untouched form is not red.
   const [tried, setTried] = useState(false);
@@ -122,10 +136,54 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   // an edit of another field never rewrites it.
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
-  const kinds = useMemo(() => {
-    const allowed = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds));
-    return allowed.includes(draft.agentKind as never) ? allowed : [draft.agentKind, ...allowed];
-  }, [draft.agentKind, catalog.kinds]);
+  // A queue's runs name no route unless its settings already carry one for its own agent, so a
+  // kind the policy would refuse such a create of is not offered.
+  const settings = useSettings();
+  const savedRoute = (k: string) => savedRouteOf(settings.agentLaunchDefaults[k]?.route);
+  const namedRoute = (k: string) => (queue?.route && k === (queue.agentKind || "claude") ? queue.route : undefined);
+  const restricted = !!catalog.restricted;
+  const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
+  const held = useHeldBindings(restricted ? scheduledKinds.map((k) => savedRoute(k)?.route) : [], identity);
+  const offered = (k: string) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted);
+  const allowed: string[] = scheduledKinds.filter(
+    (k) => offered(k) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted, held),
+  );
+  const staleDefaults = scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
+  // A run with no route of its own runs on the saved default, and a Bedrock one takes only its own
+  // models: an empty or ordinary model in this field would refuse every run.
+  // A default whose connection is gone takes no model at all: its own hint says so.
+  const goneDefault = (staleDefaults as string[]).includes(draft.agentKind);
+  const modelRule = namedRoute(draft.agentKind) || goneDefault
+    ? null
+    : savedModelRule(draft.agentKind, catalog.kinds?.get(draft.agentKind), savedRoute(draft.agentKind), restricted);
+  const modelMisfit = !savedModelFits(modelRule, draft.model.trim());
+  const kinds = allowed.includes(draft.agentKind) ? allowed : [draft.agentKind, ...allowed];
+  // A new queue starts on an agent nobody chose. Once, on the first answer and only while the form
+  // is untouched, it is moved off one this member cannot run; never after, so a choice stays.
+  const answered = !!catalog.kinds;
+  const replacement = allowed.includes(draft.agentKind) ? "" : (allowed[0] ?? "");
+  const startSettled = useRef(false);
+  useEffect(() => {
+    if (!answered || startSettled.current) return;
+    startSettled.current = true;
+    if (queue || dirty || !replacement) return;
+    setInitial((d) => ({ ...d, agentKind: replacement }));
+    setDraft((d) => ({ ...d, agentKind: replacement }));
+  }, [answered, replacement, queue, dirty]);
+  // The connections are read after the catalogue, so this can turn up once the start is settled.
+  useEffect(() => {
+    if (queue || dirty || !goneDefault || !replacement) return;
+    setInitial((d) => ({ ...d, agentKind: replacement }));
+    setDraft((d) => ({ ...d, agentKind: replacement }));
+  }, [goneDefault, replacement, queue, dirty]);
+  // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
+  const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, namedRoute, (k) => savedRoute(k)?.route).filter((u) =>
+    (scheduledKinds as string[]).includes(u.kind),
+  );
+  // Every run of a new queue turned on for an agent no run can start would be refused. A used-up
+  // one comes back at its reset. An existing queue stays editable whatever its agent can do now.
+  const noKind = !allowed.includes(draft.agentKind) && !goneUsedUp.some((u) => u.kind === draft.agentKind);
+  const cannotRun = !queue && draft.enabled && answered && (noKind || modelMisfit);
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,
@@ -148,13 +206,18 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const repoSettings = useQueueSettingsCache((st) => st.repoSettings) && isRepositoryBucket(repo);
 
   const save = async () => {
-    if (blocked || busy || repoBusy || stale) return;
+    if (blocked || busy || repoBusy || stale || outdated !== null || cannotRun) return;
     setTried(true);
     if (Object.keys(errors).length > 0) return;
     setBusy(true);
     try {
       const scope = queueScope(); // the answer is applied only if it still belongs to this scope
-      const res = await memoQueuePut(categoryId, draftBody(draft, queue?.route ?? ""));
+      const res = await memoQueuePut(categoryId, { ...draftBody(draft, namedRoute(draft.agentKind) ?? ""), revision });
+      if (res?.error?.code === "memo_queue_settings_stale") {
+        setOutdated(scope);
+        onChanged();
+        return;
+      }
       if (res?.error) {
         toast(errText(res.error) || t("memo.q_save_failed"), { kind: "warn" });
         return;
@@ -171,6 +234,16 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     } finally {
       setBusy(false);
     }
+  };
+
+  // The read after a refused save may still be on its way or have failed: the next dialog must not
+  // open from the same old row, so it waits for a read begun now.
+  const close = () => {
+    if (outdated !== null && (queue?.revision ?? "") === revision) {
+      useQueueSettingsCache.getState().markUnsure(outdated, categoryId);
+      onChanged();
+    }
+    onClose();
   };
 
   const remove = async () => {
@@ -212,7 +285,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   return (
     <Modal
       title={tr("memo.autorun_settings_title", { name: categoryName })}
-      onClose={onClose}
+      onClose={close}
       className="memo-q-modal"
       as="form"
       onSubmit={(e) => {
@@ -234,7 +307,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             categoryName={categoryName}
             hasQueue={!!queue}
             lastCheck={queue?.repoCheck}
-            blocked={blocked || busy}
+            blocked={blocked || busy || outdated !== null}
             dirty={dirty}
             onBusy={setRepoBusy}
             onApplied={() => {
@@ -287,6 +360,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
               onChange={(e) => set("model", e.target.value)}
               spellCheck={false}
             />
+            {modelMisfit && answered && <span className="ui-field-hint ui-field-hint--warn">{tr("memo.q_model_saved_default", { agent: draft.agentKind })}</span>}
           </div>
           <div className="ui-field memo-q-narrow">
             <label className="ui-field-label" htmlFor="memo-q-effort">
@@ -309,6 +383,8 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             </datalist>
           </div>
         </div>
+        <UsedUpKindHints usedUp={goneUsedUp} />
+        <SavedDefaultHints kinds={staleDefaults} />
 
         <div className="ui-field-row">
           <div className="ui-field memo-q-narrow">
@@ -520,19 +596,30 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             <input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={(e) => set("enabled", e.target.checked)} />
             <span>{tr("memo.q_enabled")}</span>
           </FieldLabel>
+          {cannotRun && noKind && (
+            <div className="ui-field-hint ui-field-hint--warn" role="alert">
+              {tr("memo.q_err_no_agent", { kind: draft.agentKind })}
+            </div>
+          )}
         </div>
       </div>
 
-      <footer className="ui-modal-foot">
+      <footer className="ui-modal-foot memo-q-foot">
+        {/* Not in the scrolling body: Save is pressed from anywhere in a long form. */}
+        {outdated !== null && (
+          <div className="ui-field-hint ui-field-hint--warn memo-q-outdated" role="alert">
+            {tr("memo.q_outdated")}
+          </div>
+        )}
         {queue && (
-          <Button variant="ghost" type="button" disabled={busy || repoBusy} onClick={() => void remove()}>
+          <Button variant="ghost" type="button" disabled={busy || repoBusy || outdated !== null} onClick={() => void remove()}>
             {tr("memo.q_remove")}
           </Button>
         )}
-        <Button variant="ghost" onClick={onClose} type="button" disabled={repoBusy}>
+        <Button variant="ghost" onClick={close} type="button" disabled={repoBusy}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale}>
+        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale || outdated !== null || cannotRun}>
           {tr("common.save")}
         </Button>
       </footer>

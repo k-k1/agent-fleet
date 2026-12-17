@@ -107,12 +107,20 @@ describe("引き継ぎ提案から起こしたセッションの系譜", () => {
 // The same seed store carries the work item a launch came from; the Agent records it in the
 // session meta so a later rename keeps {ref} and the kind (ADR 0103 decision 8).
 describe("the work item of a work-item launch", () => {
-  const workItem = { provider: "jira", key: "PROJ-12", branch: "feature/PROJ-12", title: "Login fails", type: "Bug", labels: ["auth"], kind: "issue" as const };
+  const workItem = { provider: "jira", key: "PROJ-12", branch: "feature/PROJ-12", title: "Login fails", type: "Bug", labels: ["auth"], kind: "issue" as const, url: "", base: "" };
 
   it("rides the create request, without the Console's own branch suggestion", async () => {
     useLaunchSeed.getState().set("look at it", "PROJ-12", "", "", "", workItem);
     await launch();
     expect(createBody().work_item).toEqual({ provider: "jira", key: "PROJ-12", title: "Login fails", type: "Bug", labels: ["auth"], kind: "issue" });
+  });
+
+  // A forge key names the server by host only, so the item's page goes with it.
+  it("carries the page of a GitLab or Gitea / Forgejo item", async () => {
+    const url = "https://git.example/team-a/o/r/issues/5";
+    useLaunchSeed.getState().set("look at it", "#5", "", "", "", { ...workItem, provider: "gitea", key: "git.example/o/r#5", url });
+    await launch();
+    expect(createBody().work_item).toMatchObject({ provider: "gitea", key: "git.example/o/r#5", url });
   });
 
   it("is not sent by any other launch", async () => {

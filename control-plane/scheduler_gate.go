@@ -197,10 +197,12 @@ func gateFingerprint(items []gateItem, mode string) string {
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// gateRefKey is the shape a key must have to reach the prompt: owner/repo#N or PROJ-123. Titles
-// and bodies are third-party text and never go in (ADR 0021 decision 10); a key that is not of
+// gateRefKey is the shape a key must have to reach the prompt: owner/repo#N, PROJ-123, or a GitLab
+// or Gitea / Forgejo item's host[:port]/path#N (path!N for a GitLab merge request), where the host
+// can be an IPv6 address in brackets as the Agent spells it (workspace/agent/internal/forgehost).
+// Titles and bodies are third-party text and never go in (ADR 0021 decision 10); a key that is not of
 // this shape is dropped rather than quoted.
-var gateRefKey = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+#[0-9]+|[A-Z][A-Z0-9_]*-[0-9]+)$`)
+var gateRefKey = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+#[0-9]+|[A-Z][A-Z0-9_]*-[0-9]+|(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._-]+){2,}[#!][0-9]+)$`)
 
 // gateRefs is the sorted, de-duplicated, validated list of keys behind {{gate.refs}}, at most
 // gateRefsMax.

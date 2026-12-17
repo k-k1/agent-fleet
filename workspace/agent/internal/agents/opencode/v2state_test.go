@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -393,6 +394,64 @@ func TestV2SubagentTurnsAreSidechains(t *testing.T) {
 		if tn.Idx != i {
 			t.Fatalf("turn %d has Idx %d", i, tn.Idx)
 		}
+	}
+}
+
+// A running subagent's turn can still grow while the parent is idle, so its newest turn is
+// marked for the /output cursor, whether that is its answer or the prompt it has not answered.
+func TestV2RunningSubagentsNewestTurnIsOpen(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"tool","id":"call_s","name":"subagent","state":{"status":"completed","input":{},"metadata":{"sessionID":"ses_kid"}}}]}`,
+	}
+	d.addSession(t, "ses_kid", "ses_a", "1791931000002", "")
+	prompt := `{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`
+	answer := `{"id":"msg_c2","type":"assistant","time":{"created":1791931000005},"content":[{"type":"text","text":"partial"}]}`
+
+	open := func() (out []string) {
+		td, _ := readTranscript(m)
+		for _, tn := range td.Turns {
+			if tn.Open {
+				out = append(out, tn.AnchorID)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		msgs   []string
+		active []string
+		want   string
+	}{
+		{"running, answering", []string{prompt, answer}, []string{"ses_kid"}, "msg_c2"},
+		{"running, no answer yet", []string{prompt}, []string{"ses_kid"}, "msg_c1"},
+		{"finished", []string{prompt, answer}, nil, ""},
+		{"only the parent runs", []string{prompt, answer}, []string{"ses_a"}, ""},
+	} {
+		d.messages["ses_kid"], d.active = tc.msgs, tc.active
+		if got := strings.Join(open(), " "); got != tc.want {
+			t.Errorf("%s: open turns = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// A list cached before the child started must not decide it.
+	d.messages["ses_kid"], d.active = []string{prompt, answer}, nil
+	v2ActiveTTL = time.Hour
+	if _, err := v2TargetFor(m).activeNow(); err != nil {
+		t.Fatal(err)
+	}
+	d.active = []string{"ses_kid"}
+	if got := strings.Join(open(), " "); got != "msg_c2" {
+		t.Errorf("behind a cached list: open turns = %q, want %q", got, "msg_c2")
+	}
+	// A list that cannot be read leaves the conversation whole and no turn marked.
+	d.activeSt = http.StatusInternalServerError
+	if got := strings.Join(open(), " "); got != "" {
+		t.Errorf("active list failing: open turns = %q, want none", got)
+	}
+	if td, _ := readTranscript(m); len(td.Turns) != 4 {
+		t.Errorf("active list failing: %d turns, want 4", len(td.Turns))
 	}
 }
 
@@ -813,24 +872,33 @@ func TestV2HungDaemonCostsOneTimeoutNotOnePerSlot(t *testing.T) {
 	d := newV2Daemon(t)
 	d.addSession(t, "ses_a", "", "1000", "")
 	inner := d.f.srv.Config.Handler
+	var hits atomic.Int32 // requests that reached the hung endpoint
 	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/active") {
-			time.Sleep(400 * time.Millisecond)
+			hits.Add(1)
+			// Hang until the client gives up; the cap only bounds a broken client.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
 	pt, pd := v2StateTimeout, v2DownFor
-	v2StateTimeout, v2DownFor = 80*time.Millisecond, time.Minute
+	// Generous on purpose: the timeout also covers the session lookup that precedes /active, and a
+	// stall longer than it on a loaded runner would mark the daemon down before /active is reached.
+	v2StateTimeout, v2DownFor = 500*time.Millisecond, time.Minute
 	t.Cleanup(func() { v2StateTimeout, v2DownFor = pt, pd })
 	m := v2Meta(t, "ses_a")
-	start := time.Now()
+	// Count requests instead of elapsed time: the first read pays the timeout and marks the daemon
+	// down, the other four must not reach it. Wall clock would depend on the host's speed.
 	for i := 0; i < 5; i++ {
 		if got := LiveState(m); got != "" {
 			t.Fatalf("hung daemon read %q, want unknown", got)
 		}
 	}
-	if el := time.Since(start); el > 250*time.Millisecond {
-		t.Fatalf("5 readers took %v: each paid the timeout", el)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("%d requests reached the hung endpoint over 5 reads, want 1: each reader paid the timeout", n)
 	}
 }
 

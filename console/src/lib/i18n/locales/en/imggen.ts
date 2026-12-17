@@ -290,6 +290,7 @@ export const imggen: Record<keyof typeof jaImggen, string> = {
   "imggen.attach_worktree_required": "This combination needs a worktree to tell the session apart. A worktree does not see uncommitted material.",
   "imggen.attach_base": "Base branch: {branch}",
   "imggen.attach_needs_repo": "Pick a repository for this combination (it needs a worktree).",
+  "imggen.attach_kind_gone": "{kind} can no longer be started from here. Choose another agent.",
   "imggen.attach_go": "Attach",
   "imggen.attach_busy": "Starting…",
   "imggen.attach_failed": "Could not start the session",

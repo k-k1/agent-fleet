@@ -54,6 +54,7 @@ import {
   railLabels,
   railWhen,
   sessionsForItem,
+  startedOnServer,
   shortKey,
   shortLocal,
   sortWorkItems,
@@ -69,7 +70,9 @@ import {
 } from "./read.ts";
 import { workItemSearch } from "./api.ts";
 import { errText } from "../../core/api/client.ts";
-import { unreadOf, useSeenStore, type Unread } from "./seen.ts";
+import { forgeQueryHasSearch } from "./forgeQuery.ts";
+import { isForgeProvider } from "./pageUrl.ts";
+import { seenId, unreadOf, useSeenStore, type Unread } from "./seen.ts";
 import "./workitems.css";
 
 interface RowProps {
@@ -112,7 +115,7 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
   const conflictText = item.mergeable === "conflict" ? tr("wi.detail_merge_conflict") : "";
   const unreadText = unread ? tr(unread === "comments" ? "wi.unread_comments" : "wi.unread_updated") : "";
   const commentCount = item.commentCount ?? 0;
-  const issueState = jira || (item.kind === "issue" && item.provider === "github") ? stateText : "";
+  const issueState = item.kind === "issue" ? stateText : "";
   const label = [
     tr("wi.open_detail", { key: item.key }), jira ? item.type : "", issueState, unreadText, ciText, conflictText,
   ].filter(Boolean).join(" — ");
@@ -163,8 +166,8 @@ const WorkItemRow = memo(function WorkItemRow({ item, started, startedName, unif
               <Icon name="git-merge" />
             </span>
           )}
-          {/* The count comes with the list response (GitHub, Bitbucket), so it costs no request per
-              row; Jira's list does not carry one and its rows simply have none. */}
+          {/* The count comes with the list response (every provider but Jira), so it costs no request per
+              row; Jira's rows simply have none. */}
           {commentCount > 0 && (
             <span className="wi-comments" title={tr("wi.comment_count", { n: commentCount })}>
               <Icon name="comment" />
@@ -273,14 +276,23 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   const crowded = items.length > RAIL_VISIBLE;
 
   const q = needle.trim();
-  const truncated = !!payload?.queries.some((x) => x.enabled && x.matchTotal !== 0);
+  // Offered only when there is a saved query it can narrow (narrowWorkItemQuery; a query with no
+  // provider is GitHub's).
+  const searchable = (payload?.queries || []).filter(
+    (x) =>
+      x.enabled &&
+      (["", "github", "jira"].includes(x.provider) || (isForgeProvider(x.provider) && !forgeQueryHasSearch(x.provider, x.query))),
+  );
+  const offerSearch = searchable.length > 0 && (matched.length === 0 || searchable.some((x) => x.matchTotal !== 0));
   const localOnly = terms.some((term) => term.excluded || term.literal);
-  const canSearch = terms.length > 0 && !localOnly && (matched.length === 0 || truncated);
+  const canSearch = terms.length > 0 && !localOnly && offerSearch;
   const remoteRows = useMemo(() => {
     if (!remote || remote.needle !== q) return null;
-    const onRail = new Set(items.map((i) => `${i.provider}:${i.key}`));
-    return remote.result.items.filter((i) => !onRail.has(`${i.provider}:${i.key}`));
-  }, [remote, q, items]);
+    // Against the rows the filter left on screen, not the whole rail: the tracker also matches a
+    // description, and a listed item found that way is in neither place otherwise.
+    const onScreen = new Set(matched.map(seenId));
+    return remote.result.items.filter((i) => !onScreen.has(seenId(i)));
+  }, [remote, q, matched]);
   const searchTracker = () => {
     if (!canSearch || remoteBusy || !payload?.running) return;
     const asked = q;
@@ -303,8 +315,9 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
   };
   const labelOf = (id: string) => payload?.queries.find((x) => x.id === id)?.label || id;
 
+  const startedFor = (item: WorkItem) => startedOnServer(sessionsForItem(ledger, item.key), item);
   const startedNameFor = (item: WorkItem) => {
-    const first = sessionsForItem(ledger, item.key)[0];
+    const first = startedFor(item)[0];
     return first ? resolveSessionRef(first.sessionName, sessions, null).title || first.sessionName : "";
   };
 
@@ -435,7 +448,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
               <WorkItemRow
                 key={item.id}
                 item={item}
-                started={sessionsForItem(ledger, item.key)}
+                started={startedFor(item)}
                 startedName={startedNameFor(item)}
                 uniform={uniform[item.queryId] || { repo: false, assignee: false }}
                 unread={unreadOf(seen, item)}
@@ -447,7 +460,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
           {matched.length === 0 && <div className="pane-empty">{tr("wi.filter_empty")}</div>}
           {/* Past the rail's cut (#1095). Offered when the filter found nothing or a query's page
               is known to be partial; a press, never a keystroke. */}
-          {localOnly && (matched.length === 0 || truncated) && <div className="wi-trunc">{tr("wi.search_local_terms")}</div>}
+          {localOnly && offerSearch && <div className="wi-trunc">{tr("wi.search_local_terms")}</div>}
           {canSearch && !remoteRows && (
             <button
               type="button"
@@ -473,7 +486,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                 <WorkItemRow
                   key={item.id}
                   item={item}
-                  started={sessionsForItem(ledger, item.key)}
+                  started={startedFor(item)}
                   startedName={startedNameFor(item)}
                   uniform={{ repo: false, assignee: false }}
                   unread=""
@@ -481,7 +494,11 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
                   onOpenSession={openSession}
                 />
               ))}
-              {remoteRows.length === 0 && remote.result.errors.length === 0 && (
+              {/* Nothing is claimed about the tracker when no query was asked or one failed. */}
+              {remoteRows.length === 0 && remote.result.items.length > 0 && (
+                <div className="pane-empty">{tr("wi.search_all_shown")}</div>
+              )}
+              {remote.result.items.length === 0 && remote.result.searched > 0 && remote.result.errors.length === 0 && (
                 <div className="pane-empty">{tr("wi.search_none")}</div>
               )}
               {remote.result.errors.map((e) => (
@@ -503,9 +520,7 @@ export const WorkItemsSection = memo(function WorkItemsSection() {
         <WorkItemQueryModal
           queries={payload?.queries || []}
           onClose={() => setQueries(false)}
-          onChanged={() => {
-            void useWorkItemStore.getState().refresh();
-          }}
+          onChanged={() => useWorkItemStore.getState().refresh()}
           onSaved={() => toast(t("wi.query_saved"), { kind: "success" })}
         />
       )}

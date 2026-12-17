@@ -9,8 +9,8 @@ import (
 
 func TestEntriesParse(t *testing.T) {
 	es := Entries()
-	if len(es) != 20 {
-		t.Fatalf("entries = %d, want 20 (8 agent CLIs, rtk and 11 image tools)", len(es))
+	if len(es) != 22 {
+		t.Fatalf("entries = %d, want 22 (8 agent CLIs, rtk and 13 image tools)", len(es))
 	}
 	claude, ok := Lookup("claude")
 	if !ok || claude.Arg != "CLAUDE_CODE_VERSION" || claude.Contract != "claude-tui-contract.yml" ||
@@ -99,7 +99,9 @@ func TestPRGatedRowsHaveRecipesForExtraPins(t *testing.T) {
 			if !strings.HasPrefix(line, "ARG "+prefix) || arg == e.Arg {
 				continue
 			}
-			if e.Name != "gcloud" || (arg != "GCLOUD_SHA256_X64" && arg != "GCLOUD_SHA256_ARM64") {
+			recipe := e.Name == "gcloud" && (arg == "GCLOUD_SHA256_X64" || arg == "GCLOUD_SHA256_ARM64") ||
+				e.Name == "bkt" && arg == "BKT_COMMIT"
+			if !recipe {
 				t.Errorf("%s is pr-gated, but the Dockerfile also pins %q, which the bump does not rewrite", e.Name, line)
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -397,7 +398,11 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 	}
 	m.Provenance, m.Producer, m.ProducerOrigin = via.provenance(), clipProducer(via.producer), clipProducer(via.producerOrigin)
 	created := true
-	err := st.MemoTx(ctx, mv.MembershipID, func(tx store.MemoTxOps) error {
+	models := memomodel.New(via.askModel)
+	given := m
+	create := func(tx store.MemoTxOps) error {
+		// The transaction may run again (models): an attempt that was rolled back leaves nothing.
+		m, created = given, true
 		q, inQ, err := tx.QueueOf(m.Repo, m.Category)
 		if err != nil {
 			return err
@@ -469,6 +474,15 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 		if m, aerr = memoQueueMove(m, m, false, inQ, accept, via); aerr != nil {
 			return memoTxFail(aerr)
 		}
+		// Last of the checks: a create that is answered with a waiting message, or refused by a check
+		// made here, asks the Agent nothing.
+		if inQ {
+			if aerr, err := memoRecipeModelRefused(models, q, m); err != nil {
+				return err
+			} else if aerr != nil {
+				return memoTxFail(aerr)
+			}
+		}
 		// The mark rides on the new row only. The token face may set it too: it puts this message
 		// ahead of the others, never one already waiting (the duplicate answers above return first).
 		m.RunNext = inQ && in.RunNext
@@ -489,7 +503,8 @@ func memoCreateVia(ctx context.Context, st store.MemoStore, mv store.MembershipV
 			return err
 		}
 		return tx.InsertMemo(m)
-	})
+	}
+	err := models.Do(func() error { return st.MemoTx(ctx, mv.MembershipID, create) })
 	if aerr := memoTxResult(err); aerr != nil {
 		return memoDTO{}, false, aerr
 	}
@@ -506,6 +521,7 @@ func (a memoAPI) create(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
+		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
 		if v.face == memoFaceToken {
 			v.producer, v.producerOrigin = in.Producer, in.ProducerOrigin
 			v.continuation, v.queueDelivery = in.Continuation, in.QueueDelivery
@@ -553,7 +569,8 @@ type memoPatch struct {
 // message's state by the rules of the face it arrived by (memoQueueMove).
 func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id string, in memoPatch, via memoVia) (memoDTO, *apiError) {
 	var out store.Memo
-	err := st.MemoTx(ctx, membershipID, func(tx store.MemoTxOps) error {
+	models := memomodel.New(via.askModel)
+	update := func(tx store.MemoTxOps) error {
 		cur, found, err := tx.GetMemo(id)
 		if err != nil {
 			return err
@@ -568,7 +585,7 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if aerr != nil {
 			return memoTxFail(aerr)
 		}
-		inPrev, err := memoInQueue(tx, cur.Repo, cur.Category)
+		pq, inPrev, err := tx.QueueOf(cur.Repo, cur.Category)
 		if err != nil {
 			return err
 		}
@@ -629,10 +646,6 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 		if moved && cur.ChainID != "" {
 			// A continuation belongs to the queue it was added to. A move to another queue ends the
 			// chain, and what admitted the message stays as it was, so it is no root over there.
-			pq, _, err := tx.QueueOf(cur.Repo, cur.Category)
-			if err != nil {
-				return err
-			}
 			if pq.CategoryID != nq.CategoryID {
 				next.ChainID, next.ChainSeq, next.ChainDelivery = "", 0, ""
 			}
@@ -647,6 +660,18 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			}
 			if dup, ok := memoOpenRefIn(rows, next); ok {
 				return memoTxFail(memoRefDuplicate(dup))
+			}
+		}
+		// An edit of the recipe that leaves the run on the agent, model and route it had (the effort
+		// alone, also with a move to a category that runs the same) is not held up by what the Agent
+		// says of them now. A model the message names for the first time is checked although it was
+		// the category's: from here on it stays with the message.
+		if in.recipeGiven() && next.Recipe != "" &&
+			(memoRecipeRun(pq, cur) != memoRecipeRun(nq, next) || memorecipe.Of(cur).Model == "") {
+			if aerr, err := memoRecipeModelRefused(models, nq, next); err != nil {
+				return err
+			} else if aerr != nil {
+				return memoTxFail(aerr)
 			}
 		}
 		out = next
@@ -667,7 +692,8 @@ func memoUpdateFor(ctx context.Context, st store.MemoStore, membershipID, id str
 			out.RunNext = false
 		}
 		return nil
-	})
+	}
+	err := models.Do(func() error { return st.MemoTx(ctx, membershipID, update) })
 	if aerr := memoTxResult(err); aerr != nil {
 		return memoDTO{}, aerr
 	}
@@ -732,7 +758,9 @@ func (a memoAPI) update(via memoVia) func(http.ResponseWriter, *http.Request, st
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 			return
 		}
-		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, via)
+		v := via
+		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
+		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, v)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return

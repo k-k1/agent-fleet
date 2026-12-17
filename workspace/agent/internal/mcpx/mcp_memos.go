@@ -331,9 +331,9 @@ func memoRefSchema(update bool) map[string]any {
 	return map[string]any{
 		"type": "object", "additionalProperties": false, "description": desc,
 		"properties": map[string]any{
-			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket"},
-			"key":      map[string]any{"type": "string", "description": "owner/repo#12 for GitHub and Bitbucket, PROJ-12 for Jira"},
-			"url":      map[string]any{"type": "string", "description": "The item's http(s) address"},
+			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket | gitlab | gitea"},
+			"key":      map[string]any{"type": "string", "description": "owner/repo#12 (GitHub/Bitbucket), PROJ-12 (Jira), host/path#12 (GitLab/Gitea/Forgejo), host/path!12 (GitLab merge request)"},
+			"url":      map[string]any{"type": "string", "description": "Item page, HTTPS for GitLab and Gitea / Forgejo"},
 		},
 	}
 }
@@ -347,9 +347,9 @@ func memoRefSchemaJA(update bool) map[string]any {
 	return map[string]any{
 		"type": "object", "description": desc,
 		"properties": map[string]any{
-			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket"},
-			"key":      map[string]any{"type": "string", "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12"},
-			"url":      map[string]any{"type": "string", "description": "項目の http(s) アドレス"},
+			"provider": map[string]any{"type": "string", "description": "github | jira | bitbucket | gitlab | gitea"},
+			"key":      map[string]any{"type": "string", "description": "GitHub / Bitbucket は owner/repo#12、Jira は PROJ-12、GitLab / Gitea・Forgejo は host/path#12、GitLab のマージリクエストは host/path!12"},
+			"url":      map[string]any{"type": "string", "description": "項目のページ。GitLab / Gitea・Forgejo は HTTPS"},
 		},
 	}
 }

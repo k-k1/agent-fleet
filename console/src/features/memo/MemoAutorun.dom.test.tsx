@@ -49,6 +49,7 @@ vi.mock("./api.ts", () => ({
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
+  memoImageGCClock: async () => 1,
   memoQueueList: () => memoQueueList(),
   memoStopChain: (id: string) => memoStopChain(id),
   memoSetRunNext: (id: string, on: boolean) => memoSetRunNext(id, on),
@@ -131,6 +132,7 @@ const aQueue = (over: Record<string, unknown> = {}) => ({
   noReportAt: "",
   enabled: true,
   generation: 1,
+  revision: "rev-1",
   createdAt: "",
   updatedAt: "",
   ...over,
@@ -669,6 +671,7 @@ describe("the settings dialog", () => {
       openAfter: 0,
       maxFiresPerDay: 20,
       enabled: true,
+      revision: "rev-1",
     });
   });
 
@@ -699,6 +702,34 @@ describe("deliveries and Run now", () => {
     expect(rows[1].textContent).toContain(t("memo.d_state_failed"));
     await click(must(rows[0].querySelector("button"), "session link"));
     expect(openSessionChat).toHaveBeenCalledWith("run-1");
+  });
+
+  it("says why the Agent refused to start a run, and offers no return for it (#6335)", async () => {
+    servedDeliveries = [
+      {
+        id: "d1", state: "closed", outcome: "not_sent", session: "", messageIds: ["a"], createdAt: "t1", sentAt: "t1", closedAt: "t1",
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true, heldIds: ["a"] },
+      },
+      {
+        id: "d2", state: "closed", outcome: "not_sent", session: "", messageIds: ["a"], createdAt: "t0", sentAt: "t0", closedAt: "t0",
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: false, heldIds: [] },
+      },
+      { id: "d3", state: "closed", outcome: "not_sent", session: "", messageIds: ["b"], createdAt: "t0", sentAt: "", closedAt: "t0" },
+      {
+        id: "d4", state: "closed", outcome: "not_sent", session: "", messageIds: ["a", "c"], createdAt: "t0", sentAt: "t0", closedAt: "t0",
+        refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: false, heldIds: ["a"] },
+      },
+    ];
+    await render();
+    await openDeliveries();
+    const rows = dialog().querySelectorAll(".memo-d-row");
+    const why = { why: "bad_model: unknown model opus for codex" };
+    expect(rows[0].textContent).toContain(t("memo.d_state_not_sent"));
+    expect(rows[0].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused", { ...why, count: 1 }));
+    expect(rows[1].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused_retry", why));
+    expect(rows[2].querySelector(".memo-d-refusal")).toBeNull();
+    expect(rows[3].querySelector(".memo-d-refusal")?.textContent).toBe(t("memo.d_refused_some", { ...why, count: 1 }));
+    expect([...rows[0].querySelectorAll("button")].some((b) => b.textContent === t("memo.d_return"))).toBe(false);
   });
 
   it("fires the queue now from the category head, and the run history has no Run now", async () => {
@@ -1152,6 +1183,7 @@ describe("the memo auto-run error codes have a text of their own", () => {
   const codes = [
     "memo_locked", "memo_sending", "memo_in_queue", "memo_queue_category", "memo_inbox_in_queue", "memo_release_stale",
     "memo_too_large", "memo_envelope", "memo_rate_limited", "memo_queue_no_instruction", "memo_queue_bad_settings",
+    "memo_recipe_invalid", "memo_model_unavailable",
     "memo_queues_disabled", "memo_queue_nothing_pending", "memo_queue_no_slot", "memo_queue_member_limit", "memo_queue_bad_repo",
     "session_retired",
   ];
@@ -1788,6 +1820,20 @@ describe("inline run list under a category", () => {
     expect(document.querySelector(".ui-modal")).toBeNull();
     await click(toggle());
     expect(document.querySelector(".memo-runs")).toBeNull();
+  });
+
+  it("shows the Agent's refusal on a run it refused to start (#6335)", async () => {
+    servedDeliveries = [
+      run("d1", { outcome: "not_sent", session: "", refusal: { status: 400, code: "bad_model", message: "unknown model opus for codex", held: true, heldIds: ["a"] } }),
+      run("d2", { outcome: "not_sent", session: "" }),
+    ];
+    await render();
+    await click(toggle());
+    const rows = document.querySelectorAll<HTMLElement>(".memo-run");
+    const why = t("memo.d_refused", { why: "bad_model: unknown model opus for codex" });
+    expect(rows[0].querySelector(".memo-run-refused")?.textContent).toBe(why);
+    expect(rows[0].title).toContain(why);
+    expect(rows[1].querySelector(".memo-run-refused")).toBeNull();
   });
 
   it("puts a run's last answer, class and head, in its tooltip, and nothing for a run without one (#4876)", async () => {

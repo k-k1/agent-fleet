@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues  →
+
+ ! fetch a thing · awaiting approval   ┃
+                                       ┃
+╭──────────────────────────────────────╮
+│ fetch a thing                        │
+│ ──────────────────────────────────── │
+│ Copilot is attempting to access the  │
+│ following URL:                       │
+│                                      │
+│ ╭──────────────────────────────────╮ │
+│ │ http://example.invalid           │ │
+│ ╰──────────────────────────────────╯ │
+│                                      │
+│ Do you want to allow this access?    │
+│                                      │
+│ ❯ 1. Yes                             │
+│   2. Yes, and approve all URLs from  │
+│   "http://example.invalid" for this  │
+│   session (including after resume)   │
+│   3. Yes, and approve all URLs from  │
+│   "http://example.invalid"           │
+│   permanently                        │
+│   4. No, and tell Copilot what to do │
+│   differently (Esc to stop)          │
+│                                      │
+│ ↑/↓ to navigate · enter to select ·  │
+│ esc to cancel                        │
+│                                      │
+╰──────────────────────────────────────╯

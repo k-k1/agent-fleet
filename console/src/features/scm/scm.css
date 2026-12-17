@@ -43,7 +43,7 @@
   border-radius: 4px;
   padding: 1px 8px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   max-width: 16em;
   overflow: hidden;
@@ -150,11 +150,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .cgraph-line2 {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -168,7 +168,7 @@
   align-items: center;
   gap: 3px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--btn);
@@ -183,7 +183,7 @@
   text-overflow: ellipsis;
 }
 .cgraph-ref .codicon {
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1;
   flex: none;
 }
@@ -255,7 +255,7 @@
   width: 16px;
   text-align: center;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
 }
 .chg.staged {
@@ -274,7 +274,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .chg-name:hover {
   color: var(--accent);
@@ -306,7 +306,7 @@
   border-radius: 4px;
   padding: 6px 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   resize: vertical;
 }
 .commitbox-all {
@@ -314,12 +314,12 @@
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Repo commit-identity line under the commit box (ChangesView). */
 .repo-identity {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .ri-line {
   display: flex;
@@ -330,7 +330,7 @@
   border: none;
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
   padding: 2px 0;
   min-width: 0;
@@ -351,7 +351,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 0 5px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted2);
 }
 .ri-edit {
@@ -369,7 +369,7 @@
   border-radius: 4px;
   padding: 3px 6px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* Diff rendering (shared). */
@@ -387,7 +387,7 @@
   margin: 0;
   overflow: auto;
   padding: 8px 12px;
-  font: 12px/1.45 var(--mono);
+  font: var(--fs-12)/1.45 var(--mono);
   color: var(--muted);
   white-space: pre;
 }
@@ -402,13 +402,13 @@
 }
 .cd-meta {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   margin-top: 2px;
 }
 .cd-body {
   margin: 6px 0 0;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   white-space: pre-wrap;
 }
@@ -417,7 +417,7 @@
   border: none;
   color: var(--accent);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   padding: 2px 0;
 }
@@ -436,7 +436,7 @@
   border: none;
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 5px 8px;
   cursor: pointer;
   text-align: left;
@@ -456,7 +456,7 @@
   display: flex;
   gap: 6px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .filediff-stat .add {
   color: var(--ok);
@@ -467,7 +467,7 @@
 .diff-body {
   margin: 0;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   overflow-x: auto;
 }
@@ -509,14 +509,14 @@
 }
 .diff-trunc {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 4px;
 }
 .scm-staged-tag,
 .scm-repo-tag {
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   border: 1px solid var(--border2);
   border-radius: 999px;
   padding: 0 6px;
@@ -564,7 +564,7 @@
 .svnlog-rev {
   grid-area: rev;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .svnlog-msg {
   grid-area: msg;
@@ -572,16 +572,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .svnlog-meta {
   grid-area: meta;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .svnlog-tag {
   grid-area: tag;
-  font-size: 11px;
+  font-size: var(--fs-11);
   border: 1px solid var(--border2);
   border-radius: 999px;
   padding: 0 6px;
@@ -605,12 +605,12 @@
 .svnlog-loading,
 .svnlog-note {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 6px 10px;
 }
 .svnlog-err {
   color: var(--err);
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 8px 10px;
   white-space: pre-wrap;
 }
@@ -623,7 +623,7 @@
   padding: 0 0 8px;
   border-bottom: 1px solid var(--border2);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .cd-act {
   display: inline-block;

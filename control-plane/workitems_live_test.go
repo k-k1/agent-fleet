@@ -111,6 +111,19 @@ func TestWorkItemDetailWritesThePullRequestRows(t *testing.T) {
 	}
 }
 
+// #6460: the count of workflows held for approval reaches the rail rows with the rest of the line.
+func TestWorkItemDetailKeepsAwaitingApproval(t *testing.T) {
+	t.Parallel()
+	answer := strings.Replace(livePRAnswer, `"pending":8}`, `"pending":8,"awaitingApproval":3}`, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, answer }, nil)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	r := env.rows(t)["q1 acme/web#7"]
+	if got := workItemToDTO(r).Checks; got.AwaitingApproval != 3 || got.Pending != 8 {
+		t.Errorf("row checks = %+v (stored %s), want awaitingApproval 3 of 8 pending", got, r.Checks)
+	}
+}
+
 // A closed pull request is written the way the list writes one: no CI or mergeability marker.
 func TestWorkItemDetailClosedPullRequestClearsTheMarkers(t *testing.T) {
 	t.Parallel()
@@ -267,5 +280,55 @@ func TestWorkItemPartialLiveReadDoesNotOutrankARefreshOfTheNewHead(t *testing.T)
 	r := env.rows(t)["q1 acme/web#7"]
 	if r.Title != "live title" || r.Checks != ciB || r.ChecksHead != "bbbbbbbbbbbb" {
 		t.Errorf("row = title %q checks %q head %q; want the live title and the refresh's CI of the new head", r.Title, r.Checks, r.ChecksHead)
+	}
+}
+
+// #6297: a GitLab merge request's live read reaches its own rows only. Its key names the server by
+// host alone, so a row another server left under the same key (same host, other base path) is not
+// written. CI and mergeability are not written at all: the list never reads a forge's, so nothing
+// would correct them after the next push.
+func TestWorkItemDetailWritesAForgeRowOfTheSamePageOnly(t *testing.T) {
+	t.Parallel()
+	for _, it := range []struct{ kind, key, path string }{
+		{"pr", "git.example/acme/web!7", "/acme/web/-/merge_requests/7"},
+		{"issue", "git.example/acme/web#7", "/acme/web/-/issues/7"},
+	} {
+		t.Run(it.kind, func(t *testing.T) { testForgeRowOfTheSamePageOnly(t, it.kind, it.key, it.path) })
+	}
+}
+
+func testForgeRowOfTheSamePageOnly(t *testing.T, kind, key, path string) {
+	page := "https://git.example/gitlab" + path
+	answer := `{"provider":"gitlab","key":"` + key + `","kind":"` + kind + `","url":"` + page + `","title":"live title","state":"in_progress",
+		"labels":["bug"],"labelColors":{},"checks":{"state":"success","total":2,"failed":0,"pending":0},"mergeable":"clean",
+		"headSha":"abc123","checksRead":true,"mergeableRead":true}`
+	for _, tc := range []struct {
+		name, body string
+		own        bool
+	}{
+		{"same page", answer, true},
+		{"no page", strings.Replace(answer, page, "", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := liveEnv(t, func() (int, string) { return http.StatusOK, tc.body }, nil)
+			row := func(q, url string) store.WorkItem {
+				return store.WorkItem{QueryID: q, Provider: "gitlab", Kind: kind, Key: key, Title: "listed", State: "open", URL: url}
+			}
+			env.seedRows(t, row("own", page), row("other", "https://git.example"+path))
+			if w := env.openPanel(t, `{"provider":"gitlab","key":"`+key+`","kind":"`+kind+`"}`); w.Code != http.StatusOK {
+				t.Fatalf("detail = %d %s", w.Code, w.Body)
+			}
+			got := env.rows(t)
+			r := got["own "+key]
+			if written := r.Title == "live title" && r.State == "in_progress" && r.Labels == "bug"; written != tc.own {
+				t.Errorf("own row = %+v", r)
+			}
+			if r.Checks != "" || r.Mergeable != "" || r.HeadSeen != "" {
+				t.Errorf("CI was written to a forge row: %+v", r)
+			}
+			if r := got["other "+key]; r.Title != "listed" {
+				t.Errorf("another server's row was written: %+v", r)
+			}
+		})
 	}
 }

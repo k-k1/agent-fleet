@@ -27,6 +27,8 @@ Notes:
   simple-icons' `amazoncloudwatch`, `aws.svg` is `amazonwebservices`, `gcp.svg` is `googlecloud`
   (the Settings > Google Cloud section's id; drawn by the WS bar's Google Cloud badge). That is what lets a card
   find its own icon without a lookup table.
+- `gitlab.svg` and `gitea.svg` use the matching simple-icons slugs. The Gitea mark also
+  identifies Forgejo connections, which use the same `gitea` provider id.
 - `svn` has no icon on purpose. The Apache Subversion mark is three diagonal stripes that
   carry nothing at 16px, where the "sv" monogram at least names the thing; compared at 1:1 in
   headless Chromium. `internal` (internal repositories) is not a brand at all.

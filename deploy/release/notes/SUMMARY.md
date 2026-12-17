@@ -13,6 +13,35 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.58.0](0.58.0.md) — 2026-12-16
+
+**CLI pins** — Claude Code 2.1.348 / Codex 0.178.0 / Copilot 1.0.127 / Antigravity 1.5.32 / Cursor 2026.12.15-99da7c2 / Kiro 3.11.0 / rtk 1.4.0
+
+**New / Improved**
+
+- **[issue tracker]** GitLab and Gitea / Forgejo items with search, comments, merge, session start, review and auto-run ([#6297](https://github.com/k-k1/agent-fleet/issues/6297), [#6351](https://github.com/k-k1/agent-fleet/issues/6351))
+- **[git]** GitLab and Gitea / Forgejo merge request state on session rows, watches and session links ([#6293](https://github.com/k-k1/agent-fleet/issues/6293), [#6295](https://github.com/k-k1/agent-fleet/issues/6295), [#6296](https://github.com/k-k1/agent-fleet/issues/6296))
+- **[workspace]** Pre-authenticated GitLab and Gitea / Forgejo CLIs, `glab` and `tea` ([#6294](https://github.com/k-k1/agent-fleet/issues/6294))
+- **[codex]** Deliver a child's queued report to the running turn, and requeue one Codex declined ([#6200](https://github.com/k-k1/agent-fleet/issues/6200), [#6226](https://github.com/k-k1/agent-fleet/issues/6226))
+- **[codex]** Name the model a Default launch uses, and warn when it is unlisted or retiring ([#5640](https://github.com/k-k1/agent-fleet/issues/5640), [#5645](https://github.com/k-k1/agent-fleet/issues/5645), [#6273](https://github.com/k-k1/agent-fleet/issues/6273))
+- **[model access]** Model choice, remaining budget, AWS prices and a longer wait on the deployment's Bedrock route ([#6256](https://github.com/k-k1/agent-fleet/issues/6256), [#6262](https://github.com/k-k1/agent-fleet/issues/6262), [#6332](https://github.com/k-k1/agent-fleet/issues/6332))
+- **[sessions]** Open the working directory or the work folder from a session menu ([#6370](https://github.com/k-k1/agent-fleet/issues/6370))
+- **[MCP]** Signature check and fetch progress for the featured list ([#6122](https://github.com/k-k1/agent-fleet/issues/6122), [#6172](https://github.com/k-k1/agent-fleet/issues/6172))
+- **[memory]** Restore bundles and import native memory for spaces ([#5225](https://github.com/k-k1/agent-fleet/issues/5225))
+- **[mirror]** Full option descriptions in question cards ([#6263](https://github.com/k-k1/agent-fleet/issues/6263))
+
+**Fixed**
+
+- **[opencode]** A prompt sent to a Terminal session that is still starting waits or is refused instead of being lost ([#6368](https://github.com/k-k1/agent-fleet/issues/6368))
+- **[opencode]** Answers of Terminal sessions on a Bedrock route, or without an OpenCode connection, appear in the chat view ([#6404](https://github.com/k-k1/agent-fleet/issues/6404))
+- **[copilot]** Terminal sessions sign in through the GitHub connection ([#6407](https://github.com/k-k1/agent-fleet/issues/6407))
+- **[auto-run]** A model the agent cannot run holds only its own messages, with the reason ([#6335](https://github.com/k-k1/agent-fleet/issues/6335), [#4864](https://github.com/k-k1/agent-fleet/issues/4864), [#6211](https://github.com/k-k1/agent-fleet/issues/6211))
+- **[sessions]** No duplicate resume bookings after a usage limit, and bookings stay until work resumes ([#5217](https://github.com/k-k1/agent-fleet/issues/5217), [#6219](https://github.com/k-k1/agent-fleet/issues/6219), [#5807](https://github.com/k-k1/agent-fleet/issues/5807))
+- **[console]** No unusable Default route in the launch dialog, and a clear message for a route without models ([#6270](https://github.com/k-k1/agent-fleet/issues/6270), [#6054](https://github.com/k-k1/agent-fleet/issues/6054))
+- **[MCP]** Sign-ins still completing are not shown as failed, more name clashes are caught and unusual Codex files are left untouched ([#6016](https://github.com/k-k1/agent-fleet/issues/6016), [#6015](https://github.com/k-k1/agent-fleet/issues/6015), [#6155](https://github.com/k-k1/agent-fleet/issues/6155), [#6208](https://github.com/k-k1/agent-fleet/issues/6208))
+- **[worktree]** Working-copy deletion for sessions from older versions ([#6230](https://github.com/k-k1/agent-fleet/issues/6230))
+- **[mirror]** Tab stays in the chat input while typing ([#6321](https://github.com/k-k1/agent-fleet/issues/6321))
+
 ## [0.57.0](0.57.0.md) — 2026-12-13
 
 **CLI pins** — Claude Code 2.1.346 / OpenCode 2.5.1 / Codex 0.177.3 / Copilot 1.0.125 / Antigravity 1.5.30 / Cursor 2026.12.10-bbb5732 / Kiro 3.10.2

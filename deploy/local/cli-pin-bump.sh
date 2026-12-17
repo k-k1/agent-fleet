@@ -56,6 +56,8 @@
 #           (trust on first use, exactly as the manual procedure was).
 #   gcloud both versioned archives are downloaded and hashed. The x86_64 completion
 #          tree also supplies the command table used by cloudruns.
+#   bkt     built from source in the image, so it pins the tag's commit (`git ls-remote`,
+#           the peeled one for an annotated tag) instead of a download's checksum.
 # A mismatch, a manifest for another version, or a value that is not a sha256 leaves that
 # kind out; it never aborts the others. A source that could not be READ is different: it
 # says nothing about the release, so the run reports `incomplete=true` and the workflow
@@ -113,6 +115,7 @@ done
 CURL=(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --max-time 600)
 VALUE_RE='^[0-9A-Za-z._+-]+$'
 SHA256_RE='^[0-9a-f]{64}$'
+COMMIT_RE='^[0-9a-f]{40}$'
 
 WORK="$(mktemp -d)"
 staged_files=() targets=()
@@ -191,8 +194,10 @@ assets_ready() {
                        "$base/google-cloud-cli-$v-linux-arm.tar.gz") ;;
     gh)          urls=("https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz"
                        "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_arm64.tar.gz") ;;
-    bkt)         urls=("https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/bkt_${v}_linux_x86_64.tar.gz"
-                       "https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/bkt_${v}_linux_arm64.tar.gz") ;;
+    bkt)         return 0 ;;  # built from source: it downloads no asset, and resolve_bkt reads the tag
+    glab)        base="https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$v"
+                 urls=("$base/glab_${v}_linux_amd64.tar.gz"
+                       "$base/glab_${v}_linux_arm64.tar.gz") ;;
     mcp_grafana) urls=("https://github.com/grafana/mcp-grafana/releases/download/v$v/mcp-grafana_Linux_x86_64.tar.gz"
                        "https://github.com/grafana/mcp-grafana/releases/download/v$v/mcp-grafana_Linux_arm64.tar.gz") ;;
     confluence)  return 0 ;;  # an npm package: one tarball for every architecture
@@ -212,21 +217,33 @@ assets_ready() {
       *) echo "could not check a release asset: $url"; return 2 ;;
     esac
   done
-  # The bkt build checks its tarball against the release's checksums.txt and needs exactly
+  # The glab build checks its tarball against the release's checksums.txt and needs exactly
   # one line per asset name; count them the way it does, then check that line's hash.
-  if [ "$kind" = bkt ]; then
-    url="https://github.com/avivsinai/bitbucket-cli/releases/download/v$v/checksums.txt"
-    probe "$url" "$WORK/bkt-sums" && prc=0 || prc=$?
+  if [ "$kind" = glab ]; then
+    url="$base/checksums.txt"
+    probe "$url" "$WORK/glab-sums" && prc=0 || prc=$?
     case "$prc" in
       0) ;;
       1) echo "a release asset is not there yet: $url"; return 1 ;;
       *) echo "could not check a release asset: $url"; return 2 ;;
     esac
-    for a in "bkt_${v}_linux_x86_64.tar.gz" "bkt_${v}_linux_arm64.tar.gz"; do
-      awk -v a="$a" '$2 == a { n++; h = $1 } END { exit !(n == 1 && h ~ /^[0-9a-f]{64}$/) }' "$WORK/bkt-sums" ||
+    for a in "glab_${v}_linux_amd64.tar.gz" "glab_${v}_linux_arm64.tar.gz"; do
+      awk -v a="$a" '$2 == a { n++; h = $1 } END { exit !(n == 1 && h ~ /^[0-9a-f]{64}$/) }' "$WORK/glab-sums" ||
         { echo "checksums.txt has no single sha256 line for $a"; return 1; }
     done
   fi
+}
+
+# resolve_bkt <version>: the commit of tag v<version>, which the image's bktbuild stage compares.
+# 0 resolved, 1 refused (printed why), 2 could not tell.
+resolve_bkt() {
+  local v="$1" refs commit
+  refs="$(timeout 60 git ls-remote https://github.com/avivsinai/bitbucket-cli.git "refs/tags/v$v" "refs/tags/v$v^{}" 2>/dev/null)" ||
+    { echo "could not read the tag v$v"; return 2; }
+  # An annotated tag lists its own object and, under `^{}`, the commit a clone checks out.
+  commit="$(awk -v r="refs/tags/v$v" '$2 == r { c = $1 } $2 == r "^{}" { p = $1 } END { print p == "" ? c : p }' <<< "$refs")"
+  [[ "$commit" =~ $COMMIT_RE ]] || { echo "there is no tag v$v"; return 1; }
+  NEW[BKT_COMMIT]="$commit"
 }
 
 resolve_gcloud() {
@@ -403,7 +420,12 @@ for row in "${KINDS[@]}"; do
   # Before the generic shape check, so a pr-gated tag like `v2.106.0/preview` gets the same
   # hand-bump steps its update issue gives.
   if [ "$workflow" = - ] && ! manifest_plain_version "$latest"; then
-    left+=("$kind|$pin|$latest|not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`$arg\` by hand")
+    reason="not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`$arg\` by hand"
+    # A tool built from source pins its tag's commit beside the version.
+    if arg_value "${arg%VERSION}COMMIT" > /dev/null; then
+      reason="$reason, moving \`${arg%VERSION}COMMIT\` to that tag's commit (the image build fails otherwise)"
+    fi
+    left+=("$kind|$pin|$latest|$reason")
     continue
   fi
   [[ "$latest" =~ $VALUE_RE ]] || { left+=("$kind|$pin|$latest|the published version has an unexpected shape"); continue; }
@@ -437,6 +459,14 @@ for row in "${KINDS[@]}"; do
         continue
       fi
       note="sha256 computed from both downloads; command table from x86_64"
+    elif [ "$kind" = bkt ]; then
+      resolve_bkt "$latest" > "$WORK/reason" && rrc=0 || rrc=$?
+      if [ "$rrc" != 0 ]; then
+        left+=("$kind|$pin|$latest|$(cat "$WORK/reason")")
+        [ "$rrc" != 2 ] || unreadable+=("$kind")
+        continue
+      fi
+      note="built from source; \`BKT_COMMIT\` is the tag's commit"
     fi
     NEW[$arg]="$latest"
     bumped+=("$kind")
@@ -510,6 +540,7 @@ for k in "${!NEW[@]}"; do
   [[ "${NEW[$k]}" =~ $VALUE_RE ]] || die "refusing to write ARG $k=${NEW[$k]}"
   case "$k" in
     *_SHA256_*) [[ "${NEW[$k]}" =~ $SHA256_RE ]] || die "refusing to write a non-sha256 into ARG $k" ;;
+    *_COMMIT) [[ "${NEW[$k]}" =~ $COMMIT_RE ]] || die "refusing to write a non-commit into ARG $k" ;;
   esac
 done
 

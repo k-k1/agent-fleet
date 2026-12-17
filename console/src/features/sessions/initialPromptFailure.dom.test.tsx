@@ -115,6 +115,24 @@ describe("noteInitialPromptFailures", () => {
     expect(String(node)).not.toMatch(/pane|tmux|when_ready|ペイン/i);
   });
 
+  it("toasts a Copilot sign-in failure with its own text", () => {
+    noteInitialPromptFailures([s("pending", undefined, "cp")]);
+    noteInitialPromptFailures([s("failed", "copilot_sign_in", "cp")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const [node] = toastMock.mock.calls[0] as [ReactNode];
+    expect(String(node)).toContain("cp");
+    expect(String(node)).toContain("Copilot がサインインできていない");
+  });
+
+  it("does not ask to send again a first prompt left in the terminal's input box", () => {
+    noteInitialPromptFailures([s("pending", undefined, "box")]);
+    noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const [node] = toastMock.mock.calls[0] as [ReactNode];
+    expect(String(node)).toContain("入力欄に残っている可能性があります");
+    expect(String(node)).not.toContain("もう一度指示を送ってください");
+  });
+
   it("toasts a failure with an unknown or missing reason with the generic text", () => {
     noteInitialPromptFailures([s("pending", undefined, "a"), s("pending", undefined, "b")]);
     noteInitialPromptFailures([s("failed", "from_the_future", "a"), s("failed", undefined, "b")]);

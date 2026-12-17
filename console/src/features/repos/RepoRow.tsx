@@ -30,6 +30,7 @@ import { useMySharesStore } from "../sharing/store.ts";
 import { openRepoScm } from "../scm/open.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
 import { LaunchKindItems, LaunchSplit } from "./LaunchSplit.tsx";
+import { usedUpKinds } from "../../agents/launchAccess.ts";
 import { AheadBehind } from "./AheadBehind.tsx";
 import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import { canFastForwardFromParent, parentFFMenuLabel, parentSyncLabel, parentSyncTitle } from "./parentSync.ts";
@@ -173,6 +174,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
   // modal excludes them; they keep the ▼ quick path. Not caps.chat: agy is
   // terminal-only (no chat mirror) but still launches through the modal.
   const agentKinds = kinds.filter((k) => agentOf(k).caps.runsInDir);
+  const usedUp = usedUpKinds(access.kinds);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
@@ -319,6 +321,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
             <LaunchSplit
               running={running}
               hasAgents={agentKinds.length > 0}
+              usedUp={usedUp}
               onMain={() => {
                 setLaunchKind("");
                 setLaunchModal(true);
@@ -330,6 +333,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
                 <div className="ui-menu launch-menu" ref={launchMenuRef} onMouseDown={(e) => e.stopPropagation()}>
                   <LaunchKindItems
                     kinds={kinds}
+                    usedUp={usedUp}
                     onPick={(k, split) => {
                       setShowLaunch(false);
                       quick(k, split);

@@ -284,6 +284,27 @@ describe("the overview grouped by lane", () => {
     expect(useWorkItemModal.getState().detail?.reference).toBe(false);
   });
 
+  // The panel starts a GitLab or Gitea / Forgejo item only in a working copy of its own repository, so
+  // the card promises a start only with one.
+  it("offers a forge's To do card a start only with a working copy of its repository", async () => {
+    const page = "https://gitlab.com/grp/web/-/issues/1";
+    const items = [row("gitlab.com/grp/web#1", { provider: "gitlab", url: page })];
+    const before = useReposStore.getState().repos;
+    const other = { name: "web", forge: { kind: "gitlab", base: "https://git.example", repo: "grp/web" } };
+    try {
+      useReposStore.setState({ repos: [other] });
+      await render([], items);
+      expect(cards()).toHaveLength(1);
+      expect(button(t("ovw.board.start"))).toBeUndefined();
+      expect(host.querySelector<HTMLAnchorElement>(".ovw-wext")?.href).toBe(page);
+      await act(async () => useReposStore.setState({ repos: [other, { name: "site", forge: { kind: "gitlab", base: "https://gitlab.com", repo: "grp/web" } }] }));
+      await click(button(t("ovw.board.start"))!);
+      expect(useWorkItemModal.getState().detail?.item.key).toBe("gitlab.com/grp/web#1");
+    } finally {
+      useReposStore.setState({ repos: before });
+    }
+  });
+
   it("shows no time when no fact has one", async () => {
     await render([sess("a", [link("o/r#1")])], []);
     expect(cards()).toHaveLength(1);
@@ -497,5 +518,22 @@ describe("a large lane view", () => {
     expect(host.textContent).toContain(t("ovw.board.empty_in_project", { project: "o/gone" }));
     await choose("");
     expect(drawn()).toHaveLength(1);
+  });
+});
+
+// #6297: a forge's key names its server by host only. The host's connection was replaced, and the
+// new server has an item of the same number.
+describe("a card of another server's forge item", () => {
+  const KEY = "git.example/acme/web#7";
+  const page = (base: string) => `https://git.example${base}/acme/web/-/issues/7`;
+
+  it("opens and links its own page, not the current server's", async () => {
+    const old = sess("s1", [link(KEY, { provider: "gitlab", url: page("/old"), title: "old item" })]);
+    await render([old], [row(KEY, { provider: "gitlab", url: page("/new"), title: "new item", repo: "git.example/acme/web" })]);
+    const card = cards().find((c) => c.textContent?.includes("session s1"))!;
+    expect(cards()).toHaveLength(2);
+    expect(card.querySelector<HTMLAnchorElement>(".ovw-head a")!.href).toBe(page("/old"));
+    await click(card.querySelector(".ovw-wtitle")!);
+    expect(useWorkItemModal.getState().detail).toMatchObject({ reference: true, item: { url: page("/old") } });
   });
 });

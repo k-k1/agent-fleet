@@ -423,6 +423,42 @@ func squashSpace(s string) string {
 	}, s)
 }
 
+// sourceConfirmWindow bounds confirmSourceSubmit; a variable so tests shorten it. It is the same
+// wait as claudeSubmitWindow, which the callers' timeouts already allow for.
+var sourceConfirmWindow = 8 * time.Second
+
+// confirmSourceSubmit verifies a confirm send for a kind that can look for this prompt in its own
+// source (agents.LiveStateTraits.PromptSeen: opencode Terminal). confirmed is true when the source
+// holds the prompt, and when there is nothing to check: a kind without it, or a send that left no
+// prompt to look for (a slash command, claude's observed submit). confirmed=false with a nil error
+// means the source cannot say: not a lost delivery, and not a confirmed one either. The error means
+// "not seen yet", no more: it writes no state, since the input may still land, and the list poll
+// flags the record after InputWindow (reconcileInputDelivery). Nothing is retyped.
+func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) (confirmed bool, err error) {
+	seenBy := liveStateTraits(m.Kind).PromptSeen
+	if seenBy == nil || sent.prompt == "" {
+		return true, nil
+	}
+	deadline := time.Now().Add(sourceConfirmWindow)
+	for {
+		seen, known := seenBy(m, sent.at, sent.prompt)
+		if seen {
+			return true, nil
+		}
+		if !time.Now().Before(deadline) {
+			if !known {
+				return false, nil
+			}
+			return false, fmt.Errorf("the prompt has not reached the conversation after %s; check the terminal before sending again", sourceConfirmWindow)
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil // the caller gave up; the list poll still judges it
+		case <-time.After(deliveryPoll):
+		}
+	}
+}
+
 const (
 	// A cursor Terminal send is watched for cursorSubmitPolls reads, cursorSubmitPoll apart,
 	// after its Enter. cursor takes a prompt it will refuse for about a second (the composer

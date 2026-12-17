@@ -19,8 +19,11 @@ type forgeStub struct {
 	codes  map[string]int
 	status int  // non-zero: every call answers this
 	budget *int // non-nil: calls past this many answer 429
-	asked  []string
-	auth   []string
+	// onAsk runs, with the stub's lock held, after a call to its path was recorded and before it is
+	// answered: it may change routes, as a PR that changes between two reads.
+	onAsk map[string]func()
+	asked []string
+	auth  []string
 }
 
 func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +34,9 @@ func (f *forgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p += "?" + r.URL.RawQuery
 	}
 	f.asked = append(f.asked, p)
+	if h := f.onAsk[p]; h != nil {
+		h()
+	}
 	f.auth = append(f.auth, r.Header.Get("PRIVATE-TOKEN")+r.Header.Get("Authorization"))
 	if f.status != 0 {
 		w.WriteHeader(f.status)
@@ -85,6 +91,7 @@ func newForgeCache(t *testing.T, kind string, stub *forgeStub) *Cache {
 		Authorize: func(r *http.Request) { r.Header.Set("PRIVATE-TOKEN", "pat") }}
 	c := NewForge("forge.example:8443", func() (ForgeSite, error) { return site, nil })
 	c.Async = func(f func()) { f() }
+	c.keepFront = func() bool { return false } // the random choice, fixed: yield
 	return c
 }
 
@@ -199,6 +206,31 @@ func TestForgeGitLabHeadPipelineIsTheVerdict(t *testing.T) {
 	}
 	if stub.count("/statuses") != 0 {
 		t.Fatalf("read commit statuses, which mix every pipeline of the commit: %v", stub.asked)
+	}
+}
+
+// A blocking job that failed while others still run reads as failing early, naming it; one
+// allowed to fail does not.
+func TestForgeGitLabFailedJobInARunningPipeline(t *testing.T) {
+	stub := &forgeStub{routes: map[string]string{
+		glBase + "/merge_requests/5": `{"id":905,"iid":5,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc1",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":61,"status":"running"}}`,
+		glBase + "/pipelines/61/jobs?per_page=100&page=1": `[{"name":"unit","status":"failed","web_url":"https://gitlab.example/j/1"},{"name":"e2e","status":"running"}]`,
+		glBase + "/merge_requests/6": `{"id":906,"iid":6,"project_id":1,"source_project_id":1,"state":"opened","sha":"abc2",
+			"detailed_merge_status":"mergeable","head_pipeline":{"id":62,"status":"running"}}`,
+		glBase + "/pipelines/62/jobs?per_page=100&page=1": `[{"name":"lint","status":"failed","allow_failure":true},{"name":"e2e","status":"running"}]`,
+	}}
+	c := newForgeCache(t, "gitlab", stub)
+	k := func(n int) Key { return Key{Repo: "grp/sub/proj", Number: n} }
+	got, err := c.Fetch(t.Context(), []Key{k(5), k(6)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got[k(5)]; p == nil || p.Checks != "failure" || !p.ChecksPending || len(p.FailingChecks) != 1 || p.FailingChecks[0].Name != "unit" {
+		t.Fatalf("5 = %+v, want failing early with unit named", p)
+	}
+	if p := got[k(6)]; p == nil || p.Checks != "pending" || !p.ChecksPending || len(p.FailingChecks) != 0 {
+		t.Fatalf("6 = %+v, want running with no failure", p)
 	}
 }
 
@@ -505,6 +537,24 @@ const gtBase = "/sub/api/v1/repos/own/demo"
 
 func gtList(page string) string { return gtBase + "/pulls?limit=50&page=" + page + "&state=all" }
 
+// Before Gitea 1.22 a draft is only a title with a WIP prefix, which Gitea matches without case.
+func TestGiteaDraftReadsThePreviousTitlePrefixesWithoutCase(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		field *bool
+		title string
+		want  bool
+	}{
+		{nil, "WIP: fix", true}, {nil, "wip: fix", true}, {nil, " [Wip] fix", true},
+		{nil, "fix wip:", false}, {nil, "wipe the cache", false},
+		{&no, "wip: fix", false}, {&yes, "fix", true},
+	} {
+		if got := (&gtPull{Draft: c.field, Title: c.title}).draft(); got != c.want {
+			t.Errorf("draft(%v, %q) = %v, want %v", c.field, c.title, got, c.want)
+		}
+	}
+}
+
 func TestForgeGiteaBranches(t *testing.T) {
 	// Newest first, the list's default order.
 	list := `[
@@ -669,8 +719,8 @@ func TestForgeGiteaReviewsAcrossPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := got[k]; p == nil || p.ReviewDecision != "REVIEW_REQUIRED" {
-		t.Fatalf("pr = %+v, want no approval on a page left unread", p)
+	if p := got[k]; p == nil || p.ReviewDecision != "REVIEW_REQUIRED" || !p.ReviewUnread {
+		t.Fatalf("pr = %+v, want no approval, and the reviews marked unread, on a page left unread", p)
 	}
 	// A server paging one review at a time leaves another's pending review out of the body: the
 	// first page is empty, and the request for changes behind it still counts.

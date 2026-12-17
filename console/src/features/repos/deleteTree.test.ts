@@ -160,6 +160,31 @@ describe("作業コピーの判定", () => {
     expect(planTree(node(repo("app", { worktree: false, parent: undefined, integration: undefined })), [])[0].grade).toBe("safe");
   });
 
+  // A failed `git status` or `svn status` leaves dirty and ahead unset, exactly like a clean
+  // copy. Every other piece of evidence here says "safe", and none of it may outrank the
+  // failed read.
+  it("a copy whose status could not be read is review and unticked, a clean one stays safe", () => {
+    const worktree = { pushed: true, integration: { relation: "contained" as const, targetUnique: 1, worktreeUnique: 0 } };
+    const base = { worktree: false, parent: undefined, integration: undefined };
+    const svn = { ...base, vcs: "svn" as const, branch: undefined };
+    for (const over of [worktree, base, svn]) {
+      const [unread] = planTree(node(repo("app@a", { ...over, statusOk: false })), []);
+      expect([unread.grade, unread.whyKey]).toEqual(["review", "rp.del.why_status_unread"]);
+      expect([...defaultSelection([unread])]).toEqual([]);
+      // Unforced: the Agent still reads the status before it removes a worktree.
+      expect(unread.force).toBe(false);
+      const [clean] = planTree(node(repo("app@a", { ...over, statusOk: true })), []);
+      expect(clean.grade).toBe("safe");
+      expect([...defaultSelection([clean])]).toEqual(["app@a"]);
+    }
+  });
+
+  it("stopping the sessions does not tick a copy whose status could not be read", () => {
+    const plans = planTree(node(repo("app@a", { statusOk: false })), [sess("s1", "app@a", { alive: true })]);
+    expect(plans[0].stoppedGrade).toBe("review");
+    expect(stopUnblocks(plans)).toEqual([]);
+  });
+
   it("既定でチェックが入るのは安全な行だけ", () => {
     const plans = planTree(node(repo("app@a", { dirty: true }), [node(repo("app@b"))]), []);
     expect([...defaultSelection(plans)]).toEqual(["app@b"]);

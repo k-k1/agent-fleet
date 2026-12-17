@@ -36,7 +36,13 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   **The agent's own conversation id is stored separately.**
 - **The name is allocated by the server** (`allocSessionName`); a name in the create
   request is ignored. A caller that must not create twice sends an `idempotency_key`
-  and can look it up with `GET /sessions-idempotency/{key}`.
+  and can look it up with `GET /sessions-idempotency/{key}`. When a message
+  queue's create took its durable key and was then refused because of its recipe (400
+  `bad_model`, `model_hidden`, `bad_route`, `route_unsupported`, `route_model_mismatch`), the key
+  keeps that answer, and the 404 `not_created` of the lookup and of `POST .../abandon` carries it
+  as `refused` (`status`, `code`, `message`, and the `kind`, `model`, `effort` and `route` the
+  request named). Any other refused key answers without it: one refused for another reason, one
+  whose recipe is past 4 KiB or whose answer is past 1 MiB, or one an older Agent recorded.
 
 ### Metadata and the list
 
@@ -57,6 +63,9 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   - The TTL is the user's setting (`sessionStoppedArchiveDays`, which can be "never"),
     else `AF_SESSION_STOPPED_TTL`, else 7 days (`session.StoppedTTL`).
   - Locked sessions are exempt.
+  - A session whose usage-limit resume is still booked waits (`archiveExpiredStopped`): the list
+    that finds the TTL up may be the Control Plane's, made to deliver that resume. Once the
+    booking is gone, or 24 hours past its instant, the next list archives a session still stopped.
   - The sweep runs inside the list handler; there is no timer.
 - **A session can carry a spend budget** (`Meta.SpendCapUSD`, #1054). The report reconciler's tick
   prices each live capped session's transcript (`usage_spend.go`, cached 10 s), arms

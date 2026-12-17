@@ -21,7 +21,7 @@
   gap: 8px;
   padding: 6px 10px;
   font-family: var(--viewer-font, var(--mono));
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
 }
 .mt-bash-prompt {
@@ -48,7 +48,7 @@ button.mt-bash-toggle {
   background: none;
   color: inherit;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
   opacity: 0.65;
   transition: opacity 0.12s, background 0.12s;
@@ -63,7 +63,7 @@ button.mt-bash-toggle:hover {
   max-height: 320px;
   overflow: auto;
   font-family: var(--viewer-font, var(--mono));
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -84,12 +84,12 @@ button.mt-bash-toggle:hover {
   border: 1px solid color-mix(in srgb, var(--chat-accent) 35%, var(--border));
   border-radius: 999px;
   background: color-mix(in srgb, var(--chat-accent) 8%, var(--bg));
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   max-width: 100%;
 }
 .mt-cmd .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
   align-self: center;
   color: color-mix(in srgb, var(--chat-accent) 75%, var(--fg));
 }

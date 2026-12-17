@@ -39,12 +39,12 @@ func TestScheduleDeliveryFieldsRoundTrip(t *testing.T) {
 	}
 
 	// A patch replaces the list; omitting it leaves it alone.
-	rec = doJSON(api.update, mv, "PATCH", `{"deliver_to":["discord","operator"],"silent":false}`, dto.ID)
+	rec = consolePatch(api, mv, `{"deliver_to":["discord","operator"],"silent":false}`, dto.ID)
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if rec.Code != http.StatusOK || !reflect.DeepEqual(dto.DeliverTo, []string{"operator", "discord"}) || dto.Silent {
 		t.Fatalf("patch: code=%d deliver_to=%v silent=%v", rec.Code, dto.DeliverTo, dto.Silent)
 	}
-	rec = doJSON(api.update, mv, "PATCH", `{"spec_label":"morning"}`, dto.ID)
+	rec = consolePatch(api, mv, `{"spec_label":"morning"}`, dto.ID)
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if !reflect.DeepEqual(dto.DeliverTo, []string{"operator", "discord"}) {
 		t.Fatalf("an unrelated patch changed deliver_to: %v", dto.DeliverTo)
@@ -59,7 +59,7 @@ func TestScheduleDeliveryFieldsRoundTrip(t *testing.T) {
 			t.Errorf("%s: code=%d, want 400", name, rec.Code)
 		}
 	}
-	if rec := doJSON(api.update, mv, "PATCH", `{"deliver_to":["email"]}`, dto.ID); rec.Code != http.StatusBadRequest {
+	if rec := consolePatch(api, mv, `{"deliver_to":["email"]}`, dto.ID); rec.Code != http.StatusBadRequest {
 		t.Errorf("patching an unknown target: code=%d, want 400", rec.Code)
 	}
 }

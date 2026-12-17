@@ -8,6 +8,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -153,7 +154,8 @@ func memoPickBatch(in memoPickInput) memoPickResult {
 			continue
 		}
 		rc := memorecipe.Effective(q, m)
-		if len(res.Batch) > 0 && rc != batchRecipe {
+		forge := memoref.IsForge(m.RefProvider)
+		if len(res.Batch) > 0 && (rc != batchRecipe || forge) {
 			continue
 		}
 		if why := memoDeliveryItemProblem(m); why != "" {
@@ -170,6 +172,11 @@ func memoPickBatch(in memoPickInput) memoPickResult {
 			batchRecipe, startedByMark = rc, markedPass
 		}
 		res.Batch = append(res.Batch, m)
+		// A forge item needs a work-item link and an origin check. Run it on its own so a
+		// directory mismatch cannot hold an unrelated message from the same batch.
+		if forge {
+			break
+		}
 	}
 	return res
 }

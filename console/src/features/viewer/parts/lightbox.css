@@ -51,7 +51,7 @@
   min-width: 30px;
   height: 30px;
   padding: 0 6px;
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--fg);
   background: var(--bar);
   border: 1px solid var(--border);
@@ -75,7 +75,7 @@
 .mirror-lightbox-pos {
   min-width: 52px;
   padding: 0 2px;
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--fg);
   text-align: center;
   opacity: 0.85;
@@ -111,7 +111,7 @@
 .mirror-lightbox-actions button {
   min-height: 40px;
   padding: 0 14px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--fg);
   background: var(--bar);
   border: 1px solid var(--border);
@@ -154,7 +154,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .imgprops-msg {
@@ -174,7 +174,7 @@
 
 .imgprops-madeby-label {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 
@@ -201,7 +201,7 @@
 }
 
 .imgprops-src {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-bottom: 4px;
 }
@@ -222,7 +222,7 @@
 
 .imgprops-row dt {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .imgprops-row dd {
@@ -275,7 +275,7 @@
   cursor: grab;
 }
 .imgview.imgview--muted {
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
   color: var(--muted);
 }
 .imgview-img {
@@ -311,7 +311,7 @@
   right: 10px;
   bottom: 10px;
   padding: 2px 8px;
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--fg);
   background: var(--bar);
   border: 1px solid var(--border);

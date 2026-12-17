@@ -6,16 +6,23 @@ import { t } from "../../lib/i18n/index.ts";
 import {
   branchForItem,
   checksText,
+  keepHeldChecks,
   canComment,
+  querySaveOutcome,
+  reportSessions,
   canReadLive,
   detailStateLabel,
   checksTone,
   dedupeWorkItems,
+  forgeMergeAnswer,
   matchWorkItem,
   mergeGate,
   checksPending,
   mergePending,
   promptForItem,
+  launchRepoFor,
+  reviewBranchForItem,
+  startedOnServer,
   readMergeResult,
   readWorkItemDetail,
   readWorkItems,
@@ -100,9 +107,69 @@ describe("readWorkItems", () => {
 describe("checksText", () => {
   it("keeps the counts in the line, and says nothing for no checks", () => {
     expect(checksText({ state: "failure", total: 40, failed: 3, pending: 0 })).toBe(t("wi.detail_checks_failed", { failed: 3, total: 40 }));
+    expect(checksText({ state: "failure", total: 23, failed: 1, pending: 3 })).toBe(t("wi.detail_checks_failed_running", { failed: 1, total: 23, pending: 3 }));
     expect(checksText({ state: "pending", total: 5, failed: 0, pending: 2 })).toBe(t("wi.detail_checks_pending", { pending: 2, total: 5 }));
     expect(checksText({ state: "success", total: 7, failed: 0, pending: 0 })).toBe(t("wi.detail_checks_ok", { total: 7 }));
     expect(checksText({ state: "", total: 0, failed: 0, pending: 0 })).toBe("");
+  });
+
+  // #6460: workflows held for approval are part of `pending`, and nothing is running them.
+  it("words workflows held for approval apart from running ones", () => {
+    const vars = { failed: 1, total: 6, awaiting: 3, pending: 2 };
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval", { ...vars, pending: 0 }));
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval_pending", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval_pending", vars));
+  });
+
+  it("keeps the approval count through the read, and drops a zero or malformed one", () => {
+    const read = (awaitingApproval: unknown) =>
+      readWorkItems({ items: [{ id: "1", checks: { state: "pending", total: 3, failed: 0, pending: 3, awaitingApproval } }], queries: [] }).payload!.items[0].checks;
+    expect(read(3).awaitingApproval).toBe(3);
+    expect(read(0)).not.toHaveProperty("awaitingApproval");
+    expect(read("3")).not.toHaveProperty("awaitingApproval");
+  });
+});
+
+// #6460: a re-read with one source missing must not replace a line that has held workflows.
+describe("keepHeldChecks", () => {
+  const detail = (over: Record<string, unknown>) =>
+    readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
+  const held = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
+  const heldOnly = detail({ checks: { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 } });
+  const passed = { state: "success", total: 1, failed: 0, pending: 0 };
+  const red = { state: "failure", total: 1, failed: 1, pending: 0 };
+
+  it("keeps the earlier line whole over a partial answer of the same head, however many follow", () => {
+    const got = keepHeldChecks(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
+    expect(got.checks).toEqual(held.checks);
+    expect(got.checksKept).toBe(true);
+    expect(got.title).toBe("renamed");
+    expect(checksPending(got)).toBe(true);
+    // A partial answer that saw a red counts as read; the held workflows are still missing from it.
+    const again = keepHeldChecks(got, detail({ checks: red, checksRead: true, checksPartial: true }));
+    expect(again.checks).toEqual(held.checks);
+    expect(checksPending(again)).toBe(true);
+  });
+
+  it("shows a red only the partial answer saw, and keeps reading", () => {
+    const got = keepHeldChecks(heldOnly, detail({ checks: red, checksPartial: true }));
+    expect(got.checks).toEqual(red);
+    expect(checksPending(got)).toBe(true);
+    expect(keepHeldChecks(got, detail({ checks: passed, checksPartial: true })).checks).toEqual(red);
+  });
+
+  it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
+    for (const over of [{ checksRead: true }, {}, { checksPartial: true, headSha: "b" }, { checksPartial: true, state: "done" }, { checksPartial: true, merged: true }]) {
+      const next = detail({ checks: passed, ...over });
+      expect(keepHeldChecks(held, next), JSON.stringify(over)).toBe(next);
+    }
+  });
+
+  it("leaves a pull request without held workflows to its re-reads as before", () => {
+    const plain = detail({ checks: red });
+    const next = detail({ checks: passed, checksPartial: true });
+    expect(keepHeldChecks(plain, next)).toBe(next);
   });
 });
 
@@ -241,6 +308,15 @@ describe("sortWorkItems", () => {
 
 // docs/log/80 §80.20 — regression guard: the same JQL saved twice turned 41 items into 82 rows.
 describe("dedupeWorkItems", () => {
+  // A forge's key names its host only: an open row of the host's previous connection must not hide
+  // the current server's done one.
+  it("keeps two servers' items of one forge key apart", () => {
+    const of = (id: string, base: string, state: string) =>
+      item({ id, queryId: id, provider: "gitlab", key: "git.example/acme/web#7", url: `https://git.example${base}/acme/web/-/issues/7`, state });
+    const rows = [of("old", "/old", "open"), of("new", "/new", "done"), of("again", "/new", "done")];
+    expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["old", "again"]);
+  });
+
   const jira = (over: Partial<WorkItem> = {}) =>
     item({ provider: "jira", kind: "issue", key: "G3M-897", repo: "", ...over });
 
@@ -277,6 +353,12 @@ describe("dedupeWorkItems", () => {
     expect(dedupeWorkItems(rows).map((r) => r.id)).toEqual(["a", "b"]);
   });
 
+  it("folds a row cached with the server's host in its older spelling", () => {
+    const forge = (id: string, port: string) =>
+      item({ id, provider: "gitea", key: `git.example:${port}/o/r#5`, url: `https://git.example:${port}/o/r/issues/5`, updatedAt: id });
+    expect(dedupeWorkItems([forge("1", "08443"), forge("2", "8443"), forge("3", "9443")]).map((r) => r.id)).toEqual(["2", "3"]);
+  });
+
   it("does not mutate the input array", () => {
     const rows = [jira({ id: "a", queryId: "q1" }), jira({ id: "b", queryId: "q2" })];
     dedupeWorkItems(rows);
@@ -302,6 +384,8 @@ describe("shortKey", () => {
     expect(shortKey("acme/web#45")).toBe("#45");
     expect(shortKey("PROJ-123")).toBe("PROJ-123");
     expect(shortKey("#7")).toBe("#7");
+    expect(shortKey("git.example:8443/grp/sub/web#45")).toBe("#45");
+    expect(shortKey("gitlab.com/grp/sub/web!45")).toBe("!45");
   });
 });
 
@@ -458,11 +542,30 @@ describe("repoMapScope", () => {
   });
 });
 
+describe("reportSessions", () => {
+  const live = (name: string, key: string, url?: string) => ({ name, links: [{ provider: "gitea", key, url, role: "working" as const }] });
+  it("leaves out a session linked to the same key on another server", () => {
+    const b = { provider: "gitea", key: "git.example/org/Repo#5", url: "https://git.example/b/org/Repo/pulls/5" };
+    const refs = sessionsOnItem([], [
+      live("a", b.key, "https://git.example/a/org/Repo/issues/5"),
+      live("b", b.key, "https://git.example/b/org/Repo/issues/5"), // linked before the read said it is a pull request
+      live("case", "git.example/org/repo#5", "https://git.example/b/org/repo/issues/5"),
+      live("nopage", b.key),
+    ], b.provider, b.key);
+    expect(refs).toHaveLength(4);
+    expect(reportSessions(refs, b).map((r) => r.sessionName)).toEqual(["b", "case"]);
+    expect(reportSessions(refs, { ...b, url: "" })).toEqual([]);
+    expect(reportSessions(refs, { provider: "github", key: "o/r#5", url: "" })).toBe(refs);
+  });
+});
+
 describe("canComment", () => {
   it("offers no report button for a provider that cannot post (it would always be refused)", () => {
     expect(canComment(item())).toBe(true);
     expect(canComment(item({ provider: "jira", key: "PROJ-1" }))).toBe(true);
     expect(canComment(item({ provider: "bitbucket" }))).toBe(false);
+    expect(canComment(item({ provider: "gitlab", key: "gitlab.com/g/p#1" }))).toBe(false);
+    expect(canComment(item({ provider: "gitea", key: "gitea.example/o/r#1" }))).toBe(false);
   });
 
   it("follows the Agent's canComment flag for Bitbucket, and only a literal true opens it", () => {
@@ -713,10 +816,17 @@ describe("live read helpers", () => {
     expect(canReadLive({ kind: "pr", provider: "bitbucket" })).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "github" })).toBe(false);
     expect(canReadLive({ kind: "pr", provider: "jira" })).toBe(false);
+    // A cached forge item of either kind: only the live read says whose server it is on.
+    for (const provider of ["gitlab", "gitea"]) {
+      expect(canReadLive({ kind: "pr", provider })).toBe(true);
+      expect(canReadLive({ kind: "issue", provider })).toBe(true);
+    }
     // A stand-in is read live on every provider (#1697 GitHub, #1661 Jira and Bitbucket)...
     expect(canReadLive({ kind: "issue", provider: "github" }, true)).toBe(true);
     expect(canReadLive({ kind: "issue", provider: "jira" }, true)).toBe(true);
     expect(canReadLive({ kind: "pr", provider: "bitbucket" }, true)).toBe(true);
+    expect(canReadLive({ kind: "issue", provider: "gitlab" }, true)).toBe(true);
+    expect(canReadLive({ kind: "issue", provider: "gitea" }, true)).toBe(true);
     // ...but not one the Agent has no read for.
     expect(canReadLive({ kind: "issue", provider: "linear" }, true)).toBe(false);
   });
@@ -755,6 +865,11 @@ describe("detailStateLabel (#1697)", () => {
     const a = detailStateLabel({ ...base, kind: "issue", stateReason: "completed" });
     const b = detailStateLabel({ ...base, kind: "issue", stateReason: "not_planned" });
     expect(a).not.toBe(b);
+  });
+  it("calls a finished forge issue closed: neither forge records why", () => {
+    for (const provider of ["gitlab", "gitea"]) {
+      expect(detailStateLabel({ ...base, kind: "issue", provider })).toBe(detailStateLabel(base));
+    }
   });
   it("does not call a finished Jira issue completed: Jira has no close reason", () => {
     const jira = detailStateLabel({ ...base, kind: "issue", provider: "jira" });
@@ -842,6 +957,7 @@ describe("mergeGate", () => {
     const checks = (state: string, failed = 0, pending = 0) => ({ state, total: 39, failed, pending });
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("failure", 1, 2) })).whyKey).toBe("wi.merge_why_unstable");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("pending", 0, 1) })).whyKey).toBe("wi.merge_why_pending");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: { ...checks("pending", 0, 3), awaitingApproval: 3 } })).whyKey).toBe("wi.merge_why_approval");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("success") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable" })).whyKey).toBe("wi.merge_why_other");
@@ -864,6 +980,15 @@ describe("mergeGate", () => {
     expect(mergeGate(pr({ provider: "bitbucket", mergeMethods: ["merge_commit"] })).enabled).toBe(true);
     expect(mergeGate(pr({ provider: "bitbucket", mergeMethods: ["merge_commit"], canMerge: false })).show).toBe(false);
     expect(mergeGate(pr({ provider: "bitbucket", mergeMethods: ["merge_commit"], mergeableState: "dirty" })).whyKey).toBe("wi.merge_why_dirty");
+  });
+
+  it.each(["gitlab", "gitea"])("offers Merge on a %s request on the same terms as GitHub", (provider) => {
+    expect(mergeGate(pr({ provider, mergeMethods: ["fast_forward"] })).enabled).toBe(true);
+    expect(mergeGate(pr({ provider, canMerge: false })).show).toBe(false);
+    expect(mergeGate(pr({ provider, mergeableState: "not_mergeable" })).whyKey).toBe("wi.merge_why_other");
+    expect(mergeGate(pr({ provider, mergeableState: "unstable", checks: { state: "failure", total: 1, failed: 1, pending: 0 } })).whyKey).toBe(
+      "wi.merge_why_unstable",
+    );
   });
 
   it("draws nothing without the Agent's word, a head SHA or an allowed method", () => {
@@ -901,8 +1026,16 @@ describe("mergePending", () => {
     expect(mergePending(pr({ mergeable: "clean", mergeableState: "blocked" }))).toBe(false);
   });
 
+  it("holds for GitLab only while its state says it is checking", () => {
+    expect(mergePending(pr({ provider: "gitlab" }))).toBe(true);
+    // Not approved: `mergeable` stays unknown, and reading again would not change it.
+    expect(mergePending(pr({ provider: "gitlab", mergeableState: "blocked" }))).toBe(false);
+    expect(mergePending(pr({ provider: "gitlab", mergeableState: "" }))).toBe(false);
+  });
+
   it("never polls for Bitbucket, an issue, a draft or a finished pull request", () => {
     expect(mergePending(null)).toBe(false);
+    expect(mergePending(pr({ provider: "gitea" }))).toBe(false);
     expect(mergePending(pr({ provider: "bitbucket" }))).toBe(false);
     expect(mergePending(pr({ kind: "issue" }))).toBe(false);
     expect(mergePending(pr({ draft: true }))).toBe(false);
@@ -938,10 +1071,15 @@ describe("checksPending", () => {
       ...over,
     }).detail;
 
-  it("holds while the checks run, for GitHub and Bitbucket", () => {
+  it("holds while the checks run, whatever the tracker", () => {
     expect(checksPending(pr())).toBe(true);
-    expect(checksPending(pr({ provider: "bitbucket" }))).toBe(true);
+    for (const provider of ["bitbucket", "gitlab", "gitea"]) expect(checksPending(pr({ provider })), provider).toBe(true);
+    expect(checksPending(pr({ provider: "jira" }))).toBe(false);
     expect(checksPending(pr({ draft: true }))).toBe(true);
+  });
+
+  it("holds after a failure while other checks still run", () => {
+    expect(checksPending(pr({ checks: { state: "failure", total: 23, failed: 1, pending: 3 } }))).toBe(true);
   });
 
   it("stops once they settle", () => {
@@ -989,5 +1127,130 @@ describe("launchKind (#5062)", () => {
     // A GitHub stand-in says "issue" before anything was read.
     expect(launchKind("issue", true)).toBe("");
     expect(launchKind("", false)).toBe("");
+  });
+});
+
+describe("stateBadge for a forge issue", () => {
+  it("draws a closed forge issue neutral: neither forge records why it closed", () => {
+    for (const provider of ["gitlab", "gitea"]) {
+      const d = { kind: "issue", state: "done", merged: false, draft: false, stateReason: "", provider };
+      expect(stateBadge({ kind: "issue", state: "done", provider }, d)).toEqual({ tone: "grey", icon: "issue-closed" });
+    }
+  });
+});
+
+describe("forgeMergeAnswer", () => {
+  const err = (code: string) => ({ error: { code, message: "m" } });
+  const codeOf = (status: number, res: unknown) => readMergeResult(forgeMergeAnswer(status, res)).code;
+  it("passes on what the Agent or the Control Plane said", () => {
+    expect(readMergeResult(forgeMergeAnswer(200, { merged: true, sha: "" })).ok).toBe(true);
+    for (const [status, code] of [
+      [202, "merge_pending"], [409, "head_changed"], [409, "workspace_stopped"], [400, "bad_request"], [502, "provider_error"], [500, "store_failed"],
+    ] as const) {
+      expect(codeOf(status, err(code)), code).toBe(code);
+    }
+  });
+
+  it("is unknown when something on the way answered instead, or the answer broke off", () => {
+    for (const [status, res] of [
+      [502, err("merge_unknown")], [502, err("agent_unreachable")], [504, { error: "gateway timeout" }], [503, null],
+      [200, null], [200, {}], [200, "ok"], [502, { merged: true }],
+      [409, { merged: true }], [409, err("merge_pending")],
+    ] as const) {
+      expect(codeOf(status, res), `${status} ${JSON.stringify(res)}`).toBe("merge_unknown");
+    }
+  });
+});
+
+describe("querySaveOutcome", () => {
+  const row = { id: "q1", provider: "gitlab", query: "gitlab.com issues" };
+  it.each([
+    [200, row, "saved"],
+    [409, { error: { code: "too_many_queries" } }, "refused"],
+    [400, "bad request", "refused"],
+    [500, { error: { code: "internal" } }, "unknown"],
+    [504, "gateway timeout", "unknown"],
+    [504, { id: "req-1" }, "unknown"],
+    [504, row, "unknown"],
+    [200, { id: "req-1" }, "unknown"],
+    [200, {}, "unknown"],
+    [200, null, "unknown"],
+  ])("reads %i %j as %s", (status, res, outcome) => {
+    expect(querySaveOutcome(status, res).outcome).toBe(outcome);
+  });
+});
+
+describe("starting from a GitLab or Gitea / Forgejo item (#6351)", () => {
+  const gl = (over: Partial<WorkItem> = {}) =>
+    item({ provider: "gitlab", key: "git.example/g/web#5", url: "https://git.example/g/web/-/issues/5", repo: "git.example/g/web", ...over });
+  const mr = gl({ kind: "pr", key: "git.example/g/web!12", url: "https://git.example/g/web/-/merge_requests/12" });
+  const tea = gl({ provider: "gitea", key: "git.example/o/web#7", url: "https://git.example/o/web/issues/7" });
+
+  it("names the CLI that reads the item", () => {
+    expect(promptForItem(gl())).toContain("`glab issue view --comments 5 -R https://git.example/g/web`");
+    expect(promptForItem(mr)).toContain("`glab mr view --comments 12 -R https://git.example/g/web`");
+    expect(promptForItem(mr)).toContain("`glab mr diff 12 -R https://git.example/g/web`");
+    // The project is named under the server's base path, and left out when no page names the server.
+    const sub = gl({ key: "git.example/g/s/web#5", url: "https://git.example/gitlab/g/s/web/-/issues/5" });
+    expect(promptForItem(sub)).toContain("`glab issue view --comments 5 -R https://git.example/gitlab/g/s/web`");
+    expect(promptForItem(gl({ url: "" }))).toContain("`glab issue view --comments 5`");
+    const odd = gl({ url: "https://git.example/r&d('x)/g/web/-/issues/5" });
+    expect(promptForItem(odd)).toContain(String.raw`--comments 5 -R 'https://git.example/r&d('\''x)/g/web'`);
+    const v6 = gl({ key: "[2001:db8::1]:8443/g/web#5", url: "https://[2001:db8::1]:8443/g/web/-/issues/5" });
+    expect(promptForItem(v6)).toContain("-R 'https://[2001:db8::1]:8443/g/web'`");
+    expect(promptForItem(mr)).toContain(t("wi.prompt_review_mr"));
+    expect(promptForItem(tea)).toContain("`tea issues --comments --remote origin 7`");
+    expect(promptForItem({ ...tea, kind: "pr" })).toContain("`tea pulls --comments --remote origin 7`");
+  });
+
+  it("says which ref a review of another repository's branch starts at", () => {
+    const p = promptForItem(mr, undefined, "", "refs/merge-requests/12/head");
+    expect(p).toContain(t("wi.prompt_review_head", { ref: "refs/merge-requests/12/head" }));
+    expect(p).not.toContain(t("wi.prompt_review_branch", { branch: "" }));
+  });
+
+  it("names a branch git accepts", () => {
+    expect(branchForItem({ key: mr.key, title: "" })).toBe("feature/mr-12");
+    expect(branchForItem({ key: tea.key, title: "" })).toBe("feature/issue-7");
+    expect(reviewBranchForItem(mr)).toBe("mr-12");
+    expect(reviewBranchForItem(tea)).toBe("pr-7");
+    expect(reviewBranchForItem(tea, ["main", "pr-7", undefined, "pr-7-2"])).toBe("pr-7-3");
+  });
+
+  it("pre-selects only among the working copies of the item's repository", () => {
+    const at = (name: string, base: string) => ({ name, forge: { kind: "gitlab", base, repo: "g/web" } });
+    const elsewhere = at("web", "https://other.example");
+    const own = at("site", "https://git.example");
+    expect(launchRepoFor(gl(), { link: "web", query: "web" }, [elsewhere])).toEqual({ repo: "", source: "" });
+    expect(launchRepoFor(gl(), { link: "web" }, [elsewhere, own])).toEqual({ repo: "site", source: "item" });
+    // Of two clones the member picks, unless a hint names one.
+    const second = at("site2", "https://git.example");
+    expect(launchRepoFor(gl(), {}, [own, second]).repo).toBe("");
+    expect(launchRepoFor(gl(), { query: "site2" }, [own, second])).toEqual({ repo: "site2", source: "query" });
+    // Any other provider is matched by folder name, as ever.
+    expect(launchRepoFor(item({ repo: "g/web" }), {}, [elsewhere]).repo).toBe("web");
+  });
+
+  it("reads the ref of a source branch in another repository", () => {
+    const raw = { provider: "gitlab", key: mr.key, kind: "pr", url: mr.url, headBranch: "main", headRef: "refs/merge-requests/12/head" };
+    expect(readWorkItemDetail(raw).detail?.headRef).toBe("refs/merge-requests/12/head");
+    expect(readWorkItemDetail({ ...raw, headRef: undefined }).detail?.headRef).toBe("");
+  });
+
+  it("keeps the server of a launch the ledger recorded, with no live session to ask", () => {
+    const led = (id: string, itemUrl?: string) => ({ id, provider: "gitea", itemKey: "git.example/o/web#7", sessionName: id, repo: "web", branch: "", createdAt: "", itemUrl });
+    const read = readWorkItems({
+      items: [],
+      queries: [],
+      sessions: [led("a", "https://git.example/team-a/o/web/issues/7"), led("b", "https://git.example/team-b/o/web/pulls/7"), led("old"), led("bad", "https://evil.example/o/web/issues/7")],
+    }).payload!.sessions;
+    expect(read.map((s) => s.server)).toEqual(["https://git.example/team-a", "https://git.example/team-b", undefined, undefined]);
+    const here = { provider: "gitea", key: "git.example/o/web#7", url: "https://git.example/team-a/o/web/issues/7" };
+    const on = sessionsOnItem(read, [], here.provider, here.key);
+    expect(reportSessions(on, here).map((s) => s.sessionName)).toEqual(["a"]);
+    expect(startedOnServer(on, here).map((s) => s.sessionName)).toEqual(["a", "old", "bad"]);
+    // A row that does not say takes its own session's link's word.
+    const live = [{ name: "old", links: [{ provider: "gitea", key: "git.example/o/web#7", role: "started" as const, url: "https://git.example/team-b/o/web/issues/7" }] }];
+    expect(startedOnServer(sessionsOnItem(read, live, here.provider, here.key), here).map((s) => s.sessionName)).toEqual(["a", "bad"]);
   });
 });

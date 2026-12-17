@@ -103,10 +103,20 @@ func agentMemPromoteDefaultKnownCtx(ctx context.Context, repo memorylint.Repo, r
 	return err == nil && strings.TrimSpace(string(out)) == "refs/remotes/"+ref
 }
 
+// agentMemPromoteGitTimeout bounds one git process of the history check. A variable so a test can
+// shorten it.
+var agentMemPromoteGitTimeout = agentMemLintGitTimeout
+
+// agentMemPromoteUnread is the detail of a memory whose history read failed or ran out of time:
+// that is not evidence that it was never published or differs from what was.
+const agentMemPromoteUnread = "the history could not be read"
+
 // agentMemPromoteGit reads the store's history straight from its bare repository. memoryGit is
 // not used: it creates the staging directory it runs in, and this list writes nothing.
-func agentMemPromoteGit(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"--git-dir=" + memoryRepoDir()}, args...)...)
+func agentMemPromoteGit(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentMemPromoteGitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + memoryRepoDir()}, args...)...)
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "GIT_DIR=") && !strings.HasPrefix(e, "GIT_WORK_TREE=") {
 			cmd.Env = append(cmd.Env, e)
@@ -118,16 +128,25 @@ func agentMemPromoteGit(args ...string) ([]byte, error) {
 }
 
 // agentMemPromoteHead is the commit of the store's history, read under agentMemMu so that it
-// matches the files read under the same lock; "" when there is no history.
-func agentMemPromoteHead() string {
-	if _, err := os.Stat(memoryRepoDir()); err != nil {
-		return ""
+// matches the files read under the same lock; "" when there is no history. An error means git
+// could not say which.
+func agentMemPromoteHead(ctx context.Context) (string, error) {
+	switch _, err := os.Stat(memoryRepoDir()); {
+	case errors.Is(err, os.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	out, err := agentMemPromoteGit("rev-parse", "--verify", "--quiet", memoryBranch+"^{commit}")
-	if err != nil {
-		return ""
+	out, err := agentMemPromoteGit(ctx, "rev-parse", "--verify", "--quiet", memoryBranch+"^{commit}")
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		// Exit 1 is --verify's "no such branch".
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
 }
 
 // agentMemPromoteSnap is what the history check of one memory needs, taken under the lock.
@@ -144,7 +163,7 @@ type agentMemPromoteSnap struct {
 // outside AF is not), and whether the change before it agrees with the revision (a revision line
 // broken by hand reads as revision 1; republished by a pin, it would let revision 1's
 // confirmations vouch for a later text).
-func agentMemPromoteHistory(head string, s agentMemPromoteSnap) (at time.Time, miss []memorypromote.Miss) {
+func agentMemPromoteHistory(ctx context.Context, head string, s agentMemPromoteSnap) (at time.Time, miss []memorypromote.Miss) {
 	unpublished := func(detail string) []memorypromote.Miss {
 		return []memorypromote.Miss{{Rule: memorypromote.RuleUnpublished, Detail: detail}}
 	}
@@ -152,10 +171,10 @@ func agentMemPromoteHistory(head string, s agentMemPromoteSnap) (at time.Time, m
 		return time.Time{}, unpublished("no published change")
 	}
 	path := agentMemRepoPrefix + "/" + s.fileRel
-	out, err := agentMemPromoteGit("log", "-n", strconv.Itoa(agentMemPromoteHistoryMax+1), "--no-renames", "--diff-filter=AM",
+	out, err := agentMemPromoteGit(ctx, "log", "-n", strconv.Itoa(agentMemPromoteHistoryMax+1), "--no-renames", "--diff-filter=AM",
 		"--format=%H %cI", head, "--", path)
 	if err != nil {
-		return time.Time{}, unpublished("the history could not be read")
+		return time.Time{}, unpublished(agentMemPromoteUnread)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	commit, stamp, _ := strings.Cut(lines[0], " ")
@@ -163,10 +182,13 @@ func agentMemPromoteHistory(head string, s agentMemPromoteSnap) (at time.Time, m
 		return time.Time{}, unpublished("no published change")
 	}
 	if at, err = time.Parse(time.RFC3339, stamp); err != nil {
-		return time.Time{}, unpublished("the history could not be read")
+		return time.Time{}, unpublished(agentMemPromoteUnread)
 	}
-	blob, err := agentMemPromoteGit("cat-file", "blob", commit+":"+path)
-	if err != nil || !bytes.Equal(blob, s.file) {
+	blob, err := agentMemPromoteGit(ctx, "cat-file", "blob", commit+":"+path)
+	if err != nil {
+		return at, unpublished(agentMemPromoteUnread)
+	}
+	if !bytes.Equal(blob, s.file) {
 		return at, unpublished("the file differs from its last published change")
 	}
 	// Back through every published change that carries the current revision number (a pin or a
@@ -175,9 +197,9 @@ func agentMemPromoteHistory(head string, s agentMemPromoteSnap) (at time.Time, m
 	// revision line after two pins.
 	for _, ln := range lines[1:] {
 		prev, _, _ := strings.Cut(ln, " ")
-		pb, err := agentMemPromoteGit("cat-file", "blob", prev+":"+path)
+		pb, err := agentMemPromoteGit(ctx, "cat-file", "blob", prev+":"+path)
 		if err != nil {
-			return at, unpublished("the history could not be read")
+			return at, unpublished(agentMemPromoteUnread)
 		}
 		pe, ok := agentMemParse(pb)
 		switch {
@@ -194,20 +216,24 @@ func agentMemPromoteHistory(head string, s agentMemPromoteSnap) (at time.Time, m
 }
 
 // agentMemPromoteCandidates lists the candidates of one project. Read-only.
-func agentMemPromoteCandidates(project string, quietDays int, now time.Time) (agentMemPromoteWire, error) {
-	out, _, _, err := agentMemPromoteCandidatesRepo(project, quietDays, now)
+func agentMemPromoteCandidates(ctx context.Context, project string, quietDays int, now time.Time) (agentMemPromoteWire, error) {
+	out, _, _, err := agentMemPromoteCandidatesRepo(ctx, project, quietDays, now)
 	return out, err
 }
 
 // agentMemPromoteCandidatesRepo is agentMemPromoteCandidates that also hands back the repository
 // reader pinned to the commit the anchors were checked on (nil when they were not) and the entries
 // as they were judged, so a proposal is built on the revision and the text its candidate was
-// judged on.
-func agentMemPromoteCandidatesRepo(project string, quietDays int, now time.Time) (agentMemPromoteWire, memorylint.Repo, map[string]agentMemEntry, error) {
+// judged on. Its git processes stop with ctx, and a selection ctx cut short answers ctx's error:
+// a check that was stopped must not read as a memory that failed it.
+func agentMemPromoteCandidatesRepo(ctx context.Context, project string, quietDays int, now time.Time) (agentMemPromoteWire, memorylint.Repo, map[string]agentMemEntry, error) {
 	out := agentMemPromoteWire{MinSessions: memorypromote.DefaultMinSessions, QuietDays: quietDays}
 	// One read of the term list serves the lint run and the check that it was read.
 	terms, termsErr := agentMemLintLoadDocStrict()
-	lint, es, c, repo, err := agentMemLintCollectDoc(agentMemScopeProject, project, nil, &terms)
+	lint, es, c, repo, err := agentMemLintCollectDoc(ctx, agentMemScopeProject, project, nil, &terms)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return out, nil, nil, err
 	}
@@ -224,7 +250,7 @@ func agentMemPromoteCandidatesRepo(project string, quietDays int, now time.Time)
 	case len(out.Skipped) > 0:
 	case repo == nil:
 		out.Skipped = append(out.Skipped, "repository checks: the default branch could not be read")
-	case !agentMemPromoteDefaultKnown(repo, lint.Ref):
+	case !agentMemPromoteDefaultKnownCtx(ctx, repo, lint.Ref):
 		out.Skipped = append(out.Skipped, "anchor checks: origin/HEAD does not name the default branch, so "+lint.Ref+
 			" is only a guess (`git remote set-head origin --auto` sets it)")
 	}
@@ -327,18 +353,26 @@ func agentMemPromoteCandidatesRepo(project string, quietDays int, now time.Time)
 		mems = append(mems, m)
 	}
 	head := ""
+	var headErr error
 	if len(snaps) > 0 {
-		head = agentMemPromoteHead()
+		head, headErr = agentMemPromoteHead(ctx)
 	}
 	agentMemMu.RUnlock()
 
 	for _, s := range snaps {
-		at, miss := agentMemPromoteHistory(head, s)
 		m := &mems[s.idx]
+		if headErr != nil {
+			m.Also = append(m.Also, memorypromote.Miss{Rule: memorypromote.RuleUnpublished, Detail: agentMemPromoteUnread})
+			continue
+		}
+		at, miss := agentMemPromoteHistory(ctx, head, s)
 		m.Also = append(m.Also, miss...)
 		if at.After(m.Updated) {
 			m.Updated = at
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return out, nil, nil, err
 	}
 	out.Result = memorypromote.Select(mems, memorypromote.Options{
 		Now: now, Quiet: time.Duration(quietDays) * 24 * time.Hour, Unverified: unverified,
@@ -418,7 +452,7 @@ func HandleAgentMemoryPromoteCandidates(w http.ResponseWriter, r *http.Request) 
 		}
 		days = n
 	}
-	out, err := agentMemPromoteCandidates(q.Get("project"), days, time.Now())
+	out, err := agentMemPromoteCandidates(r.Context(), q.Get("project"), days, time.Now())
 	if err != nil {
 		agentMemWriteErr(w, err)
 		return

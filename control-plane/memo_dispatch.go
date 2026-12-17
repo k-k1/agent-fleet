@@ -226,14 +226,22 @@ func (r *memoQueueRunner) wakeQueue(ctx context.Context, views map[string]*memoM
 // notSentBackoff is how long a queue waits after deliveries that closed as not sent: the Agent
 // refused, the wake failed or a quota held. It doubles with each one in a row, from five
 // minutes to four hours, so a refusing Agent does not use up the day's fires a minute at a time
-// (ADR 0137 section 6: the queue backs off, it is not a failure).
+// (ADR 0137 section 6: the queue backs off, it is not a failure). A held refusal (closeRefused)
+// neither counts nor ends the run: its messages went to held, and the next ones may well be sent,
+// but a not-sent close beside it still waits. RecentQueueDeliveries leaves held refusals out
+// already; the skip here keeps the rule for any list. The wait runs from the latest close of the
+// run, not the newest delivery's: deliveries sent side by side close in any order.
 func notSentBackoff(ds []store.MemoDelivery) (time.Time, bool) {
-	n := 0
+	n, last := 0, ""
 	for _, d := range ds {
 		if d.State != store.DeliveryClosed || d.Outcome != store.DeliveryNotSent {
 			break
 		}
+		if d.RefusalHeld {
+			continue
+		}
 		n++
+		last = max(last, d.ClosedAt)
 	}
 	if n == 0 {
 		return time.Time{}, false
@@ -242,7 +250,7 @@ func notSentBackoff(ds []store.MemoDelivery) (time.Time, bool) {
 	if wait > 4*time.Hour {
 		wait = 4 * time.Hour
 	}
-	closed, err := time.Parse("2006-01-02T15:04:05.000000Z", ds[0].ClosedAt)
+	closed, err := time.Parse("2006-01-02T15:04:05.000000Z", last)
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -1241,8 +1249,8 @@ const (
 	memoPRSnapshotListPages = 10
 	// memoPRSnapshotEvery is the least time between two reads of one delivery's snapshot.
 	memoPRSnapshotEvery = 10 * time.Minute
-	// memoPRCallWait is the wait for the Agent, above its own 15 s bound on the provider and
-	// within the pass's budget.
+	// memoPRCallWait is the wait for the Agent, within the pass's budget. The Agent bounds its
+	// provider calls by the same time (prSnapshotCallTimeout).
 	memoPRCallWait = 18 * time.Second
 	// memoPRWakeEvery and memoPRWakesPerDay bound the wakes made only to read a snapshot, per
 	// member (provisional, ADR 0137 addendum 2026-11-19).

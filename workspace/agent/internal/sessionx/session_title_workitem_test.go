@@ -149,3 +149,13 @@ func TestTitleSuggestionPathsKeepWorkItemKey(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkItemShortKeyOfAForge(t *testing.T) {
+	for key, want := range map[string]string{
+		"git.example/g/p!12": "!12", "git.example:8443/o/r#7": "#7", "o/r#45": "#45", "PROJ-12": "PROJ-12",
+	} {
+		if got := workItemShortKey(key); got != want {
+			t.Errorf("workItemShortKey(%q) = %q, want %q", key, got, want)
+		}
+	}
+}

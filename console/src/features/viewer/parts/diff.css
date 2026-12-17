@@ -4,7 +4,7 @@
   min-height: 0;
   overflow: auto;
   font-family: var(--viewer-font, var(--mono));
-  font-size: var(--viewer-size, 13px);
+  font-size: var(--viewer-size, var(--fs-13));
   line-height: 1.5;
   background: transparent;
 }
@@ -26,7 +26,7 @@
 }
 .dv-hunk-head {
   padding: 3px 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
@@ -82,14 +82,14 @@
   margin: 0;
   overflow: auto;
   padding: 8px 12px;
-  font: 12px/1.45 var(--mono);
+  font: var(--fs-12)/1.45 var(--mono);
   white-space: pre;
 }
 /* Large-file plain mode: no grid, no highlight — just a scrollable pre. */
 .filebody.fb-plain {
   color: var(--hl-fg);
   font-family: var(--viewer-font, var(--mono));
-  font-size: var(--viewer-size, 12px);
+  font-size: var(--viewer-size, var(--fs-12));
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;

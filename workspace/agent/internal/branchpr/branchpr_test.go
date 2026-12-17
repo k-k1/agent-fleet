@@ -762,7 +762,7 @@ func TestFetchSinceCountsFromTheCallNotTheAnswer(t *testing.T) {
 	k := Key{Repo: "o/r", Branch: "a"}
 	var closed time.Time
 	calls := 0
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		calls++
 		if calls == 1 {
 			time.Sleep(2 * time.Millisecond)
@@ -785,7 +785,7 @@ func TestFetchSinceAsksTheBranchItselfAgain(t *testing.T) {
 	c := newTestCache("http://unused", "tok")
 	branch, old := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 10}
 	calls := 0
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		calls++
 		out := map[Key]*PR{}
 		for _, k := range keys {
@@ -816,7 +816,7 @@ func TestStoredAnswerCarriesWhenItsCallWasSent(t *testing.T) {
 	c := newTestCache("http://unused", "tok")
 	branch, num := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 3}
 	var sentAfter, answeredBefore time.Time
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		time.Sleep(2 * time.Millisecond)
 		answeredBefore = time.Now()
 		pr := &PR{Number: 3, State: "open"}
@@ -848,7 +848,7 @@ func TestAnOlderAnswerArrivingLateDoesNotReplaceANewerOne(t *testing.T) {
 	branch, num := Key{Repo: "o/r", Branch: "a"}, Key{Repo: "o/r", Number: 3}
 	inA, releaseA, doneA := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		out := map[Key]*PR{}
 		if calls.Add(1) == 2 { // A: the background refresh, read while CI re-ran
 			close(inA)
@@ -887,7 +887,7 @@ func TestAnOlderAnswerArrivingLateDoesNotReplaceANewerOne(t *testing.T) {
 // outOfOrderFetch answers a call that names slow after release is closed (signalling in once it
 // is inside), and any other call at once; answer gives each key's PR.
 func outOfOrderFetch(c *Cache, slow Key, in, release chan struct{}, answer func(k Key, slow bool) *PR) {
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		isSlow := len(keys) == 1 && keys[0] == slow
 		if isSlow {
 			close(in)
@@ -993,7 +993,7 @@ func TestABranchsOlderReadArrivingLateDoesNotRenameItsPR(t *testing.T) {
 	c.mu.Unlock()
 	in, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	c.fetch = func(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	c.fetch = func(_ context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 		n := &PR{Number: 11, State: "open"}
 		if calls.Add(1) == 1 {
 			close(in)
@@ -1120,5 +1120,28 @@ func TestFetchSinceLeavesAKeyWaitingOutItsOwnBackoffOutOfTheCall(t *testing.T) {
 	}
 	if _, ok := got[bad]; ok {
 		t.Errorf("the waiting key is in the result: %v", got[bad])
+	}
+}
+
+func TestFetchSinceReportsTheHTTPStatus(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestCache(server(t, &calls, http.StatusServiceUnavailable, nil).URL, "tok")
+	_, err := c.FetchSince(context.Background(), []Key{{Repo: "o/r", Number: 1}}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.HTTPStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want a 503 StatusError", err)
+	}
+}
+
+// A background refresh's 503 puts the cache on hold; a watch refused by the hold still learns it.
+func TestFetchSinceHeldOffKeepsTheHTTPStatus(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestCache(server(t, &calls, http.StatusServiceUnavailable, nil).URL, "tok")
+	c.Lookup([]Key{{Repo: "o/r", Branch: "main"}}, time.Now())
+	before := calls.Load()
+	_, err := c.FetchSince(context.Background(), []Key{{Repo: "o/r", Number: 1}}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.Code != http.StatusServiceUnavailable || calls.Load() != before {
+		t.Fatalf("err = %v after %d calls, want the held 503 without a call", err, calls.Load()-before)
 	}
 }

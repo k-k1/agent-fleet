@@ -36,7 +36,7 @@ features/viewer/parts/lightbox.css.
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .mt-attach-file-name {

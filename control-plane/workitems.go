@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +44,7 @@ const (
 // workItemProviders is the set a saved query may name. The Agent holds the adapters
 // (workspace/agent/internal/workitems); this is only the gate that stops a query being stored
 // which nothing could ever resolve.
-var workItemProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true}
+var workItemProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true, "gitlab": true, "gitea": true}
 
 // workItemFetchInFlight guards against stacking refreshes: every open tab's SSE tick
 // asks whether a refresh is due, and without this each of them would spawn one.
@@ -124,6 +125,9 @@ type workItemChecksDTO struct {
 	Total   int    `json:"total"`
 	Failed  int    `json:"failed"`
 	Pending int    `json:"pending"`
+	// AwaitingApproval is how many of Pending are workflow runs held for a maintainer's approval.
+	// Only a panel's live read sets it; dropping it here would word the rail row as running.
+	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
 type workItemQueryDTO struct {
@@ -149,6 +153,9 @@ type workItemSessionDTO struct {
 	Repo        string `json:"repo"`
 	Branch      string `json:"branch"`
 	CreatedAt   string `json:"createdAt"`
+	// ItemURL is the page of a GitLab or Gitea / Forgejo item, absent for any other provider: their
+	// keys name the server by host only, and the page is what tells two servers of one host apart.
+	ItemURL string `json:"itemUrl,omitempty"`
 }
 
 // store.WorkItem.Comments is -1 when the count is unknown; the wire carries null.
@@ -183,7 +190,23 @@ func workItemQueryToDTO(q store.WorkItemQuery) workItemQueryDTO {
 
 func workItemSessionToDTO(s store.WorkItemSession) workItemSessionDTO {
 	return workItemSessionDTO{ID: s.ID, Provider: s.Provider, ItemKey: s.ItemKey,
-		SessionName: s.SessionName, Repo: s.Repo, Branch: s.Branch, CreatedAt: s.CreatedAt}
+		SessionName: s.SessionName, Repo: s.Repo, Branch: s.Branch, CreatedAt: s.CreatedAt, ItemURL: s.ItemURL}
+}
+
+// ledgerItemURL is the page a ledger row keeps for a launch from a GitLab or Gitea / Forgejo item, ""
+// for any other provider or a URL that cannot be such a page. Whether it is the key's own page is
+// for the Console to judge when it reads the row, as it does for every URL it draws. A page too long
+// to store is dropped whole, since cut off it would name another item.
+func ledgerItemURL(provider, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if (provider != "gitlab" && provider != "gitea") || len(raw) > 1024 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return "https://" + u.Host + u.EscapedPath()
 }
 
 // encodeLabelColors is the stored form of a row's label colours: "" when there are none, so a
@@ -600,6 +623,9 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
 		Body     string `json:"body"`
+		// URL is the item's page as the panel showed it: the Agent posts to a GitLab or Gitea /
+		// Forgejo item only while its connection still serves that page (#6297).
+		URL string `json:"url,omitempty"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, workItemCommentMaxIn)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -748,6 +774,7 @@ type liveDetailIn struct {
 	Provider    string            `json:"provider"`
 	Key         string            `json:"key"`
 	Kind        string            `json:"kind"`
+	URL         string            `json:"url"`
 	Title       string            `json:"title"`
 	State       string            `json:"state"`
 	Labels      []string          `json:"labels"`
@@ -769,11 +796,12 @@ type liveDetailIn struct {
 // locked database must cost the rail its freshness, not the panel its answer.
 const liveDetailWriteTimeout = 2 * time.Second
 
-// recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
+// recordLiveDetail writes the live read of a pull request, or of any GitLab or Gitea / Forgejo
+// item, into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Only an answer that is the pull request asked for, from the provider asked, is written, and of
-// it only what the Agent says it read; a body it cannot read, an issue, a reference with no cached
+// Only an answer that is the item asked for, from the provider asked, is written, and of it only
+// what the Agent says it read; a body it cannot read, a GitHub issue, a reference with no cached
 // row, or a store error writes nothing and never fails the panel.
 func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
 	provider = strings.TrimSpace(provider)
@@ -782,12 +810,14 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 	key = strings.TrimSpace(key)
 	var d liveDetailIn
-	if err := json.Unmarshal(body, &d); err != nil || d.Kind != "pr" || d.Provider != provider ||
+	if err := json.Unmarshal(body, &d); err != nil || d.Provider != provider ||
 		d.Key != key || d.Title == "" || d.State == "" {
 		return
 	}
-	switch d.Provider {
-	case "github", "bitbucket":
+	forge := d.Provider == "gitlab" || d.Provider == "gitea"
+	switch {
+	case d.Kind == "pr" && (d.Provider == "github" || d.Provider == "bitbucket"):
+	case forge && d.URL != "" && (d.Kind == "pr" || d.Kind == "issue"):
 	default:
 		return
 	}
@@ -796,9 +826,17 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 		Labels: strings.Join(d.Labels, ","), LabelColors: encodeLabelColors(d.LabelColors),
 		Head: d.HeadSHA,
 	}
+	if forge {
+		// The key names the server by host only, and a host can serve another forge by now: only the
+		// rows of the page that was read are this item's.
+		live.URL = d.URL
+		// The list never reads a forge's CI, so a value written here would stay on the row after the
+		// next push, with nothing to correct it.
+		live.KeepChecks, live.KeepMergeable, live.Head = true, true, ""
+	}
 	// The list reads CI and mergeability for open pull requests only (closed ones have no
 	// meaningful mergeability), so a closed one is written the way the list would write it.
-	if d.State == "open" || d.State == "in_progress" {
+	if !forge && (d.State == "open" || d.State == "in_progress") {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
 		// What the Agent could not read is kept rather than blanked; the rest is still written.
 		live.KeepChecks, live.KeepMergeable = !d.ChecksRead, !d.MergeableRead
@@ -810,8 +848,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 }
 
-// merge relays "merge this GitHub or Bitbucket pull request" to the Agent (ADR 0061, 2026-10-25
-// note on #2632, and its Bitbucket note).
+// merge relays "merge this pull request" (a merge request on GitLab) to the Agent (ADR 0061,
+// 2026-10-25 note on #2632, its Bitbucket note and the 2026-12-15 one on #6297).
 //
 // The second human-gated write, and it is held to a stricter standard than the report comment:
 //   - It must be the Console's own JSON request. The session cookie is SameSite=Lax, so a page on
@@ -825,8 +863,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 //   - The Agent's answer passes through verbatim: GitHub's own refusal is what tells a moved head
 //     from a protected branch.
 //
-// GitHub and Bitbucket; a Jira key (or anything else) is refused here rather than at the Agent,
-// so an old and a new Agent behave the same. `sha` is mandatory: it is the head commit the panel
+// A Jira key (or anything else with nothing to merge) is refused here rather than at the Agent, so an
+// old and a new Agent behave the same. `sha` is mandatory: it is the head commit the panel
 // displayed, and without it the Agent would merge whatever the head is by now.
 func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolved) {
 	if aerr := memberOriginRequestCheck(r); aerr != nil {
@@ -840,6 +878,13 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		Method   string `json:"method"`
 		// CloseSourceBranch is Bitbucket's merge-time option; nil = the pull request's own setting.
 		CloseSourceBranch *bool `json:"closeSourceBranch,omitempty"`
+		// URL is the item's page as the panel showed it. A GitLab or Gitea / Forgejo key names its
+		// server by host only, and the Agent refuses the merge when the connection no longer serves
+		// that page.
+		URL string `json:"url,omitempty"`
+		// Base is the target branch the panel showed, for the same providers: it can change while
+		// the head stays, and the Agent then refuses the merge.
+		Base string `json:"base,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
@@ -848,23 +893,39 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 	switch in.Provider {
 	case "":
 		in.Provider = "github"
-	case "github", "bitbucket":
+	case "github", "bitbucket", "gitlab", "gitea":
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub and Bitbucket pull requests only"})
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only"})
 		return
 	}
 	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.SHA) == "" {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "key and sha are required"})
 		return
 	}
-	if in.Provider == "bitbucket" {
+	if in.Provider != "gitlab" && in.Provider != "gitea" {
+		in.URL, in.Base = "", ""
+	}
+	switch in.Provider {
+	case "bitbucket":
 		switch in.Method {
 		case "merge_commit", "squash", "fast_forward", "squash_fast_forward", "rebase_fast_forward", "rebase_merge":
 		default:
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a Bitbucket merge strategy"})
 			return
 		}
-	} else {
+	case "gitlab", "gitea":
+		in.CloseSourceBranch = nil // the merge / pull request's own setting decides
+		switch in.Method {
+		case "merge", "squash", "rebase", "rebase_merge", "fast_forward", "squash_fast_forward":
+		default:
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a GitLab or Gitea / Forgejo merge method"})
+			return
+		}
+		if strings.TrimSpace(in.URL) == "" || in.Base == "" {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "url and base are required"})
+			return
+		}
+	default:
 		in.CloseSourceBranch = nil // a GitHub merge has no such option
 		switch in.Method {
 		case "merge", "squash", "rebase":
@@ -966,7 +1027,7 @@ func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.
 		q.Provider = "github"
 	}
 	if !workItemProviders[q.Provider] {
-		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira or bitbucket"}
+		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira, bitbucket, gitlab or gitea"}
 	}
 	if q.Query == "" {
 		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_query", "query is required"}
@@ -1076,6 +1137,7 @@ func (a workItemsAPI) createSession(w http.ResponseWriter, r *http.Request, _ st
 	if rec.Provider == "" {
 		rec.Provider = "github"
 	}
+	rec.ItemURL = ledgerItemURL(rec.Provider, in.ItemURL)
 	rows, err := a.store.ListWorkItemSessions(r.Context(), mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))

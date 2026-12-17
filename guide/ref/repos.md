@@ -26,12 +26,12 @@ This page lists supported repository sources and the operations available in the
 | Branches and worktrees | ✓ | ✓ | ✓ | ✓ | —⁵ | ✓ |
 | Commit graph and diff | ✓ | ✓ | ✓ | ✓ | —⁵ | ✓ |
 | Large files (LFS) | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| Issues in the work-item inbox | ✓ | — | — | — | — | — |
-| Pull requests in the work-item inbox | ✓ | ✓⁶ | — | — | — | — |
-| Start a review from a pull request (its head branch checked out) | ✓ | ✓⁶ | — | — | — | — |
-| Search across repositories | ✓ | —⁷ | — | — | — | — |
-| Comments on work items | ✓ | ✓⁸ | — | — | — | — |
-| Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | — | — | — | — |
+| Issues in the work-item inbox | ✓ | — | ✓¹⁰ | — | — | — |
+| Pull requests in the work-item inbox | ✓ | ✓⁶ | ✓¹⁰ | — | — | — |
+| Start a review from a pull request (its head branch checked out) | ✓ | ✓⁶ | ✓¹⁰ | — | — | — |
+| Search across repositories | ✓ | —⁷ | ✓¹⁰ | — | — | — |
+| Comments on work items | ✓ | ✓⁸ | ✓¹¹ | — | — | — |
+| Pull request chip in the session list (state, draft, checks) | ✓ | ✓ | ✓ | — | — | — |
 | Notification when the branch's pull request is merged or closed | ✓ | ✓ | — | — | — | — |
 | Notification when the branch's pull request is ready to merge | ✓ | — | — | — | — | — |
 
@@ -53,6 +53,10 @@ This page lists supported repository sources and the operations available in the
 
 ⁹ [Connect GitLab, Gitea or Forgejo](../user/code/connect-git.md#connect-gitlab-gitea-or-forgejo) with a personal access token over HTTPS. Each connected server gets a repository picker tab.
 
+¹⁰ A saved query lists one connected server. On Gitea / Forgejo the token needs `read:issue`, for pull requests too. An item can start a session, a review, or an auto-run memo when its repository is cloned in the workspace. See [Connect an issue tracker](../user/integrations/issue-tracker.md#choose-what-the-list-shows).
+
+¹¹ The token needs `api` (GitLab) or `write:issue` (Gitea / Forgejo). The comment button appears only when the token is known to have it.
+
 ## Issue trackers
 
 Jira connects separately from Git hosting providers such as GitHub and Bitbucket.
@@ -62,6 +66,7 @@ Jira connects separately from Git hosting providers such as GitHub and Bitbucket
 | GitHub | Issues and pull requests (one query) | Comments |
 | Jira | Issues | Comments |
 | Bitbucket | Pull requests | Comments (requires write scope⁸) |
+| GitLab, Gitea / Forgejo | Issues and merge / pull requests | Comments (requires write scope¹¹) |
 
 > [!NOTE]
 > A provider may return HTTP 404 when a work item is missing or when the connection has no permission to see it. Treating every 404 as absence can cause the inbox to omit work items.

@@ -170,13 +170,13 @@ func TestSvnCheckoutFileRepo(t *testing.T) {
 	if rev, url := svnInfo(wc); rev == "" || url == "" {
 		t.Fatalf("svnInfo empty: rev=%q url=%q", rev, url)
 	}
-	if svnDirty(wc) {
+	if dirty, ok := svnDirty(wc); dirty || !ok {
 		t.Error("fresh checkout should not be dirty")
 	}
 	if err := os.WriteFile(filepath.Join(wc, "hello.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !svnDirty(wc) {
+	if dirty, ok := svnDirty(wc); !dirty || !ok {
 		t.Error("modified working copy should be dirty")
 	}
 	if out, err := svnCleanup(wc); err != nil {
@@ -215,17 +215,18 @@ func TestSvnDirtySharesOneScan(t *testing.T) {
 
 	var wg sync.WaitGroup
 	got := make([]bool, 8)
+	read := make([]bool, 8)
 	for i := range got {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			got[i] = svnDirty(wc)
+			got[i], read[i] = svnDirty(wc)
 		}(i)
 	}
 	wg.Wait()
 	for i, d := range got {
-		if d {
-			t.Fatalf("caller %d saw dirty on a fresh checkout", i)
+		if d || !read[i] {
+			t.Fatalf("caller %d saw dirty=%v ok=%v on a fresh checkout, want false, true", i, d, read[i])
 		}
 	}
 	// This is not a cache, so a change is visible on the next call: a manual refresh must keep
@@ -233,7 +234,7 @@ func TestSvnDirtySharesOneScan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wc, "a.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !svnDirty(wc) {
+	if dirty, ok := svnDirty(wc); !dirty || !ok {
 		t.Error("the change did not show up in the next verdict (a TTL cache would make a manual refresh return a stale answer)")
 	}
 }

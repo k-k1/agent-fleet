@@ -104,11 +104,30 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
   読み込むため `read:org` が無く失敗する（個人リポジトリでも。上流 cli/cli#13575）。`read:org` が要る項目を読む呼び出しは失敗し得る。
   回避策は `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>`。広げる設定は無く、必要な人は scope の広いトークンを貼る。
 - **GitHub Enterprise 非対応** — ラッパーは github.com のトークンだけを注入する。
+- **`gh auth token --user <login>`** は、接続自身のアカウントならラッパーが答える。gh は
+  名前指定のアカウントを自分の設定からしか引かず `GH_TOKEN` を見ないが、Copilot の Terminal
+  セッションはまさにこの呼び出しでサインインする。先に gh が答え、接続を使うのは gh が
+  stderr の 1 行だけで「no oauth token found」と言ったときだけ（ログイン名は `gh api user`、
+  5 秒で TERM、さらに 2 秒で KILL）。ほかの結果やアカウントは gh のまま。対応する構文は、先頭が `auth token`、後ろは
+  `-h`/`--hostname` と `-u`/`--user`（値は別引数）、`--hostname=`、`--user=`、`-u=` だけで、
+  ほかの綴りは素通しする。`auth token` では資格情報ヘルパーを 40 秒で打ち切る
+  （ヘルパー自身の 30 秒より長い）。gh 自身の参照に同じ上限が付くのは、接続へのフォールバックを
+  試す場合（注入したトークン・名前指定・対応する構文）だけで、ほかの呼び出しは上限なしで
+  gh を exec する。
 - **明示トークン優先**: `GH_TOKEN` か `GITHUB_TOKEN` が既にあればラッパーは上書きしない。
-- **コスト**: `gh` 呼び出しごとにヘルパーを 1 回起動する（git の push / fetch と同程度）。
+- **5xx のヒント**: GitHub の API を呼ぶコマンド（`pr`・`run`・`api` など。一覧はラッパーにある）は、
+  stderr が端末でなければ `workspace-agent gh-run`（`internal/ghrun`）の下で動かす。これが `gh` の親として残り、
+  stderr をそのまま中継し、github.com の 5xx で失敗したときに `status` ウォッチを案内する 1 行を足す（ADR 0133）。
+  捕捉できるシグナル・ファイル記述子・終了状態はそのまま通す。exec した `gh` との違いとして残るもの：`2>&1` では、
+  stderr の直後に書いた stdout が先に出ることがある。`gh` が残したプロセスは、`gh` の終了で stderr を失う。ラッパーだけに
+  送った SIGSTOP では `gh` は止まらない。プロセスグループ全体へのシグナルは `gh` に 2 回届く（gh 2.107.0 では結果は変わらない）。
+- **コスト**: `gh` 呼び出しごとにヘルパーを 1 回起動する（git の push / fetch と同程度）。上のコマンドでは
+  さらに短いプロセス起動が 1 回（約 60 ms）増え、`gh` が動いている間そのプロセスが残る。
 - **home の影**: 利用者自身の `~/.local/bin` に実体の `gh` があると PATH で先に当たって
   ラッパーを隠すので、entrypoint が起動時にシンボリックリンク以外のそれを除去する。
-- **イメージ内だけ**: `native` ターゲットにはラッパーが無い。
+- **rootfs にも入る**: ラッパーは Workspace イメージの一部で、native の rootfs も同じ
+  Dockerfile から作る。ラッパーが無いのは、その rootfs を使わずホストの `gh` を使う native
+  実行だけ。
 
 ## 8.4 Bitbucket
 
@@ -170,9 +189,69 @@ CP ネイティブ実装。フロー・許可リスト・プロバイダ・authG
 - **未検証**: Bitbucket Cloud が*ユーザーの* OAuth アクセストークンを bearer として
   ユーザー系コマンドに受け付けるかは（`bkt` の README は resource access token の例しか
   示さない）、実際の OAuth 接続では確かめていない。API トークン経路は確認済み。
-- **ピン**: Dockerfile の `BKT_VERSION`。tarball はリリースの `checksums.txt` と一致が必須。
-  `gh` と同じくエージェント CLI のドリフト/ピン更新の仕組みには載せていない。イメージ
-  スモーク（`deploy/local/e2e-smoke.sh`）がピンの版を確認する。
+- **ピン**: Dockerfile の `BKT_VERSION` と `BKT_COMMIT`。バイナリは `bktbuild` ステージで、そのタグを
+  固定の Go で、上流の ldflags のまま、モジュールは上げずにビルドする（上流の最新リリース 0.42.8 は
+  go1.26.11 でビルドされている。#6417）。タグのコミットが `BKT_COMMIT` でなければステージが失敗する。
+  マニフェストの `pr-gated` の行で、ピン更新 PR が両方の pin を動かす。イメージスモーク
+  （`deploy/local/e2e-smoke.sh`）がピンの版を確認する。
+
+### `glab` と `tea` を別ログインなしで動かす
+
+GitLab の接続（`glab`、gitlab-org/cli）と Gitea / Forgejo の接続（`tea`、gitea/tea）も同じ形。
+実体は `/usr/local/libexec/{glab,tea}`、`/usr/local/bin/{glab,tea}` は
+`workspace/glab-auth-wrapper.sh` と `tea-auth-wrapper.sh`。どちらの CLI も git の credential helper
+を読まないので、ラッパーは `workspace-agent forge-cred <glab|tea>`（`internal/gitx/forge_cli.go`）に
+コマンドの対象サーバーを尋ね、答えを exec する 1 回分のプロセスの環境に入れる:
+
+- **どのサーバーか**: コマンドが指定したリポジトリ（glab の `-R`。`HOST/…` 形式は glab と同じく 3 要素
+  以上で数え、glab がパス全体をプロジェクトとして扱うのでホストだけ照合する。tea の `--remote` か設定の
+  既定 remote、またはローカルパスの `--repo`。このとき `--remote` はそのディレクトリの remote）、なければ
+  ディレクトリの remote。glab は `git remote -v` が解決したものを読み、`origin` を優先する。tea には tea 0.16 が選ぶ
+  remote（main / master / trunk が追跡する remote。判定は `remote` / `merge` キーだけ。次に upstream、
+  origin、なければ任意の 1 つで、そのときは全部がそろう必要がある）を、生の URL（`git config --get-all`。
+  insteadOf は適用しない。すべて 1 つの forge にそろうこと）で使い、その remote が未接続で別の remote が
+  接続済み forge にあれば何も渡さない。tea のラッパーは urfave/cli と同じく Go の `unicode.IsSpace` の
+  文字で引数の前後を除き、次の引数で渡された値は除かずに使う。照合はセッション行の
+  チップと同じ規則（`forgeOriginMatchIn`）で、30 秒を上限に 1 回読んだストアのスナップショットに対して
+  行う。接続済みの forge に remote がなければ、CLI の種類の接続が 1 つだけのときそれを使い、2 つ以上なら
+  使わない。接続でないホストのリポジトリを指定したコマンドには何も渡さない。
+- **glab**: `GITLAB_TOKEN`、`GITLAB_HOST=<host[:port]>`、そして常に `GLAB_CONFIG_DIR`。後者は
+  `AgentStateDir/forge-glab/<host>` にある、そのホストだけを記したトークンなしの `config.yml`（サブパスの
+  ときは glab に変数のない `api_host: <host>/<path>` も）。glab は環境変数のトークンを既定ホストと設定に
+  記されたすべてのホストへ送るので、利用者自身の設定（既定で gitlab.com を記す）を使わせない。
+  ディレクトリはベース URL ごとに分け、接続のパスが変わっても一方のトークンと他方の設定が組み合わない
+  ようにする。`[A-Za-z0-9._~/-]` 以外を含むベースパスは拒否する（glab は文字列として URL に連結する
+  ため、`%3F` がクエリになる）。完全な URL、`--hostname`、`--placeholder`、文字列のプレースホルダー
+  （`:fullpath`、`:repo`、`:branch` など。glab は展開後のどこかに `://` があれば完全な URL とみなし、
+  その値は `:` を残す）を付けた `glab api` は自分でトークン付きのリクエストを組み立てるため、ラッパーは触らない。
+  `glab alias`、`--` を含む呼び出し、glab のサーバー、API、TLS、資格情報を動かす変数があるときも同じ。
+- **tea**: 環境変数ログイン `GITEA_INSTANCE_URL=<ベース URL>` と `GITEA_TOKEN`。tea はその URL にだけ
+  送る。`GITEA_INSTANCE_INSECURE` は消す。触らないもの: `clone`、`pulls checkout`、`pulls clean`、
+  `pulls create --agit`（git バックエンドがトークンを git の argv に `-c http.extraHeader=…` で渡し、
+  git が失敗するとその argv を表示する）、ログインを表示する `--debug` / `--vvv`、ホストしか確かめない
+  完全な URL 付きの `api`、OWNER/NAME をエスケープせずにエンドポイントへ入れる `--repo` 付きの
+  `api`、`/` で始まらないエンドポイントに `{owner}` / `{repo}` / `{branch}` を含む `api`（tea はエスケープ
+  せずに埋めてから、`http(s)://` で始まるかで完全な URL とみなす）、それに `--` を含む呼び出し
+  （urfave/cli は 1 階層分のフラグをそこで終え、残りを子コマンドが解析し直す）。引数は urfave/cli と
+  同じく前後の空白を除いて読む。
+- **固定した CA**: `SSL_CERT_FILE` に `AgentStateDir/forge-ca/<host>.bundle.pem`（システムのルートと
+  接続の証明書を連結したもの。Go はこのファイルで信頼リスト全体を置き換えるため）。
+- **利用者自身の設定が優先**: 明示の変数や tea の `--login` があればヘルパーを呼ばない。glab が読み得る
+  いずれかの設定に資格情報（トークン、ジョブトークン、OAuth のトークン、`valueFromCommand` / `valueFromEnv`、キーリング、
+  カスタムヘッダー）
+  がある、または tea の設定にログインがあれば、ホストを問わず forge-cred は何も返さない。設定は YAML と
+  して読み、読めないファイルはログインありとみなす。glab は初回に既定の
+  設定ファイルを書くので、ファイルの有無では判断しない。`glab auth` / `glab config` と
+  `tea login` / `logout` はそのまま実行する。
+- **扱わないもの**: 接続先のサーバー自身が返す別ホストへのリダイレクトやページ送りの `Link` には、
+  glab の `PRIVATE-TOKEN` が付く（glab が別ホストへのリダイレクトを拒むのは成果物用のクライアントだけ）。
+  送り先を決めているのはトークンの持ち主のサーバーで、ラッパーからはリクエストが見えない。
+- **フェイルクローズ**で、トークンは引数にもファイルにも出さない。ほかと同じく最初に `set +x`。
+- **ピン**: `GLAB_VERSION`（tarball をリリースの `checksums.txt` で確認。マニフェストの `pr-gated` の行）と、
+  `TEA_VERSION` および `TEA_COMMIT`。tea は `teabuild` ステージで、そのタグを固定の Go と更新した
+  `x/net` でビルドする（上流の最新リリース 0.16.0 は go1.26.6 でビルドされている。#6417）。タグの
+  コミットが `TEA_COMMIT` でなければステージが失敗する。tea は監視のみの `gittags` 行で、更新は手で行う
+  （両方の pin を直し、成果物に `govulncheck -mode=binary` をかける）。イメージスモークが版を確認する。`workspace/forge-cli-wrappers-test.sh` が両ラッパーのスタブテスト。
 
 ### 8.4.1 OAuth アプリの持ち主は**テナント**
 

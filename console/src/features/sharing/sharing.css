@@ -68,7 +68,7 @@
 .share-row:first-child { border-top: 0; }
 .share-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .share-target-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.share-recipient { color: var(--muted); font-size: 12px; flex: none; }
+.share-recipient { color: var(--muted); font-size: var(--fs-12); flex: none; }
 .share-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 /* Project/worktree tree of the recipient's shared sessions — it reuses project.css's
@@ -88,7 +88,7 @@
   box-sizing: border-box;
   min-height: 26px;
   padding: 4px 9px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 18px;
   background: none;
   border: 0;

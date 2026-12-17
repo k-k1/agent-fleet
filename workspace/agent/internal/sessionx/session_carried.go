@@ -265,7 +265,7 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 	// selection in that modal (the misdelivery class in docs/build/92).
 	// The check holds whatever the session's mark.
 	if SessionAlive(m) {
-		if blocked := promptBlocker(name); blocked != "" {
+		if blocked := storedPromptBlocker(name); blocked != "" {
 			writeBlockedErr(w, blocked, m.Kind)
 			return
 		}

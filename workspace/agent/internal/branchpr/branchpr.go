@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strconv"
@@ -64,6 +65,10 @@ type PR struct {
 	// merges cleanly. Both are read off the cache on each list, never stored.
 	ChangesRequested bool `json:"changesRequested,omitempty"`
 	Conflict         bool `json:"conflict,omitempty"`
+	// ReviewUnread says the reviews could not be read this time (Gitea / Forgejo), so
+	// ChangesRequested is no answer: a watch keeps what it last saw instead of taking the request
+	// as withdrawn and telling it again once it reads. Never on the wire.
+	ReviewUnread bool `json:"-"`
 	// NodeID names the PR across a repository rename: GitHub's GraphQL node ID, and on Bitbucket
 	// the destination repository's UUID with the PR's number. "" when the provider gave none.
 	NodeID string `json:"-"`
@@ -188,6 +193,13 @@ type entry struct {
 	// (or read directly) longest ago first; direct cannot order them, since a key that fails or is cut off by a hold
 	// keeps its old direct, and so would stay at the head of every refresh.
 	tried time.Time
+	// place, when set, is the key's place in the refresh order in the stead of tried / direct: a
+	// hold cut its follow-up reads (jobs, statuses, reviews), so it goes ahead of the keys read
+	// whole. Behind the head, it is set just before that refresh, which leaves the keys the
+	// refresh never reached in front, and kept while the key goes on being cut, so that the cut
+	// keys take turns. At the head, see Cache.keepFront. Cleared by the next direct read or
+	// failure.
+	place time.Time
 	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
@@ -196,6 +208,18 @@ type entry struct {
 	// answered at once but is not fresh, so the key is still read on its own: the other read may
 	// predate the link that asks, and what a link reads first is the state its changes are told from.
 	seeded bool
+}
+
+// turn is where the key stands in the refresh order: the key with the oldest turn is read first.
+// A read by Fetch or a watch since the last refresh counts as a turn.
+func (e *entry) turn() time.Time {
+	switch {
+	case !e.place.IsZero():
+		return e.place
+	case e.direct.After(e.tried):
+		return e.direct
+	}
+	return e.tried
 }
 
 func (e *entry) fresh(now time.Time, open time.Duration) bool {
@@ -226,19 +250,31 @@ type Cache struct {
 	Client   *http.Client
 	// Async runs the refresh. Tests set it to run inline.
 	Async func(func())
+	// keepFront answers, for a key or a follow-up read that was cut although it went first,
+	// whether it goes first once more (a wider window may hold it) or yields (it may fit no
+	// window). Random: any fixed rule falls into step with some repeating sequence of window
+	// sizes, and then something is never read. Tests replace it.
+	keepFront func() bool
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
-	fetch   func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
+	// ctx goes on every request: it carries the deadline of a caller that waits (FetchSince).
+	fetch   func(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
 	batch   int
 	openTTL time.Duration
 
 	// Label names the provider in the log lines of a hold ("github", "bitbucket").
 	Label string
 
+	// creds holds the Token and Renew calls a FetchSince waits on.
+	creds waited[string]
+
 	mu        sync.Mutex
 	entries   map[Key]*entry
 	inflight  bool
 	holdUntil time.Time
+	// holdCause is the HTTP status error that set holdUntil, nil for any other cause: a read
+	// refused by the hold still says GitHub answered with an outage.
+	holdCause error
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
 	// panel is the newest detail read of each PR, shown over its snapshot by LookupDisplay only.
@@ -257,6 +293,12 @@ func (c *Cache) watchedRecently(k Key) bool {
 	at, ok := c.watched[k]
 	return ok && time.Since(at) < watchedFor
 }
+
+func coinFlip() bool { return rand.IntN(2) == 0 }
+
+// byRefresh marks a refresh's context: only the refresh, one at a time, moves the follow-up order
+// a forge keeps (forge.go).
+type byRefresh struct{}
 
 // errUnauthorized marks a 401 from the API: the token was rejected.
 var errUnauthorized = errors.New("token rejected")
@@ -401,13 +443,21 @@ func (c *Cache) Holding(now time.Time) bool {
 // refresh asks GitHub about due and stores the answers. On failure the previous answers stay:
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {
+	// No caller waits on a row refresh: each request is bounded by the HTTP client's own timeout.
+	ctx := context.WithValue(context.Background(), byRefresh{}, true)
 	var hold time.Duration
 	var why string // what put the hold on, for the log
+	var cause error
 	defer func() {
 		c.mu.Lock()
 		c.inflight = false
 		if hold > 0 {
 			c.holdUntil = time.Now().Add(hold)
+			c.holdCause = nil
+			var st *StatusError
+			if errors.As(cause, &st) {
+				c.holdCause = st
+			}
 		}
 		c.mu.Unlock()
 		// Logged, because a hold is what makes a newly asked PR wait for its first read: without
@@ -429,39 +479,44 @@ func (c *Cache) refresh(due []Key) {
 		c.mu.Lock()
 		for _, e := range c.entries {
 			e.pr = nil
-			e.fetched, e.direct, e.retryAt = time.Time{}, time.Time{}, time.Time{}
+			e.fetched, e.direct, e.retryAt, e.place = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		}
 		c.mu.Unlock()
 		return
 	}
-	// The keys tried longest ago go first, a key never tried before all: a provider that holds the
-	// cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
+	// The oldest turn goes first (entry.turn), a key never tried before all: a provider that holds
+	// the cache off at the same point of every refresh (a rate limit that outlasts the TTL) then
 	// still reaches the keys it cut off last time instead of rereading the same head of the list.
 	c.mu.Lock()
 	last := make(map[Key]time.Time, len(due))
 	for _, k := range due {
 		if e := c.entries[k]; e != nil {
-			// A key read by Fetch or a watch since its last refresh counts as tried then.
-			last[k] = e.tried
-			if e.direct.After(last[k]) {
-				last[k] = e.direct
-			}
+			last[k] = e.turn()
 		}
 	}
 	c.mu.Unlock()
 	due = append([]Key(nil), due...)
 	sort.SliceStable(due, func(i, j int) bool { return last[due[i]].Before(last[due[j]]) })
+	// head has the window from its start (Cache.keepFront). It is the head of the whole refresh,
+	// not of a batch or a repository, which may start with the window half spent.
+	var head Key
+	if len(due) > 0 {
+		head = due[0]
+	}
+	// Before every batch's own send time, so a key cut in a later batch still goes ahead of the
+	// keys an earlier one read whole.
+	before := time.Now().Add(-time.Nanosecond)
 	for len(due) > 0 {
 		n := min(len(due), c.batch)
 		batch := due[:n]
 		due = due[n:]
 		started := time.Now()
-		got, failed, wait, err := c.fetch(token, batch)
+		got, failed, wait, err := c.fetch(ctx, token, batch)
 		if errors.Is(err, errUnauthorized) && c.Renew != nil {
 			if nt, rerr := c.Renew(token); rerr == nil && nt != "" && nt != token {
 				token = nt
 				started = time.Now()
-				got, failed, wait, err = c.fetch(token, batch)
+				got, failed, wait, err = c.fetch(ctx, token, batch)
 			}
 		}
 		if err != nil {
@@ -470,27 +525,73 @@ func (c *Cache) refresh(due []Key) {
 			if errors.As(err, &part) {
 				c.mu.Lock()
 				retry := time.Now().Add(failBackoff)
+				stored, kept := map[Key]bool{}, map[Key]bool{}
 				for _, k := range batch {
 					e := c.entries[k]
 					switch {
 					case e == nil:
 					case part.done[k]:
+						place, turn := e.place, e.turn()
 						e.retryAt, e.tried = time.Time{}, started
 						c.storeLocked(k, e, got[k], started)
+						// Not when a newer read of the key or its PR answers it.
+						stored[k] = e.fetched.Equal(started)
+						if part.cut[k] && stored[k] {
+							switch {
+							case k != head:
+								if place.IsZero() {
+									place = before
+								}
+								e.place = place
+							case c.keepFront():
+								// Never zero, so a key never read at all still goes first.
+								if turn.IsZero() {
+									turn = time.Unix(0, 0)
+								}
+								e.place = turn
+							}
+						}
 					case part.failed[k]:
-						e.retryAt, e.tried = retry, started
+						e.retryAt, e.tried, e.place = retry, started, time.Time{}
+					case part.stuck[k]:
+						// Its read was sent and cut, with nothing to store. The rule of a cut key:
+						// behind the head it keeps a place, at the head it keeps the front or yields.
+						switch {
+						case k != head:
+							if e.place.IsZero() {
+								e.place = before
+							}
+						case c.keepFront():
+							// turn is place while one is kept; never zero, as for a cut key.
+							e.place = e.turn()
+							if e.place.IsZero() {
+								e.place = time.Unix(0, 0)
+							}
+						default:
+							e.tried, e.place = started, time.Time{}
+						}
+					}
+				}
+				// A PR's order is kept when some entry holds this call's answer of it, the key that
+				// was answered with it or a sibling storeLocked handed it to.
+				for k := range part.done {
+					if pr := got[k]; pr != nil && pr.Number > 0 {
+						kept[k] = c.holdsAnswerLocked(k.Repo, pr.Number, started)
 					}
 				}
 				c.mu.Unlock()
+				if part.keep != nil {
+					part.keep(kept)
+				}
 			}
-			hold, why = wait, err.Error()
+			hold, why, cause = wait, err.Error(), err
 			return
 		}
 		c.mu.Lock()
 		retry := time.Now().Add(failBackoff)
 		for _, k := range batch {
 			if e := c.entries[k]; e != nil {
-				e.tried = started
+				e.tried, e.place = started, time.Time{}
 			}
 			if failed[k] {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
@@ -548,6 +649,7 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 	}
 	if !sent.Before(e.direct) {
 		e.pr, e.fetched, e.direct, e.seeded = pr, at, sent, false
+		e.place = time.Time{}
 	}
 	if pr == nil || pr.Number <= 0 {
 		return
@@ -561,6 +663,17 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 			oe.pr, oe.fetched = pr, at
 		}
 	}
+}
+
+// holdsAnswerLocked reports whether some entry of repo holds, as its answer, the snapshot of PR
+// number from the call sent at sent.
+func (c *Cache) holdsAnswerLocked(repo string, number int, sent time.Time) bool {
+	for ek, e := range c.entries {
+		if e.pr != nil && e.pr.Number == number && e.fetched.Equal(sent) && strings.EqualFold(ek.Repo, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // newestLocked is the snapshot of PR number in repo that some entry holds from a call sent after
@@ -589,6 +702,9 @@ func (c *Cache) Fetch(ctx context.Context, keys []Key) (map[Key]*PR, error) {
 // cached entry whose own last call was sent before it is asked again however fresh it is. A queue's PR snapshot needs
 // this (ADR 0137, addendum 2026-11-19): a "no PR" cached before the delivery closed stays fresh for
 // settledTTL and would otherwise hide a PR opened just before the close.
+//
+// ctx bounds the call: once it ends the call returns an error and stores nothing. c.mu is taken
+// without it, being held only over in-memory work, never across a request or a store read.
 func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (map[Key]*PR, error) {
 	if len(keys) == 0 {
 		return map[Key]*PR{}, nil
@@ -621,7 +737,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		e.asked = now
 		cached[k] = e.pr
 	}
-	hold := c.holdUntil
+	hold, holdCause := c.holdUntil, c.holdCause
 	// A key the provider could not answer waits out its own failBackoff here too, as the cache's
 	// hold made every call wait before a failed key had a wait of its own. It is left out of the
 	// call and, being unanswered, out of the result.
@@ -642,14 +758,24 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	c.mu.Unlock()
 	if allFresh {
 		c.mu.Lock()
+		defer c.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		c.markWatchedLocked(keys, now)
-		c.mu.Unlock()
 		return cached, nil
 	}
 	if now.Before(hold) {
-		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		err := fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		if holdCause != nil {
+			err = fmt.Errorf("%w: %w", err, holdCause)
+		}
+		return nil, err
 	}
-	token, err := c.Token()
+	token, err := c.creds.await(ctx, c.Token)
+	if ctx.Err() != nil {
+		return nil, errTooLate(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -657,20 +783,31 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		return nil, errNotConnected
 	}
 	started := time.Now()
-	got, failed, _, err := c.fetch(token, keys)
+	got, failed, _, err := c.fetch(ctx, token, keys)
 	if errors.Is(err, errUnauthorized) && c.Renew != nil {
-		if nt, rerr := c.Renew(token); rerr == nil && nt != "" && nt != token {
+		rejected := token
+		nt, rerr := c.creds.await(ctx, func() (string, error) { return c.Renew(rejected) })
+		if rerr == nil && nt != "" && nt != token {
 			started = time.Now()
-			got, failed, _, err = c.fetch(nt, keys)
+			got, failed, _, err = c.fetch(ctx, nt, keys)
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errTooLate(ctx)
+		}
 		return nil, err
 	}
-	now = time.Now()
 	out := map[Key]*PR{}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Asked under the lock, so the wait for it counts too. And asked although fetch succeeded: a
+	// forge or Bitbucket read cut short in its follow-up calls still answers the PR, with its
+	// checks and conflict state unread, and must not be stored.
+	if ctx.Err() != nil {
+		return nil, errTooLate(ctx)
+	}
+	now = time.Now()
 	var answered []Key
 	for _, k := range keys {
 		if !failed[k] {
@@ -710,6 +847,11 @@ func (c *Cache) markWatchedLocked(keys []Key, now time.Time) {
 		k.Repo = strings.ToLower(k.Repo)
 		c.watched[k] = now
 	}
+}
+
+// errTooLate is FetchSince's answer once ctx has ended.
+func errTooLate(ctx context.Context) error {
+	return fmt.Errorf("the provider did not answer in time: %w", ctx.Err())
 }
 
 // errNotConnected is Fetch's answer when the provider has no credential.
@@ -754,15 +896,22 @@ func query(keys []Key) (string, map[string]any) {
 	return "query(" + strings.TrimSuffix(decl.String(), ",") + "){" + body.String() + "}", vars
 }
 
+// StatusError is an HTTP answer of GitHub's that carries no result; callers read the status to
+// tell an outage (5xx) from the rest.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string   { return fmt.Sprintf("github %d", e.Code) }
+func (e *StatusError) HTTPStatus() int { return e.Code }
+
 // fetchGitHub runs one batch. failed are the keys GitHub could not answer this time (their alias
 // carried an error other than NOT_FOUND). wait is how long to hold off after an error.
-func (c *Cache) fetchGitHub(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
 	q, vars := query(keys)
 	payload, err := json.Marshal(map[string]any{"query": q, "variables": vars})
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
-	req, err := http.NewRequest("POST", c.Endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
@@ -781,7 +930,7 @@ func (c *Cache) fetchGitHub(token string, keys []Key) (map[Key]*PR, map[Key]bool
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, nil, failBackoff, fmt.Errorf("github %d: %w", resp.StatusCode, errUnauthorized)
 		}
-		return nil, nil, failBackoff, fmt.Errorf("github %d", resp.StatusCode)
+		return nil, nil, failBackoff, &StatusError{resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

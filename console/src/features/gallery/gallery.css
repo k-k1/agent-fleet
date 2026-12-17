@@ -11,7 +11,7 @@
 }
 .gal-count {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .gal-sort,
@@ -37,7 +37,7 @@
   display: flex;
   min-width: 0;
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .gal-crumb-part {
@@ -83,7 +83,7 @@
   flex: none;
   max-width: 45%;
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -127,7 +127,7 @@
   text-shadow: 0 1px 3px rgb(0 0 0 / 80%);
 }
 .gal-sort-btn {
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .gal-sort-btn.gal-sort-btn--on {
@@ -178,9 +178,7 @@
   gap: 4px;
   padding: 6px;
   text-align: left;
-  background: var(--bar);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  --card-bg: var(--bar);
   overflow: hidden;
 }
 .gal-card:hover {
@@ -228,7 +226,7 @@
   left: 4px;
   bottom: 4px;
   padding: 0 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 16px;
   color: #fff;
   background: color-mix(in srgb, #000 60%, transparent);
@@ -247,12 +245,12 @@
 }
 .gal-name {
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--fs-11);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .gal-meta {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 /* Shown only on hover / keyboard focus: the picture is the point, and a button parked on

@@ -24,6 +24,9 @@ func (agentImpl) PaneMode(pane string) string { return PaneMode(pane) }
 // and text typed into the empty pane is lost.
 func (agentImpl) SendWaitsForComposer() bool { return true }
 
+// PaneInstalling is agents.PaneInstaller: this package's PaneInstalling.
+func (agentImpl) PaneInstalling(paneID string) bool { return PaneInstalling(paneID) }
+
 // PromptModal is agents.ModalProbe: the approval panel's text in the pane ("shell requires
 // approval"), reported as "question" (LiveState); managed is also guarded by
 // ErrQuestionPending.

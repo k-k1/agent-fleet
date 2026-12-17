@@ -250,8 +250,22 @@ Memos you accumulate and send to a session in one go (the tables are
   from another device while yours is stopped. Grouping is two levels, repository ×
   category.
 - **Image attachments live in the container**: a memo stores references, and
-  `POST /api/memos/paste-image`, `GET /api/memos/images/{file}` and
-  `POST /api/memos/images/gc` are relayed to the agent.
+  `POST /api/memos/paste-image`, `GET /api/memos/images/{file}`,
+  `GET`/`POST /api/memos/images/gc` and `POST /api/memos/images/hold` are relayed to the agent.
+  After a delete the Console asks for a sweep (`gc`) naming the images its memo list and its
+  own composer use; the agent removes the others, except a file stored or released in the last
+  10 minutes and a file an unsent draft **holds**. The Console reads the agent's clock first
+  (`GET …/gc`, an uncached `{now: <Unix ms>}`) and then the list, and sends that time as
+  `listedAt`: the agent refuses a list 10 minutes old, dated in the future or with no date
+  (409 `stale_keep_list`), so a tab that was frozen in between cannot delete the image of a memo
+  saved meanwhile. With no clock (the workspace is stopped, or its agent predates the route) the
+  Console does not sweep. A composer acquires the hold with the upload
+  (`?hold=1`) and releases it when the image is removed, the memo is added, or the page closes.
+  A hold whose page went away without a release expires 7 days after its last renewal; the
+  sweep that finds it expired starts the same 10 minutes. The Console renews only when a person
+  returns to the tab or writes in the composer, or when the workspace on screen starts running
+  or changes, never on a timer, because a relayed
+  `POST` counts as activity and would keep an idle workspace running.
 - **Flush** (`POST /api/memos/flush`) takes a list of ids (one representation covering
   "the whole repository", "a category" and "these ones"), joins them into a single
   message under category headings, sends it to the target session's input **exactly
@@ -264,7 +278,9 @@ Memos you accumulate and send to a session in one go (the tables are
 - **Queues** ([decisions/0137](../decisions/0137-message-queues.md), step 1a): a category
   with settings (`GET /api/memo-queues`, `PUT` / `DELETE /api/memo-queues/{categoryId}`)
   is a queue, and a `PUT` is refused while the tenant switch
-  (`/api/admin/tenants/{slug}/memo-queues`, off by default) is off. Turn it on only after
+  (`/api/admin/tenants/{slug}/memo-queues`, off by default) is off. A `PUT` sends the `revision`
+  (a hash of the settings, in every queue answer; `""` for none) its form was opened on, and gets
+  `409 memo_queue_settings_stale` when the settings changed since. Turn the switch on only after
   every CP runs this binary ([06](06-data.md)). A queue's memos are messages with a
   state. The face a request arrived by —
   the Console, the token face, `/mcp` — is fixed where the route is registered and decides
@@ -490,6 +506,17 @@ Memos you accumulate and send to a session in one go (the tables are
   is appended to `memoContentHash` only when set and copied to `release_recipe` under a CHECK. The claim batches only
   messages with the same effective recipe (the oldest eligible fixes it), the delivery's create body uses it, a tidy run
   never merges messages with different stored recipes, and a continuation inherits it unless it names its own.
+  A create or an update that names a model, and a settings write (the Console's PUT or the approval of a settings file)
+  that changes the agent, model or route, is refused with `400 memo_model_unavailable` on REST (an `isError` tool result
+  with the Agent's reason on `/mcp`) when the member's Agent says the effective agent cannot run that model
+  (`internal/memomodel`, #6335). The Control Plane holds no model list: it asks the
+  running Agent (`GET /agents/{kind}/models/check`), outside the transaction, at most 6 s a question and two questions
+  a write (the second when the settings changed during the first). It asks last, so a create answered with a waiting
+  message asks nothing. A stopped workspace, an older Agent or no answer lets the write through. So does a catalog the
+  Agent cannot vouch for as whole (only Codex's fresh catalog and a settled OpenCode serve are), a model a create made
+  now would still accept from its cached list, and a route that owns its models, the member's saved default route
+  included even while no policy applies it. The create then decides, and a message refused again on its retry for the
+  same reason and recipe is held.
 
 - **Typed references** ([decisions/0137](../decisions/0137-message-queues.md) §4, step 3, Control Plane half). A message
   may carry a pointer to a work item, never a copy of it. This is the contract the Agent (step 3b, built) and the Console
@@ -501,8 +528,8 @@ Memos you accumulate and send to a session in one go (the tables are
     and the same validation, and enter `held`. A message that has a reference is a `text` message: its `body` may be empty only when a reference is set
     (images alone are as before). Storage is three columns, `memo.ref_provider`, `ref_key` and `ref_url`, with `''`
     for none (migrations 0138 and Postgres 0123).
-  - *Validation* (`400 memo_ref_invalid`). All three or none. `provider` is lower-cased and must be one the work items
-    know (`github`, `jira`, `bitbucket`). `key` is `owner/repo#N` for `github` and `bitbucket` (lower-cased, a bare `#N` is
+  - *Validation* (`400 memo_ref_invalid`). All three or none. `provider` is lower-cased and must be one a session
+    can be started from (`github`, `jira`, `bitbucket`). `key` is `owner/repo#N` for `github` and `bitbucket` (lower-cased, a bare `#N` is
     refused) and `PROJ-12` for `jira` (upper-cased), at most 200 bytes. `url` is http or https with a host, no
     whitespace, at most 2048 bytes. What is stored is the normalised form.
   - *State and provenance are the face's, as for any message* (§3): the Console enters `pending`, the token face
@@ -592,7 +619,9 @@ disables.
   seconds: a `claimed` delivery older than a fire's budget (the wake timeout plus 10
   minutes) closes as `not_sent`; a `sending` one that old is settled by the Agent's
   `POST /sessions-idempotency/{key}/abandon` (200 open, 202 keep, 404 `not_created` close
-  as `not_sent`, 503 look for a session with that `queueDelivery`: found open, not found
+  as `not_sent`, and when the answer's `refused` says the create was refused because of its
+  recipe, as if the create's own answer had been read: the refusal is kept, and a repeated one
+  holds its messages (#6341), 503 look for a session with that `queueDelivery`: found open, not found
   close as `unknown` with its messages `unconfirmed`, no answer keep); an `open`
   one is decided by the **occupancy rule** (below). While the workspace is stopped a
   `sending` delivery keeps its slot. A running workspace whose Agent does not answer, or

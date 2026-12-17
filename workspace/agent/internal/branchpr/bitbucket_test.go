@@ -1,6 +1,7 @@
 package branchpr
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -751,7 +752,7 @@ func TestBitbucketConflictKnownAndTheWatchedInterval(t *testing.T) {
 	b := &bbServer{conflicts: map[string]string{"/2.0/repositories/w/r/file-conflicts/c0ffee4..main": `{"values":[]}`}}
 	c := newBBCache(t, b)
 	bb := &bitbucket{c: c, main: map[string]mainEntry{}, conflicts: map[string]conflictEntry{}}
-	if conflict, known := bb.conflictKnown("Bearer bb", "w/r", 4, "c0ffee4"); conflict || !known {
+	if conflict, known := bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "c0ffee4"); conflict || !known {
 		t.Fatalf("a read: conflict=%v known=%v", conflict, known)
 	}
 	// Six minutes on: past the watched interval, inside the normal one.
@@ -771,14 +772,14 @@ func TestBitbucketConflictKnownAndTheWatchedInterval(t *testing.T) {
 		}
 		return n
 	}
-	bb.conflictKnown("Bearer bb", "w/r", 4, "c0ffee4")
+	bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "c0ffee4")
 	if reads() != 1 {
 		t.Fatalf("an unwatched PR was re-read inside its interval: %d", reads())
 	}
 	c.mu.Lock()
 	c.watched = map[Key]time.Time{{Repo: "w/r", Number: 4}: time.Now()}
 	c.mu.Unlock()
-	bb.conflictKnown("Bearer bb", "w/r", 4, "c0ffee4")
+	bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "c0ffee4")
 	if reads() != 2 {
 		t.Fatalf("a watched PR was not re-read after the watched interval: %d", reads())
 	}
@@ -786,7 +787,7 @@ func TestBitbucketConflictKnownAndTheWatchedInterval(t *testing.T) {
 	b.mu.Lock()
 	b.conflicts = nil
 	b.mu.Unlock()
-	if _, known := bb.conflictKnown("Bearer bb", "w/r", 4, "f00d"); known {
+	if _, known := bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "f00d"); known {
 		t.Fatal("a failed first read claimed to know")
 	}
 }
@@ -808,7 +809,7 @@ func TestBitbucketFailedReReadIsNotKnown(t *testing.T) {
 	b := &bbServer{conflicts: map[string]string{"/2.0/repositories/w/r/file-conflicts/c0ffee4..main": `{"values":[]}`}}
 	c := newBBCache(t, b)
 	bb := &bitbucket{c: c, main: map[string]mainEntry{}, conflicts: map[string]conflictEntry{}}
-	if _, known := bb.conflictKnown("Bearer bb", "W/R", 4, "c0ffee4"); !known {
+	if _, known := bb.conflictKnown(context.Background(), "Bearer bb", "W/R", 4, "c0ffee4"); !known {
 		t.Fatal("a good read is not known")
 	}
 	bb.mu.Lock()
@@ -819,10 +820,10 @@ func TestBitbucketFailedReReadIsNotKnown(t *testing.T) {
 	b.mu.Lock()
 	b.conflicts = nil
 	b.mu.Unlock()
-	if conflict, known := bb.conflictKnown("Bearer bb", "w/r", 4, "c0ffee4"); conflict || known {
+	if conflict, known := bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "c0ffee4"); conflict || known {
 		t.Fatalf("a failed re-read: conflict=%v known=%v", conflict, known)
 	}
-	if _, known := bb.conflictKnown("Bearer bb", "w/r", 4, "c0ffee4"); known {
+	if _, known := bb.conflictKnown(context.Background(), "Bearer bb", "w/r", 4, "c0ffee4"); known {
 		t.Fatal("the cached failure claimed to know")
 	}
 }

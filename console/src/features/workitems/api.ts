@@ -1,7 +1,9 @@
 // Work item inbox — Console endpoints (docs/log/80). The tenant header rides every request
 // via the global fetch wrapper (client.ts), so callers pass nothing extra.
-import { api, apiJSON, raw } from "../../core/api/client.ts";
-import type { WorkItemQuery } from "./read.ts";
+import { api, apiJSON, apiJSONStatus, raw } from "../../core/api/client.ts";
+import { commentOutcome, type CommentOutcome } from "./report.ts";
+import { isForgeProvider } from "./pageUrl.ts";
+import { forgeMergeAnswer, querySaveOutcome, type QuerySaveOutcome, type WorkItemQuery } from "./read.ts";
 
 const q = (id: string) => encodeURIComponent(id);
 
@@ -27,10 +29,14 @@ export function bitbucketRepoList(): Promise<unknown> {
   return api("api/connections/git/bitbucket.org/repos");
 }
 
-export function workItemQueryCreate(
-  patch: Partial<WorkItemQuery>,
-): Promise<WorkItemQuery | { error?: unknown }> {
-  return apiJSON("api/work-item-queries", "POST", patch);
+/** bitbucketRepoList for a connected GitLab or Gitea / Forgejo, by its host[:port]. */
+export function forgeRepoList(host: string): Promise<unknown> {
+  return api(`api/connections/git/${q(host)}/repos`);
+}
+
+/** A rejected promise is an unknown outcome too. */
+export function workItemQueryCreate(patch: Partial<WorkItemQuery>): Promise<QuerySaveOutcome> {
+  return apiJSONStatus("api/work-item-queries", "POST", patch).then(({ status, res }) => querySaveOutcome(status, res));
 }
 
 export function workItemQueryUpdate(
@@ -46,9 +52,11 @@ export function workItemQueryDelete(id: string): Promise<Response> {
 
 /** Post a human-approved draft back to the ticket (docs/log/80 §80.10). The CP relays it to
  * the Agent, which holds the tokens; a stopped workspace answers 409 rather than being
- * started for it. */
-export function workItemComment(rec: { provider: string; key: string; body: string }): Promise<unknown> {
-  return apiJSON("api/work-items/comment", "POST", rec);
+ * started for it. `url` is the item's page as the panel showed it; a GitLab or Gitea / Forgejo
+ * item needs it, because its key names the server only by host (#6297). A rejected promise is an
+ * unknown outcome too. */
+export function workItemComment(rec: { provider: string; key: string; body: string; url?: string }): Promise<CommentOutcome> {
+  return apiJSONStatus("api/work-items/comment", "POST", rec).then(({ status, res }) => commentOutcome(status, res));
 }
 
 /** Read one pull request live, for the detail panel (docs/log/80 §80.24). The CP relays it to
@@ -58,17 +66,24 @@ export function workItemDetail(rec: { provider: string; key: string; kind?: stri
   return apiJSON("api/work-items/detail", "POST", rec);
 }
 
-/** Merge a GitHub or Bitbucket pull request (ADR 0061, 2026-10-25 note on #2632 and its Bitbucket
- * note). Only from the detail modal's confirm dialog. `sha` is the head commit the panel
+/** Merge a pull request, or a merge request on GitLab (ADR 0061, 2026-10-25 note on #2632 and the
+ * notes after it). Only from the detail modal's confirm dialog. `sha` is the head commit the panel
  * displayed: the merge is refused when the branch has moved since. `closeSourceBranch` is
- * Bitbucket's merge option. A stopped workspace answers 409 rather than being started. */
+ * Bitbucket's merge option. `url` is the item's page as the panel showed it; a GitLab or Gitea /
+ * Forgejo item needs it, as in workItemComment, and `base`, the target branch shown: there it can
+ * change while the head stays. Their answer goes through forgeMergeAnswer. A stopped workspace answers 409 rather than being started. */
 export function workItemMerge(rec: {
   provider: string;
   key: string;
   sha: string;
   method: string;
   closeSourceBranch?: boolean;
+  url?: string;
+  base?: string;
 }): Promise<unknown> {
+  if (isForgeProvider(rec.provider)) {
+    return apiJSONStatus("api/work-items/merge", "POST", rec).then(({ status, res }) => forgeMergeAnswer(status, res));
+  }
   return apiJSON("api/work-items/merge", "POST", rec);
 }
 
@@ -80,6 +95,8 @@ export function workItemSessionCreate(rec: {
   sessionName: string;
   repo?: string;
   branch?: string;
+  /** The item's page, for a GitLab or Gitea / Forgejo item only. */
+  itemUrl?: string;
 }): Promise<unknown> {
   return apiJSON("api/work-item-sessions", "POST", rec);
 }

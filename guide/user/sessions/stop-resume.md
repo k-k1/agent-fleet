@@ -52,6 +52,7 @@ Each row indicates how it will stop:
 - To stop mid-reply sessions immediately as well, tick **"Stop the running sessions right away too (N)"**.
 - Sessions waiting on a question, limit, or expired sign-in have no active turn and always stop immediately.
 - `shell` / `ssm` rows and rows [kept awake](auto-stop.md#keep-a-session-awake) start unticked; tick them manually if you want them stopped.
+- While the left pane is filtered, a working copy that does not match and only leads to a match keeps its Auto-run and scheduled sessions unticked. A copy shown only for a session started through a symlink starts fully unticked, unless you opened the menu on it. Tick rows yourself to include them.
 
 ## Resume a session
 
@@ -72,6 +73,7 @@ A session left stopped for 7 days automatically moves to the archive. **It is ar
 - Change the retention period under **⚙ Settings → "Sessions" → "Archive stopped sessions after"** (or set to **Off**).
 - Shortening the period archives any stopped sessions already past the new threshold on the next list refresh.
 - Sessions [locked against deletion](cleanup.md#lock-something-against-deletion) remain in the active list.
+- A session waiting for an automatic resume after a usage limit also remains in the active list until that resume has run or been cancelled (at most 24 hours past its scheduled time). If it is still stopped after that, it moves to the archive as usual.
 
 ## Troubleshooting
 

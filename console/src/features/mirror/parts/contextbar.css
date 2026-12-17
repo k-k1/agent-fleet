@@ -73,7 +73,7 @@ working directory changed (.mirror-context / .mc-*)
   font-variant-numeric: tabular-nums;
 }
 .cb-label .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Approaching the auto-compaction zone: warn, then danger near the very top. The
    growing uncached (fresh) segment and the label carry the color; a faint ring on
@@ -249,7 +249,7 @@ working directory changed (.mirror-context / .mc-*)
   flex: none;
 }
 .mc-branch .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mc-cwd {
   font-family: var(--viewer-font, var(--mono));

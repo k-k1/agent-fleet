@@ -24,7 +24,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .fgraph-toggle.fgraph-toggle--on {
@@ -51,12 +51,12 @@
 }
 .fgraph-count {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .fgraph-err {
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -131,7 +131,7 @@
   padding: 0 8px;
   min-width: 0;
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: nowrap;
 }
 .fgraph-label.child {
@@ -170,7 +170,7 @@
   border-radius: 3px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
 }
 .fgraph-fold:hover,
@@ -182,7 +182,7 @@
 .fgraph-hidden {
   flex: none;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 0 4px;
   border: 1px solid var(--border2);
   border-radius: 999px;
@@ -210,7 +210,7 @@
    normal, expected shape of the tree, not an error. */
 .fgraph-parent-gap {
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-11);
   flex: none;
 }
 

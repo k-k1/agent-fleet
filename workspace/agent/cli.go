@@ -17,6 +17,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bootinstall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/ghrun"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -237,6 +239,14 @@ var subcommands = []subcommand{
 		run:     runBktCred,
 	},
 	{
+		// The GitLab or Gitea / Forgejo connection a command of the PATH wrappers at
+		// /usr/local/bin/glab and /usr/local/bin/tea is about. See internal/gitx/forge_cli.go.
+		name:    "forge-cred",
+		summary: "forge base URL and token for the glab and tea wrappers",
+		hidden:  true,
+		run:     gitx.RunForgeCred,
+	},
+	{
 		// The Jira connection for the PATH wrapper at /usr/local/bin/jira, renewed when an
 		// OAuth token is about to expire. See internal/jirax/jira_cred.go.
 		name:    "jira-cred",
@@ -308,6 +318,14 @@ var subcommands = []subcommand{
 		summary: "credential-injecting svn wrapper behind the PATH shim",
 		hidden:  true,
 		run:     svnx.RunWrapper,
+	},
+	{
+		// The PATH shim at /usr/local/bin/gh: runs the real gh and, when GitHub answered with a
+		// 5xx, names the status watch on stderr. See internal/ghrun.
+		name:    "gh-run",
+		summary: "runs gh for the PATH shim and hints at a status watch after a GitHub 5xx",
+		hidden:  true,
+		run:     ghrun.Run,
 	},
 	{
 		// Arch self-repair's Console face: what af-arch-repair could NOT put back only ever

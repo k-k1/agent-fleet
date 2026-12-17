@@ -22,7 +22,8 @@ const identitySourceKey = "af.identitySource"
 
 // remoteHost returns the lowercased host of a repo's origin remote ("github.com",
 // "bitbucket.org", …), or "" when there's no origin / it can't be parsed. A non-default port
-// is kept: it is part of a self-hosted forge's connection key, as in git's `host=`.
+// is kept: it is part of a self-hosted forge's connection key, which is what a connected one's
+// host is returned as, however the origin spells it.
 func remoteHost(dir string) string {
 	origin, ok := GitOriginURL(dir)
 	if !ok {
@@ -32,11 +33,10 @@ func remoteHost(dir string) string {
 	if err != nil {
 		return ""
 	}
-	h := strings.ToLower(p.Host)
 	if p.Scheme == "https" {
-		h = strings.TrimSuffix(h, ":443")
+		return ForgeStoreKey(p.Host)
 	}
-	return h
+	return strings.ToLower(p.Host)
 }
 
 func gitConfigLocalGet(dir, key string) string {
@@ -149,9 +149,12 @@ type identityReq struct {
 // fields clear the override (reverting to the auto-seeded account identity).
 func HandleGitProviderIdentityPut(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
-	if _, ok := gitHosts[host]; !ok && !ForgeConnected(host) {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
-		return
+	if _, ok := gitHosts[host]; !ok {
+		if !ForgeConnected(host) {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_host", "unsupported host: "+host)
+			return
+		}
+		host = ForgeStoreKey(host)
 	}
 	var req identityReq
 	if !httpx.DecodeJSON(w, r, &req) {

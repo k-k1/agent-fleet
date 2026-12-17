@@ -4,6 +4,7 @@ package sessionx
 // restore / recreate.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -54,6 +56,12 @@ var (
 	copilotModelsFn   = copilot.Models
 	opencodeModelsFn  = opencode.Models
 	opencodeRetiredFn = opencode.Retired
+	// The same catalogs for model_check.go: only when known to be whole and current, and what the
+	// functions above hold in their caches.
+	codexFreshCatalogFn   = codex.FreshCatalog
+	codexHeldModelsFn     = codex.HeldModels
+	opencodeWholeModelsFn = opencode.WholeModels
+	opencodeHeldModelsFn  = opencode.HeldModels
 )
 
 // managedRuntimeOf resolves a kind's Managed runtime (agents.ManagedRuntime). The match is
@@ -232,17 +240,11 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			// worse than a worktree left standing.
 			// The cleanup survey (session_cleanup.go) proposes those, with a person deciding.
 			// The lock is judged again on the meta as it is now: one set since ListMetas above
-			// exempts the row just the same.
-			cur, wrote := UpdateSessionMeta(name, func(cur *session.Meta) bool {
-				if cur.Locked || cur.Archived {
-					return false
-				}
-				markArchived(cur)
-				return true
-			})
+			// exempts the row just the same. So does a usage-limit resume still booked for it: the
+			// list that finds the TTL up can be the Control Plane's own, made to deliver it.
+			cur, wrote := archiveExpiredStopped(name, m.StoppedAt, now)
 			if wrote {
-				// This path does not go through ArchiveSession: a usage-limit booking it leaves is
-				// cancelled by the sweep (rate_limit_archive.go).
+				// This path does not go through ArchiveSession.
 				forgetSessionCaches(name)
 				finalizeSessionUsage(cur) // fold into the usage ledger at the same moment as before (docs/log/46 §3-b)
 				continue
@@ -250,7 +252,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			if cur.Name == "" || cur.Archived {
 				continue // deleted or archived since ListMetas above
 			}
-			sessions = append(sessions, wireSession(cur, false)) // locked meanwhile: stays listed
+			sessions = append(sessions, wireSession(cur, false)) // locked or started meanwhile, or a resume is booked: stays listed
 			continue
 		}
 		sessions = append(sessions, wireSession(m, false))
@@ -343,8 +345,8 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 // queueReportVersion is the value of the list envelope's queueReport marker.
 const queueReportVersion = 1
 
-// queueRefsVersion is the value of the list envelope's queueRefs marker.
-const queueRefsVersion = 1
+// queueRefsVersion 2 checks the origin using a forge reference's own page.
+const queueRefsVersion = 2
 
 // queueTidyVersion is the value of the list envelope's queueTidy marker.
 const queueTidyVersion = 1
@@ -549,6 +551,12 @@ type CreateReq struct {
 	// worktree instead of creating a new one — the "work on the existing branch" answer
 	// to a name collision. NewBranch is ignored; a remote-only branch is DWIM-tracked.
 	UseExisting bool `json:"use_existing"`
+	// BranchFromOrigin (worktree only) takes Branch from origin, whatever other remote or local ref
+	// has that name: the launch is a review of a merge / pull request opened on origin's
+	// repository. With UseExisting, Branch is the source branch (gitx.EnsureOriginBranch). A source
+	// branch in a fork is no branch of origin; Branch is then the request's head ref
+	// (gitx.IsReviewHeadRef) and NewBranch starts at it.
+	BranchFromOrigin bool `json:"branch_from_origin,omitempty"`
 	// Folder (worktree only) overrides the ~/repos/<repo>@<seg> folder segment so it can
 	// diverge from the branch — e.g. an auto branch temp/<x> in a wip-<x> folder. Empty
 	// => the folder is derived from the branch name.
@@ -731,15 +739,22 @@ func cleanWorkItemRef(in *session.WorkItemRef) *session.WorkItemRef {
 	// item matches the same item linked any other way. A bare GitHub number is left bare: {ref}
 	// renders from it.
 	provider := strings.ToLower(clipRunes(strings.TrimSpace(in.Provider), 32))
-	key := clipRunes(strings.TrimSpace(in.Key), 200)
+	key, page := clipRunes(strings.TrimSpace(in.Key), 200), ""
 	if provider == "jira" {
 		key = strings.ToUpper(key)
+	}
+	if session.IsForgeLinkProvider(provider) {
+		// A forge key carries its host and can be longer than the clip, which would cut off its number.
+		if k, ok := session.NormalizeLinkKey(provider, in.Key, ""); ok {
+			key, page = k, forgeLaunchPage(provider, k, in.URL)
+		}
 	}
 	out := &session.WorkItemRef{
 		Provider: provider,
 		Key:      key,
 		Title:    clipRunes(strings.TrimSpace(in.Title), 300),
 		Type:     clipRunes(strings.TrimSpace(in.Type), 64),
+		URL:      page,
 	}
 	// Only the two known spellings: a reader must not have to guess what an unknown one means.
 	switch in.Kind {
@@ -755,6 +770,31 @@ func cleanWorkItemRef(in *session.WorkItemRef) *session.WorkItemRef {
 		}
 	}
 	return out
+}
+
+// maxForgePage bounds a launch item's page. A longer one is dropped whole: cut off, it would name
+// another item.
+const maxForgePage = 1024
+
+// forgeLaunchPage is the page a launch from a GitLab or Gitea / Forgejo item records: raw without its
+// query and fragment, or "" when it is not that item's page under some base path of the key's host.
+// Unlike a link made by hand it is not built from the connection. The session was started for the
+// item the member was looking at, and a connection replaced since must not turn it into another
+// server's item of the same key.
+func forgeLaunchPage(provider, key, raw string) string {
+	raw = strings.TrimSpace(raw)
+	fk, ok := session.ParseForgeLinkKey(provider, key)
+	if !ok || raw == "" || len(raw) > maxForgePage {
+		return ""
+	}
+	if _, placed := forgeLinkBase(provider, fk, raw); !placed {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return "https://" + fk.Host + u.EscapedPath()
 }
 
 func clipRunes(s string, n int) string {
@@ -1056,6 +1096,16 @@ func HandleIdempotencyAbandon(w http.ResponseWriter, r *http.Request) {
 	writeCreateState(w, key, createLedger.abandon(key))
 }
 
+// createNotCreated is the 404 not_created answer. Refused is what the create under the key was
+// answered when it was a queue delivery and the refusal can be kept.
+type createNotCreated struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Refused *refusedCreate `json:"refused,omitempty"`
+}
+
 func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	w.Header().Set(createKeyHeader, key)
 	switch e.state {
@@ -1066,7 +1116,9 @@ func writeCreateState(w http.ResponseWriter, key string, e createLedgerEntry) {
 	case createInflight:
 		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"status": "creating"})
 	case createAbandoned, createRefused:
-		httpx.WriteErr(w, http.StatusNotFound, "not_created", "no session was or will be created under this key")
+		ans := createNotCreated{Refused: e.refusal}
+		ans.Error.Code, ans.Error.Message = "not_created", "no session was or will be created under this key"
+		httpx.WriteJSON(w, http.StatusNotFound, ans)
 	default:
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "create_outcome_unknown", "the outcome of the create under this key is unknown")
 	}
@@ -1086,11 +1138,23 @@ type createOutcomeWriter struct {
 	http.ResponseWriter
 	key   string
 	wrote bool
+	// keep is set for a queue delivery's create, whose refusal may be kept with its key
+	// (refusedCreate.answered): refusal then holds a 400 or 409 body, up to refusedCreateBodyMax.
+	// status is the answer's.
+	keep    bool
+	status  int
+	refusal bytes.Buffer
 }
+
+// refusedCreateBodyMax bounds the refusal body the outcome writer holds in memory. It is what the
+// Control Plane reads of a create's answer (memoQueueRunner.create), so a refusal it could read there
+// is kept here too: a bad_model message lists catalogue ids, whose length nothing bounds. A longer
+// body is cut, does not parse, and is recorded as a refusal without its answer.
+const refusedCreateBodyMax = 1 << 20
 
 func (c *createOutcomeWriter) WriteHeader(status int) {
 	if !c.wrote {
-		c.wrote = true
+		c.wrote, c.status = true, status
 		outcome := "refused"
 		if status >= 200 && status < 300 {
 			outcome = "created"
@@ -1104,6 +1168,9 @@ func (c *createOutcomeWriter) WriteHeader(status int) {
 func (c *createOutcomeWriter) Write(b []byte) (int, error) {
 	if !c.wrote {
 		c.WriteHeader(http.StatusOK)
+	}
+	if c.keep && (c.status == http.StatusBadRequest || c.status == http.StatusConflict) {
+		c.refusal.Write(b[:min(len(b), refusedCreateBodyMax-c.refusal.Len())])
 	}
 	return c.ResponseWriter.Write(b)
 }
@@ -1318,7 +1385,7 @@ func HandleStopSession(w http.ResponseWriter, r *http.Request) {
 	if !hadMeta {
 		// A pane with no meta (an orphan) has nothing to put in the trash: end it, that is all.
 		endRouteTokens(name)
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", fmt.Sprintf("%v: %s", err, out))
 			return
 		}
@@ -1518,7 +1585,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 		stopped = gs.GracefulStop(m)
 	}
 	if !stopped {
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			return m, fmt.Errorf("%v: %s", err, out)
 		}
 	}
@@ -1637,7 +1704,7 @@ func archiveSession(m session.Meta, guard func() error) error {
 	PromoteCarriedFor(m)
 	endRouteTokens(name)
 	if tmuxx.HasSession(tn) {
-		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
+		_, _ = EndPane(tn, paneRefreshCap)
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
 	forgetSessionCaches(name)
@@ -1883,7 +1950,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	PromoteCarriedFor(m)
 	endRouteTokens(m.Name)
 	if tmuxx.HasSession(tn) {
-		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
+		_, _ = EndPane(tn, paneRefreshCap)
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
 	forgetSessionCaches(m.Name)

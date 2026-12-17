@@ -18,6 +18,8 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
   getTenant: () => "t1",
   api: async (path: string) => {
+    if (path === "api/ssm/profiles") return profilesAnswer;
+    if (path === "api/connections") return connectionsAnswer;
     if (path === "api/spaces") {
       spacesCalls++;
       return spacesAnswer;
@@ -42,11 +44,18 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
     return new Response("{}", { status: 200 });
   },
 }));
+let launchKinds = ["claude", "codex"];
+let liveKinds: Map<string, unknown> | null = null;
+let restricted = false;
+let profilesAnswer: unknown = {};
+let connectionsAnswer: unknown = {};
 vi.mock("../repos/useRepoRail.ts", () => ({
-  useRepoRailContext: () => ({ launchKinds: ["claude", "codex"], connsSettling: false }),
+  useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds, restricted } }),
 }));
 vi.mock("../../ui/ModelPicker.tsx", () => ({
-  ModelPicker: () => <span className="model-picker-stub" />,
+  ModelPicker: ({ model, filter, onChange }: { model: string; filter?: (id: string) => boolean; onChange: (m: string) => void }) => (
+    <button type="button" className="model-picker-stub" data-model={model} data-filtered={filter ? "yes" : "no"} onClick={() => onChange("amazon-bedrock/x")} />
+  ),
   EffortPicker: () => <span className="effort-picker-stub" />,
 }));
 vi.mock("../repos/SubdirPicker.tsx", () => ({ SubdirPicker: () => <span /> }));
@@ -62,7 +71,13 @@ const { StartStudioModal } = await import("./parts/StartStudioModal.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const saveDefaultRoute = (route?: string, connection?: string) => {
+  setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
+  setLocale("ja");
+};
 import { setLocale } from "../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 import type { Repo } from "../repos/store.ts";
 
 const BASE: Repo = { name: "app", path: "/home/dev/repos/app", branch: "main" };
@@ -110,6 +125,8 @@ const studioPost = () => posts.find((p) => p.path === "api/imagegen/studios")?.b
 
 beforeEach(() => {
   g.IS_REACT_ACT_ENVIRONMENT = true;
+  // Before setLocale: writing a setting applies the stored language again.
+  saveDefaultRoute(undefined);
   setLocale("ja");
   localStorage.clear();
   posts.length = 0;
@@ -117,6 +134,11 @@ beforeEach(() => {
   opened.length = 0;
   toast.mockClear();
   spacesAnswer = { spaces: [] };
+  launchKinds = ["claude", "codex"];
+  liveKinds = null;
+  restricted = false;
+  profilesAnswer = {};
+  connectionsAnswer = {};
   sessionRows = [];
   sessionReply = null;
   spacesCalls = 0;
@@ -267,6 +289,142 @@ describe("start a studio from a working-copy row", () => {
     expect(labels).toContain("画像モデル");
     expect(labels).toContain("エージェントのモデル");
     expect(labels).not.toContain("モデル");
+  });
+});
+
+// An agent whose only route is a provided one with its budget used up is not launchable, so it
+// leaves the agent list; the dialog says why and when it returns.
+describe("attach an agent with a used-up provided route", () => {
+  const usedUpClaude = () => {
+    launchKinds = ["codex"];
+    liveKinds = new Map([
+      [
+        "claude",
+        {
+          kind: "claude",
+          routes: [],
+          usableRoutes: [],
+          providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+        },
+      ],
+    ]);
+  };
+  const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+  async function open(): Promise<void> {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+  }
+
+  it("says why the agent is gone, unfolding over a remembered pick of it", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    localStorage.setItem(
+      attachLastKey("t1"),
+      JSON.stringify({ driver: "tui", kind: "claude", model: "", effort: "", repo: "app", worktree: true, imageProvider: "comfy", imageModel: "flux" }),
+    );
+    usedUpClaude();
+    await open();
+    expect(summary()).toBeNull();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(hint()).toContain("Claude Code");
+    expect(hint()).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+  });
+
+  // An attach names no route: without that default the reset would not bring the agent back.
+  it("promises no return without a saved default to start on", async () => {
+    restricted = true;
+    usedUpClaude();
+    await open();
+    expect(hint()).toBeNull();
+  });
+
+  it("promises no return from a saved default without a restriction", async () => {
+    saveDefaultRoute("bedrock-deployment");
+    usedUpClaude();
+    await open();
+    expect(hint()).toBeNull();
+  });
+
+  it("keeps a picked agent whose whole row the policy removed", async () => {
+    await open();
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="claude"]')!);
+    await pickImage("flux");
+    const go = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].pop()!;
+    expect(go().disabled).toBe(false);
+    launchKinds = ["codex"];
+    liveKinds = new Map<string, unknown>([["codex", { kind: "codex" }]]);
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+    expect(go().disabled).toBe(true);
+  });
+
+  it("keeps a picked agent the catalogue leaves with nothing usable", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    launchKinds = ["claude", "codex"];
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }],
+      ["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"] }],
+    ]);
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="claude"]')!);
+    launchKinds = ["codex"];
+    liveKinds.set("claude", { kind: "claude", routes: [], usableRoutes: [] });
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+  });
+
+  it("offers an agent with only a route to be chosen just with a default saved for it", async () => {
+    restricted = true;
+    launchKinds = ["claude", "codex"];
+    liveKinds = new Map<string, unknown>([["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }]]);
+    await open();
+    expect(document.querySelector('[data-kind="codex"]')).not.toBeNull();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    act(() => root.unmount());
+    host.remove();
+    saveDefaultRoute("bedrock-deployment");
+    await open();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
+  });
+
+  it("keeps a picked agent the route policy turns against, and will not start it", async () => {
+    await open();
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    for (const k of ["codex", "claude"]) await click(document.querySelector<HTMLButtonElement>(`[data-kind="${k}"]`)!);
+    await pickImage("flux");
+    const go = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].pop()!;
+    expect(go().disabled).toBe(false); // control: only the policy stands between the pick and Start
+    restricted = true;
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] }],
+      ["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"], usableRoutes: ["chatgpt-subscription"] }],
+    ]);
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+    expect(go().disabled).toBe(true);
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="codex"]')!);
+    expect(document.querySelector(".igen-pick-gone")).toBeNull();
+    expect(go().disabled).toBe(false);
+  });
+
+  it("says nothing while every agent is offered", async () => {
+    await open();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
+    expect(hint()).toBeNull();
   });
 });
 
@@ -507,5 +665,93 @@ describe("start a studio in a space", () => {
     await click(byText("もう一度確かめる"));
     await settle();
     expect([...placeSelect().options].some((o) => o.text === "新しいスペース")).toBe(true);
+  });
+});
+
+// A saved Bedrock default is what the Agent fills in under a restriction: its connection has to be
+// held, and claude needs a Bedrock model id there, which no alias in the model picker is.
+describe("start a studio on a saved Bedrock default", () => {
+  const bedrockLive = () => new Map<string, unknown>([["claude", { kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }]]);
+  const idField = () => document.querySelector<HTMLInputElement>('input[aria-label="Bedrock のモデル ID"]');
+  const type = async (el: HTMLInputElement, v: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  beforeEach(() => {
+    restricted = true;
+    launchKinds = ["claude"];
+    liveKinds = bedrockLive();
+    profilesAnswer = [{ id: "p1", label: "P1", region: "us-east-1", modelRoute: true }];
+    saveDefaultRoute("bedrock", "p1@us-east-1");
+  });
+
+  it("asks for the model id, waits for a valid one, sends it and remembers it", async () => {
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    expect(idField()).not.toBeNull();
+    expect(startBtn().disabled).toBe(true);
+    await type(idField()!, "opus");
+    expect(startBtn().disabled).toBe(true);
+    await type(idField()!, "us.anthropic.claude-opus-4-6-v1"); // model-id-lint:allow a fixture id
+    expect(startBtn().disabled).toBe(false);
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ kind: "claude", model: "us.anthropic.claude-opus-4-6-v1" }); // model-id-lint:allow a fixture id
+    expect(sessionPost()!.route).toBeUndefined();
+    expect(localStorage.getItem("af.bedrock-model.p1")).toBe("us.anthropic.claude-opus-4-6-v1"); // model-id-lint:allow a fixture id
+    expect(JSON.parse(localStorage.getItem(attachLastKey("t1"))!).model).not.toContain("anthropic.");
+  });
+
+  it("offers the deployment route's listed models", async () => {
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"], providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a", "anthropic.b"], remainingMicro: 100, reset: "2027-01-01T00:00:00Z", reservations: [{ model: "anthropic.a", minMicro: 500 }] }] }],
+    ]);
+    saveDefaultRoute("bedrock-deployment");
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ model: "anthropic.b" });
+  });
+
+  it("leaves out an agent whose saved profile is no longer marked, and says why", async () => {
+    profilesAnswer = [{ id: "other", label: "O", region: "us-east-1", modelRoute: true }];
+    await render(BASE);
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(document.querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
+  });
+
+  it("keeps the agent while the profiles cannot be read", async () => {
+    profilesAnswer = { error: { code: "http_502" } };
+    await render(BASE);
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
+    expect(document.querySelector(".launch-saved-default-gone")).toBeNull();
+  });
+});
+
+describe("start a studio with opencode on a saved Bedrock default", () => {
+  it("narrows the picker, sends its pick and keeps it out of the remembered model", async () => {
+    restricted = true;
+    launchKinds = ["opencode"];
+    liveKinds = new Map<string, unknown>([["opencode", { kind: "opencode", routes: ["bedrock"], usableRoutes: ["bedrock"] }]]);
+    profilesAnswer = [{ id: "p1", label: "P1", region: "us-east-1", modelRoute: true }];
+    setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, opencode: { ...getSettings().agentLaunchDefaults.opencode, model: "", route: { route: "bedrock", connection: "p1@us-east-1" } } } });
+    setLocale("ja");
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    const picker = () => document.querySelector<HTMLButtonElement>(".model-picker-stub")!;
+    expect(picker().dataset.filtered).toBe("yes");
+    expect(startBtn().disabled).toBe(true);
+    await click(picker());
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ kind: "opencode", model: "amazon-bedrock/x" });
+    expect(JSON.parse(localStorage.getItem(attachLastKey("t1"))!).model).not.toContain("amazon-bedrock");
   });
 });

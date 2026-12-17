@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -72,6 +73,18 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
 }
 
+// A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not
+// resumeManagedAs, so it takes its reservation through this seam.
+func init() {
+	managed.ReserveLaunch = func(m session.Meta) (func(), error) {
+		release, ref := reserveLaunch(m, &m)
+		if ref != nil {
+			return nil, &StartRefusalError{ref}
+		}
+		return release, nil
+	}
+}
+
 // settledSince reports whether the session snap was read as has been settled by a delete since:
 // its meta is gone (a shell / ssm session is trashed with its folder), or it is shelved now and was
 // not then. A session that was shelved already is not judged by its folder: a shelved shell whose
@@ -117,7 +130,7 @@ var stopUnpublishedLaunch = func(m session.Meta) error {
 			return errors.New("the managed session is still running")
 		}
 	} else {
-		out, err := tmuxx.CombinedOutput("kill-session", "-t", session.ExactTarget(session.TmuxName(m.Name)))
+		out, err := EndPane(session.TmuxName(m.Name), paneRefreshCap)
 		if err != nil {
 			live, probeErr := tmuxx.LiveSessionNamesChecked()
 			if probeErr != nil || live[m.Name] {

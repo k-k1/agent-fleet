@@ -1,0 +1,50 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                    │
+│  ╭─╮╭─╮                             │  Getting started                                                                                                                                             │
+│  ╰─╯╰─╯  Copilot v1.0.128 uses AI.  │  Use the tabs above to explore your sessions and pull requests                                                                                               │
+│  █ ▘▝ █  Check for mistakes.        │  /init — Initialize Copilot instructions for this repository                                                                                                 │
+│   ▔▔▔▔                              │  /model — Switch models across providers, or use Copilot Fusion                                                                                              │
+│                                                                                                                                                                                                    │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ● No Copilot instructions found for this repository. Run /init to generate them.
+
+ ! Managed account policy is still loading. Please wait a moment and try again.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ /home/dev/work                [⎇ master]                                                                                                               Run on: This computer ctrl+e change environment
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ reply with OK only
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Interactive · Manual Approval · @ files/sessions · # issues                                                                                                                             Copilot Fusion

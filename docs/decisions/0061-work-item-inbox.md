@@ -11,6 +11,10 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-10-08: decision 27 added** — the same read for a Jira key and a Bitbucket number that are not in the inbox (#1661). Follow-ups: #1661.
   **2026-10-08: decision 28 added** — the Jira connection's project keys let a key link without a cached row of its project (#1899). Not checked against a real Jira site.
   **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
+  **2026-12-15: note added** — the report-back comment (decision 6) reaches GitLab and Gitea / Forgejo items (#6297).
+  **2026-12-15: second note added** — so does the merge (#6297).
+  **2026-12-15: third note added** — saved queries list these forges' issues and merge / pull requests in the inbox (#6297).
+  Follow-ups: #6351.
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -806,3 +810,152 @@ detail panel's own parsers.
   The list is never lost to any of it.
 
 Out of scope: Jira, Bitbucket Data Center (which has a bulk endpoint) and the detail panel.
+
+## Note (2026-12-15, #6297): the report-back comment on GitLab and Gitea / Forgejo items
+
+Decision 6's one write, a comment a person has read and pressed Post on, also works from the detail of a linked GitLab
+issue or merge request and Gitea / Forgejo issue or pull request. The same gate applies (member-origin mark, no MCP tool,
+one send and no retry). Four things differ, because the forge is the member's own server:
+
+- **The page is part of the request.** A forge key names its server by host only, and one host can serve a forge under a
+  sub-path. The Console sends the page the draft was opened from, and the Agent answers 409 without sending anything when
+  the connection no longer serves that page.
+- **The button appears only for a token known to hold the scope** (`api`, `write:issue`), since the connection's required
+  scopes do not include it. GitLab says so in `GET /personal_access_tokens/self`. Gitea has no read of a token's own
+  scopes, so the Agent sends a comment that cannot be created (item number 0, no body). Measured: both check the scope
+  first (403); past it Gitea 28.4 refuses the missing body (422) and Forgejo 17.0.3 the missing item (404). A yes is kept
+  for that connection; anything else counts as "no". An item already read waits for this check one second at most. An item
+  read through a redirect (a moved project) gets no button, because the Agent follows no redirect of a write.
+- **GitLab quick actions are posted as text.** GitLab runs a line such as `/close` or `/merge` in a comment. The Agent
+  escapes the slash that starts a line, unless it starts a path such as `/home/dev`, so this path still changes no state.
+  It does not match command names: GitLab folds case over Unicode, so `/lock` has more spellings than ASCII ones. It does so inside a code block as well, where the backslash
+  shows: telling the two apart needs GitLab's own Markdown parser, and a fence judged wrong would close someone's item.
+- **Only sessions linked on that server are offered for the draft.** A link made under the host's previous connection can
+  carry the same key, and its branch and file names must not go out to another server.
+
+Saved queries for these forges are in the third note below.
+
+## Note (2026-12-15, #6297): merging a GitLab merge request or a Gitea / Forgejo pull request
+
+The merge of the 2026-10-25 note, under the same rules (member-origin mark, confirm dialog, one send and no retry, no MCP
+tool), from the same detail. Both forges take the expected head with the merge and answer 409 when it moved, so the guarantee
+is GitHub's, not Bitbucket's read-then-merge. As for the comment, the page the member saw is part of the request. What differs:
+
+- **The item is read again before the merge is sent.** A moved, closed or draft item, another target branch, a check that is no
+  longer green, or a merge method that is no longer the one confirmed, sends nothing. Neither API takes the target branch, a
+  method or the checks to refuse on, so a change in the moment between those reads and the merge is caught only where the forge
+  refuses it itself (a required check). An item answered through a redirect is refused: its old address may be another project's.
+- **GitLab shows one method, the one it would use.** The project decides between a merge commit and a fast-forward. Squash is the
+  merge request's option, and the merge API can only switch it on (`squash: false` is ignored), so the Agent names
+  `squash_on_merge`'s answer and sends the option only where it is on. A project with merge trains gets no button, because the API merges past
+  the train. A semi-linear or fast-forward project whose branch is behind is shown as behind even where GitLab would rebase it
+  automatically: the rebased commits are not the ones shown, and no pipeline has run on them.
+- **GitLab's head pipeline counts only for the head shown.** GitLab keeps an older one on the merge request when a new commit has none
+  yet, and leaves the field out for an account that may not see pipelines. A merged-results pipeline counts when its commit has
+  the head as a parent. Anything else is unread, and the button stays disabled.
+- **Who may merge is read per branch**: GitLab's `user.can_merge`, Gitea's `user_can_merge` of the target branch. The token's scope is
+  asked as for the comment; on Gitea with a merge of pull request 0 that names no style (measured on Gitea 28.4 and Forgejo 17.0.3:
+  403 without `write:repository`, 422 with it).
+- **Gitea's `mergeable` speaks of conflicts only.** It stays true with approvals or required checks missing (measured). The head's
+  statuses are read as well, and a red, running or unreadable CI disables the button. Missing approvals and required
+  checks that never reported are not read: the press is refused with that reason. A fast-forward is offered only when the branch contains the target's tip, since a diverged one ends in a 500.
+- **The source branch is left to the forge.** The dialog has no checkbox for it. GitLab follows the merge request's setting and Gitea
+  the repository's; Forgejo 17.0.3 keeps the branch whatever the repository says (measured).
+- **A lost answer is its own outcome.** The Console does not call it a failure, and closes the dialog, as for the comment.
+
+## Note (2026-12-15, #6297): saved queries on GitLab and Gitea / Forgejo
+
+A connected GitLab or Gitea / Forgejo is now a source of saved queries, for issues as well as merge / pull requests. Decision 17
+holds: the query starts with where to look, and one query is one list call. The shape is
+`<host>[/<repository path>] issues|merge_requests|pulls[?<the list API's own parameters>]`, such as
+`gitlab.com issues?scope=assigned_to_me` or `git.example.com/acme/web pulls`. The Console assembles the common ones from the
+connected servers, as it does for Bitbucket. The states listed are the open ones unless the query says otherwise.
+
+- **Only known filters are accepted.** Both forges ignore a parameter they do not know (measured on gitlab.com, Gitea 28.4 and Forgejo
+  17.0.3), so a misspelt filter would list everything as if it had matched. The Agent refuses the query and names the filter.
+  Gitea also drops a label or milestone name it does not know; the Agent checks the rows and reports the name instead.
+  A row in another state than the query names is left out (a search index can lag). A row of another kind or repository, or
+  one that names no item, fails the query, so the cached rows stay. A list follows no redirect, since the new
+  address may have lost the filters.
+- **`@me` is the account name recorded at connect time**, since GitLab's username filters and Gitea's per-repository ones take a
+  name. After a rename on the server the connection has to be made again.
+- **Rows carry no CI and no conflict mark.** The lists have neither, and a call per row is what decision 17 rules out. The detail
+  reads them. Its live read corrects the cached row's title, state and labels only, because nothing would refresh a check
+  result written there after the next push.
+- **The row's page is built from the connection, never from the answer**, and the live read writes into a cached row only when
+  both name the same page. A forge key names its server by host only (first note above). The rail, its unread
+  marks, the panel and the board keep two servers' items of one key apart for the same reason.
+- **Forge queries of one refresh run at the same time, beside the other sources, 15 s each.** A private server that cannot be reached would otherwise use up
+  the 30 s the Control Plane gives the whole refresh, and the other sources' rows with it.
+- **Gitea lists pull requests through its issue API**, so both kinds need `read:issue`, which the connection does not require.
+  Without it the query fails with that reason.
+- **A schedule's gate (ADR 0021) can use these queries.** `{{gate.refs}}` carries their keys too.
+
+- **"Search the tracker" (decision 25) adds the typed text as one more filter** (#6351), `search=` on GitLab and `q=` on Gitea / Forgejo,
+  so a query stays one list call. A query that already sets that filter is named as not searched: the list takes one term, and
+  replacing the saved one would answer another question. A number is asked for in the way that finds it (measured on
+  gitlab.com, Gitea 29 and Forgejo 17). GitLab's search never reads the number, so `#12` becomes `iids[]=12` in an issue list and `!12` in a
+  project's merge request list. The server-wide merge request list ignores `iids[]` and would list everything, so it is named as not
+  searched. Gitea finds nothing for `#12`, so it is sent `12`. Digits without a mark stay a word on GitLab, as in "404".
+  These searches read descriptions too, so a found item is left out only when the filter already shows it, not whenever it is listed.
+
+Starting a session from such an item is in the note on it below. Not included: sending one to auto-run (#6351). The server-wide GitLab lists have not been run against a real account; the project lists were, without a token.
+
+## Note (2026-12-15, #6340): a session link and the two servers of one host
+
+A forge key names its server by host only, so a link made while the host was connected at `/team-a` has the same key as an item of
+the server connected at `/team-b` later. The link's page tells them apart, since the Agent built it from the base it was linked under.
+
+- **Linking replaces the other server's link instead of adding a second one.** A session holds one link per key everywhere,
+  down to the primary key of the Control Plane's mirror, and no connection reads the old item any more. Where it is the same server
+  under a new path, replacing is also the right correction.
+- **Everything in a request that names a server must name the same one.** A bare number means the origin's repository under the
+  connection it matched, a page its own base, and an addition the connection its page is built from. When they differ, or a removal
+  finds the link to be another server's, the answer is 409 `other_server` and nothing changes. The full key with no page still
+  removes whatever the session holds under it, so an old link can always be dropped. An addition that would replace a link while a
+  connection was changed gets 409 `forge_changed` and can be repeated.
+- **The Console still does not offer a session that holds the key on another server.** An older Agent would keep the old link and
+  raise its role, and the Console cannot tell which Agent it talks to before the write.
+- **A link whose page says nothing counts as the key's.**
+
+## Note (2026-12-15, #6340): one spelling of a forge's host
+
+`git.example:08443` and `git.example:8443` are one server, and so are two ways of writing an IPv6 address. The Agent spells a host
+the way a browser's URL parser does (`internal/forgehost`): lower case, no `:443`, no leading zeros in a port, an IPv6 address in its
+short form in brackets. The Console gets the same text from the browser itself, and both test suites hold the same table.
+
+- **New connections, link keys, details and watches use that spelling.** An IPv6 address with a zone (`fe80::1%eth0`) stays refused:
+  a zone means something on one machine only, and browsers do not read it.
+- **A connection stored under another spelling keeps working where it is.** A lookup takes the exact host first, then any spelling of
+  it. The store is not rewritten on start, because an older Agent started after a rollback reads it by the text. Saving the
+  connection again moves it, its commit identity and its certificate to the one spelling.
+- **A session's link and a watch from before are read, not rewritten.** Links are compared and shown in the one spelling. A watch's
+  name holds a hash of its server URL as it was typed, so both hashes count as the same server.
+- **git matches a pinned certificate by the text of an IPv6 address** (a port it reads as a number), so a remote has to write the
+  address in its short form when the server's certificate is pinned.
+- **`glab` and `tea` are given the host as the repository's remote has it**, because both compare the two as text.
+- **A watch names an IPv6 server `_2001:db8::1_:8443`**: a notice header does not allow brackets.
+
+## Note (2026-12-15, #6351): starting a session from a GitLab or Gitea / Forgejo item
+
+The panel and the lane view's To do card offer a start under the same rules as for the other providers, with these differences.
+
+- **The working copy is matched by server and path, never by folder name.** The Agent's repository list names the connection an
+  origin belongs to (`forge`: kind, base, path), and the Console compares it with the item's page, which the Agent built from the
+  connection. `web` cloned from another server, or from the same host under another base path, is not offered. With no match nothing is
+  offered, because no CLI in another copy could read the item. A stopped Workspace has no repository list, so it offers nothing either.
+- **The link and the ledger keep the item's page**, since the key names the server by host only. The launch item carries it as
+  `url`, the ledger row as `item_url`. A started badge and the report-back count a launch only for the item of its own server. A row
+  without a page (from an older version) still counts for the key.
+- **The launch item is never replaced.** Linking an item whose key is the launch item's of another server is refused with
+  409 `other_server`: what a session was started for does not change.
+- **A review's source branch comes from origin.** The matched copy's origin is the target project, so a branch in the same project is
+  fetched from there, and another remote's branch of that name is not taken for it. A branch in another project (a fork) is not on
+  origin at all, or worse, is another branch of the same name, such as `main`. The detail then names the head ref the server keeps on the target
+  project (`refs/merge-requests/N/head`, `refs/pull/N/head`), and the launch cuts a new branch from it, `mr-N` or `pr-N`. That branch
+  has no upstream: pushing to a fork is not offered. A review in a new worktree never starts on other commits than the request's: a failed fetch or a
+  local branch that diverged from origin's refuses the launch, and the panel waits until its live read names the source. An existing copy
+  stays on its own branch, as for every provider. Any launch for such an item is refused when the copy's origin is no longer the item's
+  repository. A merged or closed request starts at its head ref, since its branch is usually gone. A worktree named `mr-N` is never
+  pre-selected: nothing records which commit it was made from. GitLab drops the head ref 14 days after the request is closed; the launch then says so.
+- **The first prompt names `glab` or `tea`.** `glab` gets `-R` with the project's URL and `tea` gets `--remote origin`, because both prefer a remote named `upstream`.

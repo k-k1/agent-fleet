@@ -12,7 +12,7 @@ import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useFold } from "../../lib/useFold.ts";
 import { usePublishedHeight } from "../../lib/usePublishedHeight.ts";
 import { useInterval } from "../../lib/useInterval.ts";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, MouseEvent as RMouseEvent, DragEvent as RDragEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Section } from "../../ui/Section.tsx";
@@ -33,6 +33,7 @@ import {
   memoCategoryDelete,
   memoPasteImage,
   memoImageGC,
+  memoImageGCClock,
   memoQueueList,
   memoQueueDeliveries,
   memoRelease,
@@ -48,12 +49,12 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { useReposStore } from "../repos/store.ts";
 import { noteRepoOf } from "../../lib/workingSets.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { tenantNamed, useTenantStore } from "../../core/store/tenant.ts";
 import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
 import type { Memo, MemoAfterItem, MemoCategory, MemoAttachment } from "../../types/memo.ts";
-import { errText } from "../../core/api/client.ts";
+import { errText, getTenant } from "../../core/api/client.ts";
 import { MemoQueueSettingsModal } from "./MemoQueueSettingsModal.tsx";
 import { useQueueSettings, useQueueSettingsCache } from "./queueSettingsCache.ts";
 import { MemoProducerText } from "./MemoProducerText.tsx";
@@ -74,10 +75,11 @@ import { useSessionsStore } from "../sessions/store.ts";
 import type { MemoDelivery } from "../../types/memo.ts";
 import { canReturnRun, readDeliveries } from "./queues.ts";
 import { MemoAfterPicker, type AfterOption } from "./MemoAfterPicker.tsx";
-import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, afterItemWords, deferredUntil, scheduledUntil, fmtStartAfter, startAfterFromInput, startAfterInputValue, hasRecipe, isStaleRelease, isSuperseded, memoOriginWords, memoStateWords, pendingCount, readMemoQueues, releaseCards, releasedByTidy, staleIdsOf, tidyMarks } from "./queues.ts";
+import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, heldRecipeParams, afterItemWords, deferredUntil, scheduledUntil, fmtStartAfter, startAfterFromInput, startAfterInputValue, hasRecipe, isStaleRelease, isSuperseded, memoOriginWords, memoStateWords, pendingCount, readMemoQueues, releaseCards, releasedByTidy, staleIdsOf, tidyMarks } from "./queues.ts";
 import { MemoTidyModal } from "./MemoTidyModal.tsx";
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { MemoImageThumb } from "./MemoImageThumb.tsx";
+import { useComposerHold } from "./composerHold.ts";
 import { consumeShare } from "./share.ts";
 import { setMemoDragData } from "./dnd.ts";
 import { canStartFromMemo, pendingMemoUploads, startFromMemo } from "./launchStash.ts";
@@ -162,6 +164,12 @@ function groupMemos(memos: Memo[], cats: MemoCategory[]): RepoBlock[] {
   for (const rb of repos) rb.groups = rb.groups.filter((g) => g.category !== "" || g.memos.length > 0);
   return repos.filter((rb) => rb.groups.length > 0);
 }
+
+// One image of the composer's unsent draft. `owner` is the tenant it was uploaded to. `absent`
+// lists the tenants whose workspace answered that it has no such file, `told` those whose notice
+// about it was dismissed. `sent` is one a memo already took with it, kept only for that notice:
+// it is out of the draft, so nothing holds it or keeps it from a sweep.
+type ImageDraft = { owner: string; image: MemoAttachment; absent: string[]; told: string[]; sent?: boolean };
 
 export const MemoQueueSection = memo(function MemoQueueSection() {
   const workspaceRunning = useWorkspaceStore((s) => s.state) === "running";
@@ -260,13 +268,53 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // Images attached to the memo being composed (uploaded to the container immediately;
   // committed into the memo on Add). Not draft-persisted — the bytes live server-side
   // and a page reload would leave them orphaned, so a fresh composer starts empty.
-  const [newImages, setNewImages] = useState<MemoAttachment[]>([]);
+  // Each file exists only in the workspace of the tenant it was uploaded to, and this section
+  // stays mounted across a tenant switch: the composer shows and sends `newImages`, the ones of
+  // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
+  const [drafts, setDrafts] = useState<ImageDraft[]>([]);
+  const draftImages = useMemo(() => drafts.filter((d) => !d.sent).map((d) => d.image), [drafts]);
+  // An owner of "" was uploaded without naming a tenant, so which workspace took it is unknown (a
+  // membership can be added before the list is read again): it is hidden only where a workspace
+  // answered that it has no such file.
+  const newImages = useMemo(
+    () => drafts.filter((d) => (!d.owner || d.owner === tenant) && !d.absent.includes(tenant ?? "")).map((d) => d.image),
+    [drafts, tenant],
+  );
+  // The ones the composer of this tenant has still to say it lost (composerHold.ts).
+  const lostImages = useMemo(() => {
+    const at = tenant ?? "";
+    return drafts
+      .filter((d) => (!d.owner || d.owner === tenant) && d.absent.includes(at) && !d.told.includes(at))
+      .map((d) => d.image);
+  }, [drafts, tenant]);
+  const noteMissing = useCallback((names: string[], at: string) => {
+    setDrafts((cur) => {
+      const gone = (d: ImageDraft) => names.includes(d.image.name) && !d.absent.includes(at);
+      return cur.some(gone) ? cur.map((d) => (gone(d) ? { ...d, absent: [...d.absent, at] } : d)) : cur;
+    });
+  }, []);
+  // A tenant's own image goes for good; one of unknown owner may still be in another workspace.
+  const dismissLost = (images: MemoAttachment[], at: string) =>
+    setDrafts((cur) =>
+      cur.flatMap((d) => (!images.includes(d.image) ? [d] : d.owner ? [] : [{ ...d, told: [...d.told, at] }])),
+    );
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
-  const newImagesRef = useRef(newImages);
-  newImagesRef.current = newImages;
-  const [imgBusy, setImgBusy] = useState(false);
+  const draftImagesRef = useRef(draftImages);
+  draftImagesRef.current = draftImages;
+  const adoptHold = useComposerHold(draftImages, newText, tenant ?? "", workspaceRunning, noteMissing);
+  // Uploads running, per tenant: one tenant's upload must not show in another's composer.
+  // A Map, because a tenant slug may be a name every object already has ("constructor").
+  const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const imgBusy = !!(uploads.get(tenant ?? "") || uploads.get(""));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
@@ -275,6 +323,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // The settings live in the cache the Auto-run view shares (queueSettingsCache.ts).
   const queueKey = (tenant ?? "") + "\u0000" + identity;
   const { queues, tenantEnabled, known: tenantKnown } = useQueueSettings(queueKey);
+  const unsureCats = useQueueSettingsCache((st) => st.unsure);
   // The dialogs hold a category id, never a copy of the category or its settings: each render
   // looks the live row up, so a poll that renames or removes it is seen by the dialog.
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -622,12 +671,25 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const attachImages = async (files: Iterable<File>) => {
     const imgs = [...files].filter((f) => f.type.startsWith("image/"));
     if (!imgs.length) return;
-    setImgBusy(true);
+    // The draft these files were put into. The whole batch goes to its workspace, however the
+    // tenant picker moves while it uploads.
+    let owner = getTenant();
+    const busyBy = (of: string, d: number) => setUploads((u) => new Map(u).set(of, (u.get(of) ?? 0) + d));
+    busyBy(owner, 1);
     try {
+      // Before the tenant is resolved there is no draft to name yet, so the batch waits for one.
+      await tenantNamed();
+      if (!mounted.current) return; // no draft is left to take them
+      if (!owner && getTenant()) {
+        busyBy(owner, -1);
+        owner = getTenant();
+        busyBy(owner, 1);
+      }
       for (const f of imgs) {
-        const res = await memoPasteImage(f);
+        const res = await memoPasteImage(f, { hold: true, tenant: owner });
         if (res.status === 201 && res.path && res.name) {
-          setNewImages((cur) => [...cur, { path: res.path!, name: res.name! }]);
+          if (!adoptHold(res.name, owner)) return; // the composer is gone
+          setDrafts((cur) => [...cur, { owner, image: { path: res.path!, name: res.name! }, absent: [], told: [] }]);
         } else {
           toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));
         }
@@ -635,21 +697,35 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     } catch {
       toast(t("memo.image_failed"));
     } finally {
-      setImgBusy(false);
+      busyBy(owner, -1);
     }
   };
-  const removeNewImage = (name: string) => setNewImages((cur) => cur.filter((a) => a.name !== name));
+  const removeNewImage = (name: string) => setDrafts((cur) => cur.filter((d) => d.image.name !== name));
 
   // Best-effort prune of orphaned container images: keep everything referenced by a memo
-  // plus the composer's uploads (not yet committed to a memo). An upload whose response has
-  // not arrived cannot be named here; the agent spares recently stored files for that
-  // (memoImageGCGrace). Fire-and-forget.
-  const runImageGC = (memoList: Memo[], pending: MemoAttachment[]) => {
+  // plus the composer's uploads (not yet committed to a memo). What this tab cannot name, an
+  // upload whose response has not arrived or a draft open in another tab or device, the agent
+  // spares by its hold (composerHold.ts). Fire-and-forget.
+  const runImageGC = (memoList: Memo[], pending: MemoAttachment[], listedAt: number) => {
     const keep = new Set<string>();
     for (const m of memoList) for (const a of m.attachments || []) keep.add(a.name);
     for (const a of pending) keep.add(a.name);
     for (const n of pendingMemoUploads()) keep.add(n);
-    void memoImageGC([...keep]).catch(() => {});
+    void memoImageGC([...keep], listedAt).catch(() => {});
+  };
+
+  // The sweep after a delete, from a fresh list: the one on screen can predate a memo another
+  // surface just created (a Start working stash, another device), whose files it would not know to
+  // keep. No list, no sweep — the sweep is only hygiene. Nor after a tenant switch: this list's
+  // names, sent to another workspace, would not keep that workspace's memo images. The agent's
+  // clock is read before the list, never after: a tab frozen in between would pass an old list as
+  // a fresh one. Callers do not wait for it, so a slow agent cannot hold up the list on screen.
+  const sweepImages = async () => {
+    const listed = getTenant();
+    const listedAt = await memoImageGCClock().catch(() => null);
+    if (listedAt === null || getTenant() !== listed) return;
+    const fresh = await memoList().catch(() => null);
+    if (Array.isArray(fresh) && getTenant() === listed) runImageGC(fresh, draftImagesRef.current, listedAt);
   };
 
   const addMemo = async () => {
@@ -674,7 +750,17 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
-      setNewImages([]);
+      // Only what was sent: an upload that finished meanwhile stays in the draft. A sent one found
+      // missing since the press is kept for its notice, the memo naming a file that is gone, and
+      // becomes this tenant's: one of unknown owner must not turn up in another tenant's draft.
+      const at = tenant ?? "";
+      setDrafts((cur) =>
+        cur.flatMap((d) =>
+          !newImages.includes(d.image) ? [d] : d.absent.includes(at) ? [{ ...d, owner: at, sent: true }] : [],
+        ),
+      );
+      // The notice on screen at the press has been seen; one raised since then stays.
+      dismissLost(lostImages, at);
       bumpMemos();
     } catch {
       toast(t("memo.add_failed"));
@@ -751,11 +837,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         return n;
       });
       // Prune the deleted memo's images (keep every other memo's + composer's in-flight).
-      // From a fresh list: the one on screen can predate a memo another surface just created
-      // (a Start working stash, another device), whose files it would not know to keep. No
-      // list, no sweep — the sweep is only hygiene.
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, newImages);
+      void sweepImages();
       bumpMemos();
     } catch {
       toast(t("common.delete_failed"));
@@ -803,8 +885,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         for (const id of gone) delete n[id];
         return n;
       });
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, newImagesRef.current);
+      void sweepImages();
       bumpMemos();
     }
     if (left > 0) toast(t("memo.delete_selected_left", { deleted, count: left }), { kind: "warn" });
@@ -1158,6 +1239,21 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           }
         }}
       />
+      {lostImages.length > 0 && (
+        <div className="memo-add-lost" role="status">
+          <Icon name="warning" />
+          <span>{tr("memo.image_lost", { n: lostImages.length })}</span>
+          <Button
+            small
+            variant="ghost"
+            title={tr("common.close")}
+            aria-label={tr("common.close")}
+            onClick={() => dismissLost(lostImages, tenant ?? "")}
+          >
+            <Icon name="close" />
+          </Button>
+        </div>
+      )}
       {(newImages.length > 0 || imgBusy) && (
         <div className="memo-add-thumbs">
           {newImages.map((a) => (
@@ -1339,7 +1435,25 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       onCancelEdit={cancelEdit}
                       onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
                       isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
-                      recipeAgent={isQueue && (m.state === "held" || m.state === "pending") ? (queue?.agentKind ?? "") : undefined}
+                      recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
+                      recipeSettingsKnownOf={(category) => {
+                        const target = cats.find((c) => c.repo === m.repo && c.name === category);
+                        // A category another tab made a queue can be listed before its row arrives.
+                        return tenantKnown && !!target && queueByCat.has(target.id) && !unsureCats.includes(target.id);
+                      }}
+                      recipeAgentOf={(category) => {
+                        const target = cats.find((c) => c.repo === m.repo && c.name === category);
+                        const q = target ? queueByCat.get(target.id) : undefined;
+                        return q ? q.agentKind || "claude" : "";
+                      }}
+                      recipeRouteOf={(category, kind) => {
+                        // The note's own route outranks any queue's, whatever agent is picked; a
+                        // queue's applies to its own agent only, and a moved note takes the new one's.
+                        if (m.route) return m.route;
+                        const target = cats.find((c) => c.repo === m.repo && c.name === category);
+                        const q = target ? queueByCat.get(target.id) : undefined;
+                        return q?.route && (q.agentKind || "claude") === kind ? q.route : undefined;
+                      }}
                       afterChoices={isQueue && (m.state === "held" || m.state === "pending") ? afterChoices(g.memos, m) : undefined}
                       afterPool={g.memos}
                       onConfirmPrerequisite={isQueue && memosTenant === (tenant ?? "") ? (item) => void confirmPrerequisite(m.id, item) : undefined}
@@ -2019,9 +2133,15 @@ interface MemoRowProps {
   /** after is the notes it waits for when the member changed them, absent otherwise. */
   /** after and startAfter are sent only when the member changed them (absent keeps them). */
   onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
-  /** The category's own agent when the note may carry a run recipe of its own (a held or waiting note
-   *  of an auto-run category; "" when its settings are not read); absent elsewhere. */
-  recipeAgent?: string;
+  /** The note may carry a run recipe of its own: a held or waiting note of an auto-run category. */
+  recipeEditable?: boolean;
+  /** The typed category's queue settings are read and current; if not, the two answers below say
+   *  nothing to rely on. */
+  recipeSettingsKnownOf?: (category: string) => boolean;
+  /** The agent of the typed category's settings, "" when it has none. */
+  recipeAgentOf?: (category: string) => string;
+  /** The route a run would carry on kind, were the note saved under category. */
+  recipeRouteOf?: (category: string, kind: string) => string | undefined;
   /** Whether a category name (as typed in the edit) is an auto-run category of this note's repo. */
   isQueueCategory?: (name: string) => boolean;
   /** The notes of its auto-run category it may wait for; absent outside one, or once it has run. */
@@ -2137,7 +2257,7 @@ function MemoRow(props: MemoRowProps) {
     // Only the recipe fields the member changed, so a text edit never rewrites them.
     // A move out of every auto-run category drops the recipe at the Control Plane, and a recipe sent
     // there would be refused, so it is not sent.
-    const recipeChange = props.recipeAgent === undefined || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
+    const recipeChange = !props.recipeEditable || !recipeApplies ? {} : recipePatch(recipeBase, recipe);
     const gen = d.gen;
     savingGen.current = gen;
     props.onDraft({ saving: true, refusal: null }, gen);
@@ -2235,8 +2355,8 @@ function MemoRow(props: MemoRowProps) {
               {tr("common.cancel")}
             </Button>
           </div>
-          {props.recipeAgent !== undefined && (
-            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgent} dropped={!recipeApplies} />
+          {props.recipeEditable && (
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} categoryKnown={props.recipeSettingsKnownOf?.(cat.trim())} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
           )}
           {afterOptions && (
             <fieldset className="memo-edit-after">
@@ -2452,7 +2572,7 @@ function MemoRow(props: MemoRowProps) {
           <div className="memo-after-held">{tr("memo.continuation_held", { why: tr(continuationHeldKey(m.heldReason?.reason)!) })}</div>
         )}
         {m.state === "held" && heldRecipeKey(m.heldReason?.reason) && (
-          <div className="memo-after-held">{tr(heldRecipeKey(m.heldReason?.reason)!)}</div>
+          <div className="memo-after-held">{tr(heldRecipeKey(m.heldReason?.reason)!, heldRecipeParams(m.heldReason))}</div>
         )}
         {m.state === "held" && m.heldReason && m.heldReason.reason !== "deferred" && !continuationHeldKey(m.heldReason.reason) && !heldRecipeKey(m.heldReason.reason) && (
           <div className="memo-after-held">

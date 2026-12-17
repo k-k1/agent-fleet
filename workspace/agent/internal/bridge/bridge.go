@@ -69,6 +69,10 @@ type Message struct {
 	// "question" kind; an interact-capable provider renders one option button per
 	// choice. Nil for every other kind.
 	Questions json.RawMessage `json:"questions,omitempty"`
+	// PlanToken names the plan presentation a "plan-approval" message is about, so its buttons
+	// can decide only that one. Empty (another kind, or an entry queued by an Agent that did
+	// not set it) renders no plan buttons.
+	PlanToken string `json:"planToken,omitempty"`
 	// Target names the one provider a message is for (a scheduled run's chosen connection,
 	// #1560). Empty = every provider that wants the event group, as for any notification.
 	Target string `json:"target,omitempty"`

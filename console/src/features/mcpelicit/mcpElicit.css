@@ -7,7 +7,7 @@
   border: 1px solid color-mix(in srgb, var(--warn) 60%, transparent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--warn) 8%, var(--bg));
-  font-size: 13px;
+  font-size: var(--fs-13);
   max-width: 100%;
   min-width: 0;
 }
@@ -26,7 +26,7 @@
   gap: 4px;
 }
 .mcp-elicit-sub {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   font-weight: normal;
 }
@@ -44,7 +44,7 @@
   overflow: auto;
   border-radius: 6px;
   background: var(--bg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -84,7 +84,7 @@
 }
 .mcp-elicit-clear {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: normal;
 }
 

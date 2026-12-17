@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,7 @@ import (
 // authorised request to that forge's REST API. Every call is built from the connection's stored
 // base URL, never from a URL the forge or the origin supplied.
 
-// ForgeRepoOf returns the kind, credential host and repository path of origin when origin is a
+// ForgeRepoOf returns the kind, the connection's store key and the repository path of origin when origin is a
 // repository under a connected forge's base URL ("" for any other origin). The path is relative
 // to the base URL, so a forge served under a sub-path still yields "group/sub/proj"; an origin on
 // the forge's host but outside its sub-path is not the forge's.
@@ -28,32 +29,65 @@ func ForgeRepoOf(origin string) (kind, host, repo string) {
 // origin was matched against, read in the same lookup, so a caller can tell answers read under
 // another connection from this one's.
 func ForgeOriginOf(origin string) (kind, host, repo, fp string) {
-	u, err := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+	site, _, repo, _ := forgeOriginMatch(origin)
+	if repo == "" {
 		return "", "", "", ""
 	}
-	hostport := strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
-	site := forgeSiteOf(hostport)
-	if site.kind == "" {
-		return "", "", "", ""
+	return site.kind, site.key, repo, forgeIdentity(site.key, site.fp)
+}
+
+// ForgeOriginSite is ForgeRepoOf with the base URL the origin was matched under, from the same
+// lookup, so the repository path and the server it is relative to cannot come from two
+// connections. err is a store that cannot be read just now, which is not "on no forge".
+func ForgeOriginSite(origin string) (kind, host, repo, base string, err error) {
+	site, _, repo, err := forgeOriginMatch(origin)
+	if err != nil || repo == "" {
+		return "", "", "", "", err
 	}
-	b, err := url.Parse(site.base)
-	if err != nil || !ValidForgeBasePath(b.EscapedPath()) {
-		return "", "", "", ""
+	return site.kind, site.key, repo, site.base, nil
+}
+
+func forgeOriginMatch(origin string) (site forgeSite, hostport, path string, err error) {
+	return forgeOriginMatchIn(origin, forgeSiteOrErr)
+}
+
+// forgeOriginMatchIn is forgeOriginMatch against the connections lookup answers, for a caller
+// that holds its own snapshot of the store. hostport is the host as the origin spells it, which a
+// program that compares it with the remote as text needs; site.key is the connection's.
+func forgeOriginMatchIn(origin string, lookup func(hostport string) (forgeSite, error)) (site forgeSite, hostport, path string, err error) {
+	u, perr := url.Parse(SSHToHTTPS(strings.TrimSpace(origin)))
+	if perr != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return forgeSite{}, "", "", nil
 	}
-	// The escaped path, so an encoded slash or dot never turns into a path segment.
-	path := strings.TrimPrefix(u.EscapedPath(), "/")
-	if basePath := strings.Trim(b.EscapedPath(), "/"); basePath != "" {
-		var ok bool
-		if path, ok = strings.CutPrefix(path, basePath+"/"); !ok {
-			return "", "", "", ""
+	hostport = strings.TrimSuffix(strings.ToLower(u.Host), ":443") // userinfo is not part of Host
+	site, err = lookup(hostport)
+	if err != nil || site.kind == "" {
+		return forgeSite{}, "", "", err
+	}
+	b, perr := url.Parse(site.base)
+	if perr != nil || !ValidForgeBasePath(b.EscapedPath()) {
+		return forgeSite{}, "", "", nil
+	}
+	path, ok := ForgeRepoPath(b.EscapedPath(), u.EscapedPath())
+	if !ok || !ValidForgeRepo(site.kind, path) {
+		return forgeSite{}, "", "", nil
+	}
+	return site, hostport, path, nil
+}
+
+// ForgeRepoPath is the repository path an origin's URL path names under a forge's base path, both
+// escaped so an encoded slash or dot never turns into a path segment. ok is false when the origin
+// is not under the base. Every reader of an origin goes through it: one that cuts the path its own
+// way places "/gitlab//g/p.git" differently from the connection's match. The result is not checked
+// to be a repository (ValidForgeRepo).
+func ForgeRepoPath(basePath, originPath string) (repo string, ok bool) {
+	repo = strings.TrimPrefix(originPath, "/")
+	if basePath = strings.Trim(basePath, "/"); basePath != "" {
+		if repo, ok = strings.CutPrefix(repo, basePath+"/"); !ok {
+			return "", false
 		}
 	}
-	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	if !ValidForgeRepo(site.kind, path) {
-		return "", "", "", ""
-	}
-	return site.kind, hostport, path, forgeIdentity(hostport, site.fp)
+	return strings.TrimSuffix(strings.Trim(repo, "/"), ".git"), true
 }
 
 // ForgeConn is one connected forge as an API caller needs it. Authorize puts the token on a
@@ -65,6 +99,7 @@ type ForgeConn struct {
 	BaseURL     string // web base, sub-path included, no trailing slash
 	APIBase     string // BaseURL + /api/v4 (GitLab) or /api/v1 (Gitea / Forgejo)
 	Client      *http.Client
+	Login       string // the account the token was verified as when it was connected
 	entry       secrets.GitEntry
 }
 
@@ -80,7 +115,12 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
-	e, ok := forgeEntry(s, strings.ToLower(host))
+	return ForgeConnFrom(s, host)
+}
+
+// ForgeConnFrom is ForgeConnFor on a store the caller has already read: it waits for nothing.
+func ForgeConnFrom(s *secrets.Data, host string) (ForgeConn, error) {
+	e, ok := forgeEntry(s, host)
 	if !ok || e.Token == "" {
 		return ForgeConn{}, ErrForgeNotConnected
 	}
@@ -88,7 +128,7 @@ func ForgeConnFor(host string) (ForgeConn, error) {
 	if err != nil {
 		return ForgeConn{}, err
 	}
-	return ForgeConn{Fingerprint: forgeIdentity(host, forgeFingerprint(e)), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, entry: e}, nil
+	return ForgeConn{Fingerprint: forgeIdentity(host, forgeFingerprint(e)), Kind: e.Kind, BaseURL: e.BaseURL, APIBase: forgeAPIBase(e), Client: client, Login: cmp.Or(e.Login, e.User), entry: e}, nil
 }
 
 // forgeAPITimeout bounds one call of a background reader (session rows, watches).

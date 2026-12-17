@@ -260,6 +260,19 @@ describe("reviewOps", () => {
     const r = review(keeps);
     expect(r.leftOut.filter((l) => l.why === "too_many")).toHaveLength(1);
   });
+
+  it("compares forge references by server when moving a note", () => {
+    const ref = (base: string) => ({
+      provider: "gitea", key: "git.example/acme/app#12", url: "https://git.example/" + base + "/acme/app/pulls/12",
+    });
+    const mine = note("mine", { reference: ref("team-a") });
+    const move = [{ op: "move" as const, id: mine.id, to: "listed" }];
+    const reviewMove = (base: string) => reviewOps(move, [mine], dests, [
+      mine, note("there", { category: "listed", reference: ref(base) }),
+    ]);
+    expect(reviewMove("team-b").items).toHaveLength(1);
+    expect(reviewMove("team-%61").leftOut.map((op) => op.why)).toEqual(["duplicate_ref"]);
+  });
 });
 
 describe("applyBody", () => {

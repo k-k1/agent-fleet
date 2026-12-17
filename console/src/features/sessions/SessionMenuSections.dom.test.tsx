@@ -174,6 +174,7 @@ describe("session menu sections", () => {
     expect(inGroup("run")).toEqual([t("srow.stop"), t("srow.open_remote")]);
     expect(inGroup("view")).toEqual([
       t("srow.generated_images", { n: 1 }),
+      t("srow.open_workdir"),
       t("srow.copy_id", { name: "sk7f3q9" }),
       t("srow.rename"),
       t("srow.rename_branch"),

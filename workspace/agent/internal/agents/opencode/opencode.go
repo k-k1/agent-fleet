@@ -99,6 +99,25 @@ func (agentImpl) Transcript(m session.Meta) (agents.TranscriptData, bool) {
 // UsageTurns implements agents.UsageReader.
 func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurns(m) }
 
+// KeyedCostRecorder implements agents.KeyedCostRecorder: a store read without session_part showed
+// billed messages with no content.
+func (agentImpl) KeyedCostRecorder() {}
+
+// UsageSource implements agents.UsageSourcer. There is no stamp, so every read parses; the point is
+// ok: a conversation read with a failure is missing messages or content, and the ledger's fold
+// would record its calls as cost-only rows, a second time for turns already recorded. The turns
+// are still returned for the figures that are recomputed on every read.
+func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
+	return agents.UsageSource{Turns: func() ([]transcript.Turn, bool) {
+		return readUsageV2(v2TargetFor(m), m)
+	}}, true
+}
+
+// SettleUsage implements agents.UsageSettler (settleUsageV2).
+func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
+	return settleUsageV2(v2TargetFor(m), m)
+}
+
 // PendingModal hands the wait-for-a-human state that existed just before folding up over
 // to the carry-forward (docs/log/75 P5).
 //

@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.58.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.58.0) — 2026-12-16
+
+GitLab and Gitea or Forgejo now work much like GitHub in the Console: merge request state on session rows, items in the issue tracker view, comments, merges, and sessions started from an issue or a merge request. The deployment's Bedrock route lets members pick a model and see their remaining budget, and prompts sent to an OpenCode terminal that is still starting are no longer lost.
+
 ## [0.57.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.57.0) — 2026-12-13
 
 The Console can add and distribute MCP servers from the catalog, connect to GitLab and Gitea or Forgejo, and use read-only Zabbix connections. Single-EC2 installations support Graviton, and Docker Compose supports external TLS without starting bundled Caddy.

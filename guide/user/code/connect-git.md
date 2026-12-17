@@ -16,7 +16,7 @@ Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone private repositorie
 | Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo. | Runs `git clone`, `git fetch`, and `git push` without prompting for a token. |
 | Set the commit name and email. | Creates commits using the configured name and email. |
 
-- The GitHub connection authenticates `gh` inside sessions, and the Bitbucket Cloud connection authenticates `bkt`. See [Use the GitHub CLI](../integrations/github-cli.md) and [Use the Bitbucket CLI](../integrations/bitbucket-cli.md).
+- The GitHub connection authenticates `gh` inside sessions, the Bitbucket Cloud connection authenticates `bkt`, and a GitLab or Gitea / Forgejo connection authenticates `glab` or `tea`. See [Use the GitHub CLI](../integrations/github-cli.md), [Use the Bitbucket CLI](../integrations/bitbucket-cli.md) and [Use the GitLab and Gitea CLIs](../integrations/gitlab-gitea-cli.md).
 - Connecting GitHub also configures your connection for GitHub Copilot.
 
 ## Prerequisites
@@ -80,6 +80,8 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 | GitLab | `read_api`, `read_repository`, `write_repository` |
 | Gitea / Forgejo | `read:user`, `write:repository` |
 
+On Gitea / Forgejo, also give the token `read:issue` if you want to list issues or pull requests in the **Issue tracker** view, or if agents will link issues to sessions. Without it neither can be listed, and an issue's detail cannot be read (a pull request's can). A token's scopes cannot be changed later: create a new one with it and connect again.
+
 - The token is checked against the server before it is saved. The account name and email come from the server and are used as the default commit identity.
 - Only `https://` URLs are accepted. Git over SSH is not set up by this connection.
 - One connection per host and port. Two servers on the same host need different ports.
@@ -89,7 +91,14 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 A session working on a repository of a connected server shows the merge request (GitLab, `!N`) or pull request (Gitea / Forgejo, `#N`) of its branch on its row: its state, the CI result of its head commit, a conflict, and a reviewer asking for changes. Clicking it opens the request on the server.
 
 - The token permissions above are enough.
-- Linking these requests to a session, `watch` on them and the **Issue tracker** view ([Start from issues and tickets](../sessions/from-issues.md)) are GitHub and Bitbucket only for now.
+- An agent can `watch` these requests ([Route pull request feedback to sessions](../fleet/pr-feedback.md#gitlab-merge-requests-and-gitea-forgejo-pull-requests)).
+- An agent can link its session to an issue or merge request of a connected server with the `link_work_item` af tool: `<host>/<path>#N` for an issue (and a Gitea / Forgejo pull request), `<host>/<path>!N` for a GitLab merge request, or `#N` / `!N` in the session's own repository. The item shows on the session row; clicking it opens its detail with the title and state read from the server, and a link to its page.
+- When the item's repository is cloned in the workspace, you can also [start a session](../sessions/from-issues.md#items-from-gitlab-gitea-or-forgejo) from that detail.
+- If you connect another server at the same host under a different path, an item linked with `link_work_item` replaces the session's link to the earlier server's item of the same key. The detail view does not offer that session for linking until the old link is gone.
+- From that detail you can also [comment the work back](../sessions/from-issues.md#report-the-work-back) when a session is linked to the item. This needs a wider token: `api` on GitLab, `write:issue` on Gitea / Forgejo. Without it **"Comment the work back"** does not appear. Create a token with the scope and connect again. On GitLab a line that starts with a quick action, such as `/close`, is posted as text and does nothing; inside a code block it shows a backslash in front.
+- A merge request or pull request can also be [merged](../sessions/from-issues.md#merge) from that detail. On GitLab this needs a token with `api`; on Gitea / Forgejo the connection's `write:repository` is enough.
+- The **Issue tracker** view lists a connected server's issues and merge or pull requests once you save a query for it ([Connect an issue tracker](../integrations/issue-tracker.md#choose-what-the-list-shows)).
+- A linked merge request's state is read when you open its detail, not kept on the row, so it does not count toward the "all merged" offer.
 
 ### A server with its own certificate
 
@@ -163,3 +172,4 @@ GitHub App tokens expire after roughly eight hours, and the workspace's Agent ve
 - [Use a Subversion repository](svn.md): saved Subversion credentials appear on the same Settings tab
 - [Use the GitHub CLI](../integrations/github-cli.md)
 - [Use the Bitbucket CLI](../integrations/bitbucket-cli.md)
+- [Use the GitLab and Gitea CLIs](../integrations/gitlab-gitea-cli.md)

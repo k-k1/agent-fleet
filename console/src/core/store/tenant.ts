@@ -237,6 +237,21 @@ export const useTenantStore = create<TenantStore>((set) => ({
   },
 }));
 
+/** Resolves once a request can name its tenant: a slug is known, or init() has answered that there
+ *  is none. A request sent earlier goes to whatever the Control Plane picks, which the caller
+ *  cannot learn: something that must stay tied to one workspace waits for this first. */
+export function tenantNamed(): Promise<void> {
+  const named = (s: TenantStore) => !!s.tenant || s.resolved;
+  if (named(useTenantStore.getState())) return Promise.resolve();
+  return new Promise((done) => {
+    const stop = useTenantStore.subscribe((s) => {
+      if (!named(s)) return;
+      stop();
+      done();
+    });
+  });
+}
+
 // Per-member data cached outside this store must not outlive the member or tenant it was read for
 // (the Jira project keys: jiraProjects.ts).
 useTenantStore.subscribe((s, prev) => {

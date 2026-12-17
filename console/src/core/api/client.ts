@@ -185,6 +185,10 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "driver_unsupported",
   "busy_switch",
   "stop_in_progress",
+  "session_starting",
+  "copilot_sign_in",
+  "prompt_left_in_box",
+  "send_stopped",
   "stopped_prompt_in_box",
   "terminal_busy",
   // The Agent's refusal of input to a session it retired: its message only repeats the line.
@@ -367,6 +371,21 @@ export const apiJSON = (path: string, method: string, body?: unknown, headers?: 
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
+
+// apiJSONStatus is apiJSON for a write whose caller must know who answered it and how, whatever the
+// body says: api() marks a failure's status only inside an `error` object. A body that breaks off
+// resolves with the status and a null res. A redirect rejects: fetch would otherwise send a 307's
+// POST again elsewhere and pass that server's status off as this one's.
+export const apiJSONStatus = async (path: string, method: string, body?: unknown): Promise<{ status: number; res: unknown }> => {
+  const r = await raw(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+  });
+  const text = await r.text().catch(() => null);
+  return { status: r.status, res: text === null ? null : apiResult(r.status, r.statusText, text) };
+};
 
 // raw() returns the Response (not parsed) for callers that need r.ok / status.
 export const raw = (path: string, opts?: RequestInit): Promise<Response> => fetch(rel(path), opts);
@@ -1306,13 +1325,16 @@ export const sessionLinkItem = (
 
 // Work item link removal (#3166): drops the session's link to one item. The Agent refuses to
 // drop the item a session was launched for, and remembers a removed PR so the branch-PR
-// lookup does not link it again.
+// lookup does not link it again. `url` is the page of a GitLab or Gitea / Forgejo item, whose key
+// names its server by host only: a link to another server's item of that key is then refused, not
+// removed.
 export const sessionUnlinkItem = (
   name: string,
   provider: string,
   key: string,
+  url = "",
 ): Promise<{ changed?: boolean; error?: ApiError }> =>
-  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", { provider, key, remove: true });
+  apiJSON(`api/sessions/${encodeURIComponent(name)}/links`, "POST", { provider, key, remove: true, ...(url ? { url } : {}) });
 
 // Stop-after-turn arm (docs/log/85): the pin's mirror image — stop this session once the turn
 // it is running ends. The stop is resumable, and a new instruction releases the arm.
@@ -1428,7 +1450,7 @@ import type {
   MemoCategory,
   MemoCategoryInput,
   MemoCategoryPatch,
-  MemoQueueInput,
+  MemoQueuePutBody,
 } from "../../types/memo.ts";
 
 export const memoList = (): Promise<Memo[]> => api("api/memos");
@@ -1444,12 +1466,20 @@ export const memoDelete = (id: string): Promise<Response> =>
 // memo shared from any device can carry it and flush into whichever session is chosen.
 // Returns the saved absolute path + basename — the flush references the path (the agent
 // opens it with its Read tool) and the Console previews the basename via memoImageURL.
+// `hold` stores it already held for an unsent draft (memoImageHold), so no sweep can take it
+// before the caller has read the answer; the caller then owes the release.
+// `tenant` names the workspace to store it in when a draft outlives a tenant switch.
 export function memoPasteImage(
   file: File,
+  opts?: { hold?: boolean; tenant?: string },
 ): Promise<{ status: number; path?: string; name?: string; error?: unknown }> {
   const fd = new FormData();
   fd.append("file", file, file.name || "pasted.png");
-  return statusJSON("api/memos/paste-image", { method: "POST", body: fd });
+  return statusJSON(`api/memos/paste-image${opts?.hold ? "?hold=1" : ""}`, {
+    method: "POST",
+    body: fd,
+    ...(opts?.tenant ? { headers: { "X-AF-Tenant": opts.tenant } } : {}),
+  });
 }
 
 // Relative URL of a stored memo image by basename. The endpoint requires the tenant
@@ -1460,10 +1490,32 @@ export const memoImageURL = (name: string): string =>
 
 // Best-effort disk hygiene: tell the workspace agent which memo-image basenames are
 // still referenced by a memo; it unlinks every other image stored more than a grace
-// period ago (an upload still on its way back to a client is spared). Fire-and-forget —
+// period ago, except those a composer holds (memoImageHold). Fire-and-forget —
 // a failure (container stopped, network) just leaves stale files for the next sweep.
-export const memoImageGC = (keep: string[]): Promise<Response> =>
-  rawJSON("api/memos/images/gc", "POST", { keep });
+// `listedAt` is memoImageGCClock's answer from before the memo list was read: the agent refuses a
+// list older than the grace period, which a tab frozen before this call would send.
+export const memoImageGC = (keep: string[], listedAt: number): Promise<Response> =>
+  rawJSON("api/memos/images/gc", "POST", { keep, listedAt });
+
+// The agent's clock, in Unix milliseconds; null when it has none to give (container stopped, or
+// an agent from before the route existed).
+export const memoImageGCClock = async (): Promise<number | null> => {
+  const res = (await api("api/memos/images/gc")) as { now?: unknown } | null;
+  return typeof res?.now === "number" ? res.now : null;
+};
+
+// Renew, or with `release` drop, the holds an unsent draft has on its uploaded images. A held
+// image survives a sweep asked for by any tab or device until it is released or the hold
+// expires unrenewed (memoImageHoldTTL in the agent). Renewing one that is not held does
+// nothing. `tenant` is the one the images were uploaded to, which a draft can outlive.
+// keepalive: a release is sent while the page goes away.
+export const memoImageHold = (names: string[], tenant: string, release = false): Promise<Response> =>
+  raw("api/memos/images/hold", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(tenant ? { "X-AF-Tenant": tenant } : {}) },
+    body: JSON.stringify({ names, release }),
+    keepalive: true,
+  });
 // Flush concatenates the selected memos (by id) into one message, sends it once to
 // the session, and stamps them sent. `text`, when given, is sent verbatim instead of the
 // server-composed message (the send modal lets the user edit it first). Returns
@@ -1493,7 +1545,7 @@ export type MemoWriteResult = { error?: ApiError } & Record<string, unknown>;
 // normalises it (features/memo/queues.ts), because the CP can answer a JSON null where an array
 // is expected and nothing above the memo section would catch the throw.
 export const memoQueueList = (): Promise<unknown> => api("api/memo-queues");
-export const memoQueuePut = (categoryId: string, body: MemoQueueInput): Promise<MemoWriteResult> =>
+export const memoQueuePut = (categoryId: string, body: MemoQueuePutBody): Promise<MemoWriteResult> =>
   apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}`, "PUT", body);
 export const memoQueueDelete = (categoryId: string): Promise<Response> =>
   raw(`api/memo-queues/${encodeURIComponent(categoryId)}`, { method: "DELETE" });

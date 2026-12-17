@@ -104,6 +104,8 @@ if [ "${1:-}" = "--inner" ]; then
   check_ver go       "$EXPECT_GO"       /usr/local/go/bin/go version
   check_ver gh       "$EXPECT_GH"       /usr/local/libexec/gh --version
   check_ver bkt      "$EXPECT_BKT"      /usr/local/libexec/bkt --version
+  check_ver glab     "$EXPECT_GLAB"     /usr/local/libexec/glab --version
+  check_ver tea      "$EXPECT_TEA"      /usr/local/libexec/tea --version
   check_ver gitleaks "$EXPECT_GITLEAKS" gitleaks version
   check_ver jira     "$EXPECT_JIRA"     /usr/local/libexec/jira version
   # Both are bumped by the pin-bump PR with this check as their gate (pr-gated), so the
@@ -127,6 +129,8 @@ if [ "${1:-}" = "--inner" ]; then
   check_file x /usr/local/bin/entrypoint.sh
   check_file x /usr/local/bin/gh                # transparent-auth wrapper (real binary in libexec)
   check_file x /usr/local/bin/bkt               # same for the Bitbucket CLI
+  check_file x /usr/local/bin/glab              # the GitLab CLI
+  check_file x /usr/local/bin/tea               # the Gitea / Forgejo CLI
   check_file x /usr/local/bin/jira              # and the Jira CLI
   check_file f /etc/claude-code/CLAUDE.md
   check_file f /etc/tmux.conf
@@ -373,6 +377,8 @@ EXPECT_GO="$(arg_pin GO_VERSION)"
 EXPECT_RUST="$(arg_pin RUST_VERSION)"
 EXPECT_GH="$(arg_pin GH_VERSION)"
 EXPECT_BKT="$(arg_pin BKT_VERSION)"
+EXPECT_GLAB="$(arg_pin GLAB_VERSION)"
+EXPECT_TEA="$(arg_pin TEA_VERSION)"
 EXPECT_GITLEAKS="$(arg_pin GITLEAKS_VERSION)"
 EXPECT_JIRA="$(arg_pin JIRA_CLI_VERSION)"
 EXPECT_CHROMIUM="$(arg_pin CHROMIUM_VERSION)"
@@ -417,6 +423,8 @@ exec docker run --rm -i --init --network none --memory "$SMOKE_MEMORY" --cap-add
   -e EXPECT_RUST="$EXPECT_RUST" \
   -e EXPECT_GH="$EXPECT_GH" \
   -e EXPECT_BKT="$EXPECT_BKT" \
+  -e EXPECT_GLAB="$EXPECT_GLAB" \
+  -e EXPECT_TEA="$EXPECT_TEA" \
   -e EXPECT_GITLEAKS="$EXPECT_GITLEAKS" \
   -e EXPECT_JIRA="$EXPECT_JIRA" \
   -e EXPECT_CHROMIUM="$EXPECT_CHROMIUM" \

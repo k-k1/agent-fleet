@@ -15,7 +15,7 @@
   border-radius: 4px;
   background: var(--ord);
   color: #fff;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   line-height: 1;
   display: inline-flex;
@@ -31,7 +31,7 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -39,7 +39,7 @@
 /* --- Memo queue (docs/log/21) --------------------------------------------------- */
 .pane-empty {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 6px 2px;
   line-height: 1.5;
 }
@@ -59,7 +59,7 @@
   min-height: calc(2lh + 12px);
   max-height: 50vh;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 5px 7px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -75,7 +75,7 @@
   flex: 1;
   min-width: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 7px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -92,7 +92,7 @@
   flex: 1;
   min-width: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -170,7 +170,7 @@
   background: none;
   color: var(--muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memo-cat-caret:hover {
   color: var(--fg);
@@ -185,13 +185,13 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--fg);
   cursor: pointer;
 }
 .memo-cat-n {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 16%, transparent);
   border-radius: 8px;
@@ -229,13 +229,13 @@
 .memo-body {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   word-break: break-word;
 }
 .memo-ref {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
 }
 .memo-comment,
@@ -245,11 +245,11 @@
 }
 .memo-comment {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-sent-tag {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 /* ⋯ kebab: opens the row menu (edit / send / delete). Hover-revealed on pointer
@@ -302,7 +302,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memo-tidy-before {
   color: var(--dialog-muted, var(--muted));
@@ -317,7 +317,7 @@
 .memo-cat-tag {
   display: inline-block;
   margin-left: 8px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   border-radius: 8px;
@@ -345,8 +345,19 @@
   outline: none;
   border-color: var(--lp-accent, var(--accent));
 }
+.memo-add-lost {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-11);
+  color: var(--warn, var(--fg));
+}
+.memo-add-lost > span:not(.codicon) {
+  flex: 1;
+  min-width: 0;
+}
 .memo-add-hint {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted2);
   margin-top: 5px;
 }
@@ -369,7 +380,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   align-self: center;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 /* Category header: grip + checkbox + name (rename on click) + count + send + delete. */
@@ -383,7 +394,7 @@
   color: var(--muted2);
   cursor: grab;
   opacity: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Header grip: mostly collapsed out of the flow (negative margins) so the checkbox sits
    close to the fold caret — the hover-revealed handle overlaps the slack around both. */
@@ -410,7 +421,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--fg);
   cursor: text;
@@ -424,7 +435,7 @@
   flex: 1;
   min-width: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   padding: 1px 4px;
   border: none;
@@ -594,10 +605,10 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-less .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Inline edit. */
 .memo-edit {
@@ -618,7 +629,7 @@
   min-height: calc(3lh + 14px);
   max-height: 50vh;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 6px 7px;
   border: 1px solid var(--lp-accent, var(--accent));
   border-radius: 6px;
@@ -646,7 +657,7 @@
   color: var(--fg);
 }
 .memo-edit-hint {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted2);
 }
 /* Selection bar pinned at the section foot. */
@@ -666,7 +677,7 @@
 }
 .memo-selbar-n {
   flex: 1;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -677,21 +688,21 @@
   letter-spacing: 0;
   text-transform: none;
   color: var(--muted2);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-send-keep {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memo-send-text {
   width: 100%;
   resize: vertical;
   min-height: 150px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -756,14 +767,14 @@
   flex-direction: column;
 }
 .memo-tgt-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .memo-tgt-sub {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -771,7 +782,7 @@
 }
 .memo-tgt-state {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
@@ -835,7 +846,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-thumb.loading,
 .memo-thumb.memo-thumb--failed {
@@ -856,7 +867,7 @@
   background: var(--panel);
   color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1;
 }
 .memo-thumb-del:hover {
@@ -881,7 +892,7 @@
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
 }
 /* A memo taken in from the member inbox (ADR 0111): whose text it started as. */
-.memo-origin { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); border: 1px solid var(--border2, var(--border)); border-radius: 9px; padding: 0 6px; margin-bottom: 2px; }
+.memo-origin { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-11); color: var(--muted); border: 1px solid var(--border2, var(--border)); border-radius: 9px; padding: 0 6px; margin-bottom: 2px; }
 .memo-origin-hint { color: var(--warn, var(--muted)); }
 
 /* --- auto-run (ADR 0137): category badge, message state, release card, run history --- */
@@ -890,7 +901,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--accent);
   border: 1px solid currentColor;
   border-radius: 9px;
@@ -904,7 +915,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--warn, var(--accent));
 }
 .memo-qmeta {
@@ -913,7 +924,7 @@
   gap: 6px;
   align-items: center;
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-qstate {
   border-radius: 9px;
@@ -940,7 +951,7 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 .memo-after-head {
@@ -955,10 +966,10 @@
 }
 .memo-after-held {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-release-after {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-edit-after,
@@ -967,7 +978,7 @@
   border-radius: 6px;
   padding: 4px 8px;
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-edit-start-row {
   display: flex;
@@ -1040,7 +1051,7 @@
 }
 .memo-after-meta {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-after-x {
   flex: none;
@@ -1073,7 +1084,7 @@
   border: 1px solid var(--warn, var(--accent));
   border-radius: 6px;
   background: var(--bg2, var(--bg));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memo-release.changed {
   box-shadow: 0 0 0 1px var(--warn, var(--accent));
@@ -1122,17 +1133,17 @@
   margin-top: 2px;
 }
 .memo-release-att-name {
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-release-att,
 .memo-release-hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-release-changed {
   display: inline-block;
   margin-right: 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--warn, var(--accent));
   border: 1px solid currentColor;
   border-radius: 9px;
@@ -1140,7 +1151,7 @@
 }
 .memo-release-note {
   color: var(--warn, var(--accent));
-  font-size: 11px;
+  font-size: var(--fs-11);
   margin: 2px 0;
 }
 .memo-release-foot {
@@ -1160,6 +1171,13 @@
 }
 .memo-q-notice {
   color: var(--warn, var(--accent));
+}
+.memo-q-foot {
+  flex-wrap: wrap;
+}
+/* A line of its own above the buttons. */
+.memo-q-outdated {
+  flex: 1 0 100%;
 }
 /* Repository settings card (MemoRepoSettingsCard) */
 .memo-reposet {
@@ -1236,7 +1254,7 @@ ul.memo-reposet-warnings {
   max-height: 10em;
   overflow: auto;
   white-space: pre-wrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
   background: var(--panel2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -1252,7 +1270,7 @@ ul.memo-reposet-warnings {
 }
 .memo-reposet-yaml {
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
   width: 100%;
 }
 .memo-d-bar {
@@ -1288,7 +1306,7 @@ ul.memo-reposet-warnings {
   white-space: nowrap;
 }
 .memo-d-state {
-  font-size: 11px;
+  font-size: var(--fs-11);
   border: 1px solid var(--border2, var(--border));
   border-radius: 9px;
   padding: 0 6px;
@@ -1301,7 +1319,7 @@ ul.memo-reposet-warnings {
 .memo-d-n,
 .memo-d-at {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-q-badge.paused {
   color: var(--warn, var(--accent));
@@ -1326,7 +1344,7 @@ ul.memo-reposet-warnings {
   margin: 4px 0;
 }
 .memo-q-why {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-q-why-warn {
@@ -1336,7 +1354,7 @@ ul.memo-reposet-warnings {
   color: var(--warn, var(--accent));
 }
 .memo-q-why-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-q-paused,
@@ -1345,13 +1363,13 @@ ul.memo-reposet-warnings {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--warn, var(--accent));
 }
 .memo-d-held,
 .memo-d-tag,
 .memo-d-turn {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-d-tag.overdue {
@@ -1369,7 +1387,7 @@ ul.memo-reposet-warnings {
   gap: 4px;
   min-width: 0;
   max-width: 100%;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-d-answer.memo-d-answer--open {
@@ -1388,7 +1406,7 @@ ul.memo-reposet-warnings {
   flex-wrap: wrap;
   gap: 6px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 .memo-reflink-mark {
@@ -1396,7 +1414,7 @@ ul.memo-reposet-warnings {
 }
 .memo-reflink-key {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
   overflow-wrap: anywhere;
 }
@@ -1410,7 +1428,7 @@ ul.memo-reposet-warnings {
 }
 .memo-reflink-ext {
   margin-left: 3px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 button.memo-reflink-key {
   padding: 0;
@@ -1424,7 +1442,7 @@ button.memo-reflink-key {
   display: flex;
   gap: 8px;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-edit-ref {
@@ -1450,10 +1468,10 @@ button.memo-reflink-key {
 /* Tidying before a run (ADR 0137 section 8): the marks on a message, the release card's line and
    the tidy history under the run history. */
 .memo-qtidy-link {
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .memo-release-tidy {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-q-tidy-dest {
@@ -1466,7 +1484,7 @@ button.memo-reflink-key {
   margin-top: 12px;
 }
 .memo-tidy-title {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   margin: 0 0 4px;
 }
@@ -1483,7 +1501,7 @@ button.memo-reflink-key {
 }
 .memo-tidy-blocked {
   flex-basis: 100%;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--warn, var(--accent));
 }
 
@@ -1493,7 +1511,7 @@ button.memo-reflink-key {
   color: var(--fg);
 }
 .memo-tidy-effect {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
 }
 .memo-tidy-leftout {
@@ -1520,7 +1538,7 @@ button.memo-reflink-key {
   border: 0;
   background: var(--leftpane-bg, var(--panel));
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
   cursor: pointer;
 }
@@ -1602,7 +1620,7 @@ button.memo-reflink-key {
 .memo-run-open {
   margin-left: auto;
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-run-end {
@@ -1631,7 +1649,7 @@ button.memo-reflink-key {
 .memo-scheduled,
 .memo-deferred {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .memo-deferred-reason {
@@ -1642,7 +1660,7 @@ button.memo-reflink-key {
 }
 .memo-d-defer {
   flex-basis: 100%;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .memo-d-defer.dropped {
   color: var(--muted);
@@ -1671,7 +1689,7 @@ button.memo-reflink-key {
   min-width: 0;
 }
 .memo-cat-menu-why {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   white-space: normal;
   max-width: 240px;
@@ -1695,7 +1713,7 @@ button.memo-reflink-key {
   border-radius: 6px;
   padding: 4px 8px;
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .memo-edit-recipe legend {
   padding: 0 4px;
@@ -1712,7 +1730,7 @@ button.memo-reflink-key {
 }
 .memo-release-recipe {
   display: inline-block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 

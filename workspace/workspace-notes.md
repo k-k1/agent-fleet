@@ -172,7 +172,12 @@ directory belongs to someone else.
   `gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>` (`notes/environment.md`).
 - `bkt` (Bitbucket Cloud: PRs, pipelines) is pre-authenticated too, for a bitbucket.org connection — use it rather than a
   Bitbucket / Atlassian MCP tool, for the reason given under Jira below, and never `bkt auth login`;
-  a Data Center host is the user's own `BKT_HOST` / `BKT_TOKEN`. Other
+  a Data Center host is the user's own `BKT_HOST` / `BKT_TOKEN`. `glab` (GitLab) and `tea`
+  (Gitea / Forgejo) are pre-authenticated the same way for a connected server: run them inside
+  the repository (or name it with `-R` / `--remote`), since that picks the server, and give
+  `glab api` / `tea api` a path, not a full URL (a URL, `--placeholder`, text placeholders, `tea api --repo`, `--`,
+  `tea clone` / `pr checkout` / `pr clean` and `--debug` run without the token). No login is needed; a member's own `glab` / `tea`
+  login replaces the connection, so do not create one for them. Other
   commands are shims too: when output looks impossible, check `type <cmd>` and re-run the real
   binary.
 - **Jira: the `jira` CLI is the default.** With a Jira connection it is

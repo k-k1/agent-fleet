@@ -39,12 +39,12 @@
   padding: 32px 28px;
 }
 .reader-vtoggle .codicon {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 /* Voice select in the header ("" = the speaker configured in settings). A compact select
    sized to look the same height as the buttons beside it. */
 .reader-voice {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 2px 4px;
   color: var(--fg);
   background: var(--panel2, var(--panel));

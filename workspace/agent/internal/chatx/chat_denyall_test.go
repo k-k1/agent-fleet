@@ -227,6 +227,16 @@ func TestOneShotDenyAllRefusesAProbeThatTimesOut(t *testing.T) {
 	old := denyAllProbeBudget
 	denyAllProbeBudget = 3 * time.Second
 	t.Cleanup(func() { denyAllProbeBudget = old })
+	// The killed probe gives its slot back about a second after the caller has left; the next test's
+	// probe must not find it taken.
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(30 * time.Second); len(denyAllProbeSlot) > 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Error("the timed-out probe never gave its slot back")
+				return
+			}
+		}
+	})
 	logDir := fakeDenyAllClaude(t, fakeRun{Out: lines(initClean, probeResult), Sleep: 20}, cleanRun)
 	_, err := runDenyAll(t)
 	if !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "did not finish in time") {
@@ -236,6 +246,53 @@ func TestOneShotDenyAllRefusesAProbeThatTimesOut(t *testing.T) {
 	// and that must not read as a failure. The timeout path is pinned by the error text above.
 	if n := invocations(t, logDir); n > 1 {
 		t.Fatalf("claude ran %d times: the transcript run started after a probe that timed out", n)
+	}
+}
+
+// A token refresh keeps the probe's process alive past its budget, so the rotated token is saved,
+// but not the caller: it is refused on time and no transcript run starts.
+func TestOneShotDenyAllProbeOutlivesItsBudgetDuringARefresh(t *testing.T) {
+	denyAllEnv(t)
+	old := denyAllProbeBudget
+	denyAllProbeBudget = 2 * time.Second
+	t.Cleanup(func() { denyAllProbeBudget = old })
+	dir, bin := os.Getenv("CLAUDE_CONFIG_DIR"), t.TempDir()
+	script := `#!/bin/sh
+echo run >> "$CLAUDE_CONFIG_DIR/runs"
+while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done
+echo rotated > "$CLAUDE_CONFIG_DIR/saved"
+rmdir "$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	lock := filepath.Join(dir, ".oauth_refresh.lock")
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The refresh ends only after this has returned.
+	if _, err := runDenyAll(t); !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "did not finish in time") {
+		t.Fatalf("err = %v, want ErrDenyAllUnavailable from the probe timeout", err)
+	}
+	// A retry meanwhile must not put a second CLI beside the one still alive.
+	if _, err := runDenyAll(t); !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "an earlier probe") {
+		t.Fatalf("retry: err = %v, want a refusal for the probe still alive", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(lock); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the probe was killed before the rotated token was saved")
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "runs")); strings.Count(string(b), "run") != 1 {
+		t.Errorf("claude ran %d times, want only the probe", strings.Count(string(b), "run"))
 	}
 }
 

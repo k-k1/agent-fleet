@@ -38,26 +38,28 @@ The tables list the tools provided by the workspace image, their versions, and t
 
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
-| [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.107.0` | [MIT](https://github.com/cli/cli/blob/v2.107.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.6` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.6/LICENSE) |
+| [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.42.8` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.42.8/LICENSE) |
+| [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | GitLab merge requests and pipelines with the Git hosting connection | `1.140.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.140.0/LICENSE) |
+| [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Gitea and Forgejo pull requests and issues with the Git hosting connection | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.6` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.6/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
-| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.43.7` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.43.7/LICENSE.txt) |
+| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.44.2` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.2/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | SSM sessions from the AWS CLI | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
-| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud command-line access through `af-gcloud-exec` | `595.0.0` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-595.0.0-linux-x86_64.tar.gz) |
+| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud command-line access through `af-gcloud-exec` | `596.0.0` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-596.0.0-linux-x86_64.tar.gz) |
 
 ## Agent CLIs
 
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
-| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.346` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
-| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.177.4` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.177.4/LICENSE) |
-| [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.5.1` | [MIT](https://github.com/anomalyco/opencode/blob/v2.5.1/LICENSE) |
-| [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.125` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.125/LICENSE.md) |
-| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.30` | [Vendor terms](https://antigravity.google/terms) |
-| [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.10-bbb5732` | [Vendor terms](https://cursor.com/terms-of-service) |
-| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.10.2` | [Vendor terms](https://kiro.dev/license/) |
+| [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.351` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
+| [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.178.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.178.0/LICENSE) |
+| [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.6.0` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.0/LICENSE) |
+| [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.128` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.128/LICENSE.md) |
+| [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.32` | [Vendor terms](https://antigravity.google/terms) |
+| [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.15-99da7c2` | [Vendor terms](https://cursor.com/terms-of-service) |
+| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.11.0` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.4.28-R10562.1` | [Vendor terms](https://dev.meta.ai/legal) |
 
 ## Utilities
@@ -76,7 +78,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [uv](https://github.com/astral-sh/uv) | Python package and tool manager (`uv`, `uvx`) | Latest at image build | [MIT OR Apache-2.0](https://github.com/astral-sh/uv#license) |
 | [npm](https://github.com/npm/cli) | Node.js package manager | `11.21.2` | [Artistic-2.0](https://github.com/npm/cli/blob/v11.21.2/LICENSE) |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | Scan for committed credentials before pushing | `8.30.1` | [MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE) |
-| [rtk](https://github.com/rtk-ai/rtk) | Shorter command output to reduce agent token usage | `1.3.0` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.3.0/LICENSE) |
+| [rtk](https://github.com/rtk-ai/rtk) | Shorter command output to reduce agent token usage | `1.4.0` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.4.0/LICENSE) |
 
 ## Language runtimes
 

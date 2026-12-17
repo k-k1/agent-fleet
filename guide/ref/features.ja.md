@@ -54,7 +54,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 空のフォルダからの作業開始 | メンバー | リポジトリ → 新規フォルダ | [リポジトリをクローンする](../user/code/clone.ja.md#何もないところから始める) |
 | コミットグラフ、差分表示、ステージング、コミット | メンバー | コミットグラフ | [コミットグラフでコミットする](../user/code/commit.ja.md) |
 | Git ワークツリー | メンバー | 各リポジトリの下 | [リポジトリからセッションを起動する](../user/code/launch-from-repo.ja.md) |
-| サインイン済みの `gh` と `bkt` をセッションで使う | メンバー | どのセッションでも | [GitHub の CLI を使う](../user/integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../user/integrations/bitbucket-cli.ja.md)。サインイン済みの CLI の一覧は [コマンド](cli/README.ja.md#cli-の認証) |
+| サインイン済みの `gh`・`bkt`・`glab`・`tea` をセッションで使う | メンバー | どのセッションでも | [GitHub の CLI を使う](../user/integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../user/integrations/bitbucket-cli.ja.md)、[GitLab と Gitea の CLI を使う](../user/integrations/gitlab-gitea-cli.ja.md)。サインイン済みの CLI の一覧は [コマンド](cli/README.ja.md#cli-の認証) |
 | サインイン済みの `jira` をセッションで使う | メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md) |
 | サインイン済みの `confluence`（Jira の接続）をセッションで使う | メンバー | どのセッションでも | [Confluence を使う](../user/integrations/confluence.ja.md) |
 | Jira コメントの編集と削除（`jira issue comment edit` / `delete`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |

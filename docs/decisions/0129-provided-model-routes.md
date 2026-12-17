@@ -710,3 +710,7 @@ None of these was exercised against AWS; each is also linked at the claim it sup
   `openai.gpt-oss*` ids it reads lower than the CP's figure, which takes the highest Region on purpose. Revisit if
   long-context GPT use on Bedrock becomes significant or the ledger starts to gate or bill anything; Q3 (#3581), which
   puts estimate beside actual, has to account for these differences.
+- 2026-12-15, open question 4, activation half (#3580): existing tag activations do **not** cover IAM principal tags.
+  In the management account of an organization where `af-membership` and `af-tenant` were already active as resource
+  tags, the same two keys were listed a second time with type "IAM principal", inactive, after tagged calls on a
+  provided route; the owner activated that pair. How Cost Explorer groups the two stays open for Q3.

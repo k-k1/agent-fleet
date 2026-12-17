@@ -399,7 +399,8 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// 502 (delivery unconfirmed, a runtime that failed after taking the turn) and a tmux error
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
-	keep := rec.status == http.StatusConflict ||
+	// A prompt left in the composer is not typed again either: the copy would join it.
+	keep := rec.status == http.StatusConflict && e.Code != errSubmitLeft.code ||
 		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
 		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed"
 	if keep {

@@ -183,8 +183,14 @@ func svnLocked(out string) bool {
 // svnCleanup runs `svn cleanup <dir>` — purely local, no auth needed, so it always
 // works even when no credential is stored.
 func svnCleanup(dir string) (string, error) {
-	return runSvn(dir, "cleanup", dir)
+	return runSvn(dir, "cleanup", svnWCPath(dir))
 }
+
+// svnWCPath is how a working copy directory is passed to svn as a target. svn reads an "@"
+// in a target as a peg revision, and a folder name may contain one (gitx.ResolveRepoDir
+// allows it), so every such target needs the trailing "@" that ends the parsing. A checkout
+// destination is not a target: svn takes it literally, so it must not get one.
+func svnWCPath(dir string) string { return dir + "@" }
 
 // runSvnAuthedHealing runs a network op and, if it fails on a working-copy lock,
 // runs `svn cleanup <dir>` once and retries — so a killed checkout/update self-heals
@@ -209,9 +215,7 @@ func runSvnAuthedHealingSink(ctx context.Context, sink gitx.RepoJobSink, dir str
 // svnInfoItem returns a single `svn info --show-item <item>` value for a working
 // copy (local, no network/auth). "" on failure.
 func svnInfoItem(dir, item string) string {
-	// Trailing "@": a folder name may contain "@" (gitx.ResolveRepoDir allows it), which svn
-	// would otherwise read as a peg revision and answer "not a working copy".
-	out, err := runSvn(dir, "info", "--show-item", item, dir+"@")
+	out, err := runSvn(dir, "info", "--show-item", item, svnWCPath(dir))
 	if err != nil {
 		return ""
 	}
@@ -232,7 +236,9 @@ func svnInfo(dir string) (revision, url string) {
 // network storage that is seconds to minutes, and GET /repos would block on it for
 // every row. Measured locally: 20k files ≈ 0.24s; an 11.4 GB documents checkout is an
 // order of magnitude more files, on EFS, where every stat is a network round trip.
-const svnDirtyTimeout = 20 * time.Second
+//
+// A variable only so a test can make a scan outrun it.
+var svnDirtyTimeout = 20 * time.Second
 
 // svnDirtyScan is the ride-along that keeps one scan per working copy. The list refreshes on
 // UI actions as well as the 60-second poll, so the naive version piles full scans on top of
@@ -242,6 +248,7 @@ const svnDirtyTimeout = 20 * time.Second
 type svnDirtyScan struct {
 	done  chan struct{}
 	dirty bool
+	ok    bool
 }
 
 var svnDirtyState = struct {
@@ -250,20 +257,23 @@ var svnDirtyState = struct {
 	last    map[string]bool // the most recent answer that was actually measured
 }{running: map[string]*svnDirtyScan{}, last: map[string]bool{}}
 
-// svnDirty reports whether the working copy has local modifications. `svn status`
+// svnDirty reports whether the working copy has local modifications, and whether that was
+// read by this scan. When ok is false, dirty is no evidence of a clean copy: the delete
+// dialog ticks a clean copy by default, and deleting one checks nothing else. `svn status`
 // is local; any non-empty output (modified/added/deleted/unversioned) counts, so a
 // clean copy shows no dirty dot (mirrors git's Dirty incl. untracked).
 //
 // Bounded by svnDirtyTimeout, and concurrent callers for the same working copy share
 // one scan. On timeout the LAST KNOWN answer is reused rather than reporting "clean":
 // a working copy too big to scan in 20 seconds is not a clean one, and a dot that
-// flickers off on a slow filesystem is worse than a slightly stale one.
-func svnDirty(dir string) bool {
+// flickers off on a slow filesystem is worse than a slightly stale one. ok is still false
+// then: the copy may have been edited since that answer.
+func svnDirty(dir string) (dirty, ok bool) {
 	svnDirtyState.mu.Lock()
-	if scan, ok := svnDirtyState.running[dir]; ok {
+	if scan, running := svnDirtyState.running[dir]; running {
 		svnDirtyState.mu.Unlock()
 		<-scan.done
-		return scan.dirty
+		return scan.dirty, scan.ok
 	}
 	scan := &svnDirtyScan{done: make(chan struct{})}
 	svnDirtyState.running[dir] = scan
@@ -272,28 +282,29 @@ func svnDirty(dir string) bool {
 
 	ctx, cancel := context.WithTimeout(context.Background(), svnDirtyTimeout)
 	defer cancel()
-	out, err := runSvnCtx(ctx, "status", dir)
-	dirty := err == nil && out != ""
-	measured := err == nil
+	out, err := runSvnCtx(ctx, "status", svnWCPath(dir))
+	ok = err == nil
+	dirty = ok && out != ""
 	if err != nil && ctx.Err() != nil && seen {
 		dirty = prev // scan outran the budget — keep the last real answer
 	}
 
 	svnDirtyState.mu.Lock()
-	if measured {
+	if ok {
 		svnDirtyState.last[dir] = dirty
 	}
 	delete(svnDirtyState.running, dir)
 	svnDirtyState.mu.Unlock()
-	scan.dirty = dirty
+	scan.dirty, scan.ok = dirty, ok
 	close(scan.done)
-	return dirty
+	return dirty, ok
 }
 
 // RepoEntry builds the list-view representation of an SVN working copy for
 // handleListRepos. Git-only fields (branch/ahead/behind/worktree) stay zero.
 func RepoEntry(name, dir string) gitx.Repo {
 	rev, url := svnInfo(dir)
+	dirty, statusOK := svnDirty(dir)
 	return gitx.Repo{
 		Name:          name,
 		WorkingCopyID: gitx.WorkingCopyID(dir),
@@ -301,7 +312,8 @@ func RepoEntry(name, dir string) gitx.Repo {
 		Vcs:           "svn",
 		Revision:      rev,
 		URL:           url,
-		Dirty:         svnDirty(dir),
+		Dirty:         dirty,
+		StatusOK:      &statusOK,
 	}
 }
 
@@ -561,7 +573,7 @@ func HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	creds := svnCredsFor(url)
 	ctx, cancel := context.WithTimeout(context.Background(), svnNetTimeout)
 	defer cancel()
-	out, err := runSvnAuthedHealing(ctx, dir, creds, "update", dir)
+	out, err := runSvnAuthedHealing(ctx, dir, creds, "update", svnWCPath(dir))
 	if err != nil {
 		// Separate "the server refused the credential" from every other failure, so the
 		// Console can offer re-authentication instead of a dead-end toast. The classifier

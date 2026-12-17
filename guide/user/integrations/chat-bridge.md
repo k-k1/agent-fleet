@@ -77,15 +77,17 @@ Each notification type can be toggled individually; all are on by default.
 
 With "**Reply to steer (two-way)**" enabled, any reply in a session's thread is sent directly as input to that session. Accepted replies receive a 👀 reaction.
 
-Questions, plans, and permissions can also be answered using buttons:
+Questions and plans can also be answered using buttons:
 
 | Notification type | Buttons | Supported sessions |
 |---|---|---|
 | Question | One button per option | Claude in Terminal (CLI), and Managed sessions |
 | Plan approval | Approve / Reject | Claude in Terminal (CLI) |
-| Permission request | Allow / Deny | Claude in Terminal (CLI) |
 
 - Multi-select questions and questions with 26 or more options do not display buttons; answer them in the Console.
+- Permission requests have no buttons. Review and answer them in the session's terminal in the Console.
+- "Reject" closes the plan approval and returns the session to its input prompt, where it waits for your next instruction. Pressed before the approval appears in the session, a button may do nothing; check the plan in the Console.
+- Plan buttons apply only to the plan they were posted with; an older button never decides a later plan. A button may also stop working a few seconds after the plan arrives; the message then says that nothing was sent. If a button has no effect, review the plan in the Console.
 - Shell and SSM sessions cannot be answered from chat. Replies receive a refusal in the thread and nothing is sent to the terminal.
 - Only replies and button presses from the member who connected the bridge are accepted.
 

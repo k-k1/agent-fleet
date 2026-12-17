@@ -1,7 +1,7 @@
 // Drafting the report comment (docs/log/80 §80.10). What gets posted is exactly the string built
 // here, so these tests pin down what it must NOT write rather than what it writes.
 import { describe, expect, it } from "vitest";
-import { composeReportDraft, REPORT_FILE_CAP, reportFilePaths, reportTarget } from "./report.ts";
+import { commentOutcome, composeReportDraft, REPORT_FILE_CAP, reportFilePaths, reportTarget } from "./report.ts";
 import type { WorkItem, WorkItemSessionRef } from "./read.ts";
 
 const item: WorkItem = {
@@ -16,6 +16,41 @@ const session: WorkItemSessionRef = {
   repo: "web", branch: "feature/issue-45", createdAt: "",
 };
 const file = (repo: string, rel: string) => ({ path: `repos/${repo}/${rel}`, repo, rel, verb: "edit", count: 1, lastIdx: 0 });
+
+describe("commentOutcome", () => {
+  const err = (code: string) => ({ error: { code, message: "m" } });
+  it("is posted only on a 2xx with the Agent's answer", () => {
+    expect(commentOutcome(200, { url: "https://git.example/o/r/issues/5#issuecomment-1" })).toEqual({ outcome: "posted" });
+    expect(commentOutcome(200, { url: "" })).toEqual({ outcome: "posted" });
+    for (const res of [{}, null, [], "ok", { url: 1 }, { url: "u", ...err("x") }]) {
+      expect(commentOutcome(200, res), JSON.stringify(res)).toEqual({ outcome: "unknown" });
+    }
+  });
+
+  it("is a refusal when the Agent or the Control Plane said no", () => {
+    for (const [status, res] of [
+      [502, err("provider_error")],
+      [500, err("store_failed")],
+      [409, err("connection_changed")],
+      [409, err("workspace_stopped")],
+    ] as const) {
+      expect(commentOutcome(status, res), res.error.code).toEqual({ outcome: "refused", ...res });
+    }
+  });
+
+  it("is unknown when something on the way failed instead, whatever its body", () => {
+    for (const [status, res] of [
+      [502, err("agent_unreachable")],
+      [504, err("upstream_timeout")],
+      [504, { error: "gateway timeout" }],
+      [502, { message: "Bad Gateway", url: "https://proxy.example/help" }],
+      [503, null],
+      [302, { url: "u" }],
+    ] as const) {
+      expect(commentOutcome(status, res), `${status} ${JSON.stringify(res)}`).toEqual({ outcome: "unknown" });
+    }
+  });
+});
 
 describe("reportFilePaths", () => {
   it("emits repo-relative paths (a working-copy folder name means nothing to the ticket reader)", () => {

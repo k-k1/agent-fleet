@@ -42,12 +42,15 @@ const prSnapshotMax = 30
 // Error codes of the route. The Control Plane acts on prSnapshotNoSession alone; every other
 // answer that is not a 200 keeps the dependent waiting.
 const (
-	prSnapshotBadRequest  = "bad_pr_snapshot_request"
-	prSnapshotNoSession   = "pr_snapshot_no_session"
-	prSnapshotUnanswered  = "pr_snapshot_unanswered"
-	prSnapshotUnreadable  = "pr_snapshot_unreadable"
-	prSnapshotTooMany     = "pr_snapshot_too_many"
-	prSnapshotCallTimeout = 15 * time.Second
+	prSnapshotBadRequest = "bad_pr_snapshot_request"
+	prSnapshotNoSession  = "pr_snapshot_no_session"
+	prSnapshotUnanswered = "pr_snapshot_unanswered"
+	prSnapshotUnreadable = "pr_snapshot_unreadable"
+	prSnapshotTooMany    = "pr_snapshot_too_many"
+	// prSnapshotCallTimeout is the Control Plane's own wait for this answer (memoPRCallWait). The
+	// provider calls are cut at it, so a shorter one would turn a slow read the caller still
+	// takes into no snapshot, on every try.
+	prSnapshotCallTimeout = 18 * time.Second
 )
 
 // PRSnapshotKey names one PR: provider "github" or "bitbucket", key "owner/repo#N".

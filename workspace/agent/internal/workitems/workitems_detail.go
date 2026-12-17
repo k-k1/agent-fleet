@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // Pull request detail — "what does this PR look like right now", read when a member opens
@@ -56,6 +57,9 @@ type workItemChecksOut struct {
 	Total   int    `json:"total"`
 	Failed  int    `json:"failed"`
 	Pending int    `json:"pending"`
+	// AwaitingApproval is how many of Pending are workflow runs held until a maintainer approves
+	// them. Nothing runs those meanwhile, so the panel must not word them as running.
+	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
 // settle derives State from the counts. Any failure outranks anything still running: a red job
@@ -105,9 +109,14 @@ type workItemDetailOut struct {
 	// answers null while it is still thinking, and Bitbucket answers it only through the
 	// mergeability-checks endpoint — a missing or unevaluated answer is "unknown", because
 	// claiming "clean" from a missing field is how a member is sent to a conflicted branch.
-	Mergeable    string              `json:"mergeable"`
-	BaseBranch   string              `json:"baseBranch"`
-	HeadBranch   string              `json:"headBranch"`
+	Mergeable  string `json:"mergeable"`
+	BaseBranch string `json:"baseBranch"`
+	HeadBranch string `json:"headBranch"`
+	// HeadRef is set for a GitLab or Gitea / Forgejo request whose source branch is no branch of the
+	// repository it was opened on (a fork's, a deleted one), and for a merged or closed one, whose
+	// branch is usually deleted or used again: the ref that repository keeps the head commit under,
+	// which is what a review checks out then.
+	HeadRef      string              `json:"headRef,omitempty"`
 	Additions    int                 `json:"additions"`
 	Deletions    int                 `json:"deletions"`
 	ChangedFiles int                 `json:"changedFiles"`
@@ -126,6 +135,10 @@ type workItemDetailOut struct {
 	// (#5501); the panel does not use them.
 	ChecksRead    bool `json:"checksRead"`
 	MergeableRead bool `json:"mergeableRead"`
+	// ChecksPartial says a source of Checks was not read in full. ChecksRead cannot say it: a
+	// partial read with a certain red counts as read. The panel needs it to not take a missing
+	// source for workflows no longer awaiting approval (GitHub only).
+	ChecksPartial bool `json:"checksPartial,omitempty"`
 	// MergeBlockers holds actionable Bitbucket check details for the live panel.
 	MergeBlockers []bitbucketMergeBlocker `json:"mergeBlockers,omitempty"`
 	// MergeMethods is the subset of "merge" / "squash" / "rebase" the repository allows, in that
@@ -137,8 +150,13 @@ type workItemDetailOut struct {
 	// CanMerge is true only when the repository reports push access for the connection's user
 	// AND the token is a classic one whose scopes include what a merge needs. A token that does
 	// not report scopes is false unless it is a GitHub App user token that githubAppUserCanMerge
-	// positively shows to hold Contents: write; a fine-grained token cannot be read back.
+	// positively shows to hold Contents: write; a fine-grained token cannot be read back. GitLab and
+	// Gitea / Forgejo answer both for the account and the token (workitems_forge_merge.go).
 	CanMerge bool `json:"canMerge"`
+	// CanComment is set for a GitLab or Gitea / Forgejo item only, when the connection's token was
+	// read to hold the scope a comment needs (forgeReader.askScopes). The other providers' rows
+	// answer that themselves (workItemOut.CanComment).
+	CanComment bool `json:"canComment,omitempty"`
 	// CloseSourceBranch is a Bitbucket pull request's own "close source branch" setting, the
 	// default for the merge dialog's checkbox. False elsewhere.
 	CloseSourceBranch bool `json:"closeSourceBranch"`
@@ -147,6 +165,8 @@ type workItemDetailOut struct {
 	// headCommitURL is the API link of a Bitbucket pull request's source commit, kept only to
 	// resolve the abbreviated head the payload carries into a full commit id.
 	headCommitURL string
+	// gitlab is an open GitLab merge request as answered, kept only for forgeReader.gitlabMergeGate.
+	gitlab *gitlabItem
 }
 
 // githubRepoMerge is what the Agent reads of a repository to decide whether Merge is offered. It
@@ -270,6 +290,20 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "kind must be empty, pr or issue")
 		return
 	}
+	// A forge reads its connection on its own (gitx.ForgeConnFor), and a store that cannot be read
+	// is then a 502 like any other failed read, never "not connected".
+	if p := strings.TrimSpace(in.Provider); session.IsForgeLinkProvider(p) {
+		out, err := forgeReferenceDetail(r.Context(), p, key, kind)
+		switch {
+		case errors.Is(err, errForgeNotConnected):
+			httpx.WriteErr(w, http.StatusBadRequest, "not_connected", err.Error())
+		case err != nil:
+			httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
+		default:
+			httpx.WriteJSON(w, http.StatusOK, out)
+		}
+		return
+	}
 	s, err := secrets.Load()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", err.Error())
@@ -308,7 +342,7 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRe
 		out, err = jiraReferenceDetail(s.Jira, key)
 	default:
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider",
-			"details are available for GitHub, Bitbucket and Jira only")
+			"details are available for GitHub, Bitbucket, Jira, GitLab and Gitea / Forgejo only")
 		return
 	}
 	if err != nil {

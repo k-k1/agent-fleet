@@ -30,7 +30,7 @@ func TestScheduleShowInSessionsRoundTrip(t *testing.T) {
 		t.Fatalf("default: code=%d dto=%v stored=%v", rec.Code, dto.ShowInSessions, stored(dto.ID))
 	}
 	// false -> true through PATCH reaches the stored row.
-	rec = doJSON(api.update, mv, "PATCH", `{"show_in_sessions":true}`, dto.ID)
+	rec = consolePatch(api, mv, `{"show_in_sessions":true}`, dto.ID)
 	if rec.Code != http.StatusOK || !stored(dto.ID) {
 		t.Fatalf("patch on: code=%d stored=%v", rec.Code, stored(dto.ID))
 	}
@@ -40,12 +40,12 @@ func TestScheduleShowInSessionsRoundTrip(t *testing.T) {
 	if rec.Code != http.StatusCreated || !dto.ShowInSessions || !stored(dto.ID) {
 		t.Fatalf("create on: code=%d dto=%v stored=%v", rec.Code, dto.ShowInSessions, stored(dto.ID))
 	}
-	rec = doJSON(api.update, mv, "PATCH", `{"spec_label":"morning"}`, dto.ID)
+	rec = consolePatch(api, mv, `{"spec_label":"morning"}`, dto.ID)
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if rec.Code != http.StatusOK || !dto.ShowInSessions || !stored(dto.ID) {
 		t.Fatalf("unrelated patch: code=%d dto=%v stored=%v", rec.Code, dto.ShowInSessions, stored(dto.ID))
 	}
-	rec = doJSON(api.update, mv, "PATCH", `{"show_in_sessions":false}`, dto.ID)
+	rec = consolePatch(api, mv, `{"show_in_sessions":false}`, dto.ID)
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if rec.Code != http.StatusOK || dto.ShowInSessions || stored(dto.ID) {
 		t.Fatalf("patch off: code=%d dto=%v stored=%v", rec.Code, dto.ShowInSessions, stored(dto.ID))

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
@@ -165,6 +166,9 @@ func (d cpDeps) RoutePolicyErr(ctx context.Context, mv store.MembershipView, rt 
 
 func (d cpDeps) HiddenKinds(ctx context.Context, tenantID string) (map[string]bool, error) {
 	v, err := routepolicysrv.TenantPolicy(ctx, d.m.store, tenantID)
+	if routepolicysrv.Unsettled(err) {
+		return nil, fmt.Errorf("%w: %w", mcpsrv.ErrPolicyUnsettled, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +198,7 @@ func (d cpDeps) MemoCreate(ctx context.Context, mv store.MembershipView, connect
 		Repo: repo, Category: category, Kind: kind, Body: body, RefPath: refPath, Reference: memoRefFromMCP(ref), After: after,
 		StartAfter: startAfter, AgentKind: derefStr(recipe.AgentKind), Model: derefStr(recipe.Model),
 		Effort: derefStr(recipe.Effort), Route: derefStr(recipe.Route), RunNext: runNext,
-	}, memoVia{face: memoFaceMCP, producer: connection})
+	}, memoVia{face: memoFaceMCP, producer: connection, askModel: d.m.memoModelAsk(ctx, mv.MembershipID)})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}
@@ -205,7 +209,7 @@ func (d cpDeps) MemoUpdate(ctx context.Context, membershipID, id string, repo, c
 	dto, aerr := memoUpdateFor(ctx, d.m.store, membershipID, id, memoPatch{
 		Repo: repo, Category: category, Body: body, RefPath: refPath, Position: position, Reference: memoRefFromMCP(ref), After: after,
 		StartAfter: startAfter, AgentKind: recipe.AgentKind, Model: recipe.Model, Effort: recipe.Effort, Route: recipe.Route,
-	}, memoVia{face: memoFaceMCP})
+	}, memoVia{face: memoFaceMCP, askModel: d.m.memoModelAsk(ctx, membershipID)})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}

@@ -546,6 +546,26 @@ describe("AutoRunSection", () => {
     expect(memoQueueList.mock.calls.length).toBe(reads + 1);
   });
 
+  // A save refused because the settings were removed in another tab reads the list again, and the
+  // dialog then holds the only copy of what was typed.
+  it("keeps the settings dialog open when the category's settings are gone, but not in another tenant", async () => {
+    const settings = { agentKind: "claude", instruction: "x", revision: "r1" };
+    memoQueueList.mockResolvedValue({ tenantEnabled: true, queues: [{ categoryId: "c1", repo: "agent-fleet", category: "issue-rounds", ...settings }] });
+    await mount();
+    await act(async () => host.querySelector<HTMLButtonElement>('.autorun-cat-head button[aria-label="Auto-run settings"]')!.click());
+    const before = host.querySelector('[data-testid="settings-modal"]')!;
+    memoQueueList.mockResolvedValue({ tenantEnabled: true, queues: [] });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="settings-save"]')!.click());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    const after = host.querySelector('[data-testid="settings-modal"]');
+    expect(after).toBe(before); // the same mount: its state is kept
+    expect([after!.getAttribute("data-cat"), after!.getAttribute("data-has-queue")]).toEqual(["c1", "false"]);
+    const tenant = useTenantStore.getState().tenant;
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    expect(host.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    await act(async () => useTenantStore.setState({ tenant }));
+  });
+
   describe("Run now in the category menu", () => {
     const openMenu = async () => {
       await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Category actions"]')!.click());

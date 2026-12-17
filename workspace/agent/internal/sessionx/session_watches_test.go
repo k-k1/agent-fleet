@@ -1,7 +1,9 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -150,5 +152,28 @@ func TestWatchRowOfCarriesTheViewBounded(t *testing.T) {
 	// A view with no CI state (nothing ran) has no checks object: it must not read as passed.
 	if r := watchRowOf(watch.Listed{View: &watch.SubjectView{Title: "t", State: watch.ViewOpen}}); r.Checks != nil {
 		t.Fatalf("checks = %+v", r.Checks)
+	}
+}
+
+// The Console cuts a long last error; the status watch hint has to survive the cut.
+func TestWatchRowKeepsTheStatusHintOfALongPath(t *testing.T) {
+	long := strings.Repeat("r", 90)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+			_, _ = w.Write([]byte(`{"number":7,"state":"open","head":{"sha":"` + strings.Repeat("a", 40) + `"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	gh := watch.NewGitHub(func() (string, error) { return "tok", nil }, nil)
+	gh.API = srv.URL
+	_, _, _, err := gh.Poll(context.Background(), watch.SubjectID("github:"+long+"/"+long+"#7"), nil, nil)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	got := watchRowOf(watch.Listed{LastErr: err.Error()}).Error
+	if !strings.HasSuffix(got, "…") || !strings.Contains(got, "types=status.recovered") {
+		t.Fatalf("row error = %q", got)
 	}
 }

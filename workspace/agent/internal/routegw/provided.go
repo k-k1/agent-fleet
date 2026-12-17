@@ -342,7 +342,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, c *call, model
 	up.Header.Set("User-Agent", "agent-fleet-route-gateway")
 	up.Header.Set("Authorization", "Bearer "+tok.Token)
 	start := g.d.Now()
-	resp, err := g.d.Client.Do(up)
+	resp, err := g.d.CPClient.Do(up)
 	if err != nil {
 		log.Printf("route gateway: the Control Plane's route gateway is unreachable")
 		writeRefusal(w, &refusal{http.StatusBadGateway, "route_upstream_unavailable", "the Control Plane's route gateway could not be reached from this Workspace"})

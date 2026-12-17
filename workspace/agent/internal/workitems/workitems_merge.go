@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // Merging a GitHub pull request from the detail modal (ADR 0061, 2026-10-25 note on #2632).
@@ -22,8 +23,8 @@ import (
 // confirm button in the Console, through the Control Plane, and the Agent enforces that itself:
 // every session holds AGENT_TOKEN, so the route takes only a member-origin mark the CP signed for
 // this workspace's own member (ADR 0113). There is also no MCP tool and no automatic trigger.
-// GitHub and Bitbucket Cloud: a Jira key has nothing to merge. The Bitbucket half is in
-// workitems_merge_bitbucket.go and follows the same rules.
+// A Jira key has nothing to merge. The Bitbucket half is in workitems_merge_bitbucket.go, the GitLab
+// and Gitea / Forgejo one in workitems_forge_merge.go; they follow the same rules.
 
 // workItemMergeMethods are the three values GitHub accepts for `merge_method`.
 var workItemMergeMethods = map[string]bool{"merge": true, "squash": true, "rebase": true}
@@ -42,7 +43,7 @@ type githubMergeError struct {
 
 func (e *githubMergeError) Error() string { return e.msg }
 
-// WorkItemMergeMaxRequest bounds the body memberorigin.Require buffers: four short strings.
+// WorkItemMergeMaxRequest bounds the body memberorigin.Require buffers: a few short strings.
 const WorkItemMergeMaxRequest = 4 << 10
 
 // workItemMergeOut is the success body. The Console counts only a literal merged:true as a merge.
@@ -51,7 +52,7 @@ type workItemMergeOut struct {
 	SHA    string `json:"sha"`
 }
 
-// HandleWorkItemsMerge — POST /work-items/merge {provider, key, sha, method, closeSourceBranch}.
+// HandleWorkItemsMerge — POST /work-items/merge {provider, key, sha, method, closeSourceBranch, url, base}.
 func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 	// Registered behind memberorigin.Require; refusing here as well keeps a route that is ever
 	// registered without the wrapper closed rather than open.
@@ -68,6 +69,12 @@ func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 		// CloseSourceBranch is Bitbucket's merge-time option; nil leaves the pull request's own
 		// setting. GitHub has no such option and ignores it.
 		CloseSourceBranch *bool `json:"closeSourceBranch"`
+		// URL is the item's page as the panel showed it; only a GitLab or Gitea / Forgejo merge reads
+		// it (servedPage).
+		URL string `json:"url"`
+		// Base is the target branch the panel displayed, read for the same providers only: it can
+		// change while the head stays.
+		Base string `json:"base"`
 	}
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
@@ -77,8 +84,12 @@ func HandleWorkItemsMerge(w http.ResponseWriter, r *http.Request) {
 	case "bitbucket":
 		handleBitbucketMerge(w, strings.TrimSpace(in.Key), strings.TrimSpace(in.SHA), strings.TrimSpace(in.Method), in.CloseSourceBranch)
 		return
+	case session.LinkGitLab, session.LinkGitea:
+		handleForgeMerge(w, r, forgeMergeReq{provider: strings.TrimSpace(in.Provider), key: strings.TrimSpace(in.Key),
+			sha: strings.TrimSpace(in.SHA), method: strings.TrimSpace(in.Method), page: strings.TrimSpace(in.URL), base: in.Base})
+		return
 	default:
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider", "merging is available for GitHub and Bitbucket pull requests only")
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only")
 		return
 	}
 	key := strings.TrimSpace(in.Key)

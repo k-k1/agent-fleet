@@ -34,7 +34,7 @@
   padding: 6px 14px 6px 0;
   background: var(--panel2);
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ws-power-slot {
   flex: none;
@@ -43,7 +43,7 @@
   justify-content: center;
 }
 .ws-dot {
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .ws-dot.ws-dot--on {
   color: var(--ok);
@@ -82,7 +82,7 @@
   line-height: 1;
 }
 .ws-power .codicon {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ws-power.ws-power--on:not(:disabled) {
   color: var(--ok);
@@ -238,7 +238,7 @@ button.ws-usage-btn:hover {
   padding: 0 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
 }
 .ws-reset-count.ws-reset-count--warn {
@@ -246,7 +246,7 @@ button.ws-usage-btn:hover {
   background: color-mix(in srgb, var(--warn) 18%, transparent);
 }
 .ws-usage-btn .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .ws-usage-btn .codicon-chevron-down {
   font-size: 9px;
@@ -266,7 +266,7 @@ button.ws-usage-btn:hover {
   white-space: normal;
 }
 .wu-title {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-bottom: 10px;
 }
@@ -277,7 +277,7 @@ button.ws-usage-btn:hover {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border2, var(--border));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .wu-expiry {
   display: flex;
@@ -289,7 +289,7 @@ button.ws-usage-btn:hover {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .wu-pct {
   font-variant-numeric: tabular-nums;
@@ -309,7 +309,7 @@ button.ws-usage-btn:hover {
   overflow: hidden;
 }
 .wu-reset {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .wu-foot {
   display: flex;
@@ -320,13 +320,13 @@ button.ws-usage-btn:hover {
   border-top: 1px solid var(--border2, var(--border));
 }
 .wu-ago {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 button.wu-reload {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Where this chip sits on the bar (pin / auto / always fold). A quiet row above the
    deep links: it is a preference, not a reading, so it must not compete with the bars. */
@@ -337,7 +337,7 @@ button.wu-reload {
   margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--border2, var(--border));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .wu-place-seg {
   display: flex;
@@ -352,7 +352,7 @@ button.wu-reload {
   padding: 2px 8px;
   border: 0;
   border-radius: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.6;
   white-space: nowrap;
   color: var(--muted);
@@ -370,7 +370,7 @@ button.wu-reload {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -431,7 +431,7 @@ button.wu-reload {
 /* Snapshot note (codex): explains the reading isn't live, in place of a refresh button. */
 .wu-note {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.5;
 }
 /* Link out to the vendor's own usage page (claude.ai / chatgpt.com) for the
@@ -441,7 +441,7 @@ button.wu-reload {
   align-items: center;
   gap: 5px;
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--accent);
   text-decoration: none;
 }
@@ -455,7 +455,7 @@ button.wu-manage {
   border: 0;
   padding: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 /* In the mobile ⋯ popover the tiles stack, so the group divider is horizontal. */
@@ -473,7 +473,7 @@ button.wu-manage {
   color: var(--fg);
   border: 1px solid var(--border);
   border-radius: 4px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .preview-path {
   flex: 1;
@@ -512,7 +512,7 @@ button.wu-manage {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
   opacity: 0.85;
 }
 /* The port button takes only its content width. The default .pv-host is flex:1, so
@@ -605,7 +605,7 @@ button.wu-manage {
   align-items: center;
   gap: 5px;
   padding: 2px 8px !important;
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
   color: var(--warn);
   border-color: var(--warn) !important;
@@ -627,7 +627,7 @@ button.wu-manage {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 .ws-stale-txt {
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   color: var(--fg);
 }
@@ -655,12 +655,12 @@ button.wu-manage {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .ws-res-btn .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ws-res-sum {
   color: var(--muted);
@@ -686,7 +686,7 @@ button.wu-manage {
   padding-bottom: 7px;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 /* The deep link into Settings > Machine. The popover already spaces its children, so the
@@ -740,7 +740,7 @@ button.wu-manage {
 .ws-preview-pop .pv-label,
 .ws-more-pop .pv-label {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   margin-bottom: 6px;
 }
@@ -757,7 +757,7 @@ button.wu-manage {
 .ws-preview-pop .pv-hint,
 .ws-more-pop .pv-hint {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   line-height: 1.5;
 }
@@ -858,7 +858,7 @@ button.wu-manage {
 }
 .ws-starting-phase {
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   background: var(--panel2, var(--panel));
   border: 1px solid var(--border);
@@ -867,7 +867,7 @@ button.wu-manage {
   word-break: break-all;
 }
 .ws-starting-hint {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -913,7 +913,7 @@ button.ws-aws-btn .codicon:not(.codicon-chevron-down) {
    two badges cannot drift apart; only what differs is ws-gcp-*. The Google Cloud mark fills a
    square, not a wordmark's strip: at 15px it outweighs the label beside it. */
 button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ws-aws-btn .codicon-chevron-down {
   font-size: 9px;
@@ -943,7 +943,7 @@ button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ws-aws-name {
   min-width: 0;
@@ -954,12 +954,12 @@ button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
 }
 .ws-aws-meta {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow-wrap: anywhere;
 }
 .ws-aws-foot {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   /* The popover is at most 320px: an expiring row's end, link and both buttons do not fit on one line. */
   flex-wrap: wrap;
   row-gap: 4px;
@@ -1008,6 +1008,6 @@ a.ws-aws-console {
 }
 button.ws-aws-login,
 button.ws-aws-logout {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 1px 8px;
 }

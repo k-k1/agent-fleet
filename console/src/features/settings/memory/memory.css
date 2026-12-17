@@ -33,7 +33,7 @@
 
 .mem-head h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
 }
 
@@ -57,7 +57,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* An inactive root (docs/log/39 P4): listed, but not as strongly as an active one. */
@@ -84,14 +84,14 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0 7px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 
 .mem-badge {
   border-radius: 3px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   border: 1px solid var(--border);
   color: var(--muted);
   white-space: nowrap;
@@ -140,14 +140,14 @@
 
 .mem-af-name {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
 
 .mem-findings {
   margin: 6px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mem-body {
@@ -173,7 +173,7 @@
 }
 
 .mem-snap-what {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .mem-diff {
@@ -203,7 +203,7 @@
 .mem-scope {
   display: flex;
   gap: 14px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-bottom: 6px;
 }
 
@@ -222,14 +222,14 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-height: 200px;
   overflow: auto;
 }
 
 .mem-warn {
   color: var(--err);
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin: 4px 0;
 }
 
@@ -246,7 +246,7 @@
 }
 
 .mem-transfer input[type="file"] {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px;
 }
 
@@ -254,7 +254,7 @@
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The findings list. The value itself is never shown — only the rule, the location and a masked hint. */
@@ -264,7 +264,7 @@
   padding: 0;
   max-height: 200px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -288,7 +288,7 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mem-status-warn {
@@ -338,7 +338,7 @@
 .mem-ci-items {
   margin: 4px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-height: 220px;
   overflow: auto;
 }
@@ -424,7 +424,7 @@
   margin: 4px 0 8px;
   padding: 0;
   list-style: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -448,7 +448,7 @@
 
 .mem-ie-group-title {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .mem-ie-cards {
@@ -613,7 +613,7 @@
   grid-template-columns: max-content 1fr;
   gap: 2px 10px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mem-pv-meta dt {
@@ -649,14 +649,14 @@
 
 .mem-pv-side-head {
   padding: 3px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
 
 .mem-pv-lines {
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-height: 320px;
   overflow: auto;
 }

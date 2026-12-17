@@ -8,7 +8,7 @@ import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { prItemOf, safePRURL, sameWorkItem } from "../sessions/sessionLinks.ts";
 import { originOf, resolveWorkItemRef } from "../workitems/refs.ts";
 import { PROVIDER_NAMES } from "../workitems/read.ts";
-import { workItemPageURL } from "../workitems/pageUrl.ts";
+import { forgeItemPageURL, isForgeProvider, workItemPageURL } from "../workitems/pageUrl.ts";
 import { boardCards, laneOf } from "./board.ts";
 import { sessionGroupFolder } from "./overview.ts";
 import type { BoardCard, Lane, LaneVerdict } from "./board.ts";
@@ -61,11 +61,15 @@ const projectKey = (id: string): string => (/^(github|bitbucket|jira):/i.test(id
 
 export const sameProject = (a: string, b: string): boolean => projectKey(a) === projectKey(b);
 
-/** A work item's or pull request's project, off its key ("owner/name#45", "PROJ-12"). */
+/** A work item's or pull request's project, off its key ("owner/name#45", "PROJ-12",
+ * "host/path!7"). */
 function itemProject(provider: string, key: string): LaneProject | null {
-  const cut = key.lastIndexOf(provider === "jira" ? "-" : "#");
+  const forge = isForgeProvider(provider);
+  const cut = provider === "jira" ? key.lastIndexOf("-") : Math.max(key.lastIndexOf("#"), forge ? key.lastIndexOf("!") : -1);
   if (cut <= 0) return null;
   const name = key.slice(0, cut);
+  // A forge's key carries its host, which is how a working copy of it is named too (sessionProject).
+  if (forge) return { id: `host:${name}`, label: name };
   return { id: `${provider}:${name}`, label: name };
 }
 
@@ -179,6 +183,7 @@ export function laneBoard(sessions: Session[], items: WorkItem[], { set, repos, 
 /** The URL a pull request of the board may link to: a PR page of that very pull request. The value
  * is as received from a tracker or an Agent, so anything else gives no link. */
 export function boardPRURL(pr: { provider: string; key: string; url: string }): string | null {
+  if (isForgeProvider(pr.provider)) return forgeItemPageURL(pr.provider, pr.key, pr.url) || null;
   const safe = safePRURL(pr.url);
   const named = safe ? prItemOf(safe) : null;
   return named && sameWorkItem(named, pr.provider, pr.key) ? safe : null;
@@ -191,7 +196,10 @@ export function boardItemURL(card: BoardCard, items: WorkItem[]): string | null 
   if (card.type === "session") return null;
   if (card.type === "pr") return boardPRURL(card);
   const url = card.item ? card.item.url : resolveWorkItemRef({ provider: card.provider, key: card.key }, items).item.url;
-  return workItemPageURL(card.provider, card.key, url) || null;
+  // A GitLab or Gitea / Forgejo row of the same key can be another server's item. The link's own
+  // page is checked against the key, and is the only thing that names the server.
+  const linked = card.item ? "" : forgeItemPageURL(card.provider, card.key, card.url);
+  return linked || workItemPageURL(card.provider, card.key, url) || null;
 }
 
 /** "hh:mm" for today, with the date for any other day: a stale fact must not read as this

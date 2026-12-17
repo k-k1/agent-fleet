@@ -55,9 +55,10 @@ P_GH="$(pin_of GH_VERSION)"
 P_AWSCLI="$(pin_of AWSCLI_VERSION)"
 P_GCLOUD="$(pin_of GCLOUD_VERSION)"
 P_BKT="$(pin_of BKT_VERSION)"
+P_GLAB="$(pin_of GLAB_VERSION)"
 P_CONFLUENCE="$(pin_of CONFLUENCE_CLI_VERSION)"
 P_MCP_GRAFANA="$(pin_of MCP_GRAFANA_VERSION)"
-for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_CONFLUENCE P_MCP_GRAFANA; do
+for v in P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA; do
   [ -n "${!v}" ] || fail "$v: its ARG is missing from workspace/Dockerfile"
 done
 
@@ -69,7 +70,7 @@ done
 cat > "$STUB/drift-check" <<'FAKE'
 #!/usr/bin/env bash
 rc=0
-for k in claude codex opencode copilot agy cursor kiro muse rtk gh awscli gcloud bkt confluence mcp_grafana; do
+for k in claude codex opencode copilot agy cursor kiro muse rtk gh awscli gcloud bkt glab confluence mcp_grafana; do
   up="$(printf '%s' "$k" | tr a-z A-Z)"
   pin_var="P_$up"; latest_var="STUB_LATEST_$up"
   case ",${STUB_FAIL:-}," in *",$k,"*) echo "latest_$k=" >> "$GITHUB_OUTPUT"; continue ;; esac
@@ -102,6 +103,16 @@ case "$*" in
     done ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
+FAKE
+
+# --- git: `ls-remote` answers from $STUB_REFS; everything else is the real git --------
+REAL_GIT="$(command -v git)"
+export STUB_REFS="$WORK/refs" REAL_GIT
+cat > "$STUB/git" <<'FAKE'
+#!/usr/bin/env bash
+[ "$1" = ls-remote ] || exec "$REAL_GIT" "$@"
+[ -z "${STUB_GIT_FAIL:-}" ] || exit 128
+cat "$STUB_REFS" 2>/dev/null || true
 FAKE
 
 # --- curl: every release source is a file under $WWW --------------------------------
@@ -156,7 +167,7 @@ echo "$*" >> "$STUB_REPORT_LOG"
 FAKE
 chmod +x "$STUB/fragment-check" "$STUB/report"
 export STUB_FRAG_LOG="$WORK/frag.log" STUB_REPORT_LOG="$WORK/report.log"
-export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_CONFLUENCE P_MCP_GRAFANA
+export P_CLAUDE P_CODEX P_OPENCODE P_COPILOT P_AGY P_CURSOR P_KIRO P_MUSE P_RTK P_GH P_AWSCLI P_GCLOUD P_BKT P_GLAB P_CONFLUENCE P_MCP_GRAFANA
 
 serve() { # serve <url> <file>
   cp "$2" "$WWW/$(printf '%s' "$1" | sed 's|[^A-Za-z0-9._-]|_|g')"
@@ -559,7 +570,7 @@ serve_assets() {
   case "$1" in
     awscli) set -- "$@" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-$2.zip" "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-$2.zip" ;;
     gh)     set -- "$@" "https://github.com/cli/cli/releases/download/v$2/gh_$2_linux_amd64.tar.gz" "https://github.com/cli/cli/releases/download/v$2/gh_$2_linux_arm64.tar.gz" ;;
-    bkt)    set -- "$@" "https://github.com/avivsinai/bitbucket-cli/releases/download/v$2/bkt_$2_linux_x86_64.tar.gz" "https://github.com/avivsinai/bitbucket-cli/releases/download/v$2/bkt_$2_linux_arm64.tar.gz" ;;
+    glab)   set -- "$@" "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$2/glab_$2_linux_amd64.tar.gz" "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$2/glab_$2_linux_arm64.tar.gz" ;;
   esac
   shift 3
   for u in "$@"; do
@@ -626,44 +637,72 @@ code_is 0
 out_has "count=0"
 body_has "| bkt | \`$P_BKT\` | \`$B_MINOR\` | a new major ($B_LINE -> ${B_MINOR%.*}): the cut-over is manual, never an automatic bump |"
 B_PATCH="$B_LINE.99"
-serve_assets bkt "$B_PATCH" ""
-# bkt_sums <version> [arch to leave out]: the release's checksums.txt the bkt build reads.
-# With a third argument `dup`, the left-out arch gets a valid line plus a broken duplicate.
-bkt_sums() {
-  local a
-  for a in x86_64 arm64; do
-    if [ "$a" != "${2:-}" ]; then printf '%064d  bkt_%s_linux_%s.tar.gz\n' 0 "$1" "$a"
-    elif [ "${3:-}" = dup ]; then printf '%064d  bkt_%s_linux_%s.tar.gz\nnot-a-hash  bkt_%s_linux_%s.tar.gz\n' 0 "$1" "$a" "$1" "$a"
-    fi
-  done > "$WORK/sums"
-  serve "https://github.com/avivsinai/bitbucket-cli/releases/download/v$1/checksums.txt" "$WORK/sums"
+B_TAG="$(printf '%040d' 1)"
+B_COMMIT="$(printf '%040d' 2)"
+# bkt is built from source, so the bump reads the tag's commit. An annotated tag lists the tag
+# object and the peeled commit; the commit is what the build compares.
+printf '%s\trefs/tags/v%s\n%s\trefs/tags/v%s^{}\n' "$B_TAG" "$B_PATCH" "$B_COMMIT" "$B_PATCH" > "$WORK/refs"
+run_bkt() {
+  STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+    STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
+    STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$1" run_bump
 }
-bkt_sums "$B_PATCH"
-STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
-  STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
-  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$B_PATCH" run_bump
+run_bkt "$B_PATCH"
 code_is 0
-expect_changed "+ARG BKT_VERSION=$B_PATCH"
-
-echo "== case 16f: a bkt release whose checksums.txt lacks the arm64 line is left at its pin =="
+expect_changed "+ARG BKT_COMMIT=$B_COMMIT" "+ARG BKT_VERSION=$B_PATCH"
+body_has "| bkt | \`$P_BKT\` → \`$B_PATCH\` | no contract; \`pr-gated\`: this PR's CI is the gate | built from source; \`BKT_COMMIT\` is the tag's commit |"
+# A lightweight tag lists the commit alone.
 cp "$ROOT/workspace/Dockerfile" "$DF"
-B_NOSUM="$B_LINE.98"
-serve_assets bkt "$B_NOSUM" ""
-bkt_sums "$B_NOSUM" arm64
+printf '%s\trefs/tags/v%s\n' "$B_COMMIT" "$B_PATCH" > "$WORK/refs"
+run_bkt "$B_PATCH"
+code_is 0
+expect_changed "+ARG BKT_COMMIT=$B_COMMIT" "+ARG BKT_VERSION=$B_PATCH"
+
+echo "== case 16f: a bkt release whose tag cannot be resolved leaves both pins =="
+cp "$ROOT/workspace/Dockerfile" "$DF"
+B_NOTAG="$B_LINE.98"
+: > "$WORK/refs"
+run_bkt "$B_NOTAG"
+code_is 0
+cmp -s "$ROOT/workspace/Dockerfile" "$DF" || fail "a bkt release without its tag was bumped"
+body_has "| bkt | \`$P_BKT\` | \`$B_NOTAG\` | there is no tag v$B_NOTAG |"
+STUB_GIT_FAIL=1 run_bkt "$B_NOTAG"
+code_is 0
+cmp -s "$ROOT/workspace/Dockerfile" "$DF" || fail "an unreadable bkt tag was bumped"
+body_has "| bkt | \`$P_BKT\` | \`$B_NOTAG\` | could not read the tag v$B_NOTAG |"
+out_has "unreadable=bkt"
+
+echo "== case 16h: glab is bumped once both archives and their checksums.txt lines are published =="
+cp "$ROOT/workspace/Dockerfile" "$DF"
+GL_NEW="$(major_of_v "$P_GLAB").999.0"
+serve_assets glab "$GL_NEW" ""
+# glab_sums <version> [arch to leave out]: the checksums.txt the glab build reads.
+glab_sums() {
+  local a
+  for a in amd64 arm64; do
+    [ "$a" = "${2:-}" ] || printf '%064d  glab_%s_linux_%s.tar.gz\n' 0 "$1" "$a"
+  done > "$WORK/sums"
+  serve "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$1/checksums.txt" "$WORK/sums"
+}
+glab_sums "$GL_NEW"
 STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
   STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
-  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$B_NOSUM" run_bump
+  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_GLAB="$GL_NEW" run_bump
 code_is 0
-cmp -s "$ROOT/workspace/Dockerfile" "$DF" || fail "a bkt release without its arm64 checksum was bumped"
-body_has "| bkt | \`$P_BKT\` | \`$B_NOSUM\` | checksums.txt has no single sha256 line for bkt_${B_NOSUM}_linux_arm64.tar.gz |"
-# Counted the way the Dockerfile counts: a valid line plus a broken one of the same name is two.
-bkt_sums "$B_NOSUM" arm64 dup
-grep -c "bkt_${B_NOSUM}_linux_arm64" "$WORK/sums" | grep -qx 2 || fail "the dup fixture is not two lines"
+expect_changed "+ARG GLAB_VERSION=$GL_NEW"
+out_has "bumped=glab"
+
+echo "== case 16i: a glab release whose checksums.txt lacks the arm64 line is left at its pin =="
+cp "$ROOT/workspace/Dockerfile" "$DF"
+GL_NOSUM="$(major_of_v "$P_GLAB").998.0"
+serve_assets glab "$GL_NOSUM" ""
+glab_sums "$GL_NOSUM" arm64
 STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
   STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
-  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$B_NOSUM" run_bump
+  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_GLAB="$GL_NOSUM" run_bump
 code_is 0
-cmp -s "$ROOT/workspace/Dockerfile" "$DF" || fail "a bkt release with a duplicate arm64 checksum line was bumped"
+cmp -s "$ROOT/workspace/Dockerfile" "$DF" || fail "a glab release without its arm64 checksum was bumped"
+body_has "| glab | \`$P_GLAB\` | \`$GL_NOSUM\` | checksums.txt has no single sha256 line for glab_${GL_NOSUM}_linux_arm64.tar.gz |"
 
 echo "== case 16g: an asset probe that times out is 'could not tell': left, and reported as unreadable =="
 cp "$ROOT/workspace/Dockerfile" "$DF"
@@ -692,6 +731,12 @@ STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_
   STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
   STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$G_MINOR-rc1" run_bump
 body_has "| gh | \`$P_GH\` | \`$G_MINOR-rc1\` | not a plain x.y.z, which is all a pr-gated bump takes; check the tag, the asset names and what the binary prints, and adjust the Dockerfile install and the L1 version check with \`GH_VERSION\` by hand |"
+
+STUB_LATEST_CLAUDE="$P_CLAUDE" STUB_LATEST_CODEX="$P_CODEX" STUB_LATEST_AGY="$P_AGY" \
+  STUB_LATEST_CURSOR="$P_CURSOR" STUB_LATEST_KIRO="$P_KIRO" STUB_LATEST_MUSE="$P_MUSE" \
+  STUB_LATEST_RTK="$P_RTK" STUB_LATEST_GH="$P_GH" STUB_LATEST_BKT="$P_BKT-hotfix" run_bump
+code_is 0
+body_has "by hand, moving \`BKT_COMMIT\` to that tag's commit (the image build fails otherwise) |"
 
 echo "== case 17: gcloud needs both archives and bumps the companion files with the pin =="
 L_GCLOUD="$(( ${P_GCLOUD%%.*} + 1 )).0.0"

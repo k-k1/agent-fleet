@@ -280,10 +280,10 @@ func TestFetchWorkItemQueryRoutesBitbucket(t *testing.T) {
 	newBBStub(t, http.StatusOK, `{"values":[]}`)
 	s := bbTokenStore()
 	listLimited := false
-	if _, _, err := fetchWorkItemQuery(s, workItemQueryIn{ID: "q1", Provider: "bitbucket", Query: "acme/web"}, &listLimited); err != nil {
+	if _, _, err := fetchWorkItemQuery(t.Context(), s, workItemQueryIn{ID: "q1", Provider: "bitbucket", Query: "acme/web"}, &listLimited); err != nil {
 		t.Fatalf("bitbucket must be routed: %v", err)
 	}
-	if _, _, err := fetchWorkItemQuery(s, workItemQueryIn{ID: "q1", Provider: "gitlab", Query: "x"}, &listLimited); err == nil {
+	if _, _, err := fetchWorkItemQuery(t.Context(), s, workItemQueryIn{ID: "q1", Provider: "gitlab", Query: "x"}, &listLimited); err == nil {
 		t.Fatal("unknown provider must be refused")
 	}
 }

@@ -102,7 +102,12 @@ func RunInstall(args []string) {
 			quiet = true
 		}
 	}
-	if err := Install(quiet); err != nil {
+	// Held over the whole run, the version check included: executing the installed binary can be
+	// slow by itself. The Agent refuses to type into the pane while it is held.
+	release := HoldPaneInstall(os.Getenv("TMUX_PANE"))
+	err := Install(quiet)
+	release()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "[install-kiro] %v\n", err)
 		os.Exit(1)
 	}

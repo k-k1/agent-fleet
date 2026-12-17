@@ -25,11 +25,13 @@ vi.mock("../../ui/toast.ts", () => ({
 }));
 
 let useSessionsStore: typeof import("./store.ts")["useSessionsStore"];
+let events: typeof import("../../core/push/events.ts");
 let foldScopeKey: typeof import("../../lib/foldStore.ts")["foldScopeKey"];
 let setFoldScope: typeof import("../../lib/foldStore.ts")["setFoldScope"];
 let tMaybe: typeof import("../../lib/i18n/index.ts")["tMaybe"];
 beforeAll(async () => {
   ({ useSessionsStore } = await import("./store.ts"));
+  events = await import("../../core/push/events.ts");
   ({ foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts"));
   ({ tMaybe } = await import("../../lib/i18n/index.ts"));
 });
@@ -56,6 +58,105 @@ describe("sessions store", () => {
     answer(jsonResponse({ sessions: [row("slinkrace", true)] }));
     await inFlight;
     expect(useSessionsStore.getState().sessions[0].links).toEqual(links);
+  });
+
+  // The space delete dialog tells "read again" from "delete again" by this answer.
+  it("says whether a list at least as new as the call is in the store", async () => {
+    const reread = () => useSessionsStore.getState().reread();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("sfresh01", true)] }));
+    expect(await reread()).toBe(true);
+    fetchMock.mockRejectedValueOnce(new Error("network"));
+    expect(await reread()).toBe(false);
+    fetchMock.mockResolvedValueOnce(new Response("agent unreachable", { status: 502 }));
+    expect(await reread()).toBe(false);
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: "forbidden" } }), { status: 403 }),
+    );
+    expect(await reread()).toBe(false);
+
+    // Overtaken by a later read that brought a list: the store is newer than the call.
+    let answer!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const overtaken = reread();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("sfresh02", true)] }));
+    expect(await reread()).toBe(true);
+    answer(jsonResponse({ sessions: [row("sfresh01", true)] }));
+    expect(await overtaken).toBe(true);
+
+    // Overtaken only by a local write: nothing was read, so the call brought nothing.
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const linked = reread();
+    useSessionsStore.getState().setLinks("sfresh02", []);
+    answer(jsonResponse({ sessions: [row("sfresh02", true)] }));
+    expect(await linked).toBe(false);
+  });
+
+  // api() resolves all of these without an `error`, and none of them brought a list.
+  it.each([
+    ["an empty 200", 200, ""],
+    ["a 403 with no error in its body", 403, "{}"],
+    ["a 502 with no error in its body", 502, '{"message":"down"}'],
+    ["a null list", 200, '{"sessions":null}'],
+  ])("answers false for %s", async (_what, status, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+    expect(await useSessionsStore.getState().reread()).toBe(false);
+  });
+
+  describe("reread() overtaken before its own answer", () => {
+    const deferred = () => {
+      let answer!: (r: Response) => void;
+      let fail!: (e: Error) => void;
+      fetchMock.mockReturnValueOnce(
+        new Promise<Response>((resolve, reject) => {
+          answer = resolve;
+          fail = reject;
+        }),
+      );
+      return { call: useSessionsStore.getState().reread(), answer, fail };
+    };
+    const bring = async (name: string) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row(name, true)] }));
+      await useSessionsStore.getState().reread();
+    };
+    const refused = () => new Response(JSON.stringify({ error: { code: "forbidden" } }), { status: 403 });
+
+    it.each([
+      ["a 502", (c: ReturnType<typeof deferred>) => c.answer(new Response("down", { status: 502 }))],
+      ["a network error", (c: ReturnType<typeof deferred>) => c.fail(new Error("network"))],
+    ])("answers true when a later read brought a list before %s", async (_what, end) => {
+      const early = deferred();
+      await bring("sover01");
+      end(early);
+      expect(await early.call).toBe(true);
+    });
+
+    it("answers false when a later refusal emptied the list it was overtaken by", async () => {
+      const early = deferred();
+      await bring("sover02");
+      fetchMock.mockResolvedValueOnce(refused());
+      await useSessionsStore.getState().reread();
+      early.answer(jsonResponse({ sessions: [row("sover02", true)] }));
+      expect(await early.call).toBe(false);
+    });
+
+    it("answers by whether a pushed list reached the store", async () => {
+      // A frame without a sessions array moves the stamp and applies nothing (core/push/wire.ts).
+      const stamps = vi.spyOn(events, "pushStamp");
+      try {
+        stamps.mockReturnValueOnce(0).mockReturnValueOnce(1);
+        const bare = deferred();
+        bare.answer(jsonResponse({ sessions: [row("sover03", true)] }));
+        expect(await bare.call).toBe(false);
+
+        stamps.mockReturnValueOnce(1).mockReturnValueOnce(2);
+        const framed = deferred();
+        useSessionsStore.getState().applyList([row("sover04", true)] as never);
+        framed.answer(jsonResponse({ sessions: [row("sover03", true)] }));
+        expect(await framed.call).toBe(true);
+      } finally {
+        stamps.mockRestore();
+      }
+    });
   });
 
   it("keeps the last known list when a refresh fails", async () => {

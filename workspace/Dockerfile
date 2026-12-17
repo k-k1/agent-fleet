@@ -12,6 +12,10 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
+ARG BKT_VERSION=0.42.8
+ARG BKT_COMMIT=96d2e83c9db889b73c641c21098eda5797da6365
+ARG TEA_VERSION=0.16.0
+ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 
 # --- build the agent (Go) ---
 # Native on the builder, cross-compiling to the target — the same trick, and for the
@@ -103,6 +107,70 @@ RUN set -eux; \
     go build -trimpath -tags=gore2regex \
       -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
       -o /out/gitleaks .
+
+# --- build bkt from source ---
+# Upstream's latest release (avivsinai/bitbucket-cli v0.42.8, 2026-12-15) is built with go1.26.11,
+# which carries HIGH Go standard library findings in the image scan (#6417). The same tag is rebuilt
+# with our pinned Go and its own go.mod: no module needs a bump. The -trimpath and ldflags stamps are
+# upstream's .goreleaser.yaml settings, so `bkt --version` still reports the release (the date is the
+# commit's, not the build's). BKT_COMMIT pins the tag's commit: a moved tag, or a version bumped
+# without it, fails the build. The pin-bump PR moves both. Drop this stage for the release tarball
+# once upstream ships a release built with a fixed Go.
+# Native on the builder, cross-compiled like agentbuild (CGO off, so no cross toolchain).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS bktbuild
+ARG BKT_VERSION
+ARG BKT_COMMIT
+ARG TARGETARCH
+# GOTOOLCHAIN=local: never let go download another toolchain than the pinned one.
+ENV GOTOOLCHAIN=local
+WORKDIR /src
+RUN set -eux; \
+    n=0; \
+    until git clone --quiet --depth 1 --branch "v${BKT_VERSION}" https://github.com/avivsinai/bitbucket-cli.git .; do \
+      find . -mindepth 1 -delete; \
+      n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
+    done; \
+    test "$(git rev-parse HEAD)" = "${BKT_COMMIT}"; \
+    date="$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"; \
+    pkg=github.com/avivsinai/bitbucket-cli/internal/build; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    go build -trimpath -ldflags="-s -w \
+      -X ${pkg}.versionFromLdflags=${BKT_VERSION} \
+      -X ${pkg}.commitFromLdflags=${BKT_COMMIT} \
+      -X ${pkg}.dateFromLdflags=${date}" \
+      -o /out/bkt ./cmd/bkt
+
+# --- build tea from source ---
+# Upstream's latest release (gitea/tea v0.16.0, 2026-09-10) is built with go1.26.6 and
+# golang.org/x/net 0.57.0, which carry HIGH Go findings in the image scan (#6417), and no newer
+# release exists. The same tag is rebuilt with our pinned Go and a bumped x/net. The version and
+# SDK stamps are upstream's .goreleaser.yaml settings, so `tea --version` still reports the release.
+# TEA_COMMIT pins the tag's commit: a moved tag, or a version bumped without it, fails the build.
+# Re-run govulncheck on the result when bumping TEA_VERSION or GO_VERSION (and check that the x/net
+# line does not downgrade what upstream requires by then), and drop this stage for the release
+# binary once upstream ships a release built with a fixed Go.
+# Native on the builder, cross-compiled like agentbuild (CGO off, so no cross toolchain).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS teabuild
+ARG TEA_VERSION
+ARG TEA_COMMIT
+ARG TARGETARCH
+# GOTOOLCHAIN=local: the bumped x/net raises the go directive; never let go download another toolchain.
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=mod
+WORKDIR /src
+RUN set -eux; \
+    n=0; \
+    until git clone --quiet --depth 1 --branch "v${TEA_VERSION}" https://gitea.com/gitea/tea.git .; do \
+      find . -mindepth 1 -delete; \
+      n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
+    done; \
+    test "$(git rev-parse HEAD)" = "${TEA_COMMIT}"; \
+    go get golang.org/x/net@v0.64.0; \
+    go mod tidy; \
+    sdk="$(go list -m -f '{{.Version}}' gitea.dev/sdk)"; \
+    pkg=gitea.dev/tea/modules/version; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    go build -trimpath -ldflags="-s -w -X ${pkg}.Version=${TEA_VERSION} -X ${pkg}.Tags= -X ${pkg}.SDK=${sdk}" \
+      -o /out/tea .
 
 # --- runtime ---
 FROM node:24-trixie-slim
@@ -338,7 +406,7 @@ ARG RUST_VERSION=1.100.1
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.43.7
+ARG AWSCLI_VERSION=2.44.2
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -363,7 +431,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # wrapper (gh-auth-wrapper.sh): on every call it takes the token from the same credential
 # helper git uses and injects it as GH_TOKEN, so gh works without `gh auth login`
 # (docs/build/08 §8.3). The wrapper itself is COPY'd with the frequently changing COPYs at the end.
-ARG GH_VERSION=2.107.0
+ARG GH_VERSION=2.108.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in amd64|arm64) gharch="$arch" ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
@@ -373,24 +441,42 @@ RUN set -eux; \
     rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_${gharch}"; \
     /usr/local/libexec/gh --version
 
-# Bitbucket CLI (bkt, avivsinai/bitbucket-cli): the Bitbucket counterpart of gh, same shape.
-# The real binary goes to /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth
-# wrapper (bkt-auth-wrapper.sh, COPY'd with the other wrappers below). The tarball must match the
-# release's own checksums.txt, or the build fails. Bump BKT_VERSION to upgrade (docs/build/08 §8.3).
-ARG BKT_VERSION=0.42.6
+# Bitbucket CLI (bkt, avivsinai/bitbucket-cli): the Bitbucket counterpart of gh, same shape, but
+# built from source in the bktbuild stage (see there for why). The real binary goes to
+# /usr/local/libexec/bkt and /usr/local/bin/bkt is the transparent-auth wrapper (bkt-auth-wrapper.sh,
+# COPY'd with the other wrappers below). Bump BKT_VERSION and BKT_COMMIT (top of file) to upgrade
+# (docs/build/08 §8.3).
+ARG BKT_VERSION
+COPY --from=bktbuild /out/bkt /usr/local/libexec/bkt
+# MIT: the copyright and permission notice travel with the binary (see NOTICE).
+COPY --from=bktbuild /src/LICENSE /usr/local/share/doc/bkt/copyright
+RUN /usr/local/libexec/bkt --version
+
+# GitLab CLI (glab, gitlab-org/cli) and Gitea / Forgejo CLI (tea, gitea/tea): same shape as bkt.
+# The real binaries go to /usr/local/libexec and /usr/local/bin/{glab,tea} are the
+# transparent-auth wrappers (glab-/tea-auth-wrapper.sh, COPY'd with the other wrappers below),
+# which inject the GitLab / Gitea connection from Settings > Connections. glab's tarball must
+# match the release's own checksums.txt; tea is built from source in the teabuild stage (see there
+# for why). GLAB_VERSION is bumped by the pin-bump PR (docs/build/10 §10.2.2); bump TEA_VERSION and
+# TEA_COMMIT (top of file) by hand (docs/build/08 §8.3).
+ARG GLAB_VERSION=1.140.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
-    case "$arch" in amd64) bktarch=x86_64 ;; arm64) bktarch=arm64 ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
-    base="https://github.com/avivsinai/bitbucket-cli/releases/download/v${BKT_VERSION}"; \
-    asset="bkt_${BKT_VERSION}_linux_${bktarch}.tar.gz"; \
-    mkdir /tmp/bkt; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/${asset}" -o "/tmp/bkt/${asset}"; \
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/checksums.txt" -o /tmp/bkt/checksums.txt; \
-    (cd /tmp/bkt && awk -v a="${asset}" '$2 == a { print; n++ } END { exit n != 1 }' checksums.txt >sum && sha256sum -c sum); \
-    tar -C /tmp/bkt -xzf "/tmp/bkt/${asset}" bkt; \
-    install -D -m 0755 /tmp/bkt/bkt /usr/local/libexec/bkt; \
-    rm -rf /tmp/bkt; \
-    /usr/local/libexec/bkt --version
+    case "$arch" in amd64|arm64) ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac; \
+    base="https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/${GLAB_VERSION}"; \
+    asset="glab_${GLAB_VERSION}_linux_${arch}.tar.gz"; \
+    mkdir /tmp/glab; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/${asset}" -o "/tmp/glab/${asset}"; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/checksums.txt" -o /tmp/glab/checksums.txt; \
+    (cd /tmp/glab && awk -v a="${asset}" '$2 == a { print; n++ } END { exit n != 1 }' checksums.txt >sum && sha256sum -c sum); \
+    tar -C /tmp/glab -xzf "/tmp/glab/${asset}" bin/glab; \
+    install -D -m 0755 /tmp/glab/bin/glab /usr/local/libexec/glab; \
+    rm -rf /tmp/glab; \
+    /usr/local/libexec/glab --version
+ARG TEA_VERSION
+COPY --from=teabuild /out/tea /usr/local/libexec/tea
+COPY --from=teabuild /src/LICENSE /usr/local/share/doc/tea/copyright
+RUN /usr/local/libexec/tea --version
 
 # gitleaks (gitleaks/gitleaks): scans a repository's history or working tree for committed
 # credentials, so a session can check before it pushes. Only the binary is installed; nothing
@@ -456,7 +542,7 @@ RUN set -eux; \
 # Bump RTK_VERSION to upgrade (ARG change busts the cache; same idiom as GH_VERSION).
 # The AF_AGENT_SELF_UPDATE opt-in also updates rtk in place at start (entrypoint).
 ARG BAKE_RTK=1
-ARG RTK_VERSION=1.3.0
+ARG RTK_VERSION=1.4.0
 RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -492,10 +578,10 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.346
-ARG OPENCODE_VERSION=2.5.1
-ARG CODEX_VERSION=0.177.4
-ARG COPILOT_VERSION=1.0.125
+ARG CLAUDE_CODE_VERSION=2.1.351
+ARG OPENCODE_VERSION=2.6.0
+ARG CODEX_VERSION=0.178.0
+ARG COPILOT_VERSION=1.0.128
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
 # package, opencode-ai, is another package that entrypoint.sh removes from ~/.local).
@@ -524,10 +610,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.30
-ARG AGY_RELEASE_BUILD=6546581994995712
-ARG AGY_SHA256_X64=716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
-ARG AGY_SHA256_ARM64=7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
+ARG AGY_VERSION=1.5.32
+ARG AGY_RELEASE_BUILD=6473668667244544
+ARG AGY_SHA256_X64=e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b
+ARG AGY_SHA256_ARM64=81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -573,9 +659,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.10-bbb5732
-ARG CURSOR_SHA256_X64=05cc4609d415b89d2ef087739d98c08c1cef8e01f96ffaf8ead766bab7794df5
-ARG CURSOR_SHA256_ARM64=867102a8c063f1dff9333c443eb7f04a4c3a446bae9a4f03227d63afa70395cc
+ARG CURSOR_VERSION=2026.12.15-99da7c2
+ARG CURSOR_SHA256_X64=af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343
+ARG CURSOR_SHA256_ARM64=9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -614,9 +700,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.10.2
-ARG KIRO_SHA256_X64=5247f4bbef326c63afdb97f333f46477f49cb3e746df85cf331c1aae741a5d59
-ARG KIRO_SHA256_ARM64=1d6f51c73d53923ba79244f9deade5331fddcd481de794c04b9d4505c0365b33
+ARG KIRO_VERSION=3.11.0
+ARG KIRO_SHA256_X64=b150fa90ac489d9654367bad9eb27f35163265768c51694e338b190ab4ae6d6d
+ARG KIRO_SHA256_ARM64=4d2357c51f96bb5813e28e871b455beb9b450337d380dd437916217c2ab8245d
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
@@ -735,9 +821,9 @@ RUN mkdir -p /scratch && chown 1000:1000 /scratch
 # the current release, so a bump downloads both archives
 # (dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-<ver>-linux-{x86_64,arm}.tar.gz)
 # and records `sha256sum` of each here.
-ARG GCLOUD_VERSION=595.0.0
-ARG GCLOUD_SHA256_X64=74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
-ARG GCLOUD_SHA256_ARM64=3b18e6179c79ec5b29b8adc4b8b4084f80c2d59cdd2d438bcc3cd0f960808895
+ARG GCLOUD_VERSION=596.0.0
+ARG GCLOUD_SHA256_X64=766c7843bb19bbdad8699531532af6a7d30b7b39709a245529f92b3410fc4ea8
+ARG GCLOUD_SHA256_ARM64=63ab26852e061b17ec864021e38ef86afc4ef0fe242fb98c786cee409851e353
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
@@ -745,8 +831,8 @@ RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
       arm64) agy_sha="${AGY_SHA256_ARM64}"; cursor_sha="${CURSOR_SHA256_ARM64}"; kiro_sha="${KIRO_SHA256_ARM64}"; muse_sha="${MUSE_SHA256_ARM64}"; pg_sha="${POSTGRES_SHA256_ARM64}"; mysql_sha="${MYSQL_SHA256_ARM64}"; gcloud_sha="${GCLOUD_SHA256_ARM64}" ;; \
       *) agy_sha=""; cursor_sha=""; kiro_sha=""; muse_sha=""; pg_sha=""; mysql_sha=""; gcloud_sha="" ;; \
     esac; \
-    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s"}\n' \
-      "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$RUST_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$CHROMIUM_VERSION" \
+    printf '{"claude":"%s","opencode":"%s","codex":"%s","agy":"%s","agy_build":"%s","agy_sha256":"%s","copilot":"%s","cursor":"%s","cursor_sha256":"%s","kiro":"%s","kiro_sha256":"%s","muse":"%s","muse_sha256":"%s","postgres":"%s","postgres_sha256":"%s","mysql":"%s","mysql_sha256":"%s","rtk":"%s","go":"%s","rust":"%s","gh":"%s","bkt":"%s","jira":"%s","confluence":"%s","glab":"%s","tea":"%s","chromium":"%s","chromium_cft":"%s","chromium_dl":"%s","noto_cjk":"%s","mcp_grafana":"%s","cloudwatch_mcp":"%s","aws_mcp_proxy":"%s","awscli":"%s","session_manager_plugin":"%s","gitleaks":"%s","gcloud":"%s","gcloud_sha256":"%s"}\n' \
+      "$CLAUDE_CODE_VERSION" "$OPENCODE_VERSION" "$CODEX_VERSION" "$AGY_VERSION" "$AGY_RELEASE_BUILD" "$agy_sha" "$COPILOT_VERSION" "$CURSOR_VERSION" "$cursor_sha" "$KIRO_VERSION" "$kiro_sha" "$MUSE_VERSION" "$muse_sha" "$POSTGRES_VERSION" "$pg_sha" "$MYSQL_VERSION" "$mysql_sha" "$RTK_VERSION" "$GO_VERSION" "$RUST_VERSION" "$GH_VERSION" "$BKT_VERSION" "$JIRA_CLI_VERSION" "$CONFLUENCE_CLI_VERSION" "$GLAB_VERSION" "$TEA_VERSION" "$CHROMIUM_VERSION" \
       "$CHROMIUM_CFT_VERSION" "$CHROMIUM_DL_VERSION" "$NOTO_CJK_VERSION" "$MCP_GRAFANA_VERSION" "$CLOUDWATCH_MCP_VERSION" "$AWS_MCP_PROXY_VERSION" "$AWSCLI_VERSION" "$SESSION_MANAGER_PLUGIN_VERSION" "$GITLEAKS_VERSION" \
       "$GCLOUD_VERSION" "$gcloud_sha" \
       > /usr/local/share/agent-fleet/versions.json
@@ -905,6 +991,10 @@ COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY gh-auth-wrapper.sh /usr/local/bin/gh
 # bkt (Bitbucket CLI) transparent-auth wrapper, same idea (real binary in /usr/local/libexec/bkt).
 COPY bkt-auth-wrapper.sh /usr/local/bin/bkt
+# glab (GitLab CLI) and tea (Gitea / Forgejo CLI) transparent-auth wrappers, same idea (real
+# binaries in /usr/local/libexec).
+COPY glab-auth-wrapper.sh /usr/local/bin/glab
+COPY tea-auth-wrapper.sh /usr/local/bin/tea
 # jira (Jira CLI) transparent-auth wrapper, same idea (real binary in /usr/local/libexec/jira).
 COPY jira-auth-wrapper.sh /usr/local/bin/jira
 # confluence (Confluence CLI) transparent-auth wrapper over the same Atlassian connection
@@ -938,7 +1028,7 @@ COPY af-aws-exec.sh /usr/local/bin/af-aws-exec
 COPY af-gcloud-exec.sh /usr/local/bin/af-gcloud-exec
 # Webhook hooks for private repositories (ADR 0133 step 4): `workspace-agent watch-hook`.
 COPY af-watch-hook.sh /usr/local/bin/af-watch-hook
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/gh /usr/local/bin/bkt /usr/local/bin/jira /usr/local/bin/confluence /usr/local/bin/svn /usr/local/bin/af-scratch /usr/local/bin/af-db /usr/local/bin/af-memory /usr/local/bin/af-clean /usr/local/bin/af-arch-repair /usr/local/bin/af-aws-exec /usr/local/bin/af-gcloud-exec /usr/local/bin/af-watch-hook
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/gh /usr/local/bin/bkt /usr/local/bin/glab /usr/local/bin/tea /usr/local/bin/jira /usr/local/bin/confluence /usr/local/bin/svn /usr/local/bin/af-scratch /usr/local/bin/af-db /usr/local/bin/af-memory /usr/local/bin/af-clean /usr/local/bin/af-arch-repair /usr/local/bin/af-aws-exec /usr/local/bin/af-gcloud-exec /usr/local/bin/af-watch-hook
 # opencode plugins source (seeded into ~/.config/opencode/plugin at runtime):
 # agent-fleet-status.js (session working/idle bridge — seeded by the entrypoint) +
 # agent-fleet-caller.js (stamps the calling opencode session on af's MCP tools so a

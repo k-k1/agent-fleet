@@ -242,3 +242,18 @@ func TestNameReportsSlugUsed(t *testing.T) {
 		}
 	}
 }
+
+// A forge's key carries its host and path, which are no part of a branch name, and a GitLab merge
+// request's number is marked with "!".
+func TestPlaceholdersOfAForgeKey(t *testing.T) {
+	for key, want := range map[string][2]string{
+		"git.example:8443/g/sub/p#5": {"5", "issue-5"},
+		"git.example/g/p!12":         {"12", "mr-12"},
+		"o/r#45":                     {"45", "issue-45"},
+	} {
+		v := placeholders(&Item{Key: key})
+		if v["ref"] != want[0] || v["num"] != want[0] || v["key"] != want[1] {
+			t.Errorf("%s: ref=%q num=%q key=%q, want %v", key, v["ref"], v["num"], v["key"], want)
+		}
+	}
+}

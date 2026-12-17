@@ -38,6 +38,7 @@
 #   DRIFT_CHECK    the pin / latest source (default: cli-drift-check.sh)
 #   RELEASE_STATE  the `tested` source (default: cli-release-state.sh)
 #   REPORT         the red-contracts section owner (default: cli-contract-report.sh)
+#   DOCKERFILE     read for a source-built tool's commit pin (default: workspace/Dockerfile)
 #   CRED_CLAUDE, CRED_COPILOT, CRED_AGY
 #                  `false` when that contract's CI secret is missing. Anything else,
 #                  including unset, means "the watcher can run it": a contract job calling
@@ -49,6 +50,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRIFT_CHECK="${DRIFT_CHECK:-$HERE/cli-drift-check.sh}"
 RELEASE_STATE="${RELEASE_STATE:-$HERE/cli-release-state.sh}"
 REPORT="${REPORT:-$HERE/cli-contract-report.sh}"
+DOCKERFILE="${DOCKERFILE:-$HERE/../../workspace/Dockerfile}"
 LABEL=cli-drift
 BUMP_BRANCH=automation/cli-pin-bump
 # shellcheck source=cli-manifest.sh
@@ -173,6 +175,11 @@ sync_kind() { # sync_kind <kind> <pin> <latest>
       next="No contract covers \`$kind\`. Bump \`${M_arg[$kind]}\` in \`workspace/Dockerfile\` to \`$latest\` by hand (\`docs/build/10-development.md\` §10.2.1) in a PR that closes this issue."
       if manifest_has_flag "$kind" pr-gated && ! manifest_plain_version "$latest"; then
         next="\`$latest\` is not a plain x.y.z, so the pin-bump PR does not carry it. Check the tag, the asset names and what the binary prints for its version, then bump \`${M_arg[$kind]}\` by hand together with whatever the Dockerfile install and the L1 version check (\`deploy/local/e2e-smoke.sh\`) need, in a PR that closes this issue."
+      fi
+      # A tool built from source pins its tag's commit beside the version.
+      local commit_arg="${M_arg[$kind]%VERSION}COMMIT"
+      if grep -q "^ARG $commit_arg=" "$DOCKERFILE"; then
+        next="$next Move \`$commit_arg\` to that tag's commit in the same change, or the image build fails; re-run \`govulncheck -mode=binary\` on the result."
       fi ;;
     merge)
       local pr; pr="$(bump_pr_for "$kind" "$latest")"

@@ -31,7 +31,7 @@
 .stepper-val {
   min-width: 44px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-variant-numeric: tabular-nums;
 }
 
@@ -69,7 +69,7 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
   background: var(--btn);
   border: 1px solid var(--btn-border);
@@ -110,7 +110,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -125,7 +125,7 @@
 /* Sits inside the section heading (so the heading's underline spans the row), and must not
    take the heading's weight. */
 .kb-reset-all {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: normal;
   white-space: nowrap;
 }
@@ -169,7 +169,7 @@
   gap: 6px;
   max-width: 100%;
   padding: 3px 6px 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -183,14 +183,14 @@
 }
 
 .qr-count {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
 }
 
 .qr-del,
 .qr-pin {
   padding: 0 3px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1;
   color: var(--muted);
   background: transparent;
@@ -214,7 +214,7 @@
 
 .kb-sec-title {
   margin: 0 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   font-weight: 500;
 }
@@ -229,7 +229,7 @@
 }
 
 .kb-label {
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .kb-chord {
@@ -239,7 +239,7 @@
 }
 
 .kb-unbound {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -249,12 +249,12 @@
 }
 
 .kb-actions button {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px 8px;
 }
 
 .kb-capture {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--accent);
   border: 1px dashed var(--accent);
   border-radius: 5px;
@@ -264,7 +264,7 @@
 
 .kb-conflict {
   grid-column: 1 / -1;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--err);
 }
 
@@ -314,7 +314,7 @@
 .instr-editor-label {
   display: block;
   margin: 12px 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -322,7 +322,7 @@
   width: 100%;
   box-sizing: border-box;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   padding: 8px;
   border: 1px solid var(--border);
@@ -338,7 +338,7 @@
   align-items: center;
   gap: 12px;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -356,7 +356,7 @@
 .instr-targets {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .instr-targets td {
@@ -379,7 +379,7 @@
 
 .instr-where code {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -423,7 +423,7 @@
   padding: 6px 8px;
   background: var(--panel, var(--bg));
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .instr-peek-head code {
@@ -442,7 +442,7 @@
   max-height: 20em;
   overflow: auto;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -462,7 +462,7 @@
   align-items: center;
   gap: 6px;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 
@@ -472,7 +472,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .skills-missing {
@@ -485,7 +485,7 @@
   padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 
@@ -501,7 +501,7 @@
   background: none;
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
   cursor: pointer;
 }
@@ -541,7 +541,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 
@@ -569,7 +569,7 @@
 .noti-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 
 .noti-table-caption {
@@ -589,7 +589,7 @@
 }
 
 .noti-table thead th {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--muted);
   text-align: center;
@@ -679,7 +679,7 @@
 
   /* keep-all: a narrow header otherwise breaks a Japanese word one character from its end. */
   .noti-table thead th {
-    font-size: 11px;
+    font-size: var(--fs-11);
     word-break: keep-all;
   }
 }
@@ -702,7 +702,7 @@
   gap: 2px;
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg-muted, inherit);
 }
 
@@ -719,7 +719,7 @@
   background: transparent;
   color: inherit;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 

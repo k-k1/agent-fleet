@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -38,8 +39,37 @@ type Supervision struct {
 	// command to be ended: SIGTERM, then SIGKILL after Grace. Only the first call counts.
 	Side func(ctx context.Context, stop func(Stop))
 	// Grace is StopGrace when zero.
-	Grace  time.Duration
+	Grace time.Duration
+	// Stderr takes the supervisor's own messages (os.Stderr when nil).
 	Stderr io.Writer
+	// CommandStderr is the command's stderr, os.Stderr when nil.
+	CommandStderr *os.File
+	// ForwardAll also forwards SIGTSTP, and SIGINT and SIGQUIT from within the terminal's
+	// foreground group, so that one sent to this process alone always arrives. A signal to the
+	// whole group then reaches the command twice (os/signal does not tell who sent it), so this is
+	// only for a command whose answer to the second one is the same.
+	ForwardAll bool
+	// DeathSignal is sent to the command when this process dies, SIGTERM when zero. SIGKILL also
+	// ends a command that is stopped or ignores SIGTERM.
+	DeathSignal syscall.Signal
+	// Asked, when not nil, also gets SIGINT, SIGQUIT, SIGTERM and SIGHUP, and goes on getting them
+	// after Supervise has returned, where they no longer end this process: the command can have
+	// acted on a Ctrl-C and exited before this process saw it. Supervise registers it, after its
+	// own handler: a caller doing so earlier would swallow a signal that arrives in between. Give
+	// it a buffer; a full one is not waited for.
+	Asked chan<- os.Signal
+}
+
+// betweenHandlers lets a test act after Supervise's own handler is in and before Asked is.
+var betweenHandlers = func() {}
+
+// endRequest reports whether sig asks this process to end.
+func endRequest(sig os.Signal) bool {
+	switch sig {
+	case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
+		return true
+	}
+	return false
 }
 
 // Outcome is how a supervised command ended. Signal is set when the command died of one
@@ -54,11 +84,13 @@ type Outcome struct {
 //   - the command shares this process's group and terminal, so Ctrl-C and job control reach
 //     it as before; SIGINT/SIGQUIT are forwarded only when, at the moment they arrive, this
 //     process is not in the terminal's foreground group (a second SIGINT makes Terraform
-//     abort, and fg/bg moves the group);
-//   - SIGTERM, SIGHUP, SIGUSR1 and SIGUSR2 are forwarded to the command;
-//   - a command that stops itself (SIGSTOP) stops this process too, so the caller's shell
+//     abort, and fg/bg moves the group), or always with ForwardAll;
+//   - SIGTERM, SIGHUP, SIGUSR1 and SIGUSR2 are forwarded to the command, SIGTSTP with ForwardAll;
+//   - a SIGHUP or SIGINT the caller has ignored (nohup, a background job) stays ignored, here
+//     and in the command;
+//   - a command that stops (SIGSTOP, or a SIGTSTP it got from here) stops this process too, so the caller's shell
 //     sees the job stopped, and SIGCONT here continues the command;
-//   - the command is sent SIGTERM if this process dies of anything, SIGKILL included
+//   - the command is sent SIGTERM (or DeathSignal) if this process dies of anything, SIGKILL included
 //     (PR_SET_PDEATHSIG). That is the direct child only, and a child may ignore SIGTERM:
 //     its own children are not reached, and a killed wrapper does not remove the token
 //     file (a later run sweeps it). Nothing of this process outlives the command: the Side
@@ -81,15 +113,53 @@ func Supervise(s Supervision) (Outcome, error) {
 	cmd.Args = s.Argv
 	cmd.Env = s.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if s.CommandStderr != nil {
+		cmd.Stderr = s.CommandStderr
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	if s.DeathSignal != 0 {
+		cmd.SysProcAttr.Pdeathsig = s.DeathSignal
+	}
 
 	// Handlers go in before the command starts, so a signal in between is not lost.
 	// SIGINT/SIGQUIT are caught either way, so this process outlives the Ctrl-C it shares
 	// with the command and reports the command's end.
 	sigs := make(chan os.Signal, 8)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2,
-		syscall.SIGINT, syscall.SIGQUIT, syscall.SIGCONT)
+	caught := []os.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2,
+		syscall.SIGINT, syscall.SIGQUIT, syscall.SIGCONT}
+	if s.ForwardAll {
+		caught = append(caught, syscall.SIGTSTP)
+	}
+	caught = slices.DeleteFunc(caught, func(sig os.Signal) bool {
+		// Catching an ignored signal would also undo the ignoring in the command.
+		return signal.Ignored(sig)
+	})
+	if len(caught) > 0 { // Notify without signals means all of them
+		signal.Notify(sigs, caught...)
+	}
 	defer signal.Stop(sigs)
+	betweenHandlers()
+	if s.Asked != nil {
+		for _, sig := range caught {
+			if endRequest(sig) {
+				signal.Notify(s.Asked, sig)
+			}
+		}
+		// What came before that is only in sigs. Tell Asked, and keep it for the command.
+		for n := len(sigs); n > 0; n-- {
+			sig := <-sigs
+			if endRequest(sig) {
+				select {
+				case s.Asked <- sig:
+				default:
+				}
+			}
+			select {
+			case sigs <- sig:
+			default:
+			}
+		}
+	}
 
 	if err := cmd.Start(); err != nil {
 		return Outcome{}, err
@@ -158,7 +228,7 @@ loop:
 		case sig := <-sigs:
 			switch sig {
 			case syscall.SIGINT, syscall.SIGQUIT:
-				if foregroundOfTerminal() {
+				if !s.ForwardAll && foregroundOfTerminal() {
 					continue
 				}
 			case syscall.SIGCONT:

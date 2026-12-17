@@ -50,7 +50,7 @@
   align-items: center;
   gap: 6px;
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   /* Use the app's danger token (was a hardcoded pale pink that vanished on light
      theme and didn't match the confirm/toast danger language). */
   color: var(--err);
@@ -67,14 +67,14 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .confirm-list {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .confirm-list li {
@@ -106,7 +106,7 @@
 }
 
 .internal-repo .ir-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--fg);
   font-weight: 500;
   flex: none;
@@ -129,7 +129,7 @@
 
 .internal-repo .ir-url code {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -169,7 +169,7 @@
   flex-wrap: wrap;
   gap: 2px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 
@@ -221,7 +221,7 @@
   margin: 0;
   padding: 10px 12px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   white-space: pre;
   overflow: auto;
@@ -249,7 +249,7 @@
   padding: 2px 8px;
   border-radius: 4px;
   border: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: #ddd;
 }
 
@@ -284,7 +284,7 @@
 
 .tool-ver-cmd {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 .tool-ver-badge {
@@ -352,7 +352,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .backup-tab .backup-picks label {
@@ -367,7 +367,7 @@
 }
 
 .backup-tab input[type="file"] {
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 3px;
 }
 
@@ -375,7 +375,7 @@
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The import result: a plain list of counts, with no decoration emphasising success — what
@@ -383,7 +383,7 @@
 .backup-result {
   margin: 10px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.8;
   color: var(--muted);
 }
@@ -501,7 +501,7 @@ button.mv-path:focus-visible {
   justify-content: space-between;
   align-items: baseline;
   margin-bottom: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mu-k {
@@ -517,7 +517,7 @@ button.mv-path:focus-visible {
 .mu-span {
   margin-left: 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: normal;
 }
 
@@ -542,7 +542,7 @@ button.mv-path:focus-visible {
 .mu-oom {
   margin: 0 0 8px;
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The upstream release watcher's row, under the tool versions. The warning half is the
@@ -650,7 +650,7 @@ button.mv-path:focus-visible {
 
 .db-database-name {
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .db-database-dir {
@@ -688,7 +688,7 @@ button.mv-path:focus-visible {
   background: none;
   border: none;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
   color: var(--muted);
 }
@@ -702,7 +702,7 @@ button.mv-path:focus-visible {
   flex: 1 1 0;
   min-width: 0;
   font-family: var(--mono, monospace);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -711,7 +711,7 @@ button.mv-path:focus-visible {
 
 .db-url-copy {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 2px 8px;
 }
 
@@ -767,7 +767,7 @@ button.mv-path:focus-visible {
 }
 
 .db-create-hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   min-width: 0;
 }
 
@@ -801,7 +801,7 @@ button.mv-path:focus-visible {
   text-align: left;
   background: none;
   border: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   color: var(--fg);
 }
@@ -856,7 +856,7 @@ button.mv-path:focus-visible {
 
 .dip-k {
   grid-area: k;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 
@@ -904,7 +904,7 @@ button.mv-path:focus-visible {
   border-bottom: 2px solid transparent;
   border-radius: 0;
   padding: 7px 12px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
   cursor: pointer;
 }
@@ -935,7 +935,7 @@ button.mv-path:focus-visible {
 }
 
 .dip-opt select {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .dip-variant-select {
@@ -956,7 +956,7 @@ button.mv-path:focus-visible {
   gap: 2px 8px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border2);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
@@ -1066,7 +1066,7 @@ button.mv-path:focus-visible {
 
 .aws-import-input textarea {
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* Home breakdown (HomeBreakdownSection): each category's share of home as a thin bar after
@@ -1098,7 +1098,7 @@ button.mv-path:focus-visible {
 
 .hb-subtitle {
   margin: 12px 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 
@@ -1111,7 +1111,7 @@ button.mv-path:focus-visible {
   padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Boost (ADR 0139): the action row under the next-start box. */
@@ -1145,6 +1145,6 @@ button.mv-path:focus-visible {
   align-items: center;
   gap: 6px;
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--err);
 }

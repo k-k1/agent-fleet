@@ -1,6 +1,7 @@
 // sessionLinks — what a session row's link line says about its branch's pull request (#1062).
 // Pure, so the wording and the tones are pinned by node tests; SessionLinks.tsx draws it.
 import { browserTarget } from "../browser/target.ts";
+import { FORGE_SEG, forgePageBase, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { Session, SessionPR, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 
 export type PRStateKey = "open" | "draft" | "merged" | "closed";
@@ -77,10 +78,6 @@ export function safePRURL(url: string): string | null {
  * an https URL with no userinfo whose path is exactly a PR page of that kind
  * (…/<group…>/<project>/-/merge_requests/<n> on GitLab, …/<owner>/<repo>/pulls/<n> on Gitea,
  * under any sub-path), rebuilt from its parts so a query or a fragment never rides along. */
-// One path segment, the set gitx.ValidForgeBasePath accepts for a base path: URL path characters
-// and percent-escapes, never an encoded slash, backslash or dot, which a server may decode into
-// another path than the one checked here.
-const FORGE_SEG = String.raw`(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?:[01346-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))+`;
 const FORGE_PR_PATHS: Record<string, RegExp> = {
   gitlab: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/-\/merge_requests\/[1-9][0-9]*$`),
   gitea: new RegExp(String.raw`^(?:\/${FORGE_SEG}){2,}\/pulls\/[1-9][0-9]*$`),
@@ -124,8 +121,13 @@ export function rowPorts(ports: number[] | undefined): number[] {
  * (owner/repo names are). */
 export function rowWorkLinks(s: Pick<Session, "links" | "pr">): SessionWorkLink[] {
   const pr = s.pr ? prItemOf(s.pr.url) : null;
+  const isRowPR = (l: SessionWorkLink): boolean => {
+    if (!isForgeProvider(l.provider)) return !!pr && sameWorkItem(l, pr.provider, pr.key);
+    const base = s.pr?.provider === l.provider ? forgePageBase(l.provider, l.key, s.pr.url) : "";
+    return !!base && base === forgePageBase(l.provider, l.key, l.url || "");
+  };
   return (s.links || [])
-    .filter((l) => l.key && !(pr && sameWorkItem(l, pr.provider, pr.key)))
+    .filter((l) => l.key && !isRowPR(l))
     .map((l, i) => ({ l, i }))
     .sort(
       (a, b) =>
@@ -138,6 +140,14 @@ export function rowWorkLinks(s: Pick<Session, "links" | "pr">): SessionWorkLink[
  * state: a GitHub PR key and an issue key look the same. */
 export function linkNamesPR(l: Pick<SessionWorkLink, "kind" | "url">): boolean {
   return l.kind === "pull_request" || (!!l.url && !!safePRURL(l.url));
+}
+
+/** What a link's chip reads: its key, a forge's without the host, which the rail has no room for
+ * and the chip's title still names. */
+export function workLinkLabel(l: Pick<SessionWorkLink, "provider" | "key">): string {
+  if (!isForgeProvider(l.provider)) return l.key;
+  const slash = l.key.indexOf("/");
+  return slash > 0 ? l.key.slice(slash + 1) : l.key;
 }
 
 /** Whether a link names a pull request last seen merged or closed: work that has ended. */
@@ -154,7 +164,7 @@ export function linkPRState(l: Pick<SessionWorkLink, "state">): PRStateKey | nul
 
 /** Whether a link names provider/key, ignoring case on both, as the Agent does. */
 export function sameWorkItem(l: { provider: string; key: string }, provider: string, key: string): boolean {
-  return l.provider.toLowerCase() === provider.toLowerCase() && l.key.toLowerCase() === key.toLowerCase();
+  return l.provider.toLowerCase() === provider.toLowerCase() && workItemKeyId(provider, l.key) === workItemKeyId(provider, key);
 }
 
 const ROLE_RANK: Record<SessionWorkLinkRole, number> = { started: 5, created: 4, working: 3, reviewing: 2, watching: 1 };
@@ -211,7 +221,8 @@ export function prsAllMerged(s: Pick<Session, "links" | "pr">): boolean {
   for (const l of s.links || []) {
     if (!OWN_PR_ROLES.has(l.role)) continue;
     if (!l.state) {
-      if (linkNamesPR(l)) return false;
+      // Nothing records a GitLab or Gitea / Forgejo link's state, so waiting for it would never end.
+      if (linkNamesPR(l) && !isForgeProvider(l.provider)) return false;
       continue;
     }
     if (l.state === "open" || l.state === "draft") return false;

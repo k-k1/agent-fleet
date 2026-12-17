@@ -5,7 +5,7 @@ English | [日本語](0137-message-queues.ja.md)
 - Status: **accepted** (2026-11-14; proposed 2026-11-14). Nothing is built. Every `file:line` was read on
   `7ab3e1141`. Limit values are provisional.
 - Tracking: #4145.
-- Follow-ups: #4148, #4149, #4150, #4151, #4152 (steps 1 to 5 of §11); #4153 (open question 3); #4540, #4541 (addendum 2026-11-19); #4895, #4896, #4920, #4934 (addendum 2026-11-23, settings file); #5029 (addendum 2026-11-24); #5075 (addendum 2026-11-24, run next).
+- Follow-ups: #4148, #4149, #4150, #4151, #4152 (steps 1 to 5 of §11); #4153 (open question 3); #4540, #4541 (addendum 2026-11-19); #4895, #4896, #4934 (addendum 2026-11-23, settings file); #5029 (addendum 2026-11-24); #5075 (addendum 2026-11-24, run next).
 - Related: [0021](0021-scheduled-execution.md) (scheduled execution; this record amends its decision 10 and its
   2026-10-03 addendum) / [0061](0061-work-item-inbox.md) (work-item inbox; amends decision 8) /
   [0111](0111-member-collaboration.md) (member collaboration) / [0113](0113-member-origin-mark.md) (the member's
@@ -1275,3 +1275,24 @@ independent session quota still apply.
 The queue list reports the member-wide open delivery count and the effective limit. The Auto-run header and
 activity bar use that count across filters and working sets. Each open delivery occupies one slot even when
 waiting for an answer or review. Its child sessions share that slot.
+
+## Addendum 2026-12-17: a settings save names the settings it was made from (#4920)
+
+The settings `PUT` replaced the row without saying which row its form had shown, so the last write won. A proxy that
+gives up on an approval of repository settings (addendum 2026-11-23) while the Control Plane goes on makes it reachable
+from one tab: the read that follows can be served before the approval commits, and a save from the form it opens puts
+the old values back. The client cannot see the server's commit order, so the server decides.
+
+- Each queue on the wire carries `revision`, a hash of its settings' content, as the `approvalTag` is. It is not
+  `updatedAt` (one-second steps) and not a counter: a pause, a resume or a drain is no settings change, and settings
+  that are back at what the form showed lose nothing to it.
+- `PUT /api/memo-queues/{categoryId}` sends the `revision` its form was opened on, `""` when the category had no
+  settings. Behind the membership's lock the Control Plane compares it with the row: another one answers
+  `409 memo_queue_settings_stale` and writes nothing, a missing one `400 memo_queue_revision_required`. An approval
+  keeps its own precondition, and removing the settings has none: it is confirmed and puts no old value back.
+- The Console keeps the refused form open so that typed text can be copied, writes nothing more from it, and opens the
+  next one from a later read. An approval whose answer was lost still marks the category unsure and reads again; the
+  check covers the read that came too early.
+
+Rejected: an approval-status endpoint keyed by a client-made id. It answers for approvals only and leaves the general
+lost update of the `PUT`.

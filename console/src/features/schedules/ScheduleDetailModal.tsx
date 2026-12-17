@@ -27,12 +27,14 @@ import {
   gateFormOf,
   gatePatchOf,
   gateVerdictLine,
+  isScheduleChanged,
   nextRunDetail,
   scheduleTargets,
   scheduleTitle,
 } from "./read.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { defaultRouteUsable, kindOfferedForRuns } from "../../agents/launchAccess.ts";
+import { defaultRouteUsable, kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettings } from "../../lib/settings.ts";
@@ -71,21 +73,26 @@ interface Props {
   s: ScheduleDTO;
   onClose: () => void;
   onSaved: (dto: ScheduleDTO) => void;
-  /** The CP refused an approval because the schedule moved on: the caller re-reads the list. */
+  /** The CP refused a write because the schedule moved on: the caller re-reads the list. */
   onStale?: () => void;
   /** What the schedule acts on and whether it still can; the row's warning, repeated here. */
   scheduleTarget?: ScheduleTarget | null;
   targetState?: TargetState;
   /** The successor a handed-over pinned target can be retargeted to (retargetOffer). */
   retarget?: RetargetOffer | null;
-  /** Asks the member and writes it; resolves the saved schedule, or null when nothing was written. */
-  onRetarget?: (to: string) => Promise<ScheduleDTO | null>;
+  /** Asks the member and writes it; resolves the saved schedule, or null when nothing was written.
+   * Runs onStale when the CP refused because the schedule moved on. */
+  onRetarget?: (to: string, onStale: () => void) => Promise<ScheduleDTO | null>;
 }
 
 export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarget, targetState, retarget, onRetarget }: Props) {
   const tr = useT();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // A save was refused because the schedule changed after this modal opened. The form stays so that
+  // what the member typed can be copied out, but nothing more is written from it: its other fields
+  // are the old version's, and sending them against the new one is what the refusal prevents.
+  const [outdated, setOutdated] = useState(false);
   const [viewingSession, setViewingSession] = useState(false);
   const returnToEditRef = useRef<HTMLButtonElement>(null);
   // Closes a session menu open over the form; see onBack below.
@@ -158,6 +165,13 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
     [agent, allowedKinds],
   );
 
+  // Named even while the schedule's own kind keeps it listed: every run is refused until the reset.
+  // Not where no fire reads the agent: an assistant or wake schedule, and a reuse pinned to a
+  // session it never recreates with no route named, which sends to whatever that session runs.
+  const sendsOnly = s.session_mode === "reuse" && !!s.reuse_target && s.missing_target_policy === "fail" && !routeKey;
+  const usesAgent = s.session_mode !== "assistant" && s.session_mode !== "wake" && !sendsOnly;
+  const goneUsedUp = usesAgent ? usedUpKinds(catalog.kinds).filter((u) => AGENT_KINDS.includes(u.kind)) : [];
+
   // The route picker (the user's decision 6a on #4169): the routes the policy lets this kind
   // select, each with the connection it needs, plus "unset", which runs on the member's default
   // route. Under a restriction a run with neither is refused at fire time (route_required), so
@@ -222,17 +236,22 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   // Reporting on with no target would deliver nowhere while looking switched on.
   const targetsOk = !report || targets.length > 0;
   const gateErr = !gateKnown ? "" : !gateFits ? (s.gate && gateForm.on ? "fit" : "") : gateFormError(gateForm);
-  const canSave = dirty && !busy && targetsOk && gateErr === "" && prompt.trim().length > 0 && spec.trim().length > 0;
+  const canSave = dirty && !busy && !outdated && targetsOk && gateErr === "" && prompt.trim().length > 0 && spec.trim().length > 0;
 
   const save = async () => {
     if (!canSave) return;
     setBusy(true);
     try {
-      const res = await scheduleUpdate(s.id, patch);
+      const res = await scheduleUpdate(s.id, s.generation ?? 0, patch);
       if (res && typeof res === "object" && "id" in res) {
         onSaved(res as ScheduleDTO);
         toast(t("sched.saved"), { kind: "success" });
         onClose();
+        return;
+      }
+      if (isScheduleChanged(res)) {
+        setOutdated(true);
+        onStale?.();
         return;
       }
       const err = (res as { error?: unknown })?.error;
@@ -247,7 +266,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   // The member approves exactly the version this modal opened on (its generation), and never with
   // unsaved edits in the form: what they read must be what they approve.
   const approve = async () => {
-    if (busy || dirty) return;
+    if (busy || dirty || outdated) return;
     setBusy(true);
     try {
       const res = await scheduleApprove(s.id, s.generation ?? 0);
@@ -294,10 +313,14 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   }
 
   const retargetNow = async (to: string) => {
-    if (busy || dirty || !onRetarget) return;
+    if (busy || dirty || outdated || !onRetarget) return;
     setBusy(true);
     try {
-      const dto = await onRetarget(to);
+      // Nothing unsaved is in the form here, so a refused retarget closes it like a refused approval.
+      const dto = await onRetarget(to, () => {
+        onStale?.();
+        onClose();
+      });
       if (dto) {
         onSaved(dto);
         onClose();
@@ -320,7 +343,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
             policy={missingPolicy(s)}
             link={reuseSessionLink}
             // Not beside unsaved edits: the retarget closes the modal on the schedule the CP returns.
-            retarget={retarget && onRetarget ? { offer: retarget, busy, note: dirty ? tr("sched.retarget_unsaved") : null, onClick: () => void retargetNow(retarget.to) } : undefined}
+            retarget={retarget && onRetarget ? { offer: retarget, busy: busy || outdated, note: dirty ? tr("sched.retarget_unsaved") : null, onClick: () => void retargetNow(retarget.to) } : undefined}
           />
         }
       />
@@ -443,6 +466,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
               <input {...NO_AUTOFILL} id="sched-model" type="text" value={model} onChange={(e) => setModel(e.target.value)} placeholder={tr("sched.f_model_ph")} spellCheck={false} />
             </div>
           </div>
+          <UsedUpKindHints usedUp={goneUsedUp} />
 
           {s.session_mode !== "assistant" && (choices.length > 0 || storedHidden) && (
             <div className="ui-field">
@@ -680,14 +704,20 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
           </div>
         </div>
 
-        <footer className="ui-modal-foot">
+        <footer className="ui-modal-foot sched-detail-foot">
+          {/* Not in the scrolling body: Save is pressed from anywhere in a long form. */}
+          {outdated && (
+            <div className="sched-outdated-note" role="alert">
+              {tr("sched.edit_changed")}
+            </div>
+          )}
           <Button variant="ghost" onClick={onClose} type="button">
             {tr("common.cancel")}
           </Button>
           {s.approval_pending && (
             <Button
               variant="primary"
-              disabled={busy || dirty}
+              disabled={busy || dirty || outdated}
               type="button"
               title={dirty ? tr("sched.approve_save_first") : undefined}
               onClick={() => void approve()}

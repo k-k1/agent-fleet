@@ -233,7 +233,9 @@ export function workItemRefOfUrl(href: string, items: WorkItem[]): WorkItemRef |
 export function resolveWorkItemRef(ref: WorkItemRef, items: WorkItem[]): { item: WorkItem; reference: boolean } {
   const hit = cachedRow(items, ref.provider, ref.key);
   if (hit) return { item: hit, reference: false };
-  const hash = ref.key.lastIndexOf("#");
+  // A GitLab merge request is <host>/<path>!N, apart from its issues' #N.
+  const bang = ref.provider === "gitlab" ? ref.key.lastIndexOf("!") : -1;
+  const hash = Math.max(ref.key.lastIndexOf("#"), bang);
   const repo = hash > 0 ? ref.key.slice(0, hash) : "";
   const num = hash >= 0 ? ref.key.slice(hash + 1) : "";
   return {
@@ -242,7 +244,7 @@ export function resolveWorkItemRef(ref: WorkItemRef, items: WorkItem[]): { item:
       id: `ref:${ref.provider}:${ref.key}`,
       queryId: "",
       provider: ref.provider,
-      kind: ref.provider === "bitbucket" ? "pr" : "issue",
+      kind: ref.provider === "bitbucket" || (bang >= 0 && bang === hash) ? "pr" : "issue",
       key: ref.key,
       title: "",
       state: "",

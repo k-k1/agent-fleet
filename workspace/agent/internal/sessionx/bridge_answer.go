@@ -15,6 +15,8 @@ package sessionx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -93,8 +95,7 @@ func answerInteraction(pi bridge.ParsedInteraction) (string, error) {
 	case "p":
 		return answerClaudePermission(meta, pi.Token, en), nil
 	case "pl":
-		return answerClaudeDecision(meta, "plan", planKeys(pi.Choice),
-			decisionFeedback(pi.Choice, en), en)
+		return answerClaudePlan(meta, pi, en)
 	}
 	return "", nil
 }
@@ -236,34 +237,57 @@ func buildInteractionAnswers(picks map[int]int, n int) []agents.InteractionAnswe
 	return out
 }
 
-// answerClaudeDecision drives a claude allow/deny or approve/reject modal. It guards
-// on the live state (permission / plan) so a stale button click — after the prompt
-// was already handled — can't inject stray navigation keys into a live composer.
-func answerClaudeDecision(meta session.Meta, wantState string, keys []string, feedback string, en bool) (string, error) {
-	out, _, sent, err := sendClaudeDecision(meta, wantState, keys, feedback, en)
-	if sent {
-		markSessionWorking(meta.Name)
+// planButtonToken is the short form of a status.PendingPlanID that a chat button's id carries
+// (Discord caps a custom_id at 100 characters), "" for none.
+func planButtonToken(id string) string {
+	if id == "" {
+		return ""
 	}
-	return out, err
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
-// sendClaudeDecision is answerClaudeDecision without the optimistic working mark. sent reports
-// whether the keys went out (a nil error with sent=false is a prompt already gone, which must
-// not be recorded as answered), and rev is the status record it checked before sending.
-func sendClaudeDecision(meta session.Meta, wantState string, keys []string, feedback string, en bool) (out, rev string, sent bool, err error) {
+// answerClaudePlan drives claude's plan approval dialog for one button click. The click decides
+// only the presentation its button was posted for (pi.Token): a button stays in the chat after
+// its plan was handled elsewhere, and by then the session can be waiting on another plan.
+//
+// It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
+// Console answered takes no second decision here. It does not add to that record: the state "plan"
+// is set before claude draws the dialog, so a quick click can type into nothing, and the Console
+// must then still be able to answer. planClicked refuses a second chat click instead.
+//
+// It types only in the state "plan". The dialog's own permission prompt, or a background subagent's
+// tool, overwrites that state while the plan waits. The pending plan alone does not prove the dialog
+// is still up: one rejected in the terminal stays pending, and a key would then interrupt the turn
+// that went on or answer another tool's prompt. So the click sends nothing and points to the Console.
+func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
+	defer planRespondLock(meta.Name)()
+	// Resolved before the checks, so that nothing slow stands between them and the keys.
+	pane, paneErr := claudePane(meta.Name)
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
-	if st.State != wantState {
-		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), "", false, nil
+	id := status.PendingPlanID(sid)
+	done, _ := planDecided.Load(meta.Name)
+	clicked, _ := planClicked.Load(meta.Name)
+	if effectiveModal(sid, st.State) != "plan" || id == "" || done == id || clicked == id {
+		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
-	pane, err := claudePane(meta.Name)
-	if err != nil {
-		return "", "", false, err
+	if pi.Token != planButtonToken(id) {
+		return Fb(en, "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください",
+			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
-	if err := sendNamedKeys(pane, keys); err != nil {
-		return "", "", false, err
+	if st.State != "plan" {
+		return Fb(en, "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください",
+			"Nothing was sent. The plan may still be waiting for approval. Review it in the Console."), nil
 	}
-	return feedback, st.Rev, true, nil
+	if paneErr != nil {
+		return "", paneErr
+	}
+	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
+		return "", err
+	}
+	planClicked.Store(meta.Name, id)
+	return decisionFeedback(pi.Choice, en), nil
 }
 
 // buildClaudeSingleSelectKeys reproduces console questionKeys.ts buildClaudeSeq for
@@ -291,15 +315,6 @@ func answerClaudePermission(meta session.Meta, expect string, en bool) string {
 	default:
 		return Fb(en, "Console のターミナルで許可リクエストの内容を確認して回答してください", "Review and answer the permission request in the Console terminal.")
 	}
-}
-
-// planKeys mirrors the sequence the plan card drives: Approve = Enter, Reject = Down Down Down
-// Enter (the "tell what to change" option).
-func planKeys(choice string) []string {
-	if choice == "reject" {
-		return []string{"Down", "Down", "Down", "Enter"}
-	}
-	return []string{"Enter"} // approve
 }
 
 // claudePane resolves the running session's tmux pane, erroring like injectSessionPrompt.

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -71,15 +72,24 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
-	Pushed        bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
-	Provider      string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
-	Remote        string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
+	// StatusOK says whether `git status` (`svn status` for SVN) could be read for this copy.
+	// When false, Branch, Dirty, Ahead, Behind and Unborn say nothing (zero values, or for SVN
+	// the last Dirty that was read): a client must never take such a copy for clean. Set on
+	// every copy of the repository list.
+	StatusOK *bool  `json:"statusOk,omitempty"`
+	Pushed   bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
+	Provider string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
+	Remote   string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
 	// RemotePath is the repository's path on that host ("owner/name"), credentials stripped
 	// (gitRemotePath). Remote + RemotePath is the identity two clones of ONE repository
 	// share and two clones of different repositories never do — folder names cannot say
 	// either. The Console groups the sessions overview by it (ADR 0078). Empty for a remote
 	// with no path and for a working copy with no origin at all.
 	RemotePath string `json:"remotePath,omitempty"`
+	// Forge is the connected GitLab or Gitea / Forgejo origin is a repository of (RepoForge), absent
+	// for any other origin. Remote and RemotePath cannot say it: they carry neither the port nor
+	// where the server's base path ends.
+	Forge *RepoForge `json:"forge,omitempty"`
 	// Vcs discriminates the working-copy kind: "git" (default/omitted) or "svn"
 	// (docs/log/41). SVN copies are flat — no branches/ahead/behind/worktree — so the
 	// Console gates git-only actions on it; Revision/URL carry the svn-side facts.
@@ -434,6 +444,9 @@ func gitRemotePath(remote string) string {
 	} else if strings.ContainsRune(u, '@') {
 		u = u[strings.IndexByte(u, '@')+1:]
 	}
+	if strings.HasPrefix(u, "[") { // past an IPv6 host, whose colons do not end it
+		u = u[strings.IndexByte(u, ']')+1:]
+	}
 	i := strings.IndexAny(u, "/:")
 	if i < 0 {
 		return "" // host only, no path
@@ -484,9 +497,11 @@ func gitProviderHost(remote string) (string, string) {
 	if i := strings.IndexByte(hostport, '/'); i >= 0 {
 		hostport = hostport[:i]
 	}
-	hostport = strings.ToLower(strings.TrimSpace(hostport))
+	hostport = forgehost.Canon(hostport)
 	host := hostport
-	if i := strings.IndexByte(host, ':'); i >= 0 {
+	if v6 := strings.IndexByte(host, ']'); strings.HasPrefix(host, "[") && v6 >= 0 {
+		host = host[:v6+1] // the colons of an IPv6 address are not a port's
+	} else if i := strings.IndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
 	if host == "" {
@@ -494,7 +509,7 @@ func gitProviderHost(remote string) (string, string) {
 	}
 	// A connected GitLab or Gitea / Forgejo recorded its kind: that, not the host name, says
 	// what it is. The lookup carries the port, which is part of the connection's key.
-	if k := forgeKindOf(strings.TrimSuffix(hostport, ":443")); k != "" {
+	if k := forgeKindOf(hostport); k != "" {
 		return k, host
 	}
 	// The tenant's self-hosted git (docs/reference/internal-git-provider) has a
@@ -520,6 +535,7 @@ func gitProviderHost(remote string) (string, string) {
 // workspace listener (ADR 0106 decision 8) — the listener's, which is what
 // `git remote get-url` reports once url.<base>.insteadOf applies.
 func isInternalGitHostName(host string) bool {
+	host = strings.Trim(host, "[]")
 	if ih := internalGitHostName(); ih == "" {
 		return false
 	} else if strings.EqualFold(host, ih) {
@@ -535,11 +551,11 @@ func isInternalGitHostName(host string) bool {
 // carries the port (it is the credential key, matching git's `host=`), while
 // gitProviderHost reduces every remote to its bare host name.
 func internalGitHostName() string {
-	ih := internalGitHost()
+	ih := forgehost.Canon(internalGitHost())
 	if h, _, err := net.SplitHostPort(ih); err == nil {
 		return h
 	}
-	return ih
+	return strings.Trim(ih, "[]")
 }
 
 // RepoStatus mirrors docs/06 §6.4's status response shape.
@@ -559,6 +575,9 @@ type RepoStatus struct {
 	// OnRemote is HeadOnRemote, filled only by the repository list for linked worktrees (the
 	// list caches it with the status); GitStatus leaves it false.
 	OnRemote bool `json:"-"`
+	// Unread marks the zero value the repository list holds when `git status` failed. Only the
+	// list sets it; GitStatus callers get the error instead.
+	Unread bool `json:"-"`
 }
 
 // HeadOnRemote reports whether the commit checked out in dir is reachable from a remote-
@@ -1110,6 +1129,15 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 // gitfileDir is the physical git directory dir's .git gitfile names, and false when dir has no
 // such gitfile (a .git directory, as a main copy has, none, or not a regular file).
 func gitfileDir(dir string) (string, bool) {
+	rest, ok := gitfileTarget(dir)
+	if !ok {
+		return "", false
+	}
+	return physicalFrom(dir, rest)
+}
+
+// gitfileTarget is the path dir's .git gitfile spells.
+func gitfileTarget(dir string) (string, bool) {
 	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
 	if !ok {
 		return "", false
@@ -1119,7 +1147,7 @@ func gitfileDir(dir string) (string, bool) {
 	if !ok || rest == "" {
 		return "", false
 	}
-	return physicalFrom(dir, rest)
+	return rest, true
 }
 
 // linkedGitDirsByGit is linkedGitDirs for a git directory whose commondir file that rule refused
@@ -1245,11 +1273,16 @@ func inRegistry(registry, gitDir string) bool {
 // as text, never through filepath.Join, whose Clean would fold the ".." lexically first;
 // EvalSymlinks resolves each component before it applies a ".." that follows.
 func physicalFrom(base, p string) (string, bool) {
-	if !filepath.IsAbs(p) {
-		p = base + string(filepath.Separator) + p
-	}
-	real, err := filepath.EvalSymlinks(p)
+	real, err := filepath.EvalSymlinks(spelledFrom(base, p))
 	return real, err == nil
+}
+
+// spelledFrom is p taken relative to base when it is not absolute, joined as text.
+func spelledFrom(base, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return base + string(filepath.Separator) + p
 }
 
 // mainCopyTimeout bounds the git run that confirms a parent. It reads only local
@@ -1694,16 +1727,25 @@ func NewWorktreeStartPoint(dir, base string) (string, error) {
 // on a local-only branch, unpushed local commits, real divergence) is a state the user
 // still wants a session in — resolving it is the session's job. A fast-forward that
 // actually moved HEAD re-syncs submodules, whose pinned commits differ per commit.
-func FastForwardWorktree(dir string) {
+//
+// fresh says the caller has just made dir: its pull then leaves pointers for the LFS objects
+// that cannot be downloaded, instead of stopping part way. An older copy is never given them.
+func FastForwardWorktree(dir string, fresh bool) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	if out, err := CmdContext(ctx, dir, "pull", "--ff-only").CombinedOutput(); err != nil {
+	cmd := CmdContext(ctx, dir, "pull", "--ff-only")
+	if fresh {
+		cmd.Env = append(cmd.Env, lfsSkipDownloadErrors)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		// Not an error path — log it so a "why am I behind?" question is answerable.
 		log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
 		return
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
+		afterFastForward(dir, string(out))
 		gitSubmodulesUpdate(dir)
 	}
 }
@@ -1729,7 +1771,9 @@ func FastForwardWorktree(dir string) {
 // work is the base they meant); no origin at all → nothing to do. HEAD is left alone in
 // each case. `pull` with an explicit refspec sets no upstream, so the new branch keeps
 // the same tracking state (none) it has today.
-func FastForwardNewWorktreeToOrigin(dir, base string) {
+//
+// fresh is as in FastForwardWorktree.
+func FastForwardNewWorktreeToOrigin(dir, base string, fresh bool) {
 	base = strings.TrimSpace(base)
 	if base == "" || strings.HasPrefix(base, "-") {
 		return
@@ -1740,13 +1784,19 @@ func FastForwardNewWorktreeToOrigin(dir, base string) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	if out, err := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base).CombinedOutput(); err != nil {
+	cmd := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base)
+	if fresh {
+		cmd.Env = append(cmd.Env, lfsSkipDownloadErrors)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		// Not an error path — log it so "why did my branch start behind?" is answerable.
 		log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
 			filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
 		return
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
+		afterFastForward(dir, string(out))
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
 	}
 }
@@ -1830,9 +1880,9 @@ func rewriteSubmoduleSSHURLs(dir string) {
 var (
 	// scp-like form: user@host:owner/repo(.git). "https://…" is not matched because
 	// it contains '/' before any ':', which [^@/] rejects.
-	scpURLRe = regexp.MustCompile(`^[^@/\s]+@([^:/\s]+):(.+)$`)
+	scpURLRe = regexp.MustCompile(`^[^@/\s]+@(\[[0-9A-Fa-f:.]+\]|[^:/\s]+):(.+)$`)
 	// ssh://[user@]host[:port]/owner/repo(.git)
-	sshURLRe = regexp.MustCompile(`^ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/(.+)$`)
+	sshURLRe = regexp.MustCompile(`^ssh://(?:[^@/\s]+@)?(\[[0-9A-Fa-f:.]+\]|[^:/\s]+)(?::\d+)?/(.+)$`)
 )
 
 // SSHToHTTPS converts an SSH git URL to HTTPS (returns the input unchanged if it is
@@ -2017,21 +2067,16 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 		}
 		return "", false, fmt.Errorf("path already exists and is not a worktree: %s", name)
 	}
-	// git worktree add [-b <newBranch>] <dir> [<base>]
-	args := []string{"worktree", "add"}
+	spec := worktreeSpec{checkout: base}
 	if newBranch != "" {
 		// --no-track: a start point that is a remote-tracking ref (NewWorktreeStartPoint)
 		// would otherwise become the new branch's upstream, and `git push` would then aim
 		// at the base instead of creating the new branch.
-		args = append(args, "--no-track", "-b", newBranch, dir)
-		if base != "" {
-			args = append(args, base)
-		}
-	} else {
-		args = append(args, dir, base)
+		spec = worktreeSpec{newBranch: newBranch, from: base, track: "--no-track"}
 	}
-	if out, err := Combined(parentDir, args...); err != nil {
-		return "", false, fmt.Errorf("worktree add: %v: %s", err, out)
+	lfsOutput, err := addWorktree(parentDir, dir, spec)
+	if err != nil {
+		return "", false, err
 	}
 	// Before the submodule and scratch work below, which a killed Agent can interrupt: a copy
 	// that exists is known to have no owning session until a launch names one.
@@ -2039,6 +2084,9 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 		log.Printf("recording the creation of %s: %v", dir, err)
 	}
 	finishNewWorktree(dir, parentDir)
+	if lfsOutput != "" {
+		reportLFSPointers(dir, lfsFallback{output: lfsOutput})
+	}
 	return dir, true, nil
 }
 
@@ -2092,6 +2140,7 @@ func commonGitDir(dir string) string {
 // Only call it right after `git worktree add`: the scratch relocation below must not run on
 // an existing worktree.
 func finishNewWorktree(dir, parentDir string) {
+	forgetLFSPointers(dir)
 	applyGitIdentity(dir) // commit identity for the worktree (config is shared, but explicit)
 	// A worktree's submodules live in their own object store, so without this they are fetched
 	// from the remote all over again — see git_submodule_seed.go. Seed from the parent's copy

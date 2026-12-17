@@ -9,6 +9,7 @@ package main
 // a state, a provenance, a release hash or a release time.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,8 +25,10 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -77,6 +81,8 @@ type memoVia struct {
 	// Control Plane decides from its own rows.
 	continuation  bool
 	queueDelivery string
+	// askModel asks the member's Agent about the model a write names (memoModelAsk); nil asks nobody.
+	askModel memomodel.Ask
 }
 
 var memoViaConsole = memoVia{face: memoFaceConsole}
@@ -405,8 +411,11 @@ type memoQueueDTO struct {
 	NoTidyAt         string   `json:"noTidyAt"`
 	Enabled          bool     `json:"enabled"`
 	Generation       int      `json:"generation"`
-	CreatedAt        string   `json:"createdAt"`
-	UpdatedAt        string   `json:"updatedAt"`
+	// Revision names the settings as they are now (memoQueueRevision). A settings PUT sends back the
+	// one its form was opened on.
+	Revision  string `json:"revision"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 	// Waiting is set by the list only: why a queue with notes waiting starts nothing now (see
 	// memoQueueWaiting). Absent when nothing waits or a run can start.
 	Waiting *memoWaiting `json:"waiting,omitempty"`
@@ -426,7 +435,7 @@ func memoQueueToDTO(q store.MemoQueue, c store.MemoCategory) memoQueueDTO {
 		OpenCron: q.OpenCron, OpenMinutes: q.OpenMinutes, TZ: q.TZ, OpenAfter: q.OpenAfter, MaxFiresPerDay: memoQueueFiresPerDay(q),
 		Paused: q.Paused, PausedAt: q.PausedAt, PausedReason: q.PausedReason, Draining: q.Draining, NoReportAt: q.NoReportAt, NoRefsAt: q.NoRefsAt,
 		Tidy: q.Tidy, TidyDestinations: nonNilIDs(q.TidyDestinations), NoTidyAt: q.NoTidyAt,
-		Enabled: q.Enabled, Generation: q.Generation, CreatedAt: q.CreatedAt, UpdatedAt: q.UpdatedAt,
+		Enabled: q.Enabled, Generation: q.Generation, Revision: memoQueueRevision(q), CreatedAt: q.CreatedAt, UpdatedAt: q.UpdatedAt,
 		RepoCheck: memoRepoCheckOf(q, c)}
 }
 
@@ -457,6 +466,26 @@ type memoQueueIn struct {
 	// Tidy omitted means off, like AcceptOwnSessions. TidyDestinations are category ids.
 	Tidy             bool     `json:"tidy"`
 	TidyDestinations []string `json:"tidyDestinations"`
+}
+
+// memoQueuePutIn is PUT /api/memo-queues/{categoryId}: the settings, and the revision of the ones
+// the form was opened on, "" when the category had none. A revision that is not the stored one's
+// answers 409 memo_queue_settings_stale and an omitted one 400 memo_queue_revision_required, so a
+// form never overwrites settings it did not show.
+type memoQueuePutIn struct {
+	memoQueueIn
+	Revision *string `json:"revision"`
+}
+
+// memoQueueRevision names a queue's settings by their content, like memoRepoApprovalTag: updatedAt
+// has one-second steps, and a pause, a resume or a drain must not refuse an open form.
+func memoQueueRevision(q store.MemoQueue) string {
+	in := memoQueueInFrom(q)
+	// A row being saved holds nil where the same row read back holds an empty list.
+	in.TidyDestinations = nonNilIDs(in.TidyDestinations)
+	b, _ := json.Marshal(in)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 func nonNilIDs(ids []string) []string {
@@ -703,6 +732,9 @@ func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Iden
 // everything else held. A category holding a memo taken in from the inbox cannot become one.
 // Refused while the member's tenant has memo queues off (tenant_memo_queues.go): that switch
 // is what keeps queue rows away from a Control Plane binary without the queue rules.
+// The body names the revision it was made from (memoQueuePutIn), compared behind the membership's
+// lock: an approval whose answer a proxy lost may commit after the Console read the settings again,
+// and no client can tell that order.
 func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	if on, err := a.mgr.store.GetTenantMemoQueues(r.Context(), mv.TenantID); err != nil || !on {
 		if err != nil {
@@ -712,31 +744,53 @@ func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identi
 		writeAPIErr(w, &apiError{http.StatusConflict, errCodeMemoQueuesDisabled, "your tenant has not turned memo queues on"})
 		return
 	}
-	var in memoQueueIn
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var body memoQueuePutIn
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
+	if body.Revision == nil {
+		// A code of its own: a Console loaded before the field existed shows this message.
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeMemoQueueRevisionRequired,
+			"revision (the settings being edited) is required; reload the Console and edit the settings again"})
+		return
+	}
+	in := body.memoQueueIn
 	q, aerr := in.validate()
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	var out memoQueueDTO
-	err := a.store.MemoTx(r.Context(), mv.MembershipID, func(tx store.MemoTxOps) error {
-		c, ok, err := tx.GetCategory(r.PathValue("categoryId"))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return memoTxFail(&apiError{http.StatusNotFound, "not_found", "category not found"})
-		}
-		saved, err := memoPutQueueTx(tx, c, mv.MembershipID, q, in, nil)
-		if err != nil {
-			return err
-		}
-		out = memoQueueToDTO(saved, c)
-		return nil
+	models := memomodel.New(a.mgr.memoModelAsk(r.Context(), mv.MembershipID))
+	err := models.Do(func() error {
+		return a.store.MemoTx(r.Context(), mv.MembershipID, func(tx store.MemoTxOps) error {
+			c, ok, err := tx.GetCategory(r.PathValue("categoryId"))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return memoTxFail(&apiError{http.StatusNotFound, "not_found", "category not found"})
+			}
+			cur, existed, err := tx.GetQueue(c.ID)
+			if err != nil {
+				return err
+			}
+			now := ""
+			if existed {
+				now = memoQueueRevision(cur)
+			}
+			if now != *body.Revision {
+				return memoTxFail(&apiError{http.StatusConflict, errCodeMemoQueueSettingsStale,
+					"the settings changed since they were read; read them again and retry"})
+			}
+			saved, err := memoPutQueueTx(tx, c, mv.MembershipID, q, in, nil, models)
+			if err != nil {
+				return err
+			}
+			out = memoQueueToDTO(saved, c)
+			return nil
+		})
 	})
 	if aerr := memoTxResult(err); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -749,8 +803,9 @@ func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identi
 // answers the row as stored. Every write of queue settings goes through it: the Console's PUT and
 // the approval of a repository's settings file. kept are tidy destinations the write carries over
 // as stored, unchecked: the approval does not touch the destinations, and one whose settings were
-// removed since still names a category a tidy offers (memoTidyDestinations).
-func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID string, q store.MemoQueue, in memoQueueIn, kept []string) (store.MemoQueue, error) {
+// removed since still names a category a tidy offers (memoTidyDestinations). models checks a model
+// the write changes the run of; run the transaction through its Do.
+func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID string, q store.MemoQueue, in memoQueueIn, kept []string, models *memomodel.Check) (store.MemoQueue, error) {
 	cur, existed, err := tx.GetQueue(c.ID)
 	if err != nil {
 		return store.MemoQueue{}, err
@@ -765,6 +820,15 @@ func memoPutQueueTx(tx store.MemoTxOps, c store.MemoCategory, membershipID strin
 			return store.MemoQueue{}, err
 		} else if !isQ || id == c.ID {
 			return store.MemoQueue{}, memoTxFail(badQueueSettings("tidyDestinations must name other queues of yours"))
+		}
+	}
+	// Settings that keep their agent, model and route are saved whatever the Agent says of them now:
+	// a model its vendor retired must not stop the member from turning the queue off.
+	if run := memoModelRun(q.AgentKind, q.Model, q.Route); !existed || run != memoModelRun(cur.AgentKind, cur.Model, cur.Route) {
+		if aerr, err := memoModelRefused(models, run); err != nil {
+			return store.MemoQueue{}, err
+		} else if aerr != nil {
+			return store.MemoQueue{}, memoTxFail(aerr)
 		}
 	}
 	now := store.NowTS()
@@ -971,7 +1035,7 @@ func memoRefInvalid(format string, a ...any) *apiError {
 	return &apiError{http.StatusBadRequest, errCodeMemoRefInvalid, fmt.Sprintf(format, a...)}
 }
 
-// memoRefNormalize is memoref.Normalize against the providers the work items know.
+// memoRefNormalize is memoref.Normalize against workItemProviders.
 func memoRefNormalize(in memoRefWire) (memoRefWire, *apiError) {
 	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return workItemProviders[p] })
 	if err != nil {
@@ -1011,8 +1075,14 @@ func memoOpenRefIn(rows []store.Memo, m store.Memo) (store.Memo, bool) {
 	return store.Memo{}, false
 }
 
-// memoRefIdent is what two messages of one queue are compared by (memoref.Ident).
-func memoRefIdent(m store.Memo) string { return memoref.Ident(m.RefProvider, m.RefKey) }
+// memoRefIdent is what two messages of one queue are compared by (idx_memo_open_ref).
+func memoRefIdent(m store.Memo) string {
+	id := memoref.Ident(m.RefProvider, m.RefKey)
+	if scope := memoref.Scope(m.RefProvider, m.RefKey, m.RefURL); scope != "" {
+		id += "\x00" + scope
+	}
+	return id
+}
 
 func memoRefDuplicate(existing store.Memo) *apiError {
 	return &apiError{http.StatusConflict, errCodeMemoRefDuplicate,
@@ -1112,6 +1182,69 @@ func memoRecipeCheck(r memorecipe.Recipe, queueKind string) *apiError {
 		}
 	}
 	return nil
+}
+
+// memoModelRun is what the model check needs of an effective recipe or of a queue's settings.
+func memoModelRun(kind, model, route string) memomodel.Run {
+	return memomodel.Run{Kind: scheduleInjectKind(kind), Model: model, Route: route}
+}
+
+// memoModelRefused is the refusal of a write whose model the Agent says it cannot run. err is for
+// models.Do: return it from the transaction as it is.
+func memoModelRefused(models *memomodel.Check, run memomodel.Run) (*apiError, error) {
+	why, err := models.Refusal(run)
+	if err != nil || why == "" {
+		return nil, err
+	}
+	return &apiError{http.StatusBadRequest, errCodeMemoModelUnavailable,
+		run.Kind + " cannot run the model " + strconv.Quote(run.Model) + ": " + clipRunes(why, memoRefusalMessageMax)}, nil
+}
+
+// memoRecipeModelRefused is memoModelRefused for a message that names its own model, under the
+// settings of the category it is in. One that names none runs on the category's, which the
+// category's own write checked.
+func memoRecipeModelRefused(models *memomodel.Check, q store.MemoQueue, m store.Memo) (*apiError, error) {
+	if memorecipe.Of(m).Model == "" {
+		return nil, nil
+	}
+	return memoModelRefused(models, memoRecipeRun(q, m))
+}
+
+func memoRecipeRun(q store.MemoQueue, m store.Memo) memomodel.Run {
+	e := memorecipe.Effective(q, m)
+	return memoModelRun(e.AgentKind, e.Model, e.Route)
+}
+
+// memoModelAskWait bounds one question to the Agent, which may have to run a CLI for its answer.
+// Two of them (memomodel's most) stay under the 20 s the Agent's memo relay waits for a write.
+const memoModelAskWait = 6 * time.Second
+
+// memoModelAsk asks the member's Agent whether it is known to refuse a run. Only a workspace that
+// is running is asked: saving a memo never starts one, and creates no record or key for it. Every
+// failure answers "" (see memomodel).
+func (m *manager) memoModelAsk(ctx context.Context, membershipID string) memomodel.Ask {
+	return func(run memomodel.Run) string {
+		ctx, cancel := context.WithTimeout(ctx, memoModelAskWait)
+		defer cancel()
+		ws, ok, err := m.store.GetWorkspaceByMembership(ctx, membershipID)
+		if err != nil || !ok {
+			return ""
+		}
+		var rt runtime.Runtime
+		if c, ok := m.cachedRTFor(membershipID); ok && c.ws.ID == ws.ID {
+			rt = c.rt
+		} else {
+			rt = m.runtimeFor(ws, noSecretKeys)
+		}
+		if rt.State(ctx) != "running" {
+			return ""
+		}
+		body, whole, err := agentTextWhole(ctx, rt, http.MethodGet, run.Path(), nil)
+		if err != nil || !whole {
+			return ""
+		}
+		return memomodel.Refusal(body)
+	}
 }
 
 const memoHeldRecipeInvalid = "recipe_invalid"

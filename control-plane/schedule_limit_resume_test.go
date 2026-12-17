@@ -380,7 +380,7 @@ func TestLimitResumeConsoleEditsPreserveTheFixedBookingUntilRepurposed(t *testin
 	id := decode[scheduleDTO](t, r).ID
 	checkEdit := func(patch, wantKind string, wantRunNow int) {
 		t.Helper()
-		if r := doJSON(api.update, mv, "PATCH", patch, id); r.Code != http.StatusOK {
+		if r := consolePatch(api, mv, patch, id); r.Code != http.StatusOK {
 			t.Fatalf("edit %s: %d %s", patch, r.Code, r.Body.String())
 		}
 		row, ok, err := api.store.GetSchedule(ctx, id)

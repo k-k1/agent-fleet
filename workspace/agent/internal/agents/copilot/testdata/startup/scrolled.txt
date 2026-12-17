@@ -1,0 +1,29 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+│  ╭─╮╭─╮                             │  Getting started                               │ ┃
+│  ╰─╯╰─╯  Copilot v1.0.128 uses AI.  │  Use the tabs above to explore your sessions … │ ┃
+│  █ ▘▝ █  Check for mistakes.        │  /init — Initialize Copilot instructions for … │ ┃
+│   ▔▔▔▔                              │  /model — Switch models across providers, or … │ ┃
+│                                                                                      │ ┃
+╰──────────────────────────────────────────────────────────────────────────────────────╯ ┃
+                                                                                         ┃
+ ● No Copilot instructions found for this repository. Run /init to generate them.        ┃
+                                                                                         ┃
+ ● MCP Servers reloaded: 1 server connected                                              ┃
+                                                                                         ┃
+ /home/dev/work [⎇ master] Run on: This computer ctrl+e change environment
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR
+  を出してください。これは長い日本語の起動指示です。Issue
+  を読んで実装し、テストを足してから PR を出してください。
+──────────────────────────────────────────────────────────────────────────────────────────

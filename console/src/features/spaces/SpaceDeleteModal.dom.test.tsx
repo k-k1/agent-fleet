@@ -16,7 +16,7 @@ vi.mock("../../layout/store.ts", () => ({
 
 const { SpaceDeleteModal } = await import("./SpaceDeleteModal.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
-const { useSpacesStore } = await import("./store.ts");
+const { useSpacesStore, spacesOwner } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
 type Session = import("../../types/session.ts").Session;
@@ -62,19 +62,20 @@ describe("SpaceDeleteModal", () => {
     });
 
     // The named shell has no row yet: the list is read again before anything else is sent.
-    const refresh = vi.fn(async () => {
+    const reread = vi.fn(async () => {
       useSessionsStore.setState({
         sessions: [...useSessionsStore.getState().sessions, { name: "shnew01", kind: "shell", dir: "/home/dev/alias2" } as Session],
       });
+      return true;
     });
-    useSessionsStore.setState({ refresh });
+    useSessionsStore.setState({ reread });
     deleteSpace.mockReset();
     deleteSpace.mockResolvedValueOnce({
       error: { code: "space_sessions_changed", message: "x", sessions: ["shhide1", "shnew01"] },
     });
     await click(t("pj.space_delete_do"));
     expect(deleteSpace).toHaveBeenLastCalledWith("c", "o", ["aishow1"]);
-    expect(refresh).toHaveBeenCalled();
+    expect(reread).toHaveBeenCalled();
 
     // The named shell is now part of the space as shown: the button waits for a second look.
     expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
@@ -82,6 +83,158 @@ describe("SpaceDeleteModal", () => {
     deleteSpace.mockResolvedValueOnce(null);
     await click(t("pj.space_delete_do"));
     expect(deleteSpace).toHaveBeenLastCalledWith("c", "o", expect.arrayContaining(["aishow1", "shhide1", "shnew01"]));
+  });
+
+  it("asks for another read, not another delete, when the list could not be read again", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [{ name: "aishow1", kind: "claude", dir } as Session] });
+    const savedReread = useSessionsStore.getState().reread;
+    let arrives = false;
+    const reread = vi.fn(async () => {
+      if (!arrives) return false;
+      useSessionsStore.setState({
+        sessions: [
+          ...useSessionsStore.getState().sessions,
+          { name: "shnew01", kind: "shell", dir: "/home/dev/alias" } as Session,
+        ],
+      });
+      return true;
+    });
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    try {
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+          </ToastProvider>,
+        );
+      });
+      deleteSpace.mockResolvedValueOnce({
+        error: { code: "space_sessions_changed", message: "x", sessions: ["shnew01"] },
+      });
+      await click(t("pj.space_delete_do"));
+      expect(document.body.textContent).toContain(t("pj.space_delete_unread"));
+      expect(document.body.textContent).not.toContain(t("pj.space_delete_changed_agent"));
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+
+      // A second read that fails too changes nothing.
+      await click(t("pj.space_delete_reload"));
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+
+      arrives = true;
+      await click(t("pj.space_delete_reload"));
+      expect(button(t("pj.space_delete_reload"))).toBeUndefined();
+      // The row is here now, so the member looks at it before the button works.
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+      await click(t("pj.space_delete_review"));
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(false);
+      expect(deleteSpace).toHaveBeenCalledOnce();
+    } finally {
+      useSessionsStore.setState({ reread: savedReread });
+    }
+  });
+
+  it("lets the press through once a read brings a list without the named session", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [] });
+    const savedReread = useSessionsStore.getState().reread;
+    const reread = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    useSessionsStore.setState({ reread });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    try {
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+          </ToastProvider>,
+        );
+      });
+      deleteSpace.mockResolvedValueOnce({
+        error: { code: "space_sessions_changed", message: "x", sessions: ["shgone1"] },
+      });
+      await click(t("pj.space_delete_do"));
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(true);
+      await click(t("pj.space_delete_reload"));
+      expect(button(t("pj.space_delete_reload"))).toBeUndefined();
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(false);
+    } finally {
+      useSessionsStore.setState({ reread: savedReread });
+    }
+  });
+
+  it("says nothing once it was closed during the re-read", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({ sessions: [] });
+    const savedReread = useSessionsStore.getState().reread;
+    let finish!: (fresh: boolean) => void;
+    useSessionsStore.setState({ reread: vi.fn(() => new Promise<boolean>((r) => (finish = r))) });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const show = (open: boolean) =>
+      act(async () => {
+        root!.render(
+          <ToastProvider>
+            {open && <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />}
+          </ToastProvider>,
+        );
+      });
+    try {
+      await show(true);
+      deleteSpace.mockResolvedValueOnce({
+        error: { code: "space_sessions_changed", message: "x", sessions: ["shnew01"] },
+      });
+      await click(t("pj.space_delete_do"));
+      await show(false);
+      await act(async () => finish(false));
+      expect(document.body.textContent).not.toContain(t("pj.space_delete_unread"));
+    } finally {
+      useSessionsStore.setState({ reread: savedReread });
+    }
+  });
+
+  it("keeps the usual wording when a failed read hides no session", async () => {
+    const dir = "/home/dev/spaces/c";
+    const owner = spacesOwner();
+    useSpacesStore.setState({ spaces: [{ folder: "c", name: "", dir }] });
+    useSessionsStore.setState({
+      sessions: [{ name: "shhide1", kind: "shell", dir: "/home/dev/alias" } as Session],
+    });
+    const savedReread = useSessionsStore.getState().reread;
+    useSessionsStore.setState({ reread: vi.fn(async () => false) });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    try {
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <SpaceDeleteModal folder="c" label="c" owner={owner} onClose={() => {}} />
+          </ToastProvider>,
+        );
+      });
+      deleteSpace.mockResolvedValueOnce({
+        error: { code: "space_sessions_changed", message: "x", sessions: ["shhide1"] },
+      });
+      await click(t("pj.space_delete_do"));
+      expect(document.body.textContent).toContain(t("pj.space_delete_changed_agent"));
+      expect(document.body.textContent).not.toContain(t("pj.space_delete_unread"));
+      await click(t("pj.space_delete_review"));
+      expect(button(t("pj.space_delete_do"))?.disabled).toBe(false);
+    } finally {
+      useSessionsStore.setState({ reread: savedReread });
+    }
   });
 
   it("reports a space that moved despite a session write failure", async () => {

@@ -4,6 +4,7 @@
 import { needsAttention } from "../../lib/sessionview.ts";
 import { knownRole, linkNamesPR, linkPRState, prItemOf, prURLOf, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkFacts, SessionWorkLinkRole } from "../../types/session.ts";
+import { forgePageBase, isForgeProvider, workItemKeyId } from "../workitems/pageUrl.ts";
 import type { WorkItem } from "../workitems/read.ts";
 
 /** "" = never observed, which counts as open. "ended" = an inbox row says it is over without
@@ -26,8 +27,8 @@ export interface BoardPR {
   conflict: boolean;
   conflictAt: number;
   changesRequested: boolean;
-  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row observed failing or
-   * pending CI, or a conflict, after it. */
+  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row reports a tracker
+   * update after it, or observed failing or pending CI, or a conflict, after it. */
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
@@ -41,7 +42,7 @@ export interface BoardOnlooker {
 }
 
 export interface BoardCard {
-  /** "provider:key" case-folded, or "session:<name>" for a session with no driving link. */
+  /** "provider:key" case-folded (with "@<server>" when the key is another server's too), or "session:<name>" for a session with no driving link. */
   id: string;
   /** "item" is a ticket or issue, "pr" a pull request on its own, "session" an orphan. */
   type: "item" | "pr" | "session";
@@ -52,7 +53,7 @@ export interface BoardCard {
   /** The newest inbox row of the card's own item; null when the inbox does not list it. */
   item: WorkItem | null;
   /** The latest tracker update any inbox row of the item or of `prs` reports, 0 when none does.
-   * Orders the cards and moves no lane. */
+   * Orders the cards. Only a PR's own `updatedAt` bears on a lane (mergePR, `ready`). */
   updatedAt: number;
   /** The sessions that drive the card. */
   sessions: Session[];
@@ -127,14 +128,14 @@ interface Held {
   role: SessionWorkLinkRole;
 }
 
-/** Everything known about one (provider, key). */
+/** Everything known about one (provider, key), on one server for a self-hosted forge. */
 interface Entry {
   id: string;
   rows: WorkItem[];
   links: Held[];
 }
 
-const itemId = (provider: string, key: string): string => `${provider.toLowerCase()}:${key.toLowerCase()}`;
+const itemId = (provider: string, key: string): string => `${provider.toLowerCase()}:${workItemKeyId(provider, key)}`;
 
 const drives = (role: SessionWorkLinkRole): boolean => role === "started" || role === "working" || role === "created";
 
@@ -155,6 +156,7 @@ const identityOf = (e: Entry) => {
   // of this very PR, or one built from the key. An agent may link the key with any address (an
   // issue page, another PR's), and the card draws no link for one of those (boardPRURL).
   const isThisPR = (u: string) => {
+    if (isForgeProvider(provider)) return !!forgePageBase(provider, key, u);
     const named = prItemOf(u);
     return !!named && sameWorkItem(named, provider, key);
   };
@@ -211,18 +213,25 @@ function mergePR(e: Entry): BoardPR {
   const ci = freshest(checks);
   const conflict = freshest(conflicts);
   const verdict = freshest(agent);
-  // Retired only by a later row observation that disagrees with it: CI that is not success, or a
-  // conflict. A green or "unknown" row keeps it, because the inbox is re-read more often than the
-  // Agent rewrites unchanged facts and retiring on agreement moves a ready card back and forth
-  // (decision 1). The row has no review decision, so it can only take ready away, never give it.
-  // Nothing is stored: once the inbox replaces the disagreeing row, it no longer retires ready.
+  // Retired by what the inbox knows that is later than the verdict: a tracker update (a new
+  // commit, a review, also a comment or label), or a row observing CI that is not success or a
+  // conflict, which need not move the update time. A row that merely agrees keeps it, because the
+  // inbox is re-read more often than the Agent rewrites unchanged facts and retiring on every
+  // re-read moves a ready card back and forth (decision 1). Retiring only takes ready away; it
+  // comes back with a newer Agent verdict. Nothing is stored: a disagreement stops counting once
+  // the inbox replaces that row, and an update time counts for as long as a row reports it.
+  // Update times arrive in whole seconds, cut down, and the verdict's time is when the Agent sent
+  // its read. Keep the comparison strict: cutting never puts an update made before that send after
+  // it.
+  const updatedAt = lastUpdate(e.rows);
   const retired =
     !!verdict &&
-    e.rows.some(
-      (r) =>
-        (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
-        (r.mergeable === "conflict" && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
-    );
+    (updatedAt > verdict.at ||
+      e.rows.some(
+        (r) =>
+          (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
+          (r.mergeable === "conflict" && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
+      ));
 
   return {
     provider,
@@ -238,7 +247,7 @@ function mergePR(e: Entry): BoardPR {
     changesRequested: !!verdict?.facts.changesRequested,
     ready: state?.state === "open" && !!verdict?.facts.ready && !retired,
     factsAt: verdict?.at ?? 0,
-    updatedAt: lastUpdate(e.rows),
+    updatedAt,
   };
 }
 
@@ -250,8 +259,28 @@ const onCard = (pr: BoardPR): boolean => isOpenPR(pr) || pr.state === "merged";
  */
 export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] {
   const entries = new Map<string, Entry>();
-  const entry = (provider: string, key: string): Entry => {
-    const id = itemId(provider, key);
+  // A GitLab or Gitea / Forgejo key names its server by host only. The server the inbox read last
+  // has the plain id (with no row, the first by name of those the links name, whatever the
+  // sessions' order); an item known to be of another one (a link made, or a row left, under the
+  // host's previous connection) is a card of its own.
+  const serverOf = new Map<string, { at: number; base: string }>();
+  for (const row of items) {
+    const base = forgePageBase(row.provider, row.key, row.url);
+    const id = itemId(row.provider, row.key);
+    const cur = serverOf.get(id);
+    if (base && (!cur || rowAt(row) > cur.at)) serverOf.set(id, { at: rowAt(row), base });
+  }
+  for (const link of sessions.flatMap((s) => s.links ?? [])) {
+    const base = forgePageBase(link.provider, link.key, link.url || "");
+    const id = itemId(link.provider, link.key);
+    const cur = serverOf.get(id);
+    if (base && (!cur || (cur.at < 0 && base < cur.base))) serverOf.set(id, { at: -1, base });
+  }
+  const entry = (provider: string, key: string, url: string): Entry => {
+    const plain = itemId(provider, key);
+    const base = forgePageBase(provider, key, url);
+    const current = serverOf.get(plain)?.base;
+    const id = base && current && base !== current ? `${plain}@${base}` : plain;
     let e = entries.get(id);
     if (!e) entries.set(id, (e = { id, rows: [], links: [] }));
     return e;
@@ -261,14 +290,14 @@ export function boardCards(sessions: Session[], items: WorkItem[]): BoardCard[] 
     for (const link of session.links ?? []) {
       const role = knownRole(link.role);
       if (!role || !link.provider || !link.key) continue;
-      const e = entry(link.provider, link.key);
+      const e = entry(link.provider, link.key, link.url || "");
       e.links.push({ session, link, role });
       own.push({ e, role });
     }
     return { session, own };
   });
   for (const row of items) {
-    if (row.provider && row.key) entry(row.provider, row.key).rows.push(row);
+    if (row.provider && row.key) entry(row.provider, row.key, row.url).rows.push(row);
   }
 
   // Which entries get a card, who drives it, and which PRs sit on it.

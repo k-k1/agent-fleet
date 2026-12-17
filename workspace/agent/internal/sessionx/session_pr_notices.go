@@ -162,7 +162,14 @@ func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
 // wall-clock step can neither hold every later read off as older nor let an older one through,
 // and a restart begins with a cache that holds no older answer. An answer with no read time (a PR
 // built outside the cache) is fed unordered and moves nothing.
+//
+// An open PR ends the shared identity of its last close before the engine sees it: a next close fed
+// between the two would be pinned under the old version. A read that came late (notePRRead) is no
+// observation.
 func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
+	if notePRRead(subject, pr) {
+		return
+	}
 	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 		var at time.Time
 		if pr != nil {
@@ -174,7 +181,11 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		if !at.IsZero() && at.Before(reads[subject].at) {
 			return nil, cur, false
 		}
-		events, next, ok := watch.PRConditions(subject, pr, cur, now)
+		named, err := namedPRClose(subject, pr)
+		if err != nil {
+			return nil, cur, false
+		}
+		events, next, ok := watch.PRConditions(subject, named, cur, now)
 		if ok && !at.IsZero() {
 			reads[subject] = prRead{at: at, fed: time.Now()}
 			if time.Since(prReads.pruned) >= prReadsKeep {
@@ -188,6 +199,26 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		}
 		return events, next, ok
 	})
+}
+
+// namedPRClose is pr as the engine is to see it: a Bitbucket close under the version every teller
+// shares (settlePRClose). errPRReadLate is the one error: such a read is no observation. When the
+// record cannot be read or kept, pr goes to the engine as it is: its link may hold the close
+// already, so an observation skipped for that could be lost.
+func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error) {
+	if !hasPRCloseID(subject, pr) {
+		return pr, nil
+	}
+	version, err := settlePRClose(subject, pr)
+	if errors.Is(err, errPRReadLate) {
+		return nil, err
+	}
+	if err != nil {
+		return pr, nil
+	}
+	named := *pr
+	named.ClosedAt = version
+	return &named, nil
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:

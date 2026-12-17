@@ -6,7 +6,7 @@
   overflow: hidden;
 }
 .chat-step {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 .chat-step + .chat-step {

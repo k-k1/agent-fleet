@@ -21,6 +21,7 @@ import {
 } from "../../layout/popout.ts";
 import { getTenant, pinTenantForTab, rel } from "../../core/api/client.ts";
 import { setPopoutMode } from "../../lib/popoutMode.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { toast } from "../../ui/toast.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { dirtyPaneIds } from "../editor/dirtyRegistry.ts";
@@ -111,7 +112,13 @@ export function consumePopoutBoot(): void {
     staleLink = true;
     return;
   }
-  if (d.tenant) pinTenantForTab(d.tenant);
+  if (d.tenant) {
+    pinTenantForTab(d.tenant);
+    // The store read the shared selection when its module loaded, before this pin. Until
+    // /api/tenants answers it would still show another tenant than the one requests go to, and a
+    // handoff launch refuses to begin while the two differ (acceptHandoff.ts).
+    useTenantStore.setState({ tenant: d.tenant });
+  }
   setPopoutMode(d.ui);
   pending = d;
 }

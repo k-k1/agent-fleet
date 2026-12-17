@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 742
+# count: 753
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -285,6 +285,8 @@ memoDTO.effort string,omitempty
 memoDTO.existing bool,omitempty
 memoDTO.heldReason.after string
 memoDTO.heldReason.at string,omitempty
+memoDTO.heldReason.code string,omitempty
+memoDTO.heldReason.message string,omitempty
 memoDTO.heldReason.reason string
 memoDTO.id string
 memoDTO.kind string
@@ -338,6 +340,11 @@ memoDeliveryDTO.messageIds [string]
 memoDeliveryDTO.outcome string
 memoDeliveryDTO.overdue bool
 memoDeliveryDTO.overdueAt string
+memoDeliveryDTO.refusal.code string
+memoDeliveryDTO.refusal.held bool
+memoDeliveryDTO.refusal.heldIds [string]
+memoDeliveryDTO.refusal.message string
+memoDeliveryDTO.refusal.status number
 memoDeliveryDTO.retire string
 memoDeliveryDTO.returnBlocked[].by string
 memoDeliveryDTO.returnBlocked[].id string
@@ -386,6 +393,7 @@ memoQueueDTO.repoCheck.checkedAt string
 memoQueueDTO.repoCheck.commit string
 memoQueueDTO.repoCheck.diffs number
 memoQueueDTO.repoCheck.state string
+memoQueueDTO.revision string
 memoQueueDTO.route string
 memoQueueDTO.spendCapUsd number
 memoQueueDTO.tidy bool
@@ -445,6 +453,7 @@ memoQueuesWire.queues[].repoCheck.checkedAt string
 memoQueuesWire.queues[].repoCheck.commit string
 memoQueuesWire.queues[].repoCheck.diffs number
 memoQueuesWire.queues[].repoCheck.state string
+memoQueuesWire.queues[].revision string
 memoQueuesWire.queues[].route string
 memoQueuesWire.queues[].spendCapUsd number
 memoQueuesWire.queues[].tidy bool
@@ -685,6 +694,7 @@ usageTotal.tenant string
 usageTotal.user_key string
 workItemDTO.assignee string
 workItemDTO.canComment bool
+workItemDTO.checks.awaitingApproval number,omitempty
 workItemDTO.checks.failed number
 workItemDTO.checks.pending number
 workItemDTO.checks.state string
@@ -722,6 +732,7 @@ workItemSessionDTO.branch string
 workItemSessionDTO.createdAt string
 workItemSessionDTO.id string
 workItemSessionDTO.itemKey string
+workItemSessionDTO.itemUrl string,omitempty
 workItemSessionDTO.provider string
 workItemSessionDTO.repo string
 workItemSessionDTO.sessionName string

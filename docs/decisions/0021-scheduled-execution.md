@@ -179,7 +179,8 @@ stay in #1763.
   no `{{gate.refs}}`. It does not touch the gate ledger, so the next tick may fire the same red once more.
   Changing the gate's query or fingerprint mode, or removing the gate, clears the ledger.
 - **Amendment to decision 10**: a gated schedule's prompt may use `{{gate.refs}}`, the matched item keys, at most
-  20, sorted. Each key must match `owner/repo#N` or `PROJ-123`; any other key is dropped. This is the only
+  20, sorted. Each key must match `owner/repo#N`, `PROJ-123`, or a GitLab or Gitea / Forgejo item's
+  `host/path#N` or `host/path!N` (#6297); any other key is dropped. This is the only
   variable that carries data, and the data is structured identifiers, never text a third party wrote. On an
   ungated schedule the token stays literal.
 - **Data model**: additive columns on `schedule` (`gate_kind`, `gate_spec` JSON, and the ledger: fired fingerprint,
@@ -214,6 +215,18 @@ the gate puts an approved schedule back on hold; pause and resume do not. A gene
 only to the version the member looked at. The token-face answer carries `approval_pending` and a warning, and the
 operator persona and tool descriptions tell the user that the schedule waits. The Fleet Operator is not told apart from
 a session (same token), so its schedules wait too (#4853).
+
+**Note (2026-12-17, #5492):** the same generation counter is a precondition on a Console edit.
+`PATCH /api/schedules/{id}` must carry the `generation` the member saw. A missing one is 400, an old one is 409
+`schedule_changed`, and the Console then reads the list again before the member retries, so a form or a retarget
+confirmation left open in one tab cannot overwrite a change from another. On the token face the field is optional.
+A write that only met a change of the next run on the same version (a run, a run-now, a gate check) is 409
+`schedule_run_raced`, which the same form may send again.
+
+**Note (2026-12-18, #5492):** the pin and the reuse ledger move together. The UPDATE that changes `reuse_target` or
+`session_mode` empties the ledger in the same statement, and a fire saves its ledger only while the row still has the
+pin, the mode and the ledger session that fire read. A fire already under way still delivers to the old target; the
+next one goes to the new target.
 
 **Note (2026-11-26, #5212):** one write on the token face is no longer held: the Agent's usage-limit auto-resume booking.
 Held, the resume of a limited session never fired on its own, and a queue run that reached the limit kept its slot

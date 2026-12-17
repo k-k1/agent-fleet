@@ -75,7 +75,8 @@ export interface Memo {
   afterStatus?: MemoAfterItem[];
   /** Set on a note the Control Plane sent back for approval because one of the notes it waits for
    *  can no longer finish well. */
-  heldReason?: { after: string; reason: string; at?: string };
+  /** code and message: the Agent's error when it refused to create the run (reason create_refused). */
+  heldReason?: { after: string; reason: string; at?: string; code?: string; message?: string };
   /** A note its run handed back (ADR 0137, addendum 2026-11-19, part B): when it may run again,
    *  how many times it was handed back since it was last approved or returned, and those hand-backs
    *  with the sessions' reasons (the Console's list only). */
@@ -233,6 +234,9 @@ export interface MemoQueue {
   noTidyAt: string;
   enabled: boolean;
   generation: number;
+  /** Names the settings as they are now: a save sends back the one its form was opened on. "" from
+   *  a Control Plane that does not send it. */
+  revision: string;
   createdAt: string;
   updatedAt: string;
   /** Why notes are waiting and nothing starts now (read-only, the list only). Absent when a run
@@ -309,6 +313,10 @@ export type MemoQueueInput = Pick<
   | "maxFiresPerDay"
   | "enabled"
 >;
+
+/** MemoQueueInput with the revision of the settings the form was opened on, "" when the category
+ *  had none. The Control Plane answers 409 memo_queue_settings_stale when it is not the current one. */
+export type MemoQueuePutBody = MemoQueueInput & { revision: string };
 
 /** GET /api/memo-queues. tenantEnabled false: the tenant's administrator has not allowed new queues. */
 export interface MemoQueuesWire {
@@ -410,6 +418,11 @@ export interface MemoDelivery {
   returnBlocked: { id: string; by: string }[];
   /** When a person returned the run's notes to the queue; "" for never. */
   returnedAt: string;
+  /** The Agent's error for a create it refused because of the run's agent, model or route: the run
+   *  closed as not_sent. heldIds: the notes refused the same way before, which went back for
+   *  approval (held: all of them); the others went back to wait for one retry. Null for any other
+   *  run. */
+  refusal: { status: number; code: string; message: string; held: boolean; heldIds: string[] } | null;
 }
 
 // Body sent to POST /api/memo-categories.

@@ -7,13 +7,20 @@ import { matchesSearchText, type SearchTerm } from "../../lib/searchQuery.ts";
 import { knownRole, sameWorkItem } from "../sessions/sessionLinks.ts";
 import type { Session, SessionWorkLink, SessionWorkLinkRole } from "../../types/session.ts";
 import type { ApiError } from "../../core/api/client.ts";
+import type { Repo } from "../repos/store.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { normalizeHex } from "./labelColor.ts";
-import { workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, forgeRepoPage, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 
 /** How each provider is written for a person. */
-export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira" };
+export const PROVIDER_NAMES: Record<string, string> = {
+  github: "GitHub",
+  bitbucket: "Bitbucket",
+  jira: "Jira",
+  gitlab: "GitLab",
+  gitea: "Gitea / Forgejo",
+};
 
 export interface WorkItem {
   id: string;
@@ -21,7 +28,8 @@ export interface WorkItem {
   provider: string;
   /** "issue" | "pr" */
   kind: string;
-  /** "owner/name#45" (GitHub) or "PROJ-123" (Jira, P1). */
+  /** "owner/name#45" (GitHub, Bitbucket), "PROJ-123" (Jira), or a forge's with its host:
+   * "host/path#45", "host/path!45" for a GitLab merge request. */
   key: string;
   title: string;
   /** Normalised across providers: open / in_progress / in_review / done / other. */
@@ -32,7 +40,8 @@ export interface WorkItem {
   /** Label name → the tracker's colour as "rrggbb". Only GitHub has them; a label missing here
    * is drawn in a colour derived from its name. */
   labelColors: Record<string, string>;
-  /** "owner/name" when the provider has one — seeds the launch target. */
+  /** "owner/name" when the provider has one — seeds the launch target. A forge's carries its host
+   * and is never matched against folder names (launchRepoFor). */
   repo: string;
   updatedAt: string;
   /** Comment count from the provider's list response (GitHub, Bitbucket). null = unknown: Jira, an
@@ -75,6 +84,19 @@ export interface WorkItemQuery {
   matchTotal: number;
 }
 
+/** How saving a query came out. "unknown": it may be saved all the same, so sending it again can
+ * save it twice; the list says which. */
+export type QuerySaveOutcome = { outcome: "saved"; id: string } | { outcome: "refused" | "unknown"; error?: ApiError | string };
+
+/** Reads the answer to a new query. Something between the browser and the Control Plane can answer
+ * in its place after the query was saved, with any JSON, so success is a 2xx with the saved row and
+ * a refusal is a 4xx; anything else is unknown (commentOutcome reads a comment's the same way). */
+export function querySaveOutcome(status: number, res: unknown): QuerySaveOutcome {
+  const { error, id, query } = (res ?? {}) as { error?: ApiError | string; id?: unknown; query?: unknown };
+  if (status >= 200 && status < 300 && !error && id && typeof id === "string" && typeof query === "string") return { outcome: "saved", id };
+  return { outcome: status >= 400 && status < 500 ? "refused" : "unknown", error };
+}
+
 export interface WorkItemSessionRef {
   id: string;
   provider: string;
@@ -87,6 +109,11 @@ export interface WorkItemSessionRef {
   role?: SessionWorkLinkRole;
   /** Last state seen when the item is a pull request (#3166). */
   state?: SessionWorkLink["state"];
+  /** The server of a GitLab or Gitea / Forgejo item (forgePageBase), from the link's page or the
+   * ledger row's. Absent when neither says. */
+  server?: string;
+  /** The item's page on a ledger row, for a GitLab or Gitea / Forgejo item only. */
+  itemUrl?: string;
 }
 
 export interface WorkItemPayload {
@@ -115,11 +142,17 @@ export function readWorkItems(res: unknown): { payload: WorkItemPayload | null; 
       items: (d.items as unknown[]).map(normalizeItem),
       // An older CP sends no matchTotal; "nothing left out" is what it used to mean.
       queries: (d.queries as WorkItemQuery[]).map((q) => ({ ...q, matchTotal: typeof q.matchTotal === "number" ? q.matchTotal : 0 })),
-      sessions: Array.isArray(d.sessions) ? (d.sessions as WorkItemSessionRef[]) : [],
+      sessions: Array.isArray(d.sessions) ? (d.sessions as WorkItemSessionRef[]).map(withServer) : [],
       fetchedAt: typeof d.fetchedAt === "string" ? d.fetchedAt : "",
       running: !!d.running,
     },
   };
+}
+
+/** A ledger row with the server its page names. */
+function withServer(s: WorkItemSessionRef): WorkItemSessionRef {
+  const server = typeof s?.itemUrl === "string" ? forgePageBase(s.provider, s.itemKey, s.itemUrl) : "";
+  return server ? { ...s, server } : s;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -188,7 +221,14 @@ function oneOf(v: unknown, known: readonly string[]): string {
 
 function readChecks(v: unknown): WorkItemChecks {
   const c = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
-  return { state: oneOf(c.state, CHECK_STATES), total: num(c.total), failed: num(c.failed), pending: num(c.pending) };
+  const awaiting = num(c.awaitingApproval);
+  return {
+    state: oneOf(c.state, CHECK_STATES),
+    total: num(c.total),
+    failed: num(c.failed),
+    pending: num(c.pending),
+    ...(awaiting > 0 ? { awaitingApproval: awaiting } : {}),
+  };
 }
 
 /** One reviewer's standing on a pull request. `state` is "approved", "changes_requested" or
@@ -205,6 +245,8 @@ export interface WorkItemChecks {
   total: number;
   failed: number;
   pending: number;
+  /** How many of `pending` are workflows held until a maintainer approves them (GitHub only). */
+  awaitingApproval?: number;
 }
 
 export const BITBUCKET_MERGE_BLOCKER_LABELS = {
@@ -266,12 +308,19 @@ export interface WorkItemDetail {
   mergeable: string;
   baseBranch: string;
   headBranch: string;
+  /** GitLab and Gitea / Forgejo: the ref the item's own repository keeps the head commit under, set
+   * only when the source branch is no branch of that repository (a fork's, a deleted one). */
+  headRef: string;
   additions: number;
   deletions: number;
   changedFiles: number;
   comments: number;
   reviews: WorkItemReview[];
   checks: WorkItemChecks;
+  /** A source of `checks` was not read in full, so it can be missing workflows or a failure. */
+  checksPartial?: true;
+  /** Set by `keepHeldChecks`: a partial re-read, so `checks` may be out of date. */
+  checksKept?: true;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
   headSha: string;
@@ -286,6 +335,9 @@ export interface WorkItemDetail {
    * classic token's `repo` scope). Absent or false — including every token that reports no
    * scopes — means no Merge button is drawn. */
   canMerge: boolean;
+  /** GitLab and Gitea / Forgejo only: the Agent's word that the connection's token holds the scope
+   * a comment needs. Absent or false (an unreadable scope, an older Agent) offers no comment. */
+  canComment: boolean;
   /** Bitbucket only: the pull request's own "close source branch" setting, the checkbox's start. */
   closeSourceBranch: boolean;
 }
@@ -320,6 +372,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       mergeable: str(d.mergeable) || "unknown",
       baseBranch: str(d.baseBranch),
       headBranch: str(d.headBranch),
+      headRef: str(d.headRef),
       additions: num(d.additions),
       deletions: num(d.deletions),
       changedFiles: num(d.changedFiles),
@@ -330,6 +383,8 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
             .filter((r) => r.name)
         : [],
       checks: readChecks(d.checks),
+      // `checksRead` false covers the read that got no check runs at all.
+      ...(d.checksPartial === true || d.checksRead === false ? { checksPartial: true as const } : {}),
       headSha: str(d.headSha),
       mergeableState: str(d.mergeableState),
       mergeBlockers: d.provider === "bitbucket" ? readBitbucketMergeBlockers(d.mergeBlockers) : [],
@@ -339,6 +394,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
       defaultMergeMethod: oneOf(d.defaultMergeMethod, MERGE_METHODS),
       // Only a literal true: a truthy string from a confused proxy must not draw a button.
       canMerge: d.canMerge === true,
+      canComment: d.canComment === true,
       closeSourceBranch: d.closeSourceBranch === true,
     },
   };
@@ -363,7 +419,24 @@ export function readMergeResult(res: unknown): MergeResult {
   return { ok: false, code, message };
 }
 
-/** GitHub's three methods, then Bitbucket Cloud's six strategies ("squash" is shared). */
+// The Agent's own 5xx answers that say nothing was merged (a lost merge is "merge_unknown").
+const REFUSED_5XX = ["provider_error", "store_failed"];
+
+/** The body of a GitLab or Gitea / Forgejo merge for readMergeResult, replaced by "merge_unknown"
+ * when something on the way answered instead of the Agent: the merge may have been made, and "could
+ * not merge" would invite a second one. */
+export function forgeMergeAnswer(status: number, res: unknown): unknown {
+  const { ok, code } = readMergeResult(res);
+  const accepted = ok || code === "merge_pending";
+  const known =
+    status >= 200 && status < 300
+      ? accepted
+      : !accepted && ((status >= 400 && status < 500) || (status >= 500 && REFUSED_5XX.includes(code)));
+  return known ? res : { error: { code: "merge_unknown", message: "" } };
+}
+
+/** GitHub's three methods, then Bitbucket Cloud's six strategies ("squash" is shared). GitLab and
+ * Gitea / Forgejo answer in the same words. */
 export const MERGE_METHODS: readonly string[] = [
   "merge", "squash", "rebase",
   "merge_commit", "fast_forward", "squash_fast_forward", "rebase_fast_forward", "rebase_merge",
@@ -372,6 +445,9 @@ export const MERGE_METHODS: readonly string[] = [
 /** `mergeable_state` values GitHub accepts a merge for, and that are also green: `unstable` (a
  * non-required check is failing) would be accepted too but is deliberately not offered. */
 const MERGEABLE_STATES = ["clean", "has_hooks"];
+
+/** The trackers whose pull / merge requests are merged from the panel: every one that has them. */
+export const MERGE_PROVIDERS: readonly string[] = ["github", "bitbucket", "gitlab", "gitea"];
 
 export interface MergeGate {
   /** Draw the Merge button at all. False for issues, a merged or closed pull request, a
@@ -390,6 +466,7 @@ export type MergeWhyKey =
   | "wi.merge_why_dirty"
   | "wi.merge_why_unstable"
   | "wi.merge_why_pending"
+  | "wi.merge_why_approval"
   | "wi.merge_why_unknown"
   | "wi.merge_why_other";
 
@@ -402,10 +479,10 @@ const MERGE_WHY: Record<string, MergeWhyKey> = {
 };
 
 /** Whether, and how, the detail modal offers Merge. Pure so the rule is tested on its own: the
- * button is a write against GitHub, and "when in doubt, do not draw it" is the whole policy. */
+ * button is a write against the tracker, and "when in doubt, do not draw it" is the whole policy. */
 export function mergeGate(d: WorkItemDetail | null): MergeGate {
   const none: MergeGate = { show: false, enabled: false, whyKey: "" };
-  if (!d || (d.provider !== "github" && d.provider !== "bitbucket") || d.kind !== "pr") return none;
+  if (!d || !MERGE_PROVIDERS.includes(d.provider) || d.kind !== "pr") return none;
   if (d.merged || d.state === "done") return none;
   if (!d.canMerge || !d.headSha || d.mergeMethods.length === 0) return none;
   if (d.draft) return { show: true, enabled: false, whyKey: "wi.merge_why_draft" };
@@ -420,7 +497,9 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
       d.checks.state === "failure"
         ? "wi.merge_why_unstable"
         : d.checks.state === "pending"
-          ? "wi.merge_why_pending"
+          ? d.checks.awaitingApproval
+            ? "wi.merge_why_approval"
+            : "wi.merge_why_pending"
           : "wi.merge_why_other";
     return { show: true, enabled: false, whyKey };
   }
@@ -431,11 +510,15 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
 /** Whether GitHub is still computing this pull request's mergeability, so the panel should read
  * it again by itself. GitHub answers `mergeable: null` / `mergeable_state: "unknown"` for a few
  * seconds after the base moves (another pull request merged into it) and only starts computing on
- * that read, so a panel that reads once stays on "cannot tell" until it is reopened. Never for
- * Bitbucket: it never answers, and polling it would only spend calls. */
+ * that read, so a panel that reads once stays on "cannot tell" until it is reopened. GitLab checks
+ * the same way and says so in its state alone (its `mergeable` stays unknown for other reasons).
+ * Never for Bitbucket and Gitea / Forgejo: the first never answers, the second does not tell checking
+ * from a conflict, and polling them would only spend calls. */
 export function mergePending(d: WorkItemDetail | null): boolean {
-  if (!d || d.provider !== "github" || d.kind !== "pr") return false;
+  if (!d || d.kind !== "pr") return false;
   if (d.merged || d.state === "done" || d.draft) return false;
+  if (d.provider === "gitlab") return d.mergeableState === "unknown";
+  if (d.provider !== "github") return false;
   return d.mergeable === "unknown" || d.mergeableState === "unknown";
 }
 
@@ -447,12 +530,26 @@ export const MERGE_RECHECK_DELAYS_MS: readonly number[] = [2000, 3000, 5000, 800
 /** Whether the head commit's checks are still running on an open pull request, so the panel
  * should read it again by itself: without that its "latest state" falls behind the watch bar
  * within a minute while CI runs. Never for a closed or merged pull request (its checks are
- * final) and never for an issue. Unlike `mergePending` this covers Bitbucket too: its pipelines
- * report a pending state that does change. */
+ * final) and never for an issue. Unlike `mergePending` this covers every provider: their pipelines
+ * and statuses report a pending state that does change. */
 export function checksPending(d: WorkItemDetail | null): boolean {
-  if (!d || d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket")) return false;
+  if (!d || d.kind !== "pr" || !MERGE_PROVIDERS.includes(d.provider)) return false;
   if (d.merged || d.state === "done") return false;
-  return d.checks.state === "pending";
+  // The count, not the state: the state is "failure" from the first red check while others still run.
+  return !!d.checksKept || d.checks.pending > 0;
+}
+
+/** What an automatic re-read puts on the panel. Workflows held for approval keep the panel
+ * re-reading, and a partial answer can be missing the very source that reported them or a
+ * failure: it would end the re-reads, or read as passed. So the CI line of the same head stays as
+ * it was until a whole answer, marked, and `checksPending` keeps the re-reads going. Only a red
+ * that the line did not have yet replaces it, being certain however little else answered. The two
+ * answers are never added up: their counts are from different moments. */
+export function keepHeldChecks(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
+  if (!prev || !next.checksPartial || !(prev.checks.awaitingApproval || prev.checksKept)) return next;
+  if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
+  const newRed = next.checks.failed > 0 && prev.checks.failed === 0;
+  return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
@@ -465,8 +562,10 @@ export interface WorkItemSearchResult {
   items: WorkItem[];
   /** Per-query failures, named on the rail the same way a refresh failure is. */
   errors: { queryId: string; message: string }[];
-  /** Queries whose provider cannot be narrowed by free text (Bitbucket). */
+  /** Queries that could not be narrowed by the typed text (narrowWorkItemQuery, control-plane). */
   skipped: string[];
+  /** How many queries were asked. At 0 an empty `items` says nothing about the tracker. */
+  searched: number;
 }
 
 /** Adopt one POST /api/work-items/search body (#1095). Rows go through `normalizeItem` like the
@@ -486,19 +585,25 @@ export function readWorkItemSearch(res: unknown): { result: WorkItemSearchResult
           }))
         : [],
       skipped: Array.isArray(d.skipped) ? d.skipped.filter((x): x is string => typeof x === "string") : [],
+      searched: typeof d.searched === "number" ? d.searched : 0,
     },
   };
 }
 
-/** Which rows get a live read: pull requests on the two providers that have one. A Jira key has
- * no pull request behind it, and an issue's cached row already says everything the panel shows.
+/** Which rows get a live read: pull requests on the providers that have them, and every GitLab or
+ * Gitea / Forgejo item. A Jira key has no pull request behind it, and a GitHub issue's cached row
+ * already says everything the panel shows; a forge issue's does not, because only a live read says
+ * which server answers for its host now and whether its token may comment.
  *
- * `reference` is a stand-in for an item that is not in the inbox (#1697, #1661): all three
- * providers answer a single-item read for it, and only GitHub needs the Agent to work out the kind
- * (a bare `#N` is an issue or a pull request; a Jira key is an issue, a Bitbucket number a PR). */
+ * `reference` is a stand-in for an item that is not in the inbox (#1697, #1661): every provider
+ * answers a single-item read for it, and only GitHub and Gitea need the Agent to work out the kind
+ * (a `#N` there is an issue or a pull request; a Jira key is an issue, a Bitbucket number a PR, and
+ * GitLab writes a merge request `!N`). */
 export function canReadLive(item: { kind: string; provider: string }, reference = false): boolean {
-  if (reference) return item.provider === "github" || item.provider === "bitbucket" || item.provider === "jira";
-  return item.kind === "pr" && (item.provider === "github" || item.provider === "bitbucket");
+  if (reference) {
+    return item.provider === "github" || item.provider === "bitbucket" || item.provider === "jira" || isForgeProvider(item.provider);
+  }
+  return isForgeProvider(item.provider) || (item.kind === "pr" && (item.provider === "github" || item.provider === "bitbucket"));
 }
 
 /** The state a live read reports, in words that keep "merged" apart from "closed" and "closed as
@@ -510,6 +615,8 @@ export function detailStateLabel(d: Pick<WorkItemDetail, "kind" | "state" | "mer
     if (d.draft) return t("wi.detail_merge_draft_short");
     return stateLabel(d.state);
   }
+  // Neither forge records why an issue closed.
+  if (d.state === "done" && isForgeProvider(d.provider)) return t("wi.state_closed");
   // Jira has no close reason, so "done" must not be dressed up as "completed".
   if (d.state === "done" && d.provider !== "jira") {
     return d.stateReason === "not_planned" ? t("wi.state_closed_not_planned") : t("wi.state_closed_completed");
@@ -567,6 +674,8 @@ export function stateBadge(
     if (st === "in_progress") return { tone: "blue", icon: "issues" };
     return { tone: "grey", icon: "issues" };
   }
+  // Neither forge records why an issue closed, so a closed one claims no "completed" purple.
+  if (st === "done" && isForgeProvider(provider)) return { tone: "grey", icon: "issue-closed" };
   if (st === "done") {
     // Only a live read carries the close reason; a cached row may be "not planned", so it is
     // neither purple nor the slash.
@@ -611,9 +720,21 @@ export function checksTone(checks: WorkItemChecks): "ok" | "warn" | "bad" | "mut
 /** The CI line with its counts: "failing" alone cannot say whether one job of forty is red.
  * "" when there is nothing to say. */
 export function checksText(c: WorkItemChecks): string {
+  const awaiting = c.awaitingApproval ?? 0;
+  if (awaiting > 0 && (c.state === "failure" || c.state === "pending")) {
+    // Held workflows are counted in `pending`, but nothing runs them until someone approves.
+    const vars = { failed: c.failed, total: c.total, awaiting, pending: c.pending - awaiting };
+    if (c.state === "failure") {
+      return t(vars.pending > 0 ? "wi.detail_checks_failed_approval_pending" : "wi.detail_checks_failed_approval", vars);
+    }
+    return t(vars.pending > 0 ? "wi.detail_checks_approval_pending" : "wi.detail_checks_approval", vars);
+  }
   switch (c.state) {
     case "failure":
-      return t("wi.detail_checks_failed", { failed: c.failed, total: c.total });
+      // A failure does not end the run: without the pending count the line reads as if CI had finished.
+      return c.pending > 0
+        ? t("wi.detail_checks_failed_running", { failed: c.failed, total: c.total, pending: c.pending })
+        : t("wi.detail_checks_failed", { failed: c.failed, total: c.total });
     case "pending":
       return t("wi.detail_checks_pending", { pending: c.pending, total: c.total });
     case "success":
@@ -648,9 +769,11 @@ export function sortWorkItems(items: WorkItem[]): WorkItem[] {
  * recently updated, then lowest queryId). The CP's `ORDER BY updated_at DESC, item_key` leaves
  * ties unordered, so without this the winning row — and with it the repoHint used as the launch
  * target — would change from fetch to fetch. Rows with an empty key are never merged: better to
- * show something twice than to drop what may not be the same item. */
+ * show something twice than to drop what may not be the same item. A GitLab or Gitea / Forgejo key
+ * names its server by host only, so there the server is part of the identifier: a row left by the
+ * host's previous connection must not hide the current server's item. */
 export function dedupeWorkItems(items: WorkItem[]): WorkItem[] {
-  const idOf = (it: WorkItem) => `${it.provider}\u0000${it.key}`;
+  const idOf = (it: WorkItem) => [it.provider, workItemKeyId(it.provider, it.key), forgePageBase(it.provider, it.key, it.url)].join("\u0000");
   const rank = (s: string) => (s === "done" ? 1 : 0);
   const best = new Map<string, number>();
   items.forEach((it, i) => {
@@ -807,10 +930,11 @@ export function stateLabel(state: string): string {
   }
 }
 
-/** "owner/name#45" → "#45"; a Jira key is already short and stays as-is. Rows are one
- * line, so the repo is shown once per group rather than on every key. */
+/** "owner/name#45" → "#45", a GitLab merge request's "host/path!45" → "!45"; a Jira key is already
+ * short and stays as-is. Rows are one line, so the repo is shown once per group rather than on every
+ * key. */
 export function shortKey(key: string): string {
-  const i = key.indexOf("#");
+  const i = Math.max(key.lastIndexOf("#"), key.lastIndexOf("!"));
   return i > 0 ? key.slice(i) : key;
 }
 
@@ -842,7 +966,7 @@ export function titleSlug(title: string, max = 32): string {
 /** The default branch template when the Agent has no branch-name resolver; the resolver's own
  * default is {prefix}{ref}-{slug} (ADR 0103 decision 6). `{key}` is the item key with the
  * owner/name prefix dropped (the working copy already says which repo it is) and "#" turned into
- * "issue-" — "#" cannot appear in a git ref. The key keeps the case it was written in:
+ * "issue-", a GitLab merge request's "!" into "mr-" — "#" cannot appear in a git ref. The key keeps the case it was written in:
  * G3-1234 is how the ticket, the commit message and the PR title all spell it, so
  * lower-casing it to g3-1234 only made the branch the odd one out. `{slug}` is the ASCII
  * slug of the title and is available, but NOT in the default: the key already identifies
@@ -859,12 +983,22 @@ export const DEFAULT_BRANCH_TEMPLATE = "feature/{key}";
  * an empty `{slug}` (every Japanese title) must not leave a trailing separator behind —
  * "feature/issue-45-" is not a name anyone typed on purpose. */
 export function branchForItem(item: { key: string; title: string }, template?: string): string {
-  const key = shortKey(item.key).replace(/^#/, "issue-").replace(/[^A-Za-z0-9._-]+/g, "-");
+  const key = shortKey(item.key).replace(/^#/, "issue-").replace(/^!/, "mr-").replace(/[^A-Za-z0-9._-]+/g, "-");
   const slug = titleSlug(item.title);
   const raw = (template && template.trim() ? template.trim() : DEFAULT_BRANCH_TEMPLATE)
     .replace(/\{key\}/g, key)
     .replace(/\{slug\}/g, slug);
   return sanitizeBranch(raw) || `feature/${key}`;
+}
+
+/** The new branch a review starts on when the source branch is in another repository: named for the
+ * request, since the source's own name ("main", often) is a local branch here already. `taken` are
+ * branches a working copy has: nothing says one of that name is this request's. */
+export function reviewBranchForItem(item: { provider: string; key: string }, taken: (string | undefined)[] = []): string {
+  const name = (item.provider === "gitlab" ? "mr-" : "pr-") + shortKey(item.key).slice(1);
+  let free = name;
+  for (let n = 2; taken.includes(free); n++) free = `${name}-${n}`;
+  return free;
 }
 
 /** Trim a rendered template into something git accepts. Kept separate so the settings
@@ -893,9 +1027,11 @@ export function sanitizeBranch(raw: string): string {
  * then propose a plan" — the work here is reading someone else's diff, not writing one.
  * `reviewBranch` is the PR's head branch, named only when the launch actually resolved to
  * it (the caller already checked it out for this working copy, docs/log/80 §80.24), so the
- * prompt never claims a checkout that did not happen. */
-export function promptForItem(item: WorkItem, body?: string, reviewBranch?: string): string {
+ * prompt never claims a checkout that did not happen. `headRef` is the same for a source branch
+ * in another repository: the new branch starts at that ref. */
+export function promptForItem(item: WorkItem, body?: string, reviewBranch?: string, headRef?: string): string {
   const isPR = item.kind === "pr";
+  const mr = item.provider === "gitlab";
   const lines = [
     // A ticket opened from a link in the mirror may have no cached title (#1659).
     item.title ? t("wi.prompt_target", { key: item.key, title: item.title }) : t("wi.prompt_target_key", { key: item.key }),
@@ -904,8 +1040,9 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
     readLine(item),
   ];
   if (isPR) {
-    if (reviewBranch) lines.push(t("wi.prompt_review_branch", { branch: reviewBranch }));
-    lines.push(t("wi.prompt_review"));
+    if (headRef) lines.push(t("wi.prompt_review_head", { ref: headRef }));
+    else if (reviewBranch) lines.push(t("wi.prompt_review_branch", { branch: reviewBranch }));
+    lines.push(t(mr ? "wi.prompt_review_mr" : "wi.prompt_review"));
   } else {
     lines.push(t("wi.prompt_investigate"));
   }
@@ -913,6 +1050,18 @@ export function promptForItem(item: WorkItem, body?: string, reviewBranch?: stri
     lines.push("", t("wi.prompt_body_notice"), "", ...body.trim().split("\n").map((l) => `> ${l}`));
   }
   return lines.join("\n");
+}
+
+/** glab's flag for the item's own project, with a space before it; "" when its page is not known. */
+function gitlabRepoFlag(item: WorkItem): string {
+  const project = forgeRepoPage(item.provider, item.key, item.url);
+  return project ? ` -R ${shellArg(project)}` : "";
+}
+
+/** text as one word of a shell command. A server's base path may hold characters a shell acts on
+ * ("&", "(", "'"), and an IPv6 host's brackets are a pattern to it. */
+export function shellArg(text: string): string {
+  return /^[\w./:@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, String.raw`'\''`)}'`;
 }
 
 // How to read the body differs per provider, so each line names a different tool. af never
@@ -927,6 +1076,14 @@ function readLine(item: WorkItem): string {
     case "bitbucket":
       // `bkt` ships in the Workspace image, so Bitbucket names a CLI the way GitHub and Jira do.
       return t("wi.prompt_read_bitbucket", { id: shortKey(item.key).replace("#", "") });
+    case "gitlab":
+      // -R, because glab prefers a remote named upstream or gitlab to origin, and the number of
+      // another project is another item.
+      return t(item.kind === "pr" ? "wi.prompt_read_gitlab_mr" : "wi.prompt_read_gitlab", { id: shortKey(item.key).slice(1), repo: gitlabRepoFlag(item) });
+    case "gitea":
+      // --remote, because tea prefers a remote named upstream to origin, and the working copy was
+      // matched by its origin.
+      return t(item.kind === "pr" ? "wi.prompt_read_gitea_pr" : "wi.prompt_read_gitea", { id: shortKey(item.key).slice(1) });
     default:
       // An unknown provider has no CLI to name, so the URL is all this can point at
       // (docs/log/80 §80.19.5). The point is not to name a tool that is absent.
@@ -952,6 +1109,9 @@ export function workItemLaunchBranch(o: { useExisting?: boolean; base: string; n
  * would always be refused once pressed (#2709). */
 export function canComment(item: WorkItem): boolean {
   if (item.provider === "bitbucket") return item.canComment === true;
+  // Only a live read says whether a forge's token may comment (WorkItemDetail.canComment); the row
+  // never does.
+  if (isForgeProvider(item.provider)) return false;
   return true;
 }
 
@@ -1008,9 +1168,25 @@ export function resolveLaunchRepo(
   return { repo: "", source: "" };
 }
 
+/** resolveLaunchRepo over the working copies an item may be started in: a GitLab or Gitea / Forgejo
+ * item's own (reposOfForgeItem), any other item's all of them. Matched by folder name alone, a forge
+ * item would open on a repository of the same name on another server. Its only clone is
+ * pre-selected whatever its folder is called; of several, the member picks. */
+export function launchRepoFor(
+  item: WorkItem,
+  hints: Parameters<typeof resolveLaunchRepo>[1],
+  repos: Pick<Repo, "name" | "worktree" | "forge">[],
+): { repo: string; source: LaunchRepoSource } {
+  const forge = isForgeProvider(item.provider);
+  const own = forge ? reposOfForgeItem(item, repos) : repos;
+  const hit = resolveLaunchRepo(item, hints, own.map((x) => x.name));
+  const bases = own.filter((x) => !x.worktree);
+  return forge && !hit.repo && bases.length === 1 ? { repo: bases[0].name, source: "item" } : hit;
+}
+
 /** Ledger lookup: the sessions already started for an item key. */
 export function sessionsForItem(sessions: WorkItemSessionRef[], key: string): WorkItemSessionRef[] {
-  return sessions.filter((s) => s.itemKey === key);
+  return sessions.filter((s) => s.itemKey === key || (isForgeProvider(s.provider) && workItemKeyId(s.provider, s.itemKey) === workItemKeyId(s.provider, key)));
 }
 
 /** The ledger's sessions for an item, then the sessions on the live list linked to it (#3134):
@@ -1023,11 +1199,17 @@ export function sessionsOnItem(
   provider: string,
   key: string,
 ): WorkItemSessionRef[] {
-  const out = sessionsForItem(ledger, key);
+  // A row from before the ledger kept the item's page takes the server its session's own link names.
+  const linkOf = (s: (typeof sessions)[number]) => (s.links || []).find((l) => sameWorkItem(l, provider, key));
+  const out = sessionsForItem(ledger, key).map((r) => {
+    const link = r.server || !isForgeProvider(provider) ? undefined : sessions.filter((s) => s.name === r.sessionName).map(linkOf)[0];
+    const server = link ? forgePageBase(provider, link.key, link.url || "") : "";
+    return server ? { ...r, server } : r;
+  });
   const named = new Set(out.map((r) => r.sessionName));
   for (const s of sessions) {
     if (named.has(s.name)) continue;
-    const link = (s.links || []).find((l) => sameWorkItem(l, provider, key));
+    const link = linkOf(s);
     if (!link) continue;
     named.add(s.name);
     out.push({
@@ -1040,9 +1222,28 @@ export function sessionsOnItem(
       createdAt: link.at || s.createdAt || "",
       role: knownRole(link.role) ?? undefined,
       state: link.state,
+      // Read with the link's own key: its repository can be spelled in another case than this one.
+      server: forgePageBase(provider, link.key, link.url || ""),
     });
   }
   return out;
+}
+
+/** The sessions whose work may be reported on an item: the started ones, and for a GitLab or
+ * Gitea / Forgejo item only those linked to it on the server it was read from. Its key names the
+ * host alone, so a link made under the host's previous connection carries the same key for another
+ * server's item, and that session's branch and files must not go out to this one. */
+export function reportSessions(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
+  if (!isForgeProvider(item.provider)) return started;
+  const base = forgePageBase(item.provider, item.key, item.url);
+  return base ? started.filter((s) => s.server === base) : [];
+}
+
+/** `started` without the sessions whose link names another server than the item's page: theirs is
+ * another item of the same key, and removing the link from this one would remove it there. */
+export function startedOnServer(started: WorkItemSessionRef[], item: Pick<WorkItem, "provider" | "key" | "url">): WorkItemSessionRef[] {
+  const base = forgePageBase(item.provider, item.key, item.url);
+  return base ? started.filter((s) => !s.server || s.server === base) : started;
 }
 
 /** The roles a person can give a link (#6060). `started` is a launch's record and `created` the

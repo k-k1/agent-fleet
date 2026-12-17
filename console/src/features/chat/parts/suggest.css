@@ -30,7 +30,7 @@
   align-items: center;
   gap: 4px;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--fg);
   background: var(--bg);
@@ -62,7 +62,7 @@
   background: color-mix(in srgb, var(--accent) 22%, var(--bg));
 }
 .chat-suggest-pin {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--accent);
 }
 /* v2: the sparkle trigger button, which fetches LLM suggestions on demand. */

@@ -1,6 +1,7 @@
 package branchpr
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,11 +59,12 @@ type ForgeSite struct {
 // answers read under another base URL.
 func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 	c := &Cache{
-		Async:   func(f func()) { go f() },
-		entries: map[Key]*entry{},
-		batch:   batchSize,
-		openTTL: forgeOpenTTL,
-		Label:   host,
+		Async:     func(f func()) { go f() },
+		entries:   map[Key]*entry{},
+		batch:     batchSize,
+		openTTL:   forgeOpenTTL,
+		Label:     host,
+		keepFront: coinFlip,
 	}
 	// The cache's token is only a "connected" marker here: the credential stays inside
 	// ForgeSite.Authorize.
@@ -72,18 +75,24 @@ func NewForge(host string, site func() (ForgeSite, error)) *Cache {
 		}
 		return s.Kind, nil
 	}
-	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}}
+	f := &forge{site: site, unmergeable: map[string]unmergeableSeen{}, statusesFirst: map[string]bool{},
+		keepFront: func() bool { return c.keepFront() }}
 	c.fetch = f.fetch
 	return c
 }
 
 type forge struct {
-	site func() (ForgeSite, error)
+	site  func() (ForgeSite, error)
+	sites waited[ForgeSite]
 
 	mu sync.Mutex
 	// unmergeable is the first read of each Gitea PR, "repo#N", that said it cannot merge: the
 	// head and merge base it said it for, and when. See giteaConflict.
 	unmergeable map[string]unmergeableSeen
+	// statusesFirst names the Gitea PRs, "repo#N", whose statuses are read before their reviews.
+	// See giteaFollowUps.
+	statusesFirst map[string]bool
+	keepFront     func() bool // Cache.keepFront
 }
 
 type unmergeableSeen struct {
@@ -91,15 +100,16 @@ type unmergeableSeen struct {
 	sig string
 }
 
-func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
-	s, err := f.site()
+func (f *forge) fetch(ctx context.Context, _ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
+	// The connection is read from the credential store, so this wait ends with ctx too.
+	s, err := f.sites.await(ctx, f.site)
 	if err != nil {
 		return nil, nil, failBackoff, err
 	}
 	if s.Kind == "" {
 		return nil, nil, failBackoff, errNotConnected
 	}
-	r := &forgeRun{f: f, s: s, out: map[Key]*PR{}, done: map[Key]bool{}, failed: map[Key]bool{}}
+	r := &forgeRun{ctx: ctx, f: f, s: s, out: map[Key]*PR{}, done: map[Key]bool{}, failed: map[Key]bool{}, cut: map[Key]bool{}}
 	byRepo := map[string][]Key{}
 	var repos []string
 	for _, k := range keys {
@@ -117,8 +127,11 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 		if r.held != nil {
 			// The host held off a call (rate limit, rejected token): the keys answered before it
 			// are kept, the rest are asked again once the hold is over.
-			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done, failed: r.failed}
+			return r.out, nil, r.wait, &partialHold{err: r.held, done: r.done, failed: r.failed, cut: r.cut, stuck: r.stuck, keep: r.keepOrder}
 		}
+	}
+	if ctx.Value(byRefresh{}) != nil {
+		r.keepOrder(nil) // nothing held: the PRs read here were read whole, so their order starts over
 	}
 	return r.out, r.failed, 0, nil
 }
@@ -126,7 +139,9 @@ func (f *forge) fetch(_ string, keys []Key) (map[Key]*PR, map[Key]bool, time.Dur
 // forgeRun is one refresh of one host. The first answer that holds the host off stops every call
 // after it, the follow-up reads (jobs, statuses, reviews) included.
 type forgeRun struct {
-	f *forge
+	// ctx is the fetch call's: a run lives no longer than that call.
+	ctx context.Context
+	f   *forge
 	// pageLen is Gitea's page length for forgePageLen asked, read in this run (0: not read yet,
 	// -1: unknown).
 	pageLen int
@@ -136,6 +151,21 @@ type forgeRun struct {
 	out     map[Key]*PR
 	done    map[Key]bool
 	failed  map[Key]bool
+	lost    int // the calls a hold refused, the one that set it included
+	// cut names the answered keys whose follow-up reads lost a call to the hold.
+	cut map[Key]bool
+	// order is this run's changes to forge.statusesFirst, applied by keepOrder for a refresh only:
+	// a watch's read runs beside it, and must not undo what the refresh learned.
+	order map[string]bool
+	// holders names the keys answered with each PR of order ("repo#N"): keepOrder needs one of them
+	// to be among keepOrder's kept keys.
+	holders map[string][]Key
+	// reads counts the bodies this run read (gtPull.seq).
+	reads int
+	// stuck names the branch keys whose list read was sent and cut by the hold, whether its first
+	// page or a later one: the list does not fit the window, and without a place of its own it would
+	// head every refresh and starve the keys behind it. A list the hold refused unsent is not.
+	stuck map[Key]bool
 }
 
 func (r *forgeRun) answer(k Key, pr *PR) {
@@ -151,10 +181,12 @@ var errForgeHeld = errors.New("held off after an earlier answer")
 // any other error is about this one call, or the host's hold (r.held).
 func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 	if r.held != nil {
+		r.lost++
 		return nil, nil, errForgeHeld
 	}
-	body, h, wait, err := forgeGet(r.s, path)
+	body, h, wait, err := forgeGet(r.ctx, r.s, path)
 	if err != nil && wait > 0 {
+		r.lost++
 		r.held, r.wait = err, wait
 	}
 	return body, h, err
@@ -162,8 +194,8 @@ func (r *forgeRun) get(path string) ([]byte, http.Header, error) {
 
 // forgeGet performs one GET of path under the API base. A non-zero wait comes with an error that
 // holds this host off (a rejected token, the rate limit).
-func forgeGet(s ForgeSite, path string) ([]byte, http.Header, time.Duration, error) {
-	req, err := http.NewRequest("GET", s.APIBase+path, nil)
+func forgeGet(ctx context.Context, s ForgeSite, path string) ([]byte, http.Header, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", s.APIBase+path, nil)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -287,6 +319,9 @@ func (r *forgeRun) gitlabFetch(repo string, keys []Key) {
 			// reads still shows it. Without the MR itself, the key is asked again after the hold.
 			if err == nil && mr != nil {
 				r.answer(k, pr)
+				// The MR itself was read, so the hold fell on its follow-ups; only an open one has
+				// any.
+				r.cut[k] = pr.State == "open"
 			}
 			return
 		case err != nil:
@@ -491,7 +526,13 @@ func (r *forgeRun) gitlabChecks(repo string, pipeline int64, status string) roll
 	c := foldChecks(all, more, broke)
 	c.digest = digestOf(append(c.parts, "pipeline|"+strconv.FormatInt(pipeline, 10)+"|"+status))
 	c.state, c.pending = state, state == "pending" || (state == "failure" && c.pending)
-	if state != "failure" {
+	switch {
+	case state == "pending" && len(c.failing) > 0:
+		// A job that blocks the pipeline already failed while others run: the pipeline fails
+		// unless that job is retried, so it reads as failing early, as GitHub's rollup does. A
+		// watch tells pr.checks.failing from it; the final verdict is still the pipeline's.
+		c.state = "failure"
+	case state != "failure":
 		c.failing = nil
 	}
 	if state == "" {
@@ -525,10 +566,14 @@ type gtPull struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
-	// single: read by its own GET, which (on Gitea's delayed merge check) also starts the check.
+	// single: the merge check is known to have started for these commits: this body was read by its
+	// own GET, which (on Gitea's delayed merge check) starts it, or one was for the same commits.
 	single bool
 	// unreadable: that GET failed, so a false Mergeable from the list says nothing.
 	unreadable bool
+	// seq is which body read of the run this came from (forgeRun.reads): of two bodies of one PR the
+	// higher one is the later read.
+	seq int
 }
 
 // draft reports a draft PR: Gitea's own field, or before it existed the default WIP prefixes
@@ -565,6 +610,38 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 	for _, k := range keys {
 		if k.Number <= 0 {
 			branches = append(branches, k)
+		}
+	}
+	// The bodies of the PRs asked by number and the one list that answers every branch are read in
+	// the refresh order (keys is sorted by it), the list at the place of the first branch. Reading
+	// all the bodies first would leave a window no larger than their number without a call for the
+	// list, and the branches, whatever turn they had, would never be reached.
+	listed := false
+	for _, k := range keys {
+		if k.Number <= 0 {
+			if listed {
+				continue
+			}
+			listed = true
+			sent := r.held == nil // else every call of the list is refused unsent
+			found, err := r.giteaBranchPulls(repo, branches)
+			for _, b := range branches {
+				switch p := found[b]; {
+				case p != nil:
+					pulls[b] = p
+				case cut(err):
+					if sent {
+						if r.stuck == nil {
+							r.stuck = map[Key]bool{}
+						}
+						r.stuck[b] = true
+					}
+				case err != nil:
+					r.failed[b] = true
+				default:
+					r.answer(b, nil)
+				}
+			}
 			continue
 		}
 		p, err := r.giteaPull(repo, k.Number)
@@ -580,31 +657,42 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 			pulls[k] = p
 		}
 	}
-	if len(branches) > 0 {
-		found, err := r.giteaBranchPulls(repo, branches)
-		for _, k := range branches {
-			switch p := found[k]; {
-			case p != nil:
-				pulls[k] = p
-			case cut(err):
-			case err != nil:
-				r.failed[k] = true
-			default:
-				r.answer(k, nil)
-			}
-		}
-	}
 	// One answer per PR, however many keys name it: a second build would cost its calls again
 	// and read the same PR's merge state twice in one refresh. Once the host is held, the calls
 	// below fail at once and the PRs are answered with those reads as unread.
 	built := map[int]*PR{}
+	short := map[int]bool{}
+	// Of several bodies of one PR (by number and by its branch) the later read is the one that
+	// answers: the list may have been read before the PR's own GET, which is then the newer state.
+	latest, own := map[int]*gtPull{}, map[int]*gtPull{}
 	for _, k := range keys {
 		p := pulls[k]
 		if p == nil {
 			continue
 		}
+		if latest[p.Number] == nil || p.seq > latest[p.Number].seq {
+			latest[p.Number] = p
+		}
+		if p.single {
+			own[p.Number] = p
+		}
+	}
+	for n, p := range latest {
+		// A GET of its own for the same commits has started the merge check already, and its true
+		// stands over the list's false, which may only mean a check not yet run.
+		if o := own[n]; !p.single && o != nil && o.sig() == p.sig() {
+			p.single, p.Mergeable = true, p.Mergeable || o.Mergeable
+		}
+	}
+	for _, k := range keys {
+		p := pulls[k]
+		if p == nil {
+			continue
+		}
+		p = latest[p.Number]
 		pr, ok := built[p.Number]
 		if !ok {
+			lost := r.lost
 			if p.mergeUnsure() && !p.single {
 				// The list's false may be a check not yet run; the PR's own GET starts it.
 				if a, err := r.giteaPull(repo, p.Number); err == nil && a != nil {
@@ -616,10 +704,20 @@ func (r *forgeRun) giteaFetch(repo string, keys []Key) {
 			}
 			pr = r.giteaPR(repo, p)
 			built[p.Number] = pr
+			short[p.Number] = r.lost > lost
 		}
 		r.answer(k, pr)
+		r.cut[k] = short[p.Number]
+		if r.holders == nil {
+			r.holders = map[string][]Key{}
+		}
+		id := repo + "#" + strconv.Itoa(p.Number)
+		r.holders[id] = append(r.holders[id], k)
 	}
 }
+
+// sig names the commits a PR's merge state was computed for: its head, target tip and merge base.
+func (p *gtPull) sig() string { return p.Head.SHA + "|" + p.Base.SHA + "|" + p.MergeBase }
 
 // mergeUnsure: an open, ready PR that says it cannot merge.
 func (p *gtPull) mergeUnsure() bool {
@@ -639,6 +737,8 @@ func (r *forgeRun) giteaPull(repo string, n int) (*gtPull, error) {
 		return nil, nil
 	}
 	p.single = true
+	r.reads++
+	p.seq = r.reads
 	return &p, nil
 }
 
@@ -666,6 +766,7 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 		if json.Unmarshal(body, &ps) != nil {
 			return found, errors.New("gitea answer does not read")
 		}
+		r.reads++
 		seen += len(ps)
 		for i := range ps {
 			p := &ps[i]
@@ -673,6 +774,7 @@ func (r *forgeRun) giteaBranchPulls(repo string, keys []Key) (map[Key]*gtPull, e
 			if _, done := found[k]; !ok || done || p.Number <= 0 || p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, repo) {
 				continue
 			}
+			p.seq = r.reads
 			found[k] = p
 		}
 		if len(ps) == 0 || !forgeMore(h, seen) {
@@ -696,7 +798,7 @@ var giteaConfirmAfter = 30 * time.Second
 // Anything else, a draft included, forgets the first read.
 func (f *forge) giteaConflict(repo string, p *gtPull, now time.Time) bool {
 	key := repo + "#" + strconv.Itoa(p.Number)
-	sig := p.Head.SHA + "|" + p.Base.SHA + "|" + p.MergeBase
+	sig := p.sig()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p.Mergeable || p.State != "open" || p.draft() {
@@ -751,13 +853,72 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 	default:
 		pr.Mergeable = "UNKNOWN"
 	}
-	pr.ReviewDecision, pr.ChangesRequested = r.giteaReviews(repo, p.Number)
-	if isHex(p.Head.SHA) {
-		c := r.giteaChecks(repo, p.Head.SHA)
-		pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
-		pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
-	}
+	r.giteaFollowUps(repo, p, pr)
 	return pr
+}
+
+// giteaFollowUps reads an open PR's reviews and statuses. A limit may leave room for only one of
+// the two however early the PR is read, so a refresh that a hold cuts sets which goes first next
+// time: the other one, once the first was read whole. When the first was itself refused, neither
+// is read and Cache.keepFront picks: a limit on one of them alone would otherwise hide the other.
+func (r *forgeRun) giteaFollowUps(repo string, p *gtPull, pr *PR) {
+	reviews := func() {
+		pr.ReviewDecision, pr.ChangesRequested, pr.ReviewUnread = r.giteaReviews(repo, p.Number)
+	}
+	statuses := func() {
+		if isHex(p.Head.SHA) {
+			c := r.giteaChecks(repo, p.Head.SHA)
+			pr.Checks, pr.FailingChecks, pr.ChecksPending, pr.ChecksDigest = c.state, c.failing, c.pending, c.digest
+			pr.ChecksCount, pr.ChecksCount.ReadFailed = c.count, c.readFailed
+		}
+	}
+	id := repo + "#" + strconv.Itoa(p.Number)
+	r.f.mu.Lock()
+	swapped := r.f.statusesFirst[id]
+	r.f.mu.Unlock()
+	first, second := reviews, statuses
+	if swapped {
+		first, second = statuses, reviews
+	}
+	held, lost := r.held != nil, r.lost
+	first()
+	firstCut := r.lost > lost
+	second()
+	next := !swapped
+	switch {
+	case held:
+		// First: the window never reached this PR. Whether the first read went out says nothing then
+		// (statuses of a body with no head SHA send nothing), and the refused second one is no read.
+		return
+	case r.lost == lost:
+		next = false // read whole
+	case !firstCut:
+	case r.f.keepFront():
+		next = swapped
+	}
+	if r.order == nil {
+		r.order = map[string]bool{}
+	}
+	r.order[id] = next
+}
+
+// keepOrder applies the run's follow-up order changes. kept names the keys answered with a PR
+// snapshot of this run that some cache entry still holds, the key's own or a sibling's: a PR none of
+// its keys is among was read again by a newer call while this one ran, and what this run learned
+// about its reads no longer holds. nil applies every change.
+func (r *forgeRun) keepOrder(kept map[Key]bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for id, swapped := range r.order {
+		if kept != nil && !slices.ContainsFunc(r.holders[id], func(k Key) bool { return kept[k] }) {
+			continue
+		}
+		if swapped {
+			r.f.statusesFirst[id] = true
+		} else {
+			delete(r.f.statusesFirst, id)
+		}
+	}
 }
 
 // giteaReviews is the review decision from each reviewer's latest standing review, over every page.
@@ -769,7 +930,7 @@ func (r *forgeRun) giteaPR(repo string, p *gtPull) *PR {
 // page may come back short or empty with more after it: pages are read until they cover the
 // total at the server's page length (giteaPageLen). When that length cannot be read, the longest
 // page seen (1 while none had any) stands in for it.
-func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
+func (r *forgeRun) giteaReviews(repo string, n int) (decision string, changes, unread bool) {
 	type review struct {
 		ID        int64  `json:"id"`
 		State     string `json:"state"`
@@ -784,11 +945,11 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	for page := 1; ; page++ {
 		body, h, err := r.get(giteaRepo(repo) + "/pulls/" + strconv.Itoa(n) + "/reviews?limit=" + strconv.Itoa(forgePageLen) + "&page=" + strconv.Itoa(page))
 		if err != nil {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 		var pageRs []review
 		if json.Unmarshal(body, &pageRs) != nil {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 		rs = append(rs, pageRs...)
 		longest = max(longest, len(pageRs))
@@ -806,7 +967,7 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 			break
 		}
 		if page >= forgeStatusPages {
-			return "REVIEW_REQUIRED", false
+			return "REVIEW_REQUIRED", false, true
 		}
 	}
 	sort.SliceStable(rs, func(i, j int) bool { return rs[i].ID < rs[j].ID })
@@ -826,14 +987,14 @@ func (r *forgeRun) giteaReviews(repo string, n int) (string, bool) {
 	approved := false
 	for _, st := range latest {
 		if st == "REQUEST_CHANGES" {
-			return "CHANGES_REQUESTED", true
+			return "CHANGES_REQUESTED", true, false
 		}
 		approved = true
 	}
 	if approved {
-		return "APPROVED", false
+		return "APPROVED", false, false
 	}
-	return "REVIEW_REQUIRED", false
+	return "REVIEW_REQUIRED", false, false
 }
 
 // giteaPageLen is the length of a page asked for forgePageLen items: the server answers at most
@@ -990,6 +1151,15 @@ type partialHold struct {
 	err    error
 	done   map[Key]bool
 	failed map[Key]bool // tried and not answered, as fetch's failed map: each waits its own backoff
+	cut    map[Key]bool // of done: a follow-up read was lost to the hold
+	// stuck names keys neither done nor failed whose own read was sent and cut by the hold, at its
+	// first call or a later one: the cache treats each as it treats a cut key (it keeps the front or
+	// yields, or keeps a place behind the keys the hold never reached).
+	stuck map[Key]bool
+	// keep is called once the answers are stored, with the keys of done whose PR snapshot from this
+	// call some entry holds, the key's own or a sibling's (a newer read of the PR may have
+	// replaced it meanwhile); nil for none.
+	keep func(kept map[Key]bool)
 }
 
 func (p *partialHold) Error() string { return p.err.Error() }

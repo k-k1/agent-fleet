@@ -1072,7 +1072,7 @@ function FolderCard({
   const [coverFailed, setCoverFailed] = useState(false);
   return (
     <div
-      className={"gal-card folder" + (fresh ? " gal-new" : "")}
+      className={"ui-card gal-card folder" + (fresh ? " gal-new" : "")}
       role="listitem"
       onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}
@@ -1203,7 +1203,7 @@ function GalleryCard({
     // pane target, exactly as a non-image file card does in the transcript.
     return (
       <div
-        className={"gal-card" + (fresh ? " gal-new" : "")}
+        className={"ui-card gal-card" + (fresh ? " gal-new" : "")}
         role="listitem"
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
@@ -1222,7 +1222,7 @@ function GalleryCard({
   }
   return (
     <div
-      className={"gal-card image" + (fresh ? " gal-new" : "")}
+      className={"ui-card gal-card image" + (fresh ? " gal-new" : "")}
       role="listitem"
       onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}

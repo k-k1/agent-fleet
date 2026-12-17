@@ -95,7 +95,12 @@ func TestOutputCursorKeepsGrowingTurnReadable(t *testing.T) {
 
 func TestOutputTurnCursor(t *testing.T) {
 	u := transcript.Turn{Role: "user"}
-	a := transcript.Turn{Role: "assistant"}
+	a := transcript.Turn{Role: "assistant", Text: "x"}
+	mute := transcript.Turn{Role: "assistant"} // a tool call and no text yet
+	su := transcript.Turn{Role: "user", Sidechain: true}
+	sa := transcript.Turn{Role: "assistant", Sidechain: true, Text: "x"}
+	smute := transcript.Turn{Role: "assistant", Sidechain: true}
+	open := transcript.Turn{Role: "assistant", Sidechain: true, Text: "x", Open: true}
 	for _, tc := range []struct {
 		name  string
 		turns []transcript.Turn
@@ -111,10 +116,71 @@ func TestOutputTurnCursor(t *testing.T) {
 		{"permission counts everything", []transcript.Turn{u, a}, "permission", 2},
 		{"limited counts everything", []transcript.Turn{u, a}, "limited", 2},
 		{"only turn is held back", []transcript.Turn{a}, "working", 0},
+		{"working, subagent turns follow the growing turn", []transcript.Turn{u, a, su, sa}, "working", 1},
+		{"working, two subagents follow the growing turn", []transcript.Turn{u, a, su, sa, su, sa}, "working", 1},
+		{"working, a prompt answered only by a subagent so far", []transcript.Turn{a, u, su, sa}, "working", 3},
+		{"working, a subagent prompt after the user's", []transcript.Turn{a, u, su}, "working", 3},
+		{"idle, finished subagent turns are counted", []transcript.Turn{u, a, su, sa}, "idle", 4},
+		{"idle, a running subagent's turn and what follows it is held back", []transcript.Turn{u, a, su, open, a}, "idle", 3},
+		{"question, a running subagent's turn is held back", []transcript.Turn{u, a, open}, "question", 2},
+		{"working, a running subagent's turn before the growing one wins", []transcript.Turn{u, open, u, a}, "working", 1},
+		{"working, the growing turn before a running subagent's wins", []transcript.Turn{u, a, open}, "working", 1},
+		{"idle, a last turn with no text yet is not counted", []transcript.Turn{u, mute}, "idle", 1},
+		{"idle, a trailing subagent turn with no text yet is not counted", []transcript.Turn{u, a, su, smute}, "idle", 3},
+		{"idle, a turn with no text followed by one with text is counted", []transcript.Turn{u, mute, sa}, "idle", 3},
 	} {
 		if got := outputTurnCursor(tc.turns, tc.state); got != tc.want {
 			t.Errorf("%s: cursor = %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+// opencode orders its subagents' turns among the parent's by creation time, so a turn the
+// session is still writing can be followed by them; a subagent also keeps writing while the
+// parent is idle or on a later turn.
+func TestOutputCursorStaysBehindAGrowingTurnThatSubagentTurnsFollow(t *testing.T) {
+	peekFixture(t, true)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	m := session.Meta{Name: "oc_sub", Dir: t.TempDir(), Kind: session.KindOpencode}
+	session.WriteMeta(m)
+	turns := []transcript.Turn{
+		{Role: "user", Text: "go"},
+		{Role: "assistant", Text: "parent one"},
+		{Role: "user", Sidechain: true, Text: "child prompt"},
+		{Role: "assistant", Sidechain: true, Open: true, Text: "child one"},
+	}
+	state := "working"
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, turnsAgent{agentreg.Of(session.KindOpencode), &turns, &state}))
+
+	out, cur := outputRead(t, m.Name, "")
+	if out != "parent one\n\nchild one" || cur != 1 {
+		t.Fatalf("first read = %q cursor %d, want both texts and the parent's turn held back", out, cur)
+	}
+	turns[1].Text = "parent one, parent two"
+	out, cur = outputRead(t, m.Name, "since="+strconv.Itoa(cur))
+	if !strings.Contains(out, "parent two") || cur != 1 {
+		t.Fatalf("continue-read = %q cursor %d, lost the rest of the parent's turn", out, cur)
+	}
+
+	// The parent ends its turn while the subagent is still running.
+	state = "idle"
+	out, cur = outputRead(t, m.Name, "since="+strconv.Itoa(cur))
+	if cur != 3 {
+		t.Fatalf("idle cursor = %d (%q), want the running subagent's turn held back", cur, out)
+	}
+	turns[3].Text = "child one, child two"
+	turns[3].Open = false
+	out, cur = outputRead(t, m.Name, "since="+strconv.Itoa(cur))
+	if out != "child one, child two" || cur != len(turns) {
+		t.Fatalf("read after the subagent ended = %q cursor %d", out, cur)
+	}
+	if out, _ = outputRead(t, m.Name, "since="+strconv.Itoa(cur)); out != "" {
+		t.Fatalf("a finished turn was re-sent: %q", out)
 	}
 }
 

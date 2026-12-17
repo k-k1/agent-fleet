@@ -16,7 +16,7 @@ GitHub、Bitbucket、GitLab、Gitea、Forgejo を接続すると、プライベ�
 | GitHub、Bitbucket、GitLab、Gitea、Forgejo を接続します。 | トークンを求めずに `git clone`、`git fetch`、`git push` を実行します。 |
 | コミットに使用する名前とメールアドレスを設定します。 | 設定された名前とメールアドレスでコミットを作成します。 |
 
-- GitHub を接続するとセッション内の `gh` が、Bitbucket Cloud を接続すると `bkt` が、追加のログインなしで利用できます。詳細は[GitHub の CLI を使う](../integrations/github-cli.ja.md)および[Bitbucket の CLI を使う](../integrations/bitbucket-cli.ja.md)を参照してください。
+- GitHub を接続するとセッション内の `gh` が、Bitbucket Cloud を接続すると `bkt` が、GitLab や Gitea / Forgejo を接続すると `glab` や `tea` が、追加のログインなしで利用できます。詳細は[GitHub の CLI を使う](../integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../integrations/bitbucket-cli.ja.md)、[GitLab と Gitea の CLI を使う](../integrations/gitlab-gitea-cli.ja.md)を参照してください。
 - GitHub を接続すると、GitHub Copilot の接続も同時に設定されます。
 
 ## 前提条件
@@ -80,6 +80,8 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 | GitLab | `read_api`、`read_repository`、`write_repository` |
 | Gitea / Forgejo | `read:user`、`write:repository` |
 
+Gitea / Forgejo では、「**課題管理**」ビューに Issue やプルリクエストを一覧表示する場合や、エージェントが Issue をセッションにリンクする場合は、トークンに `read:issue` も付けてください。付けないと、どちらも一覧に出せず、Issue の詳細も読めません（プルリクエストの詳細は読めます）。トークンのスコープは後から変えられないため、付けた新しいトークンを作って接続し直します。
+
 - トークンは保存する前にサーバーで確認されます。アカウント名とメールアドレスはサーバーから取得し、コミット identity のデフォルトに使います。
 - 受け付けるのは `https://` の URL だけです。この接続では Git over SSH は設定されません。
 - 接続はホストとポートの組ごとに 1 つです。同じホストの 2 つのサーバーは、ポートを分ける必要があります。
@@ -89,7 +91,14 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 接続したサーバーのリポジトリで作業しているセッションには、セッション一覧の項目にそのブランチのマージリクエスト（GitLab、`!N`）またはプルリクエスト（Gitea / Forgejo、`#N`）が表示されます。状態、先頭コミットの CI 結果、競合、レビュアーからの変更依頼がわかります。クリックするとサーバー上のリクエストが開きます。
 
 - 必要なトークンの権限は上の表のとおりです。
-- これらのリクエストのセッションへのリンク、`watch`、「**課題管理**」ビュー（[Issue やチケットから始める](../sessions/from-issues.ja.md)）は、今のところ GitHub と Bitbucket だけです。
+- エージェントはこれらのリクエストを `watch` できます（[PR のフィードバックをセッションに届ける](../fleet/pr-feedback.ja.md#gitlab-のマージリクエストと-gitea-forgejo-のプルリクエスト)）。
+- エージェントは af ツール `link_work_item` で、接続したサーバーの Issue やマージリクエストを自分のセッションにリンクできます。Issue（と Gitea / Forgejo のプルリクエスト）は `<host>/<path>#N`、GitLab のマージリクエストは `<host>/<path>!N`、セッション自身のリポジトリなら `#N` / `!N` で指定します。リンクした項目はセッション一覧の項目に表示され、クリックするとサーバーから読んだタイトルと状態、ページへのリンクが詳細に表示されます。
+- 項目のリポジトリをワークスペースにクローンしてあれば、この詳細から[セッションを開始](../sessions/from-issues.ja.md#gitlabgiteaforgejo-の項目)することもできます。
+- 同じホストの別のパスにあるサーバーへ接続し直した後で`link_work_item` で項目をリンクすると、以前のサーバーにある同じキーの項目へのリンクは置き換わります。詳細画面では、古いリンクがなくなるまで、そのセッションはリンク先の候補に出ません。
+- 項目にセッションがリンクされていれば、この詳細から[作業の報告をコメント](../sessions/from-issues.ja.md#作業を報告する)できます。これには広い権限のトークンが必要です（GitLab は `api`、Gitea / Forgejo は `write:issue`）。権限がないと「**作業の報告をコメントする**」は表示されません。スコープを付けたトークンを作り、接続し直してください。GitLab では、`/close` のようなクイックアクションで始まる行も文字として投稿され、実行されません。コードブロックの中では、行の先頭にバックスラッシュが付いて見えます。
+- マージリクエストやプルリクエストは、この詳細から[マージ](../sessions/from-issues.ja.md#マージする)もできます。GitLab では `api` の付いたトークンが必要です。Gitea / Forgejo は接続に必要な `write:repository` で足ります。
+- クエリを保存すると、接続したサーバーの Issue とマージリクエスト・プルリクエストが「**課題管理**」ビューに表示されます（[課題管理サービスを接続する](../integrations/issue-tracker.ja.md#一覧に出すものを決める)）。
+- リンクしたマージリクエストの状態は詳細を開いたときに読むもので、一覧の項目には残らないため、「すべてマージ済み」の提案には数えません。
 
 ### 独自の証明書を使うサーバー
 
@@ -163,3 +172,4 @@ GitHub App のトークンは約 8 時間で期限切れになりますが、ワ
 - [Subversion のリポジトリを使う](svn.ja.md)：保存した Subversion の認証情報も同じタブに表示されます
 - [GitHub の CLI を使う](../integrations/github-cli.ja.md)
 - [Bitbucket の CLI を使う](../integrations/bitbucket-cli.ja.md)
+- [GitLab と Gitea の CLI を使う](../integrations/gitlab-gitea-cli.ja.md)

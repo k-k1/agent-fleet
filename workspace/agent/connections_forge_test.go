@@ -104,6 +104,94 @@ func TestForgeConnectLifecycle(t *testing.T) {
 	}
 }
 
+// A connection stored under "host:0<port>" from before hosts were spelled one way keeps working by
+// either spelling, and saving it again moves it, its commit identity and its certificate to the one
+// spelling instead of leaving two connections to one server.
+func TestForgeConnectionStoredUnderAnotherSpelling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SECRET_KEY", "")
+	t.Cleanup(gitx.ForgeKindsChanged)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "token fake-new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"login":"bob"}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	host, typed := u.Host, u.Hostname()+":0"+u.Port()
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	old := secrets.GitEntry{Kind: gitx.ForgeGitea, BaseURL: "https://" + typed, User: "bob", Token: "fake-old", CAPEM: ca}
+	store := func() {
+		t.Helper()
+		if err := secrets.Update(func(s *secrets.Data) error {
+			s.Git = map[string]secrets.GitEntry{typed: old}
+			s.GitIdentity = map[string]secrets.GitIdentity{typed: {Name: "Bob"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		gitx.ForgeConnChanged(typed)
+	}
+	ask := func(h string) string {
+		var out strings.Builder
+		credHelperGet(strings.NewReader("protocol=https\nhost="+h+"\n\n"), &out)
+		return out.String()
+	}
+	store()
+	if err := gitx.ApplyForgeCA(typed, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{typed, host, strings.ToUpper(typed), u.Hostname() + ":000" + u.Port()} {
+		if got := ask(h); got != "username=bob\npassword=fake-old\n" {
+			t.Errorf("git at %s got %q", h, got)
+		}
+		if c, err := gitx.ForgeConnFor(h); err != nil || c.BaseURL != old.BaseURL || c.Fingerprint != gitx.ForgeFingerprint(host) {
+			t.Errorf("ForgeConnFor(%s) = %q %q %v", h, c.BaseURL, c.Fingerprint, err)
+		}
+	}
+	if got := ask(u.Hostname() + ":1"); got != "" {
+		t.Errorf("another port got %q", got)
+	}
+
+	before := gitx.ForgeFingerprint(host)
+	b, _ := json.Marshal(map[string]string{"kind": "gitea", "base_url": "https://" + typed, "token": "fake-new", "ca_pem": ca})
+	if rec := forgeReq(t, "PUT", typed, string(b), handlePutGitConn); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"host":"`+host+`"`) {
+		t.Fatalf("saved again: %d %s", rec.Code, rec.Body)
+	}
+	s, _ := secrets.Load()
+	if len(s.Git) != 1 || s.Git[host].Token != "fake-new" || s.Git[host].BaseURL != srv.URL || len(s.GitIdentity) != 1 || s.GitIdentity[host].Name != "Bob" {
+		t.Fatalf("store after saving again: %+v %+v", s.Git, s.GitIdentity)
+	}
+	if ask(typed) != "username=bob\npassword=fake-new\n" || gitx.ForgeFingerprint(typed) == before {
+		t.Errorf("a remote spelled as typed: %q", ask(typed))
+	}
+	// git matches a port as a number, so the old entry would compete with the new one.
+	if out, _ := gitx.Run("", "config", "--global", "--get-regexp", `^http\..*\.sslcainfo$`); strings.Contains(out, typed) || !strings.Contains(out, srv.URL+"/") {
+		t.Errorf("git's certificate settings: %q", out)
+	}
+	if out, _ := gitx.Run("", "config", "--global", "--get-urlmatch", "http.sslCAInfo", "https://"+typed+"/o/r"); out == "" {
+		t.Error("git finds no certificate for a remote spelled as typed")
+	}
+
+	// Disconnecting by the one spelling reaches an entry stored under the other.
+	store()
+	if rec := forgeReq(t, "DELETE", host, "", handleDeleteGitConn); rec.Code != http.StatusOK || gitx.ForgeConnected(typed) {
+		t.Fatalf("disconnect: %d %s", rec.Code, rec.Body)
+	}
+	if s, _ := secrets.Load(); len(s.Git) != 0 || s.GitIdentity[typed].Name != "Bob" {
+		t.Fatalf("after disconnect: %+v %+v", s.Git, s.GitIdentity)
+	}
+	// Connected again after that: the identity chosen for the server is still its.
+	if rec := forgeReq(t, "PUT", host, string(b), handlePutGitConn); rec.Code != http.StatusOK {
+		t.Fatalf("connected again: %d %s", rec.Code, rec.Body)
+	}
+	if s, _ := secrets.Load(); len(s.GitIdentity) != 1 || s.GitIdentity[host].Name != "Bob" {
+		t.Fatalf("identity after connecting again: %+v", s.GitIdentity)
+	}
+}
+
 // A forge's token is offered over https only: an http:// remote for the same host gets
 // nothing, while github.com keeps its old behaviour.
 func TestCredHelperOffersAForgeTokenOverHTTPSOnly(t *testing.T) {

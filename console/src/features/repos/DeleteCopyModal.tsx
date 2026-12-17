@@ -245,7 +245,15 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
     if (!result) return { ok: false, err: tr("rp.del.copy_changed") };
     const { res, j } = result;
     if (res?.ok) return { ok: true, err: "" };
-    return { ok: false, err: j?.error ? errText(j.error) : "" };
+    return { ok: false, err: j?.error ? refusalText(j.error) : "" };
+  };
+
+  /** errText, plus what the Agent names on sessions_unobservable (the record it could not read,
+   *  what tmux said): the only way to find one that stays unreadable. */
+  const refusalText = (error: { code?: string; message?: string }) => {
+    const wording = errText(error);
+    if (error.code !== "sessions_unobservable" || !error.message) return wording;
+    return tr("rp.del.unobservable_detail", { wording, detail: error.message });
   };
 
   /** Deletes the copy's branch from the parent clone — after the copy is gone, because the
@@ -383,6 +391,10 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
             const whyId = `${uid}-why-${i}`;
             const grade = gradeOf(p);
             const why = whyOf(p);
+            // Nothing is ticked anyway under requireSelection, so there is nothing to explain.
+            const filterNote = p.unmatched && !requireSelection;
+            const filterId = `${uid}-filter-${i}`;
+            const describedBy = [why.key && whyId, filterNote && filterId].filter(Boolean).join(" ");
             const res = results.get(p.repo.name);
             const alive = p.sessions.filter((s) => s.alive).length;
             return (
@@ -396,7 +408,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
                     type="checkbox"
                     checked={grade !== "blocked" && selected.has(p.repo.name)}
                     disabled={busy || done || grade === "blocked"}
-                    aria-describedby={why.key && !res ? whyId : undefined}
+                    aria-describedby={!res && describedBy ? describedBy : undefined}
                     onChange={() => toggle(p.repo.name)}
                   />
                   <span className="wcdel-name">{p.repo.name}</span>
@@ -438,6 +450,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
                   </ul>
                 )}
                 {why.key && !res && <p id={whyId} className="wcdel-why" role="status">{tr(why.key, { count: why.count })}</p>}
+                {filterNote && !res && <p id={filterId} className="wcdel-why">{tr("rp.del.why_filter")}</p>}
                 {res && (
                   <p className={"wcdel-result" + (res.ok ? "" : " is-failed")}>
                     <Icon name={res.ok ? "check" : "error"} />

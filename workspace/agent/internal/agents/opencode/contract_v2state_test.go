@@ -26,15 +26,18 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 const stubSummary = "## Objective\n- o\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n- (none)\n\n## Important Context\n- (none)"
 
 // stubProvider answers by the last user text: FAIL → 401, RETRY → 500 (retried by opencode),
-// SLOW → a stream that takes ~8 s,
-// TOOL → one shell call first, a compaction request → the template filled in, anything else →
-// "ok". It records every request, so the test can say the stub saw them.
+// SLOW → a stream that takes ~8 s, SPAWNBG → a subagent whose own answer is HOLD (the parent's is not),
+// HOLD → a stream that stops half way until the test closes hold,
+// TOOL → one shell call first, THINK → reasoning before the answer, SPAWN → one subagent call, a
+// compaction request → the template filled in, anything else → "ok". It records every request, so the test can say the stub saw them.
 type stubProvider struct {
+	hold chan struct{}
 	mu   sync.Mutex
 	seen int
 	// log is one line per request: the last user text (clipped) and whether a tool result followed,
@@ -113,6 +116,18 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_t", "type": "function",
 			"function": map[string]any{"name": "todowrite", "arguments": string(args)}}}}, nil)
 		send(map[string]any{}, "tool_calls")
+	case strings.Contains(text, "THINK"):
+		send(map[string]any{"role": "assistant", "reasoning_content": "weighing it"}, nil)
+		send(map[string]any{"content": "thought done"}, nil)
+		send(map[string]any{}, "stop")
+	case strings.Contains(text, "SPAWN") && !afterTool:
+		child := "child says hi"
+		if strings.Contains(text, "SPAWNBG") {
+			child = "child says hi HOLD"
+		}
+		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_s", "type": "function",
+			"function": map[string]any{"name": "subagent", "arguments": `{"agent":"general","description":"do sub","prompt":"` + child + `"}`}}}}, nil)
+		send(map[string]any{}, "tool_calls")
 	case strings.Contains(text, "TOOL") && !afterTool:
 		send(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "call_1", "type": "function",
 			"function": map[string]any{"name": "shell", "arguments": `{"command":"echo hi","description":"say hi"}`}}}}, nil)
@@ -123,6 +138,12 @@ func (s *stubProvider) handler(w http.ResponseWriter, r *http.Request) {
 			for i := 0; i < 8; i++ {
 				time.Sleep(time.Second)
 				send(map[string]any{"content": "."}, nil)
+			}
+		}
+		if strings.Contains(text, "HOLD") {
+			select {
+			case <-s.hold:
+			case <-r.Context().Done():
 			}
 		}
 		send(map[string]any{"content": "done"}, nil)
@@ -148,7 +169,7 @@ func startStubbedV2(t *testing.T) (stub *stubProvider, addr, dir string) {
 // 8000 tokens the tool, question and todo contracts all went red).
 func startStubbedV2With(t *testing.T, extra map[string]any) (stub *stubProvider, addr, dir string) {
 	t.Helper()
-	stub = &stubProvider{}
+	stub = &stubProvider{hold: make(chan struct{})}
 	addr, dir = startV2Serve(t, http.HandlerFunc(stub.handler), map[string]any{"m": map[string]any{"name": "m", "tool_call": true,
 		"cost": map[string]any{"input": 1, "output": 2}, "limit": map[string]any{"context": 32000, "output": 1000}}}, extra)
 	return stub, addr, dir
@@ -434,4 +455,56 @@ func TestContractV2Todo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// /output keeps its cursor behind a turn marked Open, and the mark rests on two things only the
+// real opencode can say: a subagent runs beside its parent, and the active list names it.
+func TestContractV2StateMarksARunningSubagentsTurnOpen(t *testing.T) {
+	stub, addr, dir := startStubbedV2(t)
+	ses, err := serveCreateSession(addr, dir, "subagent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: "v2opencontract", Dir: dir, Kind: session.KindOpencode, Driver: session.DriverManaged}
+	sids.Write(session.UUID(m.Dir, m.Name), ses)
+	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
+	req, err := newTurnRequest(addr, ses, agents.TurnInput{Prompt: "please SPAWNBG"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendTurn(addr, ses, req, agents.ThreadSettings{Model: "stub/m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	// until reads the transcript until ok accepts the subagent's newest turn.
+	until := func(what string, ok func(last transcript.Turn) bool) {
+		t.Helper()
+		var seen []transcript.Turn
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			td, _ := readTranscript(m)
+			seen = td.Turns
+			for i := len(seen) - 1; i >= 0; i-- {
+				if !seen[i].Sidechain {
+					continue
+				}
+				if ok(seen[i]) {
+					return
+				}
+				break
+			}
+		}
+		for _, tn := range seen {
+			t.Logf("turn %s sidechain=%v open=%v %q", tn.Role, tn.Sidechain, tn.Open, tn.Text)
+		}
+		t.Fatalf("%s never seen (live state %q)", what, LiveState(m))
+	}
+	until("an open turn of a running subagent, with its parent idle", func(last transcript.Turn) bool {
+		return last.Open && LiveState(m) == "idle"
+	})
+	close(stub.hold)
+	until("the finished subagent's answer, no longer open", func(last transcript.Turn) bool {
+		return !last.Open && last.Role == "assistant" && strings.HasSuffix(last.Text, "done")
+	})
 }

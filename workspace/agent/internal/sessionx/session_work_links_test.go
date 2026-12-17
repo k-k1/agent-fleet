@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -64,6 +65,135 @@ func TestSessionLinkQualifiesBareNumbersWithTheSessionsRepository(t *testing.T) 
 	}
 	if w, _ := postLink(t, "nosuch", `{"provider":"jira","key":"PROJ-1"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown session: status=%d, want 404", w.Code)
+	}
+}
+
+// stubLinkForgeSite answers linkForgeSite from a table of host → {kind, base}.
+func stubLinkForgeSite(t *testing.T, sites map[string][2]string, err error) {
+	t.Helper()
+	old := linkForgeSite
+	t.Cleanup(func() { linkForgeSite = old })
+	linkForgeSite = func(host string) (string, string, error) {
+		if err != nil {
+			return "", "", err
+		}
+		s := sites[host]
+		return s[0], s[1], nil
+	}
+}
+
+// stubLinkForgeRepo answers linkForgeRepoOf with repo, or err, and no base URL.
+func stubLinkForgeRepo(t *testing.T, repo string, err error) {
+	t.Helper()
+	stubLinkForgeRepoAt(t, repo, "", err)
+}
+
+// stubLinkForgeRepoAt answers linkForgeRepoOf with repo under base, or err.
+func stubLinkForgeRepoAt(t *testing.T, repo, base string, err error) {
+	t.Helper()
+	old := linkForgeRepoOf
+	t.Cleanup(func() { linkForgeRepoOf = old })
+	linkForgeRepoOf = func(string, string) (string, string, error) { return repo, base, err }
+}
+
+func TestSessionLinkNamesForgeItemsByHostAndBuildsTheirPage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "git.example:8443/grp/sub/proj", nil)
+	stubLinkForgeSite(t, map[string][2]string{
+		"git.example:8443": {"gitlab", "https://git.example:8443/gitlab/"},
+		"gitea.example":    {"gitea", "https://gitea.example"},
+	}, nil)
+	session.WriteMeta(session.Meta{Name: "fg1", Dir: "/wt/fg1", Kind: session.KindClaude})
+
+	// The page is the connection's, whatever URL the caller sent.
+	w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","url":"https://evil.example/x"}`)
+	if w.Code != http.StatusOK || len(links) != 1 || links[0].Key != "git.example:8443/grp/sub/proj!12" ||
+		links[0].URL != "https://git.example:8443/gitlab/grp/sub/proj/-/merge_requests/12" {
+		t.Fatalf("GitLab MR: status=%d links=%+v body=%s", w.Code, links, w.Body.String())
+	}
+	_, links = postLink(t, "fg1", `{"provider":"gitlab","key":"#3"}`)
+	if len(links) != 2 || links[1].Key != "git.example:8443/grp/sub/proj#3" || links[1].URL != "https://git.example:8443/gitlab/grp/sub/proj/-/issues/3" {
+		t.Fatalf("GitLab issue: links=%+v", links)
+	}
+	_, links = postLink(t, "fg1", `{"provider":"gitea","key":"Gitea.Example/o/r#5","role":"reviewing"}`)
+	if len(links) != 3 || links[2].Key != "gitea.example/o/r#5" || links[2].URL != "https://gitea.example/o/r/issues/5" || links[2].Role != session.LinkReviewing {
+		t.Fatalf("Gitea item: links=%+v", links)
+	}
+	// A host with no connection of that kind is refused, and so is a Gitea !N.
+	for _, body := range []string{
+		`{"provider":"gitea","key":"git.example:8443/grp/proj#1"}`,
+		`{"provider":"gitlab","key":"nowhere.example/grp/proj#1"}`,
+		`{"provider":"gitea","key":"gitea.example/o/r!5"}`,
+	} {
+		if w, _ := postLink(t, "fg1", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d, want 400", body, w.Code)
+		}
+	}
+	// A default port is the connection's host without it, as the store keys it.
+	if _, links := postLink(t, "fg1", `{"provider":"gitea","key":"gitea.example:443/o/r#6"}`); len(links) != 4 || links[3].Key != "gitea.example/o/r#6" {
+		t.Fatalf(":443: links=%+v", links)
+	}
+	// A store that cannot be read is not "not connected", for a bare number and a full key alike.
+	stubLinkForgeRepo(t, "", errors.New("store locked"))
+	if w, _ := postLink(t, "fg1", `{"provider":"gitlab","key":"#4"}`); w.Code != http.StatusBadGateway {
+		t.Fatalf("store error, bare number: status=%d, want 502", w.Code)
+	}
+	stubLinkForgeSite(t, nil, errors.New("store locked"))
+	if w, _ := postLink(t, "fg1", `{"provider":"gitlab","key":"git.example:8443/grp/sub/proj#4"}`); w.Code != http.StatusBadGateway {
+		t.Fatalf("store error, full key: status=%d, want 502", w.Code)
+	}
+	// Disconnected: the origin no longer names the forge, and a bare number still removes the one
+	// link it can only mean.
+	// link it can only mean in the repository the origin still points at.
+	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://git.example:8443/gitlab/grp/sub/proj.git")
+	if w, _ := postLink(t, "fg1", `{"provider":"gitea","key":"5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("remove by 5 of another repository's link: status=%d, want 400", w.Code)
+	}
+	stubLinkOrigin(t, "https://git.example:8443/gitlab/grp/sub/proj.git")
+	if w, links := postLink(t, "fg1", `{"provider":"gitlab","key":"!12","remove":true}`); w.Code != http.StatusOK || len(links) != 3 {
+		t.Fatalf("remove by !12 after disconnect: status=%d links=%+v body=%s", w.Code, links, w.Body.String())
+	}
+	stubLinkOrigin(t, "https://Gitea.example:443/o/r")
+	if w, links := postLink(t, "fg1", `{"provider":"gitea","key":"5","remove":true}`); w.Code != http.StatusOK || len(links) != 2 {
+		t.Fatalf("remove by 5 after disconnect: status=%d links=%+v", w.Code, links)
+	}
+}
+
+// stubLinkOrigin answers linkOriginOf with origin.
+func stubLinkOrigin(t *testing.T, origin string) {
+	t.Helper()
+	old := linkOriginOf
+	t.Cleanup(func() { linkOriginOf = old })
+	linkOriginOf = func(string) string { return origin }
+}
+
+func TestSessionLinkAsksForTheFullForgeKeyWhenABareNumberIsAmbiguous(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://a.example/team/g/q.git")
+	link := func(key, page string) session.WorkItemLink {
+		return session.WorkItemLink{Provider: "gitlab", Key: key, URL: page, Role: session.LinkWorking}
+	}
+	session.WriteMeta(session.Meta{Name: "fg2", Dir: "/wt/fg2", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		link("a.example/g/p#3", "https://a.example/team/g/p/-/issues/3"),
+		// GitLab under /team: the origin's own project, as is the next-but-one at the root.
+		link("a.example/g/q#3", "https://a.example/team/g/q/-/issues/3"),
+		link("a.example/g/q#13", "https://a.example/team/g/q/-/issues/13"),
+		link("b.example/team/g/q#3", "https://b.example/team/g/q/-/issues/3"),
+		link("a.example/team/g/q#3", "https://a.example/team/g/q/-/issues/3"),
+	}})
+	if w, _ := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous #3: status=%d, want 400", w.Code)
+	}
+	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"a.example/g/q#3","remove":true}`); w.Code != http.StatusOK || len(links) != 4 {
+		t.Fatalf("full key: status=%d links=%+v", w.Code, links)
+	}
+	// Another host's link with the same number is never the one a bare number means.
+	// (a.example/team/g/q#3 is left: its page is the origin's repository too.)
+	if w, links := postLink(t, "fg2", `{"provider":"gitlab","key":"#3","remove":true}`); w.Code != http.StatusOK || len(links) != 3 ||
+		links[2].Key != "b.example/team/g/q#3" {
+		t.Fatalf("#3 after the full-key removal: status=%d links=%+v", w.Code, links)
 	}
 }
 
@@ -187,6 +317,12 @@ func TestCreateFingerprintCountsTheWorkItemOnlyWhenPresent(t *testing.T) {
 	if ka == plain || ka == kb {
 		t.Fatalf("fingerprints plain=%s PROJ-1=%s PROJ-2=%s: a work item must change it", plain, ka, kb)
 	}
+	u, v := base, base
+	u.WorkItem = &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#1", URL: "https://git.example/a/o/r/issues/1"}
+	v.WorkItem = &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#1", URL: "https://git.example/b/o/r/issues/1"}
+	if createIdempotencyKey(&u) == createIdempotencyKey(&v) {
+		t.Fatal("one key on two servers of a host gave one fingerprint")
+	}
 	empty := base
 	empty.WorkItem = &session.WorkItemRef{}
 	if createIdempotencyKey(&empty) != plain {
@@ -246,6 +382,49 @@ func TestCleanWorkItemRefKeysJiraAsLinksDo(t *testing.T) {
 	}
 	if got := cleanWorkItemRef(&session.WorkItemRef{Provider: "github", Key: "#45"}); got.Key != "#45" {
 		t.Fatalf("a bare GitHub number became %q; {ref} renders from it", got.Key)
+	}
+}
+
+// A launch from a forge item keeps the page of that very item: its key names the server by host only.
+func TestCleanWorkItemRefKeepsTheServerOfAForgeItem(t *testing.T) {
+	long := "git.example/" + strings.Repeat(strings.Repeat("g", 80)+"/", 3) + "p#5"
+	for _, c := range []struct{ name, provider, key, url, wantKey, want string }{
+		{"issue under a base path", "gitea", "Git.Example:443/o/r#5", "https://git.example/team-a/o/r/issues/5?x=1#c", "git.example/o/r#5", "https://git.example/team-a/o/r/issues/5"},
+		{"a pull request's own page", "gitea", "git.example/o/r#5", "https://git.example/o/r/pulls/5", "git.example/o/r#5", "https://git.example/o/r/pulls/5"},
+		{"merge request", "gitlab", "git.example/g/p!5", "https://git.example/g/p/-/merge_requests/5", "git.example/g/p!5", "https://git.example/g/p/-/merge_requests/5"},
+		{"another item's page", "gitea", "git.example/o/r#5", "https://git.example/o/r/issues/6", "git.example/o/r#5", ""},
+		{"another host's page", "gitea", "git.example/o/r#5", "https://evil.example/o/r/issues/5", "git.example/o/r#5", ""},
+		{"not https", "gitea", "git.example/o/r#5", "http://git.example/o/r/issues/5", "git.example/o/r#5", ""},
+		{"a key past the clip keeps its number", "gitlab", long, "", long, ""},
+		{"no URL for a hosted tracker", "github", "o/r#5", "https://github.com/o/r/issues/5", "o/r#5", ""},
+	} {
+		got := cleanWorkItemRef(&session.WorkItemRef{Provider: c.provider, Key: c.key, URL: c.url})
+		if got.Key != c.wantKey || got.URL != c.want {
+			t.Errorf("%s: key=%q url=%q, want %q %q", c.name, got.Key, got.URL, c.wantKey, c.want)
+		}
+	}
+	m := session.Meta{WorkItem: &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#5", URL: "https://git.example/team-a/o/r/issues/5"}}
+	if l := session.LinksOf(m); len(l) != 1 || l[0].Role != session.LinkStarted || l[0].URL != m.WorkItem.URL {
+		t.Fatalf("launch link = %+v, want the item's page on it", l)
+	}
+}
+
+// The item a session was started for is never replaced, so the same key on another server is refused
+// instead of answered as linked.
+func TestSessionLinkRefusesTheLaunchKeyOfAnotherServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/team-b"}}, nil)
+	start := func(page string) {
+		session.WriteMeta(session.Meta{Name: "lk1", Dir: "/wt/lk1", Kind: session.KindClaude,
+			WorkItem: &session.WorkItemRef{Provider: "gitea", Key: "git.example/o/r#5", URL: page}})
+	}
+	start("https://git.example/team-a/o/r/issues/5")
+	if w, _ := postLink(t, "lk1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+		t.Fatalf("another server: status=%d body=%s, want 409 other_server", w.Code, w.Body)
+	}
+	start("https://git.example/team-b/o/r/issues/5")
+	if w, links := postLink(t, "lk1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusOK || len(links) != 1 || links[0].Role != session.LinkStarted {
+		t.Fatalf("the launch item itself: status=%d links=%+v", w.Code, links)
 	}
 }
 
@@ -574,5 +753,259 @@ func TestCreateKeepsTheLaunchItemsKnownKind(t *testing.T) {
 		if got := cleanWorkItemRef(req.WorkItem); got.Kind != want {
 			t.Errorf("kind %q kept as %q, want %q", sent, got.Kind, want)
 		}
+	}
+}
+
+func TestSessionLinkBareRemovalNeedsTheWholeRepositoryURL(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	// GitLab at the root; the session works on org/team/proj, the link is team/proj's.
+	stubLinkOrigin(t, "https://git.example/org/team/proj.git")
+	session.WriteMeta(session.Meta{Name: "fg3", Dir: "/wt/fg3", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/team/proj#5", URL: "https://git.example/team/proj/-/issues/5", Role: session.LinkWorking},
+		{Provider: "gitlab", Key: "git.example/team/proj#6", Role: session.LinkWorking}, // no page: cannot be placed
+	}})
+	for _, k := range []string{"#5", "#6"} {
+		if w, _ := postLink(t, "fg3", `{"provider":"gitlab","key":"`+k+`","remove":true}`); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d, want 400", k, w.Code)
+		}
+	}
+}
+
+func TestSessionLinkBareRemovalReadsTheBasePathWithItsCase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	// The forge is at /Team; the session's origin is another application at /team.
+	stubLinkOrigin(t, "https://git.example/team/g/p.git")
+	session.WriteMeta(session.Meta{Name: "fg4", Dir: "/wt/fg4", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/g/p#5", URL: "https://git.example/Team/g/p/-/issues/5", Role: session.LinkWorking},
+	}})
+	if w, _ := postLink(t, "fg4", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("another base's link: status=%d, want 400", w.Code)
+	}
+	// The same base, the repository spelt in another case: the same item.
+	stubLinkOrigin(t, "https://git.example/Team/G/P.git")
+	if w, links := postLink(t, "fg4", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 0 {
+		t.Fatalf("repository case: status=%d links=%+v", w.Code, links)
+	}
+}
+
+// The host's connection was replaced by one at another base path: the same key names another item.
+func TestSessionLinkTellsTwoServersOfOneHostApart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/team-b"}}, nil)
+	const oldPage, newPage = "https://git.example/team-a/o/r/issues/5", "https://git.example/team-b/o/r/issues/5"
+	seed := func(name, page string) {
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitea", Key: "git.example/O/R#5", URL: page, Role: session.LinkCreated, Title: "Old", State: "merged", At: "2026-12-01T00:00:00Z"},
+			{Provider: "gitea", Key: "git.example/o/r#6", URL: "https://git.example/team-a/o/r/issues/6", Role: session.LinkWorking},
+		}})
+	}
+
+	// Linking replaces the other server's item: role, title and state are the new item's.
+	seed("sv1", oldPage)
+	w, links := postLink(t, "sv1", `{"provider":"gitea","key":"git.example/o/r#5","role":"watching","title":"New"}`)
+	if w.Code != http.StatusOK || len(links) != 2 || links[0].URL != newPage || links[0].Role != session.LinkWatching ||
+		links[0].Title != "New" || links[0].State != "" || links[0].Key != "git.example/o/r#5" {
+		t.Fatalf("replace: status=%d links=%+v", w.Code, links)
+	}
+	// The same server's link is kept as it is, its stronger role included.
+	seed("sv2", newPage)
+	if _, links := postLink(t, "sv2", `{"provider":"gitea","key":"git.example/o/r#5","role":"watching","title":"New"}`); len(links) != 2 ||
+		links[0].Role != session.LinkCreated || links[0].Title != "Old" {
+		t.Fatalf("same server: links=%+v, want the held link", links)
+	}
+
+	// A removal that names the other server leaves the link alone: by the page the caller is looking
+	// at (a Gitea pull request's own page too), and by a bare number in the origin's repository.
+	seed("sv3", oldPage)
+	stubLinkForgeRepoAt(t, "git.example/o/r", "https://git.example/team-b/", nil)
+	for _, body := range []string{
+		`{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"` + newPage + `"}`,
+		`{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"https://git.example/team-b/o/r/pulls/5"}`,
+		`{"provider":"gitea","key":"#5","remove":true}`,
+	} {
+		if w, _ := postLink(t, "sv3", body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+			t.Fatalf("%s: status=%d body=%s, want 409 other_server", body, w.Code, w.Body.String())
+		}
+	}
+	if m, _ := session.ReadMeta("sv3"); len(m.Links) != 2 || len(m.Unlinked) != 0 {
+		t.Fatalf("a refused removal changed the meta: %+v unlinked=%v", m.Links, m.Unlinked)
+	}
+	// Its own page, or the full key with no page or with one that says nothing, removes it.
+	for _, url := range []string{oldPage, "", "https://elsewhere.example/o/r/issues/5"} {
+		seed("sv3", oldPage)
+		if w, links := postLink(t, "sv3", `{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"`+url+`"}`); w.Code != http.StatusOK || len(links) != 1 {
+			t.Fatalf("remove with url %q: status=%d links=%+v", url, w.Code, links)
+		}
+	}
+	// So does a bare number under the link's own base.
+	seed("sv3", oldPage)
+	stubLinkForgeRepoAt(t, "git.example/o/r", "https://git.example/team-a", nil)
+	if w, links := postLink(t, "sv3", `{"provider":"gitea","key":"#5","remove":true}`); w.Code != http.StatusOK || len(links) != 1 {
+		t.Fatalf("bare number under the same base: status=%d links=%+v", w.Code, links)
+	}
+}
+
+// A bare number is read off the origin the way the connected path reads it: an extra slash after
+// the base path is dropped, one before it is not the base.
+func TestSessionLinkBareRemovalReadsTheOriginAsTheConnectionDoes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	for origin, want := range map[string]int{
+		"https://git.example/gitlab//g/p.git": http.StatusOK,
+		"https://git.example/gitlab/g/p.git/": http.StatusOK,
+		"https://git.example//gitlab/g/p.git": http.StatusBadRequest,
+		"https://git.example/gitlabs/g/p.git": http.StatusBadRequest,
+	} {
+		session.WriteMeta(session.Meta{Name: "fg5", Dir: "/wt/fg5", Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitlab", Key: "git.example/g/p#5", URL: "https://git.example/gitlab/g/p/-/issues/5", Role: session.LinkWorking},
+		}})
+		stubLinkOrigin(t, origin)
+		if w, _ := postLink(t, "fg5", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != want {
+			t.Errorf("%s: status=%d, want %d", origin, w.Code, want)
+		}
+	}
+}
+
+// Two things of one request that name two servers change nothing: the connection can be replaced
+// between the read the caller acts on and the write, or between the origin's match and the page.
+func TestSessionLinkRefusesARequestThatNamesTwoServers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	page := func(base string) string { return "https://git.example" + base + "/o/r/issues/5" }
+	seed := func(base string) {
+		session.WriteMeta(session.Meta{Name: "tw1", Dir: "/wt/tw1", Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitea", Key: "git.example/o/r#5", URL: page(base), Role: session.LinkCreated, Title: "Old"},
+		}})
+	}
+	refused := func(what, body, base string) {
+		t.Helper()
+		if w, _ := postLink(t, "tw1", body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "other_server") {
+			t.Fatalf("%s: status=%d body=%s, want 409 other_server", what, w.Code, w.Body.String())
+		}
+		if m, _ := session.ReadMeta("tw1"); len(m.Links) != 1 || m.Links[0].URL != page(base) || m.Links[0].Role != session.LinkCreated || len(m.Unlinked) != 0 {
+			t.Fatalf("%s: the meta changed: %+v unlinked=%v", what, m.Links, m.Unlinked)
+		}
+	}
+
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/team-c"}}, nil)
+	seed("/team-a")
+	refused("an addition from team-b's page, team-c connected by now",
+		`{"provider":"gitea","key":"git.example/o/r#5","url":"`+page("/team-b")+`"}`, "/team-a")
+	stubLinkForgeRepoAt(t, "git.example/o/r", "https://git.example/team-a", nil)
+	refused("a bare addition, the connection replaced after the origin was matched", `{"provider":"gitea","key":"#5"}`, "/team-a")
+	refused("a removal whose number and url disagree",
+		`{"provider":"gitea","key":"#5","remove":true,"url":"`+page("/team-b")+`"}`, "/team-a")
+
+	// The repository part of a page may be escaped too.
+	for _, action := range []string{`,"remove":true`, ""} {
+		refused("another server's page with an escaped repository"+action,
+			`{"provider":"gitea","key":"git.example/o/r#5","url":"https://git.example/team-b/%6F/r/issues/5"`+action+`}`, "/team-a")
+	}
+
+	// A page longer than the 500 characters a link keeps still names its server.
+	long := strings.Repeat("/"+strings.Repeat("b", 100), 5)
+	refused("a removal from a page under a long base",
+		`{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"`+page(long)+`"}`, "/team-a")
+
+	// The link found by the origin alone is replaced before the removal is written.
+	stubLinkForgeRepo(t, "", nil)
+	old := linkOriginOf
+	t.Cleanup(func() { linkOriginOf = old })
+	linkOriginOf = func(string) string {
+		seed("/team-b")
+		return "https://git.example/team-a/o/r.git"
+	}
+	refused("a bare removal racing a replacement", `{"provider":"gitea","key":"#5","remove":true}`, "/team-b")
+}
+
+// One base written two ways is one server.
+func TestSessionLinkReadsAnEscapedBaseAsTheSameServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeSite(t, map[string][2]string{"git.example": {"gitea", "https://git.example/%74eam-%c3%a9"}}, nil)
+	session.WriteMeta(session.Meta{Name: "es1", Dir: "/wt/es1", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitea", Key: "git.example/o/r#5", URL: "https://git.example/team-%C3%A9/o/r/issues/5", Role: session.LinkCreated, Title: "Old"},
+	}})
+	if w, links := postLink(t, "es1", `{"provider":"gitea","key":"git.example/o/r#5","role":"watching"}`); w.Code != http.StatusOK ||
+		len(links) != 1 || links[0].Role != session.LinkCreated || links[0].Title != "Old" {
+		t.Fatalf("add: status=%d links=%+v, want the held link", w.Code, links)
+	}
+	if w, links := postLink(t, "es1", `{"provider":"gitea","key":"git.example/o/r#5","remove":true,"url":"https://git.example/%74eam-%c3%a9/o/r/issues/5"}`); w.Code != http.StatusOK || len(links) != 0 {
+		t.Fatalf("remove: status=%d links=%+v", w.Code, links)
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"/Team", "/team", false}, {"/a%2Bb", "/a+b", false}, {"/a%2bb", "/a%2Bb", true}, {"/a%2eb", "/a.b", true}, {"/a%2Fb", "/a/b", false}} {
+		if got := sameForgeBase(c.a, c.b); got != c.want {
+			t.Errorf("sameForgeBase(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// An addition that read the connection before it was replaced must not undo one made after.
+func TestSessionLinkKeepsTheNewerLinkWhenTheConnectionChangedMeanwhile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const newer = "https://git.example/team-b/o/r/issues/5"
+	seed := func(url string) {
+		session.WriteMeta(session.Meta{Name: "nw1", Dir: "/wt/nw1", Kind: session.KindClaude, Links: []session.WorkItemLink{
+			{Provider: "gitea", Key: "git.example/o/r#5", URL: url, Role: session.LinkReviewing, Title: "Newer"},
+		}})
+	}
+	old := linkForgeSite
+	t.Cleanup(func() { linkForgeSite = old })
+	seed("https://git.example/team-a/o/r/issues/5")
+	linkForgeSite = func(string) (string, string, error) {
+		// The connection is replaced and another request links team-b's item right after this read.
+		gitx.ForgeConnChanged("git.example")
+		seed(newer)
+		return "gitea", "https://git.example/team-a", nil
+	}
+	if w, _ := postLink(t, "nw1", `{"provider":"gitea","key":"git.example/o/r#5"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "forge_changed") {
+		t.Fatalf("status=%d body=%s, want 409 forge_changed", w.Code, w.Body.String())
+	}
+	if m, _ := session.ReadMeta("nw1"); len(m.Links) != 1 || m.Links[0].URL != newer || m.Links[0].Title != "Newer" || m.Links[0].Role != session.LinkReviewing {
+		t.Fatalf("links=%+v, want the newer link", m.Links)
+	}
+}
+
+func TestForgeLinkBaseReadsAPageAsItsServerDoes(t *testing.T) {
+	for _, c := range []struct {
+		page, base string
+		placed     bool
+	}{
+		{"https://git.example/team/o/widget.js/issues/5", "/team", true},
+		{"https://git.example/team/o/widget%2Ejs/pulls/5", "/team", true},
+		{"https://git.example/%74eam/%6F/WIDGET.js/issues/5", "/%74eam", true},
+		{"https://git.example/o/widget.js/issues/5", "", true},
+		// An escaped slash is no separator, and what a base may not hold is still refused.
+		{"https://git.example/team%2Fo/widget.js/issues/5", "", false},
+		{"https://git.example/team/o%2Fwidget.js/issues/5", "", false},
+		{"https://git.example/te%2Eam/o/widget.js/issues/5", "", false},
+		{"https://git.example/%2E%2E/o/widget.js/issues/5", "", false},
+		{"https://git.example/xo/widget.js/issues/5", "", false},
+		{"https://git.example/team/o/widget.js/issues/6", "", false},
+	} {
+		fk := session.ForgeLinkKey{Host: "git.example", Repo: "o/widget.js", Number: 5}
+		base, placed := forgeLinkBase("gitea", fk, c.page)
+		if placed != c.placed || placed && base != c.base {
+			t.Errorf("%s: base=%q placed=%v, want %q %v", c.page, base, placed, c.base, c.placed)
+		}
+	}
+}
+
+// An origin the connected match does not take must not name a link once the fallback reads it.
+func TestSessionLinkBareRemovalTakesNoOriginTheConnectionRefuses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubLinkForgeRepo(t, "", nil)
+	stubLinkOrigin(t, "https://git.example/t%65am/o/r.git")
+	session.WriteMeta(session.Meta{Name: "fg6", Dir: "/wt/fg6", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "gitlab", Key: "git.example/o/r#5", URL: "https://git.example/team/o/r/-/issues/5", Role: session.LinkWorking},
+	}})
+	if w, _ := postLink(t, "fg6", `{"provider":"gitlab","key":"#5","remove":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", w.Code)
+	}
+	if m, _ := session.ReadMeta("fg6"); len(m.Links) != 1 || len(m.Unlinked) != 0 {
+		t.Fatalf("links=%+v unlinked=%v, want the old link kept", m.Links, m.Unlinked)
 	}
 }

@@ -121,6 +121,10 @@ var toolSpecs = []toolSpec{
 	{Name: "rtk", Title: "rtk", URL: "https://github.com/rtk-ai/rtk", Cmd: "rtk", Baked: "/usr/local/bin/rtk", Pin: "rtk"},
 	{Name: "gh", Title: "GitHub CLI", URL: "https://github.com/cli/cli", Cmd: "gh", Baked: "/usr/local/libexec/gh", Pin: "gh"},                        // /usr/local/bin/gh is the transparent-auth wrapper
 	{Name: "bkt", Title: "Bitbucket CLI", URL: "https://github.com/avivsinai/bitbucket-cli", Cmd: "bkt", Baked: "/usr/local/libexec/bkt", Pin: "bkt"}, // /usr/local/bin/bkt is the transparent-auth wrapper
+	// /usr/local/bin/glab and /usr/local/bin/tea are the transparent-auth wrappers. `glab --version`
+	// prints "glab 1.139.0 (…)"; `tea --version` prints "Version: 0.16.0	golang: …".
+	{Name: "glab", Title: "GitLab CLI", URL: "https://gitlab.com/gitlab-org/cli", Cmd: "glab", Baked: "/usr/local/libexec/glab", Pin: "glab"},
+	{Name: "tea", Title: "Gitea CLI", URL: "https://gitea.com/gitea/tea", Cmd: "tea", Baked: "/usr/local/libexec/tea", Pin: "tea"},
 	// /usr/local/bin/jira is the transparent-auth wrapper. `jira version` prints
 	// `(Version="1.7.0", GitCommit=…, GoVersion="go1.24…")`; the first number is the release.
 	{Name: "jira", Title: "Jira CLI", URL: "https://github.com/ankitpokhrel/jira-cli", Cmd: "jira", Baked: "/usr/local/libexec/jira", Args: []string{"version"}, Pin: "jira"},

@@ -12,7 +12,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   align-items: center;
   gap: 6px;
   padding: 5px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--chat-accent) 10%, var(--bar));
   color: var(--fg);
@@ -24,7 +24,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--warn, #e0a45e) 16%, var(--bar));
   color: var(--fg);
@@ -47,7 +47,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--chat-accent) 12%, var(--bar));
   color: var(--fg);
@@ -85,7 +85,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   gap: 6px;
   padding: 6px 10px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   list-style: none;
 }
@@ -96,7 +96,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: var(--fg);
 }
@@ -122,7 +122,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   padding: 0 6px;
   border-radius: 999px;
   font-weight: 600;
-  font-size: 11px;
+  font-size: var(--fs-11);
   background: color-mix(in srgb, #2fb872 22%, transparent);
   color: color-mix(in srgb, #2fb872 62%, var(--fg));
 }
@@ -142,7 +142,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .mirror-compact .mc-bar-lbl {

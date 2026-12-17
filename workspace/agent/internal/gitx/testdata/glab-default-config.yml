@@ -1,0 +1,154 @@
+# What protocol to use when performing Git operations. Supported values: 'ssh', 'https'.
+git_protocol: ssh
+# Prefix used by 'glab stack' when naming generated branches. Defaults to the
+# current user's username (from 'os/user.Current'), falling back to 'glab-stack' if unavailable.
+branch_prefix:
+# Name of the 'git remote' that points at the GitLab repository. Used to
+# resolve which remote to operate against when multiple are configured.
+remote_alias:
+# What editor glab should run when creating issues, merge requests, etc. This global config cannot be overridden by hostname. A repository's local configuration cannot set it.
+editor:
+# What browser glab should run when opening links. This global config cannot be overridden by hostname. A repository's local configuration cannot set it.
+browser:
+# Your desired pager command to use, such as 'less -R'. Takes precedence over the PAGER environment variable. GLAB_PAGER takes precedence over both. A repository's local configuration cannot set it.
+glab_pager:
+# Output more logging information, including underlying Git commands, expanded aliases, and DNS error details.
+debug: false
+# Set your desired Markdown renderer style. Available options are [auto, dark, light, notty]. 'auto' detects your terminal's background color. To set a custom style, refer to https://github.com/charmbracelet/glamour#styles
+glamour_style: auto
+# Set whether glab colors its output. Available options are [auto, never, always]. 'auto' detects whether the output is a terminal. This key takes precedence over the NO_COLOR environment variable; NO_COLOR applies when this is 'auto' (or unset).
+color: auto
+# Set by glab once it has migrated a seeded glamour_style default of "dark" to "auto". Do not set this by hand.
+glamour_style_auto_migrated: true
+# Allow glab to automatically check for updates and notify you when there are new updates.
+# Setting the environment variable to true also forces a check, bypassing the once-a-day interval.
+check_update: true
+# Last update check timestamp, used for checking when the last update check was performed.
+last_update_check_timestamp: 2026-12-14T23:48:09+09:00
+# Show a one-time post-upgrade banner pointing at 'glab whatsnew' when a new version is detected. Not shown when standard error is not a terminal, or when 'CI' or 'GITLAB_CI' is true. Set 'GLAB_SHOW_WHATS_NEW=false' to turn it off.
+show_whats_new: true
+# Last glab version a post-upgrade banner was shown for (automatically set).
+last_seen_version: v1.100.0
+# Last glab version 'glab whatsnew' rendered notes for (automatically set).
+last_whatsnew_version: v1.100.0
+# Show a notice when an installed agent skill (bundled or remote) has updates available.
+notify_skill_updates: true
+# In a project with AI Governance turned on, set to true to stop glab from prompting you to run 'glab minder setup' after a command, and from asking coding agents to have you run setup. Answering 'Never' to the prompt also sets it to true.
+no_minder_prompt: false
+# When glab last prompted you to run 'glab minder setup', or you ran 'glab minder setup --uninstall', which puts off the next prompt for 7 days (automatically set).
+minder_prompt_snoozed_at:
+# Whether or not to display hyperlinks in terminal output. Defaults to true (enabled for TTYs). Set to false to disable. Force hyperlinks in non-TTY environments by setting FORCE_HYPERLINKS=1.
+display_hyperlinks: true
+# Default GitLab hostname to use. Inside a repository, a Git remote on another host takes precedence over the config key. A host from an environment variable, such as 'GITLAB_HOST', always wins, and glab errors if no remote matches it. A repository's local configuration cannot set it.
+host: gitlab.com
+# Set to true (1) to disable prompts, or false (0) to enable them.
+no_prompt: false
+# Set to false (0) to disable sending usage data to your GitLab instance or true (1) to enable.
+# See https://docs.gitlab.com/administration/settings/usage_statistics/
+# for more information
+telemetry: true
+# Automatically run GitLab Duo CLI without prompting (true/false). Set to true to skip the confirmation prompt.
+duo_cli_auto_run:
+# Automatically download Duo CLI binary without prompting (true/false).
+duo_cli_auto_download:
+# Path to the installed Duo CLI binary (automatically set). Default: ~/.config/glab-cli/bin/duo
+duo_cli_binary_path:
+# Version of the installed Duo CLI binary (automatically set).
+duo_cli_binary_version:
+# SHA256 checksum of the installed Duo CLI binary (automatically set).
+duo_cli_binary_checksum:
+# Last time an update check was performed (automatically set).
+duo_cli_last_update_check:
+# Automatically run the GitLab Orbit CLI without prompting (true/false). Set to true to skip the confirmation prompt.
+orbit_cli_auto_run:
+# Automatically download the GitLab Orbit CLI binary without prompting (true/false).
+orbit_cli_auto_download:
+# Path to the installed GitLab Orbit CLI binary (automatically set). Default: ~/.config/glab-cli/bin/orbit
+orbit_cli_binary_path:
+# Version of the installed GitLab Orbit CLI binary (automatically set).
+orbit_cli_binary_version:
+# SHA256 checksum of the installed GitLab Orbit CLI binary (automatically set).
+orbit_cli_binary_checksum:
+# Last time a GitLab Orbit CLI update check was performed (automatically set).
+orbit_cli_last_update_check:
+# Automatically run the GitLab Endpoint Agent Platform without prompting (true/false). Set to true to skip the confirmation prompt.
+minder_cli_auto_run:
+# Automatically download the GitLab Endpoint Agent Platform binary without prompting (true/false).
+minder_cli_auto_download:
+# Path to the installed GitLab Endpoint Agent Platform binary (automatically set). Default: ~/.config/glab-cli/bin/agent-client
+minder_cli_binary_path:
+# Version of the installed GitLab Endpoint Agent Platform binary (automatically set).
+minder_cli_binary_version:
+# SHA256 checksum of the installed GitLab Endpoint Agent Platform binary (automatically set).
+minder_cli_binary_checksum:
+# Last time a GitLab Endpoint Agent Platform update check was performed (automatically set).
+minder_cli_last_update_check:
+# Configuration specific for GitLab instances.
+hosts:
+    gitlab.com:
+        # What protocol to use to access the API endpoint. Supported values: 'http', 'https'.
+        api_protocol: https
+        # Configure host for API endpoint. Defaults to the host itself.
+        api_host: gitlab.com
+        # Subfolder where GitLab is installed (e.g., 'gitlab' for https://example.com/gitlab/).
+        # Use this when GitLab is hosted at a subfolder rather than domain root.
+        # Supports nested paths (e.g., 'apps/gitlab' for https://example.com/apps/gitlab/).
+        # Slashes are automatically trimmed, so 'gitlab', '/gitlab', and 'gitlab/' are equivalent.
+        # Only applies to HTTP/HTTPS operations (API and Git clone).
+        subfolder:
+        # Alternate hostname for SSH Git operations (e.g., 'ssh.example.com' or 'git.example.com').
+        # Use this when SSH uses a different hostname than HTTP/API operations.
+        # Only affects SSH cloning and Git operations.
+        ssh_host:
+        # Your GitLab access token. To get one, read https://docs.gitlab.com/user/profile/personal_access_tokens/.
+        # A token set through an environment variable is sent only to the host named by 'GITLAB_HOST' (or the 'host' configuration key) or 'GITLAB_REPO', and to hosts already present in your configuration file. A host named only in a command argument receives no token.
+        token:
+        # CI job token used for Job-Token authentication. Typically populated
+        # automatically from CI_JOB_TOKEN when CI auto-login is enabled.
+        job_token:
+        # Username associated with the configured token. Set automatically on login.
+        user:
+        # OAuth application client ID for a self-managed or Dedicated instance.
+        # Defaults to glab's built-in application, if the instance has it.
+        client_id:
+        # Store the host's credentials in the operating system's keyring (true/false).
+        # Set automatically by 'glab auth login', which defaults to 'true' when a keyring
+        # backend is available. Empty is treated as false (plaintext file storage).
+        use_keyring:
+        # Custom proxy for this host. Overrides environment proxy settings when set.
+        proxy:
+        # Path to a CA certificate (PEM) used to verify the GitLab server's
+        # TLS certificate. glab dependency-firewall commands also trust it for
+        # package registries and outbound proxies. Useful for self-signed or private
+        # certificate authorities.
+        ca_cert:
+        # Path to a client certificate used for mutual TLS authentication. Use a PEM or DER
+        # certificate with client_key, or a PKCS#12 bundle (.p12, .pfx) and leave client_key unset.
+        # glab dependency-firewall commands also present it to an https:// outbound
+        # proxy, never to package registries.
+        client_cert:
+        # Path to the private key (PEM or DER, in PKCS#8, PKCS#1, or EC format) that matches client_cert.
+        # Leave unset when client_cert is a PKCS#12 bundle.
+        client_key:
+        # Password that decrypts a PKCS#12 client_cert. Stored in the operating system's
+        # keyring when use_keyring is true.
+        client_cert_password:
+        # Skip TLS certificate verification when talking to this host (true/false).
+        # Empty is treated as false. Use only for development; do not enable in production.
+        skip_tls_verify:
+        # The domains of associated container registries. These are used to configure the
+        # Docker credential helper.
+        container_registry_domains: gitlab.com,gitlab.com:443,registry.gitlab.com
+        # The domains of associated Artifact Central registries. These are used to
+        # configure the Docker credential helper. Only list a domain here if it is actually
+        # backed by GitLab Artifact Central: the credential helper tries this key first,
+        # and a successful token exchange is used as-is, with no fallback to
+        # container_registry_domains. A container-registry domain listed here by mistake
+        # gets an Artifact Central token the registry rejects, and 'docker pull' hard-fails.
+        artifact_central_domains:
+        # Custom HTTP headers to add to all HTTP requests made by glab. Each header must use exactly one of value, valueFromEnv, or valueFromCommand. A command must print the complete header value on one line. glab runs it once for each process.
+        # - name: Proxy-Authorization
+        #   valueFromCommand: token-helper --audience example
+        # - name: Cf-Access-Client-Secret
+        #   valueFromEnv: MY_SECRET_VALUE
+        custom_headers: []

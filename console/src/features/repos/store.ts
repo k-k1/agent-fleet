@@ -15,6 +15,10 @@ export interface Repo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
+  /** False when the Agent could not read `git status` (`svn status` for svn): branch, dirty,
+   *  ahead, behind and unborn then say nothing, and the copy must not be taken for clean.
+   *  Absent from an Agent that predates the field. */
+  statusOk?: boolean;
   /** Linked worktrees: HEAD is reachable from a remote-tracking ref, so a remote has every
    *  commit. `ahead` 0 cannot say that (no upstream, a local upstream, a detached HEAD). Absent
    *  when not, and from an Agent that predates the field. */
@@ -26,6 +30,10 @@ export interface Repo {
    * linked worktree, and a second clone under another folder name — which is what the
    * sessions overview groups by (ADR 0078). Absent for a working copy with no origin. */
   remotePath?: string;
+  /** The connected GitLab or Gitea / Forgejo the origin is a repository of: the connection's web base
+   * URL and the repository path under it, which is what a work item's page is made of. Absent for
+   * any other origin, with no connection to its host, and from an older Agent. */
+  forge?: { kind: string; base: string; repo: string };
   worktree?: boolean; // linked git worktree (not a standalone clone)
   parent?: string; // for a worktree, the parent working copy's folder name
   createdAt?: string; // for a worktree, its creation time (RFC3339); orders worktrees under a base
@@ -200,6 +208,12 @@ export interface LaunchWorkItem {
 	labels: string[];
 	/** Whether the row launched from is a pull request or an issue, "" when not known. */
 	kind: "pull_request" | "issue" | "";
+	/** The page of a GitLab or Gitea / Forgejo item, "" for any other: its key names the server by
+	 *  host only, and the session's link and the ledger row have to keep which one it was. */
+	url: string;
+	/** The ref the new branch starts at, for a review whose source branch is in another repository
+	 *  (WorkItemDetail.headRef); "" = the launch's usual base. */
+	base: string;
 }
 
 /** A first-prompt seed for the next launch (docs/log/21 UI overhaul): the memo send modal's

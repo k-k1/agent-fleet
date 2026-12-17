@@ -1,0 +1,30 @@
+ [Current]  Sessions  →
+
+
+╭─╮╭─╮
+         Copilot v1.0.12
+╰─╯╰─╯   AI.
+   ▘▝ █  Check for mista
+█
+   ▔▔▔▔
+
+ ! Model "gpt-5.4" works
+   best with wireApi:
+   "responses". Set
+   COPILOT_PROVIDER_WIRE
+   _API=responses to
+   enable full model
+   capabilities.
+
+ ❯ hello there     18:01
+
+
+
+
+
+
+ /home/dev/.../work
+──────────────────────────
+❯
+──────────────────────────
+ ○       ctrl+c interrupt

@@ -18,6 +18,7 @@ Memos are stored on the server, so the same queue is available across browsers a
 3. Click "**Add**" (or press Ctrl+Enter). Press Esc or **×** ("**Close**") to dismiss the input box.
 
 - Attach images by pasting, dragging and dropping into the box, or using the attach button.
+- An image attached to a memo you have not added yet can be removed from the workspace after several days, for example while you work in another tenant. When you return to the box, a notice says how many images are gone; attach them again.
 - Memos are organized by repository, then by category within each repository.
 - Memos added from a worktree session or a file inside a worktree are filed under the **parent repository** rather than a dedicated worktree group. Existing memos under a worktree group stay where they are and can be dragged to another group.
 - Click **+** on a category header to write directly into that category, or click "**Add category**" to create one in advance.

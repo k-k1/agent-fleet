@@ -92,6 +92,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/imagegen/studios/{id}/press",
 		"POST /api/imagegen/studios/{id}/rewind",
 		"POST /api/memos/images/gc",
+		"POST /api/memos/images/hold",
 		"POST /api/memos/paste-image",
 		"PUT /api/user-notes",
 		"POST /api/browser/attachments",

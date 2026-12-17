@@ -555,7 +555,7 @@ var moveTargetPresence = func(rec moveRecord) targetPresence {
 var stopOrphanTarget = func(rec moveRecord) error {
 	endRouteTokens(rec.Target)
 	if tn := session.TmuxName(rec.Target); tmuxx.HasSession(tn) {
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
 	}

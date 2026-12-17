@@ -27,7 +27,7 @@
 .log li {
   padding: 3px 2px;
   border-bottom: 1px solid var(--border2);
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

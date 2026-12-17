@@ -10,11 +10,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -445,6 +447,19 @@ func TestWorkItemQueryValidation(t *testing.T) {
 	if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: "jira", Query: "assignee = currentUser()"}); aerr != nil {
 		t.Errorf("jira must be accepted since P1: %v", aerr)
 	}
+	// #6297: the two self-hosted forges are query providers, but not memo reference ones: a memo's
+	// key has no host.
+	for _, p := range []string{"gitlab", "gitea"} {
+		if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: p, Query: "git.example issues"}); aerr != nil {
+			t.Errorf("%s: %v", p, aerr)
+		}
+		if _, aerr := memoRefNormalize(memoRefWire{Provider: p, Key: "acme/web#1", URL: "https://git.example/acme/web/issues/1"}); aerr == nil {
+			t.Errorf("a memo reference to %s was accepted", p)
+		}
+	}
+	if _, aerr := memoRefNormalize(memoRefWire{Provider: "bitbucket", Key: "acme/web#1", URL: "https://bitbucket.org/acme/web/pull-requests/1"}); aerr != nil {
+		t.Error(aerr)
+	}
 	if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: "backlog", Query: "x"}); aerr == nil {
 		t.Error("an unknown provider must be refused rather than saved as a row that can never fetch")
 	}
@@ -487,6 +502,41 @@ func TestWorkItemSessionLedgerIdempotent(t *testing.T) {
 	rows, _ := env.st.ListWorkItemSessions(context.Background(), env.mid)
 	if len(rows) != 1 {
 		t.Errorf("ledger rows = %d, want 1", len(rows))
+	}
+}
+
+// The ledger keeps the page of a GitLab or Gitea / Forgejo item, whose key names the server by host
+// only, and the list carries it back. Nothing else is stored in its place.
+func TestWorkItemSessionLedgerKeepsTheForgeItemsPage(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	long := "https://git.example/" + strings.Repeat("g", 1024) + "/-/issues/5"
+	for i, c := range []struct{ provider, url, want string }{
+		{"gitea", "https://git.example/team-a/o/r/issues/5?x=1#c", "https://git.example/team-a/o/r/issues/5"},
+		{"gitlab", "https://git.example/g/p/-/issues/5", "https://git.example/g/p/-/issues/5"},
+		{"gitlab", "http://git.example/g/p/-/issues/5", ""},
+		{"gitlab", "https://u:p@git.example/g/p/-/issues/5", ""},
+		{"gitlab", long, ""},
+		{"github", "https://github.com/o/r/issues/5", ""},
+		{"gitea", "", ""},
+	} {
+		name := fmt.Sprintf("s%d", i)
+		body, _ := json.Marshal(workItemSessionDTO{Provider: c.provider, ItemKey: "k#5", SessionName: name, ItemURL: c.url})
+		w := httptest.NewRecorder()
+		env.api.createSession(w, httptest.NewRequest("POST", "/api/work-item-sessions", bytes.NewReader(body)), store.Identity{}, store.MembershipView{MembershipID: env.mid})
+		var got workItemSessionDTO
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.ItemURL != c.want {
+			t.Errorf("%s %q: code=%d itemUrl=%q, want %q", c.provider, c.url, w.Code, got.ItemURL, c.want)
+		}
+		rows, err := env.st.ListWorkItemSessions(context.Background(), env.mid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.SessionName == name && workItemSessionToDTO(r).ItemURL != c.want {
+				t.Errorf("%s %q: stored %q, want %q", c.provider, c.url, r.ItemURL, c.want)
+			}
+		}
 	}
 }
 
@@ -669,6 +719,9 @@ func TestWorkItemMergeRefusesLocally(t *testing.T) {
 		"no key":                         `{"provider":"github","sha":"abc","method":"merge"}`,
 		"no method":                      `{"provider":"github","key":"acme/web#1","sha":"abc"}`,
 		"bad":                            `{"provider":"github","key":"acme/web#1","sha":"abc","method":"ff"}`,
+		"gitlab with a Gitea-only name":  `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"rebase-merge","url":"https://git.example/g/p/-/merge_requests/1","base":"main"}`,
+		"gitea without its page":         `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"merge","base":"main"}`,
+		"gitea without its base":         `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"merge","url":"https://git.example/o/r/pulls/1"}`,
 		"not json":                       `x`,
 	} {
 		env := newWorkItemEnv(t, "running")
@@ -717,9 +770,9 @@ func TestWorkItemMergeRelaysSignedAndPassesRefusalThrough(t *testing.T) {
 	}
 }
 
-// A Bitbucket merge is relayed with its provider, its strategy and the close-source option, under
-// the same member-origin mark; the option is dropped for GitHub, which has none.
-func TestWorkItemMergeRelaysBitbucketOptions(t *testing.T) {
+// Each provider's merge is relayed with the fields it has: the close-source option for Bitbucket
+// alone, the page and the target branch the member saw for GitLab and Gitea / Forgejo alone.
+func TestWorkItemMergeRelaysEachProvidersOptions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
@@ -729,7 +782,11 @@ func TestWorkItemMergeRelaysBitbucketOptions(t *testing.T) {
 			map[string]any{"provider": "bitbucket", "key": "ws/r#1", "sha": "ab37a6993eb1", "method": "squash", "closeSourceBranch": false}},
 		{"bitbucket without the option", `{"provider":"bitbucket","key":"ws/r#1","sha":"ab37a6993eb1","method":"merge_commit"}`,
 			map[string]any{"provider": "bitbucket", "key": "ws/r#1", "sha": "ab37a6993eb1", "method": "merge_commit"}},
-		{"github drops it", `{"provider":"github","key":"acme/web#1","sha":"abc","method":"merge","closeSourceBranch":true}`,
+		{"gitlab", `{"provider":"gitlab","key":"git.example/g/p!1","sha":"abc","method":"squash_fast_forward","url":"https://git.example/g/p/-/merge_requests/1","base":"main","closeSourceBranch":true}`,
+			map[string]any{"provider": "gitlab", "key": "git.example/g/p!1", "sha": "abc", "method": "squash_fast_forward", "url": "https://git.example/g/p/-/merge_requests/1", "base": "main"}},
+		{"gitea", `{"provider":"gitea","key":"git.example/o/r#1","sha":"abc","method":"rebase_merge","url":"https://git.example/o/r/pulls/1","base":"main"}`,
+			map[string]any{"provider": "gitea", "key": "git.example/o/r#1", "sha": "abc", "method": "rebase_merge", "url": "https://git.example/o/r/pulls/1", "base": "main"}},
+		{"github drops it", `{"provider":"github","key":"acme/web#1","sha":"abc","method":"merge","closeSourceBranch":true,"url":"https://github.com/acme/web/pull/1","base":"main"}`,
 			map[string]any{"provider": "github", "key": "acme/web#1", "sha": "abc", "method": "merge"}},
 	} {
 		env := newWorkItemEnv(t, "running")
@@ -872,6 +929,25 @@ func TestWorkItemCommentRelaysSigned(t *testing.T) {
 	if c.Method != "POST" || c.Path != "/work-items/comment" || c.Query != "" || c.BodySHA256 != hex.EncodeToString(sum[:]) ||
 		c.Membership != env.mid || c.Workspace != "ws1" || c.Subject != "user1" {
 		t.Errorf("claims = %+v — the mark must cover the body that was sent, for this member", c)
+	}
+}
+
+// A GitLab or Gitea / Forgejo comment carries the page the draft was opened from: without it the
+// Agent refuses the comment.
+func TestWorkItemCommentRelaysTheItemPage(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	var raw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"url":"u"}`))
+	}))
+	defer srv.Close()
+	const body = `{"provider":"gitlab","key":"git.example/g/p#3","body":"hello","url":"https://git.example/g/p/-/issues/3"}`
+	w := httptest.NewRecorder()
+	env.api.comment(w, consoleCommentReq(body), mergeRes(env, srv.URL, "running"))
+	if w.Code != http.StatusOK || string(raw) != body {
+		t.Fatalf("got %d, agent body = %s", w.Code, raw)
 	}
 }
 

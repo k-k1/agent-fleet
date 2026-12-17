@@ -10,6 +10,7 @@ import { elapsedShort } from "./BackgroundShellsPanel.tsx";
 import { SessionRefLink } from "../../sessions/SessionRefLink.tsx";
 import { useSessionsStore } from "../../sessions/store.ts";
 import { PanelToggle, usePanelOpen } from "./PanelDisclosure.tsx";
+import { forgePRURL } from "../../sessions/sessionLinks.ts";
 
 /** parseWatches keeps the well-formed entries of a messages payload's `watches`. */
 export function parseWatches(v: unknown): SessionWatch[] {
@@ -129,8 +130,10 @@ export function sameWatches(prev: SessionWatch[], next: SessionWatch[]): Session
   return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 }
 
-/** Only a pull request watch has a work item behind its link; a CI run has none. */
-const isPullRequest = (source: string) => source === "github" || source === "bitbucket";
+/** Only a pull request watch has a work item behind its link; a CI run has none. GitLab merge
+ *  requests and Gitea / Forgejo pull requests are watched through their own sources. */
+const isPullRequest = (source: string) =>
+  source === "github" || source === "bitbucket" || source === "gitlab" || source === "gitea";
 
 /** A plain click opens the work item detail modal, as every other ticket link does. Ctrl/Cmd, Shift
  *  and a non-primary button keep the anchor's own behaviour (the tracker page), and so does a URL
@@ -142,9 +145,12 @@ function openPullRequest(e: MouseEvent<HTMLAnchorElement>, href: string) {
 
 /** safeWatchUrl passes only an https URL on github.com or bitbucket.org. A watch's `url` comes
  *  from a provider answer or an ext source, so anything else (another host, http:, javascript:,
- *  userinfo that makes a lookalike host) is dropped and the row stays plain text. */
-export function safeWatchUrl(raw: string | undefined): string | undefined {
+ *  userinfo that makes a lookalike host) is dropped and the row stays plain text. A forge's
+ *  server is the member's own, on any host: for its sources the URL must be exactly a page of
+ *  that kind's MR / PR, as the session row's chip requires. */
+export function safeWatchUrl(raw: string | undefined, source?: string): string | undefined {
   if (!raw) return undefined;
+  if (source === "gitlab" || source === "gitea") return forgePRURL(raw, source) ?? undefined;
   let u: URL;
   try {
     u = new URL(raw);
@@ -161,6 +167,8 @@ export function sourceIcon(source: string): string {
   switch (source) {
     case "github":
     case "bitbucket":
+    case "gitlab":
+    case "gitea":
       return "git-pull-request";
     case "time":
       return "clock";
@@ -201,6 +209,8 @@ export function sourceLabel(source: string): string {
   switch (source) {
     case "github":
     case "bitbucket":
+    case "gitlab":
+    case "gitea":
       return tr("mirror.watch_src_pr");
     case "time":
       return tr("mirror.watch_src_time");
@@ -284,7 +294,7 @@ export function WatchesPanel({
       <ul className="mw-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {watches.map((w) => {
           const left = timeLeftMs(w, now);
-          const href = safeWatchUrl(w.url);
+          const href = safeWatchUrl(w.url, w.source);
           const ref = w.ref || w.id;
           const label = w.source === "time" && w.due && left !== null
             ? fmtDateTime(w.due, DATETIME_FULL)

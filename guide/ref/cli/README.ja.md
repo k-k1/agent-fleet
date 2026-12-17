@@ -26,9 +26,11 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 
 | コマンド | 接続 | ガイド |
 |---|---|---|
-| `git` | **Git ホスティング**（GitHub、Bitbucket） | [Git のサービスを接続する](../../user/code/connect-git.ja.md) |
+| `git` | **Git ホスティング**（GitHub、Bitbucket、GitLab、Gitea / Forgejo） | [Git のサービスを接続する](../../user/code/connect-git.ja.md) |
 | `gh` | **Git ホスティング**の GitHub | [GitHub の CLI を使う](../../user/integrations/github-cli.ja.md) |
 | `bkt` | **Git ホスティング**の Bitbucket Cloud（bitbucket.org） | [Bitbucket の CLI を使う](../../user/integrations/bitbucket-cli.ja.md) |
+| `glab` | **Git ホスティング**の GitLab | [GitLab と Gitea の CLI を使う](../../user/integrations/gitlab-gitea-cli.ja.md) |
+| `tea` | **Git ホスティング**の Gitea / Forgejo | [GitLab と Gitea の CLI を使う](../../user/integrations/gitlab-gitea-cli.ja.md) |
 | `jira` | **課題管理**の Jira | [Jira を使う](../../user/integrations/jira.ja.md) |
 | `confluence` | **課題管理**の Jira（同じ Atlassian 接続） | [Confluence を使う](../../user/integrations/confluence.ja.md) |
 | `af-aws-exec --profile <名前> -- <コマンド>` | **AWS プロファイル/SSM**（プロファイルへのログイン後） | [af-aws-exec](af-aws-exec.ja.md) |

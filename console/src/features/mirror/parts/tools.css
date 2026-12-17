@@ -18,12 +18,12 @@
   align-items: baseline;
   gap: 6px;
   margin: 0.3em 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--muted);
 }
 .mt-tool .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
   position: relative;
   top: 1px;
 }
@@ -54,7 +54,7 @@ button.mt-tool-outhead {
   max-height: 260px;
   overflow: auto;
   font-family: var(--viewer-font, var(--mono));
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -66,7 +66,7 @@ button.mt-tool-outhead {
    <pre> in a row read as one. */
 .mt-tool-output-label {
   margin: 4px 0 0 18px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   opacity: 0.7;
 }
 /* A shell call's whole command: the left rule sets it apart from its output. */
@@ -92,7 +92,7 @@ button.mt-tool-edit-output {
   padding-left: 8px;
   display: inline-flex;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .mt-tool-diff-inline {
   margin: 2px 0 4px 18px;
@@ -103,7 +103,7 @@ button.mt-tool-edit-output {
   border-radius: 4px;
 }
 .mt-tool-diff-inline table {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* The full plan Markdown, expanded under the card when there is no pane to open it in. */
@@ -146,7 +146,7 @@ button.mt-tool-edit-output {
 }
 .mth-title {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mth-preview {
   flex: 1 1 auto;
@@ -154,7 +154,7 @@ button.mt-tool-edit-output {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Open: the head collapses to the gutter icon. 20px wide = the body's left padding; the height
    matches the first line of the Markdown (13.5px x 1.5) so the icon sits on that line. */
@@ -212,7 +212,7 @@ button.mt-tool-edit-output {
   background: transparent;
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   /* --muted as-is. Dimming further with opacity would compound inside the reasoning body
      (.mirror-thinking-body is already at 0.8) and make the control illegible — below 4.5:1
      in both the light and the dark theme. */
@@ -223,7 +223,7 @@ button.mt-tool-edit-output {
   background: color-mix(in srgb, var(--fg) 4%, transparent);
 }
 .mirror-disclosure-foot .codicon {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* The work-progress block is a bordered card, so the closing strip cancels the body's left and
    right padding and spans the full card width, otherwise its rule stops short of the border.

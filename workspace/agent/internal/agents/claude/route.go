@@ -86,7 +86,7 @@ var loadAPIKey = func() (string, error) {
 }
 
 // routeOverrides is every variable the CLI reads to choose its model provider, its endpoint or
-// its credential, taken from the CLI's own lists (claude 2.1.346: the provider switches and their
+// its credential, taken from the CLI's own lists (claude 2.1.351: the provider switches and their
 // scoping, the credentials, the base URLs, the auth skips) plus the Unix socket it sends Anthropic
 // API calls to. Every explicit route removes all of them from the pane and pins them empty in the
 // flag layer except the ones it sets itself (overridesExcept), and refuses a settings file that
@@ -364,11 +364,35 @@ func bedrockPlan(m session.Meta, route string) (agents.RoutePlan, error) {
 	for _, name := range bedrockModelPins {
 		values = append(values, name+"="+m.Model)
 	}
+	if route == RouteBedrockDeployment {
+		values = append(values, providedWaitLimits()...)
+	}
 	return agents.RoutePlan{
 		Env:      append([]string{"AWS_BEARER_TOKEN_BEDROCK=" + g.Token}, values...),
 		Unset:    overridesExcept("CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_UNIX_SOCKET", "AWS_BEARER_TOKEN_BEDROCK"),
 		Settings: values,
 	}, nil
+}
+
+// providedWaitMS is how long the CLI waits for a provided-route call, in milliseconds: above the
+// Control Plane's upstream deadline (15 minutes by default), so the Control Plane ends a call that
+// stays silent and the CLI never gives up first. A call the CLI abandons is still settled at its
+// whole reservation, so every retry of a silent call spends the member's budget for nothing.
+//
+// Measured (claude 2.1.347, a stand-in Bedrock on the socket that sends nothing): with none of
+// these the CLI gives up at 5 minutes, and with CLAUDE_STREAM_IDLE_TIMEOUT_MS alone at 10
+// (API_TIMEOUT_MS); CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS and CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS
+// alone change nothing. All four at 16 minutes waited 700 seconds and took the answer.
+const providedWaitMS = "1200000"
+
+// providedWaitLimits are the CLI's wait limits for a provided-route session.
+func providedWaitLimits() []string {
+	return []string{
+		"API_TIMEOUT_MS=" + providedWaitMS,
+		"CLAUDE_STREAM_IDLE_TIMEOUT_MS=" + providedWaitMS,
+		"CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS=" + providedWaitMS,
+		"CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=" + providedWaitMS,
+	}
 }
 
 // bedrockModelPins are the variables through which the CLI picks a model id other than --model's:

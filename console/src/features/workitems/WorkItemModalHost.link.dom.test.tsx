@@ -278,3 +278,85 @@ describe("linking a session from the work item panel", () => {
     expect(addButton()).toBeNull();
   });
 });
+
+describe("linking a session to a forge item", () => {
+  const forgeItem: WorkItem = {
+    ...item,
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    title: "Typo",
+    url: "https://git.example/team-a/grp/proj/-/issues/3",
+    repo: "",
+  };
+  const answer = (base: string) => ({
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    kind: "issue",
+    title: "Typo",
+    state: "open",
+    url: `${base}/grp/proj/-/issues/3`,
+  });
+
+  it("offers the link once a read under the item's own base has answered", async () => {
+    workItemDetail.mockResolvedValue(answer("https://git.example/team-a"));
+    await open(forgeItem, true);
+    expect(addButton()).not.toBeNull();
+  });
+
+  it("offers no link while the forge has not answered, or answered from another server", async () => {
+    await open(forgeItem, true); // the read failed
+    expect(addButton()).toBeNull();
+    act(() => root?.unmount());
+    root = createRoot(host);
+    workItemDetail.mockResolvedValue(answer("https://git.example/team-b"));
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    expect(sessionLinkItem).not.toHaveBeenCalled();
+  });
+});
+
+describe("linking a session to a forge item whose answer cannot be placed", () => {
+  const forgeItem: WorkItem = {
+    ...item,
+    provider: "gitlab",
+    key: "git.example/grp/proj#3",
+    title: "Typo",
+    url: "https://git.example/team-a/grp/proj/-/issues/3",
+    repo: "",
+  };
+
+  it("offers no link for an answer whose page is not the key's", async () => {
+    workItemDetail.mockResolvedValue({ provider: "gitlab", key: "git.example/grp/proj#3", kind: "issue", title: "Typo", state: "open", url: "https://elsewhere.example/x" });
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    // The page link is the one the item was linked with.
+    expect(document.querySelector<HTMLAnchorElement>(".wi-dopen")?.href).toBe(forgeItem.url);
+  });
+
+  it("refuses an answer for another key, and its page", async () => {
+    workItemDetail.mockResolvedValue({
+      provider: "gitlab", key: "git.example/grp/other#9", kind: "issue", title: "Other", state: "open",
+      url: "https://git.example/team-a/grp/other/-/issues/9",
+    });
+    await open(forgeItem, true);
+    expect(addButton()).toBeNull();
+    expect(document.querySelector<HTMLAnchorElement>(".wi-dopen")?.href).toBe(forgeItem.url);
+    expect(document.body.textContent).not.toContain("Other");
+  });
+
+  // That link is another item's: it is not this panel's to remove.
+  it("shows no session linked to another server's item of the same key, nor a way to unlink it", async () => {
+    const at = (base: string) => ({ provider: "gitlab", key: forgeItem.key, role: "working" as const, url: `https://git.example/${base}/grp/proj/-/issues/3` });
+    useSessionsStore.setState({
+      sessions: [session("sold", { links: [at("team-b")] }), session("snow", { links: [at("team-a")] })] as Session[],
+    });
+    await open(forgeItem);
+    expect(rowTexts()).toHaveLength(1);
+    expect(rowTexts()[0]).toContain("snow");
+    expect(document.querySelectorAll(".wi-dunlink")).toHaveLength(1);
+    // The page goes with the removal, so the Agent refuses it if the link names another server by now.
+    await act(async () => document.querySelector<HTMLButtonElement>(".wi-dunlink")!.click());
+    await act(async () => buttonNamed(t("wi.unlink_confirm")).click());
+    expect(sessionUnlinkItem).toHaveBeenCalledWith("snow", "gitlab", forgeItem.key, forgeItem.url);
+  });
+});

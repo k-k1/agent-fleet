@@ -120,6 +120,10 @@ Ctrl+C も割り込みになります。キーをそのままプログラムへ�
   端末でログインせずに使えます（期限が近いトークンは使うときに更新）。`gh` は GitHub、`bkt` は
   Bitbucket Cloud（bitbucket.org。Data Center は自分で設定）、`jira` は ⚙設定 →「課題管理」の Jira 接続です。
   `bkt` は接続に与えられたスコープの範囲でしか動きません（足りないとプルリクエストの一覧が 403）。
+  GitLab と Gitea / Forgejo の接続では `glab` と `tea` も同じように使えます。対象はコマンドのリポジトリ
+  （`origin` か `-R` / `--remote`）があるサーバーで、作成やコメントにはトークンに GitLab は `api`、
+  Gitea は `write:issue` が要ります。完全な URL を付けた `glab api` / `tea api`、`tea clone`・
+  `tea pr checkout` などは接続を使わずに動きます（GitLab と Gitea の CLI を使う）。
   Bitbucket は Bitbucket / Atlassian の MCP ではなく `bkt`、Jira は既定で `jira` を使うようエージェントに
   伝えてあります。Jira の MCP を優先したいときは ⚙設定 →「エージェントへの指示」に書きます。
   `jira` でできるのは課題の表示・一覧・作成・編集・コメント・遷移で、**コメントの編集と削除**

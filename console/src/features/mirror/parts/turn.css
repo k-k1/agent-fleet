@@ -33,7 +33,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
   border-radius: 7px;
   background: color-mix(in srgb, var(--accent) 5%, transparent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mt-delegation-head,
 .mt-delegation-meta {
@@ -107,7 +107,7 @@
 }
 /* Header carries only the speaker; the timestamp + copy move to a footer row. */
 .mirror-turn-head {
-  font-size: 12px;
+  font-size: var(--fs-12);
   margin-bottom: 3px;
 }
 .mt-who {
@@ -121,7 +121,7 @@
    drove the "asking" state label to 2:1. */
 .mt-model {
   margin-left: 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -136,7 +136,7 @@
   gap: 4px;
   margin-left: 8px;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.6;
   border-radius: 4px;
   background: var(--surface-2, rgba(127, 127, 127, 0.16));
@@ -159,7 +159,7 @@
   gap: 6px;
   margin-bottom: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* A still-cancellable queue entry's actions (ADR 0105 decision 5): take it back into the
    input box, or remove it. Small, beside the pill, so they read as the pill's own. */
@@ -169,7 +169,7 @@
   margin-left: 6px;
 }
 .mt-queue-act {
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.6;
   padding: 0 6px;
 }
@@ -182,7 +182,7 @@
   gap: 4px;
   margin-left: 8px;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.6;
   border-radius: 4px;
   background: color-mix(in srgb, var(--warn, #e0a45e) 18%, transparent);
@@ -236,7 +236,7 @@
 .mt-effort {
   margin-left: 6px;
   padding: 0 5px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.5;
   border-radius: 4px;
   background: var(--surface-2, rgba(127, 127, 127, 0.16));
@@ -265,7 +265,7 @@
   padding: 2px 0;
   min-height: 24px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Carried-over exchanges (docs/log/75) — on screen when the session stopped, but the answer
    never arrived. They must be visually distinguishable from a live pending card
@@ -307,14 +307,14 @@
   color: var(--fg);
 }
 .mt-work-head .codicon {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mt-work-title {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 .mt-work-count {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Timestamp + copy sit together at the bottom-right of the turn. */
 .mirror-turn-foot {
@@ -323,7 +323,7 @@
   align-items: center;
   gap: 8px;
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mt-time {
   font-variant-numeric: tabular-nums;
@@ -366,7 +366,7 @@
   align-items: center;
   gap: 3px;
   padding: 2px 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-radius: 6px;
   color: var(--muted);
   /* A quiet footer control. It clears its own border and background rather than relying on the
@@ -387,7 +387,7 @@
   align-items: center;
   gap: 3px;
   padding: 2px 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-radius: 6px;
   color: var(--muted);
 }
@@ -404,7 +404,7 @@
   align-items: center;
   gap: 3px;
   padding: 2px 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   border-radius: 6px;
   color: var(--muted);
 }
@@ -417,7 +417,7 @@
   color: var(--chat-accent);
 }
 .mt-translate-err {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--err);
   /* The reason a press failed belongs next to the answer it failed on, but a long backend
      message must not push the footer's own numbers off the row. */
@@ -442,7 +442,7 @@
   margin: 12px 0 0;
   padding-left: 20px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1.7;
 }
 

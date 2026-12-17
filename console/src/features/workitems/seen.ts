@@ -6,6 +6,7 @@
 // (opened its detail modal) — or when it first appeared on the rail. Seeding on first sight is
 // what keeps a first-ever load from marking every row unread.
 import { create } from "zustand";
+import { forgePageBase } from "./pageUrl.ts";
 import type { WorkItem } from "./read.ts";
 
 export const SEEN_KEY = "af.workitems.seen.v1";
@@ -24,7 +25,11 @@ export type SeenMap = Record<string, SeenBaseline>;
 
 export type Unread = "" | "updated" | "comments";
 
-export const seenId = (i: Pick<WorkItem, "provider" | "key">) => `${i.provider}:${i.key}`;
+/** A GitLab or Gitea / Forgejo key names its server by host only, so its page's server follows. */
+export const seenId = (i: Pick<WorkItem, "provider" | "key" | "url">) => {
+  const base = forgePageBase(i.provider, i.key, i.url);
+  return `${i.provider}:${i.key}${base && `@${base}`}`;
+};
 const commentsOf = (i: WorkItem): number | null => (typeof i.commentCount === "number" ? i.commentCount : null);
 
 /** Reads the stored map; anything that is not the expected shape (corrupt JSON, a stale format,

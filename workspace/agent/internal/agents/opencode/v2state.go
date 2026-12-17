@@ -2,8 +2,9 @@ package opencode
 
 // Session state on opencode 2, read through the serve API.
 //
-// opencode 2 keeps its data in session_v2 / session_message / session_inbox / session_pending.
-// Reading those ties us to a private schema upstream says not to touch, so every read here goes
+// opencode 2 keeps its data in session_v2 / session_message / session_part / session_inbox /
+// session_pending.
+// Reading those (and session_part) ties us to a private schema upstream says not to touch, so every read here goes
 // through /api/* while a daemon can answer; only a session whose server af cannot reach is read
 // from opencode.db (v2store.go).
 //
@@ -49,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -225,6 +227,7 @@ type v2ModelRef struct {
 type v2Content struct {
 	Type  string `json:"type"` // text | reasoning | tool
 	Text  string `json:"text"`
+	ID    string `json:"id"` // tool: the call id
 	Name  string `json:"name"`
 	State struct {
 		Status  string          `json:"status"` // streaming | running | completed | error
@@ -376,6 +379,13 @@ func (t apiTarget) active() (map[string]bool, error) {
 		return m, err
 	}
 	c.mu.Unlock()
+	return t.activeNow()
+}
+
+// activeNow asks for the running set now, for a reader whose answer must not predate what it has
+// already read, and shares the answer with active's callers.
+func (t apiTarget) activeNow() (map[string]bool, error) {
+	c := &v2ActiveCache
 	var w struct {
 		Data map[string]struct {
 			Type string `json:"type"`
@@ -554,9 +564,57 @@ func v2Mode(info *v2SessionInfo, msgs []v2Msg) string {
 }
 
 func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
+	turns, _ := readUsageV2(t, m)
+	return turns
+}
+
+// readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
+func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
+	return usageOfConv(c, err, m)
+}
+
+// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
+// When the daemon answers but serves none of the conversation — its record or its first messages
+// fail — it is read from the store, under the slot's recorded id only: a conversation the daemon
+// found by directory can be another session's.
+//
+// Nothing else is taken from the store, so that the two are never compared or mixed. Where the
+// daemon served a part (later pages, or all but a subagent), that part stands: the store can hold
+// less of it, and turns recorded so far can have been numbered without that subagent, which the
+// fold, going by position, would answer by appending the ones it moves a second time. For the same
+// reason the daemon is not asked twice.
+func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
+	c, err := t.conversation(m)
+	turns, ok := usageOfConv(c, err, m)
+	id := sids.Read(session.UUID(m.Dir, m.Name))
+	// A record that is not found sends the daemon to the newest conversation in the directory, which
+	// may be another slot's, just opened: nothing of this one was served then either. An offline
+	// reading is the store's own, whole or failed.
+	other := id != "" && c.Info != nil && c.Info.ID != id
+	none := !c.T.offline && (err != nil || c.Info == nil || c.Unread || other) && len(c.Msgs) == 0
+	var serr error
+	if none && id != "" {
+		var st v2Conv
+		st, serr = storeConversation(id)
+		if serr == nil && !st.Partial {
+			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 {
+				return stored, true
+			}
+		}
+	}
+	// A daemon that just has no conversation for a slot with no recorded id is not a failure.
+	if !ok || c.Unread || c.KidUnread || (none && id != "") {
+		log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (daemon: %v, store: %v)",
+			m.Name, err, serr)
+	}
+	return turns, ok
+}
+
+// usageOfConv is the ledger's reading of what conversation returned.
+func usageOfConv(c v2Conv, err error, m session.Meta) ([]transcript.Turn, bool) {
 	if err != nil || c.Info == nil {
-		return nil
+		return nil, err == nil
 	}
 	// Only a conversation this slot's recorded id names is known to have run on this slot's server:
 	// without the id the conversation was found by directory and may be another server's.
@@ -564,7 +622,7 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 	if id := sids.Read(session.UUID(m.Dir, m.Name)); id != "" && id == c.Info.ID {
 		bind = ledgerBinder(m)
 	}
-	return v2TurnsBound(c, true, bind)
+	return v2TurnsBound(c, true, bind), !c.Partial
 }
 
 func recallSettingsV2(t apiTarget, m session.Meta) agents.RecalledSettings {
@@ -645,7 +703,13 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	cwd := c.Info.Location.Directory
 	all := v2SessionTurnsBound(c.Msgs, cwd, c.Info.Time.Created, false, usage, win, bind)
 	for _, k := range c.Kids {
-		all = append(all, v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)...)
+		kid := v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)
+		// Everything a running child can still add, growth of this turn included, sorts at or
+		// after its newest turn, whatever that turn's role is.
+		if k.Running && len(kid) > 0 {
+			kid[len(kid)-1].turn.Open = true
+		}
+		all = append(all, kid...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].created < all[j].created })
 	out := make([]transcript.Turn, len(all))

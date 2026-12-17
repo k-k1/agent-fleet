@@ -92,6 +92,9 @@ var Entries = []string{
 	// What the PR feedback watch told about each PR (sessionx pr_feedback.go). Introduced
 	// directly under AgentStateDir.
 	"pr-feedback",
+	// What the newest read of each Bitbucket PR showed, and the version its close is told under
+	// (sessionx session_pr_close_id.go). Introduced directly under AgentStateDir.
+	"pr-close-id",
 	// The watch engine's subscriptions and per-subject cursors (sessionx watch_engine.go, ADR
 	// 0133). Introduced directly under AgentStateDir.
 	"watch",
@@ -212,6 +215,10 @@ var Entries = []string{
 	// which git reads through http.<url>.sslCAInfo (internal/gitx forge.go, #5793). Introduced
 	// directly under AgentStateDir and rewritten from the credential store at every Agent start.
 	"forge-ca",
+	// The glab configuration naming the API of a GitLab served under a sub-path, one directory
+	// per host, rewritten by every forge-cred call (internal/gitx forge_cli.go). It holds no
+	// credential and never existed under .config.
+	"forge-glab",
 	// The route gateway's Unix socket (internal/routegw). Recreated by every Agent start and
 	// never under .config, so run() no-ops on it.
 	"route-gateway.sock",

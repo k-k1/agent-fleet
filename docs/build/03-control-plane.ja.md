@@ -195,7 +195,15 @@ Workspace を起こさない。
 - **メモの本文とカテゴリの CRUD は CP 完結**: membership 解決だけで済み、**Workspace を起動しない** —
   停止中でも別端末から追加・整理できる。グルーピングは repo × category の 2 段。
 - **画像の添付はコンテナの中に置く**: メモは参照を持つだけで、`POST /api/memos/paste-image`・
-  `GET /api/memos/images/{file}`・`POST /api/memos/images/gc` は Agent へ中継する。
+  `GET /api/memos/images/{file}`・`GET`/`POST /api/memos/images/gc`・`POST /api/memos/images/hold` は Agent へ中継する。
+  削除のあと Console は、メモの一覧と自分の入力欄が使う画像を挙げて掃除（`gc`）を頼む。Agent は残りを消すが、
+  保存または解放から 10 分以内のファイルと、未送信の下書きが**保持**しているファイルは残す。Console は先に Agent の時計を
+  読み（`GET …/gc`。キャッシュしない `{now: <Unix ミリ秒>}`）、それから一覧を読んで、その時刻を `listedAt` として送る。Agent は
+  10 分以上前・未来の日時・日時なしの一覧を断る（409 `stale_keep_list`）ので、途中で凍結したタブが、その間に保存されたメモの
+  画像を消すことはない。時計が得られないとき（Workspace が停止中、または Agent がこの経路より古い）、Console は掃除をしない。入力欄はアップロードと
+  同時に保持を取り（`?hold=1`）、画像を外したとき・メモを追加したとき・ページを閉じたときに解放する。解放されないまま
+  ページが消えた下書きの保持は、最後に更新できた時点から 7 日で切れ、それを見つけた掃除が同じ 10 分を数え始める。中継した `POST` は操作として数えられ、放置された
+  Workspace を動かし続けてしまうので、Console はタイマーでは更新せず、人がタブに戻ったとき、入力欄に書いたとき、表示中の Workspace が起動または切り替わったときだけ更新する。
 - **flush**（`POST /api/memos/flush`）は id のリストを受け（「レポ全体」「カテゴリ」「これら」を 1 つの
   表現で扱う）、category 見出しで 1 メッセージに連結し、対象セッションの input へ**1 回だけ**送り、
   送信済みと打刻する。送信には Agent が要るので、flush は runtime を解決する。
@@ -204,7 +212,8 @@ Workspace を起こさない。
 - **キュー**（[decisions/0137](../decisions/0137-message-queues.ja.md) の段 1a）: 設定のある
   カテゴリ（`GET /api/memo-queues`、`PUT` / `DELETE /api/memo-queues/{categoryId}`）がキューで、
   テナントのスイッチ（`/api/admin/tenants/{slug}/memo-queues`、既定 off）が off の間は `PUT` を拒む。
-  on にするのはすべての CP がこのバイナリになってから（[06](06-data.ja.md)）。
+  `PUT` はフォームを開いたときの `revision`（設定のハッシュ。キューの答えに必ず入り、設定が無ければ `""`）を送り、
+  そのあと設定が変わっていれば `409 memo_queue_settings_stale` を受け取る。スイッチを on にするのはすべての CP がこのバイナリになってから（[06](06-data.ja.md)）。
   その中のメモは状態を持つメッセージになる。要求が来た面 — Console・トークン面・`/mcp` — は
   ルートの登録時に決まり、provenance と入るときの状態を決める（`pending` は、Console からの
   メンバー自身のメモと、キューの `acceptOwnSessions` スイッチが on のときの、中継された
@@ -383,6 +392,15 @@ Workspace を起こさない。
   `memoContentHash` に足し、`release_recipe` に CHECK 付きで写す。取り出しは実効レシピが同じメッセージだけを
   バッチにし（最も古い対象が決める）、配信の作成本体はそれを使い、整理は保存されたレシピの違うメッセージをマージせず、
   継続は自分で書かなければ引き継ぐ。
+  モデルを指定した作成と更新、エージェント・モデル・route を変える設定の保存（Console の PUT と、設定ファイルの承認）は、
+  実効のエージェントがそのモデルを動かせないと利用者の Agent が答えたとき、REST では `400 memo_model_unavailable` で断る（`/mcp` では Agent の理由を
+  添えた `isError` のツール結果。`internal/memomodel`、#6335）。Control Plane はモデル一覧を持たず、動いている Agent に
+  `GET /agents/{kind}/models/check` で聞く（トランザクションの外で、1 回の照会は最長 6 秒、1 回の書き込みで最大 2 回。
+  2 回目は 1 回目の間に設定が変わったとき）。照会は検査の最後なので、待っているメッセージを返すだけの作成では聞かない。
+  停止中のワークスペース、古い Agent、答えが返らないときは保存を通す。Agent が全部そろっていると言えない一覧
+  （言えるのは、取得したばかりの Codex の一覧と、起動し終えた OpenCode の一覧だけ）、今の作成ならキャッシュした一覧で
+  受け付けるモデル、モデルを自分で持つ route（利用者が保存した既定の route も、ポリシーで適用されていない間も含む）も同じ。
+  その場合は作成時に決まり、再試行でも同じ理由・同じレシピで断られたメッセージは承認待ちに戻る。
 
 - **型付きの参照**（[decisions/0137](../decisions/0137-message-queues.ja.md) §4、step 3 の Control Plane 側）。
   メッセージは作業項目への指し先を持てる。本文は写さない。Agent（step 3b、実装済み）と Console（step 3c）はこの契約の上に作る。
@@ -392,7 +410,7 @@ Workspace を起こさない。
     各 memo に載る。ホストされた `/mcp` の memo ツール（`add_memo`・`update_memo`）も同じ `reference` を同じ意味と同じ検証で受け取り、`held` で入る。参照を持つメッセージは `text` で、`body` が空でよいのは
     参照があるときだけ（画像だけは従来どおり）。保存は `memo.ref_provider`・`ref_key`・`ref_url` の 3 列で、無ければ `''`
     （移行 0138、Postgres は 0123）。
-  - *検証*（`400 memo_ref_invalid`）。3 つそろうか、3 つとも無いか。`provider` は小文字にし、作業項目が知るもの
+  - *検証*（`400 memo_ref_invalid`）。3 つそろうか、3 つとも無いか。`provider` は小文字にし、セッションを始められるもの
     （`github`・`jira`・`bitbucket`）だけ。`key` は `github`・`bitbucket` が `owner/repo#N`（小文字にする。`#N` だけは不可）、`jira` が
     `PROJ-12`（大文字にする）で、200 バイトまで。`url` は host のある http / https で、空白なし、2048 バイトまで。
     保存されるのは正規化した形。
@@ -468,7 +486,9 @@ Workspace を起こさない。
   `AF_SCHEDULER_INTERVAL=0` ならキューの送信も止まる。各 tick はまず 60 秒以内で片付ける:
   発火の持ち時間（起動待ちのタイムアウト + 10 分）より古い `claimed` は `not_sent` で閉じる。
   同じく古い `sending` は Agent の `POST /sessions-idempotency/{key}/abandon` の答えで決める
-  （200 は open、202 は保持、404 `not_created` は `not_sent` で閉じる、503 はその `queueDelivery`
+  （200 は open、202 は保持、404 `not_created` は `not_sent` で閉じる。その応答の
+  `refused` がレシピを理由にした作成の拒否を示すなら、作成の応答を読めたときと同じに扱い、拒否を
+  残して、繰り返しならメッセージを保留にする（#6341）。503 はその `queueDelivery`
   を持つセッションを探し、あれば open、無ければ `unknown` で閉じてメッセージは `unconfirmed`、
   答えが無ければ保持）。`open` は**占有の規則**（下）で決める。
   Workspace が止まっている間、`sending` は枠を保持する。

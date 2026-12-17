@@ -111,6 +111,51 @@ func PersistIf(sid, state string, wasRev string, existed bool) bool {
 	return true
 }
 
+// SendBaseline is what a sender reads before its keys go in, for PersistWorkingSince.
+type SendBaseline struct {
+	Rev string
+	// earlierTurn: the record showed a turn, running (working, or a dialog inside one) or ended.
+	earlierTurn bool
+	turnStart   string
+}
+
+// ReadSendBaseline reads sid's baseline.
+func ReadSendBaseline(sid string) SendBaseline {
+	st, _ := Read(sid)
+	earlier := st.TurnEnd || (st.State != "" && st.State != "idle")
+	return SendBaseline{Rev: st.Rev, earlierTurn: earlier, turnStart: LastTurnStart(sid)}
+}
+
+// PersistWorkingSince is PersistRev(sid, "working") for a sender that writes some time after
+// its Enter, when the CLI's hooks may already have reported on the turn. A record written since
+// the baseline stands when it is
+//   - a "working": the hook's own;
+//   - a question, plan or permission dialog: "working" would lift its free-text block;
+//   - a turn end, which "working" would leave with nothing to end it. When the baseline already
+//     showed a turn, only if a turn has started since: otherwise the end is that earlier turn's
+//     (a poll of a hook-less kind, late or repeated), and the new one would run unrecorded.
+//
+// Anything else (the SessionStart reset) reports on no turn and is replaced. It returns the Rev
+// of the working record the turn now stands under, this write's or a hook's, "" when the record
+// says something else.
+func PersistWorkingSince(sid string, before SendBaseline) (rev string) {
+	unlock, _ := lockSid(sid) // a lock timeout still decides and writes: giving way would leave a hook-less kind with no "working" at all
+	defer unlock()
+	if st, ok := Read(sid); ok && st.Rev != before.Rev {
+		switch {
+		case st.State == "working":
+			return st.Rev
+		case ModalState(st.State):
+			return ""
+		case st.TurnEnd && (!before.earlierTurn || LastTurnStart(sid) != before.turnStart):
+			return ""
+		}
+	}
+	rev = persistLocked(sid, SessionStatus{State: "working"})
+	RemoveCompletionKey(sid)
+	return rev
+}
+
 // RetirePermissionIf retires a permission prompt the Agent itself answered with a deny: it
 // removes the pending-permission payload and records idle, but only while the record is still
 // the write wasRev and the payload is still the one captured at wasAt. claude fires no hook

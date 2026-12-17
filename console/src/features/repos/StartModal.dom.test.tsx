@@ -161,6 +161,40 @@ describe("StartModal — start in a new folder", () => {
 // ssmHostDTO does not). Reading `h.accountId` instead is always undefined, since the field is
 // not on the wire, and the subtitle then never renders at all — silently, because the field is
 // optional and tsc says nothing. One test per reading site: the card subtitle and the dropdown.
+describe("StartModal — home launch with no agent to start", () => {
+  const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+
+  async function openOther(kinds: Map<string, unknown>) {
+    unmount();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    function Empty() {
+      const draft = useHubDraft();
+      return <StartModal kinds={[]} access={{ ...access, kinds: kinds as never }} draft={draft} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome} />;
+    }
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <Empty />
+        </ToastProvider>,
+      );
+    });
+    const other = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("start.sec_other")))!;
+    if (other.getAttribute("aria-expanded") !== "true") await click(other);
+  }
+
+  it("keeps the row when a harness is only used up, so the dialog can say why", async () => {
+    await openOther(new Map([["claude", { kind: "claude", usableRoutes: [], providedRoutes: [spent] }]]));
+    expect(rowFor(t("start.home_title"))).toBeTruthy();
+  });
+
+  it("drops the row otherwise", async () => {
+    await openOther(new Map([["claude", { kind: "claude", usableRoutes: [] }]]));
+    expect(rowFor(t("start.home_title"))).toBeUndefined();
+  });
+});
+
 describe("StartModal — SSM host card subtitle", () => {
   const profile = { id: "p1", label: "prod", accountId: "123456789012" };
   const host1 = {

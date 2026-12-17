@@ -39,6 +39,7 @@ When a newer pinned version is available, the **Kiro** card in **⚙Settings →
 - The installed version remains active until you press "**Update Kiro**".
 - Running sessions continue during the update. The new version applies the next time a session starts.
 - Terminal (CLI) sessions update to the pinned version at launch.
+- While a Terminal (CLI) launch is updating, a message you send is refused and not typed; send it again once Kiro's input box appears. A first instruction given when the session was started is sent after the update, or reported as not sent if the update takes longer than 20 minutes.
 
 ## Behavior
 

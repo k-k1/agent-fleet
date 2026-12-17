@@ -88,12 +88,12 @@ func TestScheduleRouteSelection(t *testing.T) {
 		"connection": `{"route_connection":"c1"}`,
 		"unknown":    `{"route":"nope"}`,
 	} {
-		up := doJSON(api.update, mv, "PATCH", patch, dto.ID)
+		up := consolePatch(api, mv, patch, dto.ID)
 		if up.Code != http.StatusBadRequest || !strings.Contains(up.Body.String(), "route") {
 			t.Errorf("update %s -> %d %s, want 400", name, up.Code, up.Body.String())
 		}
 	}
-	if up := doJSON(api.update, mv, "PATCH", `{"route":""}`, dto.ID); up.Code != http.StatusOK {
+	if up := consolePatch(api, mv, `{"route":""}`, dto.ID); up.Code != http.StatusOK {
 		t.Errorf("clearing the route -> %d %s", up.Code, up.Body.String())
 	}
 }

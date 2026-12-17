@@ -86,7 +86,7 @@ textarea {
    components use them as-is). */
 .muted {
   color: var(--muted2);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Inside a dialog the secondary text is lifted toward --fg: plain --muted2 is too faint on the
    dialog surface. These overrides sit with the utility they adjust; --dialog-muted is a

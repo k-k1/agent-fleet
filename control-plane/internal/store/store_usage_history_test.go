@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -416,31 +418,259 @@ func checkUsageHistory(t *testing.T, st *SQL) {
 	}
 }
 
+// tenantReader is the tenant-wide read, or one fixed shape of it.
+type tenantReader func(ctx context.Context, tenantID, override string, from, to int64) ([]MemberRunningSecs, error)
+
+var tenantReadShapes = []string{"chosen", "by-member", "by-launch"}
+
+func tenantReaderOf(st *SQL, shape string) tenantReader {
+	fixed := func(query string) tenantReader {
+		return func(ctx context.Context, tenantID, override string, from, to int64) ([]MemberRunningSecs, error) {
+			out, _, err := st.readTenantOverride(ctx, query, tenantID, override, from, to)
+			return out, err
+		}
+	}
+	switch shape {
+	case "by-member":
+		return fixed(tenantOverrideByMemberSQL)
+	case "by-launch":
+		return fixed(tenantOverrideByLaunchSQL)
+	}
+	return st.TenantOverrideRunningSecs
+}
+
+// Both shapes of the tenant-wide read, and the one the probe picks, give the same answer.
 func TestOverrideRunningSecsSQLite(t *testing.T) {
+	for _, shape := range tenantReadShapes {
+		t.Run(shape, func(t *testing.T) {
+			st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			checkOverrideRunningSecs(t, st, tenantReaderOf(st, shape))
+		})
+	}
+}
+
+// The by-member shape of the tenant-wide read starts from the tenant's memberships, so its rows
+// follow that tenant's history and not the deployment's boosted launches. SQLite keeps the
+// (override, started_at) launch index unless the join order is fixed, which is what this pins. It
+// pins the plan of a database with no statistics (what a deployment has, since nothing runs
+// ANALYZE), not every statistics state.
+func TestTenantOverrideRunningSecsPlanSQLite(t *testing.T) {
 	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	checkOverrideRunningSecs(t, st)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tenantOverrideByMemberSQL, "t", "boost", 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "\n")
+	for _, want := range []string{
+		"USING INDEX idx_membership_tenant (tenant_id=?)",
+		"USING INDEX idx_workspace_launch_member_override (membership_id=? AND override=? AND started_at<?)",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("plan lacks %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "idx_workspace_launch_override ") {
+		t.Fatalf("plan reads the launches of every tenant:\n%s", joined)
+	}
 }
 
-func TestOverrideRunningSecsPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
-	if !ok {
-		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
-	}
-	st, err := OpenPostgres(url)
+// The read takes the by-launch shape while the deployment's boosted launches before the window's
+// end are at most 3 times the tenant's memberships, and the by-member shape above that.
+func TestTenantOverrideQueryChoice(t *testing.T) {
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	checkOverrideRunningSecs(t, st)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tenantOf := func(slug string, members int) string {
+		t.Helper()
+		tn, err := st.CreateTenant(ctx, slug, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < members; i++ {
+			ident, err := st.UpsertIdentity(ctx, fmt.Sprintf("%s-%d@x.com", slug, i), fmt.Sprintf("%s-%d", slug, i), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.EnsureMembership(ctx, ident.ID, tn.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return tn.ID
+	}
+	three, one, none := tenantOf("three", 3), tenantOf("one", 1), tenantOf("none", 0)
+	begin := func(id, override string, start int64) {
+		t.Helper()
+		if err := st.BeginLaunch(ctx, Launch{ID: id, WorkspaceID: "w-" + id, MembershipID: "m-" + id, TenantID: "x",
+			StartedAt: start, Override: override}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A launch that started after the window's end, and one without the override, are not candidates.
+	begin("late", "boost", 500)
+	begin("plain", "", 100)
+	for i := 0; i < 3; i++ {
+		begin(fmt.Sprintf("B%d", i), "boost", int64(100+i))
+	}
+	check := func(label, tenant, override string, want string) {
+		t.Helper()
+		// Through the read itself, so a read that ignored the choice is caught.
+		_, got, err := st.tenantOverrideRunningSecs(ctx, tenant, override, 0, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%s: wrong shape", label)
+		}
+	}
+	check("3 candidates, 3 members", three, "boost", tenantOverrideByLaunchSQL)
+	check("3 candidates, 1 member (limit 3)", one, "boost", tenantOverrideByLaunchSQL)
+	check("3 candidates, no member", none, "boost", tenantOverrideByMemberSQL)
+	check("no candidate, no member", none, "other", tenantOverrideByLaunchSQL)
+	check("no candidate", three, "other", tenantOverrideByLaunchSQL)
+	begin("B3", "boost", 103)
+	check("4 candidates, 1 member (limit 3)", one, "boost", tenantOverrideByMemberSQL)
+	check("4 candidates, 3 members (limit 9)", three, "boost", tenantOverrideByLaunchSQL)
+	for i := 4; i < 9; i++ {
+		begin(fmt.Sprintf("B%d", i), "boost", int64(100+i))
+	}
+	check("9 candidates, 3 members (limit 9)", three, "boost", tenantOverrideByLaunchSQL)
+	begin("B9", "boost", 109)
+	check("10 candidates, 3 members (limit 9)", three, "boost", tenantOverrideByMemberSQL)
+
+	// The probe stops at the limit it is given, so it never reads the whole history.
+	for _, c := range []struct{ limit, want int }{{2, 2}, {10, 10}, {11, 10}, {100, 10}} {
+		if got, err := st.boostedLaunchesBefore(ctx, "boost", 200, c.limit); err != nil || got != c.want {
+			t.Fatalf("probe at limit %d = %d (%v), want %d", c.limit, got, err, c.want)
+		}
+	}
+}
+
+// A tenant of 64 members or more is decided in steps: C <= 3 * 64 settles it at once, anything
+// above is counted again against the exact M.
+func TestTenantOverrideQueryChoiceLargeTenant(t *testing.T) {
+	for _, shape := range []string{"sqlite", "postgres"} {
+		t.Run(shape, func(t *testing.T) {
+			var st *SQL
+			var err error
+			if shape == "sqlite" {
+				st, err = OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+			} else {
+				url, ok := pgtest.Schema(t)
+				if !ok {
+					t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
+				}
+				st, err = OpenPostgres(url)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			ctx := context.Background()
+			if err := st.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tn, err := st.CreateTenant(ctx, "big", "big")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const members = 70
+			for i := 0; i < members; i++ {
+				ident, err := st.UpsertIdentity(ctx, fmt.Sprintf("big-%d@x.com", i), fmt.Sprintf("big-%d", i), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.EnsureMembership(ctx, ident.ID, tn.ID, "member"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launched := 0
+			launchTo := func(n int) {
+				t.Helper()
+				for ; launched < n; launched++ {
+					if err := st.BeginLaunch(ctx, Launch{ID: fmt.Sprintf("B%d", launched), WorkspaceID: "w", MembershipID: fmt.Sprintf("m%d", launched),
+						TenantID: "x", StartedAt: int64(100 + launched%50), Override: "boost"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			check := func(label string, want string) {
+				t.Helper()
+				_, got, err := st.tenantOverrideRunningSecs(ctx, tn.ID, "boost", 0, 200)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Fatalf("%s: wrong shape", label)
+				}
+			}
+			check("no candidate", tenantOverrideByLaunchSQL)
+			launchTo(3)
+			check("3 candidates", tenantOverrideByLaunchSQL)
+			launchTo(3 * members)
+			check("C = 3 M, settled only by the second step", tenantOverrideByLaunchSQL)
+			launchTo(3*members + 1)
+			check("C = 3 M + 1", tenantOverrideByMemberSQL)
+			if n, err := st.membersOf(ctx, tn.ID, 10); err != nil || n != 10 {
+				t.Fatalf("membersOf stops at its limit: %d (%v)", n, err)
+			}
+			if n, err := st.membersOf(ctx, tn.ID, 100); err != nil || n != members {
+				t.Fatalf("membersOf = %d (%v), want %d", n, err, members)
+			}
+		})
+	}
+}
+
+func TestOverrideRunningSecsPostgres(t *testing.T) {
+	for _, shape := range tenantReadShapes {
+		t.Run(shape, func(t *testing.T) {
+			url, ok := pgtest.Schema(t)
+			if !ok {
+				t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
+			}
+			st, err := OpenPostgres(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			checkOverrideRunningSecs(t, st, tenantReaderOf(st, shape))
+		})
+	}
 }
 
 // checkOverrideRunningSecs: only launches with the override count, each clipped to the window,
 // an open one up to its last sighting, and a launch that never ran adds nothing.
-func checkOverrideRunningSecs(t *testing.T, st *SQL) {
+func checkOverrideRunningSecs(t *testing.T, st *SQL, read tenantReader) {
 	t.Helper()
 	ctx := context.Background()
 	if err := st.Migrate(ctx); err != nil {
@@ -518,7 +748,7 @@ func checkOverrideRunningSecs(t *testing.T, st *SQL) {
 	idle, _ := st.EnsureMembership(ctx, ident3.ID, tn.ID, "member")
 	begin("L7", idle.ID, "", h(0))
 	end(idle.ID, h(9))
-	all, err := st.TenantOverrideRunningSecs(ctx, tn.ID, "boost", month, h(100))
+	all, err := read(ctx, tn.ID, "boost", month, h(100))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,13 +759,13 @@ func checkOverrideRunningSecs(t *testing.T, st *SQL) {
 	if !reflect.DeepEqual(all, want) {
 		t.Fatalf("tenant boosted secs = %+v, want %+v", all, want)
 	}
-	if all, _ := st.TenantOverrideRunningSecs(ctx, tn.ID, "boost", month, h(41)); len(all) != 2 || all[1].Secs != 3*3600 || all[0].Secs != 41*3600 {
+	if all, _ := read(ctx, tn.ID, "boost", month, h(41)); len(all) != 2 || all[1].Secs != 3*3600 || all[0].Secs != 41*3600 {
 		t.Fatalf("clipped at the end = %+v", all)
 	}
-	if all, err := st.TenantOverrideRunningSecs(ctx, tn.ID, "boost", h(41), h(41)); err != nil || len(all) != 0 {
+	if all, err := read(ctx, tn.ID, "boost", h(41), h(41)); err != nil || len(all) != 0 {
 		t.Fatalf("an empty window = %+v (%v)", all, err)
 	}
-	if all, _ := st.TenantOverrideRunningSecs(ctx, tn2.ID, "boost", month, h(100)); len(all) != 1 || all[0].Secs != 9*3600 {
+	if all, _ := read(ctx, tn2.ID, "boost", month, h(100)); len(all) != 1 || all[0].Secs != 9*3600 {
 		t.Fatalf("the other tenant = %+v", all)
 	}
 

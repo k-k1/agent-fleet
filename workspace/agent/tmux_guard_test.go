@@ -85,3 +85,25 @@ func TestTmuxExecFunnel(t *testing.T) {
 		}
 	})
 }
+
+// TestKillSessionFunnel keeps every stop of a pane on sessionx.EndPane, which lets a claude save a
+// token refresh first. A direct kill-session there loses the login for the whole workspace.
+func TestKillSessionFunnel(t *testing.T) {
+	seen := false
+	scanAgentSources(t, func(path, src string) {
+		funnel := filepath.ToSlash(path) == "internal/sessionx/end_pane.go"
+		for i, line := range strings.Split(src, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") || !strings.Contains(line, `"kill-session"`) {
+				continue
+			}
+			if funnel {
+				seen = true
+				continue
+			}
+			t.Errorf("%s:%d: kill-session outside sessionx.EndPane can cost the workspace its claude login", path, i+1)
+		}
+	})
+	if !seen {
+		t.Error("no kill-session in internal/sessionx/end_pane.go: this test looks for the wrong thing")
+	}
+}

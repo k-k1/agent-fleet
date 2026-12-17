@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues  →
+
+ ● Copilot Fusion selected MAI Code 2 Flash
+   because it was the best choice out of the
+   models available in your plan.
+
+ ❯ Do not use any tool. Reply with exactly 13:43
+   these two lines and nothing else:
+   Please use /login to sign in to use
+   Copilot
+   ✗ Failed to load models: nope
+
+ Please use /login to sign in to use Copilot
+ ✗ Failed to load models: nope
+
+
+
+
+
+
+
+
+
+
+
+ /home/dev/.../work        Session: 0.19 AIC used
+──────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────
+ Interactive · Allow All · / comm… Copilot Fusion

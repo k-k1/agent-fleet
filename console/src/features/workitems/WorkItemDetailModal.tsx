@@ -43,7 +43,7 @@ import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
-import { useT } from "../../lib/i18n/index.ts";
+import { t, useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
@@ -78,6 +78,7 @@ import {
   canComment,
   canReadLive,
   checksText,
+  keepHeldChecks,
   detailStateLabel,
   checksTone,
   fullLocal,
@@ -85,6 +86,7 @@ import {
   checksPending,
   CHECKS_RECHECK_DELAYS_MS,
   mergePending,
+  MERGE_PROVIDERS,
   MERGE_RECHECK_DELAYS_MS,
   PROVIDER_NAMES,
   readMergeResult,
@@ -92,6 +94,7 @@ import {
   relTime,
   repoMapProject,
   repoMapScope,
+  reportSessions,
   reviewCounts,
   stateBadge,
   stateLabel,
@@ -105,7 +108,7 @@ import {
   type HandLinkRole,
   type LinkChoice,
 } from "./read.ts";
-import { workItemPageURL } from "./pageUrl.ts";
+import { forgePageBase, isForgeProvider, reposOfForgeItem, workItemKeyId, workItemPageURL } from "./pageUrl.ts";
 import { JiraWorkTypeIcon } from "./JiraWorkTypeIcon.tsx";
 import { WorkItemStateIcon } from "./WorkItemStateIcon.tsx";
 
@@ -133,14 +136,15 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
   );
 }
 
-/** Bring the rail up to the CP's cache after a live read of a pull request. The CP has just
+/** Bring the rail up to the CP's cache after a live read of a pull request, or of any GitLab or
+ * Gitea / Forgejo item. The CP has just
  * written the read into the cache, unless a later one was already there, so the cache, not this
  * answer, is what the rail must show. While the push stream is healthy it carries the change on
  * its next tick and nothing is done here: a REST read racing the stream could land after a newer
  * frame and put an older snapshot back, which the stream (changes only) would never correct.
  * Without the stream, the rail re-reads the cache once, as its fallback poll would. */
 function syncRail(d: WorkItemDetail) {
-  if (d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket") || pushHealthy()) return;
+  if (d.provider === "jira" || (d.kind !== "pr" && !isForgeProvider(d.provider)) || pushHealthy()) return;
   void useWorkItemStore.getState().refresh();
 }
 
@@ -153,6 +157,23 @@ function syncRail(d: WorkItemDetail) {
  * A stopped Workspace answers 409 and is NOT started for a panel (ADR 0061 decision 1). That is
  * the feature working as designed, not a failure, so it is told apart from a real error: the
  * panel keeps the cached row and says which of the two happened. */
+/** Whether a forge item's live page is under another base URL than the page it was linked with
+ * (forgePageBase). Either page unknown says nothing. */
+function forgeMoved(provider: string, key: string, linked: string, live: string): boolean {
+  if (!isForgeProvider(provider) || !linked || !live) return false;
+  const was = forgePageBase(provider, key, linked);
+  const now = forgePageBase(provider, key, live);
+  return !!was && !!now && was !== now;
+}
+
+/** Whether a forge item's live page is a valid page of its key under the very base it was
+ * linked with. Linking needs this, not just the absence of forgeMoved: an answer whose page is
+ * missing or not the key's says nothing about which server answered. */
+function forgeSameServer(provider: string, key: string, linked: string, live: string): boolean {
+  const was = forgePageBase(provider, key, linked);
+  return !!was && was === forgePageBase(provider, key, live);
+}
+
 function useLiveDetail(item: WorkItem, reference: boolean) {
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
   const [err, setErr] = useState("");
@@ -163,6 +184,17 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   // hand, sent at once; a manual re-check then gets the whole budget again).
   const [polls, setPolls] = useState(0);
   const { provider, key, kind } = item;
+  // Read when the answer arrives, not a dependency: a page filled in later must not re-read.
+  const itemUrl = item.url;
+  // Why a forge's answer is not this item's, "" when it is. An answer for another item than the one
+  // asked for is no answer for this one, and an item linked under one base URL and read under another
+  // is another server's item with the same key: the host's connection was replaced.
+  const notThisItem = (got: WorkItemDetail): string => {
+    if (!isForgeProvider(provider)) return "";
+    const name = PROVIDER_NAMES[provider] || provider;
+    if (got.provider !== provider || workItemKeyId(provider, got.key) !== workItemKeyId(provider, key)) return t("wi.detail_live_failed_ref", { name });
+    return forgeMoved(provider, key, itemUrl, got.url) ? t("wi.detail_forge_moved", { name }) : "";
+  };
   useEffect(() => {
     setPolls(0);
     if (!canReadLive({ provider, kind }, reference)) return;
@@ -179,6 +211,11 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
       .then((res) => {
         if (!current) return;
         const got = readWorkItemDetail(res);
+        const other = got.detail ? notThisItem(got.detail) : "";
+        if (other) {
+          setErr(other);
+          return;
+        }
         if (got.detail) {
           setDetail(got.detail);
           syncRail(got.detail);
@@ -233,8 +270,14 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         // never counts would repeat without bound.
         const finish = (detail: WorkItemDetail | null) => {
           if (!current) return;
-          if (detail) setDetail(detail);
           setPolls((n) => n + 1);
+          const other = detail ? notThisItem(detail) : "";
+          if (other) {
+            setDetail(null);
+            setErr(other);
+            return;
+          }
+          if (detail) setDetail((prev) => keepHeldChecks(prev, detail));
           if (detail) syncRail(detail);
         };
         void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
@@ -304,8 +347,10 @@ interface MergeDialog {
   sha: string;
   methods: string[];
   method: string;
-  /** Bitbucket only: the checkbox. null = the provider has no such option (GitHub). */
+  /** Bitbucket only: the checkbox. null = no such option is offered. */
   closeSource: boolean | null;
+  /** GitLab and Gitea / Forgejo only: the page the panel showed, "" otherwise. */
+  url: string;
 }
 
 const MERGE_METHOD_LABEL = {
@@ -344,8 +389,9 @@ interface Props {
    * (so the launch dialog must not re-default to "new worktree"). reviewBranch = the pull
    * request's head branch, when the live read resolved one — the caller checks it out in a
    * fresh worktree instead of cutting a new branch from it ("" = nothing to check out, or
-   * not a pull request: the usual new-branch flow applies). */
-  onPick(target: Repo, inPlace: boolean, reviewBranch: string, resolved: WorkItem): void;
+   * not a pull request: the usual new-branch flow applies). headRef = where that new branch
+   * starts instead, when the pull request's source branch is in another repository. */
+  onPick(target: Repo, inPlace: boolean, reviewBranch: string, resolved: WorkItem, headRef: string): void;
   /** Called when there is no working copy at all: defer to the start hub, which has the clone
    * path. */
   onStartHub(resolved: WorkItem): void;
@@ -353,7 +399,8 @@ interface Props {
    * (#1108). */
   sessionRef(name: string): ResolvedSessionRef;
   onOpenSession(name: string): void;
-  onReport(): void;
+  /** `resolved` is the item as the launch would get it. */
+  onReport(resolved: WorkItem): void;
   /** Drops a session's link to this item (#3166); resolves to an error text, "" on success.
    * Absent: no Remove buttons. */
   onUnlink?(sessionName: string): Promise<string>;
@@ -367,7 +414,7 @@ interface Props {
 export function WorkItemDetailModal({
   item,
   reference = false,
-  repos,
+  repos: allRepos,
   defaultRepo,
   defaultSource = "",
   onRemember,
@@ -395,7 +442,12 @@ export function WorkItemDetailModal({
   // A GitHub number names an issue or a pull request alike, and a stand-in cannot tell which —
   // until the live read has answered, after which the answer decides the kind (and with it the
   // review launch flow), exactly as for a cached row.
-  const kindKnown = !reference || item.provider !== "github" || !!live.detail;
+  // Gitea numbers its issues and pull requests from one sequence too.
+  const kindKnown = !reference || (item.provider !== "github" && item.provider !== "gitea") || !!live.detail;
+  const forge = isForgeProvider(item.provider);
+  // GitLab calls its pull requests merge requests.
+  const gitlab = item.provider === "gitlab";
+  const prKindKey = gitlab ? "wi.kind_mr" : "wi.kind_pr";
   // True from the first render, before the effect has raised `live.busy`, so that no frame draws
   // the layout the answer is about to replace.
   const reading = canReadLive(item, reference) && !live.detail && !live.err && !live.stopped;
@@ -408,7 +460,14 @@ export function WorkItemDetailModal({
   // type covers the wait and an older Agent whose detail carries none. A pull request never shows one.
   const issueType = shownPR ? "" : live.detail?.type || item.type || "";
   const providerName = PROVIDER_NAMES[item.provider] || item.provider;
+  // A GitLab or Gitea / Forgejo item is started in a working copy of its own repository alone. With
+  // none, nothing is offered: the start hub would lead to any repository.
+  const repos = useMemo(() => (forge ? reposOfForgeItem(item, allRepos) : allRepos), [forge, item, allRepos]);
   const bases = useMemo(() => repos.filter((r) => !r.worktree), [repos]);
+  const canStart = !forge || bases.length > 0;
+  // A queue belongs to a base clone. Keep the page that was matched to those clones even
+  // when the live read could not confirm the item's current server.
+  const memoPage = forge ? workItemPageURL(item.provider, item.key, item.url) : pageUrl;
   // Default repository as resolved by the caller (resolveLaunchRepo). A worktree as the default
   // resolves to its parent; where to launch is chosen on the row below. Nothing resolved stays
   // unselected: falling back to the first repository looked like a decision and sent sessions to
@@ -443,8 +502,11 @@ export function WorkItemDetailModal({
 
   const rel = relTime(view.updatedAt);
   const d = live.detail;
+  // What the headline says about a failed read, and the server's own reason under it. In the panel,
+  // not in a tooltip: a touch screen has no hover. An answer that is only the headline says it once.
+  const liveFailedText = reference ? tr("wi.detail_live_failed_ref", { name: providerName }) : tr("wi.detail_live_failed");
+  const liveReason = live.err.trim() === liveFailedText ? "" : live.err.trim();
 
-  const gate = mergeGate(d);
   const mergeInfoId = useId();
   const [mergeDlg, setMergeDlg] = useState<MergeDialog | null>(null);
   // "Add to auto-run" (ADR 0137 §4): a pointer to this item in a category of notes. The address
@@ -487,7 +549,17 @@ export function WorkItemDetailModal({
   const linkTarget = linkDlg ? linkable.find((c) => c.name === linkDlg.name) : undefined;
   // A reference of unknown kind has only a guessed address, and a pull request linked under an
   // issue's address is never read as one.
-  const canLink = !!onLink && kindKnown && linkable.length > 0;
+  // A forge item is linked only once a live read has answered with a page of its key under the
+  // base it was linked with (forgeSameServer): the Agent links a forge key to whatever its
+  // connection serves now, which after the host's connection was replaced is another server's
+  // item, and a disconnected forge refuses the link anyway.
+  const forgeRead = forge && !!live.detail && forgeSameServer(item.provider, item.key, item.url, live.detail.url);
+  const canLink = !!onLink && kindKnown && linkable.length > 0 && (!forge || forgeRead);
+  // A comment on a forge item goes to the server this read answered for, with a token that read
+  // was told may comment.
+  const mayComment = forge ? forgeRead && !!live.detail?.canComment : canComment(item);
+  // A merge goes to that server too.
+  const gate = mergeGate(forge && !forgeRead ? null : d);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeErr, setMergeErr] = useState("");
   // The outcome of the last attempt, kept in the footer next to the button: the dialog is gone
@@ -507,6 +579,7 @@ export function WorkItemDetailModal({
       methods: d.mergeMethods,
       method: d.defaultMergeMethod || d.mergeMethods[0] || "",
       closeSource: d.provider === "bitbucket" ? (loadCloseSource() ?? d.closeSourceBranch) : null,
+      url: forge ? d.url : "",
     });
   };
   const confirmMerge = async () => {
@@ -523,11 +596,12 @@ export function WorkItemDetailModal({
           sha: mergeDlg.sha,
           method: mergeDlg.method,
           ...(mergeDlg.closeSource === null ? {} : { closeSourceBranch: mergeDlg.closeSource }),
+          ...(mergeDlg.url ? { url: mergeDlg.url, base: mergeDlg.base } : {}),
         }),
       );
     } catch (e) {
       // A rejected request cannot say whether GitHub saw it, so the read below is what settles it.
-      result = { ok: false, code: "", message: e instanceof Error ? e.message : String(e) };
+      result = { ok: false, code: forge ? "merge_unknown" : "", message: e instanceof Error ? e.message : String(e) };
     }
     setMergeBusy(false);
     // Every outcome re-reads the pull request: success must show "Merged", a refusal must show
@@ -539,9 +613,13 @@ export function WorkItemDetailModal({
     } else if (result.code === "merge_pending") {
       setMergeDlg(null);
       setMergeNote({ text: tr("wi.merge_pending", { name: providerName }), bad: false });
+    } else if (result.code === "merge_unknown") {
+      // Another attempt starts from what the read above shows, not from this dialog.
+      setMergeDlg(null);
+      setMergeNote({ text: tr("wi.merge_unknown", { name: providerName }), bad: true });
     } else if (result.code === "head_changed") {
       setMergeDlg(null);
-      setMergeNote({ text: tr("wi.merge_head_changed"), bad: true });
+      setMergeNote({ text: tr(gitlab ? "wi.merge_head_changed_mr" : "wi.merge_head_changed"), bad: true });
     } else {
       setMergeErr(tr("wi.merge_failed", { message: result.message || "?" }));
     }
@@ -550,8 +628,15 @@ export function WorkItemDetailModal({
   // Only a fresh worktree checks the head branch out — an existing copy the user picked by
   // hand keeps whatever branch it is already on (§80.24.4: never launch off a value the user
   // cannot see). "" when the live read never resolved one (stopped, failed, or not a PR).
-  // A merged or closed pull request's branch is usually deleted, and checking it out would fail.
-  const reviewBranch = isPR && d?.state !== "done" ? d?.headBranch || "" : "";
+  // A merged or closed pull request's branch is usually deleted, and checking it out would fail. A
+  // forge keeps the head of one, and its answer counts only from the server the item is on (forgeRead).
+  const open = isPR && (forge ? forgeRead : d?.state !== "done") ? d : null;
+  const headRef = open?.headRef || "";
+  // A fork's branch name says nothing here: a local branch of that name is another one.
+  const reviewBranch = headRef ? "" : open?.headBranch || "";
+  // A forge review in a new worktree needs the commits the read names: without them the launch would
+  // start on the working copy's own branch.
+  const branchUnread = forge && isPR && !headRef && !reviewBranch;
   // What the launch is seeded from: a stand-in carries only the key, so once the live read has
   // resolved it the resolved fields go with it (kind, title, url, ...).
   const launchItem: WorkItem =
@@ -560,7 +645,7 @@ export function WorkItemDetailModal({
           type: d.type || item.type || "", labels: d.labels, labelColors: d.labelColors, repo: d.repo || item.repo, updatedAt: d.updatedAt }
       : item;
   const confirmLink = async () => {
-    if (!linkDlg || !linkTarget || !onLink || linkBusy) return;
+    if (!linkDlg || !linkTarget || !onLink || linkBusy || !canLink) return;
     setLinkBusy(true);
     setLinkErr("");
     const { name, role } = linkDlg;
@@ -583,11 +668,12 @@ export function WorkItemDetailModal({
   // worktree" (the initial default), "start" would try to check the branch out a second time —
   // git refuses (one working copy per branch) and the failure would only surface after a round
   // trip through the Agent. Only overrides the untouched default, never a choice the user made.
+  // A review at a head ref gets no such default: nothing recorded says that a copy on a branch named
+  // mr-N was made from it, and the new branch takes another name.
+  const reviewCopy = (reviewBranch && worktrees.find((r) => r.branch === reviewBranch)?.name) || "";
   useEffect(() => {
-    if (!reviewBranch) return;
-    const existing = worktrees.find((r) => r.branch === reviewBranch);
-    if (existing) setWhere((w) => (w === NEW_WORKTREE ? existing.name : w));
-  }, [reviewBranch, worktrees]);
+    if (reviewCopy) setWhere((w) => (w === NEW_WORKTREE ? reviewCopy : w));
+  }, [reviewCopy]);
 
   const go = () => {
     // With no working copy yet there is nothing to choose here, so hand over to the start hub,
@@ -601,11 +687,11 @@ export function WorkItemDetailModal({
     if (scope && remember && !remembered) onRemember?.(scope, baseRepo.name);
     else if (scope && !remember && remembered) onForget?.(scope);
     if (where === NEW_WORKTREE && canWorktree) {
-      onPick(baseRepo, false, reviewBranch, launchItem);
+      onPick(baseRepo, false, reviewBranch, launchItem, headRef);
       return;
     }
     const chosen = repos.find((r) => r.name === where) || baseRepo;
-    onPick(chosen, true, reviewBranch, launchItem);
+    onPick(chosen, true, reviewBranch, launchItem, headRef);
   };
 
   // Keep an unavailable Git verdict distinct from a definite conflict-free result.
@@ -633,7 +719,7 @@ export function WorkItemDetailModal({
   // Keep the footer slot reserved until the live read determines whether the button is available.
   const mergeSlot: { button: "none" | "hold" | "enabled" | "disabled"; note: { text: string; bad: boolean } | null } = (() => {
     if (mergeNote) return { button: gate.show ? (gate.enabled ? "enabled" : "disabled") : "hold", note: mergeNote };
-    if ((item.provider !== "github" && item.provider !== "bitbucket") || !isPR || neutral) return { button: "none", note: null };
+    if (!MERGE_PROVIDERS.includes(item.provider) || !isPR || neutral) return { button: "none", note: null };
     if (gate.show) {
       // While the panel is re-reading by itself, "try again in a moment" would ask the user to do
       // what is already happening.
@@ -654,7 +740,7 @@ export function WorkItemDetailModal({
     <Modal
       title={
         kindKnown
-          ? tr("wi.detail_title", { kind: tr(shownPR ? "wi.kind_pr" : "wi.kind_issue"), key: item.key })
+          ? tr("wi.detail_title", { kind: tr(shownPR ? prKindKey : "wi.kind_issue"), key: item.key })
           : item.key
       }
       onClose={onClose}
@@ -701,7 +787,7 @@ export function WorkItemDetailModal({
             row looks exactly like one showing the live pull request, and the difference is the
             whole point of the live read (§80.24). */}
         {canReadLive(item, reference) && (
-          <p className={"wi-dlive" + (live.err ? " wi-dlive--bad" : "")} role="status" title={live.err || undefined}>
+          <p className={"wi-dlive" + (live.err ? " wi-dlive--bad" : "")} role="status">
             <Icon
               name={reading ? "sync" : live.err ? "warning" : live.stopped ? "debug-pause" : "check"}
               spin={reading}
@@ -710,10 +796,13 @@ export function WorkItemDetailModal({
               {reading
                 ? tr("wi.detail_live_loading")
                 : live.err
-                  ? reference ? tr("wi.detail_live_failed_ref", { name: providerName }) : tr("wi.detail_live_failed")
+                  ? liveFailedText
                   : live.stopped
                     ? reference ? tr("wi.detail_live_stopped_ref", { name: providerName }) : tr("wi.detail_live_stopped")
-                    : reference ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
+                    : reference || forge ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
+              {/* The space keeps the two sentences apart when read aloud or copied. */}
+              {!reading && liveReason && " "}
+              {!reading && liveReason && <span className="wi-dlive-why">{liveReason}</span>}
             </span>
             {!reading && (live.err || live.stopped) && (
               <button type="button" className="linklike" onClick={live.retry}>
@@ -732,7 +821,7 @@ export function WorkItemDetailModal({
           {kindKnown && (
             <>
               <dt>{tr("wi.detail_kind")}</dt>
-              <dd>{shownPR ? tr("wi.kind_pr") : issueType || tr("wi.kind_issue")}</dd>
+              <dd>{shownPR ? tr(prKindKey) : issueType || tr("wi.kind_issue")}</dd>
             </>
           )}
           <dt>{tr("wi.detail_provider")}</dt>
@@ -792,7 +881,7 @@ export function WorkItemDetailModal({
                   {live.rechecking ? (
                     <>
                       <Icon name="sync" spin />
-                      {tr("wi.detail_merge_checking")}
+                      {tr("wi.detail_merge_checking", { name: providerName })}
                     </>
                   ) : (
                     mergeText(d)
@@ -837,6 +926,7 @@ export function WorkItemDetailModal({
               <dd className={`tone-${checksTone(d.checks)}`}>
                 {live.checksPolling && <Icon name="sync" spin />}
                 {checksText(d.checks)}
+                {d.checksKept && ` ${tr("wi.detail_checks_kept")}`}
                 {live.checksSpent && (
                   <button type="button" className="linklike" onClick={live.recheck}>
                     {tr("wi.detail_merge_recheck")}
@@ -892,7 +982,7 @@ export function WorkItemDetailModal({
         {/* The body is not shown here, so where to go and read it always is (same reason as
             §80.9). A pull request carries the same link as the footer's main button, so it is
             not repeated here. */}
-        {!neutral && !isPR && pageUrl && (
+        {!neutral && !isPR && canStart && pageUrl && (
           <a className="wi-dlink" href={pageUrl} target="_blank" rel="noreferrer noopener">
             <Icon name="link-external" />
             {tr("wi.open_external")}
@@ -965,8 +1055,8 @@ export function WorkItemDetailModal({
             )}
             {/* Reporting back. Pressing this posts nothing: it opens a modal for reading the
                 draft, and posting is a separate step inside it (ADR 0061 decision 6). */}
-            {shownStarted.length > 0 && canComment(item) && (
-              <Button variant="ghost" onClick={onReport}>
+            {mayComment && reportSessions(shownStarted, launchItem).length > 0 && (
+              <Button variant="ghost" onClick={() => onReport(launchItem)}>
                 <Icon name="comment" />
                 {tr("wi.report_title")}
               </Button>
@@ -979,7 +1069,7 @@ export function WorkItemDetailModal({
             it conflict, who has approved it — and reviewing it locally is the less common half,
             so it folds away rather than disappearing: a review still needs a working copy, and
             the started ledger under it is what stops two people picking up the same review. */}
-        {neutral ? (
+        {!canStart ? null : neutral ? (
           // Holds the room the start section will take (the issue layout's, which is the taller
           // one), without committing to its heading, its controls or the PR's folded form.
           <div className="wi-dstart wi-dstart-pending" aria-hidden="true">
@@ -988,7 +1078,7 @@ export function WorkItemDetailModal({
             <span className="wi-dskel wi-dskel-field" />
           </div>
         ) : (
-        <StartSection fold={isPR} title={tr(isPR ? "wi.detail_start_head_pr" : "wi.detail_start_head")}>
+        <StartSection fold={isPR} title={tr(isPR ? (gitlab ? "wi.detail_start_head_mr" : "wi.detail_start_head_pr") : "wi.detail_start_head")}>
           {bases.length === 0 ? (
             <p className="wi-shint">{tr("wi.start_no_repos")}</p>
           ) : (
@@ -1038,7 +1128,9 @@ export function WorkItemDetailModal({
               </label>
               <p className="wi-shint">
                 {shownWhere === NEW_WORKTREE
-                  ? tr(isPR ? "wi.start_new_worktree_hint_pr" : "wi.start_new_worktree_hint")
+                  ? branchUnread
+                    ? tr("wi.start_new_worktree_hint_unread", { name: providerName })
+                    : tr(isPR ? (headRef ? "wi.start_new_worktree_hint_fork" : gitlab ? "wi.start_new_worktree_hint_mr" : "wi.start_new_worktree_hint_pr") : "wi.start_new_worktree_hint")
                   : tr("wi.start_existing_hint")}
               </p>
             </>
@@ -1046,14 +1138,14 @@ export function WorkItemDetailModal({
           {/* Folded away, the footer's main button is the external link, so the start button has
               to live next to the choices it acts on. */}
           {isPR && (
-            <Button onClick={go} disabled={bases.length > 0 && !baseRepo}>
+            <Button onClick={go} disabled={(bases.length > 0 && !baseRepo) || (branchUnread && shownWhere === NEW_WORKTREE)}>
               {tr("wi.start_review")}
             </Button>
           )}
         </StartSection>
         )}
       </div>
-      <footer className={`ui-modal-foot wi-dfoot${bitbucketMergeInfo ? " wi-dfoot--wrap" : ""}`}>
+      <footer className="ui-modal-foot wi-dfoot">
         {mergeSlot.note && (
           <span
             id="wi-dmerge-why"
@@ -1064,10 +1156,12 @@ export function WorkItemDetailModal({
             {mergeSlot.note.text}
           </span>
         )}
-        <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
-          <Icon name="add" />
-          {tr("memo.addrun_action")}
-        </Button>
+        {canStart && (!forge || !!memoPage) && (
+          <Button variant="ghost" disabled={neutral} onClick={() => setAddRun(true)}>
+            <Icon name="add" />
+            {tr("memo.addrun_action")}
+          </Button>
+        )}
         <Button variant="ghost" onClick={onClose}>
           {tr("common.cancel")}
         </Button>
@@ -1092,8 +1186,9 @@ export function WorkItemDetailModal({
         {neutral ? (
           // No label: "Start" and "Open in GitHub" are both wrong for half of the answers.
           <Button disabled>{tr("common.loading")}</Button>
-        ) : isPR ? (
-          // The main act for a pull request is going and reading it where it lives. af holds no
+        ) : isPR || !canStart ? (
+          // The main act for a pull request is going and reading it where it lives, and so it is
+          // for a forge's issue that has no working copy to start a session in. af holds no
           // diff, no review thread and no comment text, so anything more here would be a worse
           // copy of the provider's own page (§80.1). No URL: what arrived was not its page.
           pageUrl ? (
@@ -1110,9 +1205,9 @@ export function WorkItemDetailModal({
           </Button>
         )}
       </footer>
-      {addRun && (
+      {addRun && canStart && (!forge || !!memoPage) && (
         <AddToAutoRunDialog
-          reference={{ provider: item.provider, key: item.key, url: pageUrl }}
+          reference={{ provider: item.provider, key: item.key, url: memoPage }}
           repos={repos}
           defaultRepo={defaultRepo}
           onClose={() => setAddRun(false)}
@@ -1120,7 +1215,7 @@ export function WorkItemDetailModal({
       )}
       {mergeDlg && (
         <ConfirmDialog
-          title={tr("wi.merge_title")}
+          title={tr(gitlab ? "wi.merge_title_mr" : "wi.merge_title")}
           confirmLabel={tr("wi.merge_confirm")}
           danger={false}
           busy={mergeBusy}
@@ -1167,7 +1262,7 @@ export function WorkItemDetailModal({
           )}
           <p className="wi-shint">
             {mergeDlg.closeSource === null
-              ? tr("wi.merge_note", { name: providerName, sha: mergeDlg.sha.slice(0, 7) })
+              ? tr(gitlab ? "wi.merge_note_mr" : "wi.merge_note", { name: providerName, sha: mergeDlg.sha.slice(0, 7) })
               : tr("wi.merge_note_bitbucket", { sha: mergeDlg.sha.slice(0, 7) })}
           </p>
           {mergeErr && (

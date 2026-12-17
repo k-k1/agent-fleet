@@ -64,7 +64,7 @@
 }
 .lh-view .lh-panel h5 {
   margin: 0 0 4px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .lh-view .lh-chart {
   width: 100%;
@@ -147,7 +147,7 @@
   border-radius: 2px;
 }
 .lh-view .lh-cur {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 0 5px;
   border: 1px solid currentColor;
   border-radius: 8px;
@@ -164,7 +164,7 @@
 .lh-view .lh-yaxis,
 .lh-view .lh-xaxis {
   position: absolute;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
   pointer-events: none;
 }

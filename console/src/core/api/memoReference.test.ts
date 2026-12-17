@@ -11,10 +11,12 @@ vi.stubGlobal("localStorage", {
 });
 vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 vi.stubGlobal("document", { baseURI: "http://localhost/" });
-vi.stubGlobal("window", { fetch: vi.fn(), addEventListener: () => {}, removeEventListener: () => {} });
 const answers: Response[] = [];
 const fetchSpy = vi.fn(async (..._a: unknown[]) => answers.shift() ?? new Response("{}"));
-vi.stubGlobal("fetch", fetchSpy);
+// As in a browser, the bare `fetch` is window.fetch: the client wraps it to add the tenant header.
+const win = { fetch: fetchSpy as (...a: unknown[]) => Promise<Response>, addEventListener: () => {}, removeEventListener: () => {} };
+vi.stubGlobal("window", win);
+vi.stubGlobal("fetch", (...a: unknown[]) => win.fetch(...a));
 
 let client: typeof import("./client.ts");
 beforeAll(async () => {
@@ -57,5 +59,22 @@ describe("memoCreate reference", () => {
   it("has no reference key when there is none", async () => {
     await client.memoCreate({ kind: "text", body: "plain" });
     expect("reference" in sent().body).toBe(false);
+  });
+});
+
+describe("memoPasteImage tenant", () => {
+  const sentTenant = async (tenant?: string) => {
+    fetchSpy.mockClear();
+    await client.memoPasteImage(new File(["x"], "a.png", { type: "image/png" }), { hold: true, tenant });
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("api/memos/paste-image?hold=1");
+    return new Headers(init.headers).get("X-AF-Tenant");
+  };
+
+  it("sends the named tenant, not the selected one: a draft's batch outlives a switch", async () => {
+    client.setTenant("t2");
+    expect(await sentTenant()).toBe("t2");
+    expect(await sentTenant("t1")).toBe("t1");
+    client.setTenant("");
   });
 });

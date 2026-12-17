@@ -92,7 +92,7 @@ func TestScheduleTokenEditPutsApprovedBackOnHold(t *testing.T) {
 		t.Fatalf("label edit held it: %d %s", rr.Code, rr.Body.String())
 	}
 	// The member's own edit of the prompt does not hold either.
-	if rr := doJSON(api.update, mv, "PATCH", `{"prompt":"member edit"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
+	if rr := consolePatch(api, mv, `{"prompt":"member edit"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
 		t.Fatalf("member edit held it: %d %s", rr.Code, rr.Body.String())
 	}
 	if len(dueIDs(t, api, ctx)) != 1 {
@@ -334,11 +334,15 @@ func TestSchedulePatchReuseTargetResetsLedgerAndHoldsOnlyTokenWrites(t *testing.
 		t.Fatal("create failed")
 	}
 	approveCurrent(api, mv, d.ID)
-	if err := api.store.SetScheduleReuse(ctx, d.ID, "old-sess", "2026-01-01T00:00:00Z", 7, store.NowTS()); err != nil {
+	read, _, err := api.store.GetSchedule(ctx, d.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if saved, err := api.store.SetScheduleReuse(ctx, read, "old-sess", "2026-01-01T00:00:00Z", 7, store.NowTS()); err != nil || !saved {
+		t.Fatalf("seed the ledger: saved=%v err=%v", saved, err)
+	}
 
-	rr := doJSON(api.update, mv, "PATCH", `{"reuse_target":"new-sess"}`, d.ID)
+	rr := consolePatch(api, mv, `{"reuse_target":"new-sess"}`, d.ID)
 	if rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
 		t.Fatalf("member retarget: %d %s", rr.Code, rr.Body.String())
 	}

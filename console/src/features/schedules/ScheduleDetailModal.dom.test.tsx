@@ -48,7 +48,7 @@ const { MOBILE_QUERY } = await import("../../lib/device.ts");
 let root: Root | null = null;
 let host: HTMLDivElement;
 
-const base = { id: "sch_1", spec_kind: "cron", spec: "0 9 * * *", prompt: "hi", enabled: true };
+const base = { id: "sch_1", generation: 4, spec_kind: "cron", spec: "0 9 * * *", prompt: "hi", enabled: true };
 
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -450,7 +450,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { deliver_to: ["operator", "slack"], silent: true });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { deliver_to: ["operator", "slack"], silent: true });
   });
 
   const showBox = (): HTMLInputElement | undefined => {
@@ -469,7 +469,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { show_in_sessions: true });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { show_in_sessions: true });
   });
 
   it("reads the stored Sessions-view setting and patches the clear", async () => {
@@ -481,7 +481,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { show_in_sessions: false });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { show_in_sessions: false });
   });
 
   it("leaves a stored Sessions-view setting out of an unrelated save, toggled back or not", async () => {
@@ -502,7 +502,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { spec_label: "renamed" });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { spec_label: "renamed" });
   });
 
   const setLabel = async (v: string) => {
@@ -523,7 +523,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { spec_label: "renamed" });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { spec_label: "renamed" });
   });
 
   it("enables the Sessions-view setting on new and unknown-mode schedules", async () => {
@@ -544,7 +544,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { spec_label: "renamed" });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { spec_label: "renamed" });
   });
 
   it("lets a stored true on a reuse schedule be unticked but not re-ticked", async () => {
@@ -560,7 +560,7 @@ describe("ScheduleDetailModal delivery", () => {
     await act(async () => {
       saveButton().click();
     });
-    expect(update).toHaveBeenCalledWith("sch_1", { show_in_sessions: false });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { show_in_sessions: false });
   });
 
   it("offers no Sessions-view setting for an assistant-mode schedule", async () => {
@@ -601,6 +601,53 @@ describe("ScheduleDetailModal under the credential policy", () => {
     expect(agentOptions()).toEqual(["claude"]);
   });
 
+  it("says why a used-up provided route took an agent off, also while the schedule's own", async () => {
+    const usedUp = {
+      kind: "claude",
+      routes: [],
+      usableRoutes: [],
+      providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+    };
+    const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+    liveKinds = [usedUp, { kind: "agy" }];
+    await render("agy");
+    expect(agentOptions()).toEqual(["agy"]);
+    expect(hint()).toContain("Claude Code");
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude");
+    expect(agentOptions()).toEqual(["claude", "agy"]);
+    expect(hint()).toContain("Claude Code");
+    // Whether a fire reads the agent: only then is there something to say.
+    const pinned = { session_mode: "reuse", reuse_target: "s123" };
+    const cases: [Record<string, unknown>, boolean][] = [
+      [{ session_mode: "assistant" }, false],
+      [{ session_mode: "wake" }, false],
+      [{ ...pinned, missing_target_policy: "fail" }, false],
+      [{ ...pinned, missing_target_policy: "recreate" }, true],
+      [pinned, true],
+      [{ session_mode: "reuse", missing_target_policy: "fail" }, true],
+    ];
+    for (const [extra, says] of cases) {
+      act(() => root?.unmount());
+      root = createRoot(host);
+      await render("agy", extra);
+      expect(agentOptions()).toEqual(["agy"]);
+      expect(hint() !== null, JSON.stringify(extra)).toBe(says);
+    }
+    // A named route is judged at every fire, so the line stays until the editor drops it.
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude", { ...pinned, missing_target_policy: "fail", route: "bedrock-deployment" });
+    expect(hint()).toContain("Claude Code");
+    const sel = document.querySelector<HTMLSelectElement>("#sched-route")!;
+    await act(async () => {
+      sel.value = "";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(hint()).toBeNull();
+  });
+
   it("offers the allowed routes and the default route, and patches the one chosen", async () => {
     liveKinds = [{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] }];
     setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: { route: "anthropic-api" } } } });
@@ -614,7 +661,7 @@ describe("ScheduleDetailModal under the credential policy", () => {
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await act(async () => saveButton().click());
-    expect(update).toHaveBeenCalledWith("sch_1", { route: "anthropic-subscription", route_connection: "" });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { route: "anthropic-subscription", route_connection: "" });
   });
 
   it("keeps a stored route the policy now hides without naming it", async () => {
@@ -722,13 +769,14 @@ describe("ScheduleDetailModal approval of a held schedule (#4631)", () => {
 
 describe("ScheduleDetailModal retarget", () => {
   const sch = { ...base, session_mode: "reuse", reuse_target: "sOne", agent_kind: "claude" };
-  async function mount(onRetarget: (to: string) => Promise<unknown>, onSaved = vi.fn()): Promise<void> {
+  async function mount(onRetarget: (to: string, onStale: () => void) => Promise<unknown>, onSaved = vi.fn()): Promise<void> {
     await act(async () => {
       root!.render(
         <ToastProvider>
           <ScheduleDetailModal
             s={sch as never}
             onClose={onCloseSpy}
+            onStale={onStaleSpy}
             onSaved={onSaved}
             targetState={{ kind: "handed", to: "sTwo" }}
             scheduleTarget={{ name: "sOne", conv: false }}
@@ -749,7 +797,7 @@ describe("ScheduleDetailModal retarget", () => {
     await mount(onRetarget, saved);
     await act(async () => btn()!.click());
     await flush();
-    expect(onRetarget).toHaveBeenCalledWith("sTwo");
+    expect(onRetarget).toHaveBeenCalledWith("sTwo", expect.any(Function));
     expect(saved).toHaveBeenCalledWith({ ...sch, reuse_target: "sTwo" });
     expect(onCloseSpy).toHaveBeenCalled();
   });
@@ -762,6 +810,18 @@ describe("ScheduleDetailModal retarget", () => {
     await flush();
     expect(saved).not.toHaveBeenCalled();
     expect(onCloseSpy).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the list and closes when the CP says the schedule moved on", async () => {
+    onCloseSpy.mockClear();
+    onStaleSpy.mockClear();
+    const saved = vi.fn();
+    await mount(async (_to, onStale) => (onStale(), null), saved);
+    await act(async () => btn()!.click());
+    await flush();
+    expect(onStaleSpy).toHaveBeenCalledTimes(1);
+    expect(onCloseSpy).toHaveBeenCalledTimes(1);
+    expect(saved).not.toHaveBeenCalled();
   });
 
   it("is disabled beside unsaved edits", async () => {
@@ -777,5 +837,90 @@ describe("ScheduleDetailModal retarget", () => {
     expect(btn()!.title).toBe(t("sched.retarget_unsaved"));
     await act(async () => btn()!.click());
     expect(onRetarget).not.toHaveBeenCalled();
+  });
+});
+
+// #5492: an edit names the version the form was opened on, and a refused one keeps what was typed.
+describe("ScheduleDetailModal save from an outdated version", () => {
+  const update = vi.mocked(scheduleUpdate);
+  const prompt = () => document.querySelector<HTMLTextAreaElement>("#sched-prompt")!;
+  const save = () => document.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  const note = () => document.querySelector(".sched-outdated-note");
+  async function type(text: string): Promise<void> {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(prompt(), text);
+      prompt().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  beforeEach(() => {
+    update.mockReset();
+    onCloseSpy.mockClear();
+    onStaleSpy.mockClear();
+  });
+
+  it("keeps the form, says so, has the list read again, and writes nothing more", async () => {
+    update.mockResolvedValue({ error: { code: "schedule_changed", message: "x" } } as never);
+    await render("claude", { generation: 7 });
+    await type("a long prompt");
+    await act(async () => save().click());
+    await flush();
+    expect(update).toHaveBeenCalledWith("sch_1", 7, { prompt: "a long prompt" });
+    expect(note()?.textContent).toBe(t("sched.edit_changed"));
+    expect(note()?.getAttribute("role")).toBe("alert");
+    expect(onStaleSpy).toHaveBeenCalledTimes(1);
+    expect(onCloseSpy).not.toHaveBeenCalled();
+    expect(prompt().value).toBe("a long prompt");
+    // A further edit does not make the old version saveable again.
+    await type("another");
+    expect(save().disabled).toBe(true);
+    await act(async () => save().click());
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("neither approves nor retargets from it once the edits are undone", async () => {
+    update.mockResolvedValue({ error: { code: "schedule_changed", message: "x" } } as never);
+    const onRetarget = vi.fn(async () => null);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <ScheduleDetailModal
+            s={{ ...base, agent_kind: "claude", generation: 7, approval_pending: true, session_mode: "reuse", reuse_target: "sOne" } as never}
+            onClose={onCloseSpy}
+            onSaved={() => {}}
+            targetState={{ kind: "handed", to: "sTwo" }}
+            scheduleTarget={{ name: "sOne", conv: false }}
+            retarget={{ to: "sTwo", blocked: null }}
+            onRetarget={onRetarget}
+          />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+    const retarget = () => document.querySelector<HTMLButtonElement>(".sched-retarget-btn")!;
+    expect(retarget().disabled).toBe(false);
+    await type("edited");
+    await act(async () => save().click());
+    await flush();
+    await type("hi");
+    const approve = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === t("sched.approve"))!;
+    expect(approve.disabled).toBe(true);
+    expect(retarget().disabled).toBe(true);
+    await act(async () => retarget().click());
+    expect(onRetarget).not.toHaveBeenCalled();
+  });
+
+  // schedule_run_raced: the save met a run of the same version, so the same form may send it again.
+  it.each(["schedule_run_raced", "bad_spec"])("leaves the form saveable after %s", async (code) => {
+    update.mockResolvedValue({ error: { code, message: "x" } } as never);
+    await render("claude", { generation: 7 });
+    await type("edited");
+    await act(async () => save().click());
+    await flush();
+    expect(note()).toBeNull();
+    expect(onStaleSpy).not.toHaveBeenCalled();
+    expect(save().disabled).toBe(false);
+    await act(async () => save().click());
+    expect(update).toHaveBeenLastCalledWith("sch_1", 7, { prompt: "edited" });
+    expect(update).toHaveBeenCalledTimes(2);
   });
 });

@@ -23,13 +23,14 @@ import { Icon } from "../../ui/Icon.tsx";
 import { FieldLabel } from "../../ui/FieldLabel.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
-import { AGENTS, MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
+import { MEMBER_DEFAULT_AGENTS, agentOf, nonPlanModeLabel } from "../../agents/registry.ts";
 import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
-import { defaultRouteUsable, emptyRouteOk, exhaustedRoutes, routeUsable, unaffordableMin, type LiveKinds, type ProvidedRouteAccess } from "../../agents/launchAccess.ts";
+import { defaultRouteUsable, emptyRouteOk, exhaustedRoutes, routeUsable, unaffordableMin, usedUpKinds, type LiveKinds, type ProvidedRouteAccess } from "../../agents/launchAccess.ts";
 import { bedrockConnection, bedrockModelOk, regionOk, rememberBedrockModel, rememberedBedrockModel, routeModelFilter, useModelRouteProfiles } from "./bedrockProfiles.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { OwnSettingsLine } from "../settings/credentials/MemberLines.tsx";
+import { UsedUpKindHints } from "./UsedUpKindHints.tsx";
 import { policyRefusalKey, type PolicyRefusal } from "./launchPolicy.ts";
 import { kindDisplayName } from "../../lib/sessionkind.ts";
 import { readRepoLast, resolveEffortChoice, resolveEffortOverride, resolveModel, resolveStartMode, resolveSubdir } from "../../lib/repoLast.ts";
@@ -57,7 +58,7 @@ import type { PromptTemplateGroup } from "./api.ts";
 import { api } from "../../core/api/client.ts";
 import { BranchList } from "./BranchList.tsx";
 import { SubdirPicker } from "./SubdirPicker.tsx";
-import type { Branch } from "./BranchList.tsx";
+import type { Branch, ListedBranch } from "./BranchList.tsx";
 import { sanitizeSeg } from "./reponame.ts";
 import { SESSION_TITLE_MAX, clampSessionTitle } from "../../lib/sessionTitle.ts";
 import { coarsePointer } from "../../lib/device.ts";
@@ -121,6 +122,9 @@ export interface LaunchOpts {
   base: string;
   newBranch: string;
   useExisting?: boolean; // check out the existing branch instead of creating one
+  /** base is a merge / pull request's source taken from origin, whatever other ref has its name: the
+   * branch to check out (useExisting), or the head ref the new branch starts at. */
+  fromOrigin?: boolean;
   /** The session's spend budget in USD (#1054). undefined = the user's default, which the Agent
    *  applies; 0 = none. Only for kinds with a transcript to price. */
   spendCapUsd?: number;
@@ -230,6 +234,8 @@ interface LaunchModalProps {
    * branchForItem for a work-item launch, kept when the Agent has no branch-name resolver.
    * Only a suggestion — clearing the field falls back to the server-minted temp/<slug>. */
   initialNewBranch?: string;
+  /** Start point prefilled into the base field, in place of the working copy's current branch. */
+  initialBase?: string;
   /** The work item this launch came from. The Agent's resolver then names the branch and
    * picks the base (ADR 0103 decision 8), replacing initialNewBranch and the base unless the
    * person has already edited them. */
@@ -377,7 +383,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -553,12 +559,15 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // this repo was last launched in, since a monorepo user keeps returning to the same
   // package — the field shows the value, so a remembered folder is never silent.
   const [subdir, setSubdir] = useState(() => resolveSubdir(repo));
-  const [base, setBase] = useState(branch || "");
+  const [base, setBase] = useState(initialBase || branch || "");
   // "" => the server mints temp/<slug>. A launch that came from a work item (docs/log/80)
   // prefills the resolver's name, e.g. feature/45-empty-list, as a suggestion — clearing it
   // restores the usual behaviour.
   const [branchName, setBranchName] = useState(initialNewBranch || "");
-  const naming = useLaunchBranchName({ repo, item: workItem, name: branchName, setName: setBranchName, setBase });
+  const naming = useLaunchBranchName({ repo, item: workItem, name: branchName, setName: setBranchName, setBase,
+    // Only a launch with a start point of its own comes with a name no resolver replaces.
+    proposed: initialBase ? initialNewBranch : undefined,
+  });
   const [gitflowOpen, setGitflowOpen] = useState(false);
   const [conflict, setConflict] = useState<"local" | "remote" | "in_use" | null>(null);
   const [conflictWt, setConflictWt] = useState(""); // for "in_use": the copy holding it
@@ -577,7 +586,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const existingMode = worktree && branchMode === "existing";
   // A name collision leaves one way to launch: the panel's retry, which checks that branch out.
   // Not once the name has changed: an answer can land after that, about the old name.
-  const retryExisting = worktree && !existingMode && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
+  // Nor for a launch with a start point of its own (a review's head): a branch that only has the
+  // name is other work, so the name has to change.
+  const ownBase = !!initialBase && base.trim() === initialBase;
+  const retryExisting = worktree && !existingMode && !ownBase && (conflict === "local" || conflict === "remote") && conflictBranch === newBranch;
   // Folding (launchPrefs): reopen in whatever state this device left it in. Arriving from the
   // SCM view's "work on this branch" always opens the location section — not seeing which
   // branch was picked is unsettling.
@@ -589,7 +601,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [spaceFolder, setSpaceFolder] = useState(initialSpaceFolder ?? "");
   // The picked space was removed since the list was read: the launch stops until another place is
   // chosen, and the draft stays as it is.
-  // A pick the Agent itself refused as unknown stays refused until another place is chosen.
+  // A pick the Agent itself refused as unknown stays refused until a place is picked again: the
+  // member's own pick, the same folder included, is the one signal that it may exist now (a space
+  // restored from the trash), and the next launch asks the Agent once more.
   const [refusedFolder, setRefusedFolder] = useState("");
   const spaceGone = useSpaceGone(space ? spaceFolder : "") || (!!spaceFolder && spaceFolder === refusedFolder);
   // A launch aimed at a space an agent is running in waits for the member's answer (#5230): a new
@@ -620,6 +634,18 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       alive = false;
     };
   }, [existingMode, branches, repo]);
+  // The branch the launch opened on may not be in the clone yet (a review of a branch nobody has
+  // fetched). Without a row for it the list marks nothing, and the review reads as if it would run
+  // on one of the listed branches. It stays listed after another row is picked, so it can be re-picked.
+  // An empty list is a failed read (a repository has its own branch at least), which says nothing
+  // about what the clone holds.
+  const listedBranches = useMemo<ListedBranch[] | null>(
+    () =>
+      !branches?.length || !initialExistingBranch || branches.some((b) => b.name === initialExistingBranch)
+        ? branches
+        : [{ name: initialExistingBranch, unfetched: true }, ...branches],
+    [branches, initialExistingBranch],
+  );
 
   // The repository's template sources, fetched once; history and personal templates are ui-prefs.
   const [srvGroups, setSrvGroups] = useState<PromptTemplateGroup[]>([]);
@@ -1363,28 +1389,22 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           ),
         }
       : null;
+  // A harness whose only way to run was a used-up route is not offered at all; say why, or it
+  // disappears from the dialog with no explanation. The held kind already says so under its route.
+  const goneUsedUp = usedUpKinds(access.kinds).filter(
+    (u) => !kinds.includes(u.kind) && !(u.kind === kind && pickedExhausted && kinds.length),
+  );
   const noAgentsNote = !settling && access.kinds && access.allOff ? (
     <OwnSettingsLine hidden line="launch.all_off_line" onReset={() => access.refresh?.()} />
-  ) : (
+  ) : !settling && access.kinds && !access.noRoute && goneUsedUp.length ? null : (
+    // Above: with a used-up route to name, "authenticate one" would give the wrong reason.
     <div className="muted launch-noagents" data-testid="launch-noagents">
       {tr(settling ? "launch.agents_checking" : !access.kinds ? "launch.policy.policy_unconfirmed" : access.noRoute ? "launch.no_route_line" : "launch.agents_none")}
     </div>
   );
-  // A harness whose only way to run was a used-up route is not offered at all; say why, or it
-  // disappears from the dialog with no explanation.
-  const goneUsedUp = Object.keys(AGENTS).flatMap((id) => {
-    const k = access.kinds?.get(id);
-    // The held kind already says so under its route.
-    if (!k || kinds.includes(id) || k.usableRoutes?.length !== 0 || (id === kind && pickedExhausted && kinds.length)) return [];
-    return exhaustedRoutes(k).slice(0, 1).map((p) => ({ kind: id, p }));
-  });
   const stripBelow = (
     <>
-      {goneUsedUp.map(({ kind: k, p }) => (
-        <span key={k} className="ui-field-hint ui-field-hint--warn launch-used-up-kind">
-          {tr("launch.provided_kind_used_up", { agent: kindDisplayName(k), reset: resetAt(p) })}
-        </span>
-      ))}
+      <UsedUpKindHints usedUp={goneUsedUp} />
       {policyErr && (
         <div className="ui-field-hint ui-field-hint--warn launch-policy-err" role="alert">
           {tr(policyRefusalKey(policyErr))}
@@ -1820,7 +1840,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   <div className="ui-field">
                     <span className="ui-field-label">{tr("launch.pick_branch")}</span>
                     <BranchList
-                      branches={branches}
+                      branches={listedBranches}
                       selected={existingBranch}
                       onPick={(name) => {
                         setExistingBranch(name);
@@ -1850,6 +1870,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                           components={[<code />, <code />]}
                         />
                       </span>
+                    ) : ownBase ? (
+                      <span>
+                        <Trans k="launch.branch_name_taken" vars={{ branch: newBranch }} components={[<code />]} />
+                      </span>
                     ) : conflict === "local" ? (
                       <span>
                         <Trans k="launch.local_branch_exists" vars={{ branch: newBranch }} components={[<code />]} />
@@ -1862,7 +1886,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                     {/* Both collisions resolve the same way — check the existing branch
                         out instead of forking a divergent one. A LOCAL clash used to
                         dead-end here even though the worktree path handles it fine. */}
-                    {(conflict === "local" || conflict === "remote") && (
+                    {(conflict === "local" || conflict === "remote") && !ownBase && (
                       <>
                         {/* The same gate as the start button: start() ignores the click while the
                             launch is blocked, so the button must not look usable. The strip says
@@ -2080,6 +2104,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               onChange={(f) => {
                 // Picking the same space again keeps the question; another place drops it.
                 if (f !== spaceFolder) setBusyAsk(null);
+                setRefusedFolder("");
                 setSpaceFolder(f);
               }}
               disabled={busy || spaceLocked}

@@ -46,9 +46,20 @@ func (agentImpl) ListModels(q agents.ModelQuery) agents.ModelListing {
 // PaneMode is agents.PaneModeReader: this package's PaneMode.
 func (agentImpl) PaneMode(pane string) string { return PaneMode(pane) }
 
-// SendWaitsForComposer is agents.PaneModeReader: false, a Terminal send is typed without
-// waiting for the composer.
+// SendWaitsForComposer is agents.PaneModeReader: false, because PaneMode is also empty on a
+// running TUI that takes keys. A send waits on PaneBooting instead.
 func (agentImpl) SendWaitsForComposer() bool { return false }
+
+// PaneBooting is agents.SendBootProbe: this package's PaneBooting.
+func (agentImpl) PaneBooting(pane string) bool { return PaneBooting(pane) }
+
+// ScreenModal is agents.SendBootProbe: the permission prompt, which exists only on the pane.
+func (agentImpl) ScreenModal(pane string) string {
+	if panePermission(pane) {
+		return "permission"
+	}
+	return ""
+}
 
 // PromptModal is agents.ModalProbe: a form the shared serve holds for the pane's session
 // (TerminalModal); its plugin reports working/idle at most. Terminal route only: the managed driver refuses free text itself
@@ -82,9 +93,10 @@ func (agentImpl) ManagedLifecycle() agents.ManagedLifecycle {
 func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any { return Status(in.Secrets) }
 
 // LiveStateTraits is agents.LiveStater: opencode's own store (LiveState), since its status plugin
-// is unreliable.
+// is unreliable. Turn ends are the plugin's and the driver's to report (no PolledTurnEnd); the
+// turn mark, InputSeen and PromptSeen are only for telling a lost Terminal prompt (delivery.go).
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState}
+	return agents.LiveStateTraits{State: LiveState, TurnMark: TurnMark, InputSeen: InputSeen, InputWindow: inputWindow, PromptSeen: PromptSeen}
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredExact.

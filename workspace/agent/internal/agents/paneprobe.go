@@ -14,6 +14,18 @@ type PaneModeReader interface {
 	SendWaitsForComposer() bool
 }
 
+// SendBootProbe is an optional Agent capability for a kind that loses text typed while its TUI
+// starts but whose PaneMode is also empty in states that do take keys, so SendWaitsForComposer
+// would hold every send there. PaneBooting reports, from the whole captured pane, that the TUI is
+// positively still starting; a Terminal send waits while it does, and is refused if it still does
+// when the wait ends.
+type SendBootProbe interface {
+	PaneBooting(pane string) bool
+	// ScreenModal is the blocking state ("permission", …) of a modal only the pane shows, ""
+	// when none: judged on the same snapshot as PaneBooting, of the pane the keys go to.
+	ScreenModal(pane string) string
+}
+
 // ModalProbe is an optional Agent capability for a kind whose Terminal modals (question,
 // permission, approval menus) never reach the status store: PromptModal is the modal it is
 // showing now, "" when none, read from the same source its live state is built on so a refused
@@ -22,4 +34,47 @@ type PaneModeReader interface {
 // modals into the status store, and shell / ssm, which have none.
 type ModalProbe interface {
 	PromptModal(m session.Meta) string
+}
+
+// PaneInstaller is an optional Agent capability for a kind whose Terminal pane program may install
+// or update its CLI before the TUI starts. PaneInstalling reports that the launch in paneID is
+// still at that step, which takes minutes: nothing typed into the pane then reaches the CLI, so a
+// Terminal send is refused while it lasts and a launch prompt waits for it to end.
+type PaneInstaller interface {
+	PaneInstalling(paneID string) bool
+}
+
+// SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer
+// while it cannot run what is typed there: without a working sign-in, or still starting up. Such a
+// failure reaches neither a hook nor the transcript, so all of it is read off the captured pane.
+// Every Terminal send asks it, and what it refuses is answered to the sender.
+type SubmitGate interface {
+	// SignedOut reports the CLI saying it has no sign-in: a prompt typed now is thrown away.
+	// Slash commands still go through (/login is the way out).
+	SignedOut(pane string) bool
+	// PromptStuck reports a composer still holding text under a failure that keeps it from being
+	// submitted: anything typed now would be appended to that text.
+	PromptStuck(pane string) bool
+	// SubmitDoubtful reports signs that the next submit may fail that way, so the composer is
+	// read again after the Enter. A healthy screen answers false and a send costs nothing extra.
+	SubmitDoubtful(pane string) bool
+	// ComposerDraft is the text in the composer; ok is false when no composer can be read.
+	ComposerDraft(pane string) (draft string, ok bool)
+	// SubmitHeld reports a prompt the CLI refused because it is still starting up and kept in the
+	// composer: a later Enter submits it.
+	SubmitHeld(pane string) bool
+	// Refused reports that refusal still on screen with no turn after it, whatever the composer
+	// holds: an empty composer under it means the prompt did not go.
+	Refused(pane string) bool
+	// OwnDraft reports a composer draft that is text, typed by a send, as this CLI shows it.
+	// When in doubt, false: it licenses keys pressed on that draft.
+	OwnDraft(text, draft string) bool
+	// TurnRunning reports a turn in progress on screen: what was just submitted was taken.
+	TurnRunning(pane string) bool
+	// EraseKeys are the keys that delete, in one press with the cursor at its end, all of draft,
+	// this CLI's showing of text; nil when one press cannot. More than one press is never used:
+	// stopped in between, it would leave part of a prompt behind.
+	EraseKeys(text, draft string) []string
+	// SubmitRefusal is the wire code and message of a send refused for a missing sign-in.
+	SubmitRefusal() (code, message string)
 }

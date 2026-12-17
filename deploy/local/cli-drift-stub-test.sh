@@ -139,18 +139,27 @@ esac
 # STUB_PARTIAL names rows whose body arrived whole and whose transfer then failed.
 case ",${STUB_PARTIAL:-}," in *",$name,"*) exit 18 ;; esac
 FAKE
-# git answers `ls-remote --tags --refs <url> <glob>` for the awscli row. Tags come out in
+# git answers `ls-remote --tags --refs <url> <glob>` for the gittags rows. Tags come out in
 # lexicographic order, as the real command prints them, with a pre-release and a lower
 # two-digit minor around the answer: a reader that sorted as text, or took the last line,
-# would pick the wrong one (2.9.x sorts after 2.36.x as text).
+# would pick the wrong one (2.9.x sorts after 2.36.x as text). glab and tea tag with a
+# leading `v`, which the reader strips; aws-cli does not. Their distractors stay below their
+# pins (tea's is 0.16.0), with the same traps: 0.9.9 sorts after 0.16.0 as text.
 cat > "$STUB/git" <<'FAKE'
 #!/usr/bin/env bash
 [ "$1" = ls-remote ] || exit 1
-case ",${STUB_FAIL:-}," in *",awscli,"*) exit 128 ;; esac
-v="$(cat "$STUB_PINS/awscli")"
-case ",${STUB_DRIFT:-}," in *",awscli,"*) v="9.9.9" ;; esac
-for t in "$v" "2.1.0" "2.10.0" "2.9.9" "2.99.99dev0" "2.99" "2.99.1.2"; do
-  printf '0123456789abcdef0123456789abcdef01234567\trefs/tags/%s\n' "$t"
+case "${*: -2:1}" in
+  *aws/aws-cli*)         name=awscli p="" others="2.1.0 2.10.0 2.9.9 2.99.99dev0 2.99 2.99.1.2" ;;
+  *gitlab-org/cli*)      name=glab p=v others="0.1.0 0.10.0 0.9.9 9.0.0-rc.1 0.99 0.99.1.2" ;;
+  *gitea/tea*)           name=tea p=v others="0.1.0 0.10.0 0.9.9 9.0.0-rc.1 0.99 0.99.1.2" ;;
+  *) exit 128 ;;
+esac
+case ",${STUB_FAIL:-}," in *",$name,"*) exit 128 ;; esac
+v="$(cat "$STUB_PINS/$name")"
+case ",${STUB_DRIFT:-}," in *",$name,"*) v="9.9.9" ;; esac
+# shellcheck disable=SC2086 # the distractor list splits on purpose
+for t in "$v" $others; do
+  printf '0123456789abcdef0123456789abcdef01234567\trefs/tags/%s%s\n' "$p" "$t"
 done
 # STUB_GIT_PARTIAL: a listing cut short by a failed run (output, then non-zero exit).
 [ -z "${STUB_GIT_PARTIAL:-}" ] || exit 128
@@ -187,12 +196,12 @@ code_is()   { [ "$rc" = "$1" ] || fail "expected exit $1, got $rc"; }
 # If the real script grows a row, this test must grow with it rather than quietly
 # exercise fewer rows than it claims.
 ROWS="$(. "$ROOT/deploy/local/cli-manifest.sh" && manifest_load && echo "${#M_NAMES[@]}")"
-[ "$ROWS" = 20 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 20"
+[ "$ROWS" = 22 ] || fail "the CLI manifest has $ROWS rows, the stubs answer 22"
 
 echo "== case 1: nothing fails and every pin matches -> exit 0, no failed rows =="
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
-for name in claude opencode codex copilot agy cursor kiro rtk confluence gh bkt jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+for name in claude opencode codex copilot agy cursor kiro rtk confluence gh bkt glab tea jira gitleaks go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   in_sync "$name"
 done
 out_has '^failed=$'
@@ -216,9 +225,9 @@ err_has "cli-drift-check: warning: rtk:"
 sum_has "could not be read"
 
 echo "== case 3: every source fails -> exit 2 (the control for case 2) =="
-STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
+STUB_FAIL="claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" STUB_DRIFT="" run_check
 code_is 2
-out_has '^failed=claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
+out_has '^failed=claude,codex,opencode,copilot,agy,cursor,kiro,muse,rtk,confluence,gh,bkt,glab,tea,jira,gitleaks,go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy$'
 err_has "No release source could be read."
 
 echo "== case 4: two rows fail and a third drifts -> still exit 1, both named =="
@@ -253,10 +262,10 @@ says "gh"
 STUB_FAIL="" STUB_DRIFT="" run_check
 code_is 0
 
-echo "== case 5e: go (go.dev/dl), awscli (tags), gcloud, mcp-grafana and the PyPI rows read their sources =="
-STUB_FAIL="" STUB_DRIFT="go,awscli,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" run_check
+echo "== case 5e: go (go.dev/dl), awscli, glab and tea (tags), gcloud, mcp-grafana and the PyPI rows read their sources =="
+STUB_FAIL="" STUB_DRIFT="go,awscli,glab,tea,gcloud,mcp_grafana,cloudwatch_mcp,aws_mcp_proxy" run_check
 code_is 1
-for name in go awscli gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
+for name in go awscli glab tea gcloud mcp_grafana cloudwatch_mcp aws_mcp_proxy; do
   out_has "^latest_$name=9\\.9\\.9\$"
 done
 # One of them unreadable is named and the others still answer.
@@ -268,8 +277,8 @@ in_sync gcloud
 
 # A listing that printed and then failed is an unreadable row, not the highest tag of a subset.
 STUB_GIT_PARTIAL=1 STUB_FAIL="" STUB_DRIFT="" run_check
-out_has '^failed=awscli$'
-out_has '^latest_awscli=$'
+out_has '^failed=glab,tea,awscli$'
+for name in glab tea awscli; do out_has "^latest_$name=\$"; done
 
 # The same for every curl-read new row: a full body followed by a failed transfer is no answer.
 for name in mcp_grafana go gcloud cloudwatch_mcp; do
@@ -883,6 +892,7 @@ releases jira=1.7.0:1.8.0 gitleaks=8.30.0:8.31.0
 sync_ok jira gitleaks
 title_is jira "jira CLI: bump the pin to 1.8.0"
 has jira 'JIRA_CLI_VERSION'
+has jira 'Move `JIRA_CLI_COMMIT`'
 hasnt jira 'gh workflow run'
 title_is gitleaks "gitleaks CLI: bump the pin to 8.31.0"
 has gitleaks 'GITLEAKS_VERSION'
@@ -947,6 +957,7 @@ releases bkt=0.41.0:1.0.0
 sync_ok bkt
 title_is bkt "bkt CLI: bump the pin to 1.0.0"
 has bkt 'BKT_VERSION'
+has bkt 'Move `BKT_COMMIT`'
 echo "== case 30g: a 0.x minor of a pr-gated row is a new line too; a 0.x patch goes back to the PR =="
 releases bkt=0.41.0:0.42.0
 sync_ok bkt
@@ -960,6 +971,10 @@ sync_ok gh
 title_is gh "gh CLI: bump the pin to 2.106.0-rc1"
 has gh 'is not a plain x.y.z'
 has gh 'the L1 version check'
+releases bkt=0.41.0:0.42.9-hotfix
+sync_ok bkt
+has bkt 'is not a plain x.y.z'
+has bkt 'Move `BKT_COMMIT`'
 
 echo "== case 31: a red row for latest names the fix, keeps the section, and the dispatch fits the kind =="
 releases muse=1.4.4:1.4.7 codex=0.162.1:0.163.1

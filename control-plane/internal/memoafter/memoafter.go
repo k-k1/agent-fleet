@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -139,6 +140,10 @@ type HeldReason struct {
 	After  string `json:"after"`
 	Reason string `json:"reason"`
 	At     string `json:"at,omitempty"`
+	// Code and Message are the Agent's error for a message held because the Agent refused to
+	// create its run (reason create_refused), absent for any other reason.
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // ParseHeldReason reads memo.held_reason, nil for none or one that does not parse.
@@ -234,6 +239,11 @@ func Resolve(self store.Memo, rows []store.Memo, in []string, inQueue bool, get 
 				r := rows[i]
 				if r.RefKey == "" || !strings.EqualFold(r.RefKey, s) || r.State == store.MemoStateSuperseded || r.ID == self.ID {
 					continue
+				}
+				if best != nil && (memoref.IsForge(best.RefProvider) || memoref.IsForge(r.RefProvider)) &&
+					(best.RefProvider != r.RefProvider ||
+						memoref.Scope(best.RefProvider, best.RefKey, best.RefURL) != memoref.Scope(r.RefProvider, r.RefKey, r.RefURL)) {
+					return "", invalid("more than one server has %s in this category; use a message ID", s), nil
 				}
 				if best == nil || OrderLess(*best, r) {
 					best = &rows[i]

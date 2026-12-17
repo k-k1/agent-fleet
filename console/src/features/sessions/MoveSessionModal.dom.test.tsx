@@ -30,10 +30,12 @@ const opened: string[] = [];
 vi.mock("./open.ts", () => ({ openSessionByName: (n: string) => opened.push(n) }));
 
 const { MoveSessionModal } = await import("./MoveSessionModal.tsx");
+const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
 const { useSessionsStore } = await import("./store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { setCachedConns, clearCachedConns } = await import("../repos/connsCache.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 type Session = import("../../types/session.ts").Session;
 type MovePreview = import("./move.ts").MovePreview;
@@ -76,7 +78,11 @@ const preview = (over: Partial<MovePreview> = {}): MovePreview => ({
 });
 const PREVIEW = "GET api/sessions/s1/move/preview";
 
+const saveDefaultRoute = (kind: "codex" | "opencode" | "claude", route?: { route: string; connection?: string }) =>
+  setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, [kind]: { ...getSettings().agentLaunchDefaults[kind], route } } });
+
 beforeEach(() => {
+  for (const k of ["codex", "opencode", "claude"] as const) saveDefaultRoute(k);
   calls.length = 0;
   opened.length = 0;
   routes = { [PREVIEW]: preview() };
@@ -115,6 +121,101 @@ describe("MoveSessionModal: before the move", () => {
     expect(missing.map((li) => li.dataset.kind)).toEqual(["claude", "cursor", "lcpp"]);
     expect(missing[1].textContent).toContain(t("move.reason.not_measured"));
     expect(missing[2].textContent).toContain(t("move.reason.cannot_read_file"));
+  });
+
+  // A move names no route: for a kind the policy leaves only routes to be chosen, or does not
+  // list at all, "not connected (log in)" would send the member after a login that cannot help.
+  it("leaves out, without a connection reason, a kind no login would make a target", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "codex" }],
+      access: { policyConfirmed: true },
+    };
+    setCachedConns({ codex: { connected: false } } as never);
+    await render({ ...src, kind: "codex" }, false);
+    expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+    // opencode is not listed by the catalogue: not named either.
+    expect(document.querySelector('.move-not-offered li[data-kind="opencode"]')).toBeNull();
+  });
+
+  // Under a restriction the Agent asks claude to name its route, and a move names none.
+  it("drops claude from both lists under a restriction, whatever is connected", async () => {
+    for (const connected of [false, true]) {
+      routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }] });
+      routes["GET api/agents/kinds"] = {
+        kinds: [{ kind: "claude", routes: ["bedrock-deployment"], fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] }],
+        access: { policyConfirmed: true, restricted: true },
+      };
+      setCachedConns({ claude: { connected } } as never);
+      await render({ ...src, kind: "codex" }, false);
+      expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+      expect(kindButtons()).toEqual([]);
+      act(() => root?.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  it("keeps a chosen target the route policy turns against, and will not move to it", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    const catalogue = (restricted: boolean) => ({
+      kinds: [
+        { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] },
+        { kind: "opencode", fixedRoutes: ["opencode-zen"] },
+      ],
+      access: { policyConfirmed: true, ...(restricted ? { restricted } : {}) },
+    });
+    routes["GET api/agents/kinds"] = catalogue(false);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render({ ...src, kind: "codex" }, false);
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    routes["GET api/agents/kinds"] = catalogue(true);
+    await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+    await flush();
+    vi.useRealTimers();
+    expect(kindButtons()).toEqual(["opencode"]);
+    expect(document.querySelector(".seg-btn--active")).toBeNull();
+    expect(document.querySelector(".move-pick-gone")?.textContent).toContain("Claude Code");
+    expect(confirmBtn()!.disabled).toBe(true);
+    await click(confirmBtn());
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    await click(document.querySelector('.seg-btn[data-kind="opencode"]'));
+    expect(document.querySelector(".move-pick-gone")).toBeNull();
+    expect(confirmBtn()!.disabled).toBe(false);
+  });
+
+  it("keeps a chosen target whose whole row the policy removes", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    const opencode = { kind: "opencode", fixedRoutes: ["opencode-zen"] };
+    const claude = { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] };
+    routes["GET api/agents/kinds"] = { kinds: [claude, opencode], access: { policyConfirmed: true } };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render({ ...src, kind: "codex" }, false);
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    routes["GET api/agents/kinds"] = { kinds: [opencode], access: { policyConfirmed: true } };
+    await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+    await flush();
+    vi.useRealTimers();
+    expect(document.querySelector(".seg-btn--active")).toBeNull();
+    expect(document.querySelector(".move-pick-gone")?.textContent).toContain("Claude Code");
+    expect(confirmBtn()!.disabled).toBe(true);
+  });
+
+  it("offers no pick for a chosen-route-only kind while the connections are unread", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "opencode", eligible: true }] });
+    routes["GET api/agents/kinds"] = { kinds: [{ kind: "opencode", routes: ["bedrock"] }], access: { policyConfirmed: true, restricted: true } };
+    await render({ ...src, kind: "codex" }, false);
+    expect(kindButtons()).toEqual([]);
+  });
+
+  it("still asks for a login where the policy allows the route a move runs on", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }] });
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "claude", routes: ["anthropic-subscription", "bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }],
+      access: { policyConfirmed: true },
+    };
+    setCachedConns({ claude: { connected: false } } as never);
+    await render({ ...src, kind: "codex" });
+    expect(document.querySelector('.move-not-offered li[data-kind="claude"]')?.textContent).toContain(t("move.reason.not_connected"));
   });
 
   it("drops an eligible kind the live catalogue does not list (policy forbids it)", async () => {
@@ -313,6 +414,113 @@ describe("MoveSessionModal: before the move", () => {
     await render();
     expect(confirmBtn()?.disabled).toBe(true);
     expect(document.querySelector(".move-refusal")?.textContent).toContain(t("err.move_source_state"));
+  });
+});
+
+// Under a restriction the target's create fills the member's saved default in, so a default no
+// move can use leaves the kind out, and says why.
+describe("MoveSessionModal: a saved default route", () => {
+  const catalog = (restricted: boolean) => ({
+    kinds: [
+      { kind: "codex", fixedRoutes: ["openai-subscription"], usableRoutes: ["openai-subscription"] },
+      { kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"], usableRoutes: ["opencode-zen", "bedrock"] },
+    ],
+    access: { policyConfirmed: true, restricted },
+  });
+  const item = (k: string) => document.querySelector(`.move-not-offered li[data-kind="${k}"]`)?.textContent ?? null;
+  const setup = () => {
+    routes[PREVIEW] = preview({ kind: "claude", targets: [{ kind: "codex", eligible: true }, { kind: "opencode", eligible: true }] });
+    routes["GET api/agents/kinds"] = catalog(true);
+    routes["GET api/ssm/profiles"] = [{ id: "p1", modelRoute: true }];
+  };
+
+  it("does not offer a kind whose default is Bedrock, whose models a move cannot name", async () => {
+    setup();
+    saveDefaultRoute("opencode", { route: "bedrock", connection: "p1@us-east-1" });
+    await render();
+    expect(kindButtons()).toEqual(["codex"]);
+    expect(item("opencode")).toContain(t("move.reason.saved_default_bedrock"));
+  });
+
+  it("says the connection is gone when the default's profile is no longer marked", async () => {
+    setup();
+    saveDefaultRoute("opencode", { route: "bedrock", connection: "gone@us-east-1" });
+    await render();
+    expect(kindButtons()).toEqual(["codex"]);
+    expect(item("opencode")).toContain(t("move.reason.saved_default_connection"));
+  });
+
+  it("reads a saved value as the Agent does: no route is no default, and padding is trimmed", async () => {
+    setup();
+    for (const route of [{}, { route: " openai-subscription " }]) {
+      saveDefaultRoute("codex", route as never);
+      await render();
+      expect(kindButtons(), JSON.stringify(route)).toEqual(["codex", "opencode"]);
+      act(() => root?.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  it("leaves out a custom-api default, which the Agent refuses for want of a connection", async () => {
+    setup();
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "codex" }, { kind: "opencode", fixedRoutes: ["custom-api"], usableRoutes: ["custom-api"] }],
+      access: { policyConfirmed: true, restricted: true },
+    };
+    saveDefaultRoute("opencode", { route: "custom-api" });
+    await render();
+    expect(kindButtons()).toEqual(["codex"]);
+  });
+
+  it("keeps a picked target whose default turns unusable, and will not move to it", async () => {
+    setup();
+    await render();
+    await click(document.querySelector('.ui-seg.big [data-kind="opencode"]'));
+    await act(async () => saveDefaultRoute("opencode", { route: "bedrock", connection: "p1@us-east-1" }));
+    await flush();
+    expect(text()).toContain(t("move.pick_gone", { kind: "OpenCode" }));
+    expect(confirmBtn()!.disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLFormElement>("#move-form")!.requestSubmit());
+    await flush();
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("gives the reason when the default's profile is unmarked while the dialog is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setup();
+    saveDefaultRoute("opencode", { route: "bedrock", connection: "p1@us-east-1" });
+    await render();
+    expect(item("opencode")).toContain(t("move.reason.saved_default_bedrock"));
+    routes["GET api/ssm/profiles"] = [];
+    const next = catalog(true);
+    next.kinds[1] = { kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"], usableRoutes: ["opencode-zen"] };
+    routes["GET api/agents/kinds"] = next;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_MS)));
+    await flush();
+    expect(item("opencode")).toContain(t("move.reason.saved_default_connection"));
+    vi.useRealTimers();
+  });
+
+  it("leaves out without a reason a default the policy or the credential turns down", async () => {
+    setup();
+    saveDefaultRoute("codex", { route: "openai-api" });
+    await render();
+    expect(kindButtons()).toEqual(["opencode"]);
+    expect(item("codex")).toBeNull();
+  });
+
+  it("keeps a kind whose default is usable, and every kind without a restriction", async () => {
+    setup();
+    saveDefaultRoute("codex", { route: "openai-subscription" });
+    await render();
+    expect(kindButtons()).toEqual(["codex", "opencode"]);
+    act(() => root?.unmount());
+    root = createRoot(host);
+    routes["GET api/agents/kinds"] = catalog(false);
+    saveDefaultRoute("opencode", { route: "bedrock", connection: "gone@us-east-1" });
+    await render();
+    expect(kindButtons()).toEqual(["codex", "opencode"]);
+    expect(item("opencode")).toBeNull();
   });
 });
 

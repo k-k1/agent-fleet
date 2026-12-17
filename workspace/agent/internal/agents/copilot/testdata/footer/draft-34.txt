@@ -1,0 +1,30 @@
+ [Current]  Sessions  →
+
+  ╭─╮╭─╮
+  ╰─╯╰─╯  Copilot v1.0.128 uses
+  █ ▘▝ █  Check for mistakes.
+   ▔▔▔▔
+
+ ! Model "gpt-5.4" works best
+   with wireApi: "responses".
+   Set COPILOT_PROVIDER_WIRE_API
+   =responses to enable full
+   model capabilities.
+
+
+
+
+
+
+
+
+
+
+
+
+ /home/dev/work
+  Run on: This computer ctrl+e c…
+──────────────────────────────────
+❯ hello there
+──────────────────────────────────
+ Interactive · Allow All  gpt-5.4

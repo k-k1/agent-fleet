@@ -34,7 +34,7 @@
 }
 
 .cinput {
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 160px;
 }
 
@@ -42,7 +42,7 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 
@@ -117,7 +117,7 @@
 }
 
 .ssm-fld .hint {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint, var(--muted));
   line-height: 1.45;
 }
@@ -154,7 +154,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 .mem-jump .cinput {
@@ -216,7 +216,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--fg);
 }
 
@@ -262,7 +262,7 @@
 
 .gh-src-s {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.5;
   color: var(--muted);
 }

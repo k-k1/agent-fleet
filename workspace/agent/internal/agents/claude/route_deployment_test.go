@@ -98,6 +98,17 @@ func TestBedrockDeploymentLaunch(t *testing.T) {
 			t.Errorf("%s is not removed: %q", u, plan.Program)
 		}
 	}
+	// The CLI waits longer than the CP's deadline, in the environment and pinned in the flag layer.
+	doc := launchSettingsOf(t, plan.Program)
+	flagEnv, _ := doc["env"].(map[string]any)
+	for _, name := range []string{"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
+		if !slices.Contains(plan.Env, name+"="+providedWaitMS) {
+			t.Errorf("env lacks %s=%s: %v", name, providedWaitMS, plan.Env)
+		}
+		if flagEnv[name] != providedWaitMS {
+			t.Errorf("flag layer %s = %v, want %s", name, flagEnv[name], providedWaitMS)
+		}
+	}
 	// A tier alias is refused before the gateway is asked, as on the member route.
 	m.Model = "opus"
 	if ref := (agentImpl{}).CheckRoute(context.Background(), *m.Route, m.Model); ref == nil || ref.Code != routes.CodeRouteModel {

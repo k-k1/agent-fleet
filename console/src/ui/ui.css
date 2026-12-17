@@ -27,7 +27,7 @@
 }
 .ui-btn-sm {
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Primary fill follows the top-bar surface accent (default --topbar-accent == --accent,
    so unthemed users see no change; a chosen top-bar color carries into the CTA). */
@@ -76,7 +76,7 @@
 }
 .btn.xs,
 .ghost.xs {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 2px 8px;
 }
 :where(.ui-bare-btns--mirror, .ui-bare-btns--shared) button.primary {
@@ -147,7 +147,7 @@
   font-weight: 600;
 }
 .ui-empty-hint {
-  font-size: 12px;
+  font-size: var(--fs-12);
   max-width: 36em;
 }
 .ui-empty-actions {
@@ -222,6 +222,10 @@
   color: var(--dialog-muted);
   opacity: 1;
 }
+.ui-modal-lock,
+.confirm-lock {
+  display: contents;
+}
 .ui-modal-head {
   display: flex;
   align-items: center;
@@ -274,7 +278,7 @@
 }
 .ui-confirm-body {
   color: var(--dialog-muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
   white-space: pre-wrap;
 }
 /* A command (or other long literal) quoted in a confirm: wrap and scroll inside the dialog
@@ -290,7 +294,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   font-family: var(--mono, monospace);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: inherit;
 }
 .ui-confirm-body p {
@@ -340,7 +344,7 @@
   border-left: 3px solid var(--muted);
   border-radius: 6px;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   box-shadow: 0 4px 16px color-mix(in srgb, #000 30%, transparent);
 }
 .ui-toast-error { border-left-color: var(--err); }
@@ -383,7 +387,7 @@
   min-width: 0;
 }
 .update-toast-sub {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.5;
   color: var(--muted);
 }
@@ -405,7 +409,7 @@
   gap: 4px;
 }
 .login-toast-key {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
 }
 .login-toast-val {
@@ -413,7 +417,7 @@
   overflow-wrap: anywhere;
 }
 .login-toast-countdown {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.5;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -429,7 +433,7 @@
   background: var(--btn);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .update-toast-btn:hover {
@@ -469,7 +473,7 @@
   font: inherit;
   text-transform: uppercase;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-12);
   letter-spacing: 0.04em;
   padding: 2px;
   cursor: pointer;
@@ -480,12 +484,12 @@
   cursor: default;
 }
 .ui-section-toggle .codicon {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: currentColor;
 }
 .ui-section-caret {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--fs-10);
   width: 10px;
   flex: none;
 }
@@ -497,7 +501,7 @@
 }
 .ui-section-count {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
@@ -549,7 +553,7 @@
   border-radius: 4px;
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   padding: 6px 8px;
   cursor: pointer;
   text-align: left;
@@ -579,7 +583,7 @@
 .ui-menu-caption {
   padding: 3px 10px 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: default;
 }
 /* Working set toggle rows: the off state keeps the check column's width so
@@ -595,7 +599,7 @@
   gap: 4px;
 }
 .ui-field-label {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .ui-field input[type="text"],
@@ -624,7 +628,7 @@
    wrapped lines room without changing the field rhythm; consecutive hints are separated so
    a warning line reads as its own paragraph rather than a fourth wrapped line. */
 .ui-field-hint {
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.75;
   padding-top: 1px;
   color: var(--muted2);
@@ -703,7 +707,7 @@
   display: inline-flex;
   pointer-events: none; /* the field itself opens the list; the caret is an affordance */
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The box; the listbox inside it is what scrolls. They are separate elements because a
    role=listbox may only contain options, and the filter row is not one. The cap lives here
@@ -755,7 +759,7 @@
   align-items: center;
   justify-content: center;
   width: 14px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .model-combo-label {
   min-width: 0;
@@ -766,7 +770,7 @@
 .model-combo-empty {
   padding: 6px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* "Filter" — shown only on a device with an on-screen keyboard, where the field stays
    read-only until this is tapped (ModelCombo.tsx explains why). Separated from the options
@@ -827,7 +831,7 @@
   background: var(--panel2);
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 4px 6px;
   cursor: pointer;
   display: inline-flex;
@@ -850,7 +854,7 @@
   font-weight: 600;
 }
 .ui-seg .seg-sub {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--muted);
 }
 .ui-seg .seg-btn.seg-btn--active .seg-sub {
@@ -879,7 +883,7 @@
   min-width: 0;
   min-height: 56px;
   padding: 8px 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1.3;
   /* Product names wrap ("GitHub Copilot") instead of overflowing a narrow cell. */
   white-space: normal;
@@ -916,7 +920,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   margin-top: 8px;
 }
@@ -964,13 +968,13 @@
   gap: 1px;
 }
 .ssm-card-alias {
-  font-size: 13px;
+  font-size: var(--fs-13);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ssm-card-sub {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -982,7 +986,7 @@
    label vertically — keep each button on one line. */
 .ui-seg.sm .seg-btn {
   padding: 2px 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   flex-direction: row;
   gap: 4px;
   white-space: nowrap;
@@ -991,7 +995,7 @@
 /* small segmented toggle (markdown preview/source in the file header) */
 .seg.sm .seg-btn {
   padding: 2px 10px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   /* CJK labels (Preview/Source, 「プレビュー」「ソース」) are breakable per character,
      which collapses the flex content width and wraps the label; keep each button
      on one line. */
@@ -1067,7 +1071,7 @@
   border-radius: 6px;
   border: 1px solid var(--btn-border);
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1;
   background: var(--btn);
   cursor: pointer;
@@ -1114,7 +1118,7 @@
   border-radius: 0;
   background: var(--panel2);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 4px 6px;
   cursor: pointer;
   font-family: inherit;
@@ -1150,7 +1154,7 @@
 .choice-seg .seg-btn {
   flex: 0 0 auto;
   padding: 5px 16px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* ---- Kbd (keycap chips for shortcut hints — which-key / palette / cheat-sheet) ---- */
@@ -1162,7 +1166,7 @@
 }
 .ui-kbd kbd {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1;
   min-width: 1.4em;
   padding: 3px 5px 4px;
@@ -1197,7 +1201,7 @@
   padding: 6px var(--pane-ctl-w, 56px) 6px 34px;
   background: var(--bar);
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: nowrap;
 }
 /* The terminal band predates the shared one and is still visibly its own thing:
@@ -1305,13 +1309,13 @@
   padding: 3px 8px 5px;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   text-align: right;
 }
 
 /* Preset chooser at the head of a from/to range bar (RangePresets.tsx). */
 .range-presets-note {
-  font-size: 11px;
+  font-size: var(--fs-11);
   align-self: center;
 }
 
@@ -1441,7 +1445,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -1449,7 +1453,7 @@
 }
 .lp-group-head-ic {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* ---- FieldLabel ⓘ (ui/FieldLabel.tsx) ---- */
@@ -1464,7 +1468,7 @@
   background: none;
   padding: 0 2px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1;
   color: var(--muted2);
   cursor: pointer;
