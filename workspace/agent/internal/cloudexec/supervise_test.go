@@ -23,7 +23,8 @@ func init() {
 		return
 	}
 	args := os.Args[1:]
-	out, err := Supervise(Supervision{Prog: args[0], Argv: args, Env: os.Environ()})
+	out, err := Supervise(Supervision{Prog: args[0], Argv: args, Env: os.Environ(),
+		ForwardAll: os.Getenv("AF_SUPERVISE_FORWARD_ALL") == "1"})
 	if err != nil {
 		os.Stderr.WriteString("helper: " + err.Error() + "\n")
 		os.Exit(99)
@@ -344,5 +345,71 @@ func TestSuperviseStopsWithTheCommandAndContinuesIt(t *testing.T) {
 	err := waitBounded(t, cmd)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
 		t.Fatalf("wrapper ended with %v; want exit 5 from the continued command", err)
+	}
+}
+
+// With ForwardAll a SIGTSTP sent to the wrapper alone stops the command too, and SIGCONT
+// continues both.
+func TestSuperviseForwardAllPassesSIGTSTP(t *testing.T) {
+	t.Setenv("AF_SUPERVISE_FORWARD_ALL", "1")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(self, "/bin/sh", "-c", `echo $$ >pid.tmp; mv pid.tmp pid; while [ ! -e go ]; do sleep 0.02; done; exit 5`)
+	cmd.Env = append(os.Environ(), "AF_SUPERVISE_HELPER=1")
+	cmd.Dir = dir
+	// A group of its own whose parent is outside it: the kernel drops SIGTSTP in an orphaned one.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	waitFor(t, "the command", func() bool { return exists(filepath.Join(dir, "pid")) })
+	b, _ := os.ReadFile(filepath.Join(dir, "pid"))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Process.Signal(syscall.SIGTSTP)
+	waitFor(t, "both to stop", func() bool { return procState(pid) == "T" && procState(cmd.Process.Pid) == "T" })
+	_ = os.WriteFile(filepath.Join(dir, "go"), nil, 0o600)
+	_ = cmd.Process.Signal(syscall.SIGCONT)
+	err = waitBounded(t, cmd)
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
+		t.Fatalf("wrapper ended with %v; want exit 5 from the continued command", err)
+	}
+}
+
+// nohup: a SIGHUP the caller ignores is ignored by the wrapper and by the command.
+func TestSuperviseKeepsAnIgnoredSIGHUP(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", `trap '' HUP; exec "$@"`, "sh",
+		self, "/bin/sh", "-c", `grep SigIgn /proc/$$/status >ign.tmp; mv ign.tmp ign; while [ ! -e go ]; do sleep 0.02; done; exit 5`)
+	cmd.Env = append(os.Environ(), "AF_SUPERVISE_HELPER=1")
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	waitFor(t, "the command", func() bool { return exists(filepath.Join(dir, "ign")) })
+	b, _ := os.ReadFile(filepath.Join(dir, "ign"))
+	mask, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(string(b), "SigIgn:")), 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mask&(1<<(uint(syscall.SIGHUP)-1)) == 0 {
+		t.Errorf("the command does not ignore SIGHUP: %s", b)
+	}
+	_ = cmd.Process.Signal(syscall.SIGHUP)
+	_ = os.WriteFile(filepath.Join(dir, "go"), nil, 0o600)
+	err = waitBounded(t, cmd)
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
+		t.Fatalf("wrapper ended with %v; want exit 5", err)
 	}
 }
