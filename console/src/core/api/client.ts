@@ -1468,13 +1468,18 @@ export const memoDelete = (id: string): Promise<Response> =>
 // opens it with its Read tool) and the Console previews the basename via memoImageURL.
 // `hold` stores it already held for an unsent draft (memoImageHold), so no sweep can take it
 // before the caller has read the answer; the caller then owes the release.
+// `tenant` names the workspace to store it in when a draft outlives a tenant switch.
 export function memoPasteImage(
   file: File,
-  opts?: { hold?: boolean },
+  opts?: { hold?: boolean; tenant?: string },
 ): Promise<{ status: number; path?: string; name?: string; error?: unknown }> {
   const fd = new FormData();
   fd.append("file", file, file.name || "pasted.png");
-  return statusJSON(`api/memos/paste-image${opts?.hold ? "?hold=1" : ""}`, { method: "POST", body: fd });
+  return statusJSON(`api/memos/paste-image${opts?.hold ? "?hold=1" : ""}`, {
+    method: "POST",
+    body: fd,
+    ...(opts?.tenant ? { headers: { "X-AF-Tenant": opts.tenant } } : {}),
+  });
 }
 
 // Relative URL of a stored memo image by basename. The endpoint requires the tenant

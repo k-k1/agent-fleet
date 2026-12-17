@@ -48,7 +48,7 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { useReposStore } from "../repos/store.ts";
 import { noteRepoOf } from "../../lib/workingSets.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { tenantNamed, useTenantStore } from "../../core/store/tenant.ts";
 import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
@@ -261,14 +261,31 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // Images attached to the memo being composed (uploaded to the container immediately;
   // committed into the memo on Add). Not draft-persisted — the bytes live server-side
   // and a page reload would leave them orphaned, so a fresh composer starts empty.
-  const [newImages, setNewImages] = useState<MemoAttachment[]>([]);
+  // Each file exists only in the workspace of the tenant it was uploaded to, and this section
+  // stays mounted across a tenant switch: the composer shows and sends `newImages`, the ones of
+  // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
+  const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
+  const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
+  // An owner of "" was uploaded without naming a tenant, so which workspace took it is unknown (a
+  // membership can be added before the list is read again): it is never hidden.
+  const newImages = useMemo(() => drafts.filter((d) => !d.owner || d.owner === tenant).map((d) => d.image), [drafts, tenant]);
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
-  const newImagesRef = useRef(newImages);
-  newImagesRef.current = newImages;
-  const adoptHold = useComposerHold(newImages, newText, tenant ?? "", workspaceRunning);
-  const [imgBusy, setImgBusy] = useState(false);
+  const draftImagesRef = useRef(draftImages);
+  draftImagesRef.current = draftImages;
+  const adoptHold = useComposerHold(draftImages, newText, tenant ?? "", workspaceRunning);
+  // Uploads running, per tenant: one tenant's upload must not show in another's composer.
+  // A Map, because a tenant slug may be a name every object already has ("constructor").
+  const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const imgBusy = !!(uploads.get(tenant ?? "") || uploads.get(""));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
@@ -624,14 +641,25 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const attachImages = async (files: Iterable<File>) => {
     const imgs = [...files].filter((f) => f.type.startsWith("image/"));
     if (!imgs.length) return;
-    setImgBusy(true);
+    // The draft these files were put into. The whole batch goes to its workspace, however the
+    // tenant picker moves while it uploads.
+    let owner = getTenant();
+    const busyBy = (of: string, d: number) => setUploads((u) => new Map(u).set(of, (u.get(of) ?? 0) + d));
+    busyBy(owner, 1);
     try {
+      // Before the tenant is resolved there is no draft to name yet, so the batch waits for one.
+      await tenantNamed();
+      if (!mounted.current) return; // no draft is left to take them
+      if (!owner && getTenant()) {
+        busyBy(owner, -1);
+        owner = getTenant();
+        busyBy(owner, 1);
+      }
       for (const f of imgs) {
-        const owner = getTenant(); // the one this upload is sent to
-        const res = await memoPasteImage(f, { hold: true });
+        const res = await memoPasteImage(f, { hold: true, tenant: owner });
         if (res.status === 201 && res.path && res.name) {
           if (!adoptHold(res.name, owner)) return; // the composer is gone
-          setNewImages((cur) => [...cur, { path: res.path!, name: res.name! }]);
+          setDrafts((cur) => [...cur, { owner, image: { path: res.path!, name: res.name! } }]);
         } else {
           toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));
         }
@@ -639,10 +667,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     } catch {
       toast(t("memo.image_failed"));
     } finally {
-      setImgBusy(false);
+      busyBy(owner, -1);
     }
   };
-  const removeNewImage = (name: string) => setNewImages((cur) => cur.filter((a) => a.name !== name));
+  const removeNewImage = (name: string) => setDrafts((cur) => cur.filter((d) => d.image.name !== name));
 
   // Best-effort prune of orphaned container images: keep everything referenced by a memo
   // plus the composer's uploads (not yet committed to a memo). What this tab cannot name, an
@@ -654,6 +682,16 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     for (const a of pending) keep.add(a.name);
     for (const n of pendingMemoUploads()) keep.add(n);
     void memoImageGC([...keep]).catch(() => {});
+  };
+
+  // The sweep after a delete, from a fresh list: the one on screen can predate a memo another
+  // surface just created (a Start working stash, another device), whose files it would not know to
+  // keep. No list, no sweep — the sweep is only hygiene. Nor after a tenant switch: this list's
+  // names, sent to another workspace, would not keep that workspace's memo images.
+  const sweepImages = async () => {
+    const listed = getTenant();
+    const fresh = await memoList().catch(() => null);
+    if (Array.isArray(fresh) && getTenant() === listed) runImageGC(fresh, draftImagesRef.current);
   };
 
   const addMemo = async () => {
@@ -679,7 +717,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
       // Only what was sent: an upload that finished meanwhile stays in the draft.
-      setNewImages((cur) => cur.filter((a) => !newImages.includes(a)));
+      setDrafts((cur) => cur.filter((d) => !newImages.includes(d.image)));
       bumpMemos();
     } catch {
       toast(t("memo.add_failed"));
@@ -756,11 +794,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         return n;
       });
       // Prune the deleted memo's images (keep every other memo's + composer's in-flight).
-      // From a fresh list: the one on screen can predate a memo another surface just created
-      // (a Start working stash, another device), whose files it would not know to keep. No
-      // list, no sweep — the sweep is only hygiene.
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, newImages);
+      await sweepImages();
       bumpMemos();
     } catch {
       toast(t("common.delete_failed"));
@@ -808,8 +842,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         for (const id of gone) delete n[id];
         return n;
       });
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, newImagesRef.current);
+      await sweepImages();
       bumpMemos();
     }
     if (left > 0) toast(t("memo.delete_selected_left", { deleted, count: left }), { kind: "warn" });

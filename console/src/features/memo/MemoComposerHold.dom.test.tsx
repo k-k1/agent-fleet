@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 type Upload = { status: number; path?: string; name?: string };
 const uploaded: Upload = { status: 201, path: "/x/paste-1.png", name: "paste-1.png" };
-const memoPasteImage = vi.fn(async (_f: File, _o?: { hold?: boolean }): Promise<Upload> => uploaded);
+const memoPasteImage = vi.fn(async (_f: File, _o?: { hold?: boolean; tenant?: string }): Promise<Upload> => uploaded);
 const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
 const memoCreate = vi.fn(async (_in: unknown): Promise<object> => ({ id: "m1" }));
 
@@ -25,6 +25,7 @@ vi.mock("./MemoImageThumb.tsx", () => ({ MemoImageThumb: () => null }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
 const { useMemoStore } = await import("./store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 
@@ -44,6 +45,8 @@ async function pasteImage(): Promise<void> {
 }
 
 beforeEach(async () => {
+  // A deployment without tenant slugs: resolved, and the slug stays "".
+  useTenantStore.setState({ tenant: "", resolved: true });
   localStorage.clear();
   memoPasteImage.mockClear();
   memoImageHold.mockClear();
@@ -71,7 +74,7 @@ afterEach(async () => {
 describe("the memo composer's image holds", () => {
   it("uploads held, keeps the hold through a failed add, and releases after a successful one", async () => {
     await pasteImage();
-    expect(memoPasteImage.mock.calls[0][1]).toEqual({ hold: true });
+    expect(memoPasteImage.mock.calls[0][1]).toMatchObject({ hold: true });
     const add = host.querySelector<HTMLButtonElement>(".memo-add-row .ui-btn-primary")!;
 
     memoCreate.mockImplementationOnce(async () => ({ error: { code: "x" } }));

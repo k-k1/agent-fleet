@@ -12,8 +12,9 @@ export const HOLD_RENEW_MS = 60 * 60_000;
 export const HOLD_RETRY_MS = 60_000;
 
 // Each image's hold is in the workspace of the tenant it was uploaded to, and the composer
-// keeps its images when the person switches to another tenant. A lost release is only hygiene:
-// the hold expires on its own.
+// keeps every tenant's image draft while the person is on another one, so `images` below is all
+// of them: passing only the ones on screen would release the rest on a switch. A lost release is
+// only hygiene: the hold expires on its own.
 const release = (held: Map<string, string>, names: string[]): void => {
   const byTenant = new Map<string, string[]>();
   for (const n of names) {
