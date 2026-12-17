@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -206,5 +207,85 @@ func TestTmuxServerMayRunFindsARunningServer(t *testing.T) {
 	}
 	if live, err := LiveSessionNamesChecked(); err == nil {
 		t.Fatalf("a server whose socket is gone read as %v, no error", live)
+	}
+}
+
+// Only a process on its way out is skipped: a live one that cannot be read still may be the server.
+func TestStatExiting(t *testing.T) {
+	// pid (comm) state ppid pgrp session tty tpgid flags
+	for _, c := range []struct {
+		name, line string
+		want       bool
+	}{
+		{"sleeping", "7 (tmux: server) S 1 7 7 0 -1 4194624 0", false},
+		{"running", "7 (tmux: server) R 1 7 7 0 -1 4194304 0", false},
+		{"exiting, still running", "7 (tmux: server) R 1 7 7 0 -1 4194308 0", true},
+		{"zombie", "7 (tmux: server) Z 1 7 7 0 -1 4194624 0", true},
+		{"dead", "7 (tmux: server) X 1 7 7 0 -1 4194624 0", true},
+		{"a parenthesis in the name", "7 (a) Z (b) S 1 7 7 0 -1 4194304 0", false},
+		{"cut short", "7 (tmux: server) Z", false},
+		{"no name", "garbage", false},
+	} {
+		if got := statExiting(c.line); got != c.want {
+			t.Errorf("%s: statExiting = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A dead server nobody has reaped yet keeps its name in /proc and its environment is unreadable;
+// this is the state that made a delete answer sessions_unobservable.
+func TestProcessExiting(t *testing.T) {
+	needProc(t)
+	if processExiting(strconv.Itoa(os.Getpid())) {
+		t.Fatal("this process reads as exiting")
+	}
+	c := exec.Command("sleep", "60")
+	if err := c.Start(); err != nil {
+		t.Skipf("no sleep to start: %v", err)
+	}
+	pid := strconv.Itoa(c.Process.Pid)
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if processExiting(pid) {
+		t.Fatal("a sleeping child reads as exiting")
+	}
+	if err := c.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	// Not waited for yet, so it stays a zombie.
+	for deadline := time.Now().Add(10 * time.Second); !processExiting(pid); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a killed, unreaped child never reads as exiting")
+		}
+	}
+	_ = c.Wait()
+	if !processExiting(pid) {
+		t.Fatal("a reaped process reads as live")
+	}
+}
+
+// An unreaped server process keeps its name, and reading its environment is refused: it must not
+// count for any socket.
+func TestTmuxServerMayRunSkipsAZombieServer(t *testing.T) {
+	needProc(t)
+	// The shell takes a tmux server's name, then exits; nothing waits for it until the cleanup.
+	c := exec.Command("sh", "-c", `printf 'tmux: server' > /proc/$$/comm`)
+	if err := c.Start(); err != nil {
+		t.Skipf("no sh to start: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Wait() })
+	proc := "/proc/" + strconv.Itoa(c.Process.Pid)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if b, _ := os.ReadFile(proc + "/stat"); strings.Contains(string(b), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the shell never became a zombie")
+		}
+	}
+	if comm, _ := os.ReadFile(proc + "/comm"); !strings.HasPrefix(string(comm), "tmux: server") {
+		t.Skipf("could not rename the shell: comm = %q", comm)
+	}
+	if tmuxServerMayRun(filepath.Join(t.TempDir(), "no-such-socket")) {
+		t.Fatal("a zombie server reads as one that may be running")
 	}
 }
