@@ -64,8 +64,9 @@ type turnReq struct {
 	// ClientMessageID is an AF-assigned idempotency key (docs/log/27 §4) that lets a managed
 	// driver's ledger dedupe resends. Empty means the driver assigns one.
 	ClientMessageID string `json:"clientMessageID"`
-	// ConfirmSubmit asks Claude Terminal to verify this prompt in its transcript. The
-	// success reply echoes submit_confirmed so callers can detect an older Agent.
+	// ConfirmSubmit asks for the prompt to be verified where the Terminal kind can do it (claude's
+	// transcript, opencode's store). The success reply carries submit_confirmed so callers can
+	// detect an older Agent; it is false when such a check could not reach a verdict.
 	ConfirmSubmit bool `json:"confirm_submit"`
 
 	// DiscardQueue is interrupt's emergency brake (ADR 0105 decision 3): stop and discard
@@ -218,15 +219,27 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt is required for start/steer")
 		return
 	}
-	if _, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit); !ok {
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit)
+	if !ok {
 		return
 	}
-	writeTurnSent(w, name, req)
+	// claude is confirmed inside submitPromptTUI (ObserveSubmit, which leaves sent empty).
+	confirmed := true
+	if req.ConfirmSubmit {
+		if m, ok := session.ReadMeta(name); ok {
+			var err error
+			if confirmed, err = confirmSourceSubmit(r.Context(), m, sent); err != nil {
+				httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
+				return
+			}
+		}
+	}
+	writeTurnSent(w, name, req, confirmed)
 }
 
-func writeTurnSent(w http.ResponseWriter, name string, req turnReq) {
+func writeTurnSent(w http.ResponseWriter, name string, req turnReq, confirmed bool) {
 	if req.ConfirmSubmit {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name, "op": req.Op, "submit_confirmed": true})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name, "op": req.Op, "submit_confirmed": confirmed})
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name, "op": req.Op})
@@ -310,7 +323,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		markSessionWorking(meta.Name)
 		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
-	writeTurnSent(w, meta.Name, req)
+	writeTurnSent(w, meta.Name, req, true)
 }
 
 // handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5) to the live

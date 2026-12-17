@@ -70,6 +70,12 @@ var maxStatusAge = 10 * time.Second
 // value with exists=false, so "created" and "removed" are changes too.
 type fileSig struct {
 	fi os.FileInfo
+	// include marks a file a config includes that was not there; waysTo watches for it.
+	include bool
+	// place marks a git directory, recorded under the path a gitfile or commondir file
+	// spells for it. Only which directory that path reaches is compared: a git directory's
+	// times move with the work done in it.
+	place bool
 }
 
 func sigOf(path string) fileSig {
@@ -84,6 +90,9 @@ func (a fileSig) equal(b fileSig) bool {
 	if a.fi == nil || b.fi == nil {
 		return a.fi == nil && b.fi == nil
 	}
+	if a.place || b.place {
+		return os.SameFile(a.fi, b.fi)
+	}
 	return os.SameFile(a.fi, b.fi) && a.fi.ModTime().Equal(b.fi.ModTime()) &&
 		a.fi.Size() == b.fi.Size() && a.fi.Mode() == b.fi.Mode()
 }
@@ -91,7 +100,7 @@ func (a fileSig) equal(b fileSig) bool {
 // untouched is equal plus the change time. A file moved or chmodded away and back has
 // every field equal compares, but not the change time.
 func (a fileSig) untouched(b fileSig) bool {
-	return a.equal(b) && (a.fi == nil || changeTime(a.fi) == changeTime(b.fi))
+	return a.equal(b) && (a.fi == nil || a.place || b.place || changeTime(a.fi) == changeTime(b.fi))
 }
 
 func changeTime(fi os.FileInfo) syscall.Timespec {
@@ -159,7 +168,7 @@ func (f fingerprint) current() bool {
 func (f fingerprint) hold(sharedLinkCap bool) (held func() bool) {
 	// The way is listed before the files are checked: a link already swapped away fails
 	// that check, so a single swap cannot fall between the two.
-	way, listed := waysTo(f.paths, sharedLinkCap)
+	way, listed := waysTo(f, sharedLinkCap)
 	if !listed || !f.current() {
 		return nil
 	}
@@ -170,28 +179,39 @@ func (f fingerprint) hold(sharedLinkCap bool) (held func() bool) {
 // own signature stays: symbolic links, which os.Stat looks through, and directories, whose
 // rename touches nothing below them.
 type waySigs struct {
-	sigs  map[string]fileSig
-	links int
+	sigs map[string]fileSig
+	// lacking holds, for each declared include that was not there, the directory without
+	// the first missing component of its path. Git can read such a file for one run and
+	// leave it absent again, which only that directory's change time shows.
+	lacking map[string]fileSig
+	links   int
 }
 
 // maxWatchedLinks bounds the links listed for a lookup. The kernel follows at most 40 per
 // path, so counted per path no layout Git can read reaches it.
 const maxWatchedLinks = 64
 
-// waysTo lists the links and directories on the way to paths. ok=false when something may
+// waysTo lists the links and directories on the way to the files f watches. ok=false when something may
 // have been left out: a partial list would let that one be swapped unseen.
 //
 // sharedLinkCap counts maxWatchedLinks over all the paths together, not per path. Only the
 // upstream mapping takes that stricter bound: under it the other answers, cached without a
 // mapping on a detached HEAD, would be read again on every listing.
-func waysTo(paths []string, sharedLinkCap bool) (w waySigs, ok bool) {
-	w.sigs = map[string]fileSig{}
-	for _, p := range paths {
-		if !sharedLinkCap {
-			w.links = 0
-		}
-		if !w.walk(p) {
-			return waySigs{}, false
+func waysTo(f fingerprint, sharedLinkCap bool) (w waySigs, ok bool) {
+	w.sigs, w.lacking = map[string]fileSig{}, map[string]fileSig{}
+	// Missing includes go first: a link is followed only once, and behind a dangling one
+	// the missing component is found only by following it.
+	for _, lacked := range []bool{true, false} {
+		for i, p := range f.paths {
+			if (f.sigs[i].include && f.sigs[i].fi == nil) != lacked {
+				continue
+			}
+			if !sharedLinkCap {
+				w.links = 0
+			}
+			if !w.walk(p, lacked) {
+				return waySigs{}, false
+			}
 		}
 	}
 	return w, true
@@ -199,7 +219,8 @@ func waysTo(paths []string, sharedLinkCap bool) (w waySigs, ok bool) {
 
 // walk records every link and directory among path's components, and among those of the
 // links' targets. The path is never cleaned: ".." after a link resolves from the link's target.
-func (w *waySigs) walk(path string) bool {
+// lacked marks a declared include that was not there.
+func (w *waySigs) walk(path string, lacked bool) bool {
 	for i := 1; i <= len(path); i++ {
 		if i < len(path) && path[i] != '/' {
 			continue
@@ -210,6 +231,9 @@ func (w *waySigs) walk(path string) bool {
 		}
 		fi, err := os.Lstat(prefix)
 		if errors.Is(err, fs.ErrNotExist) {
+			if lacked && !w.watchParent(prefix) {
+				return false
+			}
 			continue // a watched file that is absent
 		}
 		if err != nil {
@@ -235,14 +259,39 @@ func (w *waySigs) walk(path string) bool {
 			dir, _ := filepath.Split(prefix)
 			target = dir + target
 		}
-		if !w.walk(target) {
+		if !w.walk(target, lacked) {
 			return false
 		}
 	}
 	return true
 }
 
+// watchParent records the directory that holds no entry for missing. There is nothing to
+// record when that directory is not there either: an earlier prefix, or the walk of the
+// dangling link in the way, has recorded the one above.
+func (w *waySigs) watchParent(missing string) bool {
+	dir, _ := filepath.Split(missing)
+	if _, seen := w.lacking[dir]; seen {
+		return true
+	}
+	fi, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	w.lacking[dir] = fileSig{fi: fi}
+	return true
+}
+
 func (w waySigs) current() bool {
+	for dir, sig := range w.lacking {
+		fi, err := os.Stat(dir)
+		if err != nil || !(fileSig{fi: fi}).untouched(sig) {
+			return false
+		}
+	}
 	for p, sig := range w.sigs {
 		fi, err := os.Lstat(p)
 		if err != nil {
@@ -347,34 +396,65 @@ func (g gitGlobals) addTo(fp *fingerprint) {
 	fp.sigs = append(fp.sigs, g.fp.sigs...)
 }
 
-// gitLocation resolves where a working copy keeps its git data. gitDir holds HEAD and the
-// index (per worktree); commonDir holds refs, packed-refs and config (shared by linked
-// worktrees). ok=false when dir has no readable .git.
-func gitLocation(dir string) (gitDir, commonDir string, ok bool) {
+// gitPlace is where a working copy keeps its git data. gitDir holds HEAD and the index
+// (per worktree); commonDir holds refs, packed-refs and config (shared by linked
+// worktrees). Both are physical paths, so the links a gitfile or a commondir file goes
+// through show only in the spelled ones, which are "" where no such file names it.
+type gitPlace struct {
+	gitDir, commonDir         string
+	gitSpelled, commonSpelled string
+}
+
+// gitLocation resolves the gitPlace of dir. ok=false when dir has no readable .git.
+func gitLocation(dir string) (at gitPlace, ok bool) {
 	marker := filepath.Join(dir, ".git")
 	fi, err := os.Stat(marker)
 	if err != nil {
-		return "", "", false
+		return gitPlace{}, false
 	}
-	gitDir = marker
+	at.gitDir = marker
 	if !fi.IsDir() {
-		if gitDir, ok = gitfileDir(dir); !ok {
-			return "", "", false
+		target, ok := gitfileTarget(dir)
+		if !ok {
+			return gitPlace{}, false
 		}
+		if at.gitDir, ok = physicalFrom(dir, target); !ok {
+			return gitPlace{}, false
+		}
+		at.gitSpelled = spelledFrom(dir, target)
 	}
-	common := filepath.Join(gitDir, "commondir")
+	common := filepath.Join(at.gitDir, "commondir")
 	if _, err := os.Lstat(common); errors.Is(err, fs.ErrNotExist) {
-		return gitDir, gitDir, true
+		at.commonDir = at.gitDir
+		return at, true
 	} else if err != nil {
-		return "", "", false
+		return gitPlace{}, false
 	}
 	body, ok := readSmallRegular(common, smallFileMax)
 	target := strings.TrimRight(string(body), "\r\n")
 	if !ok || target == "" || strings.ContainsRune(target, 0) {
-		return "", "", false
+		return gitPlace{}, false
 	}
-	commonDir, ok = physicalFrom(gitDir, target)
-	return gitDir, commonDir, ok
+	at.commonSpelled = spelledFrom(at.gitDir, target)
+	at.commonDir, ok = physicalFrom(at.gitDir, target)
+	return at, ok
+}
+
+// watchPlaces records the spelled paths of at. waysTo then lists the links on them, and
+// current answers false once one reaches another directory than the fingerprinted one.
+func (f *fingerprint) watchPlaces(at gitPlace) bool {
+	for _, p := range [][2]string{{at.gitSpelled, at.gitDir}, {at.commonSpelled, at.commonDir}} {
+		spelled, resolved := p[0], p[1]
+		if spelled == "" || spelled == resolved {
+			continue
+		}
+		fi, err := os.Stat(resolved)
+		if err != nil {
+			return false
+		}
+		f.record(spelled, fileSig{fi: fi, place: true})
+	}
+	return true
 }
 
 // gitBlank is the white space Git's own parsers strip. strings.TrimSpace also takes
@@ -447,12 +527,16 @@ func (c *repoCache) refsFingerprint(e *copyEntry, dir string, global gitGlobals)
 	if !global.followable || !usesRepositoryGitPaths() {
 		return fp, false
 	}
-	gitDir, commonDir, found := gitLocation(dir)
+	at, found := gitLocation(dir)
 	if !found {
 		return fp, false
 	}
+	gitDir, commonDir := at.gitDir, at.commonDir
 	fp.add(filepath.Join(dir, ".git"))
 	fp.add(filepath.Join(gitDir, "commondir"))
+	if !fp.watchPlaces(at) {
+		return fp, false
+	}
 	head := filepath.Join(gitDir, "HEAD")
 	// core.preferSymlinkRefs makes HEAD a link to the branch ref: reading through it
 	// looks like a detached commit, and the branch and its upstream would go unwatched.
@@ -623,12 +707,16 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	if !global.followable || !usesRepositoryGitPaths() {
 		return fp, false
 	}
-	gitDir, commonDir, found := gitLocation(dir)
+	at, found := gitLocation(dir)
 	if !found {
 		return fp, false
 	}
+	gitDir, commonDir := at.gitDir, at.commonDir
 	fp.add(filepath.Join(dir, ".git"))
 	fp.add(filepath.Join(gitDir, "commondir"))
+	if !fp.watchPlaces(at) {
+		return fp, false
+	}
 	// Parent discovery checks this file in the physical common directory. A pipe or
 	// an unresolvable link there makes it decline the parent, even with the extension disabled.
 	if !fp.watchRegular(filepath.Join(commonDir, "config.worktree")) {
@@ -961,8 +1049,8 @@ func targetConfirmed(r RepoIntegration, parentDir string, par fingerprint, env [
 	if !strings.HasPrefix(up, "refs/remotes/") {
 		return true
 	}
-	_, commonDir, located := gitLocation(parentDir)
-	return located && par.lacksRef(commonDir, up)
+	at, located := gitLocation(parentDir)
+	return located && par.lacksRef(at.commonDir, up)
 }
 
 // fillGitFacts fills the git-derived fields of repos[i] for every i in idx, in two phases:

@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+│                                                                                                                    │ ┃
+│  ╭─╮╭─╮                             │  Getting started                                                             │ ┃
+│  ╰─╯╰─╯  Copilot v1.0.128 uses AI.  │  Use the tabs above to explore your sessions and pull requests               │ ┃
+│  █ ▘▝ █  Check for mistakes.        │  /model — Switch models across providers, or use Copilot Fusion              │ ┃
+│   ▔▔▔▔                              │                                                                              │ ┃
+│                                                                                                                    │ ┃
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ┃
+                                                                                                                       ┃
+ ! OpenTelemetry could not be initialized and is disabled for this session. You can continue using the session.        ┃
+                                                                                                                       ┃
+ ! Connected Connectors could not be loaded; existing local and self-hosted MCP servers remain available.              ┃
+                                                                                                                       ┃
+ ! Error loading model list: Error: resolve_capi_credentials_for_snapshot: GitHub credential authority error: GitHub   ┃
+   CLI could not provide a token for the selected account                                                              ┃
+                                                                                                                       ┃
+ ! Failed to check GitHub MCP credentials: Error: GitHub credential authority error: GitHub CLI could not provide a    ┃
+   token for the selected account                                                                                      ┃
+                                                                                                                       ┃
+ ✗ Failed to start MCP Servers: Error: GitHub credential authority error: GitHub CLI could not provide a token for the ┃
+   selected account                                                                                                    ┃
+                                                                                                                       ┃
+ ! Managed account policy could not be refreshed: the managed-settings fetch failed. Retrying automatically.           ┃
+                                                                                                                       ┃
+ /home/dev/work                                  Run on: This computer ctrl+e change environment
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ← open sidebar · Interactive · Allow All · / commands · ? help · tab next tab

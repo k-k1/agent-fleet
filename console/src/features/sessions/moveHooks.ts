@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api } from "../../core/api/client.ts";
 import { agentOf } from "../../agents/registry.ts";
-import { kindLaunchable, routelessOk } from "../../agents/launchAccess.ts";
+import { kindLaunchable, routelessAllowed, routelessOk } from "../../agents/launchAccess.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import { getCachedConns, setCachedConns, subscribeConns } from "../repos/connsCache.ts";
@@ -20,6 +20,11 @@ import type { ConnectionsStatus, SessionKind } from "../../types/session.ts";
  * check is still cold (the Agent's own refusals cover the rest). An answer that failed or cannot
  * be vouched for offers no kind, as the launch dialog does. `connsKnown` is false while the
  * connection check is cold.
+ *
+ * A harness dropped for a used-up provided route (usedUpKinds) is deliberately not given the
+ * budget as its reason here: the Console's move names no route, and a provided route is only ever
+ * selected, so a harness with nothing else was no target with budget left either. Naming the reset
+ * would promise a target it does not bring.
  */
 export function useMoveGate(): {
   connected: ((k: SessionKind) => boolean) | null;
@@ -28,9 +33,14 @@ export function useMoveGate(): {
   /** The kind's own login check passes (true while the connection check is cold): a kind that is
    *  logged in yet not `connected` is hidden by the policy or the member, not unconnected. */
   loggedIn: (k: SessionKind) => boolean;
+  /** The Agent would refuse a move to the kind (routelessAllowed), so no login would help.
+   *  False while there is no catalogue to say so. */
+  barred: (k: SessionKind) => boolean;
+  /** The live catalogue carries the kind. */
+  listed: (k: SessionKind) => boolean;
 } {
   const running = useWorkspaceStore((s) => s.state) === "running";
-  const { kinds, pending } = useMemberCatalog(running);
+  const { kinds, pending, restricted } = useMemberCatalog(running);
   const conns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
   useEffect(() => {
     if (conns) return;
@@ -43,13 +53,16 @@ export function useMoveGate(): {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount; `conns` is the warm-cache guard
   }, []);
+  // Judged before the connection check and the route probes: no login or credential changes it.
+  const barred = useCallback((k: SessionKind) => !!kinds && !routelessAllowed(k, kinds, !!restricted), [kinds, restricted]);
   const connected = useMemo(
     () =>
-      pending ? null : (k: SessionKind) => (conns ? kindLaunchable(k, { conns }, kinds, { routeless: true }) : routelessOk(k, kinds)),
-    [conns, kinds, pending],
+      pending ? null : (k: SessionKind) => !barred(k) && (conns ? kindLaunchable(k, { conns }, kinds, { routeless: true }) : routelessOk(k, kinds)),
+    [barred, conns, kinds, pending],
   );
   const loggedIn = useCallback((k: SessionKind) => !conns || agentOf(k).available({ conns }), [conns]);
-  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn };
+  const listed = useCallback((k: SessionKind) => !!kinds?.has(k), [kinds]);
+  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn, barred, listed };
 }
 
 /** The same check for callers that must know the connection state too (the limit banner): null until both answered. */

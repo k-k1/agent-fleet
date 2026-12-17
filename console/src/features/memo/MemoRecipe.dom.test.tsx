@@ -21,17 +21,28 @@ vi.mock("./api.ts", () => ({
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
-  memoQueueList: async () => ({ tenantEnabled: true, queues: [{ categoryId: "c1", agentKind: "claude", enabled: true }] }),
+  memoQueueList: async () => ({ tenantEnabled: true, queues: memoQueues }),
   memoRelease: async () => ({}),
   memoQueueResume: async () => ({}),
+}));
+let liveKinds: Record<string, unknown>[] = [];
+let restricted = false;
+let memoQueues: Record<string, unknown>[] = [];
+vi.mock("../../core/api/client.ts", async (orig) => ({
+  ...(await orig<typeof import("../../core/api/client.ts")>()),
+  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
 }));
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+
+const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
 const { MemoReleaseCard } = await import("./MemoReleaseCard.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -110,6 +121,11 @@ beforeEach(() => {
   servedCats = [queueCat];
   memoUpdate.mockClear();
   memoUpdate.mockResolvedValue({});
+  liveKinds = [];
+  restricted = false;
+  memoQueues = [{ categoryId: "c1", agentKind: "claude", enabled: true }];
+  saveDefaultRoute(undefined);
+  useWorkspaceStore.setState({ state: "running" } as never);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -180,6 +196,65 @@ describe("a note with its own run recipe", () => {
     expect(editRow().textContent).toContain(t("memo.recipe_dropped"));
     await click(btn(editRow(), t("memo.save")));
     expect(memoUpdate).toHaveBeenLastCalledWith("a", { body: "own job", category: "plain" });
+  });
+
+  it("says why a used-up provided route took an agent off, unless the recipe is being dropped", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [
+      {
+        kind: "claude",
+        routes: [],
+        usableRoutes: [],
+        providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+      },
+    ];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const hint = () => editRow().querySelector(".launch-used-up-kind")?.textContent ?? null;
+    expect(hint()).toContain("Claude Code");
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
+    expect(hint()).toBeNull();
+  });
+
+  it("keeps an agent whose run carries the category's own route", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    memoQueues = [{ categoryId: "c1", agentKind: "claude", route: "bedrock-deployment", enabled: true }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).toContain("claude");
+  });
+
+  it("judges a note being moved by the new category's route, not the old one's", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    servedCats = [queueCat, { ...queueCat, id: "c2", name: "routed", position: 1 }];
+    memoQueues = [
+      { categoryId: "c1", agentKind: "agy", enabled: true },
+      { categoryId: "c2", agentKind: "claude", route: "bedrock-deployment", enabled: true },
+    ];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).not.toContain("claude");
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "routed");
+    expect(options()).toContain("claude");
+  });
+
+  it("offers no agent a run cannot start without naming a route", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).toContain("agy");
+    expect(options()).not.toContain("claude");
   });
 
   it("offers no recipe row on a note outside an auto-run category", async () => {

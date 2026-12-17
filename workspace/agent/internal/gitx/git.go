@@ -1121,6 +1121,15 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 // gitfileDir is the physical git directory dir's .git gitfile names, and false when dir has no
 // such gitfile (a .git directory, as a main copy has, none, or not a regular file).
 func gitfileDir(dir string) (string, bool) {
+	rest, ok := gitfileTarget(dir)
+	if !ok {
+		return "", false
+	}
+	return physicalFrom(dir, rest)
+}
+
+// gitfileTarget is the path dir's .git gitfile spells.
+func gitfileTarget(dir string) (string, bool) {
 	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
 	if !ok {
 		return "", false
@@ -1130,7 +1139,7 @@ func gitfileDir(dir string) (string, bool) {
 	if !ok || rest == "" {
 		return "", false
 	}
-	return physicalFrom(dir, rest)
+	return rest, true
 }
 
 // linkedGitDirsByGit is linkedGitDirs for a git directory whose commondir file that rule refused
@@ -1256,11 +1265,16 @@ func inRegistry(registry, gitDir string) bool {
 // as text, never through filepath.Join, whose Clean would fold the ".." lexically first;
 // EvalSymlinks resolves each component before it applies a ".." that follows.
 func physicalFrom(base, p string) (string, bool) {
-	if !filepath.IsAbs(p) {
-		p = base + string(filepath.Separator) + p
-	}
-	real, err := filepath.EvalSymlinks(p)
+	real, err := filepath.EvalSymlinks(spelledFrom(base, p))
 	return real, err == nil
+}
+
+// spelledFrom is p taken relative to base when it is not absolute, joined as text.
+func spelledFrom(base, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return base + string(filepath.Separator) + p
 }
 
 // mainCopyTimeout bounds the git run that confirms a parent. It reads only local

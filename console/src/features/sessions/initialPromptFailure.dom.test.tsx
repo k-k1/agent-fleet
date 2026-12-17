@@ -115,6 +115,15 @@ describe("noteInitialPromptFailures", () => {
     expect(String(node)).not.toMatch(/pane|tmux|when_ready|ペイン/i);
   });
 
+  it("toasts a Copilot sign-in failure with its own text", () => {
+    noteInitialPromptFailures([s("pending", undefined, "cp")]);
+    noteInitialPromptFailures([s("failed", "copilot_sign_in", "cp")]);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    const [node] = toastMock.mock.calls[0] as [ReactNode];
+    expect(String(node)).toContain("cp");
+    expect(String(node)).toContain("Copilot がサインインできていない");
+  });
+
   it("toasts a failure with an unknown or missing reason with the generic text", () => {
     noteInitialPromptFailures([s("pending", undefined, "a"), s("pending", undefined, "b")]);
     noteInitialPromptFailures([s("failed", "from_the_future", "a"), s("failed", undefined, "b")]);

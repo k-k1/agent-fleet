@@ -309,7 +309,7 @@ export function composerKeys({
     // While there is text, a Tab nothing above used would move focus to the next control — the mode
     // toggle — and the typing that follows goes nowhere, so keep it in the input. With an empty
     // input it is left alone: when there are no suggestion chips to enter, that is the keyboard's
-    // forward route to the buttons after the textarea.
+    // forward route to the buttons after the textarea (with chips, the route leads through them).
     if (e.key === "Tab" && draft !== "" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       return;

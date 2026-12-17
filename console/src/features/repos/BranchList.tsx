@@ -36,8 +36,15 @@ export interface Branch {
  * everywhere else in the Console (~/repos/<folder>). */
 export const wtFolder = (p: string | undefined): string => (p || "").split("/").filter(Boolean).pop() || "";
 
+/** A row the caller may add to the Agent's list. Kept off Branch, which mirrors the wire. */
+export type ListedBranch = Branch & {
+  /** A branch the launch already names that the clone's list does not hold (a review's source
+   * branch, not fetched yet); listed first. */
+  unfetched?: boolean;
+};
+
 interface BranchListProps {
-  branches: Branch[] | null;
+  branches: ListedBranch[] | null;
   selected?: string;
   onPick: (name: string, branch: Branch) => void;
   busy?: string | boolean;
@@ -59,7 +66,7 @@ export function BranchList({ branches, selected, onPick, busy, disableActive, au
   const [filter, setFilter] = useState("");
 
   const shown = useMemo(() => {
-    const list = [...(branches || [])].sort((a, b) => (b.unix || 0) - (a.unix || 0));
+    const list = [...(branches || [])].sort((a, b) => Number(!!b.unfetched) - Number(!!a.unfetched) || (b.unix || 0) - (a.unix || 0));
     const q = filter.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -101,6 +108,7 @@ export function BranchList({ branches, selected, onPick, busy, disableActive, au
                     </span>
                     {b.default && <span className="bi-remote">default</span>}
                     {b.remote && <span className="bi-remote">remote</span>}
+                    {b.unfetched && <span className="bi-remote">{tr("rp.branch_unfetched")}</span>}
                     {holder && (
                       <span className="bi-remote bi-wt">
                         {tr("rp.branch_in_use_chip", { folder: holder })}

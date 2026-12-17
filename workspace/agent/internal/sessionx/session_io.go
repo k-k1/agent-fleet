@@ -554,7 +554,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	}
 	// workingRev names the optimistic "working" this send wrote, the one write an unconfirmed
 	// delivery may take back: a record read back afterwards could already be a hook's.
-	workingRev, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
 	if !ok {
 		return
 	}
@@ -567,10 +567,14 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	} else if body.Confirm && confirmMeta.Name != "" {
 		var err error
 		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase); err != nil {
-			withdrawOptimisticWorking(confirmMeta, confirmBase, workingRev)
+			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
 			// Never dress an unconfirmed delivery up as success: the caller (the CP
 			// scheduler / the operator MCP) records and notifies it as an error instead
 			// of manufacturing a false "fired" (docs/log/38, delivery confirmation).
+			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
+			return
+		}
+		if _, err := confirmSourceSubmit(r.Context(), confirmMeta, sent); err != nil {
 			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 			return
 		}
@@ -839,12 +843,23 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// submitPromptTUI shares the Terminal guards between /input and /turn. For optimistic
-// sends it returns the revision of its working mark, so /input can withdraw that write.
-func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (workingRev string, ok bool) {
+// typedSend is what an optimistic send left behind: the revision of its "working" write, so
+// /input can withdraw it, and the turn mark taken before the keys went in, so a confirm send can
+// look for this input. Both are empty for a slash command and for claude's observed submit.
+type typedSend struct {
+	workingRev string
+	turn       turnMarkBaseline
+	// prompt is what was pasted and at the clock just before it, for confirmSourceSubmit. Set
+	// only for a prompt that starts a turn: a slash command leaves nothing to confirm.
+	prompt string
+	at     time.Time
+}
+
+// submitPromptTUI shares the Terminal guards between /input and /turn.
+func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
-		return "", false
+		return typedSend{}, false
 	}
 	// The boot wait comes first, outside the composer lock and before every guard: a stop and
 	// other sends must not queue behind it, and what it outlasts has to be read again.
@@ -856,11 +871,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		boot.wait(ctx)
 		if err := boot.refusal(ctx, stops); err != nil {
 			writeSendRefusal(w, err, meta.Kind)
-			return "", false
+			return typedSend{}, false
 		}
 		if err := lease.Check(name); err != nil {
 			writeGateErr(w, err)
-			return "", false
+			return typedSend{}, false
 		}
 	}
 	unlock, err := lockComposer(name, pane, true)
@@ -869,12 +884,12 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
 			"停止をまだ送っている途中です。少し待ってから送り直してください / "+
 				"a stop is still being delivered to this session; send again in a moment")
-		return "", false
+		return typedSend{}, false
 	case errors.Is(err, errInjectPromptInBox):
 		httpx.WriteErr(w, http.StatusConflict, "stopped_prompt_in_box",
 			"止めたメッセージが端末の入力欄に残っています。端末で消してから送り直してください / "+
 				"the stopped message is still in the terminal's input box; clear it there and send again")
-		return "", false
+		return typedSend{}, false
 	}
 	defer unlock()
 	// While ANY interaction is pending (question / plan approval / permission), the TUI
@@ -895,16 +910,16 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			blockedKind = bm.Kind
 		}
 		writeBlockedErr(w, st, blockedKind)
-		return "", false
+		return typedSend{}, false
 	}
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
 			httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session")
-			return "", false
+			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			return "", submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
+			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
 		}
 	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
@@ -913,6 +928,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// The turn identity's baseline is taken BEFORE the input reaches the CLI: a turn that ends
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
 	pre := captureTurnMark(name)
+	at := time.Now()
 	var guard func() error
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
@@ -923,21 +939,21 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
-			return "", false
+			return typedSend{}, false
 		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
-		return "", false
+		return typedSend{}, false
 	}
 	// A slash command (/plan, /model, …) isn't a turn — don't optimistically mark the
 	// session working, or codex sticks on "in progress" (no Stop hook fires to clear it).
 	// Real prompts still mark working so the chip reacts before the agent's own hook.
 	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		workingRev = markSessionWorkingFrom(name, pre)
+		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
 		cancelStopArmOnNewPrompt(name)
 	}
-	return workingRev, true
+	return sent, true
 }
 
 // lockComposer takes the Terminal pane for a send and runs the composer guards every typed send
@@ -1045,8 +1061,23 @@ func typeLineAndSubmit(name, pane, text string) error {
 }
 
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
-// the text goes out, after every wait on the way there.
+// the text goes out, after every wait on the way there. A kind with an agents.SubmitGate is asked
+// here too, and a prompt its CLI kept in the composer comes back as errPromptNotTyped: nothing was
+// submitted, and a retry cannot duplicate the text, which the next look refuses on.
 func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+	gate, gated := submitGate(promptKind(name))
+	doubtful := false
+	if gated {
+		inner := guard
+		guard = func() error {
+			// Ahead of the caller's guard, whose own checks have to stay the last ones.
+			var err error
+			if doubtful, err = lookBeforeSubmit(gate, pane, text); err != nil || inner == nil {
+				return err
+			}
+			return inner()
+		}
+	}
 	if err := typePromptText(name, pane, text, guard); err != nil {
 		return err
 	}
@@ -1075,6 +1106,12 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 			forgetSubmitted(name, *mine)
 		}
 		return enterErr(err, out)
+	}
+	if doubtful && submitFailed(gate, pane) {
+		if mine != nil {
+			forgetSubmitted(name, *mine)
+		}
+		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
 	}
 	return nil
 }
@@ -1202,6 +1239,10 @@ func typePromptText(name, pane, text string, guard func() error) error {
 	return nil
 }
 
+// initialNudgePause is the wait between typeInitialPrompt's Enter and its nudge. A var so a test
+// can have a hook report inside it.
+var initialNudgePause = func() { time.Sleep(900 * time.Millisecond) }
+
 // initialPaneTries is how many half-second polls typeInitialPrompt gives the pane to appear. A
 // var for the tests.
 var initialPaneTries = 60
@@ -1314,6 +1355,12 @@ func typeInitialPrompt(name, prompt string) string {
 		base = deliveryBaseline(meta)
 	}
 	pre := captureTurnMark(name) // before delivery, see submitPromptTUI
+	// A slash command starts no turn and writes nothing to judge it by (/new just empties the
+	// screen), so where the mark only serves the delivery check it is not taken: the check would
+	// call a command that ran "not delivered".
+	if !liveStateTraits(kind).PolledTurnEnd && slashCmdRe.MatchString(prompt) {
+		pre = turnMarkBaseline{}
+	}
 	// Only now, after every boot wait and immediately before the keys go in: a queue delivery's
 	// first-turn ledger counts the turn this prompt starts, and a turn a person started during the
 	// waits above is somebody else's and voids it.
@@ -1329,17 +1376,33 @@ func typeInitialPrompt(name, prompt string) string {
 		defer cancel()
 		return boot.screenRefusal(look)
 	}
+	// Read before the keys go in: what follows the Enter comes long enough after it for the
+	// CLI's hooks to have reported a dialog, or the turn's end.
+	var sid string
+	var before status.SendBaseline
+	if metaOK {
+		sid = session.UUID(meta.Dir, name)
+		before = status.ReadSendBaseline(sid)
+	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
+		var refused *sendRefused
+		if errors.As(err, &refused) && refused.gate {
+			noteInitialPromptReason(name, refused.code)
+		}
 		return session.InitialPromptFailed
 	}
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
-	time.Sleep(900 * time.Millisecond)
-	_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
-	// A real task starts a turn — mark working so the chip reacts before the agent's hook.
-	markSessionWorkingFrom(name, pre)
+	initialNudgePause()
+	// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
+	if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
+		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+	}
+	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
+	// unless a hook has already said more than that.
+	markSessionWorkingSince(name, before, pre)
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over
@@ -1595,6 +1658,21 @@ func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 		status.RecordTurnMark(sid, rev, pre.mark)
 	}
 	return rev
+}
+
+// markSessionWorkingSince is markSessionWorkingFrom for typeInitialPrompt, which writes only
+// after its Enter nudge: before was read before the keys went in, so a turn end or a dialog the
+// CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
+func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline) {
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return
+	}
+	sid := session.UUID(meta.Dir, name)
+	rev := status.PersistWorkingSince(sid, before)
+	if pre.ok {
+		status.RecordTurnMark(sid, rev, pre.mark)
+	}
 }
 
 // viewNavKeys are the keys claude's TUI reads as VIEW navigation when no dialog is up:

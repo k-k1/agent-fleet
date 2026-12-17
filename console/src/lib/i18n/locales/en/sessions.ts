@@ -397,6 +397,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "move.intro": "Writes the conversation so far to a file, starts a new session in the same working copy and has it read that file first. No AI writes a summary. Afterwards this {kind} session stops and takes no more input.",
   "move.target_label": "Target agent",
   "move.no_targets": "No agent can take this session",
+  "move.pick_gone": "This session can no longer be moved to {kind}. Choose another agent.",
   "move.reason.same_kind": "The same agent. It draws on the same account's quota, so pick another kind",
   "move.reason.same_kind_fork": "The same agent. To continue in this kind, use “Branch here” on a message in the conversation, which carries the history as it is",
   "move.reason.cannot_read_file": "Cannot read the handover file outside its working folder",
@@ -798,6 +799,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
     "The first prompt for {name} was not sent: this workspace's {agent} login has expired. Re-authenticate it, then send the task again.",
   "start.initial_prompt_no_pane":
     "The first prompt for {name} was not sent: the session did not become ready in time. Once it is running, send the task again.",
+  "start.initial_prompt_copilot_sign_in":
+    "The first prompt for {name} was not sent: Copilot is not signed in or cannot load its models. Check the GitHub connection and your Copilot plan, stop and resume the session, then send the task again.",
   "start.initial_prompt_failed": "The first prompt for {name} was not sent. Send the task again.",
   "start.claude_expired": "This workspace's Claude login has expired, so a prompt sent now would not start a turn. You can still launch and run /login in the pane, or ",
   "start.ssm_search_ph": "Search by host name / instance ID…",

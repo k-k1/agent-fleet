@@ -23,6 +23,12 @@ import type { Session } from "../../types/session.ts";
 const REASON_AUTH_EXPIRED = "auth_expired";
 const REASON_NO_PANE = "no_pane";
 
+// Reasons with a sentence of their own and no login flow to open from the toast.
+const REASON_TEXT = {
+  [REASON_NO_PANE]: "start.initial_prompt_no_pane",
+  copilot_sign_in: "start.initial_prompt_copilot_sign_in",
+} as const;
+
 const scopeNow = () => `${getUser()}\u0000${getTenant()}`;
 
 let scope = "";
@@ -62,7 +68,7 @@ export function noteInitialPromptFailures(list: Session[]): void {
         toastInitialPromptAuthExpired(toast, now, s.name, initialPromptAuthExpiredText(tr, s.name, s.kind), s.kind);
       } else {
         // A reason this Console does not know (an older or newer Agent) reads as the generic text.
-        const key = s.initialPromptReason === REASON_NO_PANE ? "start.initial_prompt_no_pane" : "start.initial_prompt_failed";
+        const key = REASON_TEXT[s.initialPromptReason as keyof typeof REASON_TEXT] ?? "start.initial_prompt_failed";
         toastInitialPromptFailed(toast, now, s.name, tr(key, { name: s.name }));
       }
     }

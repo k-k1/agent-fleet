@@ -6,6 +6,8 @@ import { useSettingsUI } from "../store.ts";
 import type { ModelRouteProfile } from "../../repos/bedrockProfiles.ts";
 import { choiceKey, routeChoices } from "./routeChoices.ts";
 import type { LiveKind } from "../credentials/memberCatalog.ts";
+import { exhaustedRoutes } from "../../../agents/launchAccess.ts";
+import { UsedUpKindHints } from "../../repos/UsedUpKindHints.tsx";
 
 // The rows every harness card on the Agents page opens with (ADR 0138 D16): the member's on/off
 // for the harness, its default route, and "Runs on". All of them read the live catalogue, so they
@@ -44,6 +46,9 @@ export function HarnessHead({
   // then the row shows nothing chosen without calling it unusable.
   const savedUsable = savedMatches || (!connectionsKnown && !!saved?.connection);
   const usable = live?.usableRoutes;
+  // Nothing to run on only until a budget resets: "nothing is set up" would send the member to add
+  // a credential they do not lack.
+  const usedUp = usable?.length === 0 ? exhaustedRoutes(live).slice(0, 1) : [];
 
   const setRoute = (key: string) => {
     const cur = getSettings().agentLaunchDefaults;
@@ -85,14 +90,18 @@ export function HarnessHead({
           <p className="ps-note">{tr(savedUsable ? "agents.default_route_note" : "agents.default_route_unusable")}</p>
         </>
       )}
-      <p className="ps-note harness-runs-on">
-        {usable && usable.length > 0
-          ? `${tr("agents.runs_on")} ${usable.map(routeLabel).join(", ")}`
-          : tr("agents.runs_on_none")}{" "}
-        <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials")}>
-          {tr("agents.runs_on_link")}
-        </button>
-      </p>
+      {usedUp.length > 0 ? (
+        <UsedUpKindHints usedUp={usedUp.map((route) => ({ kind, route }))} />
+      ) : (
+        <p className="ps-note harness-runs-on">
+          {usable && usable.length > 0
+            ? `${tr("agents.runs_on")} ${usable.map(routeLabel).join(", ")}`
+            : tr("agents.runs_on_none")}{" "}
+          <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials")}>
+            {tr("agents.runs_on_link")}
+          </button>
+        </p>
+      )}
     </div>
   );
 }

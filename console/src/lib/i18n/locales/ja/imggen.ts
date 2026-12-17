@@ -292,6 +292,7 @@ export const imggen = {
   "imggen.attach_worktree_required": "この組み合わせではセッションを見分けるためにワークツリーが必要です。ワークツリーではコミットしていない資料は見えません。",
   "imggen.attach_base": "ベースのブランチ: {branch}",
   "imggen.attach_needs_repo": "この組み合わせではリポジトリを選んでください（ワークツリーが必要です）。",
+  "imggen.attach_kind_gone": "{kind} はここから起動できなくなりました。別のエージェントを選んでください。",
   "imggen.attach_go": "付ける",
   "imggen.attach_busy": "起動しています…",
   "imggen.attach_failed": "セッションを起動できませんでした",

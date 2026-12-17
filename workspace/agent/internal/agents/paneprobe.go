@@ -43,3 +43,23 @@ type ModalProbe interface {
 type PaneInstaller interface {
 	PaneInstalling(paneID string) bool
 }
+
+// SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer
+// without a working sign-in and then takes a typed prompt that no turn ever runs. Such a failure
+// reaches neither a hook nor the transcript, so all of it is read off the captured pane. Every
+// Terminal send asks it, and what it refuses is answered to the sender.
+type SubmitGate interface {
+	// SignedOut reports the CLI saying it has no sign-in: a prompt typed now is thrown away.
+	// Slash commands still go through (/login is the way out).
+	SignedOut(pane string) bool
+	// PromptStuck reports a composer still holding text under a failure that keeps it from being
+	// submitted: anything typed now would be appended to that text.
+	PromptStuck(pane string) bool
+	// SubmitDoubtful reports signs that the next submit may fail that way, so the composer is
+	// read again after the Enter. A healthy screen answers false and a send costs nothing extra.
+	SubmitDoubtful(pane string) bool
+	// ComposerDraft is the text in the composer; ok is false when no composer can be read.
+	ComposerDraft(pane string) (draft string, ok bool)
+	// SubmitRefusal is the wire code and message of a send refused on any of the above.
+	SubmitRefusal() (code, message string)
+}

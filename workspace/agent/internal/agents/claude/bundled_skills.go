@@ -37,8 +37,13 @@ import (
 
 // bundledProbeTimeout bounds one probe. The CLI starts in well under a second on a local disk;
 // on network-backed home volumes (ECS) the first start is slower, so this stays loose — the
-// picker's fetch is the only caller and it tolerates a one-off wait (the result is cached).
-const bundledProbeTimeout = 20 * time.Second
+// picker's fetch is the only caller and it tolerates a one-off wait (the result is cached). It is
+// both the process's deadline and how long a caller waits: a token refresh can keep the process
+// past it (KillAfterRefresh). A var so the tests can shrink it.
+var bundledProbeTimeout = 20 * time.Second
+
+// bundledDrain is how long a killed probe's output is still read.
+var bundledDrain = time.Second
 
 // bundledProbeInput is the one stream-json user message that makes claude emit the init frame
 // and then answer locally without a model call.
@@ -47,6 +52,14 @@ const bundledProbeInput = `{"type":"user","message":{"role":"user","content":"/h
 type bundledCache struct {
 	mu    sync.Mutex
 	key   string // binary identity the cached names belong to ("" = nothing cached)
+	names []string
+	out   *bundledRun // the probe in flight, nil when there is none
+}
+
+// bundledRun is one probe. names is set before done closes: nil for a failed probe.
+type bundledRun struct {
+	key   string // binary identity it was started for
+	done  chan struct{}
 	names []string
 }
 
@@ -73,23 +86,56 @@ func binaryIdentity() string {
 // BundledSkills returns the skill names the installed claude CLI advertises (the init frame's
 // `skills`, which includes any user/project skills visible from the probe's empty cwd — i.e.
 // the user-level ones; callers dedupe against their own scan). nil when claude is not
-// installed or the probe fails; a failure is not cached, so the next open retries.
+// installed or the probe fails or overruns; a failure is not cached, so the next open retries.
 func BundledSkills() []string {
-	key := binaryIdentity()
-	if key == "" {
-		return nil
+	deadline := time.NewTimer(bundledProbeTimeout)
+	defer deadline.Stop()
+	for {
+		key := binaryIdentity()
+		if key == "" {
+			return nil
+		}
+		names, run := bundled.lookup(key)
+		if run == nil {
+			return names
+		}
+		select {
+		case <-run.done:
+			if run.key == key {
+				return run.names
+			}
+			// It probed the binary an update has since replaced: look again.
+		case <-deadline.C:
+			return nil
+		}
 	}
-	bundled.mu.Lock()
-	defer bundled.mu.Unlock() // also serialises concurrent probes (one process at a time)
-	if bundled.key == key {
-		return bundled.names
+}
+
+// lookup returns the cached names for key, or else the probe to wait for: the one in flight,
+// whichever binary it is for (one process at a time), or a new one.
+func (c *bundledCache) lookup(key string) ([]string, *bundledRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.key == key {
+		return c.names, nil
 	}
-	names, ok := probeBundledSkills()
-	if !ok {
-		return nil
+	if c.out != nil {
+		return nil, c.out
 	}
-	bundled.key, bundled.names = key, names
-	return names
+	run := &bundledRun{key: key, done: make(chan struct{})}
+	c.out = run
+	go func() {
+		names, ok := probeBundledSkills()
+		c.mu.Lock()
+		if ok { // an overrun probe still lands here and serves the next open
+			c.key, c.names = key, names
+			run.names = names
+		}
+		c.out = nil
+		c.mu.Unlock()
+		close(run.done)
+	}()
+	return nil, run
 }
 
 // probeBundledSkills runs the /help probe and returns the init frame's `skills`.
@@ -108,18 +154,27 @@ func probeBundledSkills() ([]string, bool) {
 	cmd := exec.CommandContext(ctx, "claude", "-p",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--no-session-persistence", "--max-turns", "1", "--settings", nativePeerSettings)
+	KillAfterRefresh(cmd)
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewBufferString(bundledProbeInput)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, false
 	}
+	// A child the killed CLI leaves behind holds the pipe open, and the reads below would never
+	// end: every later caller would join this probe for nothing. The delay leaves them time for
+	// what the CLI had already written.
+	kill := cmd.Cancel
+	cmd.Cancel = func() error {
+		defer time.AfterFunc(bundledDrain, func() { _ = out.Close() })
+		return kill()
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, false
 	}
 	names, found := parseInitSkills(out)
 	// The local /help answer follows within milliseconds; let the process exit on its own
-	// (a kill would leave its messaging socket file behind) but never wait past the deadline.
+	// (a kill would leave its messaging socket file behind); the deadline ends it otherwise.
 	_, _ = io.Copy(io.Discard, out)
 	_ = cmd.Wait()
 	return names, found

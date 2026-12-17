@@ -30,6 +30,7 @@ import { bedrockConnection, bedrockModelOk, regionOk, rememberBedrockModel, reme
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { OwnSettingsLine } from "../settings/credentials/MemberLines.tsx";
+import { UsedUpKindHints } from "./UsedUpKindHints.tsx";
 import { policyRefusalKey, type PolicyRefusal } from "./launchPolicy.ts";
 import { kindDisplayName } from "../../lib/sessionkind.ts";
 import { readRepoLast, resolveEffortChoice, resolveEffortOverride, resolveModel, resolveStartMode, resolveSubdir } from "../../lib/repoLast.ts";
@@ -57,7 +58,7 @@ import type { PromptTemplateGroup } from "./api.ts";
 import { api } from "../../core/api/client.ts";
 import { BranchList } from "./BranchList.tsx";
 import { SubdirPicker } from "./SubdirPicker.tsx";
-import type { Branch } from "./BranchList.tsx";
+import type { Branch, ListedBranch } from "./BranchList.tsx";
 import { sanitizeSeg } from "./reponame.ts";
 import { SESSION_TITLE_MAX, clampSessionTitle } from "../../lib/sessionTitle.ts";
 import { coarsePointer } from "../../lib/device.ts";
@@ -563,7 +564,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // prefills the resolver's name, e.g. feature/45-empty-list, as a suggestion — clearing it
   // restores the usual behaviour.
   const [branchName, setBranchName] = useState(initialNewBranch || "");
-  const naming = useLaunchBranchName({ repo, item: workItem, name: branchName, setName: setBranchName, setBase });
+  const naming = useLaunchBranchName({ repo, item: workItem, name: branchName, setName: setBranchName, setBase,
+    // Only a launch with a start point of its own comes with a name no resolver replaces.
+    proposed: initialBase ? initialNewBranch : undefined,
+  });
   const [gitflowOpen, setGitflowOpen] = useState(false);
   const [conflict, setConflict] = useState<"local" | "remote" | "in_use" | null>(null);
   const [conflictWt, setConflictWt] = useState(""); // for "in_use": the copy holding it
@@ -630,6 +634,18 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       alive = false;
     };
   }, [existingMode, branches, repo]);
+  // The branch the launch opened on may not be in the clone yet (a review of a branch nobody has
+  // fetched). Without a row for it the list marks nothing, and the review reads as if it would run
+  // on one of the listed branches. It stays listed after another row is picked, so it can be re-picked.
+  // An empty list is a failed read (a repository has its own branch at least), which says nothing
+  // about what the clone holds.
+  const listedBranches = useMemo<ListedBranch[] | null>(
+    () =>
+      !branches?.length || !initialExistingBranch || branches.some((b) => b.name === initialExistingBranch)
+        ? branches
+        : [{ name: initialExistingBranch, unfetched: true }, ...branches],
+    [branches, initialExistingBranch],
+  );
 
   // The repository's template sources, fetched once; history and personal templates are ui-prefs.
   const [srvGroups, setSrvGroups] = useState<PromptTemplateGroup[]>([]);
@@ -1388,11 +1404,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   );
   const stripBelow = (
     <>
-      {goneUsedUp.map(({ kind: k, route: p }) => (
-        <span key={k} className="ui-field-hint ui-field-hint--warn launch-used-up-kind">
-          {tr("launch.provided_kind_used_up", { agent: kindDisplayName(k), reset: resetAt(p) })}
-        </span>
-      ))}
+      <UsedUpKindHints usedUp={goneUsedUp} />
       {policyErr && (
         <div className="ui-field-hint ui-field-hint--warn launch-policy-err" role="alert">
           {tr(policyRefusalKey(policyErr))}
@@ -1828,7 +1840,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   <div className="ui-field">
                     <span className="ui-field-label">{tr("launch.pick_branch")}</span>
                     <BranchList
-                      branches={branches}
+                      branches={listedBranches}
                       selected={existingBranch}
                       onPick={(name) => {
                         setExistingBranch(name);

@@ -256,6 +256,9 @@ An agent can wait for another session of the workspace instead of setting a time
 - Kiro lacks that record. For Kiro and sessions with unreadable or replaced records, the workspace ignores idle state within 10 seconds of turn start. Stale idle lasting longer can trigger an early notice or miss the actual end. A notification can arrive a polling interval late. Verify session state before acting.
 - If a message never appears in the agent's record, the session returns to idle after 45 seconds for Agy or 30 seconds for Copilot and Cursor. `list_child_sessions` marks the session `inputNotDelivered`. It does not emit `fleet.session.idle` because a turn did not end. Resend the message.
 - If a message appears in the record after a delay, the system treats it as a normal turn and notifies when it ends.
+- An OpenCode **Terminal (CLI)** session is checked the same way: a message that OpenCode does not record within 30 seconds, with no turn running, marks the session `inputNotDelivered`.
+- A sender that asks for confirmation, such as a message from another session, gets a `delivery_unconfirmed` error when OpenCode has not recorded that message's text after 8 seconds. Another message typed into the conversation does not count. It may still arrive, so check before resending.
+- The check cannot reach a verdict in some cases, such as OpenCode in the terminal storing its data elsewhere (`XDG_DATA_HOME`). The session is left as it is, and a memo sent to it reports that delivery could not be confirmed.
 
 ### Manage watches
 

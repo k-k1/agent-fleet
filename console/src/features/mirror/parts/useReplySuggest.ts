@@ -167,10 +167,11 @@ export function useReplySuggest({
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
 
-  // Movement inside the ring. Tab/Shift+Tab cycles through "candidates + input": past either end
-  // it returns to the input, i.e. input -> chip 1 -> chip 2 -> input. Left/Right cycles among the
-  // candidates only, and Escape goes to the input. Returns true when handled, and the caller then
-  // stops.
+  // Movement inside the ring. Tab runs input -> chip 1 -> chip 2 -> send column (mode toggle,
+  // send); going on to the send column instead of back to the input is the only forward route to
+  // those buttons, since a Tab in the input enters the chips again. Shift+Tab past the first button
+  // returns to the input. Left/Right cycles among the candidates only, and Escape goes to the input.
+  // Returns true when handled, and the caller then stops.
   const onSuggestNav = (e: RKeyboardEvent<HTMLButtonElement>): boolean => {
     if (e.nativeEvent.isComposing) return false;
     if (e.key === "Escape") {
@@ -184,8 +185,16 @@ export function useReplySuggest({
     if (e.key === "Tab") {
       e.preventDefault();
       const next = e.shiftKey ? i - 1 : i + 1;
-      if (next < 0 || next >= ring.length) inputRef.current?.focus(); // past an end: back to the input
-      else focusRingItem(ring[next]);
+      if (next >= 0 && next < ring.length) {
+        focusRingItem(ring[next]);
+        return true;
+      }
+      // Scoped to this composer: several mirror panes can be mounted at once. With every button
+      // disabled (or past the start) the input takes focus back.
+      const after = next < 0
+        ? null
+        : inputRef.current?.parentElement?.querySelector<HTMLButtonElement>(".mirror-send-col button:not(:disabled)");
+      (after ?? inputRef.current)?.focus();
       return true;
     }
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -211,7 +220,7 @@ export function useReplySuggest({
 
   // Tab in the input: enter the chip row, or run the completion cycle. Returns true when handled.
   const handleKeyDown = (e: RKeyboardEvent): boolean => {
-    // With an empty input, Tab enters the suggestions (input -> chip 1 -> chip 2 -> input). Plain
+    // With an empty input, Tab enters the suggestions (input -> chip 1 -> chip 2 -> send column). Plain
     // Tab starts at the first candidate CHIP, skipping the leading ✨, which Shift+Tab can still
     // reach. Shift+Tab runs backwards, so it enters at the end of the ring. With text present,
     // Tab keeps its normal behaviour.

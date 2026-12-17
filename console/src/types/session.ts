@@ -161,7 +161,8 @@ export interface Session {
   // How far the create's initial prompt got (ADR 0100 decision 2). The studio pane offers a
   // resend on failed / unknown, and never while it is pending.
   initialPromptState?: "pending" | "delivered" | "failed" | "unknown";
-  // Why a failed initial prompt failed, when known: "auth_expired" = the Claude login has expired.
+  // Why a failed initial prompt failed, when known: "auth_expired" = the Claude login has expired,
+  // "copilot_sign_in" = Copilot could not sign in or load its models.
   initialPromptReason?: string;
   // A move to another agent kind (ADR 0115 decision 11): `moving` names the target while the
   // move runs or waits for retry / cancel, `movedTo` once the target exists. Either closes the
@@ -196,8 +197,8 @@ export interface Session {
   // notification, so without this the row of a session that handed its next step on is the row
   // of one with nothing left to do.
   handoffPending?: boolean;
-  // The Agent marked a hook-less kind idle because the input of its last turn never reached
-  // the CLI (agy / copilot / cursor, after a 30-45 s window). Not a turn end: the prompt may
+  // The Agent marked the session idle because the input of its last turn never reached the CLI
+  // (agy / copilot / cursor / opencode Terminal, after a 30-45 s window). Not a turn end: the prompt may
   // still sit unsent in the composer. Cleared by the Agent on a resend or the next turn.
   inputNotDelivered?: boolean;
   // The opening line of the agent's newest utterance — one line, already whitespace-collapsed

@@ -260,7 +260,7 @@ export const stateInfo = (s: SessionState): StateInfo => {
       // back to the generic text rather than showing nothing.
       if (s.backgroundBusy)
         return { cls: "bg", icon: "loading", spin: true, text: t(backgroundBusyKey(s.backgroundBusyReason)) };
-      // Idle only because the input never reached the CLI (hook-less kinds): not a finished
+      // Idle only because the input never reached the CLI (inputNotDelivered): not a finished
       // turn, and the composer may still hold the prompt. Ranked above the handoff and watch
       // chips because the next move is the member's (resend or open the terminal), and below
       // backgroundBusy, which is a fact about work that really is running. The Agent clears the

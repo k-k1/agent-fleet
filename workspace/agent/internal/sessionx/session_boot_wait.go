@@ -53,6 +53,7 @@ type sendRefused struct {
 	code    string
 	msg     string
 	blocked string // promptBlocker's state, for writeBlockedErr
+	gate    bool   // an agents.SubmitGate refusal
 }
 
 func (e *sendRefused) Error() string { return "send refused: " + e.code + e.blocked }
