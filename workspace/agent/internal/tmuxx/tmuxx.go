@@ -571,13 +571,17 @@ func socketNamed(msg string) string {
 	return ownSocket()
 }
 
+// procRoot is where the process list is read. A var so a test can stage processes in states, and
+// with read failures, that it cannot bring about on demand.
+var procRoot = "/proc"
+
 // tmuxServerMayRun looks for a process named "tmux: server" (the name tmux gives its server) whose
 // socket is want: the socket path follows from the server's own command line (-L, -S), its
 // inherited $TMUX and its TMUX_TMPDIR, as tmux derives it. A live process whose command line or
 // environment cannot be read, or a process list that cannot be read, may be it. An exiting one is
-// not: it holds no session any more.
+// not: its main task never returns to the event loop, so it serves no session.
 func tmuxServerMayRun(want string) bool {
-	ents, err := os.ReadDir("/proc")
+	ents, err := os.ReadDir(procRoot)
 	if err != nil {
 		return true
 	}
@@ -585,12 +589,12 @@ func tmuxServerMayRun(want string) bool {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		comm, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		comm, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "comm"))
 		if err != nil || !strings.HasPrefix(string(comm), "tmux: server") {
 			continue
 		}
-		raw, rawErr := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		env, envErr := os.ReadFile("/proc/" + e.Name() + "/environ")
+		raw, rawErr := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
+		env, envErr := os.ReadFile(filepath.Join(procRoot, e.Name(), "environ"))
 		// Asked after both reads, so a process that started exiting under them is caught: its
 		// environ then fails with EACCES (measured: also for a zombie) or reads empty, which
 		// would name the default socket.
@@ -623,7 +627,7 @@ func tmuxServerMayRun(want string) bool {
 // processExiting reports whether process pid is gone, dead or on its way out. A stat that cannot
 // be read or parsed for any other reason answers false.
 func processExiting(pid string) bool {
-	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	b, err := os.ReadFile(filepath.Join(procRoot, pid, "stat"))
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 	}
