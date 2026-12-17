@@ -3,6 +3,7 @@ package chatx
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,5 +167,55 @@ if [ -e "$CLAUDE_CONFIG_DIR/fail" ]; then echo 'no such model' >&2; exit 3; fi
 	}
 	if _, _, err := (ClaudeChat{}).SendStream(context.Background(), &ChatConversation{}, "hi", func(ChatStreamEvent) {}); err == nil || !strings.Contains(err.Error(), "no such model") {
 		t.Errorf("a failed run: err = %v, want its stderr", err)
+	}
+}
+
+// A process that ends by itself while a stop holds it, with a clean exit even, is still a stopped
+// run: its cut-off output must not pass for an answer.
+func TestAHeldRunThatEndsByItselfIsStopped(t *testing.T) {
+	denyAllEnv(t)
+	dir, bin := os.Getenv("CLAUDE_CONFIG_DIR"), t.TempDir()
+	script := strings.Replace(refreshingClaude, "sleep 5\n", "exit 0\n", 1)
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stdout, wait, err := claudeStdout(chatClaudeCmd(ctx, "-p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run never started")
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "pid"))
+	cancel()
+	if _, err := io.ReadAll(stdout); err == nil {
+		t.Fatal("the output of a stopped run ended like a whole one")
+	}
+	for _, f := range []string{"stopped", "answered"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat("/proc/" + strings.TrimSpace(string(b))); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the process never ended")
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // for its result to be there too, beside the stop
+	for range 20 {                     // select picks at random among what is ready
+		if _, err := wait(); !errors.Is(err, errClaudeStopped) {
+			t.Fatalf("the run answered %v, want a stop", err)
+		}
 	}
 }

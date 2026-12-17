@@ -118,6 +118,8 @@ func awaitOwnRefresh(mine func(pid int) bool, limit time.Duration, onHold func()
 	if limit <= 0 {
 		return false
 	}
+	end := time.NewTimer(limit)
+	defer end.Stop()
 	// Everything that reads the config dir runs aside: it can be a network volume that stops
 	// answering, and neither the first look nor the limit may hang on it.
 	slots, read, poll := ownRefreshWatchers, readRefreshHolder, ownRefreshPoll
@@ -146,7 +148,7 @@ func awaitOwnRefresh(mine func(pid int) bool, limit time.Duration, onHold func()
 		}
 	}()
 	var h refreshHolder
-	look := time.NewTimer(ownRefreshLook)
+	look := time.NewTimer(min(ownRefreshLook, limit))
 	defer look.Stop()
 	select {
 	case h = <-first:
@@ -166,19 +168,18 @@ func awaitOwnRefresh(mine func(pid int) bool, limit time.Duration, onHold func()
 		onHold()
 	}
 	// Aside too: a scan of /proc takes longer than the kill may be late.
+	sweep, grace := childSweep, childGrace
 	go func() {
 		for asked := map[int]time.Time{}; ; {
-			endChildren(h.pid, asked)
+			h.endChildren(asked, grace)
 			select {
 			case <-quit:
 				return
-			case <-time.After(childSweep):
+			case <-time.After(sweep):
 			}
 		}
 	}()
-	end := time.NewTimer(limit)
-	defer end.Stop()
-	tick := time.NewTicker(childSweep)
+	tick := time.NewTicker(sweep)
 	defer tick.Stop()
 	for {
 		select {
@@ -194,13 +195,16 @@ func awaitOwnRefresh(mine func(pid int) bool, limit time.Duration, onHold func()
 	}
 }
 
-// endChildren ends what runs under pid, its MCP servers and tools: SIGTERM at first sight, SIGKILL
-// when that did not help. asked carries the first sight from one call to the next.
-func endChildren(pid int, asked map[int]time.Time) {
+// endChildren ends what runs under h, its MCP servers and tools: SIGTERM at first sight, SIGKILL
+// when that did not help within grace. asked carries the first sight from one call to the next.
+func (h refreshHolder) endChildren(asked map[int]time.Time, grace time.Duration) {
 	tab := procx.Fresh()
+	if tab[h.pid].StartTicks != h.start {
+		return // gone, and the pid may be another process's by now
+	}
 	kids := procx.Children(tab)
 	now := time.Now()
-	queue := append([]int(nil), kids[pid]...)
+	queue := append([]int(nil), kids[h.pid]...)
 	for len(queue) > 0 {
 		p := queue[0]
 		queue = append(queue[1:], kids[p]...)
@@ -209,7 +213,7 @@ func endChildren(pid int, asked map[int]time.Time) {
 		case !seen:
 			asked[p] = now
 			_ = syscall.Kill(p, syscall.SIGTERM)
-		case now.Sub(at) >= childGrace:
+		case now.Sub(at) >= grace:
 			_ = syscall.Kill(p, syscall.SIGKILL)
 		}
 	}
@@ -223,7 +227,9 @@ func KillAfterOwnRefresh(cmd *exec.Cmd, onHold func()) {
 	cmd.Cancel = func() error {
 		awaitOwnRefresh(func(pid int) bool { return pid == cmd.Process.Pid }, ownRefreshCap, func() {
 			cmd.WaitDelay = time.Second // an orphan that keeps the output open must not keep Wait
-			onHold()
+			if onHold != nil {
+				onHold()
+			}
 		})
 		return cmd.Process.Kill()
 	}
@@ -241,9 +247,12 @@ func KillAfterOwnRefresh(cmd *exec.Cmd, onHold func()) {
 // A claude that another one started, from a tool for example, is not waited for: the outer one
 // would go on working meanwhile.
 func EndPaneAfterRefresh(panes func() []int, limit time.Duration) (ended bool) {
-	var chain []int
+	var chain []refreshHolder // each with its start time: the wait is long enough to lose a pid
 	mine := func(pid int) bool {
-		chain = paneChain(pid, panes(), procx.Fresh())
+		roots, tab := panes(), procx.Fresh()
+		for _, p := range paneChain(pid, roots, tab) {
+			chain = append(chain, refreshHolder{pid: p, start: tab[p].StartTicks})
+		}
 		return len(chain) > 0
 	}
 	if !awaitOwnRefresh(mine, limit, nil) {
@@ -251,7 +260,9 @@ func EndPaneAfterRefresh(panes func() []int, limit time.Duration) (ended bool) {
 	}
 	// The pane's shell first: it would record the end of its claude as a crash.
 	for _, p := range chain {
-		_ = syscall.Kill(p, syscall.SIGKILL)
+		if p.alive() {
+			_ = syscall.Kill(p.pid, syscall.SIGKILL)
+		}
 	}
 	return true
 }

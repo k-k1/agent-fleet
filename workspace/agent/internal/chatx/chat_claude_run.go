@@ -44,9 +44,23 @@ func claudeOutput(cmd *exec.Cmd, onHold func() (ended func())) ([]byte, error) {
 	}()
 	select {
 	case <-done:
+		if stoppedWhileHeld(held) {
+			return nil, errClaudeStopped
+		}
 		return out, err
 	case <-held:
 		return nil, errClaudeStopped
+	}
+}
+
+// stoppedWhileHeld tells a stopped run from one that ended by itself once the process is gone: it
+// can still exit cleanly between the release of the lock and the kill, and that is no answer.
+func stoppedWhileHeld(held <-chan struct{}) bool {
+	select {
+	case <-held:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -74,6 +88,9 @@ func claudeStdout(cmd *exec.Cmd) (stdout io.Reader, wait func() (stderr *bytes.B
 	return pr, func() (*bytes.Buffer, error) {
 		select {
 		case err := <-done:
+			if stoppedWhileHeld(held) {
+				return &bytes.Buffer{}, errClaudeStopped
+			}
 			return &stderr, err
 		case <-held: // stderr still belongs to the process
 			return &bytes.Buffer{}, errClaudeStopped
@@ -89,18 +106,12 @@ type untilHeld struct {
 }
 
 func (u *untilHeld) Write(p []byte) (int, error) {
-	select {
-	case <-u.held:
+	if stoppedWhileHeld(u.held) {
 		return len(p), nil
-	default:
 	}
 	n, err := u.w.Write(p)
-	if err != nil {
-		select {
-		case <-u.held:
-			return len(p), nil
-		default:
-		}
+	if err != nil && stoppedWhileHeld(u.held) {
+		return len(p), nil
 	}
 	return n, err
 }

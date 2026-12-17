@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,7 +181,8 @@ func TestKillAfterOwnRefreshWhenTheLockCannotBeRead(t *testing.T) {
 	slots := make(chan struct{}, 1)
 	setVar(t, &ownRefreshWatchers, slots)
 	stuck := make(chan struct{})
-	setVar(t, &readRefreshHolder, func() (refreshHolder, bool) { <-stuck; return refreshHolder{}, false })
+	var watching atomic.Int32
+	setVar(t, &readRefreshHolder, func() (refreshHolder, bool) { watching.Add(1); <-stuck; return refreshHolder{}, false })
 	t.Cleanup(func() { close(stuck); slots <- struct{}{} }) // the watcher has let go
 	for range 2 {
 		for _, f := range []string{"ready", ".oauth_refresh.lock.owner", ".oauth_refresh.lock"} {
@@ -191,6 +193,9 @@ func TestKillAfterOwnRefreshWhenTheLockCannotBeRead(t *testing.T) {
 		if isClosed(held) {
 			t.Error("the kill waited for a refresh nobody could see")
 		}
+	}
+	if n := watching.Load(); n != 1 {
+		t.Errorf("%d watchers are stuck on the config dir, want the 1 there is room for", n)
 	}
 }
 
@@ -215,6 +220,14 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 			t.Fatalf("%s: still waiting", what)
 		}
 	}
+	waits := func(done chan bool) {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatal("did not wait for the pane's own claude")
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 	want(end(os.Getpid()), false, "no refresh at all")
 	if asked != 0 {
 		t.Error("the panes were asked for with no refresh in flight")
@@ -224,11 +237,7 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 	cmd, _, _ := startHeld(t, dir)
 	want(end(1<<30), false, "a claude outside the panes")
 	dying := end(cmd.Process.Pid)
-	select {
-	case <-dying:
-		t.Fatal("did not wait for the pane's own claude")
-	case <-time.After(300 * time.Millisecond):
-	}
+	waits(dying)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
 	want(dying, false, "a dead claude")
@@ -247,6 +256,7 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 	t.Cleanup(func() { _ = pane.Process.Kill() })
 	waitFile(t, filepath.Join(dir, "ready"))
 	done := end(pane.Process.Pid)
+	waits(done)
 	touch(t, filepath.Join(dir, "answered"))
 	want(done, true, "the pane's claude")
 	_ = pane.Wait()
