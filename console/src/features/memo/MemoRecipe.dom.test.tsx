@@ -246,6 +246,25 @@ describe("a note with its own run recipe", () => {
     expect(options()).toContain("claude");
   });
 
+  it("names the typed category's agent in the category-setting choice", async () => {
+    liveKinds = [{ kind: "claude" }, { kind: "agy" }];
+    servedCats = [queueCat, { ...queueCat, id: "c2", name: "other", position: 1 }];
+    memoQueues = [
+      { categoryId: "c1", agentKind: "claude", enabled: true },
+      { categoryId: "c2", agentKind: "agy", enabled: true },
+    ];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const label = () => editRow().querySelector<HTMLOptionElement>(".memo-edit-recipe select option")!.textContent;
+    const category = () => editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!;
+    expect(label()).toBe(t("memo.recipe_default_with", { value: "claude" }));
+    await typeInto(category(), "other");
+    expect(label()).toBe(t("memo.recipe_default_with", { value: "agy" }));
+    await typeInto(category(), "plain");
+    expect(label()).toBe(t("memo.recipe_default"));
+  });
+
   it("offers no agent a run cannot start without naming a route", async () => {
     restricted = true;
     liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];

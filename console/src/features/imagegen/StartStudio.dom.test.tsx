@@ -334,6 +334,29 @@ describe("attach an agent with a used-up provided route", () => {
     expect(hint()).toBeNull();
   });
 
+  it("promises no return from a saved default without a restriction", async () => {
+    saveDefaultRoute("bedrock-deployment");
+    usedUpClaude();
+    await open();
+    expect(hint()).toBeNull();
+  });
+
+  it("keeps a picked agent whose whole row the policy removed", async () => {
+    await open();
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="claude"]')!);
+    await pickImage("flux");
+    const go = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].pop()!;
+    expect(go().disabled).toBe(false);
+    launchKinds = ["codex"];
+    liveKinds = new Map<string, unknown>([["codex", { kind: "codex" }]]);
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+    expect(go().disabled).toBe(true);
+  });
+
   it("offers an agent with only a route to be chosen just with a default saved for it", async () => {
     restricted = true;
     launchKinds = ["claude", "codex"];

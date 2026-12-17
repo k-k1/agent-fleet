@@ -178,6 +178,76 @@ describe("MemoQueueSettingsModal agents a run can start without naming a route",
   });
 });
 
+describe("MemoQueueSettingsModal route and agent on save", () => {
+  const pick = async (v: string) =>
+    act(async () => {
+      const sel = document.querySelector<HTMLSelectElement>("#memo-q-agent")!;
+      sel.value = v;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const save = async () => {
+    await act(async () => void document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  };
+  const sentRoute = () => (memoQueuePut.mock.calls.at(-1)![1] as { route: string }).route;
+  const stored = { agentKind: "claude", route: "bedrock", instruction: "x", spendCapUsd: 0, openMinutes: 0, openAfter: 0 } as MemoQueue;
+
+  it("drops the stored route with another agent, and keeps it for its own", async () => {
+    liveKinds = [{ kind: "claude" }, { kind: "opencode" }];
+    memoQueuePut.mockClear();
+    await render("", () => {}, stored);
+    await pick("opencode");
+    await save();
+    expect(sentRoute()).toBe("");
+    await pick("claude");
+    await save();
+    expect(sentRoute()).toBe("bedrock");
+  });
+
+  const enable = async () => {
+    const box = [...document.querySelectorAll("label")].find((l) => l.textContent?.includes(t("memo.q_enabled")))!.querySelector("input")!;
+    await act(async () => box.click());
+    const text = document.getElementById("memo-q-instruction") as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(text, "do it");
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const refusal = () => document.body.textContent!.includes(t("memo.q_err_no_agent", { kind: "claude" }));
+  const saveButton = () => document.querySelector<HTMLButtonElement>('.ui-modal-foot button[type="submit"]')!;
+
+  it("does not turn on a new queue no agent can run", async () => {
+    restricted = true;
+    liveKinds = [providedOnly(false)];
+    memoQueuePut.mockClear();
+    await render();
+    expect(saveButton().disabled).toBe(false);
+    await enable();
+    expect(refusal()).toBe(true);
+    expect(saveButton().disabled).toBe(true);
+    await save();
+    expect(memoQueuePut).not.toHaveBeenCalled();
+  });
+
+  it("turns on a new queue whose agent only waits for its budget", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedOnly(true)];
+    await render();
+    await enable();
+    expect(refusal()).toBe(false);
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("leaves an existing queue editable", async () => {
+    restricted = true;
+    liveKinds = [providedOnly(false)];
+    await render("", () => {}, { ...stored, route: "", enabled: true });
+    expect(refusal()).toBe(false);
+    expect(saveButton().disabled).toBe(false);
+  });
+});
+
 describe("MemoQueueSettingsModal field explanations", () => {
   it("keeps the static explanation behind ⓘ and the validation error inline", async () => {
     await render();

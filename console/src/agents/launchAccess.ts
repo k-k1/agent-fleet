@@ -210,14 +210,19 @@ export function runCreateOk(
 }
 
 /**
- * usedUpRunKinds: the used-up kinds such a caller has to explain. With no restriction that is
- * usedUpKinds. Under one, a run is on the route it carries or the saved default, so a kind is named
- * when that route is the used-up one: the reset brings it back, and only then.
+ * usedUpRunKinds: the used-up kinds such a caller has to explain. A provided route is only ever
+ * run when named, and a caller with no route picker names only the one it carries, or, under a
+ * restriction, the saved default the Agent fills in. A kind is named when that route is the
+ * used-up one: the reset brings it back, and only then.
  */
-export function usedUpRunKinds(live: LiveKinds | null | undefined, restricted: boolean, routeOf: (kind: string) => string | undefined): UsedUpKind[] {
-  if (!restricted) return usedUpKinds(live);
+export function usedUpRunKinds(
+  live: LiveKinds | null | undefined,
+  restricted: boolean,
+  carriedOf: (kind: string) => string | undefined,
+  savedOf: (kind: string) => string | undefined,
+): UsedUpKind[] {
   return Object.keys(AGENTS).flatMap((kind) => {
-    const route = routeOf(kind);
+    const route = carriedOf(kind) ?? (restricted ? savedOf(kind) : undefined);
     return exhaustedRoutes(live?.get(kind))
       .filter((p) => p.route === route)
       .map((p) => ({ kind, route: p }));

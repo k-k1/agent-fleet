@@ -110,12 +110,14 @@ export function AttachAgentModal({
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
   // Left out for its used-up budget, and listed again under this method once it resets: a kind the
   // method blocks anyway would still not be selectable, so its budget is not the reason to give.
-  const goneUsedUp = usedUpRunKinds(ctx.access.kinds, restricted, (k) => savedRoute(k)?.route).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
+  const goneUsedUp = usedUpRunKinds(ctx.access.kinds, restricted, () => undefined, (k) => savedRoute(k)?.route).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
   // A kind the user picked that the route policy has since turned against is kept and blocks Start,
   // rather than being swapped for another one under them.
   const picked = useRef("");
-  const heldPick = !!kind && picked.current === kind && ctx.launchKinds.includes(kind) && !launchable.includes(kind);
+  // A row the policy removed altogether is out of launchKinds too, so it is judged on the catalogue.
+  const rowGone = !!ctx.access.kinds && !ctx.access.kinds.has(kind);
+  const heldPick = !!kind && picked.current === kind && (rowGone || (ctx.launchKinds.includes(kind) && !launchable.includes(kind)));
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");
   const [skipPerm, setSkipPerm] = useState<boolean | undefined>(last?.skipPermissions);

@@ -80,7 +80,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   // Nothing to say of an agent whose setting is being dropped anyway.
   const goneUsedUp = dropped
     ? []
-    : usedUpRunKinds(catalog.kinds, restricted, (k) => routeFor(k) ?? savedRoute(k)?.route).filter((u) => (scheduledKinds as string[]).includes(u.kind));
+    : usedUpRunKinds(catalog.kinds, restricted, routeFor, (k) => savedRoute(k)?.route).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   return (
     <fieldset className="memo-edit-recipe">
       <legend>{tr("memo.recipe_label")}</legend>

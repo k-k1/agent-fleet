@@ -36,8 +36,6 @@ export function useMoveGate(): {
   /** The Agent would refuse a move to the kind (routelessAllowed), so no login would help.
    *  False while there is no catalogue to say so. */
   barred: (k: SessionKind) => boolean;
-  /** The live catalogue carries the kind. */
-  listed: (k: SessionKind) => boolean;
 } {
   const running = useWorkspaceStore((s) => s.state) === "running";
   const { kinds, pending, restricted } = useMemberCatalog(running);
@@ -61,8 +59,7 @@ export function useMoveGate(): {
     [barred, conns, kinds, pending],
   );
   const loggedIn = useCallback((k: SessionKind) => !conns || agentOf(k).available({ conns }), [conns]);
-  const listed = useCallback((k: SessionKind) => !!kinds?.has(k), [kinds]);
-  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn, barred, listed };
+  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn, barred };
 }
 
 /** The same check for callers that must know the connection state too (the limit banner): null until both answered. */
