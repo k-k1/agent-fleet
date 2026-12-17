@@ -103,8 +103,8 @@ export function AttachAgentModal({
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
   const choices = useMemo(() => studioKindChoices(driver, ctx.launchKinds), [driver, ctx.launchKinds]);
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
-  // Left out for its used-up budget, and selectable under this method once it resets: a kind the
-  // method blocks anyway would still not be, so its budget is not the reason to give.
+  // Left out for its used-up budget, and listed again under this method once it resets: a kind the
+  // method blocks anyway would still not be selectable, so its budget is not the reason to give.
   const goneUsedUp = usedUpKinds(ctx.access.kinds).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
   const [model, setModel] = useState(last?.model || "");

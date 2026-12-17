@@ -179,8 +179,8 @@ describe("assistant backends", () => {
   });
 });
 
-// The move dialog names no budget for a harness it leaves out: a move carries no route, so a
-// harness whose only route is a provided one is no target with budget left either.
+// The move dialog names no budget for a harness it leaves out: the Console's move carries no route,
+// so a harness whose only route is a provided one is no target with budget left either.
 describe("a session move and a provided route", () => {
   it("offers a provided-only harness neither with budget left nor with it used up", () => {
     const conns = { claude: { connected: false } };

@@ -160,7 +160,9 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   );
 
   // Named even while the schedule's own kind keeps it listed: every run is refused until the reset.
-  const goneUsedUp = usedUpKinds(catalog.kinds).filter((u) => AGENT_KINDS.includes(u.kind));
+  // Not for an assistant or wake schedule: its fire never reads the agent.
+  const usesAgent = s.session_mode !== "assistant" && s.session_mode !== "wake";
+  const goneUsedUp = usesAgent ? usedUpKinds(catalog.kinds).filter((u) => AGENT_KINDS.includes(u.kind)) : [];
 
   // The route picker (the user's decision 6a on #4169): the routes the policy lets this kind
   // select, each with the connection it needs, plus "unset", which runs on the member's default

@@ -22,9 +22,9 @@ import type { ConnectionsStatus, SessionKind } from "../../types/session.ts";
  * connection check is cold.
  *
  * A harness dropped for a used-up provided route (usedUpKinds) is deliberately not given the
- * budget as its reason here: a move names no route, and a provided route is only ever selected, so
- * a harness with nothing else was no target with budget left either. Naming the reset would
- * promise a target it does not bring.
+ * budget as its reason here: the Console's move names no route, and a provided route is only ever
+ * selected, so a harness with nothing else was no target with budget left either. Naming the reset
+ * would promise a target it does not bring.
  */
 export function useMoveGate(): {
   connected: ((k: SessionKind) => boolean) | null;

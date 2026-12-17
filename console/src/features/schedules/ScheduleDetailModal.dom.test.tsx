@@ -618,6 +618,14 @@ describe("ScheduleDetailModal under the credential policy", () => {
     await render("claude");
     expect(agentOptions()).toEqual(["claude", "agy"]);
     expect(hint()).toContain("Claude Code");
+    // An assistant or wake fire never reads the agent, so there is nothing to say.
+    for (const session_mode of ["assistant", "wake"]) {
+      act(() => root?.unmount());
+      root = createRoot(host);
+      await render("agy", { session_mode });
+      expect(agentOptions()).toEqual(["agy"]);
+      expect(hint()).toBeNull();
+    }
   });
 
   it("offers the allowed routes and the default route, and patches the one chosen", async () => {
