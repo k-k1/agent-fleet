@@ -235,6 +235,10 @@ run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --template pr pipeline list
 grep -q 'Pipelines: Read' "$T/err" || fail "--template value taken as the subcommand"
 run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --jq=.x -c work pipeline list
 grep -q 'Pipelines: Read' "$T/err" || fail "-c value taken as the subcommand"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- -mmsg pr decline 42
+grep -q 'Pull requests: Read and Write' "$T/err" || fail "-mmsg took the subcommand as its value"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --workspace w pr list
+grep -q 'Pull requests: Read and Write' "$T/err" || fail "--workspace value taken as the subcommand"
 
 # 14. Only bkt gets the token: the filter and the FIFO helpers run without it.
 reset
@@ -407,7 +411,8 @@ for a in 'pipeline logs 42' 'pipeline --workspace w logs 42' '--json pipeline --
   unhinted "$a" "$e"
 done
 for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs' \
-  '--workspace w pipeline list' '--json pr list' '-cwork pr list'; do
+  '--workspace w pipeline list' '--json pr list' '-cwork pr list' \
+  '-Rapp variable list' '-R app variable list' '-m=x pr list'; do
   # shellcheck disable=SC2086 # one word per argument
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
   hinted "$a" 503 "$e"
