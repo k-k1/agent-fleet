@@ -90,7 +90,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         // painting it BEHIND the modal.
         createPortal(
           <div className="ui-modal-backdrop ui-confirm-backdrop" {...backdrop}>
-            <div className="ui-confirm" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e: MouseEvent) => e.stopPropagation()}>
+            <div className="ui-confirm" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onClick={(e: MouseEvent) => e.stopPropagation()}>
               <h3 className="ui-confirm-title" id={titleId}>{req.title}</h3>
               <div className="ui-confirm-body">{req.body}</div>
               <div className="ui-confirm-actions">

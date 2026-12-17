@@ -1727,7 +1727,7 @@ a.engines-model-source:hover {
 .engine-refusal-holder { font-size: var(--fs-11); }
 
 .engine-catalog-lightbox { width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
-.engine-catalog-lightbox > img { display: block; max-width: 100%; max-height: calc(100vh - 100px); margin: auto; object-fit: contain; }
+.engine-catalog-lightbox img { display: block; max-width: 100%; max-height: calc(100vh - 100px); margin: auto; object-fit: contain; }
 
 @media (max-width: 700px) {
   .engine-catalog-nav { grid-template-columns: 1fr; gap: 7px; }

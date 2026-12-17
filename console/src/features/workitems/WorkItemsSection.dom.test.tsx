@@ -143,6 +143,8 @@ const selectInto = (el: HTMLSelectElement, value: string) => {
 // content has fallen outside the container that carries the padding.
 const strayChildren = (panel: Element) =>
   [...panel.children]
+    // ui/Modal wraps the caller's children in a display:contents box; look through it.
+    .flatMap((el) => (el.matches(".ui-modal-lock") ? [...el.children] : [el]))
     .filter((el) => !el.matches(".ui-modal-head, .ui-modal-body, .ui-modal-foot"))
     .map((el) => el.className);
 
@@ -641,8 +643,8 @@ describe("WorkItemsSection", () => {
 
     await openRow();
     const detail = document.querySelector(".wi-dmodal")!;
-    expect(detail.querySelector(":scope > .ui-modal-body .wi-sfield")).not.toBeNull();
-    expect(detail.querySelector(":scope > .ui-modal-foot button")).not.toBeNull();
+    expect(detail.querySelector(":scope > .ui-modal-lock > .ui-modal-body .wi-sfield")).not.toBeNull();
+    expect(detail.querySelector(":scope > .ui-modal-lock > .ui-modal-foot button")).not.toBeNull();
     expect(strayChildren(detail)).toEqual([]);
 
     // The detail modal closes on Esc or cancel; without closing it first, opening the gear would
@@ -657,7 +659,7 @@ describe("WorkItemsSection", () => {
     )!;
     await act(async () => gear.click());
     const queries = document.querySelector(".wi-qmodal")!;
-    expect(queries.querySelector(":scope > .ui-modal-body .wi-qform")).not.toBeNull();
+    expect(queries.querySelector(":scope > .ui-modal-lock > .ui-modal-body .wi-qform")).not.toBeNull();
     expect(strayChildren(queries)).toEqual([]);
   });
 
