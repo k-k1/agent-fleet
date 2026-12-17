@@ -94,8 +94,8 @@ type scheduleDTO struct {
 	// ApprovalPending is true while a schedule a session wrote waits for the member's approval:
 	// it does not fire until then (#4631).
 	ApprovalPending bool `json:"approval_pending,omitempty"`
-	// Generation is the version the Console sends back on approve, so approving a version the member
-	// did not see (an edit landed in between) is refused with 409 (#4834).
+	// Generation is the version the Console sends back on approve and on an edit, so a write judged
+	// from a version the member no longer sees is refused with 409 (#4834, #5492).
 	Generation   int    `json:"generation"`
 	NextRun      string `json:"next_run,omitempty"`
 	NextRunLocal string `json:"next_run_local,omitempty"` // next_run rendered in the schedule's tz
@@ -443,6 +443,10 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 
 // update patches a schedule. Nil pointer fields are left unchanged; when the spec or tz
 // changes the next fire is recomputed so the ledger stays consistent with the new spec.
+//
+// The Console face must name the generation the member saw: a form or a confirmation left open while
+// another tab changed the schedule would otherwise overwrite that change (#5492). The token face may
+// omit it, since the operator's tool describes an edit rather than the version it was read from.
 func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
 	sch, aerr := a.getOwned(r, id, mv)
@@ -453,6 +457,17 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	var p schedulePatch
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		return
+	}
+	if p.Generation == nil && !viaScheduleToken(r) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "generation (the version being edited) is required; reload the Console"})
+		return
+	}
+	// Before the fields are judged: a patch built on an old version may be invalid only against the
+	// new one, and the member's next step is to look at that version. UpdateSchedule's WHERE compares
+	// the same generation again, so a write landing after this read is refused too.
+	if p.Generation != nil && *p.Generation != sch.Generation {
+		writeAPIErr(w, errScheduleEditStale)
 		return
 	}
 	oldReuseTarget, oldSessionMode := sch.ReuseTarget, sch.SessionMode
@@ -522,7 +537,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	sch.UpdatedAt = store.NowTS()
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
 		if errors.Is(err, store.ErrScheduleChanged) {
-			writeAPIErr(w, &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request or a run since it was read; read it again and retry"})
+			writeAPIErr(w, errScheduleEditStale)
 			return
 		}
 		writeAPIErr(w, internalErr(err))
@@ -550,6 +565,9 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	}
 	writeJSON(w, http.StatusOK, d)
 }
+
+// errScheduleEditStale refuses an edit made from a version of the schedule that is no longer current.
+var errScheduleEditStale = &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request or a run since it was read; read it again and retry"}
 
 // scheduleRunShapeChanged reports whether an edit changed anything a fire does or when it fires:
 // prompt, timing, target, delivery, and the policies that alter whether or how a fire starts.
@@ -970,6 +988,8 @@ func (a scheduleAPI) writeOne(w http.ResponseWriter, r *http.Request, id string,
 
 // schedulePatch carries partial edits (nil = unchanged), mirroring memoPatch.
 type schedulePatch struct {
+	// Generation is the precondition, not a field to write: the version this patch was made from.
+	Generation          *int             `json:"generation"`
 	SpecKind            *string          `json:"spec_kind"`
 	Spec                *string          `json:"spec"`
 	SpecLabel           *string          `json:"spec_label"`

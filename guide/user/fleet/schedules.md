@@ -117,6 +117,8 @@ Open **Details / edit** from the row's ⋯ menu.
 
 Session mode, reuse target, rotation, overlap policy and the like cannot be changed here. Ask the operator in its conversation.
 
+If the schedule changes after you open the details, for example in another tab or by the operator, saving is refused and the newer version stays as it is. Your entries remain in the form so that you can copy them. Close the details, open them again, and make the change on the new version. **Retarget to** *session* is refused in the same way.
+
 ## Report destinations
 
 With **Report to assistant** on, combine the targets under **Deliver to**.

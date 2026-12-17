@@ -127,7 +127,8 @@ function openRunSession(agentKind: string | undefined, name: string): void {
 interface ScheduleRowProps {
   s: ScheduleDTO;
   rowBusy: boolean;
-  /** The row got a 409 on approve and its refreshed copy has not arrived: its details stay shut. */
+  /** The row got a 409 on an approve or edit and its refreshed copy has not arrived: its details stay
+   * shut and it cannot be retargeted. */
   detailHeld: boolean;
   runsOpen: boolean;
   runs: ScheduleRun[] | undefined;
@@ -236,7 +237,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                 state={targetState}
                 target={target}
                 policy={missingPolicy(s)}
-                retarget={retarget ? { offer: retarget, busy: rowBusy || !listReady, onClick: () => onRetarget(s, retarget.to) } : undefined}
+                retarget={retarget ? { offer: retarget, busy: rowBusy || detailHeld || !listReady, onClick: () => onRetarget(s, retarget.to) } : undefined}
                 link={(name) => (
                   // A link inside a row that toggles its history: its clicks and keys stay with it.
                   <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -453,10 +454,10 @@ export const SchedulesSection = memo(function SchedulesSection() {
   useLayoutEffect(() => {
     setDetail(null);
   }, [tenant]);
-  // The rows whose approve answered 409: the copy on screen is the rejected generation, so opening
-  // it again would only earn a second 409. Held from the 409 until a list read begun after it
-  // lands (the retry tick drops every older read), so no stale copy can reopen the details. A Set
-  // because a second row can be refused while the first one's re-read is still out.
+  // The rows whose approve or edit answered 409: the copy on screen is the rejected generation, so
+  // opening or retargeting it again would only earn a second 409. Held from the 409 until a list read
+  // begun after it lands (the retry tick drops every older read), so no stale copy can reopen the
+  // details. A Set because a second row can be refused while the first one's re-read is still out.
   const [staleIds, setStaleIds] = useState<ReadonlySet<string>>(() => new Set());
   // The section owns its open state (a controlled Section) because a reveal from a
   // notification has to open it. The key is the one Section persists to itself, so an
@@ -717,12 +718,18 @@ export const SchedulesSection = memo(function SchedulesSection() {
     }
   };
 
+  // The CP refused a write made from the copy on screen: hold the row and read the list again.
+  const markStale = (id: string) => {
+    setStaleIds((cur) => new Set(cur).add(id));
+    setReloadTick((n) => n + 1);
+  };
+
   const retargetTo = useRetarget();
   const doRetarget = async (s: ScheduleDTO, to: string) => {
     if (busy[s.id]) return;
     setRowBusy(s.id, true);
     try {
-      const dto = await retargetTo(s, to);
+      const dto = await retargetTo(s, to, () => markStale(s.id));
       if (dto) applyDTO(dto);
     } finally {
       setRowBusy(s.id, false);
@@ -906,11 +913,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
           scheduleTarget={targets.get(DETAIL_KEY) ?? null}
           targetState={stateOf(DETAIL_KEY)}
           retarget={retargetOffer(detail, stateOf(DETAIL_KEY), sessions, running)}
-          onRetarget={(to) => retargetTo(detail, to)}
-          onStale={() => {
-            setStaleIds((cur) => new Set(cur).add(detail.id));
-            setReloadTick((n) => n + 1);
-          }}
+          onRetarget={(to, onStale) => retargetTo(detail, to, onStale)}
+          onStale={() => markStale(detail.id)}
           onSaved={(dto) => {
             applyDTO(dto);
             setDetail(null);

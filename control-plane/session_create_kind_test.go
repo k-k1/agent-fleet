@@ -64,12 +64,12 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 	var dto scheduleDTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	for _, kind := range unregisteredCreateKinds {
-		up := doJSON(api.update, mv, "PATCH", `{"agent_kind":"`+kind+`"}`, dto.ID)
+		up := consolePatch(api, mv, `{"agent_kind":"`+kind+`"}`, dto.ID)
 		if up.Code != http.StatusBadRequest || !strings.Contains(up.Body.String(), "bad_kind") {
 			t.Errorf("update agent_kind %q -> %d %s, want 400 bad_kind", kind, up.Code, up.Body.String())
 		}
 	}
-	if up := doJSON(api.update, mv, "PATCH", `{"agent_kind":"codex"}`, dto.ID); up.Code != http.StatusOK {
+	if up := consolePatch(api, mv, `{"agent_kind":"codex"}`, dto.ID); up.Code != http.StatusOK {
 		t.Errorf("update agent_kind codex -> %d %s", up.Code, up.Body.String())
 	}
 	// An assistant schedule may hold any agent_kind, but leaving assistant mode makes it live.
@@ -77,15 +77,15 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 	var adto scheduleDTO
 	_ = json.Unmarshal(as.Body.Bytes(), &adto)
 	for _, mode := range []string{"new", "reuse"} {
-		up := doJSON(api.update, mv, "PATCH", `{"session_mode":"`+mode+`"}`, adto.ID)
+		up := consolePatch(api, mv, `{"session_mode":"`+mode+`"}`, adto.ID)
 		if up.Code != http.StatusBadRequest || !strings.Contains(up.Body.String(), "bad_kind") {
 			t.Errorf("assistant -> %s keeping agent_kind Codex -> %d %s, want 400 bad_kind", mode, up.Code, up.Body.String())
 		}
 	}
-	if up := doJSON(api.update, mv, "PATCH", `{"prompt":"y"}`, adto.ID); up.Code != http.StatusOK {
+	if up := consolePatch(api, mv, `{"prompt":"y"}`, adto.ID); up.Code != http.StatusOK {
 		t.Errorf("editing an assistant schedule's prompt -> %d %s", up.Code, up.Body.String())
 	}
-	if up := doJSON(api.update, mv, "PATCH", `{"session_mode":"new","agent_kind":"codex"}`, adto.ID); up.Code != http.StatusOK {
+	if up := consolePatch(api, mv, `{"session_mode":"new","agent_kind":"codex"}`, adto.ID); up.Code != http.StatusOK {
 		t.Errorf("assistant -> new with a valid kind -> %d %s", up.Code, up.Body.String())
 	}
 	// agent_kind is ignored by an assistant fire, so it is not validated there.

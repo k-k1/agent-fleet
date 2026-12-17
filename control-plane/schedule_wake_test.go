@@ -153,7 +153,7 @@ func TestScheduleAPIRefusesWakeSessionMode(t *testing.T) {
 	ok := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
 	var dto scheduleDTO
 	_ = json.Unmarshal(ok.Body.Bytes(), &dto)
-	if up := doJSON(api.update, mv, "PATCH", `{"session_mode":"wake"}`, dto.ID); up.Code != http.StatusBadRequest {
+	if up := consolePatch(api, mv, `{"session_mode":"wake"}`, dto.ID); up.Code != http.StatusBadRequest {
 		t.Fatalf("patching a schedule into wake -> %d %s", up.Code, up.Body.String())
 	}
 }
