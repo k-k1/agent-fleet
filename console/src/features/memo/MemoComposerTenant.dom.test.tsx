@@ -204,9 +204,32 @@ describe("the memo composer across a tenant switch", () => {
     await settle();
     expect(spinner()).toBeNull();
     expect(thumbs()).toEqual(["paste-early.png"]);
+    // A membership added later has none of it.
+    await switchTo("added");
+    expect(thumbs()).toEqual([]);
+    await switchTo("only");
     await act(async () => add().click());
     await settle();
     expect(memoCreate.mock.calls[0][0]).toMatchObject({ attachments: [{ name: "paste-early.png" }] });
+  });
+
+  it("names the workspace each file of a batch went to when the tenant resolves mid-batch", async () => {
+    await unmount();
+    await mount("");
+    // Two memberships and no tenant yet: the Control Plane refuses the first file.
+    let refuse: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (refuse = () => r({ status: 409 }))));
+    await paste(2);
+    await switchTo("a");
+    await switchTo("b");
+    await act(async () => refuse());
+    await settle();
+    expect(memoPasteImage.mock.calls[1][1]).toMatchObject({ tenant: "a" });
+    expect(thumbs()).toEqual([]);
+    await switchTo("a");
+    expect(thumbs()).toEqual(["paste-1.png"]);
+    await switchTo("b");
+    expect(thumbs()).toEqual([]);
   });
 
   it("shows the spinner for a tenant named like an object member", async () => {

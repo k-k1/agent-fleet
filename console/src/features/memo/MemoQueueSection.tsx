@@ -267,8 +267,11 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
   const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
   // An owner of "" is an upload sent before the tenant was resolved. The Control Plane accepts one
-  // without a tenant only from a single membership, so it belongs to whichever tenant resolves.
-  const onScreen = (owner: string) => owner === "" || owner === (tenant ?? "");
+  // without a tenant only from a single membership, so it belongs to the first tenant that resolves
+  // and to no other, one added later included.
+  const firstTenant = useRef("");
+  firstTenant.current ||= tenant ?? "";
+  const onScreen = (owner: string) => (owner || firstTenant.current) === (tenant ?? "");
   const newImages = useMemo(() => drafts.filter((d) => onScreen(d.owner)).map((d) => d.image), [drafts, tenant]);
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
@@ -637,11 +640,16 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     if (!imgs.length) return;
     // The draft these files were put into. The whole batch goes to its workspace, however the
     // tenant picker moves while it uploads.
-    const owner = getTenant();
-    const busyBy = (d: number) => setUploads((u) => new Map(u).set(owner, (u.get(owner) ?? 0) + d));
+    const batch = getTenant();
+    let owner = batch;
+    const busyBy = (d: number) => setUploads((u) => new Map(u).set(batch, (u.get(batch) ?? 0) + d));
     busyBy(1);
     try {
       for (const f of imgs) {
+        // A batch started before the tenant was resolved is pinned as soon as there is one. The
+        // request would be stamped with the selected tenant anyway, and the draft must name the
+        // workspace the file really went to.
+        owner ||= firstTenant.current || getTenant();
         const res = await memoPasteImage(f, { hold: true, tenant: owner });
         if (res.status === 201 && res.path && res.name) {
           if (!adoptHold(res.name, owner)) return; // the composer is gone
