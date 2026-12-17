@@ -561,8 +561,9 @@ type UsageSourcer interface {
 
 // UsageSettler is an optional Agent capability: the usage fold's reading for a settle, the last one
 // taken of a session that is being deleted or shelved. No later pass is sure to follow it, so
-// SettleUsage tries every source the kind can read the conversation from before it answers with a
-// reading that lacks something. ok is as in UsageSource.Turns.
+// SettleUsage asks again, or another source the kind has, before it answers with a reading that
+// lacks something. It must not add turns ahead of ones an ordinary pass can have recorded without
+// them. ok is as in UsageSource.Turns.
 type UsageSettler interface {
 	SettleUsage(m session.Meta) (turns []transcript.Turn, ok bool)
 }

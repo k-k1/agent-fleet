@@ -113,8 +113,7 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	}}, true
 }
 
-// SettleUsage implements agents.UsageSettler: the daemon's reading, and the store's when that one
-// lacks something.
+// SettleUsage implements agents.UsageSettler (settleUsageV2).
 func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
 	return settleUsageV2(v2TargetFor(m), m)
 }

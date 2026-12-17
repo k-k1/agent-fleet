@@ -574,39 +574,42 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	return usageOfConv(c, err, m)
 }
 
-// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler). A reading with any failure in it
-// is asked for once more, from the store, which holds the conversation the daemon serves. The
-// daemon answering with an error is no reason to keep away from the store here, unlike for a read
-// that is shown: no later pass may come, and an older reading records less, never something else.
+// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows. A
+// reading the daemon failed any part of is asked for once more. When it still cannot serve the
+// conversation itself, its record or its messages, that is read from the store under the same id.
+// A subagent the daemon keeps failing to serve is NOT taken from the store: the turns recorded so
+// far were numbered without it, and the fold would append the ones it moves a second time.
 func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
-	turns, ok := usageOfConv(c, err, m)
-	if err == nil && !c.Partial && !c.Incomplete {
-		return turns, ok
-	}
-	// The store finds a slot's conversation by the newest in its directory when it lacks the
-	// recorded one, which can be another session's.
-	want := sids.Read(session.UUID(m.Dir, m.Name))
-	if c.Info != nil {
-		want = c.Info.ID
-	}
-	st, serr := apiTarget{offline: true}.conversation(m)
-	if serr == nil && !st.Partial && st.Info != nil && (want == "" || st.Info.ID == want) {
-		if again, _ := usageOfConv(st, nil, m); settleTakes(len(turns), ok, len(again)) {
-			return again, true
+	if !c.T.offline && (err != nil || c.Unread || c.KidUnread) {
+		if again, aerr := t.conversation(m); aerr == nil && !again.Partial && !again.Unread && !again.KidUnread {
+			c, err = again, nil
 		}
 	}
-	log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (read: %v, store: %v)",
-		m.Name, err, serr)
+	turns, ok := usageOfConv(c, err, m)
+	// Only a conversation known by its id: a search by directory can find another session's.
+	id := sids.Read(session.UUID(m.Dir, m.Name))
+	if c.Info != nil {
+		id = c.Info.ID
+	}
+	// An offline reading is the store's own, whole or failed.
+	gone := !c.T.offline && id != "" && (err != nil || c.Info == nil || c.Unread)
+	var serr error
+	if gone {
+		var st v2Conv
+		st, serr = storeConversation(id)
+		if serr == nil && !st.Partial {
+			// A store behind what was just read has less to record.
+			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 && len(stored) >= len(turns) {
+				return stored, true
+			}
+		}
+	}
+	if gone || !ok || c.Unread || c.KidUnread {
+		log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (daemon: %v, store: %v)",
+			m.Name, err, serr)
+	}
 	return turns, ok
-}
-
-// settleTakes reports that the store's whole reading of again turns replaces the first one. Fewer
-// turns than a reading that stands means the store is behind. A reading that failed is not counted
-// against it: the fold records nothing from one, and it can hold more turns than the whole
-// conversation (messages without their content are a turn each).
-func settleTakes(first int, firstOK bool, again int) bool {
-	return again > 0 && (!firstOK || again >= first)
 }
 
 // usageOfConv is the ledger's reading of what conversation returned.
