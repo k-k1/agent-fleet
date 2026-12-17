@@ -12,9 +12,11 @@ package sessionx
 // The archived mark itself is the durable note that the episode's bookings are to go. The sweep
 // books nothing for an archived session and cancels what one still holds: that covers an Agent
 // that stopped between the shelf write and the cancel, a cancellation that could neither be
-// recorded nor sent, the stopped-TTL sweep (which shelves from the list path and does not cancel
-// inline), and sessions archived before archiving cancelled anything. The one shelf it leaves
-// alone is a recreate's, until the successor has launched (markShelvedProvisionally).
+// recorded nor sent, and sessions archived before archiving cancelled anything. The one shelf it
+// leaves alone is a recreate's, until the successor has launched (markShelvedProvisionally).
+//
+// The stopped-TTL archive is nobody's decision about this session, so it is the one that gives way:
+// it waits until the booking is gone (archiveExpiredStopped).
 //
 // Restoring books nothing: a window episode is gone, and the next limit opens a new one. A spend
 // episode stays (it never books, and it is what shows the stopped row as at its spend limit).
@@ -126,6 +128,53 @@ func cancelArchivedResume(name string) {
 	}
 	mu.Unlock()
 	finishRateLimitCancels(ids)
+}
+
+// archiveExpiredStopped is the stopped-TTL archive of a session, judged on its meta as it is now:
+// it shelves nothing that is locked, archived already, or still waiting on a booked usage-limit
+// resume. The Control Plane lists the sessions to deliver that resume, and a session shelved by
+// that very list is gone from the answer: the fire would be recorded as missing its target. The
+// stop time is left as it is, so the first list after the booking is gone archives the session.
+//
+// The episode lock makes the check and the shelf write one step for the sweep, which books under
+// it. A sweep can hold the lock across a Control Plane call, and the list must not wait for that:
+// a lock that is taken leaves the session listed, and the next list tries again.
+func archiveExpiredStopped(name string, now time.Time) (session.Meta, bool) {
+	mu := rateLimitEpisodeLock(name)
+	if !mu.TryLock() {
+		m, _ := session.ReadMeta(name)
+		return m, false
+	}
+	defer mu.Unlock()
+	return UpdateSessionMeta(name, func(cur *session.Meta) bool {
+		if cur.Locked || cur.Archived || awaitsBookedResume(*cur, now) {
+			return false
+		}
+		markArchived(cur)
+		return true
+	})
+}
+
+// awaitsBookedResume reports whether a stopped session's episode names a resume that may still
+// fire. The instant alone does not end it: the Control Plane fires a booking late after its own
+// downtime, and the list that fire makes can reach the Agent before the first sweep does. The sweep
+// asks the Control Plane and takes a booking that is over off the episode, which is what ends the
+// wait. An episode the sweep does not settle on a stopped session (a spend limit that followed a
+// booked window limit, a kind or driver it no longer watches) is ended by the clock instead, or
+// it would keep the session listed for good.
+func awaitsBookedResume(m session.Meta, now time.Time) bool {
+	st, has := RateLimitStates.Read(m.Name)
+	if !has || st.ScheduleID == "" {
+		return false
+	}
+	if isRetired(m) || m.MovedTo != "" {
+		return false // it takes no resume: a fire would be refused
+	}
+	if !st.Spend && rateLimitWatched(m) {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339, st.ResumeAt)
+	return err == nil && !now.After(at.Add(rateLimitCleanupGrace))
 }
 
 // cancelShelvedBookings is cancelArchivedResume for a caller that answers within a budget (the

@@ -240,17 +240,11 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			// worse than a worktree left standing.
 			// The cleanup survey (session_cleanup.go) proposes those, with a person deciding.
 			// The lock is judged again on the meta as it is now: one set since ListMetas above
-			// exempts the row just the same.
-			cur, wrote := UpdateSessionMeta(name, func(cur *session.Meta) bool {
-				if cur.Locked || cur.Archived {
-					return false
-				}
-				markArchived(cur)
-				return true
-			})
+			// exempts the row just the same. So does a usage-limit resume still booked for it: the
+			// list that finds the TTL up can be the Control Plane's own, made to deliver it.
+			cur, wrote := archiveExpiredStopped(name, now)
 			if wrote {
-				// This path does not go through ArchiveSession: a usage-limit booking it leaves is
-				// cancelled by the sweep (rate_limit_archive.go).
+				// This path does not go through ArchiveSession.
 				forgetSessionCaches(name)
 				finalizeSessionUsage(cur) // fold into the usage ledger at the same moment as before (docs/log/46 §3-b)
 				continue
@@ -258,7 +252,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			if cur.Name == "" || cur.Archived {
 				continue // deleted or archived since ListMetas above
 			}
-			sessions = append(sessions, wireSession(cur, false)) // locked meanwhile: stays listed
+			sessions = append(sessions, wireSession(cur, false)) // locked meanwhile, or a resume is booked: stays listed
 			continue
 		}
 		sessions = append(sessions, wireSession(m, false))

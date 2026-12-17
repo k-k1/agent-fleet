@@ -1,8 +1,10 @@
 package sessionx
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,9 +109,8 @@ func TestArchiveKeepsAFailedCancelForTheSweep(t *testing.T) {
 	}
 }
 
-// A session that is archived while its episode still holds a booking (the stopped-TTL sweep, an
-// archive from before archiving cancelled, an Agent that stopped mid-archive) has it cancelled by
-// the next sweep.
+// A session that is archived while its episode still holds a booking (an archive from before
+// archiving cancelled, an Agent that stopped mid-archive) has it cancelled by the next sweep.
 func TestSweepCancelsTheBookingOfAnArchivedSession(t *testing.T) {
 	f, m, now := archiveRLEnv(t, "rlarc3")
 	m.Archived, m.ArchivedAt = true, now.UTC().Format(time.RFC3339)
@@ -603,5 +604,140 @@ func TestFailedShelfWriteKeepsTheHoldersMark(t *testing.T) {
 	rateLimitTick(now.Add(time.Minute))
 	if len(f.deleted) != 0 {
 		t.Fatalf("deletes = %v while A launches", f.deleted)
+	}
+}
+
+// expireStopped puts m past a one-hour stopped TTL without anything having listed it since.
+func expireStopped(t *testing.T, m session.Meta) session.Meta {
+	t.Helper()
+	t.Setenv("AF_SESSION_STOPPED_TTL", "1h")
+	prev := deps.FinalizeSessionUsage
+	deps.FinalizeSessionUsage = func(session.Meta) {} // the usage ledger is not under test
+	t.Cleanup(func() { deps.FinalizeSessionUsage = prev })
+	m.StoppedAt = time.Now().Add(-48 * time.Hour).Format(time.RFC3339)
+	session.WriteMeta(m)
+	return m
+}
+
+// listed makes the request the Control Plane's scheduler makes before it delivers a resume, and
+// reports whether the answer has the session.
+func listed(t *testing.T, name string) bool {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	HandleListSessions(rec, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body)
+	}
+	var list struct {
+		Sessions []session.Session `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(list.Sessions, func(s session.Session) bool { return s.Name == name })
+}
+
+// The list that finds the stopped TTL up can be the one the scheduler makes to deliver the resume.
+// A session whose booking may still fire is in that answer and stays off the shelf; any other is
+// archived by it.
+func TestStoppedTTLArchiveWaitsForTheBookedResume(t *testing.T) {
+	at := func(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339) }
+	for _, tc := range []struct {
+		name string
+		st   *rateLimitState // nil = no episode
+		edit func(*session.Meta)
+		keep bool
+	}{
+		{name: "no episode"},
+		{name: "episode without a booking", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour)}},
+		{name: "unlanded resume", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-time.Hour), Unlanded: at(-time.Hour)}},
+		{name: "booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"}, keep: true},
+		{name: "booking firing now", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(-time.Minute), ScheduleID: "sch_live"}, keep: true},
+		{name: "booking fired late", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live"}, keep: true},
+		{name: "spend limit, its window booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live", Spend: true}, keep: true},
+		{name: "spend limit, its window booking past", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live", Spend: true}},
+		{name: "kind no longer watched, booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.Kind = session.KindCodex }, keep: true},
+		{name: "kind no longer watched, booking past", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.Kind = session.KindCodex }},
+		{name: "retired", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.RetiredAt = at(-time.Hour) }},
+		{name: "moved away", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.MovedTo = "elsewhere" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, _ := archiveRLEnv(t, "rlttl1")
+			if tc.edit != nil {
+				tc.edit(&m)
+			}
+			m = expireStopped(t, m)
+			RateLimitStates.Remove(m.Name)
+			if tc.st != nil {
+				if err := RateLimitStates.Write(m.Name, *tc.st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := listed(t, m.Name); got != tc.keep {
+				t.Errorf("in the list that crossed the TTL = %v, want %v", got, tc.keep)
+			}
+			cur, _ := session.ReadMeta(m.Name)
+			if cur.Archived == tc.keep {
+				t.Errorf("archived = %v, want %v", cur.Archived, !tc.keep)
+			}
+			if tc.keep && cur.StoppedAt != m.StoppedAt {
+				t.Errorf("the stop time moved from %s to %s: the TTL would start over", m.StoppedAt, cur.StoppedAt)
+			}
+			if len(f.deleted) != 0 {
+				t.Errorf("the list deleted %v", f.deleted)
+			}
+		})
+	}
+}
+
+// Once the sweep has taken the spent booking off the episode, the next list archives the session
+// on the TTL that has been up all along.
+func TestStoppedTTLArchivesOnceTheBookingIsGone(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlttl2")
+	expireStopped(t, m)
+	if !listed(t, m.Name) {
+		t.Fatal("archived while its resume was booked")
+	}
+	f.outcome = outcomeSkipped
+	rateLimitTick(now.Add(time.Hour + rateLimitCleanupGrace + time.Minute))
+	assertDeleted(t, f, "sch_live", "sch_old")
+	if listed(t, m.Name) {
+		t.Error("still listed after the booking was gone")
+	}
+	if cur, _ := session.ReadMeta(m.Name); !cur.Archived {
+		t.Error("not archived after the booking was gone")
+	}
+}
+
+// While a sweep step holds the episode (it may be booking right now, waiting on the Control
+// Plane), the list neither waits for it nor archives the session.
+func TestStoppedTTLArchiveYieldsToASweepStep(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlttl3")
+	expireStopped(t, m)
+	RateLimitStates.Remove(m.Name)
+	mu := rateLimitEpisodeLock(m.Name)
+	mu.Lock()
+	got := make(chan bool, 1)
+	go func() { _, wrote := archiveExpiredStopped(m.Name, time.Now()); got <- wrote }()
+	select {
+	case wrote := <-got:
+		if wrote {
+			t.Error("archived during a sweep step")
+		}
+	case <-time.After(5 * time.Second):
+		mu.Unlock()
+		t.Fatal("the archive waited for the sweep step")
+	}
+	inList := listed(t, m.Name)
+	mu.Unlock()
+	if !inList {
+		t.Error("left out of the list during a sweep step")
+	}
+	if listed(t, m.Name) {
+		t.Error("still listed after the sweep step ended")
 	}
 }
