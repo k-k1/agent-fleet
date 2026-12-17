@@ -242,7 +242,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			// The lock is judged again on the meta as it is now: one set since ListMetas above
 			// exempts the row just the same. So does a usage-limit resume still booked for it: the
 			// list that finds the TTL up can be the Control Plane's own, made to deliver it.
-			cur, wrote := archiveExpiredStopped(name, now)
+			cur, wrote := archiveExpiredStopped(name, m.StoppedAt, now)
 			if wrote {
 				// This path does not go through ArchiveSession.
 				forgetSessionCaches(name)
@@ -252,7 +252,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			if cur.Name == "" || cur.Archived {
 				continue // deleted or archived since ListMetas above
 			}
-			sessions = append(sessions, wireSession(cur, false)) // locked meanwhile, or a resume is booked: stays listed
+			sessions = append(sessions, wireSession(cur, false)) // locked or started meanwhile, or a resume is booked: stays listed
 			continue
 		}
 		sessions = append(sessions, wireSession(m, false))

@@ -72,7 +72,7 @@ A session left stopped for 7 days automatically moves to the archive. **It is ar
 - Change the retention period under **⚙ Settings → "Sessions" → "Archive stopped sessions after"** (or set to **Off**).
 - Shortening the period archives any stopped sessions already past the new threshold on the next list refresh.
 - Sessions [locked against deletion](cleanup.md#lock-something-against-deletion) remain in the active list.
-- A session waiting for an automatic resume after a usage limit also remains in the active list until that resume has run or been cancelled.
+- A session waiting for an automatic resume after a usage limit also remains in the active list until that resume has run or been cancelled (at most 24 hours past its scheduled time). If it is still stopped after that, it moves to the archive as usual.
 
 ## Troubleshooting
 

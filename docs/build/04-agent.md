@@ -64,8 +64,8 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     else `AF_SESSION_STOPPED_TTL`, else 7 days (`session.StoppedTTL`).
   - Locked sessions are exempt.
   - A session whose usage-limit resume is still booked waits (`archiveExpiredStopped`): the list
-    that finds the TTL up may be the Control Plane's, made to deliver that resume. The first list
-    after the booking is gone archives it.
+    that finds the TTL up may be the Control Plane's, made to deliver that resume. Once the
+    booking is gone, or 24 hours past its instant, the next list archives a session still stopped.
   - The sweep runs inside the list handler; there is no timer.
 - **A session can carry a spend budget** (`Meta.SpendCapUSD`, #1054). The report reconciler's tick
   prices each live capped session's transcript (`usage_spend.go`, cached 10 s), arms

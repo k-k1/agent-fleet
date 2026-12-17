@@ -297,7 +297,9 @@ about to resume: the fire was recorded against a missing or archived target and 
 - **The archive waits, the booking is not cancelled.** An explicit archive cancels the resume, because
   a person put the session away. The TTL is nobody's decision about this session, so it gives way.
 - **The wait ends with the booking.** The usage-limit sweep takes a booking that has run, was cancelled
-  or is over off the episode, and the next list archives the session. The stop time does not move, so
-  the TTL does not start over. An episode that sweep does not settle on a stopped session (a spend limit,
-  a kind or driver no longer watched) holds the archive only until 30 minutes past the booked instant.
+  or is over off the episode, and the next list archives the session if it is still stopped. The stop
+  time does not move, so the TTL does not start over.
+- **The wait is bounded at 24 hours past the booked instant.** Some bookings are never settled by the
+  sweep (an unfinished move, a spend limit, a kind or driver no longer watched, a Control Plane that
+  cannot be asked). A day leaves room for the Control Plane to fire late after its own downtime.
 - Decision 4 (a locked row is exempt) is unchanged.

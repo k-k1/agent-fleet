@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -130,16 +131,26 @@ func cancelArchivedResume(name string) {
 	finishRateLimitCancels(ids)
 }
 
+// bookedResumeWait bounds how long past its instant a booking still holds the stopped-TTL archive
+// back. The sweep normally takes a booking that is over off the episode within minutes, and that is
+// what ends the wait. The bound is for a booking no sweep settles (a move that never finished, a
+// spend limit that followed a booked window limit, a kind or driver no longer watched, a Control
+// Plane that cannot be asked), which would otherwise keep the session listed for good. It is a day
+// because the Control Plane fires a booking late after its own downtime, and the list that fire
+// makes can reach the Agent before the first sweep does.
+const bookedResumeWait = 24 * time.Hour
+
 // archiveExpiredStopped is the stopped-TTL archive of a session, judged on its meta as it is now:
-// it shelves nothing that is locked, archived already, or still waiting on a booked usage-limit
-// resume. The Control Plane lists the sessions to deliver that resume, and a session shelved by
-// that very list is gone from the answer: the fire would be recorded as missing its target. The
-// stop time is left as it is, so the first list after the booking is gone archives the session.
+// it shelves nothing that is locked, archived already, started since the list read stoppedAt, or
+// still waiting on a booked usage-limit resume. The Control Plane lists the sessions to deliver
+// that resume, and a session shelved by that very list is gone from the answer: the fire would be
+// recorded as missing its target. The stop time is left as it is, so once the booking is gone the
+// next list archives a session that is still stopped.
 //
 // The episode lock makes the check and the shelf write one step for the sweep, which books under
 // it. A sweep can hold the lock across a Control Plane call, and the list must not wait for that:
 // a lock that is taken leaves the session listed, and the next list tries again.
-func archiveExpiredStopped(name string, now time.Time) (session.Meta, bool) {
+func archiveExpiredStopped(name, stoppedAt string, now time.Time) (session.Meta, bool) {
 	mu := rateLimitEpisodeLock(name)
 	if !mu.TryLock() {
 		m, _ := session.ReadMeta(name)
@@ -147,7 +158,7 @@ func archiveExpiredStopped(name string, now time.Time) (session.Meta, bool) {
 	}
 	defer mu.Unlock()
 	return UpdateSessionMeta(name, func(cur *session.Meta) bool {
-		if cur.Locked || cur.Archived || awaitsBookedResume(*cur, now) {
+		if cur.Locked || cur.Archived || cur.StoppedAt != stoppedAt || awaitsBookedResume(*cur, now) {
 			return false
 		}
 		markArchived(cur)
@@ -156,25 +167,21 @@ func archiveExpiredStopped(name string, now time.Time) (session.Meta, bool) {
 }
 
 // awaitsBookedResume reports whether a stopped session's episode names a resume that may still
-// fire. The instant alone does not end it: the Control Plane fires a booking late after its own
-// downtime, and the list that fire makes can reach the Agent before the first sweep does. The sweep
-// asks the Control Plane and takes a booking that is over off the episode, which is what ends the
-// wait. An episode the sweep does not settle on a stopped session (a spend limit that followed a
-// booked window limit, a kind or driver it no longer watches) is ended by the clock instead, or
-// it would keep the session listed for good.
+// fire. An episode that is there but cannot be read counts as one: the read may work on the next
+// list, while a resume lost to the shelf does not come back. A damaged one holds no booking.
 func awaitsBookedResume(m session.Meta, now time.Time) bool {
-	st, has := RateLimitStates.Read(m.Name)
-	if !has || st.ScheduleID == "" {
-		return false
-	}
 	if isRetired(m) || m.MovedTo != "" {
 		return false // it takes no resume: a fire would be refused
 	}
-	if !st.Spend && rateLimitWatched(m) {
-		return true
+	st, has, err := RateLimitStates.Load(m.Name)
+	if err != nil {
+		return !errors.Is(err, fstore.ErrDamaged)
+	}
+	if !has || st.ScheduleID == "" {
+		return false
 	}
 	at, err := time.Parse(time.RFC3339, st.ResumeAt)
-	return err == nil && !now.After(at.Add(rateLimitCleanupGrace))
+	return err == nil && !now.After(at.Add(bookedResumeWait))
 }
 
 // cancelShelvedBookings is cancelArchivedResume for a caller that answers within a budget (the

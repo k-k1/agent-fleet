@@ -654,12 +654,14 @@ func TestStoppedTTLArchiveWaitsForTheBookedResume(t *testing.T) {
 		{name: "booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"}, keep: true},
 		{name: "booking firing now", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(-time.Minute), ScheduleID: "sch_live"}, keep: true},
 		{name: "booking fired late", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live"}, keep: true},
-		{name: "spend limit, its window booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live", Spend: true}, keep: true},
-		{name: "spend limit, its window booking past", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live", Spend: true}},
-		{name: "kind no longer watched, booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
+		{name: "booking no sweep settled for a day", st: &rateLimitState{At: at(-30 * time.Hour), ResumeAt: at(-25 * time.Hour), ScheduleID: "sch_live"}},
+		{name: "spend limit, its window booking fired late", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live", Spend: true}, keep: true},
+		{name: "kind no longer watched, booking fired late", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live"},
 			edit: func(m *session.Meta) { m.Kind = session.KindCodex }, keep: true},
-		{name: "kind no longer watched, booking past", st: &rateLimitState{At: at(-9 * time.Hour), ResumeAt: at(-5 * time.Hour), ScheduleID: "sch_live"},
-			edit: func(m *session.Meta) { m.Kind = session.KindCodex }},
+		{name: "unfinished move, booking ahead", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.Moving = "elsewhere" }, keep: true},
+		{name: "unfinished move, booking past the bound", st: &rateLimitState{At: at(-30 * time.Hour), ResumeAt: at(-25 * time.Hour), ScheduleID: "sch_live"},
+			edit: func(m *session.Meta) { m.Moving = "elsewhere" }},
 		{name: "retired", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
 			edit: func(m *session.Meta) { m.RetiredAt = at(-time.Hour) }},
 		{name: "moved away", st: &rateLimitState{At: at(-time.Hour), ResumeAt: at(time.Hour), ScheduleID: "sch_live"},
@@ -717,12 +719,12 @@ func TestStoppedTTLArchivesOnceTheBookingIsGone(t *testing.T) {
 // Plane), the list neither waits for it nor archives the session.
 func TestStoppedTTLArchiveYieldsToASweepStep(t *testing.T) {
 	_, m, _ := archiveRLEnv(t, "rlttl3")
-	expireStopped(t, m)
+	m = expireStopped(t, m)
 	RateLimitStates.Remove(m.Name)
 	mu := rateLimitEpisodeLock(m.Name)
 	mu.Lock()
 	got := make(chan bool, 1)
-	go func() { _, wrote := archiveExpiredStopped(m.Name, time.Now()); got <- wrote }()
+	go func() { _, wrote := archiveExpiredStopped(m.Name, m.StoppedAt, time.Now()); got <- wrote }()
 	select {
 	case wrote := <-got:
 		if wrote {
@@ -739,5 +741,60 @@ func TestStoppedTTLArchiveYieldsToASweepStep(t *testing.T) {
 	}
 	if listed(t, m.Name) {
 		t.Error("still listed after the sweep step ended")
+	}
+}
+
+// A Control Plane that never says how the booking ended does not keep the session listed for good.
+func TestStoppedTTLArchivesWhenTheOutcomeCannotBeRead(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlttl4")
+	expireStopped(t, m)
+	f.outcome = outcomeUnread
+	rateLimitTick(now.Add(5 * time.Hour))
+	st, has := RateLimitStates.Read(m.Name)
+	if !has || st.ScheduleID != "sch_live" {
+		t.Fatalf("episode = %+v (%v), want the booking kept while its outcome is unread", st, has)
+	}
+	cur, _ := session.ReadMeta(m.Name)
+	resume := now.Add(time.Hour) // archiveRLEnv's ResumeAt
+	if !awaitsBookedResume(cur, resume.Add(bookedResumeWait-time.Minute)) {
+		t.Error("the wait ended before its bound")
+	}
+	if _, wrote := archiveExpiredStopped(m.Name, cur.StoppedAt, resume.Add(bookedResumeWait+time.Minute)); !wrote {
+		t.Error("still held back past the bound")
+	}
+}
+
+// An episode file that cannot be read right now may name a booking, so this list leaves the
+// session alone; a damaged one names none.
+func TestStoppedTTLArchiveWaitsForAReadableEpisode(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlttl5")
+	expireStopped(t, m)
+	path := RateLimitStates.Path(m.Name)
+	RateLimitStates.Remove(m.Name)
+	if err := os.Mkdir(path, 0o700); err != nil { // reading a directory fails for any uid
+		t.Fatal(err)
+	}
+	if !listed(t, m.Name) {
+		t.Error("archived while its episode could not be read")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if listed(t, m.Name) {
+		t.Error("a damaged episode kept the session listed")
+	}
+}
+
+// A session started after the list read its stop time is not archived on that old stop.
+func TestStoppedTTLArchiveSparesASessionStartedMeanwhile(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlttl6")
+	m = expireStopped(t, m)
+	RateLimitStates.Remove(m.Name)
+	UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.StoppedAt = ""; return true })
+	if cur, wrote := archiveExpiredStopped(m.Name, m.StoppedAt, time.Now()); wrote || cur.Archived {
+		t.Error("archived a session that was started meanwhile")
 	}
 }
