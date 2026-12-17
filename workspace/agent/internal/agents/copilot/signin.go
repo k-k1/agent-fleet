@@ -18,11 +18,14 @@ var _ agents.SubmitGate = agentImpl{}
 const (
 	// The status line with no credential at all, and the last sentence of the one a rejected
 	// token gets ("Authentication token found but could not be validated.").
-	signedOutLine   = "Please use /login to sign in to use Copilot"
-	rejectedLine    = "Authentication token found but could not be validated."
-	rejectedAdvice  = "Use /login to re-authenticate."
-	loadFailedRow   = " ✗ Failed to load models: Error:"
-	listFailedRow   = " ! Error loading model list"
+	signedOutLine  = "Please use /login to sign in to use Copilot"
+	rejectedLine   = "Authentication token found but could not be validated."
+	rejectedAdvice = "Use /login to re-authenticate."
+	loadFailedRow  = " ✗ Failed to load models: Error:"
+	listFailedRow  = " ! Error loading model list"
+	// A submitted prompt as the conversation shows it. "● " rows are not used for this: copilot
+	// also draws its own notices with them, at any time.
+	turnRow         = " ❯ "
 	composerPrompt  = "❯"
 	minComposerRule = 20
 )
@@ -76,10 +79,15 @@ func statusSlot(above []string) string {
 	return strings.Join(strings.Fields(strings.Join(above[i+1:end], " ")), " ")
 }
 
-func hasRow(rows []string, prefix string) bool {
-	for _, r := range rows {
-		if strings.HasPrefix(r, prefix) {
+// standingRow reports a row starting with prefix that no turn has followed. A failure that a
+// turn came after has been recovered from (/login), and only scrolls further up.
+func standingRow(above []string, prefix string) bool {
+	for i := len(above) - 1; i >= 0; i-- {
+		if strings.HasPrefix(above[i], prefix) {
 			return true
+		}
+		if strings.HasPrefix(above[i], turnRow) {
+			return false
 		}
 	}
 	return false
@@ -99,16 +107,17 @@ func (agentImpl) SignedOut(pane string) bool {
 
 // PromptStuck is agents.SubmitGate: with a token that resolves but no model list, the submit
 // fails and the prompt stays in the composer. The error row alone is not enough, since a reply
-// can quote it in the same column; a held draft under it is.
+// can quote it in the same column; a held draft under it is. (A latest reply quoting it word for
+// word, with a draft typed under it, still reads as stuck.)
 func (agentImpl) PromptStuck(pane string) bool {
 	above, draft, ok := composerBox(pane)
-	return ok && draft != "" && hasRow(above, loadFailedRow)
+	return ok && draft != "" && standingRow(above, loadFailedRow)
 }
 
 // SubmitDoubtful is agents.SubmitGate: the model list failed at start, or a submit already has.
 func (agentImpl) SubmitDoubtful(pane string) bool {
 	above, _, ok := composerBox(pane)
-	return ok && (hasRow(above, listFailedRow) || hasRow(above, loadFailedRow))
+	return ok && (standingRow(above, listFailedRow) || standingRow(above, loadFailedRow))
 }
 
 // ComposerDraft is agents.SubmitGate.

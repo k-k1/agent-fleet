@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,15 +155,26 @@ func TestSubmitGateStopsWhenTheComposerEmpties(t *testing.T) {
 
 // Server-side injections (chat replies, notices) get the same refusal, before and after the keys.
 func TestSubmitGateOnInjection(t *testing.T) {
-	for _, c := range []struct{ name, before, after, typed string }{
-		{"injsignedout", "signed-out", "signed-out", "SENTINEL"},
-		{"injstays", "list-failed", "load-failed", "reply OK"},
+	for _, c := range []struct {
+		name, before, after, typed string
+		origin                     agents.Origin
+	}{
+		{name: "injsignedout", before: "signed-out", after: "signed-out", typed: "SENTINEL"},
+		{name: "injstays", before: "list-failed", after: "load-failed", typed: "reply OK"},
+		// A notice whose typing fails after the text went out counts as sent; a refused one must not.
+		{name: "notesignedout", before: "signed-out", after: "signed-out", typed: "SENTINEL",
+			origin: agents.Origin{Kind: agents.OriginNotice}},
+		{name: "notestays", before: "list-failed", after: "load-failed", typed: "reply OK",
+			origin: agents.Origin{Kind: agents.OriginNotice}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newGatePane(t, c.name, c.before, c.after)
-			err := injectSessionPrompt(p.name, "reply OK", agents.Origin{})
+			err := injectSessionPrompt(p.name, "reply OK", c.origin)
 			if !isGateRefusal(err) {
 				t.Fatalf("inject = %v, want the sign-in refusal", err)
+			}
+			if !errors.Is(err, errPromptNotTyped) || errors.Is(err, errInjectTyped) {
+				t.Errorf("inject = %v, want it reported as not submitted", err)
 			}
 			if !strings.Contains(injectFailureReason(err), "not signed in") &&
 				!strings.Contains(injectFailureReason(err), "サインイン") {
@@ -176,13 +188,26 @@ func TestSubmitGateOnInjection(t *testing.T) {
 }
 
 func TestSubmitGateOnInitialPrompt(t *testing.T) {
-	p := newGatePane(t, "gateinitial", "signed-out", "signed-out")
-	deliverInitialPrompt(p.name, "reply OK")
-	m, ok := session.ReadMeta(p.name)
-	if !ok || m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != "copilot_sign_in" {
-		t.Errorf("initial prompt = %q / %q, want failed / copilot_sign_in", m.InitialPromptState, m.InitialPromptReason)
+	for _, c := range []struct{ name, before, after, typed string }{
+		{"gateinitial", "signed-out", "signed-out", "SENTINEL"},
+		{"gateinitstays", "list-failed", "load-failed", "reply OK"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newGatePane(t, c.name, c.before, c.after)
+			deliverInitialPrompt(p.name, "reply OK")
+			m, ok := session.ReadMeta(p.name)
+			if !ok || m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != "copilot_sign_in" {
+				t.Errorf("initial prompt = %q / %q, want failed / copilot_sign_in", m.InitialPromptState, m.InitialPromptReason)
+			}
+			if got := p.read(); got != c.typed {
+				t.Errorf("the pane read %q, want %q", got, c.typed)
+			}
+		})
 	}
-	if got := p.read(); got != "SENTINEL" {
-		t.Errorf("the refused initial prompt typed %q", got)
-	}
+}
+
+// A slash command starts no turn: on a doubtful screen it is typed and not watched.
+func TestSubmitGateDoesNotWatchSlashCommands(t *testing.T) {
+	p := newGatePane(t, "gateslash", "list-failed", "load-failed")
+	p.want(p.input("/login"), http.StatusOK, "/login")
 }

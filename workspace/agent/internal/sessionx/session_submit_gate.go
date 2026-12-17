@@ -16,8 +16,10 @@ import (
 
 var (
 	// submitCheckWindow is how long a doubtful submit may keep its text in the composer before
-	// it counts as not submitted. Variables so tests can shorten them.
-	submitCheckWindow = 3 * time.Second
+	// it counts as not submitted. The terminal lock is held meanwhile, so with the submit delay
+	// it has to stay under sendLockWait, or a second send is refused as if a stop were running.
+	// Variables so tests can shorten them.
+	submitCheckWindow = 2 * time.Second
 	submitCheckEvery  = 200 * time.Millisecond
 )
 
@@ -53,10 +55,12 @@ func lookBeforeSubmit(g agents.SubmitGate, pane, text string) (doubtful bool, er
 	if !ok {
 		return false, nil
 	}
-	if g.PromptStuck(s) || (g.SignedOut(s) && !slashCmdRe.MatchString(strings.TrimSpace(text))) {
+	// A slash command is copilot's own and starts no turn: nothing to check after it.
+	slash := slashCmdRe.MatchString(strings.TrimSpace(text))
+	if g.PromptStuck(s) || (g.SignedOut(s) && !slash) {
 		return false, gateRefusal(g)
 	}
-	return g.SubmitDoubtful(s), nil
+	return !slash && g.SubmitDoubtful(s), nil
 }
 
 // submitFailed reports that a doubtful submit stayed in the composer. It answers false as soon as

@@ -59,7 +59,7 @@ func TestSignInIgnoresLookalikes(t *testing.T) {
 	healthy := signinFrame(t, "healthy-quoting")
 	draftAndQuote := strings.Replace(healthy, "\n❯", "\n❯ my own draft", 1)
 	if a.PromptStuck(draftAndQuote) {
-		t.Error("PromptStuck on a draft under a reply that merely quotes the failure")
+		t.Error("PromptStuck on a draft under a reply that only resembles the failure")
 	}
 	failed := signinFrame(t, "load-failed")
 	empty := strings.Replace(failed, "❯ reply OK", "❯", 1)
@@ -68,6 +68,22 @@ func TestSignInIgnoresLookalikes(t *testing.T) {
 	}
 	if !a.SubmitDoubtful(empty) {
 		t.Error("SubmitDoubtful = false after a failed load: the next submit goes unchecked")
+	}
+	// Recovered in the pane: a turn came after the failure rows, which are still on screen.
+	recovered := strings.Replace(failed, "\n /home/dev/work", "\n ❯ hello\n\n hi\n\n /home/dev/work", 1)
+	if recovered == failed {
+		t.Fatal("the frame has no directory row to put a turn over")
+	}
+	if a.PromptStuck(recovered) || a.SubmitDoubtful(recovered) {
+		t.Error("a failure that a turn followed still counts")
+	}
+	listed := signinFrame(t, "list-failed")
+	if a.SubmitDoubtful(strings.Replace(listed, "\n /home/dev/work", "\n ❯ hello\n\n hi\n\n /home/dev/work", 1)) {
+		t.Error("SubmitDoubtful on a model-list warning that a turn followed")
+	}
+	// copilot's own notices use "● " and can follow a failure at any time.
+	if !a.PromptStuck(strings.Replace(failed, "\n /home/dev/work", "\n ● Environment loaded\n\n /home/dev/work", 1)) {
+		t.Error("a notice after the failure hid it")
 	}
 	// A reply quoting the message right over some other status line: only column 0 is the status.
 	above := "  " + signedOutLine + "\nAnother status line\n /home/dev/work\n"

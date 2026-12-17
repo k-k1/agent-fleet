@@ -1108,6 +1108,9 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 		return enterErr(err, out)
 	}
 	if doubtful && submitFailed(gate, pane) {
+		if mine != nil {
+			forgetSubmitted(name, *mine)
+		}
 		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
 	}
 	return nil
