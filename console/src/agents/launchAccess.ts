@@ -192,6 +192,22 @@ export function routelessCreateOk(kind: string, live: LiveKinds | null, saved: R
 }
 
 /**
+ * runCreateOk is routelessCreateOk for a run that may carry a route of its own (a memo queue's or a
+ * note's): a carried one is judged by the policy, and a used-up one still counts, since it returns.
+ */
+export function runCreateOk(
+  kind: string,
+  live: LiveKinds | null,
+  carried: string | undefined,
+  saved: RouteSel | undefined,
+  restricted: boolean,
+): boolean {
+  if (!carried) return routelessCreateOk(kind, live, saved, restricted);
+  const k = live?.get(kind);
+  return !!k && (!restricted || allowedOf(k).includes(carried) || exhaustedRoutes(k).some((p) => p.route === carried));
+}
+
+/**
  * usedUpRunKinds: the used-up kinds such a caller has to explain. With no restriction that is
  * usedUpKinds. Under one, a run is on the route it carries or the saved default, so a kind is named
  * when that route is the used-up one: the reset brings it back, and only then.

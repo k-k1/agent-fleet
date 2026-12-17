@@ -30,6 +30,7 @@ const opened: string[] = [];
 vi.mock("./open.ts", () => ({ openSessionByName: (n: string) => opened.push(n) }));
 
 const { MoveSessionModal } = await import("./MoveSessionModal.tsx");
+const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
 const { useSessionsStore } = await import("./store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
@@ -147,6 +148,32 @@ describe("MoveSessionModal: before the move", () => {
       act(() => root?.unmount());
       root = createRoot(host);
     }
+  });
+
+  it("keeps a chosen target the route policy turns against, and will not move to it", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    const catalogue = (restricted: boolean) => ({
+      kinds: [
+        { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] },
+        { kind: "opencode", fixedRoutes: ["opencode-zen"] },
+      ],
+      access: { policyConfirmed: true, ...(restricted ? { restricted } : {}) },
+    });
+    routes["GET api/agents/kinds"] = catalogue(false);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render({ ...src, kind: "codex" }, false);
+    await click(document.querySelector('.seg-btn[data-kind="claude"]'));
+    routes["GET api/agents/kinds"] = catalogue(true);
+    await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+    await flush();
+    vi.useRealTimers();
+    expect(kindButtons()).toEqual(["opencode"]);
+    expect(document.querySelector(".seg-btn--active")).toBeNull();
+    expect(document.querySelector(".move-pick-gone")?.textContent).toContain("Claude Code");
+    await click(confirmBtn());
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    await click(document.querySelector('.seg-btn[data-kind="opencode"]'));
+    expect(document.querySelector(".move-pick-gone")).toBeNull();
   });
 
   it("offers no pick for a chosen-route-only kind while the connections are unread", async () => {

@@ -348,6 +348,29 @@ describe("attach an agent with a used-up provided route", () => {
     expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
   });
 
+  it("keeps a picked agent the route policy turns against, and will not start it", async () => {
+    await open();
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    for (const k of ["codex", "claude"]) await click(document.querySelector<HTMLButtonElement>(`[data-kind="${k}"]`)!);
+    await pickImage("flux");
+    const go = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].pop()!;
+    expect(go().disabled).toBe(false); // control: only the policy stands between the pick and Start
+    restricted = true;
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] }],
+      ["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"], usableRoutes: ["chatgpt-subscription"] }],
+    ]);
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+    expect(go().disabled).toBe(true);
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="codex"]')!);
+    expect(document.querySelector(".igen-pick-gone")).toBeNull();
+    expect(go().disabled).toBe(false);
+  });
+
   it("says nothing while every agent is offered", async () => {
     await open();
     expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();

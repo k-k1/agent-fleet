@@ -229,6 +229,23 @@ describe("a note with its own run recipe", () => {
     expect(options()).toContain("claude");
   });
 
+  it("judges a note being moved by the new category's route, not the old one's", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    servedCats = [queueCat, { ...queueCat, id: "c2", name: "routed", position: 1 }];
+    memoQueues = [
+      { categoryId: "c1", agentKind: "agy", enabled: true },
+      { categoryId: "c2", agentKind: "claude", route: "bedrock-deployment", enabled: true },
+    ];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).not.toContain("claude");
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "routed");
+    expect(options()).toContain("claude");
+  });
+
   it("offers no agent a run cannot start without naming a route", async () => {
     restricted = true;
     liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];

@@ -10,6 +10,7 @@ import {
   routelessAllowed,
   routelessCreateOk,
   routelessOk,
+  runCreateOk,
   unaffordableMin,
   usedUpKinds,
   usedUpRunKinds,
@@ -267,6 +268,19 @@ describe("routelessCreateOk", () => {
   it("offers nothing without a catalogue row", () => {
     expect(routelessCreateOk("claude", null, undefined, false)).toBe(false);
     expect(routelessCreateOk("codex", only, undefined, false)).toBe(false);
+  });
+});
+
+describe("runCreateOk", () => {
+  const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+  const row = live({ kind: "claude", routes: ["anthropic-api"], providedRoutes: [spent] });
+
+  it("judges a carried route by the policy, a used-up one included", () => {
+    expect(runCreateOk("claude", row, "anthropic-api", undefined, true)).toBe(true);
+    expect(runCreateOk("claude", row, "bedrock-deployment", undefined, true)).toBe(true);
+    expect(runCreateOk("claude", row, "bedrock", undefined, true)).toBe(false);
+    expect(runCreateOk("claude", row, "bedrock", undefined, false)).toBe(true);
+    expect(runCreateOk("codex", row, "openai-api", undefined, false)).toBe(false);
   });
 });
 

@@ -238,7 +238,7 @@ function MoveForm({
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
-  const { connected, pending: catalogPending, loggedIn, barred } = useMoveGate();
+  const { connected, pending: catalogPending, loggedIn, barred, listed } = useMoveGate();
   // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
   // default to, and could confirm, a kind the policy forbids.
   const offered = useMemo(
@@ -256,12 +256,15 @@ function MoveForm({
   // Usage arrives after the first paint and reorders the picks: until the user chooses, the
   // default follows the head of the list instead of the head the list had before it.
   const chosen = useRef(false);
+  // A choice of the user's the route policy has since turned against is kept, unconfirmable, rather
+  // than swapped for another agent under them: a move stops the source.
+  const heldPick = chosen.current && !!kind && listed(kind) && barred(kind);
   // The source's own kind is offered but never the default: a move to another kind is what the
   // dialog is named for, and a same-kind restart is a choice the user makes.
   useEffect(() => {
-    if (kind && picks.includes(kind) && (chosen.current || !fromLimit)) return;
+    if (heldPick || (kind && picks.includes(kind) && (chosen.current || !fromLimit))) return;
     setKind(picks.find((k) => k !== preview.kind) ?? picks[0] ?? "");
-  }, [picks, kind, fromLimit, preview.kind]);
+  }, [picks, kind, fromLimit, preview.kind, heldPick]);
   const [model, setModel] = useState("");
   const [promptNote, setPromptNote] = useState("");
   // null = untouched: follows the kind's default, including one that arrives with the kind catalog.
@@ -306,7 +309,7 @@ function MoveForm({
       className="move-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (kind && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver, promptNote);
+        if (kind && !heldPick && !busy && !preview.refusal) onMove(kind, a?.caps.model ? model : "", driver, promptNote);
       }}
     >
       <div className="ui-field-hint">{tr("move.intro", { kind: kindDisplayName(preview.kind) })}</div>
@@ -347,6 +350,11 @@ function MoveForm({
             );
           })}
         </div>
+        {heldPick && (
+          <div className="ui-field-hint ui-field-hint--warn move-pick-gone" role="alert">
+            {tr("move.pick_gone", { kind: kindDisplayName(kind) })}
+          </div>
+        )}
         {kind && kind === preview.kind && (
           <div className="ui-field-hint move-same-kind">
             {tr("move.same_kind_hint", { kind: kindDisplayName(kind) })}

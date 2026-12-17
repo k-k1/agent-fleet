@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -107,6 +105,11 @@ func (slowClaude) ResolveRoute(session.Meta, agents.TurnInfo) agents.ResolvedRou
 	return agents.ResolvedRoute{}
 }
 
+// A login to report without running the CLI's own status check.
+func (slowClaude) ConnectionStatus(agents.StatusInputs) map[string]any {
+	return map[string]any{"connected": true}
+}
+
 // A member allowed only the deployment's route keeps the harness once its budget is used up, with
 // the reset time and nothing to launch on.
 func TestKindCatalogKeepsAProvidedOnlyKindWhileUsedUp(t *testing.T) {
@@ -138,12 +141,6 @@ func TestKindCatalogKeepsAProvidedOnlyKindWhileUsedUp(t *testing.T) {
 		t.Errorf("access = %+v, want a route available", a)
 	}
 	// The row is kept to say why, and opens nothing else: no models, no login of a forbidden route.
-	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".claude"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".claude", ".credentials.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/agents/claude/models", nil)
 	req.SetPathValue("kind", session.KindClaude)
@@ -155,12 +152,25 @@ func TestKindCatalogKeepsAProvidedOnlyKindWhileUsedUp(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &menu); err != nil || len(menu.Models) != 0 || menu.Reason != "route_policy" {
 		t.Errorf("models = %s (%v)", rec.Body.String(), err)
 	}
-	rec = httptest.NewRecorder()
-	handleConnectionsGet(rec, httptest.NewRequest(http.MethodGet, "/connections", nil))
-	var conns map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &conns); err != nil || len(conns) == 0 || conns[session.KindClaude] != nil {
-		t.Errorf("connections = %s (%v)", rec.Body.String(), err)
-	}
+	t.Run("connections", func(t *testing.T) {
+		t.Cleanup(agentreg.SwapForTest(session.KindClaude, slowClaude{stubResolver{Agent: agentreg.Of(session.KindClaude)}}))
+		claudeEntry := func(allowed string) any {
+			useHidingPolicy(t, routepolicy.Policy{Revision: 2, Restricted: true, Allowed: []string{allowed}})
+			rec := httptest.NewRecorder()
+			handleConnectionsGet(rec, httptest.NewRequest(http.MethodGet, "/connections", nil))
+			var conns map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &conns); err != nil {
+				t.Fatalf("connections = %s (%v)", rec.Body.String(), err)
+			}
+			return conns[session.KindClaude]
+		}
+		if claudeEntry(routes.RouteAnthropicSubscription) == nil {
+			t.Fatal("control: no claude entry where its login is allowed")
+		}
+		if e := claudeEntry(routes.RouteBedrockDeployment); e != nil {
+			t.Errorf("claude entry = %v, want none", e)
+		}
+	})
 
 	// A probe that misses the budget would leave "unknown", which a caller may offer.
 	t.Run("probe over budget", func(t *testing.T) {

@@ -21,7 +21,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, routelessCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -131,7 +131,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const namedRoute = (k: string) => (queue?.route && k === (queue.agentKind || "claude") ? queue.route : undefined);
   const restricted = !!catalog.restricted;
   const allowed: string[] = scheduledKinds.filter(
-    (k) => kindOfferedForRuns(k, catalog.kinds) && (!!namedRoute(k) || routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted)),
+    (k) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted),
   );
   const kinds = allowed.includes(draft.agentKind) ? allowed : [draft.agentKind, ...allowed];
   // A new queue starts on an agent nobody chose. Once, on the first answer and only while the form

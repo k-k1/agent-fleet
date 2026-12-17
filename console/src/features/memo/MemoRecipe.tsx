@@ -4,7 +4,7 @@
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, routelessCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -59,13 +59,12 @@ interface FieldsProps {
   categoryAgent: string;
   /** The note is being moved out of every auto-run category: its own setting is dropped. */
   dropped?: boolean;
-  /** The route a run on that agent would carry (the Control Plane's memorecipe.Effective): the
-   *  category's for the category's agent, the note's own for the note's. */
-  routes?: Record<string, string>;
+  /** The route a run on that agent would carry (the Control Plane's memorecipe.Effective). */
+  routeFor?: (kind: string) => string | undefined;
 }
 
 /** The editor row: agent (default "category setting"), model and effort. */
-export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, routes = {} }: FieldsProps) {
+export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, routeFor = () => undefined }: FieldsProps) {
   const tr = useT();
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
@@ -75,13 +74,13 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
   const restricted = !!catalog.restricted;
   const allowed: string[] = scheduledKinds.filter(
-    (k) => kindOfferedForRuns(k, catalog.kinds) && (!!routes[k] || routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted)),
+    (k) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, routeFor(k), savedRoute(k), restricted),
   );
   const kinds = value.agentKind && !allowed.includes(value.agentKind) ? [value.agentKind, ...allowed] : allowed;
   // Nothing to say of an agent whose setting is being dropped anyway.
   const goneUsedUp = dropped
     ? []
-    : usedUpRunKinds(catalog.kinds, restricted, (k) => routes[k] ?? savedRoute(k)?.route).filter((u) => (scheduledKinds as string[]).includes(u.kind));
+    : usedUpRunKinds(catalog.kinds, restricted, (k) => routeFor(k) ?? savedRoute(k)?.route).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   return (
     <fieldset className="memo-edit-recipe">
       <legend>{tr("memo.recipe_label")}</legend>
