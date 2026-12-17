@@ -70,25 +70,26 @@ func recordedCalls(mark usageFoldMark) map[string]bool {
 
 func hasInput(t transcript.Turn) bool { return t.InTok+t.CacheRead+t.CacheCreate > 0 }
 
-// unnotedKeys is the keys of keyed rows whose calls are not recorded by id yet: an Agent that
-// recorded by position left them, and no reading has shown their calls since.
-func unnotedKeys(mark usageFoldMark) []string {
-	held := recordedCalls(mark)
-	var keys []string
-	for _, k := range mark.OrphanKeys {
-		if _, ok := held[usageRefKey(k)]; !ok {
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
-
-// readyByID reports that turns can be folded by id: the watermark holds ids already, or the reading
-// is whole enough to take one written by position over. A failed or shortened reading is not, and
-// is folded by position as ever.
+// readyByID reports that turns can be folded by id: the watermark holds ids already, or the
+// reading is the one a watermark written by position counted: at least as many turns, a call of
+// the newest recorded turn's second, and the call of every keyed row. A failed or shortened
+// reading, or one of another conversation, is not, and is folded by position as ever.
 func readyByID(mark usageFoldMark, turns []transcript.Turn, covered map[int]bool) bool {
 	if mark.Floors != nil {
 		return true
+	}
+	newest := mark.LastTS == ""
+	calls := map[string]bool{}
+	for _, t := range turns {
+		if isUsageCall(t) {
+			calls[t.AnchorID] = true
+			newest = newest || t.TS == mark.LastTS
+		}
+	}
+	for _, k := range mark.OrphanKeys {
+		if !calls[k] {
+			return false
+		}
 	}
 	n := 0
 	for _, r := range foldCoveredTurnRows(turns, true, covered) {
@@ -96,12 +97,12 @@ func readyByID(mark usageFoldMark, turns []transcript.Turn, covered map[int]bool
 			n++
 		}
 	}
-	return n >= mark.Groups
+	return newest && n >= mark.Groups
 }
 
 // foldByIDUsage is the rest of foldSessionUsageWithTurns for such a conversation. turns have been
 // through withCallIDs, mark through the renumberings, rows is turns folded as they stand, and
-// covered is the calls a keyed row of unnotedKeys recorded.
+// covered is the calls a keyed row recorded (only while the watermark is being taken over).
 func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns []transcript.Turn, covered map[int]bool, rows []usageTurnRow, includeTrailing bool) (int, error) {
 	replayed := len(mark.Pending)
 	if replayed > 0 {

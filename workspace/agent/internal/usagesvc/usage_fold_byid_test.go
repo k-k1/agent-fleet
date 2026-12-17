@@ -411,6 +411,55 @@ func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
 	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), x, byIDUser}, 5)
 }
 
+// A watermark of keyed rows only (no numbered turn) is not taken over from a failed read either:
+// the next whole reading is, and the row's other call is known to be part of it.
+func TestFoldTakeoverOfKeyedRowsAfterAFailedRead(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc39")
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_s2"}},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	whole := []transcript.Turn{byIDTask, costOnlyID("msg_s1", 1, true, "2026-10-04T00:00:01Z"),
+		costOnlyID("msg_s2", 4, true, "2026-10-04T00:00:02Z"), byIDUser}
+	reading, ok := []transcript.Turn(nil), false
+	prev := foldUsageSource
+	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+		return "", func() ([]transcript.Turn, bool) { return reading, ok }
+	}
+	t.Cleanup(func() { foldUsageSource = prev })
+	for i, pass := range []struct {
+		turns []transcript.Turn
+		ok    bool
+	}{{nil, false}, {whole[:2], true}, {whole, true}} {
+		reading, ok = pass.turns, pass.ok
+		if _, err := commitSessionUsageFold(m, false); err != nil {
+			t.Fatal(err)
+		}
+		if rows := usagex.ReadRows(); len(rows) != 0 {
+			t.Fatalf("pass %d: rows = %+v, want none", i, rows)
+		}
+	}
+}
+
+// The first reading after the update is of another conversation: nothing is taken over from it, so
+// coming back does not record the recorded turn again.
+func TestFoldTakeoverFromAnotherConversation(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc40")
+	a := byIDCall("msg_a", 4, false, 9)
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Groups: 1, LastTS: a.TS, Uncapped: true, KeyedReconciled: true},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_b", 8, false, 3), byIDUser}, 0)
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), a, byIDUser}, 0)
+}
+
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
 func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	UseTempUsageDir(t)

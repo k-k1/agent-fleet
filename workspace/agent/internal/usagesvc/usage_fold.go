@@ -1047,14 +1047,10 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	if byID {
 		turns = withCallIDs(turns)
 	}
-	if keyed {
-		keys := mark.OrphanKeys
-		if byID {
-			// A key whose call is recorded by id covers nothing else, and inferring from it would
-			// cover a late call that sorts ahead of it.
-			keys = unnotedKeys(mark)
-		}
-		turns, covered = dropKeyedCosts(turns, keys)
+	// Folding by id, the calls of every key are recorded by id once taken over, and inferring from
+	// a key would cover a late call that sorts ahead of it.
+	if keyed && !(byID && mark.Floors != nil) {
+		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)

@@ -664,6 +664,7 @@ func TestV2FailedReadIsNotAccounted(t *testing.T) {
 		{"a subagent's messages fail", "/api/session/" + child + "/message", http.StatusInternalServerError, false},
 		{"a subagent is gone", "/api/session/" + child + "/message", http.StatusNotFound, true},
 		{"the running list fails", "/api/session/active", http.StatusInternalServerError, false},
+		{"the running list is not found", "/api/session/active", http.StatusNotFound, false},
 	} {
 		path, status = tc.path, tc.status
 		if _, ok := src.Turns(); ok != tc.accounted {

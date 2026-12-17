@@ -80,7 +80,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if len(children) > 0 && !t.offline {
 		var err error
 		running, err = t.activeNow()
-		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Partial = c.Partial || err != nil // a 404 too: it says nothing about any one child
 	}
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}
