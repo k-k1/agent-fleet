@@ -130,9 +130,16 @@ func releaseMemoImage(dir, name string) error {
 	return os.Remove(marker)
 }
 
+// memoImageHoldAnswer is the answer of a renewal that names images this workspace no longer has.
+type memoImageHoldAnswer struct {
+	Missing []string `json:"missing"`
+}
+
 // handleMemoImageHold renews ({names}) or releases ({names, release:true}) a composer's holds on
 // the images of its unsent draft. 204 once every name is done; one that is not held counts as
-// done.
+// done. A renewal that names an image with no file answers 200 {missing}: nothing renews a draft
+// left unvisited, so its hold can expire and a sweep take the file, and this is how the composer
+// learns to ask for it again.
 func handleMemoImageHold(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Names   []string `json:"names"`
@@ -156,13 +163,26 @@ func handleMemoImageHold(w http.ResponseWriter, r *http.Request) {
 	memoImageHoldMu.Lock()
 	defer memoImageHoldMu.Unlock()
 	var firstErr error
+	var missing []string
 	for _, n := range in.Names {
 		if err := apply(dir, n); err != nil && firstErr == nil {
 			firstErr = err
 		}
+		if in.Release {
+			continue
+		}
+		// Only "does not exist" counts: the composer drops what is named here, so when in doubt
+		// the file is there.
+		if _, err := os.Lstat(filepath.Join(dir, n)); errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, n)
+		}
 	}
 	if firstErr != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", firstErr.Error())
+		return
+	}
+	if len(missing) > 0 {
+		httpx.WriteJSON(w, http.StatusOK, memoImageHoldAnswer{Missing: missing})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

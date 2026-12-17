@@ -24,6 +24,7 @@ export const memo = {
   "memo.image_remove": "画像を外す",
   "memo.image_failed": "画像の読み込みに失敗しました",
   "memo.image_too_large": "画像が大きすぎます",
+  "memo.image_lost": "添付した画像 {n} 枚がワークスペースに無くなっています。もう一度添付してください。",
   "memo.flush_images": "添付画像: {names}",
   "memo.flush_image_only": "（画像）",
   "memo.empty": "メモはまだありません。ファイルの右クリックや上の入力から溜められます。",
