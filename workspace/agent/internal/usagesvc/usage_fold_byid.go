@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -54,20 +55,48 @@ func conversationID(turns []transcript.Turn) string {
 	return ""
 }
 
+// bareCall ends an entry of usageFoldMark.Calls whose call was recorded without input figures.
+const bareCall = "~"
+
+// recordedCalls is mark's calls by id hash; true when input figures were recorded with the call.
+func recordedCalls(mark usageFoldMark) map[string]bool {
+	held := make(map[string]bool, len(mark.Calls))
+	for _, k := range mark.Calls {
+		h, bare := strings.CutSuffix(k, bareCall)
+		held[h] = !bare
+	}
+	return held
+}
+
+func hasInput(t transcript.Turn) bool { return t.InTok+t.CacheRead+t.CacheCreate > 0 }
+
 // unnotedKeys is the keys of keyed rows whose calls are not recorded by id yet: an Agent that
 // recorded by position left them, and no reading has shown their calls since.
 func unnotedKeys(mark usageFoldMark) []string {
-	held := map[string]bool{}
-	for _, k := range mark.Calls {
-		held[k] = true
-	}
+	held := recordedCalls(mark)
 	var keys []string
 	for _, k := range mark.OrphanKeys {
-		if !held[usageRefKey(k)] {
+		if _, ok := held[usageRefKey(k)]; !ok {
 			keys = append(keys, k)
 		}
 	}
 	return keys
+}
+
+// readyByID reports that turns can be folded by id: the watermark holds ids already, or the reading
+// is whole enough to take one written by position over. A failed or shortened reading is not, and
+// is folded by position as ever.
+func readyByID(mark usageFoldMark, turns []transcript.Turn, covered map[int]bool) bool {
+	if mark.Floors != nil {
+		return true
+	}
+	n := 0
+	for _, r := range foldCoveredTurnRows(turns, true, covered) {
+		if !r.Orphan {
+			n++
+		}
+	}
+	return n >= mark.Groups
 }
 
 // foldByIDUsage is the rest of foldSessionUsageWithTurns for such a conversation. turns have been
@@ -85,23 +114,41 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		st.Sessions[m.Name] = mark
 	}
 	was := mark
-	// A watermark written by position holds no ids. It is asked the positional way, once, and the
-	// ids of what it holds are noted. Floors, not Calls, tells: a first pass can record nothing.
-	positional := was.Floors == nil
-	held := map[string]bool{}
-	for _, k := range was.Calls {
-		held[k] = true
-	}
+	held := recordedCalls(was)
 	mark.Calls, mark.OrphanKeys = slices.Clip(was.Calls), slices.Clip(was.OrphanKeys)
+	noted := map[string]bool{}
 	note := func(t transcript.Turn) {
-		k := usageRefKey(t.AnchorID)
-		if !held[k] && !slices.Contains(mark.Calls[len(was.Calls):], k) {
-			mark.Calls = append(mark.Calls, k)
+		h := usageRefKey(t.AnchorID)
+		if _, ok := held[h]; ok || noted[h] {
+			return
+		}
+		noted[h] = true
+		if !hasInput(t) {
+			h += bareCall
+		}
+		mark.Calls = append(mark.Calls, h)
+	}
+	hold := func(t transcript.Turn) {
+		note(t)
+		if h := usageRefKey(t.AnchorID); noted[h] {
+			held[h] = hasInput(t)
 		}
 	}
 	for i := range covered {
-		note(turns[i])
-		held[usageRefKey(turns[i].AnchorID)] = true
+		hold(turns[i])
+	}
+	// A watermark written by position holds no ids. It is asked the positional way, once, and the
+	// ids of what it holds are noted: the trailing row too, which an earlier Agent records when it
+	// settles a session. Floors, not Calls, tells: a first pass can record nothing.
+	if was.Floors == nil {
+		for _, r := range foldCoveredTurnRows(turns, true, covered) {
+			if len(unfoldedTurnRows([]usageTurnRow{r}, was)) > 0 {
+				continue
+			}
+			for _, i := range r.at {
+				hold(turns[i])
+			}
+		}
 	}
 	// Another conversation in the same session (a new or resumed one): what is no newer than the
 	// newest recorded turn when it is first met is its history, not this session's spend. The first
@@ -136,23 +183,20 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		if !r.Orphan {
 			sequence++
 		}
-		if positional && len(unfoldedTurnRows([]usageTurnRow{r}, was)) == 0 {
-			for _, i := range r.at {
-				note(turns[i])
-			}
-			continue
-		}
 		if slices.ContainsFunc(r.at, func(i int) bool { return running[turns[i].AnchorID] }) {
 			continue
 		}
 		var fresh []transcript.Turn
 		joined, inputRecorded := false, false
 		for _, i := range r.at {
-			switch t := turns[i]; {
-			case held[usageRefKey(t.AnchorID)]:
+			t := turns[i]
+			switch carried, ok := held[usageRefKey(t.AnchorID)]; {
+			case ok:
 				joined = true
-				inputRecorded = inputRecorded || t.InTok+t.CacheRead+t.CacheCreate > 0
-			case floor != "" && !usageTSAfter(t.TS, floor):
+				inputRecorded = inputRecorded || carried
+			// Strictly older: a timestamp has whole seconds, and the newest turn's second can
+			// hold a call of the new conversation.
+			case floor != "" && usageTSAfter(floor, t.TS):
 			default:
 				fresh = append(fresh, t)
 				note(t)

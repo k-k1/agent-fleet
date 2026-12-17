@@ -78,7 +78,7 @@ type usageFoldMark struct {
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
 	// Calls, Floors and Pending are kept for a kind that interleaves subagent turns
 	// (agents.InterleavedSubagentRecorder, foldByIDUsage). Calls holds the hash of every recorded
-	// call's id; Groups is then only the Idx high-water mark. Floors holds, per conversation folded,
+	// call's id (bareCall appended when no input figures went with it); Groups is then only the Idx high-water mark. Floors holds, per conversation folded,
 	// the newest recorded turn when it was first met. Pending is the batch being written, as
 	// usageAgentMark.Pending.
 	Calls   []string          `json:"calls,omitempty"`
@@ -1070,7 +1070,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
 	}
-	if byID {
+	if byID && readyByID(mark, turns, covered) {
 		return foldByIDUsage(m, st, mark, turns, covered, rows, includeTrailing)
 	}
 	fresh := unfoldedTurnRows(rows, mark)

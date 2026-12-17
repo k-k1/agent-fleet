@@ -329,6 +329,88 @@ func wantCallsAndInput(t *testing.T, calls, in int) {
 	}
 }
 
+// A first reading after the update that fails, or comes back short, takes nothing over: the next
+// whole one does, and appends nothing the previous Agent recorded.
+func TestFoldTakeoverAfterAFailedRead(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc35")
+	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	for _, failed := range [][]transcript.Turn{nil, {byIDUser, c, byIDUser}} {
+		foldOnce(t, m, failed, false)
+		if got := len(usagex.ReadRows()); got != 0 {
+			t.Fatalf("rows = %d, want 0", got)
+		}
+	}
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser, byIDCall("msg_d", 8, false, 12), byIDUser}, 8)
+}
+
+// The previous Agent recorded the trailing turn when it settled the session; the first pass after
+// the update leaves a trailing turn out, and still takes that one over.
+func TestFoldTakeoverOfASettledTrailingTurn(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc36")
+	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c}, 0)
+	if readUsageFoldState().Sessions[m.Name].Floors == nil {
+		t.Fatal("not taken over")
+	}
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
+}
+
+// A call recorded without its input (a keyed row) stays so when its content shows: the input of a
+// call that joins the turn later is recorded.
+func TestFoldByIDInputAfterAKeyedRow(t *testing.T) {
+	for name, keyedByPosition := range map[string]bool{"by an earlier Agent": true, "by this one": false} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := byIDMeta("oc37")
+			bare := costOnlyID("msg_a", 1, true, "2026-10-04T00:00:01Z")
+			if keyedByPosition {
+				st := usageFoldState{Sessions: map[string]usageFoldMark{
+					m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_a"}},
+				}}
+				if err := writeUsageFoldState(st); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, bare, byIDUser}, 1)
+			}
+			a := byIDCall("msg_a", 1, true, 1)
+			foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDUser}, false)
+			foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDCall("msg_b", 4, true, 2), byIDUser}, false)
+			in := 0
+			for _, r := range usagex.ReadRows() {
+				in += r.In
+			}
+			if in != 100 {
+				t.Fatalf("input = %d, want 100 (rows %+v)", in, usagex.ReadRows())
+			}
+		})
+	}
+}
+
+// A conversation switched to within the second of the newest recorded turn keeps its usage.
+func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc38")
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), byIDCall("msg_a", 1, false, 9), byIDUser}, 1)
+	x := costOnlyID("msg_x", 4, false, "2026-10-04T00:00:09Z")
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), x, byIDUser}, 5)
+}
+
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
 func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	UseTempUsageDir(t)

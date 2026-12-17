@@ -74,11 +74,13 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	c.Partial = err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
-	// Not from the cache, which can predate the child. The store says nothing about what runs, and
-	// a failed read leaves every child finished.
+	// Not from the cache, which can predate the child. The store says nothing about what runs. A
+	// failed read shows every child finished, and is partial: their turns may still grow.
 	var running map[string]bool
 	if len(children) > 0 && !t.offline {
-		running, _ = t.activeNow()
+		var err error
+		running, err = t.activeNow()
+		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 	}
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}
@@ -95,7 +97,8 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		if daemonGone(err) {
 			return c, err
 		}
-		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		// Gone part way through its pages is a failed read: what came back is not the whole child.
+		c.Partial = c.Partial || (err != nil && (len(cm) > 0 || !errors.Is(err, statusError(http.StatusNotFound))))
 		if err != nil && len(cm) == 0 {
 			continue
 		}

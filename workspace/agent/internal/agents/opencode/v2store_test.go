@@ -7,6 +7,7 @@ package opencode
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -662,10 +663,33 @@ func TestV2FailedReadIsNotAccounted(t *testing.T) {
 		{"a subagent's record fails", "/api/session/" + child, http.StatusInternalServerError, false},
 		{"a subagent's messages fail", "/api/session/" + child + "/message", http.StatusInternalServerError, false},
 		{"a subagent is gone", "/api/session/" + child + "/message", http.StatusNotFound, true},
+		{"the running list fails", "/api/session/active", http.StatusInternalServerError, false},
 	} {
 		path, status = tc.path, tc.status
 		if _, ok := src.Turns(); ok != tc.accounted {
 			t.Errorf("%s: accounted = %v, want %v", tc.name, ok, tc.accounted)
 		}
+	}
+}
+
+// A subagent that goes away between two pages of its messages was not read whole.
+func TestV2SubagentGonePartWayIsNotAccounted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	msg := `{"id":"msg_%d","type":"user","text":"x","time":{"created":1791931541500}}`
+	var msgs []string
+	for i := range v2PageSize + 1 {
+		msgs = append(msgs, fmt.Sprintf(msg, i))
+	}
+	d, m, _, child := subagentConversation(t, msgs)
+	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/session/"+child+"/message" && r.URL.Query().Get("cursor") != "" {
+			http.Error(w, "gone", http.StatusNotFound)
+			return
+		}
+		d.serve(w, r)
+	})
+	src, _ := (agentImpl{}).UsageSource(m)
+	if _, ok := src.Turns(); ok {
+		t.Error("a half-read subagent was accounted")
 	}
 }
