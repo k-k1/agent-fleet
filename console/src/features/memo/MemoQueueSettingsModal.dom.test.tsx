@@ -8,8 +8,10 @@ import { fmtDateTime } from "../../lib/intl.ts";
 
 let liveKinds: Record<string, unknown>[] = [];
 let restricted = false;
+let profilesAnswer: unknown = {};
 vi.mock("../../core/api/client.ts", () => ({
-  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
+  api: async (url: string) =>
+    url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : url === "api/ssm/profiles" ? profilesAnswer : {},
   apiJSON: async () => ({}),
   getTenant: () => "",
   getUser: () => "",
@@ -39,7 +41,7 @@ const { t } = await import("../../lib/i18n/index.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
 
-const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
+const saveDefaultRoute = (route?: string, connection?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
 // A claude the policy allows only the deployment's route, with budget left or used up.
 const providedOnly = (usedUp: boolean) => ({
   kind: "claude",
@@ -79,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   restricted = false;
+  profilesAnswer = {};
   saveDefaultRoute(undefined);
   act(() => root?.unmount());
   root = null;
@@ -262,6 +265,35 @@ describe("MemoQueueSettingsModal route and agent on save", () => {
       model.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(saveButton().disabled).toBe(false);
+  });
+
+  it("takes a listed model the month's budget cannot pay for: the run is later", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [{ ...providedOnly(false), providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a"], remainingMicro: 1, reset: "2027-01-01T00:00:00Z", reservations: [{ model: "anthropic.a", minMicro: 500 }] }] }];
+    await render("", () => {}, { ...stored, route: "", agentKind: "claude", model: "anthropic.a" });
+    expect(document.body.textContent).not.toContain(t("memo.q_model_saved_default", { agent: "claude" }));
+  });
+
+  it("moves a new queue off an agent whose saved profile is gone, and says why", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [{ id: "other", modelRoute: true }];
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }, { kind: "agy" }];
+    await render();
+    expect(agentOptions()).toEqual(["agy"]);
+    expect(document.querySelector<HTMLSelectElement>("#memo-q-agent")!.value).toBe("agy");
+    expect(document.querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
+  });
+
+  it("flags no model on a queue whose saved profile is gone", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [{ id: "other", modelRoute: true }];
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }, { kind: "agy" }];
+    await render("", () => {}, { ...stored, route: "", agentKind: "claude" });
+    expect(document.querySelector(".launch-saved-default-gone")).not.toBeNull();
+    expect(document.body.textContent).not.toContain(t("memo.q_model_saved_default", { agent: "claude" }));
   });
 
   it("leaves an existing queue editable", async () => {

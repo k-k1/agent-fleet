@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { agentOf } from "../../agents/registry.ts";
-import { unaffordableMin, type HeldBindings, type LiveKindAccess, type ProvidedRouteAccess, type RouteSel } from "../../agents/launchAccess.ts";
+import { awsProfileId, unaffordableMin, type HeldBindings, type LiveKindAccess, type ProvidedRouteAccess, type RouteSel } from "../../agents/launchAccess.ts";
 import { bedrockModelOk, markedProfiles, routeModelFilter } from "./bedrockProfiles.ts";
 
 const UNKNOWN: HeldBindings = { profileIds: null, lcppBinding: null };
@@ -36,7 +36,9 @@ export function useHeldBindings(routes: readonly (string | undefined)[], identit
       live = false;
     };
   }, [wantProfiles, wantLcpp, identity]);
-  return answer.owner === identity ? answer : UNKNOWN;
+  // Masked by what is wanted now, so an answer read for an earlier default is not handed out.
+  const own = answer.owner === identity ? answer : UNKNOWN;
+  return { profileIds: wantProfiles ? own.profileIds : null, lcppBinding: wantLcpp ? own.lcppBinding : null };
 }
 
 /** The models a saved Bedrock default can run, for a create that names no route. */
@@ -63,17 +65,18 @@ export function savedModelRule(
     return fits ? { type: "filter", fits } : null;
   }
   if (saved.route === "bedrock") {
-    const conn = saved.connection ?? "";
-    const at = conn.lastIndexOf("@");
-    return { type: "bedrock-id", profileId: at < 0 ? conn : conn.slice(0, at) };
+    const profileId = awsProfileId(saved.connection);
+    return profileId ? { type: "bedrock-id", profileId } : null;
   }
   const provided = k.providedRoutes?.find((p) => p.route === saved.route && !p.exhausted);
   return provided ? { type: "provided", provided } : null;
 }
 
-export function savedModelFits(rule: SavedModelRule | null, model: string): boolean {
+/** startsNow: also refuse a listed model the month's budget cannot pay one call of. A queue's run
+ *  starts later, past a reset perhaps, and the Agent's create takes any listed model. */
+export function savedModelFits(rule: SavedModelRule | null, model: string, startsNow = false): boolean {
   if (!rule) return true;
   if (rule.type === "bedrock-id") return bedrockModelOk(model.trim());
   if (rule.type === "filter") return rule.fits(model);
-  return rule.provided.models.includes(model) && unaffordableMin(rule.provided, model) === undefined;
+  return rule.provided.models.includes(model) && !(startsNow && unaffordableMin(rule.provided, model) !== undefined);
 }

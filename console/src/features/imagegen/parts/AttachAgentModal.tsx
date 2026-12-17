@@ -250,14 +250,24 @@ export function AttachAgentModal({
   // the model is asked for here. Kept apart from `model`, which is remembered for later starts that
   // may run on another route.
   const rule = savedModelRule(kind, ctx.access.kinds?.get(kind), savedRoute(kind), restricted);
-  const ruleKey = rule?.type === "bedrock-id" ? rule.profileId : rule?.type === "provided" ? rule.provided.route : "";
+  const ruleKey =
+    rule?.type === "bedrock-id" ? rule.profileId : rule?.type === "provided" ? rule.provided.route : rule ? `picker.${kind}` : "";
   const [ownModels, setOwnModels] = useState<Record<string, string>>({});
   const typed = ruleKey ? (ownModels[ruleKey] ?? rememberedBedrockModel(ruleKey)) : "";
   const affordable = rule?.type === "provided" ? rule.provided.models.filter((id) => unaffordableMin(rule.provided, id) === undefined) : [];
-  const ownModel =
-    rule?.type === "bedrock-id" ? typed.trim() : rule?.type === "provided" ? (affordable.includes(typed) ? typed : (affordable[0] ?? "")) : null;
+  const ownModel = !rule
+    ? null
+    : rule.type === "bedrock-id"
+      ? typed.trim()
+      : rule.type === "provided"
+        ? affordable.includes(typed)
+          ? typed
+          : (affordable[0] ?? "")
+        : rule.fits(typed)
+          ? typed
+          : "";
   const sentModel = ownModel ?? model;
-  const modelFits = savedModelFits(rule, sentModel);
+  const modelFits = savedModelFits(rule, sentModel, true);
 
   const a = agentOf(kind);
   const showEffort = a.caps.effort && (driver === "managed" || a.caps.tuiEffort);
@@ -495,15 +505,16 @@ export function AttachAgentModal({
                 <span className="ui-field-hint">{tr("launch.provided_model_hint")}</span>
               </div>
             )}
-            {kind && a.caps.model && ownModel === null && (
+            {kind && a.caps.model && (!rule || rule.type === "filter") && (
               <div className="ui-field">
                 <span className="ui-field-label">{tr("imggen.start_agent_model")}</span>
                 <ModelPicker
                   kind={kind}
-                  model={model}
+                  model={sentModel}
                   filter={rule?.type === "filter" ? rule.fits : undefined}
                   onChange={(next) => {
-                    setModel(next);
+                    if (rule) setOwnModels((m) => ({ ...m, [ruleKey]: next }));
+                    else setModel(next);
                     setEffort("");
                   }}
                 />

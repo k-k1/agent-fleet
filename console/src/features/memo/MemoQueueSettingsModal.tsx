@@ -151,7 +151,9 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const staleDefaults = scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
   // A run with no route of its own runs on the saved default, and a Bedrock one takes only its own
   // models: an empty or ordinary model in this field would refuse every run.
-  const modelRule = namedRoute(draft.agentKind)
+  // A default whose connection is gone takes no model at all: its own hint says so.
+  const goneDefault = (staleDefaults as string[]).includes(draft.agentKind);
+  const modelRule = namedRoute(draft.agentKind) || goneDefault
     ? null
     : savedModelRule(draft.agentKind, catalog.kinds?.get(draft.agentKind), savedRoute(draft.agentKind), restricted);
   const modelMisfit = !savedModelFits(modelRule, draft.model.trim());
@@ -168,6 +170,12 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     setInitial((d) => ({ ...d, agentKind: replacement }));
     setDraft((d) => ({ ...d, agentKind: replacement }));
   }, [answered, replacement, queue, dirty]);
+  // The connections are read after the catalogue, so this can turn up once the start is settled.
+  useEffect(() => {
+    if (queue || dirty || !goneDefault || !replacement) return;
+    setInitial((d) => ({ ...d, agentKind: replacement }));
+    setDraft((d) => ({ ...d, agentKind: replacement }));
+  }, [goneDefault, replacement, queue, dirty]);
   // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
   const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, namedRoute, (k) => savedRoute(k)?.route).filter((u) =>
     (scheduledKinds as string[]).includes(u.kind),

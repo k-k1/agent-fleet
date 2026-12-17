@@ -53,7 +53,9 @@ vi.mock("../repos/useRepoRail.ts", () => ({
   useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds, restricted } }),
 }));
 vi.mock("../../ui/ModelPicker.tsx", () => ({
-  ModelPicker: () => <span className="model-picker-stub" />,
+  ModelPicker: ({ model, filter, onChange }: { model: string; filter?: (id: string) => boolean; onChange: (m: string) => void }) => (
+    <button type="button" className="model-picker-stub" data-model={model} data-filtered={filter ? "yes" : "no"} onClick={() => onChange("amazon-bedrock/x")} />
+  ),
   EffortPicker: () => <span className="effort-picker-stub" />,
 }));
 vi.mock("../repos/SubdirPicker.tsx", () => ({ SubdirPicker: () => <span /> }));
@@ -729,5 +731,27 @@ describe("start a studio on a saved Bedrock default", () => {
     await settle();
     expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
     expect(document.querySelector(".launch-saved-default-gone")).toBeNull();
+  });
+});
+
+describe("start a studio with opencode on a saved Bedrock default", () => {
+  it("narrows the picker, sends its pick and keeps it out of the remembered model", async () => {
+    restricted = true;
+    launchKinds = ["opencode"];
+    liveKinds = new Map<string, unknown>([["opencode", { kind: "opencode", routes: ["bedrock"], usableRoutes: ["bedrock"] }]]);
+    profilesAnswer = [{ id: "p1", label: "P1", region: "us-east-1", modelRoute: true }];
+    setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, opencode: { ...getSettings().agentLaunchDefaults.opencode, model: "", route: { route: "bedrock", connection: "p1@us-east-1" } } } });
+    setLocale("ja");
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    const picker = () => document.querySelector<HTMLButtonElement>(".model-picker-stub")!;
+    expect(picker().dataset.filtered).toBe("yes");
+    expect(startBtn().disabled).toBe(true);
+    await click(picker());
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ kind: "opencode", model: "amazon-bedrock/x" });
+    expect(JSON.parse(localStorage.getItem(attachLastKey("t1"))!).model).not.toContain("amazon-bedrock");
   });
 });

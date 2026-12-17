@@ -174,6 +174,13 @@ export interface HeldBindings {
   lcppBinding: string | null;
 }
 
+/** The profile id of a `<profile id>@<region>` connection; "" for any other shape, which the
+ *  Agent refuses (routes.ParseAWSConnection). */
+export function awsProfileId(connection = ""): string {
+  const at = connection.indexOf("@");
+  return at > 0 ? connection.slice(0, at) : "";
+}
+
 /**
  * savedBindingGone: the connection a saved default names is certainly not the one held now, so the
  * Agent refuses the create. A Bedrock default is judged on its profile id alone, since the Agent
@@ -183,9 +190,8 @@ export interface HeldBindings {
 export function savedBindingGone(saved: RouteSel | undefined, held: HeldBindings | undefined): boolean {
   if (!saved || !held) return false;
   if (saved.route === "bedrock") {
-    const conn = saved.connection ?? "";
-    const at = conn.lastIndexOf("@");
-    return !!held.profileIds && !held.profileIds.includes(at < 0 ? conn : conn.slice(0, at));
+    const id = awsProfileId(saved.connection);
+    return !id || (!!held.profileIds && !held.profileIds.includes(id));
   }
   if (saved.route === "member-llamacpp") {
     return !saved.connection || (held.lcppBinding !== null && held.lcppBinding !== saved.connection);
