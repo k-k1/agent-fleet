@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getTenant, isTransientErr } from "../../../core/api/client.ts";
 import { agentOf } from "../../../agents/registry.ts";
-import { routelessCreateOk, unaffordableMin, usedUpRunKinds } from "../../../agents/launchAccess.ts";
+import { routelessCreateOk, unaffordableMin, usedUpRunKinds, savedRouteOf } from "../../../agents/launchAccess.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindColorClasses, kindDisplayName } from "../../../lib/sessionkind.ts";
 import { resolveModel } from "../../../lib/repoLast.ts";
@@ -107,7 +107,7 @@ export function AttachAgentModal({
 
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
   // The attach names no route, so a kind the policy would refuse such a create of is not offered.
-  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const savedRoute = (k: string) => savedRouteOf(settings.agentLaunchDefaults[k]?.route);
   const restricted = !!ctx.access.restricted;
   const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
   const held = useHeldBindings(restricted ? Object.keys(settings.agentLaunchDefaults).map((k) => savedRoute(k)?.route) : [], identity);

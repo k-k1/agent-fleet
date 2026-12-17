@@ -243,7 +243,7 @@ function MoveForm({
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
-  const { connected, pending: catalogPending, loggedIn, barred } = useMoveGate();
+  const { connected, pending: catalogPending, loggedIn, barred, savedRefusal } = useMoveGate();
   // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
   // default to, and could confirm, a kind the policy forbids.
   const offered = useMemo(
@@ -290,13 +290,18 @@ function MoveForm({
   // A kind the policy forbids or the member switched off is not named here, as the launch dialog
   // names nothing it hides (ADR 0138 D10a), and neither is one the policy leaves only routes a move
   // cannot name: either would read as "not connected", which no login fixes. So would a connected
-  // kind that is hidden. Nothing is listed while the catalogue is out.
+  // kind that is hidden. One refused for the member's own saved default is named with that reason.
+  // Nothing is listed while the catalogue is out.
   const notOffered = catalogPending
     ? []
     : preview.targets.filter(
-        (t) => !offered.includes(t.kind) && !(t.eligible && (barred(t.kind) || (connected && !connected(t.kind) && loggedIn(t.kind)))),
+        (t) =>
+          !offered.includes(t.kind) &&
+          (!t.eligible || !!savedRefusal(t.kind) || !(barred(t.kind) || (connected && !connected(t.kind) && loggedIn(t.kind)))),
       );
-  const reasonText = (k: SessionKind, reason?: string): string => {
+  const reasonText = (k: SessionKind, eligible: boolean, reason?: string): string => {
+    const saved = eligible ? savedRefusal(k) : null;
+    if (saved) return tr(`move.reason.saved_default_${saved}` as const);
     // Only an Agent older than same-kind moves still answers same_kind.
     if (reason === "same_kind") return tr(preview.canFork ? "move.reason.same_kind_fork" : "move.reason.same_kind");
     if (reason === "cannot_read_file" || reason === "not_measured" || reason === "not_an_agent") return tr(`move.reason.${reason}` as const);
@@ -372,7 +377,7 @@ function MoveForm({
           <ul className="move-not-offered">
             {notOffered.map((t) => (
               <li key={t.kind} data-kind={t.kind}>
-                <span className="move-not-offered-kind">{kindDisplayName(t.kind)}</span>: {reasonText(t.kind, t.reason)}
+                <span className="move-not-offered-kind">{kindDisplayName(t.kind)}</span>: {reasonText(t.kind, t.eligible, t.reason)}
               </li>
             ))}
           </ul>

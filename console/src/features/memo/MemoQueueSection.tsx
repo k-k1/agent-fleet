@@ -323,6 +323,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // The settings live in the cache the Auto-run view shares (queueSettingsCache.ts).
   const queueKey = (tenant ?? "") + "\u0000" + identity;
   const { queues, tenantEnabled, known: tenantKnown } = useQueueSettings(queueKey);
+  const unsureCats = useQueueSettingsCache((st) => st.unsure);
   // The dialogs hold a category id, never a copy of the category or its settings: each render
   // looks the live row up, so a poll that renames or removes it is seen by the dialog.
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -1435,9 +1436,15 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
                       isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
                       recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
+                      recipeSettingsKnownOf={(category) => {
+                        const target = cats.find((c) => c.repo === m.repo && c.name === category);
+                        // A category another tab made a queue can be listed before its row arrives.
+                        return tenantKnown && !!target && queueByCat.has(target.id) && !unsureCats.includes(target.id);
+                      }}
                       recipeAgentOf={(category) => {
                         const target = cats.find((c) => c.repo === m.repo && c.name === category);
-                        return (target && queueByCat.get(target.id)?.agentKind) || "";
+                        const q = target ? queueByCat.get(target.id) : undefined;
+                        return q ? q.agentKind || "claude" : "";
                       }}
                       recipeRouteOf={(category, kind) => {
                         // The note's own route outranks any queue's, whatever agent is picked; a
@@ -2128,6 +2135,9 @@ interface MemoRowProps {
   onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
   /** The note may carry a run recipe of its own: a held or waiting note of an auto-run category. */
   recipeEditable?: boolean;
+  /** The typed category's queue settings are read and current; if not, the two answers below say
+   *  nothing to rely on. */
+  recipeSettingsKnownOf?: (category: string) => boolean;
   /** The agent of the typed category's settings, "" when it has none. */
   recipeAgentOf?: (category: string) => string;
   /** The route a run would carry on kind, were the note saved under category. */
@@ -2346,7 +2356,7 @@ function MemoRow(props: MemoRowProps) {
             </Button>
           </div>
           {props.recipeEditable && (
-            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} categoryKnown={props.recipeSettingsKnownOf?.(cat.trim())} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
           )}
           {afterOptions && (
             <fieldset className="memo-edit-after">

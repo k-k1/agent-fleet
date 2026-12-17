@@ -10,8 +10,9 @@ import { bedrockModelOk, markedProfiles, routeModelFilter } from "./bedrockProfi
 const UNKNOWN: HeldBindings = { profileIds: null, lcppBinding: null };
 
 /** The connections saved defaults can name, read only for the routes in `routes`. Unlike the
- *  launch dialog's profile list, a failed read stays unknown: it must not take an agent away. */
-export function useHeldBindings(routes: readonly (string | undefined)[], identity: string): HeldBindings {
+ *  launch dialog's profile list, a failed read stays unknown: it must not take an agent away.
+ *  A screen that stays open passes `revision` to read them again when it changes. */
+export function useHeldBindings(routes: readonly (string | undefined)[], identity: string, revision?: unknown): HeldBindings {
   const wantProfiles = routes.includes("bedrock");
   const wantLcpp = routes.includes("member-llamacpp");
   const [answer, setAnswer] = useState<{ owner: string } & HeldBindings>({ owner: "", ...UNKNOWN });
@@ -35,7 +36,7 @@ export function useHeldBindings(routes: readonly (string | undefined)[], identit
     return () => {
       live = false;
     };
-  }, [wantProfiles, wantLcpp, identity]);
+  }, [wantProfiles, wantLcpp, identity, revision]);
   // Masked by what is wanted now, so an answer read for an earlier default is not handed out.
   const own = answer.owner === identity ? answer : UNKNOWN;
   return { profileIds: wantProfiles ? own.profileIds : null, lcppBinding: wantLcpp ? own.lcppBinding : null };
@@ -50,6 +51,10 @@ export type SavedModelRule =
   /** The kind's own picker, narrowed to the route's models (opencode: amazon-bedrock/…). */
   | { type: "filter"; fits: (id: string) => boolean };
 
+// The Agent's test of what follows the prefix, before any #variant (opencode route.go
+// bedrockModelRe): a typed id can carry the prefix and still be refused.
+const PREFIXED_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,299}$/;
+
 /** null when the saved default asks nothing of the model: no restriction (the Agent fills nothing
  *  in), or a route that runs the kind's ordinary models. */
 export function savedModelRule(
@@ -60,9 +65,10 @@ export function savedModelRule(
 ): SavedModelRule | null {
   if (!restricted || !saved || !k?.routes?.includes(saved.route)) return null;
   if (saved.route !== "bedrock" && saved.route !== "bedrock-deployment") return null;
-  if (agentOf(kind).routeModelPrefix?.[saved.route]) {
+  const prefix = agentOf(kind).routeModelPrefix?.[saved.route];
+  if (prefix) {
     const fits = routeModelFilter(kind, saved.route);
-    return fits ? { type: "filter", fits } : null;
+    return fits ? { type: "filter", fits: (id) => fits(id) && PREFIXED_MODEL_RE.test(id.slice(prefix.length).split("#")[0]) } : null;
   }
   if (saved.route === "bedrock") {
     const profileId = awsProfileId(saved.connection);

@@ -418,6 +418,8 @@ export const sessions = {
   "move.reason.not_measured": "マネージドドライバー経由で引き継ぎファイルを読めるか未検証のため、まだ選べません",
   "move.reason.not_an_agent": "会話を読めるエージェントではありません",
   "move.reason.not_connected": "未接続です（設定 › 接続でログインしてください）",
+  "move.reason.saved_default_bedrock": "保存したデフォルトの経路が Amazon Bedrock のため、移す先にできません。設定 > エージェントでデフォルトを選び直してください。",
+  "move.reason.saved_default_connection": "保存したデフォルトの経路の接続がなくなっています。設定 > エージェントでデフォルトを選び直してください。",
   "move.warn.managed_cursor_mirror_empty": "マネージドの Cursor は停止すると会話の表示が空になります。移したあとは、引き継ぎファイルが唯一の記録です。",
   "move.warn.children_running": "このセッションが起動した子セッションが動いています。子セッションの所有者は移りません。子からの報告はこのセッションには届かなくなるので、Console で確認してください。",
   "move.git_label": "作業ディレクトリの状態",
