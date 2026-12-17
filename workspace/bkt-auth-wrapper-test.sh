@@ -356,7 +356,7 @@ done <<'CASES'
 503|  Error fetching status (attempt 1/3): 500 Internal Server Error\nError: 503 Service Unavailable: upstream said: 404 Not Found
 CASES
 e='Error: 503 Service Unavailable'
-for c in api branch commit issue pipeline pr repo status variable webhook; do
+for c in branch commit issue pipeline pr repo status variable webhook; do
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- --format json "$c"
   hinted "command $c" 503 "$e"
 done
@@ -365,8 +365,8 @@ printf 'username=x-bitbucket-api-token-auth\npassword=fake-git-tok\n' >"$T/git.o
 run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
 hinted 'api token' 503 "$e"
 
-# 19. No hint: another status, one only quoted by the API, a retry that recovered, a call that
-#     succeeded, or a command whose errors are not Bitbucket's.
+# 19. No hint: another status, one only quoted by the API or in an error of bkt's own, a retry that
+#     recovered, a call that succeeded, or a command that another host can have answered.
 oauth
 for e in \
   'Error: 404 Not Found' \
@@ -378,6 +378,9 @@ Error: 503 Service Unavailable' \
   'Error: exit status 128
 Error: 503 Service Unavailable' \
   'Error: 5031 things are wrong' \
+  'Error: jq evaluation failed: error: 503 Service Unavailable' \
+  'Error: jq evaluation failed: 503 Service Unavailable' \
+  'Error: failed to download a.txt: 503 Service Unavailable' \
   'Error: refusing to send credentials to https://503 x' \
   '<-- 503 Service Unavailable' \
   '  ⚠ Error fetching status (attempt 1/3): 503 Service Unavailable'; do
@@ -389,10 +392,12 @@ e='Error: 503 Service Unavailable'
 run STUB_BKT_ERR="$e" -- pr list
 unhinted 'success' "$e"
 [ "$rc" = 0 ] || fail "success: exit status $rc"
-for c in auth context extension mcp project skill; do
+for c in api auth context extension mcp project skill; do
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- "$c" pr
   unhinted "command $c" "$e"
 done
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pipeline --workspace w logs 42
+unhinted 'pipeline logs' "$e"
 
 # 20. The user's own setup may be a Data Center host, which has no public status page.
 run BKT_HOST=https://bitbucket.example.test BKT_TOKEN=mine STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
@@ -405,12 +410,67 @@ reset
 run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
 unhinted 'no credential' "$e"
 
-# 21. A caller that stops reading after bkt's error still gets bkt's exit status.
+# 21. The next cases act between bkt's last error and the hint, when the wrapper runs rm: the stub
+#     runs $STUB_RM there. (mawk passes the error on only when bkt has ended, so bkt cannot do it.)
+#     A caller that closed stderr by then still gets bkt's exit status.
 oauth
+cat >"$T/bin/rm" <<'STUB'
+#!/bin/sh
+eval "$STUB_RM"
+exec /usr/bin/rm "$@"
+STUB
+chmod +x "$T/bin/rm"
+# shellcheck disable=SC2016 # expanded by the stub
+await='for _ in $(seq 50); do [ -e "$STUB_DIR/go" ] && break; sleep 0.1; done'
+/usr/bin/rm -f "$T/go"
 # shellcheck disable=SC2016 # expanded by the inner shell
 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
-  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" bash -c 'bash "$1" pr list 2> >(head -n 1 >/dev/null); echo $? >"$STUB_DIR/rc"' _ "$WRAPPER"
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$await" bash -c '
+    bash "$1" pr list 2> >(read -r _; exec <&-; : >"$STUB_DIR/go")
+    echo $? >"$STUB_DIR/rc"' _ "$WRAPPER"
+[ -e "$T/go" ] || fail "closed stderr: the reader never left (test is void)"
 [ "$(cat "$T/rc")" = 7 ] || fail "closed stderr: exit status $(cat "$T/rc"), want 7"
+
+# 22. A caller that holds stderr open, full and unread, does not hold up the call for long.
+mkfifo "$T/err.fifo"
+exec 9<>"$T/err.fifo"
+# shellcheck disable=SC2016 # expanded by the stub
+fill='dd if=/dev/zero of="$STUB_DIR/err.fifo" oflag=nonblock bs=1 2>/dev/null; : >"$STUB_DIR/filled"'
+timeout 10 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$fill" bash "$WRAPPER" pr list 2>"$T/err.fifo"
+rc=$?
+[ "$rc" = 7 ] || fail "stalled stderr: exit status $rc, want 7"
+[ -e "$T/filled" ] || fail "stalled stderr: the pipe was never filled (test is void)"
+read -r -t 5 line <&9
+[ "$line" = "$e" ] || fail "stalled stderr: first line '$line'"
+exec 9>&-
+
+# 23. A signal that arrives then suppresses the hint.
+/usr/bin/rm -f "$T/go" "$T/rm.in"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM=": >\"\$STUB_DIR/rm.in\"; $await" \
+  bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
+wpid=$!
+for _ in $(seq 50); do [ -e "$T/rm.in" ] && break; sleep 0.1; done
+[ -e "$T/rm.in" ] || fail "late signal: the cleanup never ran (test is void)"
+kill -TERM "$wpid"
+: >"$T/go"
+wait "$wpid"
+rc=$?
+[ "$rc" = 7 ] || fail "late signal: exit status $rc, want 7"
+unhinted 'late signal' "$e"
+/usr/bin/rm -f "$T/bin/rm"
+
+# 24. An inherited errexit changes neither the exit status nor the cleanup.
+oauth
+mkdir "$T/tmp"
+run TMPDIR="$T/tmp" SHELLOPTS=errexit STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 0 ] || fail "errexit: exit status $rc, want 0"
+unhinted 'errexit success' "$e"
+run TMPDIR="$T/tmp" SHELLOPTS=errexit STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 7 ] || fail "errexit: exit status $rc, want 7"
+hinted 'errexit failure' 503 "$e"
+[ -z "$(ls -A "$T/tmp")" ] || fail "errexit: temporary directory left behind"
 
 if [ "$fails" != 0 ]; then
   echo "bkt-auth-wrapper-test: $fails failure(s)" >&2

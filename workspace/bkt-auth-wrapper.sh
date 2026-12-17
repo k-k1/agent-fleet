@@ -95,16 +95,28 @@ else
 fi
 
 # A 5xx from Bitbucket Cloud gets one line naming the status watch that waits for recovery
-# (ADR 0133). Only for the commands that call its API: an extension prints errors of its own, and
-# `auth`, `context` and `project` take another host. The host needs no check here, because the
-# injected BKT_HOST is bitbucket.org and bkt refuses a URL of another server. The wording is
-# watch.StatusHint("bitbucket"); a Go test compares the two.
+# (ADR 0133). Only where the answer is bitbucket.org's for certain: the injected BKT_HOST sends the
+# call there, but bkt follows a redirect to any host (a log or a download is stored elsewhere) and
+# does not say which one answered. So `pipeline logs` and `api`, whose path can be anything, get
+# none, nor do an extension, which prints errors of its own, and `auth`, `context` and `project`,
+# which take another host. The wording is watch.StatusHint("bitbucket"); a Go test compares the two.
 outage=""
 case "$sub" in
-  api | branch | commit | issue | pipeline | pr | repo | status | variable | webhook)
+  branch | commit | issue | pipeline | pr | repo | status | variable | webhook)
     outage="if Bitbucket is degraded, watch source=status ref=bitbucket types=status.recovered waits for it"
     ;;
 esac
+if [ "$sub" = pipeline ]; then
+  for a in "$@"; do [ "$a" != logs ] || outage=""; done
+fi
+# What bkt 0.42.8 puts before the status of a failed call (none for most). Other text there is
+# an error of its own, e.g. of a --jq expression, and a number in it is no status.
+doing='^(resolve current Bitbucket (Cloud )?user.*|(failed to get|resolving) current user'
+doing+='|PR author has no identity and cannot determine current user|fetching default reviewers'
+doing+='|fetch (pipeline )?failed after [0-9]+ attempts|fetch mergeability checks'
+doing+='|declined PR but failed to delete source branch .*|merge task .* completion is unknown.*'
+doing+='|could not confirm inline comment creation.*|created inline comment [0-9]+ .*'
+doing+='|failed to list deployment environments|failed to (create|update) variable .*|failed to upload .*)$'
 
 # bkt no longer replaces this process, so a signal sent to the wrapper's PID (a caller's timeout
 # or cancel) is forwarded, or bkt would outlive the caller and keep calling the API. The filter
@@ -115,20 +127,18 @@ d="$(mktemp -d 2>/dev/null)" || { inject; exec "$real" "$@"; }
 if ! mkfifo "$d/err" 2>/dev/null; then rm -rf "$d"; inject; exec "$real" "$@"; fi
 
 # bkt 0.42.8 ends a failed call with "Error: [what it was doing: ]503 Service Unavailable[: the
-# answer's text]". The first status on the first such line is the call's own. Anything after it is
-# text from the API, which can quote another status, also on a line of its own. The filter cannot
+# answer's text]". Only that status, on the first such line, is the call's own. What follows is text
+# from the API, which can quote another one, also on a line of its own. The filter cannot
 # know whether bkt failed, so it hands a 5xx to the wrapper in its exit status, as 10 to 109:
 # clear of awk's own failures (1, 2), the shell's (126, 127) and signals (129 and up).
 (
-  HINT="$hint" exec awk '{ print; fflush() }
+  HINT="$hint" DOING="$doing" exec awk '{ print; fflush() }
     tolower($0) ~ /lack one or more required privilege scopes/ { hit = 1 }
     !reported && /^Error: / {
       reported = 1
-      n = split(substr($0, 8, 1000), part, ": ")
-      for (i = 1; i <= n; i++) if (part[i] ~ /^[1-5][0-9][0-9]( |$)/) {
-        status = substr(part[i], 1, 3) + 0
-        break
-      }
+      split(substr($0, 8, 1000), part, ": ")
+      said = part[1] ~ ENVIRON["DOING"] ? part[2] : part[1]
+      if (said ~ /^[1-5][0-9][0-9]( |$)/) status = substr(said, 1, 3) + 0
     }
     END {
       if (hit) print ENVIRON["HINT"]
@@ -145,36 +155,31 @@ pid=$!
 # so once the caller has signalled, the filter is stopped rather than awaited.
 target=$pid
 caught=""
+signalled=""
 for s in TERM INT HUP; do
   # shellcheck disable=SC2064 # expand $s now, $target when the signal arrives
-  trap "caught=1; kill -s $s \"\$target\" 2>/dev/null" "$s"
+  trap "caught=1; signalled=1; kill -s $s \"\$target\" 2>/dev/null || :" "$s"
 done
-# wait returns early when a trapped signal arrives; wait again for the process's own status.
-signalled=""
+# wait returns early when a trapped signal arrives; wait again for the process's own status. The
+# status is taken in a list: an inherited errexit would otherwise end the script here.
 while :; do
   caught=""
-  wait "$pid"
-  rc=$?
+  rc=0
+  wait "$pid" || rc=$?
   [ -n "$caught" ] || break
-  signalled=1
 done
 target=$fpid
-[ -z "$signalled" ] || kill "$fpid" 2>/dev/null
+[ -z "$signalled" ] || kill "$fpid" 2>/dev/null || :
 while :; do
   caught=""
-  wait "$fpid"
-  frc=$?
+  frc=0
+  wait "$fpid" || frc=$?
   [ -n "$caught" ] || break
-  signalled=1
 done
 rm -rf "$d"
 if [ -n "$outage" ] && [ "$rc" -ne 0 ] && [ -z "$signalled" ] && [ "$frc" -ge 10 ] && [ "$frc" -le 109 ]; then
-  # In the background, so that a reader that stalls or is gone changes neither the exit status nor
-  # how fast a signal ends this call.
-  printf 'agent-fleet: Bitbucket answered %s (%s)\n' "$((frc + 490))" "$outage" >&2 &
-  target=$!
-  caught=""
-  wait "$target"
-  [ -z "$caught" ] || kill "$target" 2>/dev/null
+  # In a process of its own and for a second at most: a reader that is gone or has stalled must
+  # change neither the exit status nor, by much, when this call ends.
+  timeout 1 printf 'agent-fleet: Bitbucket answered %s (%s)\n' "$((frc + 490))" "$outage" >&2 || :
 fi
 exit "$rc"
