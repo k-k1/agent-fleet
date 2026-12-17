@@ -610,11 +610,16 @@ them in for one `exec`:
   attempt) when stdout and stderr are not a terminal, and a page write (`create`, `create-child`,
   `update`, `move`), with or without a terminal. Only confluence-cli 2.31's own error handler counts:
   stderr that starts with `Error: Request failed with status code 5xx` (axios's message), alone or
-  followed by `API response:`, or with `--json` the object whose first members are that message,
-  `API_ERROR` and the same status. A status in Confluence's response body, an error wrapped in a
-  command's own message, or a line before it gives no hint, and neither does `confluence api`
-  (it prints the bare body). axios follows a redirect to another host without naming it;
-  Confluence Cloud's REST API answers in place, so the status is taken as the site's.
+  followed by `API response:`. A status in Confluence's response body, an error wrapped in a
+  command's own message, or any line before it (a deprecation or front-matter warning) gives no
+  hint, and neither does `confluence api` (it prints the bare body) or `--json` (its stderr is one
+  JSON object, and a line after it would break a reader that parses it). No hint either when
+  `https_proxy`, `HTTPS_PROXY`, `all_proxy` or `ALL_PROXY` is set: axios replays a proxy's failed
+  CONNECT status as if the server had sent it. The status is taken as the site's. That is an
+  assumption: axios follows a redirect to another host without naming it, and none of these
+  commands is known to be redirected off the site, but a 5xx from such a target would be
+  told as Confluence's. A hint line is written by a bounded `timeout printf`, so a closed or stalled
+  stderr reader cannot end or hold the wrapper, and a signal during the check still exits 130.
 - **Pin**: `CONFLUENCE_CLI_VERSION` in the Dockerfile. The package ships an
   `npm-shrinkwrap.json`, so its dependency tree is pinned with it. The Dockerfile checks that
   `--version` prints the pin.

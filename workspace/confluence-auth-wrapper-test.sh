@@ -575,7 +575,7 @@ done
 # Every 5xx, alone or with a body, coloured, and the --json object.
 for msg in "Error: Request failed with status code 500" "Error: Request failed with status code 502" \
   "$(printf 'Error: Request failed with status code 504\nAPI response: <html>\n<p>Gateway timeout</p>')" \
-  "$(printf '%s[31mError:%s[39m Request failed with status code 503' "$esc" "$esc")" "$j503"; do
+  "$(printf '%s[31mError:%s[39m Request failed with status code 503' "$esc" "$esc")"; do
   reset; oauth_answer
   run STUB_CF_FAILS=9 "STUB_CF_ERR=$msg" -- search q
   [ "$(hints "$T/err")" = 1 ] || fail "5xx form [$msg]: $(hints "$T/err") hint lines"
@@ -600,7 +600,9 @@ for msg in "Error: Request failed with status code 404" "Error: Request failed w
   "$(printf 'Error: Request failed with status code 400\nError: Request failed with status code 503')" \
   "Error: Failed to export root page: Request failed with status code 503" \
   "$(printf 'Error resolving children macro: x\nError: Request failed with status code 503')" \
-  "$(printf 'Warning: "--format json" is deprecated\n%s' "$j503")" \
+  "$(printf 'Warning: "--format json" is deprecated and will be removed in a future major version. Use the global "--json" flag instead.\nError: Request failed with status code 503')" \
+  "$(printf 'Warning: front matter has no "properties" map; no content properties will be set.\nError: Request failed with status code 503')" \
+  "$j503" \
   "$(printf 'Error: Request failed with status code 503\nsomething else')" \
   "Error: Request failed with status code 5030" "Error: Request failed with status code 503 " \
   "Error: read ECONNRESET" "{\"message\": \"Request failed with status code 503\"}" \
@@ -612,6 +614,20 @@ for msg in "Error: Request failed with status code 404" "Error: Request failed w
   run STUB_CF_FAILS=9 "STUB_CF_ERR=$msg" -- search q
   [ "$(hints "$T/err")" = 0 ] || fail "no 5xx hint [$msg]: hinted"
 done
+# --json: the CLI's stderr is one JSON object, and nothing may follow it.
+reset; oauth_answer
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$j503" -- --json search q
+[ "$rc" = 1 ] && [ "$(cat "$T/err")" = "$j503" ] || fail "--json 503: rc=$rc, stderr is not the CLI's object alone: $(cat "$T/err")"
+# A proxy for https URLs (what axios and Node read) may have answered: axios replays a failed
+# CONNECT's status as the server's. http_proxy alone does not apply to the https API.
+for pv in https_proxy HTTPS_PROXY all_proxy ALL_PROXY; do
+  reset; oauth_answer
+  run "$pv=http://127.0.0.1:3128" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+  [ "$rc" = 1 ] && [ "$(hints "$T/err")" = 0 ] || fail "proxy $pv: rc=$rc, $(hints "$T/err") hint lines"
+done
+reset; oauth_answer
+run http_proxy=http://127.0.0.1:3128 STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+[ "$(hints "$T/err")" = 1 ] || fail "http_proxy only: $(hints "$T/err") hint lines"
 reset; oauth_answer
 run "STUB_CF_ERR=$e503" -- search q
 [ "$rc" = 0 ] && [ "$(hints "$T/err")" = 0 ] || fail "success: rc=$rc, $(hints "$T/err") hint lines"
@@ -670,6 +686,33 @@ run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" CONFLUENCE_API_TOKEN=mine CONFLUENCE_DOM
 reset
 run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
 [ "$(hints "$T/err")" = 0 ] || fail "no connection: hinted"
+# A reader of stderr that has gone before the hint is written (SIGPIPE) does not end the wrapper:
+# the exit status is still the CLI's. The awk shim holds the hint back until the reader has closed.
+mkdir -p "$T/awkbin"
+cat >"$T/awkbin/awk" <<'STUB'
+#!/bin/sh
+[ -z "${STUB_AWK_INT-}" ] || kill -INT "$(cat "$STUB_DIR/w.pid")"
+[ -z "${STUB_AWK_SLEEP-}" ] || sleep "$STUB_AWK_SLEEP"
+exec /usr/bin/awk "$@"
+STUB
+chmod +x "$T/awkbin/awk"
+reset; oauth_answer; rm -f "$T/cf.count" "$T/errfifo"; mkfifo "$T/errfifo"
+env -i PATH="$T/awkbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_CONFLUENCE_REAL="$T/bin/confluence-real" \
+  STUB_AWK_SLEEP=0.5 STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" bash "$WRAPPER" search q >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+head -n 1 <"$T/errfifo" >"$T/err1"
+wait "$wpid"; rc=$?
+[ "$rc" = 1 ] || fail "closed stderr reader: exit status $rc, want the CLI's 1"
+[ "$(cat "$T/err1")" = "Error: Request failed with status code 503" ] || fail "closed stderr reader: read '$(cat "$T/err1")'"
+# A signal while the output is read for the hint wins: 130, no hint, nothing left in TMPDIR.
+reset; oauth_answer; rm -f "$T/cf.count" "$T/w.pid"; mkdir -p "$T/tmp4"; rm -rf "$T/tmp4/"*
+env -i PATH="$T/awkbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_CONFLUENCE_REAL="$T/bin/confluence-real" \
+  TMPDIR="$T/tmp4" STUB_AWK_INT=1 STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" WRAPPER="$WRAPPER" \
+  bash -c 'echo $$ >"$STUB_DIR/w.pid"; exec bash "$WRAPPER" search q' >"$T/out" 2>"$T/err" </dev/null
+rc=$?
+[ "$rc" = 130 ] || fail "signal during the hint: exit status $rc, want 130"
+[ "$(hints "$T/err")" = 0 ] || fail "signal during the hint: hinted"
+[ -z "$(ls -A "$T/tmp4")" ] || fail "signal during the hint: left files behind: $(ls -A "$T/tmp4")"
 # A page write with a terminal attached (stderr shown as it comes, a copy kept) gets the hint too.
 reset; oauth_answer
 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" \

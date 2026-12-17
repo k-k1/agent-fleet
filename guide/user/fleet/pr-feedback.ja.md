@@ -217,7 +217,7 @@ GitHub や Atlassian クラウドで障害が起きたとき、エージェン�
   - **`jira` コマンド。** エージェントの `jira` が Jira Cloud のサイト（`atlassian.net` の下）の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。Agent Fleet が jira-cli の代わりに自分で Jira に送るコメント・添付ファイル・説明文と、課題・ボード・スプリント・エピック・プロジェクトを一覧・表示するコマンド（`jira issue view`・`jira issue list`・`jira board list`・`jira me` など）で足します。
   - **`jira` が足さないとき。** そのほかの jira-cli のコマンド（課題の移動・担当者の設定・作成など）では足しません。一覧・表示のコマンドでも、出力かエラー出力が端末のときは足しません。自分の `jira` の設定・`JIRA_API_TOKEN`・`JIRA_SERVER` を使うとき（セルフホストの Jira かもしれないため）も足しません。
   - **`confluence` コマンド。** エージェントの `confluence` が Confluence Cloud（`atlassian.net` の下のサイト）の 5xx で失敗すると、エラー出力に同じ案内を 1 行足します。検索・読み取りのコマンド（`confluence search`・`confluence read`・`confluence children`・`confluence spaces` など）と、ページの書き込み `create`・`create-child`・`update`・`move` で足します。
-  - **`confluence` が足さないとき。** そのほかのコマンド（`delete`・`comment`・添付ファイルのアップロード・`confluence api` など）では足しません。検索・読み取りのコマンドでも、出力かエラー出力が端末のときは足しません。自分の `confluence` の設定・`CONFLUENCE_*` 変数・`--profile` を使うとき（セルフホストの Confluence かもしれないため）も足しません。
+  - **`confluence` が足さないとき。** そのほかのコマンド（`delete`・`comment`・添付ファイルのアップロード・`confluence api` など）では足しません。検索・読み取りのコマンドでも、出力かエラー出力が端末のときは足しません。グローバルの `--json` を付けたとき（エラー出力を 1 つの JSON のままにするため）、コマンドがエラーの前に警告（`--format json` の非推奨など）を出したとき、`https_proxy`・`HTTPS_PROXY`・`all_proxy`・`ALL_PROXY` のどれかがあるとき（プロキシが応答したかもしれないため）も足しません。自分の `confluence` の設定・`--profile`・接続先やアカウント、認証情報を選ぶ `CONFLUENCE_*` 変数を使うとき（セルフホストの Confluence かもしれないため）も足しません。
 
 #### 解決済みインシデント
 

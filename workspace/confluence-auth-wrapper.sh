@@ -257,39 +257,47 @@ transport_failure() {
 # The status of a failed confluence-cli 2.31 call that Confluence answered with a 5xx, from its
 # stderr in the file $1; nothing otherwise. The CLI's error handler prints axios's message for the
 # request that failed, so the output must start as that handler's does: "Error: Request failed
-# with status code 5xx" alone, or followed by "API response: <body>"; with --json, the object whose
-# first members are that message, "API_ERROR" and the same status. What follows is Confluence's
-# text and can quote anything, so only those first lines are read. Anything else gives nothing: an
+# with status code 5xx" alone, or followed by "API response: <body>". What follows is Confluence's
+# text and can quote anything, so only those two lines are read. Anything else gives nothing: an
 # error wrapped in a command's own message, a warning or another line before it, the `api`
-# command's bare body.
+# command's bare body, and --json's object (its stderr must stay one JSON value, so no line may
+# follow it).
 confluence_5xx() {
   local esc
   esc="$(printf '\033')"
-  sed "s/${esc}\\[[0-9;]*m//g" "$1" 2>/dev/null | awk '
-    NR == 1 { l1 = $0 } NR == 2 { l2 = $0 } NR == 3 { l3 = $0 } NR == 4 { l4 = $0 } NR == 5 { l5 = $0 }
+  head -n 2 -- "$1" 2>/dev/null | sed "s/${esc}\\[[0-9;]*m//g" | awk '
+    NR == 1 { l1 = $0 } NR == 2 { l2 = $0 }
     END {
-      m = "Request failed with status code "
-      if (l1 ~ ("^Error: " m "5[0-9][0-9]$") && (NR == 1 || index(l2, "API response: ") == 1)) {
-        print substr(l1, length("Error: " m) + 1)
-        exit
-      }
-      if (l1 != "{" || l2 !~ ("^  \"error\": \"" m "5[0-9][0-9]\",$")) exit
-      s = substr(l2, length("  \"error\": \"" m) + 1, 3)
-      if (l3 == "  \"code\": \"API_ERROR\"," && l4 == "  \"status\": " s "," && index(l5, "  \"details\": ") == 1) print s
+      if (l1 ~ /^Error: Request failed with status code 5[0-9][0-9]$/ && (NR == 1 || index(l2, "API response: ") == 1))
+        print substr(l1, length(l1) - 2)
     }'
 }
 # outage_hint FILE RC: after a failed run whose stderr is in FILE (already relayed), one line
-# naming the status watch when Confluence Cloud answered it with a 5xx (ADR 0133). Only for a
-# Confluence Cloud connection ($cloud). The CLI sends every call to the injected domain; axios follows
-# a redirect to any host without saying so, but Confluence Cloud's REST API answers in place, so the
-# status is taken as the site's. A hint only: nothing creates the watch. The wording is
-# watch.StatusHint("confluence"); a Go test compares the two.
+# naming the status watch when Confluence Cloud answered it with a 5xx (ADR 0133). A hint only:
+# nothing creates the watch. The wording is watch.StatusHint("confluence"); a Go test compares the
+# two. In doubt there is none:
+# - Only for a Confluence Cloud connection ($cloud): a self-hosted Confluence has no status page.
+# - Not when a proxy may carry the request (the variables axios and Node read for an https URL):
+#   axios replays a failed CONNECT's status as if the server had answered it.
+# - The status is taken as the site's. axios follows a redirect to any host without naming it;
+#   none of the commands that get here is known to be redirected off the site, but a 5xx from
+#   such a redirect target would be told as Confluence's.
+# - A signal that arrived while the output was read wins: run_bounded's trap only sets $sig.
+# The line is written by a separate, bounded process, so a reader that has gone (SIGPIPE) or
+# stopped reading cannot end or hold the wrapper.
 outage_hint() {
   local st
   [ -n "$cloud" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0
+  [ -z "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ] || return 0
   st="$(confluence_5xx "$1")"
-  [ -z "$st" ] || printf 'agent-fleet: Confluence answered %s (%s)\n' "$st" \
-    "if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it" >&2
+  [ -n "$st" ] && [ -z "${sig:-}" ] || return 0
+  set -- 'agent-fleet: Confluence answered %s (%s)\n' "$st" \
+    "if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 1 1 printf "$@" >&2 2>/dev/null || :
+  else
+    (printf "$@" >&2) 2>/dev/null || :
+  fi
   return 0
 }
 # Runs the CLI into a private directory, re-running a read-only command on a transport failure
@@ -352,6 +360,7 @@ run_bounded() {
   cat "$d/out"
   cat "$d/err" >&2
   [ -n "$late" ] || outage_hint "$d/err" "$rc"
+  [ -z "$sig" ] || exit 130
   exit "$rc"
 }
 unknown_write="confluence: the request was sent but no answer came back, so the page may or may not have been written; search for the title or read the page before running it again"
