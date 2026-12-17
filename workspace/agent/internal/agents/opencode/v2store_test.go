@@ -636,3 +636,28 @@ func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
 		})
 	}
 }
+
+// The ledger's reading marks a running subagent's newest turn: the fold records nothing from it on.
+func TestV2UsageSourceMarksARunningSubagentOpen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, m, _, child := subagentConversation(t, []string{`{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`})
+	src, _ := (agentImpl{}).UsageSource(m)
+	for _, running := range []bool{true, false} {
+		d.mu.Lock()
+		d.active = nil
+		if running {
+			d.active = []string{child}
+		}
+		d.mu.Unlock()
+		turns, ok := src.Turns()
+		var open []string
+		for _, tn := range turns {
+			if tn.Open {
+				open = append(open, tn.AnchorID)
+			}
+		}
+		if want := running; !ok || (len(open) == 1 && open[0] == "msg_c1") != want || (len(open) == 0) == want {
+			t.Fatalf("running=%v: ok = %v, open = %v", running, ok, open)
+		}
+	}
+}

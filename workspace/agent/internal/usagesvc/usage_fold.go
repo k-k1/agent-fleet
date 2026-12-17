@@ -1043,6 +1043,13 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
 	}
+	// Nothing from the first turn that can still grow on is recorded (transcript.Turn.Open: a
+	// running opencode subagent's newest). What that subagent adds later sorts at or after it, so
+	// the rows ahead of it keep their numbers; a row recorded past it would be moved along and
+	// appended again, and the late turn skipped. A settle takes everything.
+	if open := slices.IndexFunc(turns, func(t transcript.Turn) bool { return t.Open }); open >= 0 && !includeTrailing {
+		rows = foldCoveredTurnRows(turns[:open], false, covered)
+	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
 		if len(covered) > 0 && mark.KeyedReconciled {
