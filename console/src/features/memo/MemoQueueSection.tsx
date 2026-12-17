@@ -2036,8 +2036,7 @@ interface MemoRowProps {
   /** after is the notes it waits for when the member changed them, absent otherwise. */
   /** after and startAfter are sent only when the member changed them (absent keeps them). */
   onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
-  /** The category's own agent when the note may carry a run recipe of its own (a held or waiting note
-   *  of an auto-run category; "" when its settings are not read); absent elsewhere. */
+  /** The note may carry a run recipe of its own: a held or waiting note of an auto-run category. */
   recipeEditable?: boolean;
   /** The agent of the typed category's settings, "" when it has none. */
   recipeAgentOf?: (category: string) => string;
