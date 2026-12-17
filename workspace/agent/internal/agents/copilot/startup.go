@@ -37,10 +37,12 @@ func (agentImpl) TurnRunning(pane string) bool {
 func (agentImpl) EraseKeys() []string { return []string{"C-u", "BSpace"} }
 
 // standingNotice reports one of copilot's " ! " rows that opens with one of prefixes and that no
-// turn has followed. A narrow pane wraps such a row onto rows indented by three spaces.
+// turn or failed model load has followed: the row stays on screen after its prompt is erased, and
+// a later failure is the sign-in gate's to judge. A narrow pane wraps such a row onto rows
+// indented by three spaces.
 func standingNotice(above []string, prefixes []string) bool {
 	for i := len(above) - 1; i >= 0; i-- {
-		if strings.HasPrefix(above[i], turnRow) {
+		if strings.HasPrefix(above[i], turnRow) || strings.HasPrefix(above[i], loadFailedRow) {
 			return false
 		}
 		if !strings.HasPrefix(above[i], " ! ") {

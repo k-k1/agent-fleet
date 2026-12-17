@@ -255,6 +255,12 @@ func launchCheck(ctx context.Context, tn, pane string) func() error {
 // caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
 // failure is returned as it is.
 func unwrapRefusal(err error) error {
+	switch { // a held prompt that was erased again reads like the refusals ahead of the keys
+	case errors.Is(err, errSubmitHeld):
+		return errStillBooting
+	case errors.Is(err, errSubmitStopped):
+		return errInjectStopped
+	}
 	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning} {
 		if errors.Is(err, r) {
 			return r
@@ -422,6 +428,9 @@ func injectFailureReason(err error) string {
 	case errors.Is(err, errStillBooting):
 		return Fb(en, "⚠️ セッションの CLI がまだ起動中です。少し待ってから返信し直してください",
 			"⚠️ The session's CLI is still starting — reply again in a moment")
+	case errors.Is(err, errSubmitLeft):
+		return Fb(en, "⚠️ CLI が返信を受け付けず、文面が端末の入力欄に残っている可能性があります。Console の端末で確認して、送信するか消してください",
+			"⚠️ The CLI did not take your reply and it may still be in the terminal's input box — check it in the Console's terminal and submit or clear it there")
 	case isGateRefusal(err):
 		return Fb(en, "⚠️ セッションの CLI がサインインできていないため、返信を送っていません。Console で接続を確認してください",
 			"⚠️ The session's CLI is not signed in, so your reply was not sent — check the connection in the Console")

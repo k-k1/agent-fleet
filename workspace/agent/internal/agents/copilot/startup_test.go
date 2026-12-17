@@ -78,3 +78,21 @@ func TestSubmitHeldRows(t *testing.T) {
 		t.Error("SubmitHeld on a quoted row")
 	}
 }
+
+// The startup row stays on screen after its prompt was erased. A later submit that fails on the
+// models is the sign-in gate's, not a held one.
+func TestSubmitHeldYieldsToALaterLoadFailure(t *testing.T) {
+	var a agentImpl
+	failed := signinFrame(t, "load-failed")
+	older := " ! Managed account policy is still loading. Please wait a moment and try again.\n\n" + loadFailedRow
+	s := strings.Replace(failed, loadFailedRow, older, 1)
+	if s == failed {
+		t.Fatal("the frame has no failure row")
+	}
+	if a.SubmitHeld(s) {
+		t.Error("SubmitHeld over a later load failure")
+	}
+	if !a.PromptStuck(s) {
+		t.Error("PromptStuck = false")
+	}
+}

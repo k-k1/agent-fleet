@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -136,8 +138,8 @@ func TestHeldSubmitKeepsADraftThatWasThere(t *testing.T) {
 	p := newHeldPane(t, "held-draft", func(string) string { return held })
 	submitCheckWindow = 200 * time.Millisecond
 	err := typeLineAndSubmit(p.name, p.pane, "reply OK")
-	if !isGateRefusal(err) || errors.Is(err, errPromptNotTyped) {
-		t.Errorf("err = %v, want a refusal that leaves the text typed", err)
+	if !errors.Is(err, errSubmitLeft) || errors.Is(err, errPromptNotTyped) {
+		t.Errorf("err = %v, want the text reported as left in the composer", err)
 	}
 	if got := p.keys(); strings.Contains(got, keyErase) {
 		t.Errorf("keys = %q: erased a draft this send did not type", got)
@@ -189,8 +191,7 @@ func TestHeldSubmitIsNotEnteredAfterAStop(t *testing.T) {
 	})
 	submitCheckWindow = time.Minute
 	err := typeLineAndSubmit(p.name, p.pane, "reply OK")
-	var refused *sendRefused
-	if !errors.As(err, &refused) || refused.code != "send_stopped" || !errors.Is(err, errPromptNotTyped) {
+	if !errors.Is(err, errSubmitStopped) || !errors.Is(err, errPromptNotTyped) {
 		t.Errorf("err = %v, want send_stopped with nothing typed", err)
 	}
 	if got := strings.Count(p.keys(), keyEnter); got != 1 {
@@ -202,8 +203,146 @@ func TestHeldNoticeIsReportedAsNotSubmitted(t *testing.T) {
 	p := newHeldPane(t, "held-notice", heldUntil(t, 0))
 	submitCheckWindow = 200 * time.Millisecond
 	err := injectSessionPrompt(p.name, "reply OK", agents.Origin{Kind: agents.OriginNotice})
-	if !errors.Is(err, errPromptNotTyped) || errors.Is(err, errInjectTyped) || !isGateRefusal(err) {
-		t.Errorf("inject = %v, want a refusal with nothing submitted", err)
+	if !errors.Is(err, errStillBooting) {
+		t.Errorf("inject = %v, want the still-starting refusal", err)
+	}
+	if reason := injectFailureReason(err); reason != injectFailureReason(errStillBooting) {
+		t.Errorf("chat reason = %q", reason)
+	}
+}
+
+// Text that could not be erased is not sent a second time: a notice counts as sent, and a chat
+// reply says where the text is.
+func TestHeldTextLeftInTheBoxIsNotSentAgain(t *testing.T) {
+	held := startupFrame(t, "held")
+	p := newHeldPane(t, "held-left", func(string) string { return held })
+	submitCheckWindow = 200 * time.Millisecond
+	if err := injectSessionPrompt(p.name, "reply OK", agents.Origin{Kind: agents.OriginNotice}); err != nil {
+		t.Errorf("notice = %v, want it counted as sent", err)
+	}
+	err := injectSessionPrompt(p.name, "reply OK", agents.Origin{})
+	if !errors.Is(err, errSubmitLeft) || !errors.Is(err, errInjectTyped) {
+		t.Errorf("reply = %v, want it reported as left in the composer", err)
+	}
+	if reason := injectFailureReason(err); !strings.Contains(reason, "入力欄に残っている") &&
+		!strings.Contains(reason, "input box") {
+		t.Errorf("chat reason = %q", reason)
+	}
+	session.WriteMeta(session.Meta{Name: "pp_sender", Dir: t.TempDir(), Kind: session.KindClaude})
+	message := agents.PendingPeer{ID: "p1", From: "pp_sender", Intent: "notice", Message: "hello peer", QueuedAt: time.Now()}
+	if err := agents.PutPendingPeer(p.name, message); err != nil {
+		t.Fatal(err)
+	}
+	if deliverPendingPeer(p.name, message) {
+		t.Error("peer delivery reported as delivered")
+	}
+	if !strings.Contains(p.keys(), "hello peer") {
+		t.Fatal("the peer message was never typed")
+	}
+	if left := agents.PendingPeers(p.name); len(left) != 0 {
+		t.Errorf("peer message put back in the spool: %v", left)
+	}
+}
+
+// The member replaced the held draft in the terminal: it gets no Enter and no erase.
+func TestHeldSubmitLeavesAReplacedDraftAlone(t *testing.T) {
+	screen := heldUntil(t, 0)
+	held := startupFrame(t, "held")
+	looks := 0
+	p := newHeldPane(t, "held-replaced", func(keys string) string {
+		if strings.Contains(keys, keyEnter) {
+			if looks++; looks > 1 {
+				return strings.Replace(held, "❯ reply with OK only", "❯ something else", 1)
+			}
+		}
+		return screen(keys)
+	})
+	submitCheckWindow, heldEnterEvery = time.Minute, time.Hour
+	if err := typeLineAndSubmit(p.name, p.pane, "reply OK"); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("err = %v, want the text reported as left", err)
+	}
+	if got, want := p.keys(), "reply OK"+keyEnter; got != want {
+		t.Errorf("keys = %q, want %q", got, want)
+	}
+}
+
+// Erasing goes on only while the composer shows what is left of this send's text.
+func TestHeldEraseStopsWhenTheScreenChanges(t *testing.T) {
+	held := startupFrame(t, "held")
+	for _, c := range []struct{ name, then string }{
+		{"unreadable", ""},
+		{"dialog", "Do you want to run this command?\n❯ 1. Yes\n  2. No\n"},
+		{"replaced", strings.Replace(held, "❯ reply with OK only", "❯ something else", 1)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			screen := heldUntil(t, 0)
+			p := newHeldPane(t, "held-erase-"+c.name, func(keys string) string {
+				if strings.Contains(keys, keyErase) {
+					return c.then
+				}
+				return screen(keys)
+			})
+			submitCheckWindow, eraseBudget = 200*time.Millisecond, 10*time.Second
+			if err := typeLineAndSubmit(p.name, p.pane, "reply OK"); !errors.Is(err, errSubmitLeft) {
+				t.Errorf("err = %v, want the text reported as left", err)
+			}
+			if got := strings.Count(p.keys(), keyErase); got != 1 {
+				t.Errorf("%d erase rounds, want 1", got)
+			}
+		})
+	}
+}
+
+// Seen held once, then a last look that fails: not reported as sent.
+func TestHeldSubmitUnreadableAtTheEndIsNotSent(t *testing.T) {
+	screen := heldUntil(t, 0)
+	looks := 0
+	p := newHeldPane(t, "held-blind", func(keys string) string {
+		if strings.Contains(keys, keyEnter) {
+			if looks++; looks > 1 {
+				return ""
+			}
+		}
+		return screen(keys)
+	})
+	submitCheckWindow, heldEnterEvery = 200*time.Millisecond, time.Hour
+	if err := typeLineAndSubmit(p.name, p.pane, "reply OK"); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("err = %v, want the text reported as left", err)
+	}
+}
+
+// The chat stop button waits for the pane the send holds: no further Enter may go meanwhile.
+func TestHeldSubmitIsNotEnteredWhileAStopWaits(t *testing.T) {
+	screen := heldUntil(t, 3)
+	var p *heldPane
+	stopped := make(chan int, 1)
+	asked := false
+	p = newHeldPane(t, "held-chat-stop", nil)
+	captureBootPane = paneScreen(p, func(keys string) string {
+		if strings.Contains(keys, keyEnter) && !asked {
+			asked = true
+			before := stopMark(p.name)
+			go func() {
+				req := httptest.NewRequest("POST", "/sessions/"+p.name+"/turn", strings.NewReader(`{"op":"interrupt"}`))
+				req.SetPathValue("name", p.name)
+				w := httptest.NewRecorder()
+				HandleSessionTurn(w, req)
+				stopped <- w.Code
+			}()
+			for stopMark(p.name) == before {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		return screen(keys)
+	})
+	submitCheckWindow = time.Minute
+	w := p.input("reply OK")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "send_stopped") {
+		t.Errorf("/input = %d %s, want 409 send_stopped", w.Code, w.Body.String())
+	}
+	<-stopped
+	if got := strings.Count(p.keys(), keyEnter); got != 1 {
+		t.Errorf("%d Enters, want the one before the stop", got)
 	}
 }
 
@@ -264,5 +403,159 @@ func TestHeldInitialPromptIsDroppedByAStop(t *testing.T) {
 	}
 	if got := strings.Count(p.keys(), "reply OK"); got != 1 {
 		t.Errorf("typed %d times, want 1", got)
+	}
+}
+
+// retried starts a launch prompt that copilot holds through the first attempt and runs during in
+// the pause before the second.
+func retried(t *testing.T, name string, screen func(keys string) string, during func(p *heldPane)) *heldPane {
+	t.Helper()
+	p := newHeldPane(t, name, screen)
+	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, 3*time.Second
+	prev, nudge := bootPause, initialNudgePause
+	t.Cleanup(func() { bootPause, initialNudgePause = prev, nudge })
+	ran := false
+	bootPause = func(ctx context.Context, d time.Duration) bool {
+		if d == initialHeldPause && !ran {
+			ran = true
+			during(p)
+		}
+		return prev(ctx, d)
+	}
+	initialNudgePause = func() {}
+	return p
+}
+
+// secondAttemptTakes is heldUntil with the Enter of an attempt after an erase taken, and then
+// after the screen showing then.
+func secondAttemptTakes(t *testing.T, then string) func(string) string {
+	held := heldUntil(t, 0)
+	return func(keys string) string {
+		if i := strings.LastIndex(keys, keyErase); i >= 0 && strings.Contains(keys[i:], keyEnter) {
+			return then
+		}
+		return held(keys)
+	}
+}
+
+// A dialog the taken prompt opens gets no nudge: the retry's Enter is the only one.
+func TestHeldInitialPromptIsNotNudgedIntoADialog(t *testing.T) {
+	running := startupFrame(t, "taken-after-refusal")
+	screen := secondAttemptTakes(t, running)
+	dialog := false
+	p := retried(t, "held-no-nudge", func(keys string) string {
+		if dialog {
+			return "Do you want to run this command?\n❯ 1. Yes\n  2. No\n"
+		}
+		return screen(keys)
+	}, func(*heldPane) {})
+	initialNudgePause = func() { dialog = true }
+	deliverInitialPrompt(p.name, "reply OK")
+	got := p.keys()
+	if i := strings.LastIndex(got, keyErase); strings.Count(got[i:], keyEnter) != 1 {
+		t.Errorf("keys = %q: want one Enter after the last erase", got)
+	}
+}
+
+// The launch ended while the prompt waited: nothing is typed into what took its pane.
+func TestHeldInitialPromptIsNotTypedIntoAnotherLaunch(t *testing.T) {
+	p := retried(t, "held-relaunch", heldUntil(t, 0), func(p *heldPane) {
+		if err := tmuxx.Run("respawn-pane", "-k", "-t", p.pane,
+			"bash --norc -c "+session.ShellQuote(`stty raw -echo; exec cat >>"$GOT"`)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	deliverInitialPrompt(p.name, "reply OK")
+	if state, _ := initialState(t, p.name); state != session.InitialPromptFailed {
+		t.Errorf("initial prompt = %q, want failed", state)
+	}
+	if got := strings.Count(p.keys(), "reply OK"); got != 1 {
+		t.Errorf("typed %d times, want 1", got)
+	}
+}
+
+// Somebody typing in the terminal, or a dialog there, is not typed over.
+func TestHeldInitialPromptWaitsForAnEmptyComposer(t *testing.T) {
+	draft := strings.Replace(startupFrame(t, "erased-after-refusal"), "\n❯", "\n❯ my own words", 1)
+	for _, c := range []struct{ name, screen string }{
+		{"draft", draft},
+		{"dialog", "Do you want to run this command?\n❯ 1. Yes\n  2. No\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			screen := heldUntil(t, 0)
+			busy := false
+			p := retried(t, "held-busy-"+c.name, func(keys string) string {
+				if busy {
+					return c.screen
+				}
+				return screen(keys)
+			}, func(*heldPane) { busy = true })
+			initialHeldBudget = 300 * time.Millisecond
+			deliverInitialPrompt(p.name, "reply OK")
+			if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "session_starting" {
+				t.Errorf("initial prompt = %q / %q, want failed / session_starting", state, reason)
+			}
+			if got := strings.Count(p.keys(), "reply OK"); got != 1 {
+				t.Errorf("typed %d times, want 1", got)
+			}
+		})
+	}
+}
+
+// A queue delivery's ledger takes the turn the taken attempt starts, and not one that started
+// between two attempts.
+func TestHeldInitialPromptLedgerIsDisarmedBetweenAttempts(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		between bool
+	}{{"quiet", false}, {"other-turn", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var sid string
+			turn := func() {
+				status.PersistOpen(sid, "working", "p-"+c.name)
+				status.PersistTurnEnd(sid, "idle")
+			}
+			p := retried(t, "held-ledger-"+c.name, secondAttemptTakes(t, startupFrame(t, "taken-after-refusal")), func(*heldPane) {
+				if c.between {
+					turn()
+				}
+			})
+			m, _ := session.ReadMeta(p.name)
+			sid = session.UUID(m.Dir, p.name)
+			status.ArmFirstTurn(sid, true)
+			deliverInitialPrompt(p.name, "reply OK")
+			if !c.between {
+				turn()
+			}
+			if _, ok := status.ReadFirstTurn(sid); ok == c.between {
+				t.Errorf("first turn reported = %v, want %v", ok, !c.between)
+			}
+		})
+	}
+}
+
+// The budget ends the retries even when it runs out during a pause.
+func TestHeldInitialPromptIsNotTypedPastItsBudget(t *testing.T) {
+	p := retried(t, "held-late-budget", heldUntil(t, 0), func(*heldPane) { time.Sleep(time.Second) })
+	initialHeldBudget = 600 * time.Millisecond
+	deliverInitialPrompt(p.name, "reply OK")
+	if got := strings.Count(p.keys(), "reply OK"); got != 1 {
+		t.Errorf("typed %d times, want 1", got)
+	}
+}
+
+// Held text the launch prompt could not erase is reported as left there: not typed again, and no
+// further Enter.
+func TestHeldInitialPromptLeftInTheBoxIsReported(t *testing.T) {
+	held := startupFrame(t, "held")
+	p := retried(t, "held-left-launch", func(string) string { return held }, func(*heldPane) {})
+	submitCheckWindow, heldEnterEvery = 100*time.Millisecond, time.Hour
+	deliverInitialPrompt(p.name, "reply OK")
+	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
+		t.Errorf("initial prompt = %q / %q, want failed / prompt_left_in_box", state, reason)
+	}
+	got := p.keys()
+	if strings.Count(got, "reply OK") != 1 || strings.Count(got, keyEnter) != 1 {
+		t.Errorf("keys = %q, want the prompt and one Enter", got)
 	}
 }

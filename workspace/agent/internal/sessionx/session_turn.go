@@ -152,6 +152,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		planFor := func() tuiInterrupt {
 			return tuiInterruptFor(meta.Kind, func() bool { return opencodeInSubagentView(tn) })
 		}
+		noteStopAsked(name)
 		// A multi-key stop sleeps between keys while holding only the shared lease, so a
 		// second click would interleave its keys and the later ones would stop the NEXT
 		// queued turn. A stop already under way absorbs it.

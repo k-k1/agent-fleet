@@ -74,11 +74,12 @@ func writeSendRefusal(w http.ResponseWriter, err error, kind string) {
 	httpx.WriteErr(w, r.status, r.code, r.msg)
 }
 
-// stops counts the stops delivered to each Terminal session since the Agent started.
+// stops counts the stops delivered to each Terminal session since the Agent started (n), and the
+// stop requests received, delivered or not (asked).
 var stops = struct {
 	sync.Mutex
-	n map[string]uint64
-}{n: map[string]uint64{}}
+	n, asked map[string]uint64
+}{n: map[string]uint64{}, asked: map[string]uint64{}}
 
 func noteStop(name string) {
 	stops.Lock()
@@ -90,6 +91,28 @@ func stopCount(name string) uint64 {
 	stops.Lock()
 	defer stops.Unlock()
 	return stops.n[name]
+}
+
+// noteStopAsked records a stop request before it waits for the pane or is turned down: a send
+// that would press Enter again must not wait for noteStop, since it may itself be holding the
+// pane the stop is waiting for.
+func noteStopAsked(name string) {
+	stops.Lock()
+	defer stops.Unlock()
+	stops.asked[name]++
+}
+
+// stopMark is where name's stops stand now, for stopAsked.
+func stopMark(name string) uint64 {
+	stops.Lock()
+	defer stops.Unlock()
+	return stops.n[name] + stops.asked[name]
+}
+
+// stopAsked reports a stop delivered or requested since mark, or one still on its way.
+func stopAsked(name string, mark uint64) bool {
+	_, pending := interruptsInFlight.Load(name)
+	return pending || stopMark(name) != mark
 }
 
 func bootProbe(kind string) (agents.SendBootProbe, bool) {

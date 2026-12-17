@@ -94,6 +94,19 @@ func MarkFirstTurnDelivering(sid, deliveryID string) {
 	_ = firstTurns.Write(sid, t)
 }
 
+// UnmarkFirstTurnDelivering takes MarkFirstTurnDelivering back for a prompt that turned out not
+// to have been submitted: a turn starting from now on is somebody else's.
+func UnmarkFirstTurnDelivering(sid string) {
+	unlock, _ := lockSid(sid)
+	defer unlock()
+	t, ok := firstTurns.Read(sid)
+	if !ok || t.Done || t.Void || t.Starts > 0 {
+		return
+	}
+	t.Delivering, t.DeliveryID = false, ""
+	_ = firstTurns.Write(sid, t)
+}
+
 // voidOpenFirstTurn is called with the per-sid lock held when the status record is deleted (a
 // stop, a heal): a turn still open is one whose end may now go unseen. A settled ledger stays.
 func voidOpenFirstTurn(sid string) {
