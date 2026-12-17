@@ -437,6 +437,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // Whose list `items` is. `loaded` stays true across a tenant switch while the rows on screen
   // are still the previous tenant's, and those must not be published as this tenant's failures.
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  // The same, for handlers that answer after the render they were made in.
+  const listTenant = useRef<string | null>(null);
   // Why the fetch failed ("" = it succeeded). Kept so an empty list and a failure do not
   // look the same.
   const [loadErr, setLoadErr] = useState("");
@@ -451,17 +453,12 @@ export const SchedulesSection = memo(function SchedulesSection() {
   const [openRuns, setOpenRuns] = useState<string | null>(null);
   const [runs, setRuns] = useState<Record<string, ScheduleRun[]>>({});
   const [detail, setDetail] = useState<ScheduleDTO | null>(null);
-  // Which visit to a tenant is on screen. A -> B -> A is a new visit, though the tenant's name is
-  // the same again. `visit` is the one a render (and the handlers made in it) belongs to.
-  const tenantGen = useRef(0);
-  const [visit, setVisit] = useState(0);
   useLayoutEffect(() => {
-    setVisit(++tenantGen.current);
     setDetail(null);
   }, [tenant]);
   // The rows whose approve or edit answered 409: the copy on screen is the rejected generation, so
   // opening or retargeting it again would only earn a second 409. Held from the 409 until a list read
-  // begun after it lands (rereadList drops every older read), so no stale copy can reopen the
+  // begun after it lands (the guard's "hold" lane), so no stale copy can reopen the
   // details. A Set because a second row can be refused while the first one's re-read is still out.
   const [staleIds, setStaleIds] = useState<ReadonlySet<string>>(() => new Set());
   // The section owns its open state (a controlled Section) because a reveal from a
@@ -507,19 +504,22 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // than one that already landed, while answers slower than the period still show. The list and
   // the banner are separate lanes: a failed tick must not stop the switch's own first read,
   // started just before it, from replacing the previous tenant's rows (#4815).
-  const load = (tk: ReadTicket) =>
+  //
+  // `extra` is a read started beside the poll's own: its failure does not end the wait for this
+  // tenant's first read, which is still out and settles the wait itself.
+  const load = (tk: ReadTicket, extra = false) =>
     scheduleList()
       .then((res) => {
         if (!tk.current()) return;
         const { items: arr, error } = readScheduleList(res);
         if (!arr) {
           if (tk.land("status")) setLoadErr(errText(error) || t("sched.load_failed"));
-          setFirstReadDone(true);
+          if (!extra) setFirstReadDone(true);
           return;
         }
         if (tk.land("status")) setLoadErr("");
         if (tk.land("list")) {
-          setStaleIds((cur) => (cur.size ? new Set() : cur));
+          if (tk.land("hold")) setStaleIds((cur) => (cur.size ? new Set() : cur));
           const ser = JSON.stringify(arr);
           if (ser !== serRef.current) {
             serRef.current = ser;
@@ -527,6 +527,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
           }
           setLoaded(true);
           setLoadedFor(tenant);
+          listTenant.current = tenant;
         }
         setFirstReadDone(true);
       })
@@ -534,21 +535,25 @@ export const SchedulesSection = memo(function SchedulesSection() {
         // Thrown = the network dropped (api() resolves CP errors instead).
         if (!tk.current()) return;
         if (tk.land("status")) setLoadErr(t("sched.load_failed"));
-        setFirstReadDone(true);
+        if (!extra) setFirstReadDone(true);
       });
   const guard = useGuardedPoll((tk) => void load(tk), POLL_MS, [tenant, reloadTick]);
   // After a row action's answer (applied, or refused with a 409): a list read begun before it may
   // still carry the old row, so drop those and read again at once. The new read is what makes
   // dropping safe: one of the dropped reads may be the one a 409 started, and its row stays held
-  // until a list lands. False when the member has moved to another tenant: the answer is not about
-  // the list on screen. Back in the same tenant on a later visit, its first read is the one that
-  // replaces the other tenant's rows, so nothing is dropped and the new read lands after it.
-  const rereadList = (): boolean => {
-    if (useTenantStore.getState().tenant !== tenant) return false;
-    if (tenantGen.current === visit) guard.claim("list");
+  // until a list lands. While the rows on screen are still another tenant's (A -> B -> A) nothing is
+  // dropped: the read that replaces them must land, and the new one lands after it. Nothing is done
+  // once the member has moved to another tenant: the answer is not about its list.
+  // `refused` is the row a 409 was about: held until a read begun from here on lands the list.
+  const rereadList = (refused?: string) => {
+    if (useTenantStore.getState().tenant !== tenant) return;
+    if (refused !== undefined) {
+      guard.claim("hold");
+      setStaleIds((cur) => new Set(cur).add(refused));
+    }
+    if (listTenant.current === tenant) guard.claim("list");
     const tk = guard.begin();
-    if (tk.current()) void load(tk); // not once the section has unmounted
-    return true;
+    if (tk.current()) void load(tk, true); // not once the section has unmounted
   };
 
   const sorted = useMemo(() => sortSchedules(items), [items]);
@@ -616,9 +621,12 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // The row whose menu is open: only its latest run's session is looked up on the shelf, so a closed
   // menu costs no archive reads.
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  // The order of the reads of each row: an answer is applied only when nothing newer was asked for
-  // that row and the visit to the tenant (tenantGen) is still the one it was asked under.
+  // Generation of the tenant, and the order of the reads of each row: an answer is applied only when
+  // nothing newer was asked for that row and the tenant is still the one it was asked under (an
+  // A -> B -> A switch is a new generation, though the tenant's name is the same again).
+  const tenantGen = useRef(0);
   useLayoutEffect(() => {
+    tenantGen.current++;
     setLatestRuns({});
     setMenuFor(null);
   }, [tenant]);
@@ -735,9 +743,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   };
 
   // The CP refused a write made from the copy on screen: hold the row and read the list again.
-  const markStale = (id: string) => {
-    if (rereadList()) setStaleIds((cur) => new Set(cur).add(id));
-  };
+  const markStale = (id: string) => rereadList(id);
 
   const retargetTo = useRetarget();
   const doRetarget = async (s: ScheduleDTO, to: string) => {

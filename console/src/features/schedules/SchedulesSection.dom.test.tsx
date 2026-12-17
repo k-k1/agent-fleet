@@ -1018,6 +1018,40 @@ describe("SchedulesSection slow list read around a row action", () => {
     expect(ids()).toEqual(["sch_1"]);
   });
 
+  it("keeps waiting for a later visit's first read when only the extra read failed", async () => {
+    useSessionsStore.setState({
+      sessions: [{ name: "cron-1", title: "cron-1", kind: "claude", alive: true, origin: "schedule", scheduleId: "sch_1", createdAt: "2026-11-01T00:00:00Z" }] as never,
+    });
+    try {
+      await answerOnSecondVisit();
+      const run = () => host.querySelector('[data-sched-session="cron-1"]');
+      expect(run()).toBeNull();
+      await act(async () => pending[2]!({ error: { code: "http_502", message: "bad gateway" } }));
+      expect(run()).toBeNull(); // not in the group of its own first, then moved under its row
+      await act(async () => pending[1]!([paused]));
+      expect(host.querySelector('[data-sched-sessions-of="sch_1"]')!.contains(run())).toBe(true);
+    } finally {
+      useSessionsStore.setState({ sessions: [] });
+    }
+  });
+
+  it("drops an older poll on a later visit once that visit's list is on screen", async () => {
+    useTenantStore.setState({ tenant: "t1" });
+    await renderThenHold([sched]);
+    let answer!: (v: unknown) => void;
+    schedulePause.mockReturnValue(new Promise((r) => (answer = r)));
+    await rowAction("sch_1", t("sched.pause"));
+    await act(async () => useTenantStore.setState({ tenant: "t2" }));
+    await act(async () => pending[0]!([{ ...sched, id: "sch_t2" }]));
+    await act(async () => useTenantStore.setState({ tenant: "t1" }));
+    await act(async () => pending[1]!([sched]));
+    await poll();
+    expect(pending).toHaveLength(3);
+    await act(async () => answer(paused));
+    await act(async () => pending[2]!([sched]));
+    expect(isPaused("sch_1")).toBe(true);
+  });
+
   it("corrects an old first read of a later visit with the read begun after the answer", async () => {
     await answerOnSecondVisit();
     await act(async () => pending[1]!([sched]));
@@ -1053,6 +1087,38 @@ describe("SchedulesSection slow list read around a row action", () => {
       await together([held]);
       expect(review().disabled).toBe(true);
       expect(pending).toHaveLength(2);
+      await act(async () => pending[1]!([{ ...held, generation: 3 }]));
+      expect(review().disabled).toBe(false);
+    });
+
+    it("does not let a later visit's older first read lift the hold", async () => {
+      useTenantStore.setState({ tenant: "t1" });
+      await renderThenHold([held]);
+      await approveHeld();
+      await act(async () => useTenantStore.setState({ tenant: "t2" }));
+      await act(async () => pending[0]!([{ ...sched, id: "sch_t2" }]));
+      await act(async () => useTenantStore.setState({ tenant: "t1" }));
+      await act(async () => answer(conflict));
+      expect(pending).toHaveLength(3);
+      await act(async () => pending[1]!([held])); // replaces t2's rows, but began before the 409
+      expect(ids()).toEqual(["sch_held"]);
+      expect(review().disabled).toBe(true);
+      await act(async () => pending[2]!([{ ...held, generation: 3 }]));
+      expect(review().disabled).toBe(false);
+    });
+
+    it("does not prolong a hold of the new tenant when the 409 is for the previous one", async () => {
+      useTenantStore.setState({ tenant: "t1" });
+      await renderThenHold([held]);
+      await approveHeld();
+      const first = answer;
+      await act(async () => useTenantStore.setState({ tenant: "t2" }));
+      await act(async () => pending[0]!([held]));
+      await approveHeld();
+      await act(async () => answer(conflict));
+      expect(review().disabled).toBe(true);
+      expect(pending).toHaveLength(2); // t2's own re-read
+      await act(async () => first(conflict));
       await act(async () => pending[1]!([{ ...held, generation: 3 }]));
       expect(review().disabled).toBe(false);
     });
