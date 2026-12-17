@@ -51,6 +51,11 @@ type Supervision struct {
 	// DeathSignal is sent to the command when this process dies, SIGTERM when zero. SIGKILL also
 	// ends a command that is stopped or ignores SIGTERM.
 	DeathSignal syscall.Signal
+	// Asked, when not nil, also gets SIGINT, SIGQUIT, SIGTERM and SIGHUP, and goes on getting them
+	// after Supervise has returned, where they no longer end this process: the command can have
+	// acted on a Ctrl-C and exited before this process saw it. Supervise registers it, after its
+	// own handler: a caller doing so earlier would swallow a signal that arrives in between.
+	Asked chan<- os.Signal
 }
 
 // Outcome is how a supervised command ended. Signal is set when the command died of one
@@ -113,8 +118,15 @@ func Supervise(s Supervision) (Outcome, error) {
 	}
 	for _, sig := range caught {
 		// Catching an ignored signal would also undo the ignoring in the command.
-		if !signal.Ignored(sig) {
-			signal.Notify(sigs, sig)
+		if signal.Ignored(sig) {
+			continue
+		}
+		signal.Notify(sigs, sig)
+		switch sig {
+		case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
+			if s.Asked != nil {
+				signal.Notify(s.Asked, sig)
+			}
 		}
 	}
 	defer signal.Stop(sigs)

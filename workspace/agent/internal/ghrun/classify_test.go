@@ -22,6 +22,8 @@ func TestUpstream5xxInGhsOwnWords(t *testing.T) {
 		"after other lines": {in: "Creating pull request\r\n\nHTTP 504: x (" + graphql + ")\r\n", status: "504", url: graphql},
 		"graphql query":     {in: `non-200 OK status code: 502 Bad Gateway body: "<html>` + long + "\"\n", status: "502"},
 
+		"a body with other text": {in: `non-200 OK status code: 503 Service Unavailable body: "GraphQL: down HTTP 404 ` + long + " GraphQL: HTTP 404\"\n", status: "503"},
+
 		"api":                        {api: true, in: "gh: HTTP 503\n", status: "503"},
 		"api message":                {api: true, in: "gh: Server Error (HTTP 500)\n", status: "500"},
 		"api message in two lines":   {api: true, in: "gh: Server\nError (HTTP 503)\n", status: "503"},

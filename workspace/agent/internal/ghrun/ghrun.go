@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"syscall"
 	"time"
 
@@ -51,6 +50,9 @@ func Run(args []string) {
 	os.Exit(126)
 }
 
+// beforeSupervise lets a test act in the last moment before signals are handled.
+var beforeSupervise = func() {}
+
 // supervise returns an error only when gh was not started.
 func supervise(prog string, argv []string) (cloudexec.Outcome, error) {
 	var none cloudexec.Outcome
@@ -73,21 +75,15 @@ func supervise(prog string, argv []string) (cloudexec.Outcome, error) {
 	if err := r.SetReadDeadline(time.Time{}); err != nil {
 		return none, err
 	}
-	// Caught beside Supervise's own handler and until the end of this process: one Ctrl-C can end gh
-	// before this process has seen it, and must still bound the wait below.
 	asked := make(chan os.Signal, 1)
-	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(sig) {
-			signal.Notify(asked, sig)
-		}
-	}
 	rl := &relay{src: r, dst: dst, closed: make(chan struct{}), done: make(chan struct{})}
 	rl.seen.api = len(argv) > 1 && argv[1] == "api"
 	go rl.run()
 
+	beforeSupervise()
 	out, err := cloudexec.Supervise(cloudexec.Supervision{
 		Prog: prog, Argv: argv, Env: os.Environ(),
-		CommandStderr: w, ForwardAll: true, DeathSignal: syscall.SIGKILL,
+		CommandStderr: w, ForwardAll: true, DeathSignal: syscall.SIGKILL, Asked: asked,
 		// Its write to a closed stderr would have been gh's end; ours comes a moment later.
 		Side: func(ctx context.Context, stop func(cloudexec.Stop)) {
 			select {

@@ -24,6 +24,12 @@ import (
 func init() {
 	if os.Getenv("AF_GHRUN_HELPER") == "1" {
 		_ = os.Unsetenv("AF_GHRUN_HELPER")
+		if os.Getenv("AF_GHRUN_EARLY_TERM") == "1" {
+			beforeSupervise = func() {
+				_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
 		Run(os.Args[1:])
 	}
 }
@@ -185,6 +191,17 @@ func TestSignalToTheWrapperReachesGh(t *testing.T) {
 		if ws := finish(t, cmd); ws.ExitStatus() != 7 || stderr.String() != "got\n" {
 			t.Errorf("%v: status %v, stderr %q", sig, ws, stderr.String())
 		}
+	}
+}
+
+// A signal that comes before gh was started is not lost: gh never gets to work.
+func TestSignalBeforeGhStarted(t *testing.T) {
+	cmd := ghRun(t, `sleep 1; : >"$DIR/worked"`)
+	cmd.Env = append(cmd.Env, "AF_GHRUN_EARLY_TERM=1")
+	start(t, cmd)
+	ws := finish(t, cmd)
+	if !ws.Signaled() || ws.Signal() != syscall.SIGTERM || exists(filepath.Join(dirOf(cmd), "worked")) {
+		t.Errorf("status %v (signaled %v)", ws, ws.Signaled())
 	}
 }
 

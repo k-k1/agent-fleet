@@ -44,6 +44,9 @@ type classifier struct {
 	line []byte
 	// long is set while line holds a later piece of a longer line.
 	long bool
+	// body is set for the rest of a line once the status of a failed GraphQL call was found: what
+	// follows is the response body.
+	body bool
 	// message is set from the first "gh: " line of `gh api` on.
 	message bool
 	// other is set by any status that is not a 5xx, and by a GraphQL error in an answered call. An API message can quote one ("HTTP 500" in a
@@ -68,7 +71,7 @@ func (c *classifier) Write(p []byte) {
 		}
 		if ended {
 			c.look(true)
-			c.line, c.long = c.line[:0], false
+			c.line, c.long, c.body = c.line[:0], false, false
 		}
 		p = rest
 	}
@@ -76,32 +79,43 @@ func (c *classifier) Write(p []byte) {
 
 // look classifies the held piece; end tells that the line ends with it.
 func (c *classifier) look(end bool) {
+	if c.body {
+		return
+	}
 	line := strings.TrimRight(string(c.line), "\r")
+	if !c.api {
+		// GitHub answered a call that ends in "GraphQL: …"; from there on it is its text, which may
+		// have more lines.
+		answered := strings.Index(line, "GraphQL: ")
+		if m := fromGraphQL.FindStringSubmatchIndex(line); m != nil && (answered < 0 || m[0] < answered) {
+			c.status, c.url, c.body = line[m[2]:m[3]], "", true
+			line = line[:m[1]]
+		} else if answered >= 0 {
+			c.other = true
+		}
+	}
 	for _, m := range anyStatus.FindAllStringSubmatch(line, -1) {
 		if m[1][0] != '5' {
 			c.other = true
 		}
 	}
-	if c.api {
-		c.message = c.message || !c.long && strings.HasPrefix(line, "gh: ")
-		if !end || !c.message {
-			return
-		}
-		if m := apiBare.FindStringSubmatch(line); m != nil && !c.long {
-			c.status, c.url = m[1], ""
-		} else if m := apiMessage.FindStringSubmatch(line); m != nil {
-			c.status, c.url = m[1], ""
+	c.message = c.message || c.api && !c.long && strings.HasPrefix(line, "gh: ")
+	if !end {
+		return
+	}
+	if !c.api {
+		if m := withURL.FindStringSubmatch(line); m != nil && !c.long {
+			c.status, c.url = m[1], m[2]
 		}
 		return
 	}
-	if strings.Contains(line, "GraphQL: ") {
-		// GitHub answered; from here on it is its text, which may have more lines.
-		c.other = true
+	if !c.message {
+		return
 	}
-	if m := fromGraphQL.FindStringSubmatch(line); m != nil {
+	if m := apiBare.FindStringSubmatch(line); m != nil && !c.long {
 		c.status, c.url = m[1], ""
-	} else if m := withURL.FindStringSubmatch(line); m != nil && end && !c.long {
-		c.status, c.url = m[1], m[2]
+	} else if m := apiMessage.FindStringSubmatch(line); m != nil {
+		c.status, c.url = m[1], ""
 	}
 }
 
