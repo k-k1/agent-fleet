@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -569,12 +571,17 @@ func socketNamed(msg string) string {
 	return ownSocket()
 }
 
+// procRoot is where the process list is read. A var so a test can stage processes in states, and
+// with read failures, that it cannot bring about on demand.
+var procRoot = "/proc"
+
 // tmuxServerMayRun looks for a process named "tmux: server" (the name tmux gives its server) whose
 // socket is want: the socket path follows from the server's own command line (-L, -S), its
-// inherited $TMUX and its TMUX_TMPDIR, as tmux derives it. A process whose command line or
-// environment cannot be read, or a process list that cannot be read, may be it.
+// inherited $TMUX and its TMUX_TMPDIR, as tmux derives it. A live process whose command line or
+// environment cannot be read, or a process list that cannot be read, may be it. An exiting one is
+// not: its main task never returns to the event loop, so it serves no session.
 func tmuxServerMayRun(want string) bool {
-	ents, err := os.ReadDir("/proc")
+	ents, err := os.ReadDir(procRoot)
 	if err != nil {
 		return true
 	}
@@ -582,16 +589,19 @@ func tmuxServerMayRun(want string) bool {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		comm, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		comm, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "comm"))
 		if err != nil || !strings.HasPrefix(string(comm), "tmux: server") {
 			continue
 		}
-		raw, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil {
-			return true
+		raw, rawErr := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
+		env, envErr := os.ReadFile(filepath.Join(procRoot, e.Name(), "environ"))
+		// Asked after both reads, so a process that started exiting under them is caught: its
+		// environ then fails with EACCES (measured: also for a zombie) or reads empty, which
+		// would name the default socket.
+		if processExiting(e.Name()) {
+			continue
 		}
-		env, err := os.ReadFile("/proc/" + e.Name() + "/environ")
-		if err != nil {
+		if rawErr != nil || envErr != nil {
 			return true
 		}
 		tmpdir, inherited := "", ""
@@ -612,6 +622,38 @@ func tmuxServerMayRun(want string) bool {
 		}
 	}
 	return false
+}
+
+// processExiting reports whether process pid is gone, dead or on its way out. A stat that cannot
+// be read or parsed for any other reason answers false.
+func processExiting(pid string) bool {
+	b, err := os.ReadFile(filepath.Join(procRoot, pid, "stat"))
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	}
+	return statExiting(string(b))
+}
+
+// pfExiting is the kernel's PF_EXITING in the flags field of /proc/<pid>/stat. It is set before
+// the process drops its memory, while its state still reads as running or sleeping.
+const pfExiting = 0x4
+
+// statExiting reads a /proc/<pid>/stat line: state Z or X, or PF_EXITING.
+func statExiting(line string) bool {
+	// The command is parenthesised and may hold spaces and parentheses of its own.
+	i := strings.LastIndexByte(line, ')')
+	if i < 0 {
+		return false
+	}
+	f := strings.Fields(line[i+1:])
+	if len(f) < 7 {
+		return false
+	}
+	if f[0] == "Z" || f[0] == "X" {
+		return true
+	}
+	flags, err := strconv.ParseUint(f[6], 10, 64)
+	return err == nil && flags&pfExiting != 0
 }
 
 // socketPath is the socket tmux uses, its directory resolved: path when -S gave one, else

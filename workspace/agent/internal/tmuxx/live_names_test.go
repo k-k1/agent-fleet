@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -206,5 +207,116 @@ func TestTmuxServerMayRunFindsARunningServer(t *testing.T) {
 	}
 	if live, err := LiveSessionNamesChecked(); err == nil {
 		t.Fatalf("a server whose socket is gone read as %v, no error", live)
+	}
+}
+
+// Only a process on its way out is skipped: a live one that cannot be read still may be the server.
+func TestStatExiting(t *testing.T) {
+	// pid (comm) state ppid pgrp session tty tpgid flags
+	for _, c := range []struct {
+		name, line string
+		want       bool
+	}{
+		{"sleeping", "7 (tmux: server) S 1 7 7 0 -1 4194624 0", false},
+		{"running", "7 (tmux: server) R 1 7 7 0 -1 4194304 0", false},
+		{"exiting, still running", "7 (tmux: server) R 1 7 7 0 -1 4194308 0", true},
+		{"zombie", "7 (tmux: server) Z 1 7 7 0 -1 4194624 0", true},
+		{"dead", "7 (tmux: server) X 1 7 7 0 -1 4194624 0", true},
+		{"a parenthesis in the name", "7 (a) Z (b) S 1 7 7 0 -1 4194304 0", false},
+		{"cut short", "7 (tmux: server) Z", false},
+		{"no name", "garbage", false},
+	} {
+		if got := statExiting(c.line); got != c.want {
+			t.Errorf("%s: statExiting = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A dead server nobody has reaped yet keeps its name in /proc and its environment is unreadable;
+// this is the state that made a delete answer sessions_unobservable.
+func TestProcessExiting(t *testing.T) {
+	needProc(t)
+	if processExiting(strconv.Itoa(os.Getpid())) {
+		t.Fatal("this process reads as exiting")
+	}
+	c := exec.Command("sleep", "60")
+	if err := c.Start(); err != nil {
+		t.Skipf("no sleep to start: %v", err)
+	}
+	pid := strconv.Itoa(c.Process.Pid)
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if processExiting(pid) {
+		t.Fatal("a sleeping child reads as exiting")
+	}
+	if err := c.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	// Not waited for yet, so it stays a zombie.
+	for deadline := time.Now().Add(10 * time.Second); !processExiting(pid); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a killed, unreaped child never reads as exiting")
+		}
+	}
+	_ = c.Wait()
+	if !processExiting(pid) {
+		t.Fatal("a reaped process reads as live")
+	}
+}
+
+// A live server that cannot be read still may be the one, so it blocks a delete; a server on its
+// way out does not, whether its files fail to read or read empty. The process is staged, and a
+// directory in a file's place makes its read fail for any uid.
+func TestTmuxServerMayRunOnAStagedProcess(t *testing.T) {
+	const (
+		unreadable = "<unreadable>"
+		missing    = "<missing>"
+		sleeping   = "7 (tmux: server) S 1 7 7 0 -1 4194624 0"
+		running    = "7 (tmux: server) R 1 7 7 0 -1 4194304 0"
+		exiting    = "7 (tmux: server) R 1 7 7 0 -1 4194308 0"
+		zombie     = "7 (tmux: server) Z 1 7 7 0 -1 4194624 0"
+	)
+	t.Setenv("TMUX_TMPDIR", "")
+	def := socketPath("", "", "") // what a server with an empty command line and environment serves
+	other := filepath.Join(t.TempDir(), "no-such-socket")
+	for _, c := range []struct {
+		name, stat, cmdline, environ, sock string
+		want                               bool
+	}{
+		{"sleeping, environ unreadable", sleeping, "tmux\x00", unreadable, other, true},
+		{"running, cmdline unreadable", running, unreadable, "", other, true},
+		{"stat unreadable too", unreadable, "tmux\x00", unreadable, other, true},
+		{"live, read empty", sleeping, "", "", def, true},
+		{"zombie, environ unreadable", zombie, "", unreadable, other, false},
+		{"exiting, environ unreadable", exiting, "tmux\x00", unreadable, other, false},
+		{"exiting, cmdline unreadable", exiting, unreadable, "", other, false},
+		{"gone", missing, "tmux\x00", unreadable, other, false},
+		{"zombie, read empty", zombie, "", "", def, false},
+		{"exiting, read empty", exiting, "", "", def, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old := procRoot
+			t.Cleanup(func() { procRoot = old })
+			procRoot = t.TempDir()
+			dir := filepath.Join(procRoot, "7")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range map[string]string{"comm": "tmux: server\n", "stat": c.stat, "cmdline": c.cmdline, "environ": c.environ} {
+				var err error
+				switch body {
+				case missing:
+				case unreadable:
+					err = os.Mkdir(filepath.Join(dir, name), 0o700)
+				default:
+					err = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := tmuxServerMayRun(c.sock); got != c.want {
+				t.Fatalf("tmuxServerMayRun = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
