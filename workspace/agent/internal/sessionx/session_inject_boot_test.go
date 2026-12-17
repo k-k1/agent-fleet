@@ -250,31 +250,50 @@ func TestInjectionIsRefusedWhenThePaneIsRespawnedDuringTheWait(t *testing.T) {
 	}
 }
 
-// Selecting another pane during the wait changes neither the target nor its launch.
-func TestInjectionKeepsItsPaneWhenAnotherIsSelected(t *testing.T) {
-	p := newBootPane(t, "injsplit", "no-provider")
-	p.onFirstPause = func() {
-		p.finishBoot()
-		if out, err := tmuxx.CombinedOutput("split-window", "-t", p.pane, "sleep 60"); err != nil {
-			t.Fatalf("tmux split-window: %v %s", err, out)
-		}
-	}
-	if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); err != nil {
-		t.Fatalf("injectSessionPrompt = %v", err)
-	}
-	if got := p.read(); !strings.HasPrefix(got, "reply OK") {
-		t.Errorf("the pane read %q, want the prompt", got)
+// The dialog checks read the session's selected pane, so the keys go only while the target is it.
+func TestInjectionIsRefusedWhenTheTargetStopsBeingTheSessionsPane(t *testing.T) {
+	for name, moves := range map[string]bool{"another pane selected": false, "moved to another session": true} {
+		t.Run(name, func(t *testing.T) {
+			p := newBootPane(t, "injsplit", "no-provider")
+			p.onFirstPause = func() {
+				p.finishBoot()
+				cmds := [][]string{{"split-window", "-t", p.pane, "sleep 60"}}
+				if moves {
+					cmds = append(cmds, []string{"new-session", "-d", "-s", "keep", "sleep 60"},
+						[]string{"move-pane", "-d", "-s", p.pane, "-t", "keep"})
+				}
+				for _, args := range cmds {
+					if out, err := tmuxx.CombinedOutput(args...); err != nil {
+						t.Fatalf("tmux %v: %v %s", args, err, out)
+					}
+				}
+			}
+			p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errStillBooting)
+		})
 	}
 }
 
-// A tmux that does not answer the launch check is not a session that ended.
+// A tmux that does not answer the launch check is not a session that ended, after the wait or
+// right before the keys.
 func TestInjectionIsRefusedAsStartingWhenTheLaunchCheckTimesOut(t *testing.T) {
-	p := newBootPane(t, "injhung", "no-provider")
-	p.onFirstPause = func() {
-		p.finishBoot()
-		finalLookTimeout = time.Nanosecond
+	for name, hang := range map[string]func(t *testing.T, p *bootPane){
+		"after the wait": func(t *testing.T, p *bootPane) {
+			p.onFirstPause = func() {
+				p.finishBoot()
+				finalLookTimeout = time.Nanosecond
+			}
+		},
+		"before the keys": func(t *testing.T, p *bootPane) {
+			p.onFirstPause = p.finishBoot
+			onLastLook(t, func() { finalLookTimeout = time.Nanosecond })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newBootPane(t, "injhung", "no-provider")
+			hang(t, p)
+			p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errStillBooting)
+		})
 	}
-	p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errStillBooting)
 }
 
 func TestInjectStoppedReasonIsNotGeneric(t *testing.T) {

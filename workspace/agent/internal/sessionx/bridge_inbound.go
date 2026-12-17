@@ -229,8 +229,8 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	return nil
 }
 
-// launchCheck reads which launch pane holds as a pane of tmux session tn, and returns a check
-// that it still does: its first call records the launch. Bounded by finalLookTimeout, since it
+// launchCheck returns a check that pane is still the selected pane of tmux session tn, running
+// the launch the first call found there. Bounded by finalLookTimeout, since it
 // also runs under the terminal lock; a tmux that does not answer refuses the send as starting.
 func launchCheck(ctx context.Context, tn, pane string) func() error {
 	launch := ""
