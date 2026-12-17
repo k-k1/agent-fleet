@@ -704,13 +704,13 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
           </div>
         </div>
 
-        {/* Outside the scrolling body: Save is pressed from anywhere in a long form. */}
-        {outdated && (
-          <div className="sched-outdated-note" role="alert">
-            {tr("sched.edit_changed")}
-          </div>
-        )}
-        <footer className="ui-modal-foot">
+        <footer className="ui-modal-foot sched-detail-foot">
+          {/* Not in the scrolling body: Save is pressed from anywhere in a long form. */}
+          {outdated && (
+            <div className="sched-outdated-note" role="alert">
+              {tr("sched.edit_changed")}
+            </div>
+          )}
           <Button variant="ghost" onClick={onClose} type="button">
             {tr("common.cancel")}
           </Button>
