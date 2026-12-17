@@ -255,6 +255,11 @@ func planButtonToken(id string) string {
 // Console answered takes no second decision here. It does not add to that record: the state "plan"
 // is set before claude draws the dialog, so a quick click can type into nothing, and the Console
 // must then still be able to answer. planClicked refuses a second chat click instead.
+//
+// It types only in the state "plan". The dialog's own permission prompt, or a background subagent's
+// tool, overwrites that state while the plan waits. The pending plan alone does not prove the dialog
+// is still up: one rejected in the terminal stays pending, and a key would then interrupt the turn
+// that went on or answer another tool's prompt. So the click sends nothing and points to the Console.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
 	// Resolved before the checks, so that nothing slow stands between them and the keys.
@@ -264,12 +269,16 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	id := status.PendingPlanID(sid)
 	done, _ := planDecided.Load(meta.Name)
 	clicked, _ := planClicked.Load(meta.Name)
-	if st.State != "plan" || id == "" || done == id || clicked == id {
+	if effectiveModal(sid, st.State) != "plan" || id == "" || done == id || clicked == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
 		return Fb(en, "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください",
 			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
+	}
+	if st.State != "plan" {
+		return Fb(en, "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください",
+			"Nothing was sent. The plan may still be waiting for approval. Review it in the Console."), nil
 	}
 	if paneErr != nil {
 		return "", paneErr
