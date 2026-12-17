@@ -287,3 +287,21 @@ Default / 1 / 3 / 7 / 14 / 30 days / Off, stored in ui-prefs as `sessionStoppedA
   Settings note says so. Decision 4 (a locked row is exempt) is unchanged.
 - Decision 6 now reads the figure off the setting: the refusal, the guide rows (ref/limits,
   admin/02-limits) and the member guide name where it is changed.
+
+## Addendum (2026-12-17) — a booked usage-limit resume holds the archive back (#5483)
+
+The sweep runs inside the list handler, and the Control Plane lists the sessions before it delivers
+a usage-limit resume. When that list was the one that found the TTL up, it shelved the session it was
+about to resume: the fire was recorded against a missing or archived target and the member was notified.
+
+- **The archive waits, the booking is not cancelled.** An explicit archive cancels the resume, because
+  a person put the session away. The TTL is nobody's decision about this session, so it gives way.
+- **The wait ends with the booking.** The usage-limit sweep takes a booking that has run, was cancelled
+  or is over off the episode, and the next list archives the session if it is still stopped. The stop
+  time does not move, so the TTL does not start over.
+- **The wait is bounded at 24 hours past the booked instant.** Some bookings are never settled by the
+  sweep (an unfinished move, a spend limit, a kind or driver no longer watched, a Control Plane that
+  cannot be asked). A day leaves room for the Control Plane to fire late after its own downtime. It
+  bounds this wait only, not the booking: the sweep applies its own, shorter limit to a booking still
+  pending past its instant (docs/log/47 §4-16).
+- Decision 4 (a locked row is exempt) is unchanged.
