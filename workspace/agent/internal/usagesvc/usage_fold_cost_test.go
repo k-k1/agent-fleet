@@ -144,8 +144,8 @@ func TestFoldTrailingCostOnlySettles(t *testing.T) {
 			t.Fatalf("cost-only row = %+v, want idx 0 and no tokens", r)
 		}
 	}
-	if mark := readUsageFoldState().Sessions[m.Name]; mark.Groups != 0 || len(mark.OrphanKeys) != 1 {
-		t.Fatalf("watermark = %+v, want groups 0 / the main orphan key", mark)
+	if mark := readUsageFoldState().Sessions[m.Name]; mark.Groups != 0 || len(mark.OrphanKeys) != 2 {
+		t.Fatalf("watermark = %+v, want groups 0 / two orphan keys", mark)
 	}
 	if rows[0].Key == "" || rows[0].Key == rows[1].Key {
 		t.Fatalf("keys = %q / %q, want two distinct ledger keys", rows[0].Key, rows[1].Key)
@@ -490,7 +490,7 @@ func earlierFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
 		t.Fatal(err)
 	}
 	delete(st["sessions"][m.Name], "keyedReconciled")
-	delete(st["sessions"][m.Name], "apart")
+	delete(st["sessions"][m.Name], "calls")
 	if b, err = json.Marshal(st); err != nil {
 		t.Fatal(err)
 	}
