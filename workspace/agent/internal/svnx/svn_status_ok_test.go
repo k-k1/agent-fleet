@@ -2,12 +2,17 @@ package svnx
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
 // stubSvn puts an `svn` whose `status` runs the given shell lines first on PATH, so these
@@ -157,4 +162,106 @@ func TestSvnDirtyFolderNameWithAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEntry(t, "unversioned file", wc, true, true)
+}
+
+// Update and Cleanup pass the working copy to svn as a target, where an unterminated "@" in
+// the folder name is a peg revision ("a peg revision is not allowed here").
+func TestUpdateAndCleanupFolderNameWithAt(t *testing.T) {
+	if !svnAvailable() {
+		t.Skip("svn not installed")
+	}
+	if _, err := exec.LookPath("svnadmin"); err != nil {
+		t.Skip("svnadmin not installed")
+	}
+	t.Setenv("HOME", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "srv")
+	if out, err := exec.Command("svnadmin", "create", repo).CombinedOutput(); err != nil {
+		t.Fatalf("svnadmin create: %v: %s", err, out)
+	}
+	// "a@" and "r@12" are the shapes where svn would take the tail for a revision.
+	for _, name := range []string{"docs@main", "a@", "r@12"} {
+		t.Run(name, func(t *testing.T) {
+			wc := filepath.Join(gitx.ReposRoot(), name)
+			if out, err := runSvnAuthed(t.Context(), nil, "checkout", "file://"+repo, wc); err != nil {
+				t.Fatalf("checkout: %v: %s", err, out)
+			}
+			for _, h := range []struct {
+				action string
+				handle http.HandlerFunc
+			}{{"svn-update", HandleUpdate}, {"svn-cleanup", HandleCleanup}} {
+				req := httptest.NewRequest(http.MethodPost, "/repos/x/"+h.action, nil)
+				req.SetPathValue("name", name)
+				w := httptest.NewRecorder()
+				h.handle(w, req)
+				if w.Code != http.StatusOK {
+					t.Errorf("%s: %d %s", h.action, w.Code, w.Body)
+				}
+			}
+		})
+	}
+}
+
+type bufSink struct{ strings.Builder }
+
+func (s *bufSink) Tail() string { return s.String() }
+
+// The automatic "cleanup, then retry once" for a locked copy must reach cleanup with the
+// terminated target, and must repeat the original command unchanged: a checkout destination
+// that gained an "@" would be another folder.
+func TestLockedCopyHealsWithFolderNameWithAt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	wc := filepath.Join(gitx.ReposRoot(), "docs@main")
+	if err := os.MkdirAll(filepath.Join(wc, ".svn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Records every update / checkout / cleanup; the first update or checkout finds a lock.
+	stub := func(t *testing.T) (calls func() []string) {
+		t.Helper()
+		bin := t.TempDir()
+		log, locked := filepath.Join(bin, "log"), filepath.Join(bin, "locked")
+		// The subcommand is matched as a word of its own: a substring of the whole argv would
+		// also match a temp directory that happens to contain "status" or "cleanup".
+		script := "#!/bin/sh\nall=\"$*\"\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\n" +
+			"case \"$1\" in info|status) exit 0;; esac\n" +
+			"echo \"$all\" >>'" + log + "'\n[ \"$1\" = cleanup ] && exit 0\n" +
+			"[ -e '" + locked + "' ] && exit 0\n: >'" + locked + "'\n" +
+			"echo 'svn: E155004: working copy locked' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, "svn"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return func() []string {
+			b, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.Split(strings.TrimSpace(string(b)), "\n")
+		}
+	}
+	check := func(t *testing.T, got []string, op string) {
+		t.Helper()
+		want := []string{op, "--non-interactive cleanup " + wc + "@", op}
+		if !slices.Equal(got, want) {
+			t.Fatalf("svn calls = %q, want %q", got, want)
+		}
+	}
+	t.Run("update", func(t *testing.T) {
+		calls := stub(t)
+		req := httptest.NewRequest(http.MethodPost, "/repos/x/svn-update", nil)
+		req.SetPathValue("name", "docs@main")
+		w := httptest.NewRecorder()
+		HandleUpdate(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("update: %d %s", w.Code, w.Body)
+		}
+		check(t, calls(), "--non-interactive --no-auth-cache update "+wc+"@")
+	})
+	t.Run("checkout job", func(t *testing.T) {
+		calls := stub(t)
+		var sink bufSink
+		if out, err := runSvnAuthedHealingSink(t.Context(), &sink, wc, nil, "checkout", "file:///srv", wc); err != nil {
+			t.Fatalf("checkout: %v: %s", err, out)
+		}
+		check(t, calls(), "--non-interactive --no-auth-cache checkout file:///srv "+wc)
+	})
 }
