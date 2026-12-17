@@ -196,11 +196,12 @@ RUN apt-get update --error-on=any \
  && mkdir -p /run/sshd \
  && ln -sf "$(command -v fdfind)" /usr/local/bin/fd \
  && ln -sf "$(command -v batcat)" /usr/local/bin/bat \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && git lfs install --system --skip-repo
 # openssh-server and openssh-sftp-server are installed but never started by the image: the
 # Agent runs one `sshd -i` per connection, and only when AF_WS_SSH=1 (docs/decisions/0152).
-# /run/sshd is the privilege-separation directory sshd refuses to start without.
+# /run/sshd is the privilege-separation directory sshd refuses to start without. The host keys the
+# package generates are removed: every container of the image would share them.
 # Beyond the original baseline this adds a C/C++ toolchain (build-essential +
 # pkg-config + python3-dev) so cgo / node-gyp / source-built wheels compile, plus
 # common utilities (wget, jq, unzip/zip, gnupg, htop), fd/bat (Debian ships them

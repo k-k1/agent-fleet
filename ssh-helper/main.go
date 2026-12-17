@@ -29,6 +29,9 @@ const (
 	chunk      = 32 << 10
 )
 
+// writeWait bounds one write: a peer that stops reading must not leave ssh waiting for ever.
+var writeWait = 30 * time.Second
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
@@ -91,12 +94,21 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 	defer conn.Close()
 
 	// The only writer of data frames; control frames (pongs, close) are safe beside it.
+	sendErr := make(chan error, 1)
 	go func() {
 		buf := make([]byte, chunk)
 		for {
 			n, err := stdin.Read(buf)
-			if n > 0 && conn.WriteMessage(websocket.BinaryMessage, buf[:n]) != nil {
-				return
+			if n > 0 {
+				_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+				if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
+					// ErrCloseSent is the server's close being answered, which the reader reports.
+					if !errors.Is(werr, websocket.ErrCloseSent) {
+						sendErr <- werr
+						_ = conn.NetConn().Close() // wakes the reader
+					}
+					return
+				}
 			}
 			if err != nil {
 				deadline := time.Now().Add(closeGrace)
@@ -109,8 +121,16 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				return nil
+			}
+			select {
+			case werr := <-sendErr:
+				return fmt.Errorf("sending to the server: %w", werr)
+			default:
+			}
 			var timeout net.Error
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure) || errors.As(err, &timeout) && timeout.Timeout() {
+			if errors.As(err, &timeout) && timeout.Timeout() {
 				return nil
 			}
 			return fmt.Errorf("connection lost: %w", err)

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sys/unix"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -164,8 +165,81 @@ type identity struct {
 }
 
 type stream struct {
-	cmd    *exec.Cmd
 	cancel context.CancelFunc
+}
+
+// child owns one sshd's process group. The group id is only sure to be ours until the leader is
+// reaped, so signalling and reaping go through one lock.
+type child struct {
+	cmd    *exec.Cmd
+	mu     sync.Mutex
+	reaped bool
+}
+
+func (c *child) kill() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.reaped {
+		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+// reap waits for sshd to exit, kills what is left of its group while the unreaped leader still
+// holds the id, and only then reaps it.
+func (c *child) reap() {
+	var info unix.Siginfo
+	for unix.Waitid(unix.P_PID, c.cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	_ = c.cmd.Wait()
+	c.reaped = true
+}
+
+// pipes are the three pipes of one sshd. They are ours rather than exec's: Wait closes its own
+// stdout pipe with output still unread, and waits for whoever else holds its stderr.
+type pipes struct {
+	stdin, stdout, stderr *os.File // our ends
+	child                 [3]*os.File
+}
+
+func newPipes() (p *pipes, err error) {
+	p = &pipes{}
+	for i := range p.child {
+		r, w, perr := os.Pipe()
+		if perr != nil {
+			p.close()
+			return nil, perr
+		}
+		switch i {
+		case 0:
+			p.child[i], p.stdin = r, w
+		case 1:
+			p.stdout, p.child[i] = r, w
+		case 2:
+			p.stderr, p.child[i] = r, w
+		}
+	}
+	return p, nil
+}
+
+// closeChild drops our copies of sshd's ends, which would otherwise keep EOF away.
+func (p *pipes) closeChild() {
+	for _, f := range p.child {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+}
+
+func (p *pipes) close() {
+	p.closeChild()
+	for _, f := range []*os.File{p.stdin, p.stdout, p.stderr} {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 }
 
 // Active reports how many SSH connections are open.
@@ -214,6 +288,21 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	// Counted before anything is allocated, so a refusal costs nothing and is a plain HTTP status.
+	s.mu.Lock()
+	if len(s.streams) >= s.cfg.MaxStreams {
+		s.mu.Unlock()
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_busy", "too many SSH connections to this Workspace")
+		return
+	}
+	s.streams[id] = &stream{cancel: cancel}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.streams, id)
+		s.mu.Unlock()
+	}()
+
 	keyFile, removeKey, err := s.writeKeyFile(claims.Key)
 	if err != nil {
 		log.Printf("sshx: key file: %v", err)
@@ -221,6 +310,13 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer removeKey()
+	p, err := newPipes()
+	if err != nil {
+		log.Printf("sshx: pipes: %v", err)
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
+		return
+	}
+	defer p.close()
 
 	// A command-line option wins over the file, which refuses every key on its own.
 	cmd := exec.Command(s.cfg.SSHD, "-i", "-f", s.configPath(), "-o", "AuthorizedKeysFile="+keyFile)
@@ -230,38 +326,13 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	// A process group so the kill reaches sshd's children (the privilege-separation monitor and
 	// the session); Pdeathsig so an Agent that dies takes its sshd processes with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "ssh_unavailable", "stdin pipe")
-		return
-	}
-	// Not cmd.StdoutPipe: Wait closes that one as soon as sshd exits, dropping output not read yet.
-	stdout, childStdout, err := os.Pipe()
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "ssh_unavailable", "stdout pipe")
-		return
-	}
-	defer stdout.Close()
-	defer childStdout.Close()
-	cmd.Stdout = childStdout
-	cmd.Stderr = &logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.child[0], p.child[1], p.child[2]
 
-	// Admission is counted before the upgrade so a refusal is a plain HTTP status.
-	s.mu.Lock()
-	if len(s.streams) >= s.cfg.MaxStreams {
-		s.mu.Unlock()
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_busy", "too many SSH connections to this Workspace")
+	// Preparing may have stalled: the signature has to be valid still, and the stream not closed.
+	if time.Now().Unix() >= claims.Expires || ctx.Err() != nil {
+		httpx.WriteErr(w, http.StatusForbidden, "ssh_refused", "expired while the connection was being prepared")
 		return
 	}
-	st := &stream{cmd: cmd, cancel: cancel}
-	s.streams[id] = st
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.streams, id)
-		s.mu.Unlock()
-	}()
-
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // the upgrader has answered
@@ -274,22 +345,31 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "ssh unavailable"), time.Now().Add(time.Second))
 		return
 	}
-	_ = childStdout.Close() // sshd holds its own copy; ours would keep EOF away
-	killGroup := func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-	}
+	p.closeChild()
+	stdin, stdout := p.stdin, p.stdout
+
+	logged := make(chan struct{})
+	go func() {
+		defer close(logged)
+		_, _ = io.Copy(&logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}, p.stderr)
+	}()
+	sshd := &child{cmd: cmd}
 	waited := make(chan struct{})
 	go func() {
-		_ = cmd.Wait()
-		// A process sshd left behind may hold the pipe open, so EOF is not waited for forever.
-		_ = stdout.SetReadDeadline(time.Now().Add(drainWait))
+		sshd.reap()
+		// A process that left sshd's group may still hold a pipe, so EOF is not waited for forever.
+		_ = p.stdout.SetReadDeadline(time.Now().Add(drainWait))
+		_ = p.stderr.SetReadDeadline(time.Now().Add(drainWait))
 		close(waited)
 	}()
 	defer func() {
-		killGroup()
+		sshd.kill()
 		<-waited
+		// Bounded: a stalled log must not hold the stream's slot and key file.
+		select {
+		case <-logged:
+		case <-time.After(drainWait):
+		}
 	}()
 
 	var writeMu sync.Mutex
@@ -306,26 +386,29 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	seen := func() { lastSeen.Store(int64(time.Since(started))) }
 	seen()
 	go func() {
-		check := time.NewTicker(s.pongWait / 6)
-		defer check.Stop()
+		idle := time.NewTimer(s.pongWait)
+		defer idle.Stop()
+		silent := false
+	wait:
 		for {
 			select {
 			case <-ctx.Done():
-			case <-check.C:
-				if time.Since(started)-time.Duration(lastSeen.Load()) < s.pongWait {
+				break wait
+			case <-idle.C:
+				// The deadline moves with the last response, so the timer is re-aimed at it.
+				if rest := s.pongWait - (time.Since(started) - time.Duration(lastSeen.Load())); rest > 0 {
+					idle.Reset(rest)
 					continue
 				}
-				log.Printf("sshx: stream %d: no response from the peer", id)
+				silent = true
 				cancel()
+				break wait
 			}
-			// Once sshd is reaped its process group id may be somebody else's.
-			select {
-			case <-waited:
-			default:
-				killGroup()
-			}
-			_ = conn.Close()
-			return
+		}
+		_ = conn.Close()
+		sshd.kill()
+		if silent {
+			log.Printf("sshx: stream %d: no response from the peer", id)
 		}
 	}()
 

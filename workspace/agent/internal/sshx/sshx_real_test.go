@@ -45,7 +45,15 @@ func newRealRig(t *testing.T) *realRig {
 	// The unpacked sshd looks for sshd-session at its compiled-in path, so a wrapper points it
 	// at the unpacked copy. A command-line option wins over the file, which is why this is safe.
 	wrapper := filepath.Join(dir, "sshd")
-	script := "#!/bin/sh\nexport LD_LIBRARY_PATH=" + root + "/usr/lib/x86_64-linux-gnu\nexec " + root + "/usr/sbin/sshd -o SshdSessionPath=" + root + "/usr/lib/openssh/sshd-session -o SshdAuthPath=" + root + "/usr/lib/openssh/sshd-auth \"$@\"\n"
+	opts := ""
+	// OpenSSH before 9.8 has no separate binaries, and refuses options that name them.
+	for opt, bin := range map[string]string{"SshdSessionPath": "sshd-session", "SshdAuthPath": "sshd-auth"} {
+		path := filepath.Join(root, "usr/lib/openssh", bin)
+		if _, err := os.Stat(path); err == nil {
+			opts += " -o " + opt + "=" + path
+		}
+	}
+	script := "#!/bin/sh\nexport LD_LIBRARY_PATH=" + root + "/usr/lib/x86_64-linux-gnu\nexec " + root + "/usr/sbin/sshd" + opts + " \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

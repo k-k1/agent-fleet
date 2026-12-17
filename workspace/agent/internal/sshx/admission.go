@@ -73,12 +73,19 @@ type nonceCache struct {
 var (
 	errReplayed  = errors.New("replayed")
 	errCacheFull = errors.New("too many SSH connection attempts")
+	errExpired   = errors.New("expired")
 )
 
 // record refuses a nonce seen before, and refuses rather than forgets when the cache is full.
-func (c *nonceCache) record(nonce string, exp int64, now time.Time) error {
+// The clock is read under the lock: with a time taken earlier, a caller that waited could be
+// admitted again after its entry had been dropped as expired.
+func (c *nonceCache) record(nonce string, exp int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := time.Now()
+	if now.Unix() >= exp {
+		return errExpired
+	}
 	if c.seen == nil {
 		c.seen = map[string]int64{}
 	}
@@ -143,7 +150,7 @@ func (s *Server) admit(r *http.Request, now time.Time) (streamClaims, int, error
 	case now.Unix() >= cl.Expires || cl.Expires > now.Add(maxStreamLifetime+clockSkew).Unix():
 		return refuse("expired or valid too long")
 	}
-	if err := s.nonces.record(cl.Nonce, cl.Expires, now); err != nil {
+	if err := s.nonces.record(cl.Nonce, cl.Expires); err != nil {
 		if errors.Is(err, errCacheFull) {
 			return streamClaims{}, http.StatusServiceUnavailable, err
 		}

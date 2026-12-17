@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -134,3 +135,38 @@ func TestBadArgumentsPrintUsage(t *testing.T) {
 		}
 	}
 }
+
+// A server that keeps the connection open but stops reading must not hang ssh for ever.
+func TestAStalledServerEndsTheRelay(t *testing.T) {
+	old := writeWait
+	writeWait = 300 * time.Millisecond
+	t.Cleanup(func() { writeWait = old })
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-release
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(release) })
+
+	done := make(chan error, 1)
+	go func() {
+		done <- relayWS("ws"+strings.TrimPrefix(ts.URL, "http"), endless{}, io.Discard)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "sending to the server") {
+			t.Fatalf("err = %v, want the failed send", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay hung on a server that does not read")
+	}
+}
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }

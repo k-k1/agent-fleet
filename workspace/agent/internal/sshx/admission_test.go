@@ -178,3 +178,73 @@ func TestIdentity(t *testing.T) {
 		t.Fatalf("disabled identity answered %d", w.Code)
 	}
 }
+
+func TestAnExpiredNonceIsNotRecorded(t *testing.T) {
+	var c nonceCache
+	if err := c.record("n", time.Now().Unix()-1); err != errExpired {
+		t.Fatalf("record = %v, want errExpired", err)
+	}
+}
+
+// Refusals after admission allocate per connection, and have to give all of it back.
+func TestRefusedUpgradesLeaveNothingBehind(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	s, ts, cp := newServer(t, Config{Enabled: true, StateDir: dir, SSHD: fakeSSHD(t, "exec cat")})
+	// A plain GET with a good signature gets as far as the upgrade and fails there.
+	get := func() {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL, nil)
+		req.Header = cp.header()
+		req.Close = true
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status = %d, want the upgrader's 400", resp.StatusCode)
+		}
+	}
+	get()
+	fds := func() int {
+		list, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skip("no /proc")
+		}
+		return len(list)
+	}
+	eventually(t, "the first request to finish", func() bool { return s.Active() == 0 })
+	before := fds()
+	for range 30 {
+		get()
+	}
+	eventually(t, "the descriptors to be closed", func() bool { return fds() <= before+5 })
+	if left, _ := os.ReadDir(filepath.Join(dir, connDirName)); len(left) != 0 {
+		t.Fatalf("%d key files left", len(left))
+	}
+}
+
+// A process that left sshd's group keeps its stdout and stderr open. The stream still ends, with
+// everything sshd wrote.
+func TestSSHDExitWithItsPipesHeldOpen(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "setsid sleep 9 </dev/null &\nhead -c 4000000 /dev/zero")})
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(6 * time.Second))
+	total := 0
+	for {
+		_, b, err := conn.ReadMessage()
+		if err != nil {
+			if !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				t.Fatalf("want a normal close, got %v", err)
+			}
+			break
+		}
+		total += len(b)
+	}
+	if total != 4000000 {
+		t.Fatalf("received %d bytes, want 4000000", total)
+	}
+	eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
+}
