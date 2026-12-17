@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -1287,6 +1289,155 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 		}
 	}
 	return time.Time{}, time.Time{}, false
+}
+
+// PlanCall is what a conversation shows of the ExitPlanMode call ID. Add takes its lines in order.
+//
+// While a plan's dialog is up claude adds neither another plan nor a prompt to the conversation, so
+// either one after the call closes it: a claude that ended with the dialog open never wrote a result.
+type PlanCall struct {
+	ID     string
+	Latest string // the id of the last such call, "" without one
+	Closed bool   // the call has a result, or the conversation went on after it
+	seen   bool
+}
+
+func (c *PlanCall) Add(ln []byte) {
+	if !bytes.Contains(ln, []byte(`"user"`)) && !bytes.Contains(ln, []byte(`"ExitPlanMode"`)) {
+		return
+	}
+	var ev struct {
+		Type        string `json:"type"`
+		IsSidechain bool   `json:"isSidechain"`
+		Message     struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || ev.IsSidechain || len(ev.Message.Content) == 0 {
+		return
+	}
+	if ev.Type == "user" && ev.Message.Content[0] == '"' {
+		c.Closed = c.Closed || c.seen
+		return
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		Name      string `json:"name"`
+		ID        string `json:"id"`
+		ToolUseID string `json:"tool_use_id"`
+	}
+	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		switch {
+		case ev.Type == "assistant" && b.Type == "tool_use" && b.Name == "ExitPlanMode":
+			c.Latest = b.ID
+			c.Closed = c.Closed || c.seen && b.ID != c.ID
+			c.seen = c.seen || b.ID == c.ID
+		case ev.Type == "user" && b.Type == "tool_result":
+			c.Closed = c.Closed || b.ToolUseID == c.ID
+		case ev.Type == "user":
+			c.Closed = c.Closed || c.seen
+		}
+	}
+}
+
+// PlanCallState reads what the session's files prove of the ExitPlanMode call id: closed, when any
+// of them shows that; open, when none does, all of them were read whole, and it is the last such call
+// of the live conversation. Both false: nothing is proven.
+func PlanCallState(sid, id string) (open, closed bool) {
+	if id == "" {
+		return false, false
+	}
+	paths, whole := everyJSONL(sid)
+	live, latest := false, ""
+	for _, p := range paths {
+		c := PlanCall{ID: id}
+		conversation, read := c.addFile(p)
+		if c.Closed {
+			return false, true
+		}
+		whole = whole && read
+		if !live && conversation {
+			live, latest = true, c.Latest
+		}
+	}
+	return whole && latest == id, false
+}
+
+// What PlanCallState reads of one file, and of one line in it, which is held in memory. The read goes
+// on after its caller gave up on it, so it must not be able to exhaust the Agent's memory.
+var (
+	planCallFileMax int64 = 1 << 30
+	planCallLineMax       = 32 << 20
+)
+
+// addFile adds the file's lines one at a time. whole=false: not all of it was read, or a record in it
+// is broken or unfinished.
+func (c *PlanCall) addFile(p string) (conversation, whole bool) {
+	f, err := os.Open(p)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+	limited := &io.LimitedReader{R: f, N: planCallFileMax}
+	r := bufio.NewReaderSize(limited, 64<<10)
+	whole = true
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > planCallLineMax {
+			return conversation, false
+		}
+		line = append(line, part...)
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case err != nil: // the end, inside a line unless nothing is left of one
+			return conversation, whole && errors.Is(err, io.EOF) && len(line) == 0 && limited.N > 0
+		}
+		if len(bytes.TrimSpace(line)) > 0 {
+			whole = whole && json.Valid(line)
+			conversation = conversation || HasConversation([][]byte{line})
+			c.Add(line)
+		}
+		line = line[:0]
+	}
+}
+
+// everyJSONL lists the session's transcripts in every project directory, newest first, under its own
+// id and the one claude restarted itself onto. jsonlPaths stops at the first place it finds one,
+// which is no proof that another has no answer. whole=false: something could not be looked at.
+//
+// One directory read and a stat per project, on a disk where that is a network round trip
+// (jsonl_memo.go): for a key press, never for a poll.
+func everyJSONL(sid string) (paths []string, whole bool) {
+	root := filepath.Join(ConfigDir(), "projects")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return nil, false
+	}
+	whole = true
+	at := map[string]time.Time{}
+	ids := []string{sid}
+	if live := LiveSID(sid); live != sid {
+		ids = append(ids, live)
+	}
+	for _, d := range dirs {
+		for _, id := range ids {
+			p := filepath.Join(root, d.Name(), id+".jsonl")
+			fi, err := os.Stat(p)
+			switch {
+			case err == nil:
+				paths, at[p] = append(paths, p), fi.ModTime()
+			case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+				whole = false
+			}
+		}
+	}
+	sort.SliceStable(paths, func(i, j int) bool { return at[paths[i]].After(at[paths[j]]) })
+	return paths, whole
 }
 
 // CollectFileEdits extracts every edit-family tool call from lines[from:] — the raw

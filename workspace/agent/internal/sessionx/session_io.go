@@ -418,6 +418,11 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			writeViewNavErr(w)
 			return
 		}
+		release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"))
+		if !ok {
+			return
+		}
+		defer release()
 		if err := sendNamedKeys(pane, keys); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
@@ -455,6 +460,13 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			writeViewNavErr(w)
 			return
 		}
+		// A literal text step can pick a row by its number.
+		release, ok := holdForPlanKeys(w, name, pane,
+			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }))
+		if !ok {
+			return
+		}
+		defer release()
 		working := false
 		for i, s := range body.Seq {
 			var cmd *exec.Cmd

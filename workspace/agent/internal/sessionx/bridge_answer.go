@@ -20,8 +20,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
@@ -252,33 +254,61 @@ func planButtonToken(id string) string {
 // its plan was handled elsewhere, and by then the session can be waiting on another plan.
 //
 // It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
-// Console answered takes no second decision here. It does not add to that record: the state "plan"
-// is set before claude draws the dialog, so a quick click can type into nothing, and the Console
-// must then still be able to answer. planClicked refuses a second chat click instead.
+// Console answered takes no second decision here. In the state "plan" it does not add to that record:
+// the state is set before claude draws the dialog, so a quick click can type into nothing, and the
+// Console must then still be able to answer. planClicked refuses a second chat click instead.
 //
-// It types only in the state "plan". The dialog's own permission prompt, or a background subagent's
-// tool, overwrites that state while the plan waits. The pending plan alone does not prove the dialog
-// is still up: one rejected in the terminal stays pending, and a key would then interrupt the turn
-// that went on or answer another tool's prompt. So the click sends nothing and points to the Console.
+// The dialog's own permission prompt, or a background subagent's tool, overwrites that state while the
+// plan waits. The pending plan alone does not prove that the dialog is still up: one rejected in the
+// terminal stays pending, and a key would then interrupt the turn that went on or answer another
+// tool's prompt. So there the click types only into a dialog it reads on screen (typePlanKey).
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
-	// Resolved before the checks, so that nothing slow stands between them and the keys.
-	pane, paneErr := claudePane(meta.Name)
 	sid := session.UUID(meta.Dir, meta.Name)
-	st, _ := status.Read(sid)
-	id := status.PendingPlanID(sid)
+	// The pane is resolved before the checks, so that nothing slow stands between them and the keys.
+	var (
+		pane    string
+		paneErr error
+		dialog  planDialog
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
+	defer cancel()
+	before, _ := status.Read(sid)
+	if before.State == "plan" {
+		pane, paneErr = claudePane(meta.Name)
+	} else if unlock, ok := lockTerminal(meta.Name, planLockWait); ok {
+		// Until the key is out: a stop or a Console key typed in between would change what it decides.
+		defer unlock()
+		if gate := planKeyGate(meta.Name); gate.TryLock() {
+			defer gate.Unlock()
+			dialog = readPlanDialog(ctx, meta.Name)
+		}
+	}
+	type onFile struct{ state, modal, id string }
+	read := func() onFile {
+		st, _ := status.Read(sid)
+		return onFile{st.State, effectiveModal(sid, st.State), status.PendingPlanID(sid)}
+	}
+	var now onFile
+	if before.State == "plan" {
+		now = read()
+	} else if f, ok := planIO(ctx, sid, read); ok {
+		now = f
+	} else {
+		return planNothingTyped(en), nil
+	}
+	id := now.id
 	done, _ := planDecided.Load(meta.Name)
 	clicked, _ := planClicked.Load(meta.Name)
-	if effectiveModal(sid, st.State) != "plan" || id == "" || done == id || clicked == id {
+	if now.modal != "plan" || id == "" || done == id || clicked == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
 		return Fb(en, "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください",
 			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
-	if st.State != "plan" {
-		return Fb(en, "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください",
-			"Nothing was sent. The plan may still be waiting for approval. Review it in the Console."), nil
+	if before.State != "plan" || now.state != "plan" {
+		return typePlanKey(ctx, sid, id, pi.Choice, dialog, en), nil
 	}
 	if paneErr != nil {
 		return "", paneErr
@@ -288,6 +318,79 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	}
 	planClicked.Store(meta.Name, id)
 	return decisionFeedback(pi.Choice, en), nil
+}
+
+// planKeyTimeout bounds the tmux calls and the file accesses of a click outside the state "plan"
+// together: it holds planRespondLock and the terminal lock meanwhile, and a decision or a stop from
+// elsewhere waits.
+var planKeyTimeout = 3 * time.Second
+
+// planLockWait bounds the wait for a stop or a send that has the terminal.
+const planLockWait = time.Second
+
+// planDialog is the plan approval dialog as the pane a session was launched in shows it. The zero
+// value, also used when the pane could not be read, is no dialog.
+type planDialog struct {
+	claude.PlanScreen
+	pane tmuxx.LaunchPane
+}
+
+// readPlanDialog reads the launched pane, not the active one: a member can split the window, and a
+// claude of their own there can show a plan of its own.
+func readPlanDialog(ctx context.Context, name string) planDialog {
+	pane, ok := tmuxx.FindLaunchPane(ctx, name)
+	if !ok || pane.InMode {
+		return planDialog{}
+	}
+	screen, err := tmuxx.CapturePaneIDContext(ctx, pane.ID)
+	if err != nil {
+		return planDialog{}
+	}
+	return planDialog{PlanScreen: claude.ReadPlanDialog(screen), pane: pane}
+}
+
+func planNothingTyped(en bool) string {
+	return Fb(en, "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください",
+		"Nothing was sent. The plan may still be waiting for approval. Review it in the Console.")
+}
+
+// typePlanKey types the decision for the presentation id into the dialog on screen, once the
+// transcript, read after the screen, shows that this plan is still the open one (planCallState).
+// Whether claude took the key is not known when it returns (planKeys), so the message claims no more
+// than the sending, and the session is not marked working: the hook of an approval that took effect
+// does that.
+func typePlanKey(ctx context.Context, sid, id, choice string, dialog planDialog, en bool) string {
+	nothing := planNothingTyped(en)
+	if !dialog.Up {
+		return nothing
+	}
+	if open, _ := planCallState(ctx, sid, id); !open || ctx.Err() != nil {
+		return nothing
+	}
+	if choice == "approve" && !dialog.Approves {
+		return Fb(en, "端末で承認以外の選択肢が選ばれているため、何も送信していません。Console で計画を確認してください",
+			"Nothing was sent: another option is selected in the terminal. Review the plan in the Console.")
+	}
+	if ok, sent := claimChatPlanKey(ctx, sid, id); sent {
+		return Fb(en, "この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
+			"A decision for this plan was already sent from the chat. If the plan is still waiting, answer it in the Console terminal.")
+	} else if !ok {
+		return nothing
+	}
+	switch dialog.pane.SendKey(ctx, planDecisionKey(choice)) {
+	case tmuxx.KeyNotSent:
+		releaseChatPlanKey(sid)
+		return nothing
+	case tmuxx.KeyUnknown:
+		return Fb(en, "回答が送信されたか確認できませんでした。Console のターミナルで計画を確認してください",
+			"It could not be confirmed that the decision was sent. Check the plan in the Console terminal.")
+	}
+	if choice == "approve" {
+		return Fb(en, "✓ 承認を送信しました。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
+			"✓ Approval sent. If the plan is still waiting, answer it in the Console terminal.")
+	}
+	return Fb(en, "✓ 却下を送信しました。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
+		"✓ Rejection sent. If the plan is still waiting, answer it in the Console terminal.")
 }
 
 // buildClaudeSingleSelectKeys reproduces console questionKeys.ts buildClaudeSeq for

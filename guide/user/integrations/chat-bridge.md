@@ -87,7 +87,8 @@ Questions and plans can also be answered using buttons:
 - Multi-select questions and questions with 26 or more options do not display buttons; answer them in the Console.
 - Permission requests have no buttons. Review and answer them in the session's terminal in the Console.
 - "Reject" closes the plan approval and returns the session to its input prompt, where it waits for your next instruction. Pressed before the approval appears in the session, a button may do nothing; check the plan in the Console.
-- Plan buttons apply only to the plan they were posted with; an older button never decides a later plan. A button may also stop working a few seconds after the plan arrives; the message then says that nothing was sent. If a button has no effect, review the plan in the Console.
+- Plan buttons apply only to the plan they were posted with; an older button never decides a later plan. A few seconds after the plan arrives, a button works only while the plan approval is on the session's screen; otherwise the message says that nothing was sent, and you review the plan in the Console.
+- When the message says that your decision was sent but the plan is still waiting, answer it in the session's terminal in the Console. The plan card in the Console no longer accepts an approval for that plan.
 - Shell and SSM sessions cannot be answered from chat. Replies receive a refusal in the thread and nothing is sent to the terminal.
 - Only replies and button presses from the member who connected the bridge are accepted.
 

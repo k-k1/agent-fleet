@@ -17,15 +17,19 @@ package sessionx
 // impossible there).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -218,6 +222,330 @@ var planDecided sync.Map // session name -> status.PendingPlanID
 // type a second key into the composer. Read and written under planRespondLock.
 var planClicked sync.Map // session name -> status.PendingPlanID
 
+// planKeys remembers, per session id, the presentation (status.PendingPlanID) a key was last typed
+// for by a chat click outside the state "plan", and by the Console or /plan-respond.
+//
+// Such a key has an unknown result until the hook or the transcript retires the plan: a dialog still
+// on screen can mean that claude missed the key or that it has not read it yet, and a second key
+// would then interrupt the work the first one approved. So after a chat key nothing else decides the
+// plan but the session's terminal, and the chat types nothing after a key from elsewhere.
+//
+// A chat key is recorded on disk before it goes out, so a restarted Agent does not type a second one.
+// Until that record is read, a chat key may have gone out.
+var (
+	planKeysMu sync.Mutex // never held over a file access: it is every session's
+	planKeys   = map[string]planKeyState{}
+)
+
+type planKeyState struct {
+	status.PlanKeys
+	loaded bool // the record on disk is in it; until then only Console can be set
+
+	// unnamedAt is when a key last went out with no pending plan on file in a state that allows for
+	// one. It counts for a plan captured before it, whose file was missing then.
+	unnamedAt time.Time
+}
+
+// planNoteWait bounds what recording a key may add to a stop, which holds the terminal meanwhile.
+var planNoteWait = time.Second
+
+// planIOSlots lets one file access at a time run for a session's plan keys.
+var planIOSlots sync.Map // sid -> chan struct{}
+
+// planIO runs f, which reads or writes files, and gives up on it once ctx is done: the callers hold
+// locks that a stop waits for, and an access to a network disk can hang for any time. The one left
+// behind keeps the slot, so retries wait for it instead of piling up more.
+func planIO[T any](ctx context.Context, sid string, f func() T) (v T, ok bool) {
+	c, _ := planIOSlots.LoadOrStore(sid, make(chan struct{}, 1))
+	slot := c.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return v, false
+	}
+	done := make(chan T, 1)
+	go func() {
+		defer func() { <-slot }()
+		done <- f()
+	}()
+	select {
+	case v = <-done:
+		return v, true
+	case <-ctx.Done():
+		return v, false
+	}
+}
+
+// unknownPlan stands for a pending plan whose record could not be read. It can be any of them, so a
+// key recorded for it counts for every plan until a later record replaces it.
+const unknownPlan = "?"
+
+func samePlan(a, b string) bool {
+	return a != "" && b != "" && (a == b || a == unknownPlan || b == unknownPlan)
+}
+
+// loadPlanKeys returns the session's record, known=false when the one on disk could not be read yet.
+func loadPlanKeys(ctx context.Context, sid string) (k status.PlanKeys, known bool) {
+	planKeysMu.Lock()
+	s := planKeys[sid]
+	planKeysMu.Unlock()
+	if s.loaded {
+		return s.PlanKeys, true
+	}
+	type record struct {
+		keys status.PlanKeys
+		err  error
+	}
+	r, ok := planIO(ctx, sid, func() record {
+		k, err := status.LoadPlanKeys(sid)
+		return record{k, err}
+	})
+	if !ok || r.err != nil {
+		return s.PlanKeys, false
+	}
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	if s = planKeys[sid]; !s.loaded {
+		s.Chat, s.loaded = r.keys.Chat, true
+		if s.Console == "" {
+			s.Console = r.keys.Console
+		}
+		planKeys[sid] = s
+	}
+	return s.PlanKeys, true
+}
+
+// setPlanKeys changes the session's record in memory and, when it is all there, on disk.
+func setPlanKeys(ctx context.Context, sid string, change func(*status.PlanKeys)) {
+	planKeysMu.Lock()
+	s := planKeys[sid]
+	change(&s.PlanKeys)
+	planKeys[sid] = s
+	planKeysMu.Unlock()
+	if s.loaded {
+		planIO(ctx, sid, func() error {
+			// What is current when its turn comes, so that a late write does not bring back an old one.
+			planKeysMu.Lock()
+			k := planKeys[sid].PlanKeys
+			planKeysMu.Unlock()
+			return status.WritePlanKeys(sid, k)
+		})
+	}
+}
+
+// claimChatPlanKey reserves the presentation id for one chat key. When it fails, sent tells whether a
+// chat key is why; otherwise the Console typed one, or may have, or the reservation could not be stored in time.
+// The caller keeps every other key for the session out meanwhile.
+func claimChatPlanKey(ctx context.Context, sid, id string) (ok, sent bool) {
+	k, known := loadPlanKeys(ctx, sid)
+	if !known || samePlan(k.Chat, id) || samePlan(k.Console, id) {
+		return false, known && samePlan(k.Chat, id)
+	}
+	k.Chat = id
+	planKeysMu.Lock()
+	unnamedAt := planKeys[sid].unnamedAt
+	planKeysMu.Unlock()
+	err, ok := planIO(ctx, sid, func() error {
+		if at, ok := status.PendingPlanAt(sid); !ok || !at.After(unnamedAt) {
+			return errors.New("a key from elsewhere may have gone to this plan")
+		}
+		return status.WritePlanKeys(sid, k)
+	})
+	if !ok || err != nil {
+		log.Printf("chat plan button: %s: no key is sent, because none could be reserved (in time: %v): %v", sid, ok, err)
+		return false, false
+	}
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	planKeys[sid] = planKeyState{PlanKeys: k, loaded: true, unnamedAt: unnamedAt}
+	return true, false
+}
+
+// releaseChatPlanKey undoes claimChatPlanKey for a key that certainly never went out, or whose plan
+// is closed.
+func releaseChatPlanKey(sid string) {
+	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
+	defer cancel()
+	setPlanKeys(ctx, sid, func(k *status.PlanKeys) { k.Chat = "" })
+}
+
+// notePlanKey records a key typed, or about to be, for the presentation id from anywhere but the
+// chat. The memory alone is enough to stop a chat key; the file is for a restarted Agent.
+func notePlanKey(ctx context.Context, sid, id string) {
+	if k, known := loadPlanKeys(ctx, sid); id != "" && (!known || k.Console != id) {
+		setPlanKeys(ctx, sid, func(k *status.PlanKeys) { k.Console = id })
+	}
+}
+
+// noteUnnamedPlanKey records a key typed while a plan may have waited whose pending record is missing.
+func noteUnnamedPlanKey(sid string) {
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	s := planKeys[sid]
+	s.unnamedAt = time.Now()
+	planKeys[sid] = s
+}
+
+// planCallState is claude.PlanCallState for a presentation id, with neither known once ctx is done.
+//
+// A plan whose dialog was closed by a rejection, or whose successor's hook failed, stays pending, and
+// a dialog on screen is then not its own. claude writes the answer before it goes on to anything that
+// could open another dialog, so a plan that reads as open after the look at the screen was the one on it.
+func planCallState(ctx context.Context, sid, id string) (open, closed bool) {
+	call, ok := strings.CutPrefix(id, "call:")
+	if !ok {
+		return false, false
+	}
+	type state struct{ open, closed bool }
+	s, _ := planIO(ctx, sid, func() state {
+		o, c := claude.PlanCallState(sid, call)
+		return state{o, c}
+	})
+	return s.open, s.closed
+}
+
+// pendingPlan is status.PendingPlanID with unknownPlan for a record that cannot be read.
+func pendingPlan(sid string) string {
+	id, err := status.LoadPendingPlanID(sid)
+	if err != nil {
+		return unknownPlan
+	}
+	return id
+}
+
+// waitingPlan returns the presentation that keys for the session may be deciding, "" when no plan
+// is pending or the state rules one out: a plan left over from a rejection in the terminal does not
+// count once the session is idle or asks a question. What cannot be read counts as a plan that waits.
+// may stays true when only the pending record is missing.
+func waitingPlan(ctx context.Context, sid string) (id string, may bool) {
+	type waiting struct {
+		id  string
+		may bool
+	}
+	w, ok := planIO(ctx, sid, func() waiting {
+		id, may := readWaitingPlan(sid)
+		return waiting{id, may}
+	})
+	if !ok {
+		return unknownPlan, true
+	}
+	return w.id, w.may
+}
+
+func readWaitingPlan(sid string) (id string, may bool) {
+	id = pendingPlan(sid)
+	// Not "is it a plan": effectiveModal reads the plan again, and a read that fails only then would
+	// answer no.
+	st, found, err := status.Load(sid)
+	switch {
+	case err != nil, st.State == "plan":
+		may = true
+	case !found:
+		may = id != ""
+	case st.State == "permission", st.State == "working":
+		may = effectiveModal(sid, st.State) != "question"
+	}
+	if !may {
+		id = ""
+	}
+	return id, may
+}
+
+// noteWaitingPlanKey records keys that went out for the plan that waits, if one does and unless they
+// went elsewhere, within planNoteWait. When the disk does not answer in that time, they count for any
+// plan.
+func noteWaitingPlanKey(meta session.Meta, elsewhere func() bool) {
+	if !planRespondSupported(meta.Kind) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), planNoteWait)
+	defer cancel()
+	sid := session.UUID(meta.Dir, meta.Name)
+	switch id, may := waitingPlan(ctx, sid); {
+	case may && id == "":
+		noteUnnamedPlanKey(sid) // not asking elsewhere: nearly always there is no plan
+	case may && !elsewhere():
+		notePlanKey(ctx, sid, id)
+	}
+}
+
+// planKeyGates keeps the Console's raw keys out of the moment between a chat click's look at the
+// dialog and its key: /input holds the session's gate shared while it types, whether or not a plan
+// waits yet, and the click takes it exclusively or types nothing. It is not lockTerminal because a
+// batch of keys has no deadline, and a stop must not wait for one.
+var planKeyGates sync.Map // session name -> *sync.RWMutex
+
+func planKeyGate(name string) *sync.RWMutex {
+	mu, _ := planKeyGates.LoadOrStore(name, &sync.RWMutex{})
+	return mu.(*sync.RWMutex)
+}
+
+// holdForPlanKeys lets raw keys from the Console go to pane, with chat keys kept out until release,
+// and notes them for the plan that waits before them or has come by the time they are out. When a
+// chat key went out for that plan and decides is set (the batch has an Enter or a text step), it
+// answers the request instead and returns ok=false. Keys for another pane, or past a plan that was
+// closed, are for something else and pass.
+func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (release func(), ok bool) {
+	gate := planKeyGate(name)
+	gate.RLock() // a click holds it for little more than planKeyTimeout
+	meta, state := session.ReadMetaState(name)
+	if state == session.MetaUnreadable && decides {
+		gate.RUnlock()
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "meta_unreadable",
+			"the session's meta could not be read, so nothing was typed; send again")
+		return nil, false
+	}
+	if !planRespondSupported(meta.Kind) {
+		return gate.RUnlock, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
+	defer cancel()
+	elsewhere := sync.OnceValue(func() bool { // known to be another pane than the launched one
+		ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
+		defer cancel()
+		launched, ok := tmuxx.FindLaunchPane(ctx, name)
+		return ok && launched.ID != pane
+	})
+	sid := session.UUID(meta.Dir, meta.Name)
+	id, may := waitingPlan(ctx, sid)
+	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
+		gate.RUnlock()
+		httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
+			"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+				"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
+		return nil, false
+	}
+	if id != "" && !elsewhere() {
+		notePlanKey(ctx, sid, id)
+	}
+	return func() {
+		noteWaitingPlanKey(meta, elsewhere)
+		gate.RUnlock()
+	}, true
+}
+
+// chatKeyStillOut reports whether a deciding key from the Console could meet the one a chat click
+// typed for the presentation id, "" when the pending record is missing: not when the transcript shows
+// the chat's plan closed, and not when the key goes elsewhere.
+func chatKeyStillOut(ctx context.Context, sid, id string, elsewhere func() bool) bool {
+	k, known := loadPlanKeys(ctx, sid)
+	chat := k.Chat
+	switch {
+	case !known:
+		chat = id
+	case id != "" && !samePlan(chat, id):
+		chat = ""
+	}
+	if chat == "" || elsewhere() {
+		return false
+	}
+	_, closed := planCallState(ctx, sid, chat)
+	if closed && known {
+		releaseChatPlanKey(sid) // or every later Enter would read the transcript again
+	}
+	return !closed
+}
+
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that
 // the handler re-checks under planRespondLock. Unexported, so no request can set it.
 type planGuardKey struct{}
@@ -341,6 +669,14 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "this plan presentation was already answered")
 		return
 	}
+	keyID := pendingPlan(sid) // not planID: a failed read must not pass for "no key was sent"
+	keyCtx, cancel := context.WithTimeout(r.Context(), planKeyTimeout)
+	defer cancel()
+	if k, known := loadPlanKeys(keyCtx, sid); !known || samePlan(k.Chat, keyID) {
+		httpx.WriteErr(w, http.StatusConflict, "no_plan",
+			"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the session's terminal")
+		return
+	}
 	if g, ok := r.Context().Value(planGuardKey{}).(func() bool); ok && !g() {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "the automatic review this decision belonged to was changed")
 		return
@@ -360,6 +696,8 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
+	// Before the key: one whose tmux call failed may have gone out all the same.
+	notePlanKey(keyCtx, sid, keyID)
 	if err := sendPlanDecision(name, pane, req.Decision); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return

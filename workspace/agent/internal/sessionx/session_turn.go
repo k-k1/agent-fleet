@@ -195,6 +195,10 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		if restoresInterruptedPrompt(meta.Kind) {
 			before = reclaimCapture(pane)
 		}
+		// After a chat key for a waiting plan the stop still goes out: its Escape approves nothing.
+		// Noted when it is out, so that a plan that came meanwhile counts, and before the terminal is
+		// given back, so that no chat key comes first.
+		defer noteWaitingPlanKey(meta, func() bool { return false })
 		if err := sendNamedKeysGap(pane, plan.keys, plan.gap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
