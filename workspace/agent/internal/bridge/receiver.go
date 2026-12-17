@@ -157,7 +157,7 @@ func runReceiverConn(ctx context.Context, token, boundUser string, deps Receiver
 	gw := &gateway{
 		token:      token,
 		onMsg:      func(m gatewayMessage) { dispatch(func() { routeInbound(m, token, boundUser, deps) }) },
-		onInteract: func(gi gatewayInteraction) { dispatch(func() { routeInteraction(gi, token, boundUser, deps) }) },
+		onInteract: func(gi gatewayInteraction) { routeInteraction(gi, token, boundUser, deps, dispatch) },
 	}
 	backoff := receiverBackoffMin
 	for {
@@ -358,7 +358,11 @@ func startTypingPulse(token, channelID string) func() {
 // honored. It ACKs immediately (deferred update — no visible loading), applies the
 // answer structurally via deps.Answer, then edits the message to show the outcome
 // and clear the buttons so a decision can't be double-submitted.
-func routeInteraction(gi gatewayInteraction, token, boundUser string, deps ReceiverDeps) {
+//
+// The ACK does not wait in dispatch's queue, only the apply does: a reply ahead of the click
+// can hold the worker while its session starts, past Discord's 3s window, and the click would
+// show as failed and still be applied afterwards.
+func routeInteraction(gi gatewayInteraction, token, boundUser string, deps ReceiverDeps, dispatch func(func())) {
 	if deps.Answer == nil {
 		return
 	}
@@ -369,10 +373,21 @@ func routeInteraction(gi gatewayInteraction, token, boundUser string, deps Recei
 	if !ok {
 		return // not one of ours / malformed
 	}
-	// ACK within Discord's 3s window before the (possibly slower) apply.
-	if err := DiscordAckInteraction(token, gi.ID, gi.Token); err != nil {
-		log.Printf("bridge: ack interaction failed: %v", err)
-	}
+	acked := make(chan struct{})
+	go func() { // off the gateway read loop, which also carries the heartbeats
+		defer close(acked)
+		if err := DiscordAckInteraction(token, gi.ID, gi.Token); err != nil {
+			log.Printf("bridge: ack interaction failed: %v", err)
+		}
+	}()
+	dispatch(func() {
+		<-acked
+		applyInteraction(gi, pi, token, deps)
+	})
+}
+
+// applyInteraction is the queued half of routeInteraction: the answer and the message edit.
+func applyInteraction(gi gatewayInteraction, pi ParsedInteraction, token string, deps ReceiverDeps) {
 	feedback, err := deps.Answer(pi)
 	if err != nil {
 		log.Printf("bridge: answer interaction for %s failed: %v", pi.Session, err)

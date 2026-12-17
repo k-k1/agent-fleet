@@ -45,6 +45,8 @@ var (
 	// An Agent notice is not work the member sent, so it neither starts a turn under a live
 	// stop-after-turn arm nor releases it (cancelStopArmOnNewPrompt). Nothing was sent.
 	errInjectStopArmed = errors.New("the session is armed to stop after its turn")
+	// A stop was delivered while the send waited for the CLI to start. Nothing was typed.
+	errInjectStopped = errors.New("the session was stopped while this message was waiting")
 )
 
 // agentNotice reports that origin is an Agent notice (a watch, background-wake, stalled-tree or
@@ -61,7 +63,8 @@ func agentNotice(origin agents.Origin) bool {
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
 // dialogs it is swallowed while the Enter confirms approve / allow (same guard as
 // submitPromptTUI); P2b will map such answers to buttons instead. A Terminal send takes the same
-// composer guards as /input (lockSend, composerCheck).
+// composer guards as /input (lockSend, composerCheck), and like /input first waits, up to
+// bootWaitBudget, for a CLI that is still starting (bootWatch).
 //
 // An Agent notice (agentNotice) differs in two ways, so that no notice caller has to repeat them:
 // it is refused while a stop-after-turn arm is live and never releases one (it only re-arms a
@@ -108,6 +111,8 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	if err := injectRefusal(name, origin); err != nil {
 		return err
 	}
+	// Read before any wait: a stop delivered from here on must not be undone by this send.
+	stops := stopCount(name)
 	if meta.DriverKind() == session.DriverManaged {
 		return injectManagedPrompt(lease, meta, prompt, origin, liveOnly)
 	}
@@ -118,6 +123,31 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	pane := tmuxx.SessionPaneID(tn)
 	if pane == "" {
 		return fmt.Errorf("could not resolve session pane for %q", name)
+	}
+	// The wait for a CLI that is still starting, where submitPromptTUI does it: outside the composer
+	// lock, so a stop does not queue behind it, and before the guard, which reads again whatever the
+	// wait outlasted. ctx carries no deadline; wait and lastLook bound themselves.
+	ctx := context.Background()
+	gated := gatesOnBoot(meta.Kind)
+	boot := &bootWatch{name: name, pane: pane, kind: meta.Kind}
+	// The launch can end during a wait, and a new tmux server hands its pane id out again: the
+	// keys go only into the launch this send started with.
+	sameLaunch := func() error { return nil }
+	if gated {
+		sameLaunch = launchCheck(ctx, tn, pane)
+		if err := sameLaunch(); err != nil {
+			return err
+		}
+		boot.wait(ctx)
+		if err := boot.refusal(ctx, stops); err != nil {
+			return injectBootRefusal(err)
+		}
+		if err := lease.Check(name); err != nil {
+			return err
+		}
+		if err := sameLaunch(); err != nil {
+			return err
+		}
 	}
 	// Only the lock here: the box is read once, in the guard right before the text. A first read
 	// would lift a stranded or unproven mark on an empty look, and a prompt restored after it
@@ -143,12 +173,27 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		if blocks {
 			return errInjectPromptInBox
 		}
-		if err := injectRefusal(name, origin); err != nil {
-			return err
+		// A send that waited has lastLook read the pending dialog, bounded: unbounded here, under the
+		// lock, it would keep a stop out.
+		if !boot.waited {
+			if err := blockedRefusal(promptBlocker(name)); err != nil {
+				return err
+			}
 		}
-		// The launch is still installing the CLI: the text would be lost and counted as sent.
-		if paneInstalling(meta.Kind, pane) {
-			return errStillBooting
+		// A boot that outlasted the wait, or a launch still installing the CLI: the text would be
+		// lost and counted as sent.
+		if gated {
+			err := boot.lastLook(ctx, stops)
+			// After every check that can wait, the terminal lock and the paste buffer included.
+			if gone := sameLaunch(); gone != nil {
+				return gone
+			}
+			if err != nil {
+				return injectBootRefusal(err)
+			}
+		}
+		if err := armRefusal(name, origin); err != nil {
+			return err
 		}
 		lift = l
 		return nil
@@ -184,11 +229,33 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	return nil
 }
 
+// launchCheck returns a check that pane is still the selected pane of tmux session tn, running
+// the launch the first call found there. Bounded by finalLookTimeout, since it
+// also runs under the terminal lock; a tmux that does not answer refuses the send as starting.
+func launchCheck(ctx context.Context, tn, pane string) func() error {
+	launch := ""
+	return func() error {
+		look, cancel := context.WithTimeout(ctx, finalLookTimeout)
+		defer cancel()
+		now, live, err := tmuxx.PaneOwner(look, tn, pane)
+		switch {
+		case err != nil:
+			return errStillBooting
+		case !live:
+			return errInjectNotRunning
+		case now == "" || (launch != "" && now != launch):
+			return errStillBooting
+		}
+		launch = now
+		return nil
+	}
+}
+
 // unwrapRefusal returns the guard's own refusal out of typeLineAndSubmitGuarded's wrapping, so a
 // caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
 // failure is returned as it is.
 func unwrapRefusal(err error) error {
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning} {
 		if errors.Is(err, r) {
 			return r
 		}
@@ -198,19 +265,46 @@ func unwrapRefusal(err error) error {
 
 // injectRefusal is the state injectSessionPrompt refuses on: a pending interaction (typed text
 // mis-answers it), and for an Agent notice a live stop-after-turn arm. It is read once before the
-// pane is resolved and again immediately before the send, because a wait in between (the terminal
-// lock and the turn mark, a Managed resume) can outlast the first reading.
+// pane is resolved, and its two halves again immediately before the send, because a wait in between
+// (the boot, the terminal lock and the turn mark, a Managed resume) can outlast the first reading.
 func injectRefusal(name string, origin agents.Origin) error {
-	if st := promptBlocker(name); st != "" {
-		if st == "question" {
-			return errInjectQuestionPending
-		}
-		return errInjectDecisionPending
+	if err := blockedRefusal(promptBlocker(name)); err != nil {
+		return err
 	}
+	return armRefusal(name, origin)
+}
+
+// blockedRefusal is the refusal for promptBlocker's state st, nil when nothing is pending.
+func blockedRefusal(st string) error {
+	switch st {
+	case "":
+		return nil
+	case "question":
+		return errInjectQuestionPending
+	}
+	return errInjectDecisionPending
+}
+
+func armRefusal(name string, origin agents.Origin) error {
 	if agentNotice(origin) && stopArmLive(name) {
 		return errInjectStopArmed
 	}
 	return nil
+}
+
+// injectBootRefusal puts a boot wait's refusal in the errors injectSessionPrompt's callers know.
+// errStillBooting is already one of them.
+func injectBootRefusal(err error) error {
+	var r *sendRefused
+	switch {
+	case !errors.As(err, &r):
+		return err
+	case r.blocked != "":
+		return blockedRefusal(r.blocked)
+	case r.code == "send_stopped":
+		return errInjectStopped
+	}
+	return err
 }
 
 // stopArmLive reports a live stop-after-turn arm on name (an expired or unreadable one is none).
@@ -322,6 +416,9 @@ func injectFailureReason(err error) string {
 	case errors.Is(err, errInjectPromptInBox):
 		return Fb(en, "⚠️ 止めたメッセージが端末の入力欄に残っています。Console の端末で消してから返信し直してください",
 			"⚠️ The stopped message is still in the terminal's input box — clear it in the Console's terminal, then reply again")
+	case errors.Is(err, errInjectStopped):
+		return Fb(en, "⚠️ 返信を送る前にこのセッションが停止されたため、送っていません。必要なら返信し直してください",
+			"⚠️ The session was stopped while your reply was waiting, so it wasn't sent — reply again if you still want to")
 	case errors.Is(err, errStillBooting):
 		return Fb(en, "⚠️ セッションの CLI がまだ起動中です。少し待ってから返信し直してください",
 			"⚠️ The session's CLI is still starting — reply again in a moment")
