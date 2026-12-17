@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { announceWorktreePointers } from "./worktreePointers.ts";
+import { watchWorktreePointers } from "./worktreePointers.ts";
 import { useRepoJobsStore, type RepoJob } from "./jobs.ts";
 import { toast } from "../../ui/toast.ts";
 import { setTenant } from "../../core/api/client.ts";
@@ -23,46 +23,46 @@ function answers(...lists: RepoJob[][]) {
   return refresh;
 }
 
-describe("announceWorktreePointers", () => {
+describe("watchWorktreePointers", () => {
   beforeEach(() => {
     vi.mocked(toast).mockClear();
-    setTenant("");
+    setTenant("here");
   });
 
   it("announces the row of the worktree just made, once", async () => {
     answers([row("app@other"), row("app@mine")]);
-    await announceWorktreePointers("app@mine");
+    await watchWorktreePointers()("app@mine");
     expect(toast).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast).mock.calls[0][0]).toContain("app@mine");
   });
 
   it("says nothing for another worktree's row, a clone's or a running import's", async () => {
     answers([row("app@other"), row("app@mine", { op: undefined }), row("app@mine", { state: "running" })]);
-    await announceWorktreePointers("app@mine");
+    await watchWorktreePointers()("app@mine");
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("reads again when the first answer predates the worktree", async () => {
-    const refresh = answers([row("app@other")], [row("app@other"), row("app@mine")]);
-    await announceWorktreePointers("app@mine");
-    expect(refresh).toHaveBeenCalledTimes(2);
+  it("goes by a read begun after the worktree was made, not one already in flight", async () => {
+    // The old copy's row in the first answer, none in the next.
+    answers([row("app@mine")], []);
+    await watchWorktreePointers()("app@mine");
+    expect(toast).not.toHaveBeenCalled();
+    answers([], [row("app@mine")]);
+    await watchWorktreePointers()("app@mine");
     expect(toast).toHaveBeenCalledTimes(1);
   });
 
-  it("stays quiet when the tenant changed meanwhile", async () => {
-    useRepoJobsStore.setState({
-      refresh: vi.fn(async () => {
-        setTenant("another");
-        return [row("app@mine")];
-      }),
-    });
-    await announceWorktreePointers("app@mine");
+  it("stays quiet when the tenant changed since before the request", async () => {
+    answers([row("app@mine")]);
+    const announce = watchWorktreePointers();
+    setTenant("another");
+    await announce("app@mine");
     expect(toast).not.toHaveBeenCalled();
   });
 
   it("asks nothing without a folder name", async () => {
     const refresh = answers([]);
-    await announceWorktreePointers("");
+    await watchWorktreePointers()("");
     expect(refresh).not.toHaveBeenCalled();
   });
 });

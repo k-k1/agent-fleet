@@ -173,14 +173,14 @@ func UpstreamBranch(dir, branch string) (remote, ref string) {
 
 // FastForwardToCommit moves the branch checked out in dir forward to commit, and does nothing when
 // it holds it already. It never drops a commit: a branch that has diverged is ErrBranchDiverged,
-// and any other failure is git's own. fresh says the caller has just made dir, which is what
-// allows fastForwardPastSmudge.
+// and any other failure is git's own. fresh is as in FastForwardWorktree.
 func FastForwardToCommit(dir, commit string, fresh bool) error {
 	before, _ := Run(dir, "rev-parse", "HEAD")
-	out, err := Combined(dir, "merge", "--ff-only", commit)
-	if err != nil && fresh && lfsSmudgeFailed(out) && fastForwardPastSmudge(context.Background(), dir, commit) == nil {
-		err = nil
+	var env []string
+	if fresh {
+		env = []string{lfsSkipDownloadErrors}
 	}
+	out, err := combinedEnv(dir, env, "merge", "--ff-only", commit)
 	if err != nil {
 		if apart, cmpErr := diverged(dir, "HEAD", commit); cmpErr == nil && apart {
 			return ErrBranchDiverged
@@ -188,7 +188,7 @@ func FastForwardToCommit(dir, commit string, fresh bool) error {
 		return fmt.Errorf("cannot fast-forward to origin's commit: %v: %s", err, out)
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
-		refreshLFSPointers(dir)
+		afterFastForward(dir, out)
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
 	}
 	return nil
@@ -202,6 +202,9 @@ type NewWorktree struct {
 	// MadeAt is the commit Branch was made at when the create made it too, "" for a branch that
 	// was there before.
 	MadeAt string
+	// linksAreWork keeps a copy holding an ignored link: set while no scratch link of the
+	// Agent's can be there.
+	linksAreWork bool
 }
 
 // Undo removes the worktree when its create cannot use it, so the branch it has checked out is free
@@ -229,7 +232,7 @@ func (w NewWorktree) Undo() error {
 		}
 		// The build directories a new worktree gets on the scratch disk are links: no file is lost
 		// with one.
-		if name, ignored := strings.CutPrefix(entry, "!! "); ignored {
+		if name, ignored := strings.CutPrefix(entry, "!! "); ignored && !w.linksAreWork {
 			if fi, err := os.Lstat(filepath.Join(w.Dir, name)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 				continue
 			}

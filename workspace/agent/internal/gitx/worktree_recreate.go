@@ -257,12 +257,10 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 		// snapshot does not keep. Files the snapshot lacks are removed, untracked ones in it
 		// come back untracked.
 		restore := []string{"restore", "--source=" + c.Snapshot, "--worktree", "--", "."}
-		out, err := Combined(dir, restore...)
-		if err != nil && lfsSmudgeFailed(out) {
-			if out, err = combinedEnv(dir, []string{lfsSkipDownloadErrors}, restore...); err == nil {
-				fallback.output = out
-				fallback.also = changedPaths(dir, c.Snapshot)
-			}
+		out, err := combinedEnv(dir, []string{lfsSkipDownloadErrors}, restore...)
+		if err == nil && lfsSmudgeFailed(out) {
+			fallback.output = out
+			fallback.also = changedPaths(dir, c.Snapshot)
 		}
 		if err != nil {
 			// Take the checkout away again: left standing, a retry would find the folder back

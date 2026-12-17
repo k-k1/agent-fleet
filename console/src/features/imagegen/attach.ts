@@ -9,7 +9,7 @@
 //
 // A failure after step 1 leaves the studio unbound — the draft is not lost, and the pane opens
 // it with the attach button still there.
-import { announceWorktreePointers } from "../repos/worktreePointers.ts";
+import { watchWorktreePointers } from "../repos/worktreePointers.ts";
 import { apiJSON, errDetail, errText, raw } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { kindDisplayName } from "../../lib/sessionkind.ts";
@@ -97,6 +97,7 @@ export async function attachAgent(p: {
     // "" lets the Agent mint temp/<slug>, the same as the launch dialog's default.
     body.new_branch = "";
   }
+  const announcePointers = o.worktree ? watchWorktreePointers() : null;
   let res;
   try {
     res = await apiJSON("api/sessions", "POST", body);
@@ -118,7 +119,7 @@ export async function attachAgent(p: {
   // started from, and two studios cut from one row read the same in the picker. The create
   // answers with the working copy the agent actually got.
   const repo = typeof res.repo === "string" ? res.repo : "";
-  if (o.worktree) void announceWorktreePointers(repo);
+  void announcePointers?.(repo);
   if (o.worktree && defaulted && repo && repo !== o.place) {
     await retitle(studioId, title, defaultStudioTitle({ place: repo, kind: o.kind }));
   }

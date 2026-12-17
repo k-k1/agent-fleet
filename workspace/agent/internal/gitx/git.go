@@ -1728,21 +1728,24 @@ func NewWorktreeStartPoint(dir, base string) (string, error) {
 // still wants a session in — resolving it is the session's job. A fast-forward that
 // actually moved HEAD re-syncs submodules, whose pinned commits differ per commit.
 //
-// fresh says the caller has just made dir, which is what allows fastForwardPastSmudge.
-// The ctx bounds that second try too.
+// fresh says the caller has just made dir: its pull then leaves pointers for the LFS objects
+// that cannot be downloaded, instead of stopping part way. An older copy is never given them.
 func FastForwardWorktree(dir string, fresh bool) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	if out, err := CmdContext(ctx, dir, "pull", "--ff-only").CombinedOutput(); err != nil {
-		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(ctx, dir, "FETCH_HEAD") != nil {
-			// Not an error path — log it so a "why am I behind?" question is answerable.
-			log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
-			return
-		}
+	cmd := CmdContext(ctx, dir, "pull", "--ff-only")
+	if fresh {
+		cmd.Env = append(cmd.Env, lfsSkipDownloadErrors)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Not an error path — log it so a "why am I behind?" question is answerable.
+		log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
+		return
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
-		refreshLFSPointers(dir)
+		afterFastForward(dir, string(out))
 		gitSubmodulesUpdate(dir)
 	}
 }
@@ -1769,7 +1772,7 @@ func FastForwardWorktree(dir string, fresh bool) {
 // each case. `pull` with an explicit refspec sets no upstream, so the new branch keeps
 // the same tracking state (none) it has today.
 //
-// fresh and the ctx are as in FastForwardWorktree.
+// fresh is as in FastForwardWorktree.
 func FastForwardNewWorktreeToOrigin(dir, base string, fresh bool) {
 	base = strings.TrimSpace(base)
 	if base == "" || strings.HasPrefix(base, "-") {
@@ -1781,16 +1784,19 @@ func FastForwardNewWorktreeToOrigin(dir, base string, fresh bool) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	if out, err := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base).CombinedOutput(); err != nil {
-		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(ctx, dir, "FETCH_HEAD") != nil {
-			// Not an error path — log it so "why did my branch start behind?" is answerable.
-			log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
-				filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
-			return
-		}
+	cmd := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base)
+	if fresh {
+		cmd.Env = append(cmd.Env, lfsSkipDownloadErrors)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Not an error path — log it so "why did my branch start behind?" is answerable.
+		log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
+			filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
+		return
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
-		refreshLFSPointers(dir)
+		afterFastForward(dir, string(out))
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
 	}
 }

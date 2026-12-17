@@ -4,7 +4,7 @@
 // start hub (StartModal / LaunchHost, launch flow Ph2) share one implementation.
 // `dir: ""` launches in the home directory (repo-less session) — worktree options
 // and repo-scoped bookkeeping (repoLast / prompt history) are skipped there.
-import { announceWorktreePointers } from "./worktreePointers.ts";
+import { watchWorktreePointers } from "./worktreePointers.ts";
 import { apiJSON, errDetail } from "../../core/api/client.ts";
 import { routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
@@ -181,6 +181,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       });
     // The take was made under the scope the launch began in; the create must go to the same one.
     if (take?.sameScope && !take.sameScope()) return { ok: false };
+    const announcePointers = worktree ? watchWorktreePointers() : null;
     let res = await post();
     // Fleet rebuild lag: a P1.5-generation Agent rejects an explicit driver:"managed"
     // (driver_unsupported). If managed cannot be started, starting on tui is kinder than
@@ -277,7 +278,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     }
     if (current()) {
       if (worktree) {
-        void announceWorktreePointers(typeof res.repo === "string" ? res.repo : "");
+        void announcePointers?.(typeof res.repo === "string" ? res.repo : "");
         void refreshRepos();
         useFilesStore.getState().bump();
       }

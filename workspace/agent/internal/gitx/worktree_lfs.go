@@ -1,15 +1,13 @@
 package gitx
 
 // Adding a worktree when the server cannot serve one of its Git LFS objects. The smudge filter
-// fails the checkout, git removes the folder and keeps the branch it made, and every retry
-// fails the same way, so no worktree can be made at all. The checkout is then run again with
-// download errors skipped: the files that can be had get their content, the rest stay as
-// pointers and are reported by name. A checkout that works is left as it was.
+// would fail the checkout, git would remove the folder and keep the branch it made, and every
+// retry would fail the same way. So the checkouts of a new worktree run with download errors
+// skipped: what can be had gets its content, the rest stays as pointers and is reported by
+// name. Nothing changes when every object downloads.
 
 import (
-	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +27,8 @@ const lfsSkipDownloadErrors = "GIT_LFS_SKIP_DOWNLOAD_ERRORS=1"
 // lfsReportDetailMax bounds the git output carried with a report.
 const lfsReportDetailMax = 8 << 10
 
-// lfsSmudgeFailed reports whether git's output says the LFS smudge filter failed a checkout.
+// lfsSmudgeFailed reports whether git's output says the LFS smudge filter failed on a file,
+// which git-lfs also says when it then skips the download.
 // Both messages are looked for: git's is translated by locale, git-lfs's is not.
 func lfsSmudgeFailed(out string) bool {
 	return strings.Contains(out, "smudge filter lfs failed") || strings.Contains(out, "Smudge error:")
@@ -44,33 +43,27 @@ type worktreeSpec struct {
 	checkout string
 }
 
-// addRegistry serialises the adds into one folder. A failed add removes what it made there,
-// which is only safe while no other request can put a worktree at the same path.
-var addRegistry sync.Map // folder -> *sync.Mutex
+// addRegistry serialises the adds of one branch. A failed add removes the branch it made and
+// its copy, which is only safe while no other request can be putting them there.
+var addRegistry sync.Map // repo + branch -> *sync.Mutex
 
 // afterWorktreeBranch runs once the branch of a new-branch add exists and before the copy does:
 // the window another request can use. Tests plant that rival here; nothing else sets it.
 var afterWorktreeBranch = func() {}
 
-// addWorktree runs `git worktree add` at dir. When it fails, the branch and the copy this call
-// made are taken away again, and nothing that was there before is touched. lfsOutput is git's
-// output when the copy was made with LFS pointers, else "".
+// addWorktree runs `git worktree add` at dir, leaving pointers for the LFS objects that cannot
+// be downloaded. When it fails, the branch and the copy this call made are taken away again,
+// and nothing that was there before is touched. lfsOutput is git's output when the copy was
+// made with pointers, else "".
 func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err error) {
-	l, _ := addRegistry.LoadOrStore(markKey(dir), &sync.Mutex{})
+	branch := cmp.Or(s.newBranch, s.checkout)
+	l, _ := addRegistry.LoadOrStore(markKey(parent)+"\x00"+branch, &sync.Mutex{})
 	lock := l.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
 
-	branch := s.newBranch
-	if branch == "" {
-		branch = s.checkout
-	}
 	existed := branchExists(parent, branch)
 	madeAt := "" // the commit of the branch this call made with `git branch`, so nobody else's
-	var trackArgs []string
-	if s.track != "" {
-		trackArgs = []string{s.track}
-	}
 	var args []string
 	switch {
 	case s.newBranch == "":
@@ -78,7 +71,7 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	case commitExists(parent, cmp.Or(s.from, "HEAD")):
 		// `worktree add -b` runs `git branch` itself; running it here tells a branch made by
 		// this call from one another request made first, which a failure must not delete.
-		if madeAt, err = makeWorktreeBranch(parent, s); err != nil {
+		if madeAt, err = makeWorktreeBranch(parent, s, existed); err != nil {
 			return "", fmt.Errorf("worktree add: %w", err)
 		}
 		afterWorktreeBranch()
@@ -86,22 +79,22 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	default:
 		// No commit to branch from (an empty repository), or a start point only git's own
 		// guessing resolves: leave it to git, as there is no checkout to fail on the former.
-		args = append(append([]string{"worktree", "add"}, trackArgs...), "-b", s.newBranch, dir)
+		args = []string{"worktree", "add"}
+		if s.track != "" {
+			args = append(args, s.track)
+		}
+		args = append(args, "-b", s.newBranch, dir)
 		if s.from != "" {
 			args = append(args, s.from)
 		}
 	}
 	_, statErr := os.Lstat(dir)
 	free := errors.Is(statErr, os.ErrNotExist) // what is at dir after a failure is this call's
-	out, err := Combined(parent, args...)
-	if err != nil && lfsSmudgeFailed(out) && (s.newBranch == "" || branchExists(parent, branch)) {
-		// git removed the folder; the branch is there, so the second add only checks it out.
-		out, err = combinedEnv(parent, []string{lfsSkipDownloadErrors}, "worktree", "add", dir, branch)
-		if err == nil {
+	out, err := combinedEnv(parent, []string{lfsSkipDownloadErrors}, args...)
+	if err == nil {
+		if lfsSmudgeFailed(out) {
 			return out, nil
 		}
-	}
-	if err == nil {
 		return "", nil
 	}
 	left := ""
@@ -111,28 +104,25 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	return "", fmt.Errorf("worktree add: %v: %s%s", err, out, left)
 }
 
-// makeWorktreeBranch makes s.newBranch and returns its commit. The upstream is set in a second
-// step: `git branch --track` that cannot write it exits non-zero with the branch already made.
-func makeWorktreeBranch(parent string, s worktreeSpec) (string, error) {
+// makeWorktreeBranch makes s.newBranch and returns its commit. git makes the ref before it
+// writes the upstream, so a failing `git branch` can leave the branch; existed says it was
+// there before this call, and then it stays.
+func makeWorktreeBranch(parent string, s worktreeSpec, existed bool) (string, error) {
 	args := []string{"branch"}
 	if s.track != "" {
-		args = append(args, "--no-track")
+		args = append(args, s.track)
 	}
 	args = append(args, s.newBranch)
 	if s.from != "" {
 		args = append(args, s.from)
 	}
 	if out, err := Combined(parent, args...); err != nil {
+		if at, e := Run(parent, "rev-parse", "--verify", cmp.Or(s.from, "HEAD")+"^{commit}"); e == nil && !existed {
+			dropBranchAt(parent, s.newBranch, at)
+		}
 		return "", fmt.Errorf("%v: %s", err, out)
 	}
-	at := GitBranchSHA(parent, s.newBranch)
-	if s.track == "--track" {
-		if out, err := Combined(parent, "branch", "--set-upstream-to="+s.from, s.newBranch); err != nil {
-			dropBranchAt(parent, s.newBranch, at)
-			return "", fmt.Errorf("%v: %s", err, out)
-		}
-	}
-	return at, nil
+	return GitBranchSHA(parent, s.newBranch), nil
 }
 
 // dropAttempt takes back what a failed add left: the branch, and the copy git keeps when only
@@ -147,9 +137,10 @@ func dropAttempt(parent, dir, branch, madeAt string, free bool) string {
 		madeAt = at
 	}
 	if _, err := os.Stat(dir); free && err == nil && sameRepoWorktree(parent, dir) && GitCurrentBranch(dir) == branch {
-		// Undo keeps a copy holding anything, ignored files included, which a plain
-		// `git worktree remove` would delete.
-		if err := (NewWorktree{Parent: parent, Dir: dir, Branch: branch, MadeAt: madeAt}).Undo(); err != nil {
+		// Undo keeps a copy holding anything, ignored files and links included: no scratch
+		// link has been made yet, so whatever is there is the hook's.
+		w := NewWorktree{Parent: parent, Dir: dir, Branch: branch, MadeAt: madeAt, linksAreWork: true}
+		if err := w.Undo(); err != nil {
 			return fmt.Sprintf(" (the working copy %q made for this attempt is still there: %v)", filepath.Base(dir), err)
 		}
 	}
@@ -174,61 +165,6 @@ func atRemoteTip(dir, branch, at string) bool {
 	return err == nil && slices.Contains(strings.Fields(out), at)
 }
 
-// fastForwardPastSmudge redoes a fast-forward the smudge filter broke part way, which leaves
-// HEAD behind and some of tip's files written. Only the paths that differ between HEAD and tip
-// are put back, which git had found unchanged before it wrote any, so other changes in the copy
-// survive. Still only for a copy the caller has just made. ctx bounds the second merge.
-func fastForwardPastSmudge(ctx context.Context, dir, tip string) error {
-	if !OK(dir, "merge-base", "--is-ancestor", "HEAD", tip) {
-		return errors.New("not a fast-forward")
-	}
-	if err := putBackCheckout(dir, tip); err != nil {
-		return err
-	}
-	var out bytes.Buffer
-	if err := Stream(ctx, &out, dir, []string{lfsSkipDownloadErrors}, "merge", "--ff-only", tip); err != nil {
-		if back := putBackCheckout(dir, tip); back != nil {
-			log.Printf("worktree %s: not put back after a failed fast-forward: %v", filepath.Base(dir), back)
-		}
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(out.String()))
-	}
-	reportLFSPointers(dir, lfsFallback{output: out.String()})
-	return nil
-}
-
-// putBackCheckout returns the paths that differ between HEAD and tip to HEAD's state.
-func putBackCheckout(dir, tip string) error {
-	raw, err := Cmd(dir, "diff", "--name-status", "-z", "--no-renames", "HEAD", tip, "--").Output()
-	if err != nil {
-		return err
-	}
-	var tracked []string
-	fields := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		status, path := fields[i], fields[i+1]
-		if status != "A" {
-			tracked = append(tracked, path)
-			continue
-		}
-		full := filepath.Join(dir, path)
-		if fi, err := os.Lstat(full); err == nil && !fi.IsDir() {
-			if err := os.Remove(full); err != nil {
-				return err
-			}
-		}
-	}
-	if len(tracked) == 0 {
-		return nil
-	}
-	cmd := Cmd(dir, "--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul")
-	cmd.Env = append(cmd.Env, lfsSkipDownloadErrors)
-	cmd.Stdin = strings.NewReader(strings.Join(tracked, "\x00"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 // lfsFallback is what a copy made with pointers is reported from.
 type lfsFallback struct {
 	output string
@@ -246,11 +182,17 @@ func forgetLFSPointers(dir string) {
 	deps.ReportLFSPointers(dir, nil)
 }
 
-// refreshLFSPointers reports dir again after its HEAD moved.
-func refreshLFSPointers(dir string) {
-	if f, ok := lfsFallbacks.Load(markKey(dir)); ok {
-		reportLFSPointers(dir, f.(lfsFallback))
+// afterFastForward reports dir again when a fast-forward, whose output is out, moved its HEAD:
+// it can have left more pointers, or dropped the files that were reported.
+func afterFastForward(dir, out string) {
+	v, reported := lfsFallbacks.Load(markKey(dir))
+	f, _ := v.(lfsFallback)
+	if lfsSmudgeFailed(out) {
+		f.output = out
+	} else if !reported {
+		return
 	}
+	reportLFSPointers(dir, f)
 }
 
 // reportLFSPointers tells the member which files of a new copy are still pointers. A report
@@ -289,6 +231,11 @@ func reportLFSPointers(dir string, f lfsFallback) {
 // isLFSPointer reports whether the file at path holds an LFS pointer rather than content.
 func isLFSPointer(path string) bool {
 	const head = "version https://git-lfs.github.com/spec/"
+	// Only a regular file: a listed path can be a symlink, and opening one that leads to a
+	// FIFO would block.
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false

@@ -1,12 +1,12 @@
 package gitx
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -374,12 +374,24 @@ func TestFastForwardOfAnOlderWorktreeIsNotReset(t *testing.T) {
 	loseLFSObject(t, src, "d.bin")
 	runIntegrationGit(t, parent, "fetch")
 	tip, _ := Run(parent, "rev-parse", "origin/main")
+	stayed := func(how string) {
+		t.Helper()
+		if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
+			t.Errorf("%s: HEAD moved to %s", how, got)
+		}
+		// A checkout git gave up on leaves what it had written: drop it before the next one.
+		runIntegrationGit(t, dir, "reset", "-q", "--hard")
+		runIntegrationGit(t, dir, "clean", "-qfd")
+	}
 	if err := FastForwardToCommit(dir, tip, false); err == nil {
 		t.Fatal("want git's error")
 	}
-	if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved to %s", got)
-	}
+	stayed("to the commit")
+	runIntegrationGit(t, dir, "branch", "--set-upstream-to=origin/main")
+	FastForwardWorktree(dir, false)
+	stayed("pull")
+	FastForwardNewWorktreeToOrigin(dir, "main", false)
+	stayed("pull from the base")
 }
 
 // Another request puts a worktree on the branch at the same path between this add's branch
@@ -397,14 +409,15 @@ func TestFailedWorktreeAddLeavesAnothersCopy(t *testing.T) {
 	}
 }
 
-// Adds into one folder wait for each other, so a cleanup never meets a copy being made.
-func TestWorktreeAddsIntoOneFolderAreSerialised(t *testing.T) {
+// Adds of one branch wait for each other, whatever the folder, so a cleanup never takes a
+// branch another one is about to check out.
+func TestWorktreeAddsOfOneBranchAreSerialised(t *testing.T) {
 	_, parent := lfsClone(t)
 	_, wt, _ := WorktreeTarget(parent, "work")
 	second := make(chan error, 1)
 	afterWorktreeBranch = func() {
 		go func() {
-			_, err := addWorktree(parent, wt, worktreeSpec{checkout: "work"})
+			_, err := addWorktree(parent, wt+"-other", worktreeSpec{checkout: "work"})
 			second <- err
 		}()
 		select {
@@ -418,7 +431,7 @@ func TestWorktreeAddsIntoOneFolderAreSerialised(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := <-second; err == nil {
-		t.Error("the second add made a copy where one is")
+		t.Error("the second add checked the branch out twice")
 	}
 }
 
@@ -513,6 +526,7 @@ func TestLFSReportFollowsTheCopy(t *testing.T) {
 	}
 
 	lfsReports.set(dir, &LFSIncompleteError{Count: 1})
+	runIntegrationGit(t, parent, "pull") // so the next copy has no pointer whichever main it is made from
 	runIntegrationGit(t, parent, "worktree", "remove", "--force", dir)
 	if _, err := EnsureWorktree(parent, "main", "again", "work"); err != nil {
 		t.Fatal(err)
@@ -557,7 +571,7 @@ func pointerWorktreeBehind(t *testing.T) (dir, tip string) {
 }
 
 // A change in the copy that the fast-forward has no business with survives it.
-func TestFastForwardPastSmudgeKeepsOtherChanges(t *testing.T) {
+func TestFastForwardPastAMissingObjectKeepsOtherChanges(t *testing.T) {
 	dir, tip := pointerWorktreeBehind(t)
 	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("local"), 0o644); err != nil {
 		t.Fatal(err)
@@ -573,22 +587,73 @@ func TestFastForwardPastSmudgeKeepsOtherChanges(t *testing.T) {
 	}
 }
 
-// Out of time, the copy stays whole at the commit it was on.
-func TestFastForwardPastSmudgeIsBounded(t *testing.T) {
+// A change the failing checkout would have met half way: staged to the incoming content and
+// then edited again. git merges it as it would without LFS, and the edit stays.
+func TestFastForwardPastAMissingObjectKeepsAStagedAndEditedFile(t *testing.T) {
 	dir, tip := pointerWorktreeBehind(t)
-	head, _ := Run(dir, "rev-parse", "HEAD")
-	if _, err := Combined(dir, "merge", "--ff-only", tip); err == nil {
-		t.Fatal("want the smudge to fail")
+	runIntegrationGit(t, dir, "checkout", tip, "--", "a.bin")
+	if err := os.WriteFile(filepath.Join(dir, "a.bin"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	if err := fastForwardPastSmudge(ctx, dir, tip); err == nil {
+	if err := FastForwardToCommit(dir, tip, true); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dir, "a.bin"), "mine")
+	assertPointer(t, filepath.Join(dir, "d.bin"))
+}
+
+// The same with the upstream git sets by itself.
+func TestFailedDefaultUpstreamLeavesNoNewBranch(t *testing.T) {
+	_, parent := lfsClone(t)
+	runIntegrationGit(t, parent, "config", "branch.autoSetupMerge", "always")
+	if err := os.WriteFile(filepath.Join(parent, ".git", "config.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addWorktree(parent, filepath.Join(ReposRoot(), "app@nw"), worktreeSpec{newBranch: "nw", from: "main"}); err == nil {
 		t.Fatal("want an error")
 	}
-	if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved to %s", got)
+	if branchExists(parent, "nw") {
+		t.Error("the branch was left behind")
 	}
-	if out, err := Run(dir, "status", "--porcelain"); err != nil || out != "" {
-		t.Errorf("status = %q (%v), want a clean tree", out, err)
+}
+
+// A link a failed hook left is work like any other file.
+func TestFailedPostCheckoutHookKeepsAnIgnoredLink(t *testing.T) {
+	_, parent := lfsClone(t)
+	if err := os.WriteFile(filepath.Join(parent, ".git", "info", "exclude"), []byte("local.conf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(parent, ".git", "hooks", "post-checkout")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nln -s /etc/hostname local.conf\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := EnsureWorktreeNew(parent, "main", "work", "")
+	if err == nil || !strings.Contains(err.Error(), "is still there") {
+		t.Fatalf("err = %v, want one saying the copy stays", err)
+	}
+	_, wt, _ := WorktreeTarget(parent, "work")
+	if _, err := os.Lstat(filepath.Join(wt, "local.conf")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A listed path can be a link; reading through one to a FIFO would never return.
+func TestLFSPointerCheckDoesNotFollowALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("fifo", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() { done <- isLFSPointer(filepath.Join(dir, "link")) }()
+	select {
+	case got := <-done:
+		if got {
+			t.Error("a link to a FIFO is not a pointer")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked on the FIFO")
 	}
 }
