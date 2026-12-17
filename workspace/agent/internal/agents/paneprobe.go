@@ -45,9 +45,9 @@ type PaneInstaller interface {
 }
 
 // SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer
-// without a working sign-in and then takes a typed prompt that no turn ever runs. Such a failure
-// reaches neither a hook nor the transcript, so all of it is read off the captured pane. Every
-// Terminal send asks it, and what it refuses is answered to the sender.
+// while it cannot run what is typed there: without a working sign-in, or still starting up. Such a
+// failure reaches neither a hook nor the transcript, so all of it is read off the captured pane.
+// Every Terminal send asks it, and what it refuses is answered to the sender.
 type SubmitGate interface {
 	// SignedOut reports the CLI saying it has no sign-in: a prompt typed now is thrown away.
 	// Slash commands still go through (/login is the way out).
@@ -60,6 +60,14 @@ type SubmitGate interface {
 	SubmitDoubtful(pane string) bool
 	// ComposerDraft is the text in the composer; ok is false when no composer can be read.
 	ComposerDraft(pane string) (draft string, ok bool)
-	// SubmitRefusal is the wire code and message of a send refused on any of the above.
+	// SubmitHeld reports a prompt the CLI refused because it is still starting up and kept in the
+	// composer: a later Enter submits it.
+	SubmitHeld(pane string) bool
+	// TurnRunning reports a turn in progress on screen: what was just submitted was taken.
+	TurnRunning(pane string) bool
+	// EraseKeys delete the composer's last line with the cursor at its end; a send repeats them
+	// to take its own held text back out.
+	EraseKeys() []string
+	// SubmitRefusal is the wire code and message of a send refused for a missing sign-in.
 	SubmitRefusal() (code, message string)
 }

@@ -63,8 +63,7 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 	}
 	p.pane = tmuxx.SessionPaneID(tn)
 
-	prevCapture, prevWindow, prevEvery := captureBootPane, submitCheckWindow, submitCheckEvery
-	t.Cleanup(func() { captureBootPane, submitCheckWindow, submitCheckEvery = prevCapture, prevWindow, prevEvery })
+	restoreSubmitSeams(t)
 	captureBootPane = func(context.Context, string) (string, error) {
 		if b, _ := os.ReadFile(p.got); len(b) > 0 {
 			return p.after, nil
@@ -72,7 +71,18 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 		return p.before, nil
 	}
 	submitCheckWindow, submitCheckEvery = 2*time.Second, 10*time.Millisecond
+	submitSettle = 50 * time.Millisecond
 	return p
+}
+
+// restoreSubmitSeams puts back the capture and the submit watch's timings after the test.
+func restoreSubmitSeams(t *testing.T) {
+	capture, window, every := captureBootPane, submitCheckWindow, submitCheckEvery
+	settle, enter, pause, budget := submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget
+	t.Cleanup(func() {
+		captureBootPane, submitCheckWindow, submitCheckEvery = capture, window, every
+		submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget = settle, enter, pause, budget
+	})
 }
 
 func (p *gatePaneFake) input(prompt string) *httptest.ResponseRecorder {
