@@ -9,6 +9,7 @@ export {
   memoPasteImage,
   memoImageURL,
   memoImageGC,
+  memoImageHold,
   memoCategoryList,
   memoCategoryCreate,
   memoCategoryUpdate,

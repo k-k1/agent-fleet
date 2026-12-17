@@ -1465,12 +1465,15 @@ export const memoDelete = (id: string): Promise<Response> =>
 // memo shared from any device can carry it and flush into whichever session is chosen.
 // Returns the saved absolute path + basename — the flush references the path (the agent
 // opens it with its Read tool) and the Console previews the basename via memoImageURL.
+// `hold` stores it already held for an unsent draft (memoImageHold), so no sweep can take it
+// before the caller has read the answer; the caller then owes the release.
 export function memoPasteImage(
   file: File,
+  opts?: { hold?: boolean },
 ): Promise<{ status: number; path?: string; name?: string; error?: unknown }> {
   const fd = new FormData();
   fd.append("file", file, file.name || "pasted.png");
-  return statusJSON("api/memos/paste-image", { method: "POST", body: fd });
+  return statusJSON(`api/memos/paste-image${opts?.hold ? "?hold=1" : ""}`, { method: "POST", body: fd });
 }
 
 // Relative URL of a stored memo image by basename. The endpoint requires the tenant
@@ -1481,10 +1484,22 @@ export const memoImageURL = (name: string): string =>
 
 // Best-effort disk hygiene: tell the workspace agent which memo-image basenames are
 // still referenced by a memo; it unlinks every other image stored more than a grace
-// period ago (an upload still on its way back to a client is spared). Fire-and-forget —
+// period ago, except those a composer holds (memoImageHold). Fire-and-forget —
 // a failure (container stopped, network) just leaves stale files for the next sweep.
 export const memoImageGC = (keep: string[]): Promise<Response> =>
   rawJSON("api/memos/images/gc", "POST", { keep });
+
+// Renew, or with `release` drop, the holds an unsent draft has on its uploaded images. A held
+// image survives a sweep asked for by any tab or device until it is released or the hold
+// expires unrenewed (memoImageHoldTTL in the agent). keepalive: a release is sent while the
+// page goes away.
+export const memoImageHold = (names: string[], release = false): Promise<Response> =>
+  raw("api/memos/images/hold", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ names, release }),
+    keepalive: true,
+  });
 // Flush concatenates the selected memos (by id) into one message, sends it once to
 // the session, and stamps them sent. `text`, when given, is sent verbatim instead of the
 // server-composed message (the send modal lets the user edit it first). Returns

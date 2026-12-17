@@ -81,15 +81,23 @@ func imageMime(ext string) string {
 // bare paste-<n>.<ext> form (the bubble thumbnails key off it), any other file carries a
 // sanitized copy of its original name so the agent sees a meaningful filename.
 func SavePastedImageTo(w http.ResponseWriter, r *http.Request, dir string) {
-	savePastedImage(w, r, dir, nil)
+	savePastedImage(w, r, dir, nil, nil)
+}
+
+// SavePastedImageStored is SavePastedImageTo that also calls stored with the file's name once it
+// is in dir, before the answer is written: what must be true of the file by the time its client
+// can name it goes there.
+func SavePastedImageStored(w http.ResponseWriter, r *http.Request, dir string, stored func(name string)) {
+	savePastedImage(w, r, dir, nil, stored)
 }
 
 // savePastedImage is SavePastedImageTo with a step before the file is published: afterSave reads
 // the bytes just received (the same open file, never a path opened again, so the copy is exactly
 // what was stored) with the client's file name, and the path it answers goes into the 201 answer
 // as spaceCopy. An error stores nothing and answers 500 space_copy_failed, so an upload is never
-// reported as taken when the step it promised did not happen.
-func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSave func(content io.Reader, origName string) (string, error)) {
+// reported as taken when the step it promised did not happen. stored (nil for none) is
+// SavePastedImageStored's.
+func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSave func(content io.Reader, origName string) (string, error), stored func(name string)) {
 	mr, err := r.MultipartReader()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_form", "expected multipart/form-data")
@@ -155,6 +163,9 @@ func savePastedImage(w http.ResponseWriter, r *http.Request, dir string, afterSa
 			}
 			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
 			return
+		}
+		if stored != nil {
+			stored(fname)
 		}
 		out := map[string]any{"path": dest, "name": fname}
 		if spaceCopy != "" {
@@ -255,7 +266,7 @@ func HandlePasteImage(w http.ResponseWriter, r *http.Request) {
 			return cp, nil
 		}
 	}
-	savePastedImage(w, r, pastedDir(session.UUID(meta.Dir, name)), after)
+	savePastedImage(w, r, pastedDir(session.UUID(meta.Dir, name)), after, nil)
 }
 
 // HandlePastedImage serves a previously-pasted session image by basename (GET).

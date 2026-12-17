@@ -195,7 +195,12 @@ Workspace を起こさない。
 - **メモの本文とカテゴリの CRUD は CP 完結**: membership 解決だけで済み、**Workspace を起動しない** —
   停止中でも別端末から追加・整理できる。グルーピングは repo × category の 2 段。
 - **画像の添付はコンテナの中に置く**: メモは参照を持つだけで、`POST /api/memos/paste-image`・
-  `GET /api/memos/images/{file}`・`POST /api/memos/images/gc` は Agent へ中継する。
+  `GET /api/memos/images/{file}`・`POST /api/memos/images/gc`・`POST /api/memos/images/hold` は Agent へ中継する。
+  削除のあと Console は、メモの一覧と自分の入力欄が使う画像を挙げて掃除（`gc`）を頼む。Agent は残りを消すが、
+  保存または解放から 10 分以内のファイルと、未送信の下書きが**保持**しているファイルは残す。入力欄はアップロードと
+  同時に保持を取り（`?hold=1`）、画像を外したとき・メモを追加したとき・ページを閉じたときに解放する。解放されないまま
+  ページが消えた下書きの保持は、最後の更新から 7 日で切れる。中継した `POST` は操作として数えられ、放置された
+  Workspace を動かし続けてしまうので、Console はタイマーでは更新せず、人がタブに戻ったときだけ更新する。
 - **flush**（`POST /api/memos/flush`）は id のリストを受け（「レポ全体」「カテゴリ」「これら」を 1 つの
   表現で扱う）、category 見出しで 1 メッセージに連結し、対象セッションの input へ**1 回だけ**送り、
   送信済みと打刻する。送信には Agent が要るので、flush は runtime を解決する。

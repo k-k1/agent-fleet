@@ -87,7 +87,30 @@ func TestMemoImageGCSparesYoungFiles(t *testing.T) {
 // file) runs before that response arrives. The file must survive for the composer to show.
 func TestMemoImageGCKeepsUploadItsClientHasNotSeen(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	up, body := uploadMemoImage(t, "/memos/paste-image")
 
+	// The sweep runs with the response still unread: nothing in the keep list names it.
+	if got := postMemoImageGC(t, nil); got != 0 {
+		t.Errorf("removed = %d, want 0", got)
+	}
+
+	// Only now does the client read the response.
+	if !strings.HasPrefix(up.Name, "paste-") {
+		t.Fatalf("upload body %s", body)
+	}
+	if _, err := os.Stat(up.Path); err != nil {
+		t.Fatalf("upload swept before its client saw it: %v", err)
+	}
+}
+
+type memoUpload struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// uploadMemoImage stores one image through the handler and returns the parsed and raw answer.
+func uploadMemoImage(t *testing.T, target string) (memoUpload, string) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, err := mw.CreateFormFile("file", "shot.png")
@@ -96,28 +119,145 @@ func TestMemoImageGCKeepsUploadItsClientHasNotSeen(t *testing.T) {
 	}
 	_, _ = fw.Write([]byte("\x89PNG\r\n\x1a\n"))
 	_ = mw.Close()
-	req := httptest.NewRequest(http.MethodPost, "/memos/paste-image", &buf)
+	req := httptest.NewRequest(http.MethodPost, target, &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := httptest.NewRecorder()
 	handleMemoPasteImage(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("upload status = %d, body %s", rec.Code, rec.Body)
 	}
-
-	// The sweep runs with the response still unread: nothing in the keep list names it.
-	if got := postMemoImageGC(t, nil); got != 0 {
-		t.Errorf("removed = %d, want 0", got)
-	}
-
-	// Only now does the client read the response.
-	var up struct {
-		Path string `json:"path"`
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || !strings.HasPrefix(up.Name, "paste-") {
+	var up memoUpload
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil {
 		t.Fatalf("upload body %s: %v", rec.Body, err)
 	}
-	if _, err := os.Stat(up.Path); err != nil {
-		t.Fatalf("upload swept before its client saw it: %v", err)
+	return up, rec.Body.String()
+}
+
+func postMemoImageHold(t *testing.T, release bool, names ...string) int {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"names": names, "release": release})
+	rec := httptest.NewRecorder()
+	handleMemoImageHold(rec, httptest.NewRequest(http.MethodPost, "/memos/images/hold", bytes.NewReader(body)))
+	return rec.Code
+}
+
+// storeOldMemoImage puts an image in the store that was stored well past the grace period, so
+// only a hold or a keep list can save it.
+func storeOldMemoImage(t *testing.T, name string) string {
+	t.Helper()
+	dir := memoImagesDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageMemoFile(t, p, memoImageGCGrace+time.Minute)
+	return p
+}
+
+func ageMemoFile(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func memoFileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// TestMemoImageUploadIsStoredHeld: an upload that asks for a hold has one by the time its
+// answer is written; one that does not ask has none, so its file ages out as before.
+func TestMemoImageUploadIsStoredHeld(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for target, want := range map[string]bool{"/memos/paste-image?hold=1": true, "/memos/paste-image": false} {
+		up, _ := uploadMemoImage(t, target)
+		if got := memoFileExists(filepath.Join(memoImagesDir(), memoImageHoldPrefix+up.Name)); got != want {
+			t.Errorf("%s: held = %v, want %v", target, got, want)
+		}
+	}
+}
+
+// TestMemoImageHoldOutlivesTheGrace is #5013: a draft open in one tab for longer than the grace
+// period keeps its attachment through a sweep another tab asks for, until its hold expires.
+func TestMemoImageHoldOutlivesTheGrace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	img := storeOldMemoImage(t, "paste-1.png")
+	marker := filepath.Join(memoImagesDir(), memoImageHoldPrefix+"paste-1.png")
+	if code := postMemoImageHold(t, false, "paste-1.png"); code != http.StatusNoContent {
+		t.Fatalf("hold status = %d", code)
+	}
+
+	ageMemoFile(t, marker, memoImageHoldTTL-time.Hour)
+	if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {
+		t.Fatalf("removed = %d, image present = %v; want the held image kept", got, memoFileExists(img))
+	}
+
+	// A renewal restarts the lease.
+	postMemoImageHold(t, false, "paste-1.png")
+	if info, err := os.Lstat(marker); err != nil || time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("renewed hold: %v, %v", info, err)
+	}
+
+	// Abandoned: nobody renewed it.
+	ageMemoFile(t, marker, memoImageHoldTTL+time.Minute)
+	if got := postMemoImageGC(t, nil); got != 1 || memoFileExists(img) || memoFileExists(marker) {
+		t.Fatalf("removed = %d, image present = %v, hold present = %v; want both gone", got, memoFileExists(img), memoFileExists(marker))
+	}
+}
+
+// TestMemoImageReleaseStartsTheGrace: a released image is spared for one more grace period (the
+// sweeping tab may have listed the memos before the one that took the image), then collected.
+func TestMemoImageReleaseStartsTheGrace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	img := storeOldMemoImage(t, "paste-1.png")
+	postMemoImageHold(t, false, "paste-1.png")
+	if code := postMemoImageHold(t, true, "paste-1.png"); code != http.StatusNoContent {
+		t.Fatalf("release status = %d", code)
+	}
+	if memoFileExists(filepath.Join(memoImagesDir(), memoImageHoldPrefix+"paste-1.png")) {
+		t.Fatal("the hold outlived its release")
+	}
+	if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {
+		t.Fatalf("removed = %d right after the release, want 0", got)
+	}
+	ageMemoFile(t, img, memoImageGCGrace+time.Minute)
+	if got := postMemoImageGC(t, nil); got != 1 {
+		t.Fatalf("removed = %d past the grace, want 1", got)
+	}
+}
+
+// TestMemoImageHoldEdges: a file that is gone gets no hold, a hold whose image is gone is swept,
+// releasing what nothing holds changes nothing, and a name cannot leave the store.
+func TestMemoImageHoldEdges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	img := storeOldMemoImage(t, "paste-1.png")
+	dir := memoImagesDir()
+
+	if code := postMemoImageHold(t, false, "paste-9.png"); code != http.StatusNoContent {
+		t.Errorf("hold of a missing file = %d", code)
+	}
+	if memoFileExists(filepath.Join(dir, memoImageHoldPrefix+"paste-9.png")) {
+		t.Error("a missing file got a hold")
+	}
+	orphan := filepath.Join(dir, memoImageHoldPrefix+"paste-8.png")
+	if err := os.WriteFile(orphan, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postMemoImageHold(t, true, "paste-1.png")
+	if got := postMemoImageGC(t, nil); got != 1 || memoFileExists(img) {
+		t.Errorf("removed = %d, want the never-held image gone", got)
+	}
+	if memoFileExists(orphan) {
+		t.Error("a hold without its image survived the sweep")
+	}
+	for _, bad := range []string{"../paste-1.png", "notes.txt", "", memoImageHoldPrefix + "paste-1.png"} {
+		if code := postMemoImageHold(t, false, bad); code != http.StatusBadRequest {
+			t.Errorf("hold of %q = %d, want 400", bad, code)
+		}
 	}
 }
