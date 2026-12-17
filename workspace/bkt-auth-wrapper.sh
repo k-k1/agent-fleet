@@ -75,11 +75,10 @@ skip=""
 for a in "$@"; do
   if [ -n "$skip" ]; then skip=""; continue; fi
   case "$a" in
-    # bkt's global flags that take a separate value; the value is not the subcommand.
-    -c | --context | --format | --jq | --template) skip=1 ;;
+    # As cobra finds the subcommand: any flag but bkt's global switches takes the next word as its
+    # value, unless the value is attached.
     --json | --yaml | -h | --help | -*=* | -c?*) ;;
-    # After the subcommand, as cobra does: any other flag takes the next word as its value.
-    -*) [ -z "$sub" ] || skip=1 ;;
+    -*) skip=1 ;;
     *) if [ -z "$sub" ]; then sub="$a"; else verb="$a"; break; fi ;;
   esac
 done

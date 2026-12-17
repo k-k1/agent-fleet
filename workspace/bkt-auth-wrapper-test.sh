@@ -401,12 +401,13 @@ for c in api auth context extension mcp project skill; do
   unhinted "command $c" "$e"
 done
 for a in 'pipeline logs 42' 'pipeline --workspace w logs 42' '--json pipeline --json logs 42' \
-  'pipeline -c w --repo=r logs 42'; do
+  'pipeline -c w --repo=r logs 42' '--workspace pr pipeline logs 42'; do
   # shellcheck disable=SC2086 # one word per argument
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
   unhinted "$a" "$e"
 done
-for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs'; do
+for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs' \
+  '--workspace w pipeline list' '--json pr list' '-cwork pr list'; do
   # shellcheck disable=SC2086 # one word per argument
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
   hinted "$a" 503 "$e"
