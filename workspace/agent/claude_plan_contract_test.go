@@ -150,7 +150,6 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 
 	// --- A: confirm on the live menu that the default is always Yes ----------------
 	var opts []planMenuOption
-	var dialogs []claude.PlanScreen // one per width
 	deadline = time.Now().Add(planModalWait)
 	for time.Now().Before(deadline) {
 		frame := tmuxx.CapturePane(tn)
@@ -168,7 +167,6 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 				}
 				frame := tmuxx.CapturePane(tn)
 				d := claude.ReadPlanDialog(frame)
-				dialogs = append(dialogs, d)
 				if !d.Up || !d.Approves {
 					t.Errorf("ReadPlanDialog does not recognize the live dialog at width %s: the chat's plan "+
 						"buttons stop working once the permission prompt is recorded\npane:\n%s", width, frame)
@@ -270,10 +268,9 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Fatalf("the plan's outcome never appeared in the transcript within %s (approval went "+
 			"through, yet the tool_result is not being read = the card stays undecided)\nsid=%s\npane:\n%s", planOutcomeWait, sid, tmuxx.CapturePane(tn))
 	}
-	for i, d := range dialogs {
-		if !d.Shows(part.Plan) {
-			t.Errorf("look %d: the dialog does not read as the one for its own plan: %+v\nplan:\n%s", i, d, part.Plan)
-		}
+	// A chat button types nothing for a plan this call reads as answered (planAnswered).
+	if _, _, found := claude.ToolResultWindow(lines, part.QID); !found {
+		t.Errorf("the plan was decided, yet its call %q reads as open: a chat button posted for it could decide the next plan", part.QID)
 	}
 	t.Logf("ExitPlanMode outcome (after planAnswerHead): %q", outcome)
 	if v := claude.PlanVerdict(outcome); v != claude.PlanApproved {

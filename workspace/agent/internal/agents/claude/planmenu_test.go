@@ -56,39 +56,3 @@ func TestReadPlanDialog(t *testing.T) {
 		t.Errorf("cursor on the second Yes: %+v", d)
 	}
 }
-
-// The dialog is tied to its plan by the end of the plan it shows, whatever the wrapping and the
-// Markdown the terminal does not draw.
-func TestPlanScreenShows(t *testing.T) {
-	const plan = "Context: You asked for a new file, `notes.txt`, whose single line is the word **tmux**.\n\n" +
-		"- Create `/tmp/TestClaudePlanApprovalContractLive2467513870/001/notes.txt` containing the single line `tmux`.\n" +
-		"- Verify by reading the file back: exactly one line, `tmux`.\n"
-	wide := readCapture(t, "testdata", "planmenu", "2_1_351_width80.txt")
-	narrow := readCapture(t, "testdata", "planmenu", "2_1_351_width50.txt")
-	scrolled := readCapture(t, "..", "..", "tmuxx", "testdata", "footers", "modal_plan_approval.txt")
-	dialog := func(body string) string {
-		return "   Here is Claude's plan:\n  ╌╌╌╌\n" + body + "  ╌╌╌╌\n  ────\n   Would you like to proceed?\n\n   ❯ 1. Yes\n     2. No\n\n   ctrl+g to edit in Vim ·"
-	}
-	for name, c := range map[string]struct {
-		pane, plan string
-		want       bool
-	}{
-		"80 columns":             {wide, plan, true},
-		"50 columns":             {narrow, plan, true},
-		"a long plan, scrolled":  {scrolled, "# Add hello.txt\n\n## Context\n\nMore below the fold.", true},
-		"another plan":           {wide, "# Plan\n\n- Delete everything.", false},
-		"another plan's end":     {wide, strings.Replace(plan, "exactly one line", "at least one line", 1), false},
-		"no plan":                {wide, "", false},
-		"no dialog":              {"❯ ", plan, false},
-		"dialog without a plan":  {dialog(""), plan, false},
-		"nothing above the rule": {"  ────\n   Would you like to proceed?\n\n   ❯ 1. Yes\n     2. No\n\n   ctrl+g to edit in Vim ·", plan, false},
-		"code block":             {dialog("   Run:\n     make test\n"), "Run:\n\n```sh\nmake test\n```\n", true},
-		"link drawn as its text": {dialog("   See the guide first\n"), "See [the guide](https://example.com/x) first", true},
-		"link drawn in full":     {dialog("   See [the guide](https://example.com/x) first\n"), "See [the guide](https://example.com/x) first", true},
-		"Japanese":               {dialog("   1. 設定を読み\n      込む\n"), "1. 設定を読み込む", true},
-	} {
-		if got := ReadPlanDialog(c.pane).Shows(c.plan); got != c.want {
-			t.Errorf("%s: %v, want %v (%+v)", name, got, c.want, ReadPlanDialog(c.pane))
-		}
-	}
-}

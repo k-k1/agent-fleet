@@ -3,7 +3,6 @@ package claude
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 var (
@@ -26,7 +25,6 @@ const (
 type PlanScreen struct {
 	Up       bool
 	Approves bool // Enter takes a "Yes" row: the cursor can have been moved to one that does not
-	tail     string
 }
 
 // ReadPlanDialog looks for the plan approval dialog at the bottom of a claude pane. It decides
@@ -63,54 +61,9 @@ func ReadPlanDialog(pane string) PlanScreen {
 			if !cursor || !strings.HasSuffix(above, planQuestion) {
 				return PlanScreen{}
 			}
-			d.Up, d.tail = true, planTail(lines[:i])
+			d.Up = true
 			return d
 		}
 	}
 	return PlanScreen{}
-}
-
-// planTailLines is how many lines of the plan above the question are compared. Enough to tell plans
-// apart, few enough that a table or another block drawn unlike its source rarely falls into them.
-const planTailLines = 3
-
-// planTail is the last lines of the plan the dialog shows: those above the rule over the question.
-func planTail(lines []string) string {
-	rule := func(ln string) bool { return strings.Trim(ln, " ─╌▔") == "" }
-	i := len(lines) - 1
-	for ; i >= 0 && !rule(lines[i]); i-- {
-	}
-	for ; i >= 0 && rule(lines[i]); i-- {
-	}
-	end := i + 1
-	for ; i >= 0 && !rule(lines[i]) && end-i <= planTailLines; i-- {
-	}
-	return letters(strings.Join(lines[i+1:end], "\n"))
-}
-
-var (
-	planFenceRe = regexp.MustCompile("(?m)^\\s*(```|~~~).*$")
-	planLinkRe  = regexp.MustCompile(`\]\([^)\s]*\)`)
-)
-
-// letters drops everything the terminal may draw differently from the Markdown source: spacing and
-// wrapping, list markers, emphasis, borders.
-func letters(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) {
-			return r
-		}
-		return -1
-	}, s)
-}
-
-// Shows reports whether the dialog is the one for plan (its Markdown): the end of the plan on screen
-// is part of it. An older version scrolls a long plan, so the end on screen is not always the end of
-// the plan. A block drawn unlike its source reads as another plan.
-func (d PlanScreen) Shows(plan string) bool {
-	if !d.Up || d.tail == "" {
-		return false
-	}
-	plan = planFenceRe.ReplaceAllString(plan, "")
-	return strings.Contains(letters(plan), d.tail) || strings.Contains(letters(planLinkRe.ReplaceAllString(plan, "]")), d.tail)
 }

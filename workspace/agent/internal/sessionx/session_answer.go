@@ -231,8 +231,7 @@ var planClicked sync.Map // session name -> status.PendingPlanID
 // plan but the session's terminal, and the chat types nothing after a key from elsewhere.
 //
 // A chat key is recorded on disk before it goes out, so a restarted Agent does not type a second one.
-// The order of the keys themselves is kept by lockTerminal, held from the look at the dialog or the
-// note of the key until it is typed.
+// A record that cannot be read counts as a chat key that went out.
 var (
 	planKeysMu sync.Mutex
 	planKeys   = map[string]status.PlanKeys{}
@@ -275,12 +274,12 @@ func releaseChatPlanKey(sid, id string) {
 	}
 }
 
-// chatPlanKeySent reports whether a chat key went out for the presentation id.
+// chatPlanKeySent reports whether a chat key went out, or may have, for the presentation id.
 func chatPlanKeySent(sid, id string) bool {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
-	k, _ := planKeysOf(sid)
-	return id != "" && k.Chat == id
+	k, err := planKeysOf(sid)
+	return id != "" && (err != nil || k.Chat == id)
 }
 
 // notePlanKey records a key about to be typed for the presentation id from anywhere but the chat.
@@ -288,13 +287,36 @@ func chatPlanKeySent(sid, id string) bool {
 func notePlanKey(sid, id string) {
 	planKeysMu.Lock()
 	defer planKeysMu.Unlock()
-	k, _ := planKeysOf(sid)
+	k, err := planKeysOf(sid)
 	if id == "" || k.Console == id {
 		return
 	}
 	k.Console = id
+	if err != nil {
+		// The file may name a chat key: keep it, and go on as if it did.
+		k.Chat = id
+		planKeys[sid] = k
+		return
+	}
 	planKeys[sid] = k
 	_ = status.WritePlanKeys(sid, k)
+}
+
+// planAnswered reports whether the transcript holds an answer to the presentation id, known=false
+// when it cannot tell. An answered plan stays pending when the dialog was closed by a rejection, or
+// when the hook of the next plan failed, and a dialog on screen is then not the one for id. claude
+// writes the answer before it goes on to anything that could open another dialog.
+func planAnswered(sid, id string) (answered, known bool) {
+	call, ok := strings.CutPrefix(id, "call:")
+	if !ok {
+		return false, false
+	}
+	lines, ok := claude.TranscriptLinesChecked(sid)
+	if !ok || !claude.HasConversation(lines) {
+		return false, false
+	}
+	_, _, answered = claude.ToolResultWindow(lines, call)
+	return answered, true
 }
 
 // waitingPlan returns the presentation that name's keys may be deciding, "" when no plan waits. One
@@ -315,43 +337,47 @@ func waitingPlan(name string) (sid, id string) {
 	return sid, id
 }
 
-// holdForPlanKeys prepares raw keys from the Console for a session whose plan waits: it keeps chat
-// keys out until release, and notes the keys. When a chat key went out for that plan, decides is set
-// (the batch has an Enter or a text step) and the dialog is still on the screen the keys go to, it
-// answers the request instead and returns ok=false. With the dialog gone the keys are for something
-// else, the pending plan being a leftover.
-func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (release func(), ok bool) {
-	if _, id := waitingPlan(name); id == "" {
-		return func() {}, true
-	}
-	unlock, locked := lockTerminal(name, sendLockWait)
-	if !locked {
-		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
-			"停止をまだ送っている途中です。少し待ってから送り直してください / "+
-				"a stop is still being delivered to this session; send again in a moment")
-		return nil, false
-	}
-	sid, id := waitingPlan(name) // the wait may have outlasted the plan
-	if id == "" {
-		return unlock, true
-	}
-	if decides && chatPlanKeySent(sid, id) && planDialogMayBeUp(pane) {
-		unlock()
-		httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
-			"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
-				"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
-		return nil, false
-	}
-	notePlanKey(sid, id)
-	return unlock, true
+// planKeyGates keeps the Console's raw keys out of the moment between a chat click's look at the
+// dialog and its key: /input holds the session's gate shared while it types, whether or not a plan
+// waits yet, and the click takes it exclusively or types nothing. It is not lockTerminal because a
+// batch of keys has no deadline, and a stop must not wait for one.
+var planKeyGates sync.Map // session name -> *sync.RWMutex
+
+func planKeyGate(name string) *sync.RWMutex {
+	mu, _ := planKeyGates.LoadOrStore(name, &sync.RWMutex{})
+	return mu.(*sync.RWMutex)
 }
 
-// planDialogMayBeUp is false only for a screen that was read and shows no plan approval dialog.
-func planDialogMayBeUp(pane string) bool {
+// holdForPlanKeys lets raw keys from the Console go to pane, with chat keys kept out until release,
+// and notes them when a plan waits. When a chat key went out for that plan and decides is set (the
+// batch has an Enter or a text step), it answers the request instead and returns ok=false. Keys for
+// another pane, or past a plan that was answered, are for something else and pass.
+func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides bool) (release func(), ok bool) {
+	gate := planKeyGate(name)
+	gate.RLock() // a click holds it for planKeyTimeout at most
+	sid, id := waitingPlan(name)
+	if id == "" {
+		return gate.RUnlock, true
+	}
+	if decides && chatPlanKeySent(sid, id) && isLaunchPane(name, pane) {
+		if answered, _ := planAnswered(sid, id); !answered {
+			gate.RUnlock()
+			httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
+				"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+					"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
+			return nil, false
+		}
+	}
+	notePlanKey(sid, id)
+	return gate.RUnlock, true
+}
+
+// isLaunchPane is false only when pane is known to be another one than the session was launched in.
+func isLaunchPane(name, pane string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
-	screen, err := tmuxx.CapturePaneIDContext(ctx, pane)
-	return err != nil || strings.TrimSpace(screen) == "" || claude.ReadPlanDialog(screen).Up
+	launched, ok := tmuxx.FindLaunchPane(ctx, name)
+	return !ok || launched.ID == pane
 }
 
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that

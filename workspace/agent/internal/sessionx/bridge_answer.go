@@ -279,7 +279,10 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	} else if unlock, ok := lockTerminal(meta.Name, planLockWait); ok {
 		// Until the key is out: a stop or a Console key typed in between would change what it decides.
 		defer unlock()
-		dialog = readPlanDialog(ctx, meta.Name)
+		if gate := planKeyGate(meta.Name); gate.TryLock() {
+			defer gate.Unlock()
+			dialog = readPlanDialog(ctx, meta.Name)
+		}
 	}
 	st, _ := status.Read(sid)
 	id := status.PendingPlanID(sid)
@@ -333,16 +336,18 @@ func readPlanDialog(ctx context.Context, name string) planDialog {
 	return planDialog{PlanScreen: claude.ReadPlanDialog(screen), pane: pane}
 }
 
-// typePlanKey types the decision for the presentation id into the dialog on screen. The dialog has to
-// show that presentation's plan: a hook that could not store the next plan leaves the old id behind.
+// typePlanKey types the decision for the presentation id into the dialog on screen, once the
+// transcript, read after the screen, shows that this plan is still the open one (planAnswered).
 // Whether claude took the key is not known when it returns (planKeys), so the message claims no more
 // than the sending, and the session is not marked working: the hook of an approval that took effect
 // does that.
 func typePlanKey(ctx context.Context, sid, id, choice string, dialog planDialog, en bool) string {
 	nothing := Fb(en, "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください",
 		"Nothing was sent. The plan may still be waiting for approval. Review it in the Console.")
-	plan, _ := status.ReadPendingPlan(sid)
-	if !dialog.Shows(plan) || ctx.Err() != nil {
+	if !dialog.Up {
+		return nothing
+	}
+	if answered, known := planAnswered(sid, id); answered || !known || ctx.Err() != nil {
 		return nothing
 	}
 	if choice == "approve" && !dialog.Approves {

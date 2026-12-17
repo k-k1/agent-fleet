@@ -945,8 +945,13 @@ func WritePendingPlanCall(sid, plan, toolUseID string) {
 	if toolUseID == "" {
 		id = "rev:" + newRev()
 	}
-	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
-		RemovePendingPlan(sid)
+	fresh := PendingPlanID(sid) != id
+	if err := pendingPlans.Write(sid, plan+planIDMark+id); fresh {
+		if err != nil {
+			RemovePendingPlan(sid)
+		}
+		// About another presentation, and one that became unreadable must not outlive it.
+		planKeyFiles.Remove(sid)
 	}
 }
 
