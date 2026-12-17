@@ -193,7 +193,9 @@ export function routelessCreateOk(kind: string, live: LiveKinds | null, saved: R
 
 /**
  * runCreateOk is routelessCreateOk for a run that may carry a route of its own (a memo queue's or a
- * note's): a carried one is judged by the policy, and a used-up one still counts, since it returns.
+ * note's). Under a restriction a carried one has to be a route the kind offers for selection and
+ * the policy allows (a fixed route of the same name cannot be asked for: the Control Plane refuses
+ * the save), and a used-up one still counts, since it returns.
  */
 export function runCreateOk(
   kind: string,
@@ -204,7 +206,7 @@ export function runCreateOk(
 ): boolean {
   if (!carried) return routelessCreateOk(kind, live, saved, restricted);
   const k = live?.get(kind);
-  return !!k && (!restricted || allowedOf(k).includes(carried) || exhaustedRoutes(k).some((p) => p.route === carried));
+  return !!k && (!restricted || !!k.routes?.includes(carried) || exhaustedRoutes(k).some((p) => p.route === carried));
 }
 
 /**

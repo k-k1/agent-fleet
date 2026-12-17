@@ -282,6 +282,11 @@ describe("runCreateOk", () => {
     expect(runCreateOk("claude", row, "bedrock", undefined, false)).toBe(true);
     expect(runCreateOk("codex", row, "openai-api", undefined, false)).toBe(false);
   });
+
+  it("does not take a fixed route of the same name for one that can be asked for", () => {
+    const opencode = live({ kind: "opencode", routes: ["bedrock"], fixedRoutes: ["anthropic-api"] });
+    expect(runCreateOk("opencode", opencode, "anthropic-api", undefined, true)).toBe(false);
+  });
 });
 
 describe("usedUpRunKinds", () => {

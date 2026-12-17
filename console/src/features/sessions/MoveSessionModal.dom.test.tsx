@@ -170,10 +170,12 @@ describe("MoveSessionModal: before the move", () => {
     expect(kindButtons()).toEqual(["opencode"]);
     expect(document.querySelector(".seg-btn--active")).toBeNull();
     expect(document.querySelector(".move-pick-gone")?.textContent).toContain("Claude Code");
+    expect(confirmBtn()!.disabled).toBe(true);
     await click(confirmBtn());
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
     await click(document.querySelector('.seg-btn[data-kind="opencode"]'));
     expect(document.querySelector(".move-pick-gone")).toBeNull();
+    expect(confirmBtn()!.disabled).toBe(false);
   });
 
   it("offers no pick for a chosen-route-only kind while the connections are unread", async () => {

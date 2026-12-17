@@ -75,6 +75,8 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
   const [failure, setFailure] = useState<MoveRefusal | null>(null);
   const [result, setResult] = useState<MoveResult | null>(null);
   const [note, setNote] = useState("");
+  // The form holds a picked target the policy has since turned against: nothing to confirm.
+  const [held, setHeld] = useState(false);
 
   // seq counts finished reads: an unchanged preview can come back as the very same object (the
   // api() ETag cache), and the re-read below has to be rescheduled after every read regardless.
@@ -177,6 +179,7 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
             preview={preview}
             fromLimit={fromLimit}
             busy={busy === "move"}
+            onHeld={setHeld}
             onMove={(kind, model, driver, promptNote) =>
               run("move", () => moveSession(session.name, kind, model, driver, promptNote), (d) => setResult(d))
             }
@@ -213,7 +216,7 @@ export function MoveSessionModal({ session, fromLimit = false, onClose }: MoveSe
           {tr(result || phase !== "move" ? "common.close" : "common.cancel")}
         </button>
         {!result && phase === "move" && (
-          <button type="submit" form="move-form" className="ui-btn ui-btn-primary" disabled={busy !== "" || !!preview?.refusal}>
+          <button type="submit" form="move-form" className="ui-btn ui-btn-primary" disabled={busy !== "" || held || !!preview?.refusal}>
             {tr("move.confirm")}
           </button>
         )}
@@ -229,12 +232,14 @@ function MoveForm({
   preview,
   fromLimit,
   busy,
+  onHeld,
   onMove,
 }: {
   session: Session;
   preview: MovePreview;
   fromLimit: boolean;
   busy: boolean;
+  onHeld: (held: boolean) => void;
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
@@ -259,6 +264,7 @@ function MoveForm({
   // A choice of the user's the route policy has since turned against is kept, unconfirmable, rather
   // than swapped for another agent under them: a move stops the source.
   const heldPick = chosen.current && !!kind && listed(kind) && barred(kind);
+  useEffect(() => onHeld(heldPick), [heldPick, onHeld]);
   // The source's own kind is offered but never the default: a move to another kind is what the
   // dialog is named for, and a same-kind restart is a choice the user makes.
   useEffect(() => {
