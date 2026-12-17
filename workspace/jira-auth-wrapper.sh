@@ -75,9 +75,10 @@
 #     `issue create` is not idempotent and the agent cannot tell the two apart.
 # - When a Jira Cloud site answered a read-only jira-cli command with a 5xx, one line after jira's
 #   own error names the status watch that waits for recovery (ADR 0133; outage_hint below). Only
-#   the captured read path has the stderr to look at, and only its last attempt counts. A write's
-#   stderr goes straight through and gets none. The Agent's own subcommands (comment, attachment,
-#   description) add the same line themselves.
+#   the captured read path (readonly_cmd) is looked at, and only its last attempt counts. Other
+#   jira-cli runs get none, whether their stderr goes straight through or, for a create on the
+#   description path, is held and replayed. The Agent's own subcommands (comment, attachment,
+#   description) add the same line themselves, terminal or not.
 # - The token only ever lives in this shell's variables and, at the very end, in the exec'd
 #   jira's environment: never argv, never a file, never printed. xtrace and allexport are
 #   switched off first, and the variables are unset so none inherits an export attribute:

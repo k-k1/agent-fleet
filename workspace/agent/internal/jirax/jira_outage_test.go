@@ -149,7 +149,9 @@ func TestJiraHelpersHintOnlyTheLastAttempt(t *testing.T) {
 		rc, _, errs := runComment(c, "", "issue", "comment", "edit", "T-1", "10", "-b", "hi")
 		CloudAPIBase = old
 		srv.Close()
-		if rc != tc.rc || strings.Contains(errs, "agent-fleet: ") != tc.hint || puts < len(tc.puts) {
+		hints := map[bool]int{true: 1, false: 0}[tc.hint]
+		last := !tc.hint || strings.HasSuffix(errs, "agent-fleet: Jira answered 503 ("+watch.StatusHint("jira")+")\n")
+		if rc != tc.rc || strings.Count(errs, "agent-fleet: ") != hints || !last || puts < len(tc.puts) {
 			t.Errorf("%s: rc=%d puts=%d stderr %q, want rc=%d hint=%v", tc.name, rc, puts, errs, tc.rc, tc.hint)
 		}
 	}
