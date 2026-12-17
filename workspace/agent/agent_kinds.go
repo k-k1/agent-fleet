@@ -236,6 +236,12 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			}
 			if hiding {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
+				// Listed only to say when a used-up route resets (kindRoutesOf): nothing here can
+				// be launched, and that has to be said even when the probe missed its budget, since
+				// an absent list reads as "unknown", which a caller may offer.
+				if len(e.Routes) == 0 && len(e.FixedRoutes) == 0 && len(kindRoutesOf(k)) > 0 {
+					e.UsableRoutes = &[]string{}
+				}
 			}
 			e.ProvidedRoutes = providedRoutesOf(e.Routes)
 			if uo, ok := sessionx.AgentOf(k).(agents.UsedUpOfferer); ok {
@@ -299,7 +305,10 @@ func addableRoutesOf(kinds []string, hide routepolicy.Policy, switchedOff func(s
 }
 
 // kindRoutesOf is every route kind may run on: the selectable routes it offers or declares and the
-// fixed ones it resolves to with no selection. Empty for a kind that runs no model.
+// fixed ones it resolves to with no selection, plus a provided route that is only used up until its
+// reset. Without the last, whether the policy hides a kind would turn on the month's budget, and a
+// member allowed only that route would lose the harness with no reason given. Empty for a kind that
+// runs no model. Never a list to launch on.
 func kindRoutesOf(kind string) []string {
 	a, ok := sessionx.RegisteredAgent(kind)
 	if !ok {
@@ -311,7 +320,13 @@ func kindRoutesOf(kind string) []string {
 	} else if ra, ok := a.(agents.RouteAdapter); ok {
 		out = append(out, ra.Routes()...)
 	}
-	return append(out, agents.FixedRoutesOf(a)...)
+	out = append(out, agents.FixedRoutesOf(a)...)
+	if uo, ok := a.(agents.UsedUpOfferer); ok {
+		for _, p := range usedUpRoutesOf(uo.BudgetRoutes(), out) {
+			out = append(out, p.Route)
+		}
+	}
+	return out
 }
 
 // warmRoutes is the call to agents.RouteWarmer; a seam so tests can see which routes the catalog

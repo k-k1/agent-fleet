@@ -117,6 +117,32 @@ describe("MoveSessionModal: before the move", () => {
     expect(missing[2].textContent).toContain(t("move.reason.cannot_read_file"));
   });
 
+  // A move names no route: for a kind the policy leaves only routes to be chosen, or does not
+  // list at all, "not connected (log in)" would send the member after a login that cannot help.
+  it("leaves out, without a connection reason, a kind no login would make a target", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }, { kind: "opencode", eligible: true }] });
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "codex" }],
+      access: { policyConfirmed: true },
+    };
+    setCachedConns({ codex: { connected: false } } as never);
+    await render({ ...src, kind: "codex" }, false);
+    expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+    // opencode is not listed by the catalogue: not named either.
+    expect(document.querySelector('.move-not-offered li[data-kind="opencode"]')).toBeNull();
+  });
+
+  it("still asks for a login where the policy allows the route a move runs on", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }] });
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "claude", routes: ["anthropic-subscription", "bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }],
+      access: { policyConfirmed: true },
+    };
+    setCachedConns({ claude: { connected: false } } as never);
+    await render({ ...src, kind: "codex" });
+    expect(document.querySelector('.move-not-offered li[data-kind="claude"]')?.textContent).toContain(t("move.reason.not_connected"));
+  });
+
   it("drops an eligible kind the live catalogue does not list (policy forbids it)", async () => {
     setCachedConns({ codex: { connected: true }, opencode: { connected: true } } as never);
     routes["GET api/agents/kinds"] = {

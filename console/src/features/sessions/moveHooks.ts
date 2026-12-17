@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api } from "../../core/api/client.ts";
 import { agentOf } from "../../agents/registry.ts";
-import { kindLaunchable, routelessOk } from "../../agents/launchAccess.ts";
+import { kindLaunchable, routelessAllowed, routelessOk } from "../../agents/launchAccess.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import { getCachedConns, setCachedConns, subscribeConns } from "../repos/connsCache.ts";
@@ -33,6 +33,9 @@ export function useMoveGate(): {
   /** The kind's own login check passes (true while the connection check is cold): a kind that is
    *  logged in yet not `connected` is hidden by the policy or the member, not unconnected. */
   loggedIn: (k: SessionKind) => boolean;
+  /** The policy leaves the kind no way to take a move (routelessAllowed), so no login would help.
+   *  False while there is no catalogue to say so. */
+  barred: (k: SessionKind) => boolean;
 } {
   const running = useWorkspaceStore((s) => s.state) === "running";
   const { kinds, pending } = useMemberCatalog(running);
@@ -54,7 +57,8 @@ export function useMoveGate(): {
     [conns, kinds, pending],
   );
   const loggedIn = useCallback((k: SessionKind) => !conns || agentOf(k).available({ conns }), [conns]);
-  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn };
+  const barred = useCallback((k: SessionKind) => !!kinds && !routelessAllowed(k, kinds), [kinds]);
+  return { connected, pending: !!pending, connsKnown: !!conns, loggedIn, barred };
 }
 
 /** The same check for callers that must know the connection state too (the limit banner): null until both answered. */

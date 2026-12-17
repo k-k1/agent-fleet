@@ -7,8 +7,11 @@ import {
   kindLaunchable,
   mergeVisibleOrder,
   quickLaunchRoute,
+  routelessAllowed,
+  routelessCreateOk,
   routelessOk,
   unaffordableMin,
+  usedUpDefaultKinds,
   usedUpKinds,
   type LiveKindAccess,
 } from "./launchAccess.ts";
@@ -190,6 +193,76 @@ describe("a session move and a provided route", () => {
     expect(kindLaunchable("claude", { conns }, live(usedUp), { routeless: true })).toBe(false);
     // The same member can launch it where the route can be named.
     expect(kindLaunchable("claude", { conns }, live(left))).toBe(true);
+  });
+});
+
+// The row the Agent lists only to say when a used-up route resets carries no route at all.
+describe("a kind listed only for a used-up route", () => {
+  const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+  const row: LiveKindAccess = { kind: "claude", usableRoutes: [], providedRoutes: [spent] };
+  const conns = { claude: { connected: true } };
+
+  it("launches nowhere", () => {
+    expect(kindLaunchable("claude", { conns }, live(row))).toBe(false);
+    expect(routelessOk("claude", live(row))).toBe(false);
+    expect(emptyRouteOk("claude", row)).toBe(false);
+    expect(quickLaunchRoute("claude", live(row), undefined)).toBe("dialog");
+  });
+
+  it("says why", () => {
+    expect(usedUpKinds(live(row))).toEqual([{ kind: "claude", route: spent }]);
+  });
+});
+
+describe("routelessAllowed", () => {
+  it("is false where the policy leaves only routes to be chosen, and for a kind not listed", () => {
+    expect(routelessAllowed("claude", live(claude(["bedrock-deployment"], [])))).toBe(false);
+    expect(routelessAllowed("claude", live())).toBe(false);
+    expect(routelessAllowed("opencode", live({ kind: "opencode", routes: ["bedrock"] }))).toBe(false);
+  });
+
+  it("is true where a login could still make the kind a target", () => {
+    expect(routelessAllowed("claude", live(claude(["anthropic-subscription"], [])))).toBe(true);
+    expect(routelessAllowed("opencode", live({ kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"] }))).toBe(true);
+    expect(routelessAllowed("codex", live({ kind: "codex" }))).toBe(true);
+  });
+});
+
+describe("routelessCreateOk", () => {
+  const only = live(claude(["bedrock-deployment"], ["bedrock-deployment"]));
+  const deployment = { route: "bedrock-deployment" };
+
+  it("lets a saved default decide under a restriction", () => {
+    expect(routelessCreateOk("claude", only, deployment, true)).toBe(true);
+    expect(routelessCreateOk("claude", only, undefined, true)).toBe(false);
+    // The Agent fills an unusable default in and refuses, even where "no route" alone would run.
+    const sub = live(claude(["anthropic-subscription"], ["anthropic-subscription"]));
+    expect(routelessCreateOk("claude", sub, deployment, true)).toBe(false);
+    expect(routelessCreateOk("claude", sub, undefined, true)).toBe(true);
+  });
+
+  it("ignores the saved default without a restriction, as the Agent does", () => {
+    expect(routelessCreateOk("claude", only, deployment, false)).toBe(false);
+  });
+
+  it("offers nothing without a catalogue row", () => {
+    expect(routelessCreateOk("claude", null, undefined, false)).toBe(false);
+    expect(routelessCreateOk("codex", only, undefined, false)).toBe(false);
+  });
+});
+
+describe("usedUpDefaultKinds", () => {
+  const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+  const row = live({ kind: "claude", usableRoutes: [], providedRoutes: [spent] });
+
+  it("names a kind whose restricted saved default is the used-up route", () => {
+    expect(usedUpDefaultKinds(row, () => ({ route: "bedrock-deployment" }), true)).toEqual([{ kind: "claude", route: spent }]);
+  });
+
+  it("names nothing the reset would not bring back", () => {
+    expect(usedUpDefaultKinds(row, () => undefined, true)).toEqual([]);
+    expect(usedUpDefaultKinds(row, () => ({ route: "anthropic-api" }), true)).toEqual([]);
+    expect(usedUpDefaultKinds(row, () => ({ route: "bedrock-deployment" }), false)).toEqual([]);
   });
 });
 

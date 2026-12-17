@@ -238,7 +238,7 @@ function MoveForm({
   onMove: (kind: SessionKind, model: string, driver: string, note: string) => void;
 }) {
   const tr = useT();
-  const { connected, pending: catalogPending, loggedIn } = useMoveGate();
+  const { connected, pending: catalogPending, loggedIn, barred } = useMoveGate();
   // Until the catalogue has answered nothing is offered or chosen: the dialog would otherwise
   // default to, and could confirm, a kind the policy forbids.
   const offered = useMemo(
@@ -278,13 +278,14 @@ function MoveForm({
     setDriverPick(null);
   }, [kind, folder]);
 
-  // A connected kind the policy forbids or the member switched off is not named here, as the launch
-  // dialog names nothing it hides (ADR 0138 D10a); it would read as "not connected" and no
-  // reconnecting fixes it. Nothing is listed while the catalogue is out.
+  // A kind the policy forbids or the member switched off is not named here, as the launch dialog
+  // names nothing it hides (ADR 0138 D10a), and neither is one the policy leaves only routes a move
+  // cannot name: either would read as "not connected", which no login fixes. So would a connected
+  // kind that is hidden. Nothing is listed while the catalogue is out.
   const notOffered = catalogPending
     ? []
     : preview.targets.filter(
-        (t) => !offered.includes(t.kind) && !(t.eligible && connected && !connected(t.kind) && loggedIn(t.kind)),
+        (t) => !offered.includes(t.kind) && !(t.eligible && (barred(t.kind) || (connected && !connected(t.kind) && loggedIn(t.kind)))),
       );
   const reasonText = (k: SessionKind, reason?: string): string => {
     // Only an Agent older than same-kind moves still answers same_kind.

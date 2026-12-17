@@ -56,7 +56,7 @@ The source's own agent kind is a target too, when that kind can be a target at a
 
 | Field | Details |
 |---|---|
-| Target agents | Unavailable or disconnected agents are listed with reasons. Current usage is shown for claude, codex, muse, copilot, and agy (copilot shows a single monthly pool). |
+| Target agents | Unavailable or disconnected agents are listed with reasons, except those the organization's route policy leaves only routes a move cannot name. Current usage is shown for claude, codex, muse, copilot, and agy (copilot shows a single monthly pool). |
 | Note (optional) | Added to the new session's first prompt after the instructions to read the handover file. |
 | Working copy state | Shows uncommitted changes. Moving never commits, stashes, or discards changes; the target inherits them directly, so clean up beforehand if needed. |
 | Unsent instructions and undelivered inter-session messages | Included in the handover file and delivered to the new session. |

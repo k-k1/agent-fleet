@@ -135,9 +135,25 @@ export function emptyRouteOk(kind: string, k: LiveKindAccess | undefined): boole
     const fixed = k.fixedRoutes ?? [];
     if (k.usableRoutes.every((u) => k.routes!.includes(u) && !fixed.includes(u))) return false;
   }
-  // An entry with no route facts at all is a kind that declares none: nothing to choose from.
-  if (!r || (k && !k.routes && !k.fixedRoutes)) return true;
+  if (!r || (k && declaresNoRoute(k))) return true;
   return !!k && allowedOf(k).includes(r) && routeUsable(k, r);
+}
+
+// An entry with no route facts at all is a kind that declares none: nothing to choose from. A
+// used-up provided route is a fact: a kind listed only for it has no allowed route left to run on.
+const declaresNoRoute = (k: LiveKindAccess): boolean => !k.routes && !k.fixedRoutes && !k.providedRoutes?.length;
+
+/**
+ * routelessAllowed: the policy leaves kind some way to run with no route named, so that connecting
+ * it can make it a target for a caller that cannot name one. False for a kind the catalogue leaves
+ * out: a login is not what it lacks, and the screen must not name it (D10a).
+ */
+export function routelessAllowed(kind: string, live: LiveKinds): boolean {
+  const k = live.get(kind);
+  if (!k) return false;
+  if (declaresNoRoute(k)) return true;
+  const r = noSelectionRoute(kind);
+  return r ? allowedOf(k).includes(r) : !!k.fixedRoutes?.length;
 }
 
 /** routelessOk: kind may be offered to a caller that cannot name a route, from the catalogue alone
@@ -157,6 +173,35 @@ export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSe
   if (!k || !allowedOf(k).includes(saved.route) || !routeUsable(k, saved.route)) return false;
   if (saved.connection && connections) return connections.includes(saved.connection);
   return true;
+}
+
+/**
+ * routelessCreateOk: a create that names no route would not be refused for it, so a caller with no
+ * route picker (the image studio's attach, a message queue's run) may offer kind. Under a
+ * restriction the Agent fills the saved default in and refuses the create when it cannot be used
+ * (sessionx applyDefaultRoute), so a saved default decides there. Otherwise, and with no
+ * restriction at all, where the Agent ignores it, the kind has to run with no route.
+ */
+export function routelessCreateOk(kind: string, live: LiveKinds | null, saved: RouteSel | undefined, restricted: boolean): boolean {
+  const k = live?.get(kind);
+  if (!k) return false;
+  return restricted && saved ? defaultRouteUsable(k, saved) : emptyRouteOk(kind, k);
+}
+
+/**
+ * usedUpDefaultKinds: the kinds a routeless caller refuses only until a budget resets, which it has
+ * to say instead of usedUpKinds: the used-up route is the saved default such a create would be
+ * filled with. A harness that lacks that default is no target after the reset either, so naming
+ * the reset there would promise one it does not bring.
+ */
+export function usedUpDefaultKinds(live: LiveKinds | null | undefined, savedOf: (kind: string) => RouteSel | undefined, restricted: boolean): UsedUpKind[] {
+  if (!restricted) return [];
+  return Object.keys(AGENTS).flatMap((kind) => {
+    const saved = savedOf(kind)?.route;
+    return exhaustedRoutes(live?.get(kind))
+      .filter((p) => p.route === saved)
+      .map((route) => ({ kind, route }));
+  });
 }
 
 /** What a quick launch (no dialog) sends as its route, or "dialog" when the member has to choose. */
@@ -186,7 +231,8 @@ export function quickLaunchRoute(kind: string, live: LiveKinds | null, saved: Ro
  * kindOfferedForRuns: a kind a schedule or a memo queue may be pointed at, from the catalogue.
  * Absent (forbidden, switched off) is out, and so is a kind whose usable routes are known and
  * empty: the policy allows it but nothing it could run on is held, so every run would be refused.
- * No connection check: a run starts later, and its login may be added meanwhile.
+ * No connection check: a run starts later, and its login may be added meanwhile. A run that names
+ * no route (a memo queue's) also needs routelessCreateOk.
  */
 export function kindOfferedForRuns(kind: string, live: LiveKinds | null): boolean {
   const k = live?.get(kind);

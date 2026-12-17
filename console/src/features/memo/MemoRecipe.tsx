@@ -2,10 +2,10 @@
 // a message does not follow the category's setting, and the editor row that sets it. A field left
 // empty follows the category, so a message with no badge runs exactly as before.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useMemo } from "react";
 import { useT } from "../../lib/i18n/index.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, routelessCreateOk, usedUpDefaultKinds } from "../../agents/launchAccess.ts";
+import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
@@ -66,14 +66,15 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped }: Fi
   const tr = useT();
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
-  // The kinds the credential policy allows; the one the memo already names stays on offer, so
-  // opening an edit never rewrites it.
-  const kinds = useMemo(() => {
-    const allowed = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds));
-    return value.agentKind && !allowed.includes(value.agentKind as never) ? [value.agentKind, ...allowed] : [...allowed];
-  }, [value.agentKind, catalog.kinds]);
+  // The kinds the credential policy allows and a run naming no route would start; the one the memo
+  // already names stays on offer, so opening an edit never rewrites it.
+  const settings = useSettings();
+  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const restricted = !!catalog.restricted;
+  const allowed: string[] = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds) && routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted));
+  const kinds = value.agentKind && !allowed.includes(value.agentKind) ? [value.agentKind, ...allowed] : allowed;
   // Nothing to say of an agent whose setting is being dropped anyway.
-  const goneUsedUp = dropped ? [] : usedUpKinds(catalog.kinds).filter((u) => (scheduledKinds as string[]).includes(u.kind));
+  const goneUsedUp = dropped ? [] : usedUpDefaultKinds(catalog.kinds, savedRoute, restricted).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   return (
     <fieldset className="memo-edit-recipe">
       <legend>{tr("memo.recipe_label")}</legend>

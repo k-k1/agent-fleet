@@ -26,13 +26,17 @@ vi.mock("./api.ts", () => ({
   memoQueueResume: async () => ({}),
 }));
 let liveKinds: Record<string, unknown>[] = [];
+let restricted = false;
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
-  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true } } : {}),
+  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
 }));
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+
+const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
 const { MemoReleaseCard } = await import("./MemoReleaseCard.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -117,6 +121,8 @@ beforeEach(() => {
   memoUpdate.mockClear();
   memoUpdate.mockResolvedValue({});
   liveKinds = [];
+  restricted = false;
+  saveDefaultRoute(undefined);
   useWorkspaceStore.setState({ state: "running" } as never);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -191,6 +197,8 @@ describe("a note with its own run recipe", () => {
   });
 
   it("says why a used-up provided route took an agent off, unless the recipe is being dropped", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
     liveKinds = [
       {
         kind: "claude",
@@ -206,6 +214,17 @@ describe("a note with its own run recipe", () => {
     expect(hint()).toContain("Claude Code");
     await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
     expect(hint()).toBeNull();
+  });
+
+  it("offers no agent a run cannot start without naming a route", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).toContain("agy");
+    expect(options()).not.toContain("claude");
   });
 
   it("offers no recipe row on a note outside an auto-run category", async () => {

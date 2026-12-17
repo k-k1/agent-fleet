@@ -45,6 +45,14 @@ afterEach(() => {
 });
 
 describe("HarnessHead", () => {
+  it("says a budget is used up instead of that nothing is set up", async () => {
+    const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
+    await mount(<HarnessHead kind="claude" live={{ kind: "claude", usableRoutes: [], providedRoutes: [spent] }} profiles={[]} onToggled={() => {}} />);
+    expect(host!.querySelector(".launch-used-up-kind")?.textContent).toContain("Claude Code");
+    expect(host!.querySelector(".harness-runs-on")).toBeNull();
+    expect(select()).toBeNull();
+  });
+
   it("offers only the routes the catalogue allows, and saves the pick", async () => {
     await mount(
       <HarnessHead kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} onToggled={() => {}} />,

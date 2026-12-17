@@ -13,7 +13,7 @@
 // With the tenant's switch off the dialog says so instead of offering to save. Removing the
 // settings stays possible then: the Control Plane does not gate DELETE.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -21,7 +21,8 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, routelessCreateOk, usedUpDefaultKinds } from "../../agents/launchAccess.ts";
+import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
@@ -100,7 +101,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
-  const [initial] = useState(() => {
+  const [initial, setInitial] = useState(() => {
     // A destination that is no longer an auto-run category would make the save fail: leave it out.
     const d = draftOf(queue);
     return { ...d, tidyDestinations: d.tidyDestinations.filter((id) => destinations.some((x) => x.id === id)) };
@@ -123,12 +124,24 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   // an edit of another field never rewrites it.
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
-  const kinds = useMemo(() => {
-    const allowed = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds));
-    return allowed.includes(draft.agentKind as never) ? allowed : [draft.agentKind, ...allowed];
-  }, [draft.agentKind, catalog.kinds]);
+  // A queue's runs name no route unless its settings already carry one for its own agent, so a
+  // kind the Agent would refuse such a create of is not offered.
+  const settings = useSettings();
+  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const restricted = !!catalog.restricted;
+  const allowed: string[] = scheduledKinds.filter(
+    (k) => kindOfferedForRuns(k, catalog.kinds) && ((!!queue?.route && k === queue.agentKind) || routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted)),
+  );
+  const kinds = allowed.includes(draft.agentKind) ? allowed : [draft.agentKind, ...allowed];
+  // A new queue starts on an agent nobody chose: move it off one this member cannot run.
+  const unrunnable = !queue && allowed.length > 0 && !allowed.includes(draft.agentKind) ? allowed[0] : "";
+  useEffect(() => {
+    if (!unrunnable) return;
+    setInitial((d) => ({ ...d, agentKind: unrunnable }));
+    setDraft((d) => ({ ...d, agentKind: unrunnable }));
+  }, [unrunnable]);
   // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
-  const goneUsedUp = usedUpKinds(catalog.kinds).filter((u) => (scheduledKinds as string[]).includes(u.kind));
+  const goneUsedUp = usedUpDefaultKinds(catalog.kinds, savedRoute, restricted).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,

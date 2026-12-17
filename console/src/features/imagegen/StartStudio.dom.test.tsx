@@ -44,8 +44,9 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 }));
 let launchKinds = ["claude", "codex"];
 let liveKinds: Map<string, unknown> | null = null;
+let restricted = false;
 vi.mock("../repos/useRepoRail.ts", () => ({
-  useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds } }),
+  useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds, restricted } }),
 }));
 vi.mock("../../ui/ModelPicker.tsx", () => ({
   ModelPicker: () => <span className="model-picker-stub" />,
@@ -64,6 +65,11 @@ const { StartStudioModal } = await import("./parts/StartStudioModal.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const saveDefaultRoute = (route?: string) => {
+  setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
+  setLocale("ja");
+};
 import { setLocale } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import type { Repo } from "../repos/store.ts";
@@ -113,6 +119,8 @@ const studioPost = () => posts.find((p) => p.path === "api/imagegen/studios")?.b
 
 beforeEach(() => {
   g.IS_REACT_ACT_ENVIRONMENT = true;
+  // Before setLocale: writing a setting applies the stored language again.
+  saveDefaultRoute(undefined);
   setLocale("ja");
   localStorage.clear();
   posts.length = 0;
@@ -122,6 +130,7 @@ beforeEach(() => {
   spacesAnswer = { spaces: [] };
   launchKinds = ["claude", "codex"];
   liveKinds = null;
+  restricted = false;
   sessionRows = [];
   sessionReply = null;
   spacesCalls = 0;
@@ -303,6 +312,8 @@ describe("attach an agent with a used-up provided route", () => {
   }
 
   it("says why the agent is gone, unfolding over a remembered pick of it", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
     localStorage.setItem(
       attachLastKey("t1"),
       JSON.stringify({ driver: "tui", kind: "claude", model: "", effort: "", repo: "app", worktree: true, imageProvider: "comfy", imageModel: "flux" }),
@@ -313,6 +324,28 @@ describe("attach an agent with a used-up provided route", () => {
     expect(document.querySelector('[data-kind="claude"]')).toBeNull();
     expect(hint()).toContain("Claude Code");
     expect(hint()).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+  });
+
+  // An attach names no route: without that default the reset would not bring the agent back.
+  it("promises no return without a saved default to start on", async () => {
+    restricted = true;
+    usedUpClaude();
+    await open();
+    expect(hint()).toBeNull();
+  });
+
+  it("offers an agent with only a route to be chosen just with a default saved for it", async () => {
+    restricted = true;
+    launchKinds = ["claude", "codex"];
+    liveKinds = new Map<string, unknown>([["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }]]);
+    await open();
+    expect(document.querySelector('[data-kind="codex"]')).not.toBeNull();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    act(() => root.unmount());
+    host.remove();
+    saveDefaultRoute("bedrock-deployment");
+    await open();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
   });
 
   it("says nothing while every agent is offered", async () => {
