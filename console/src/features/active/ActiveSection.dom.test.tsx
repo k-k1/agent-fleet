@@ -940,6 +940,37 @@ describe("ActiveSection", () => {
         expect(opened()).toEqual(["u:autorun", "-u:autorun:a", "u:autorun:b"]);
       });
 
+      it("keeps another tab's fold when a different heading is pressed here", async () => {
+        await render(runs.slice(0, 2));
+        await press("u:autorun");
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "-u:autorun:a"]));
+        await render([...runs.slice(0, 2), sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
+        await press("u:schedule");
+        await publish("a", "b");
+        expect(expanded("u:autorun:a")).toBe("false");
+        expect(opened()).toContain("-u:autorun:a");
+      });
+
+      it("keeps a fold that storage refused to save", async () => {
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await publish("a");
+        const set = Storage.prototype.setItem;
+        const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+          if (k.startsWith(ACTIVE_GROUPS_OPENED_KEY)) throw new DOMException("full", "QuotaExceededError");
+          set.call(this, k, v);
+        });
+        try {
+          await press("u:autorun:a");
+        } finally {
+          full.mockRestore();
+        }
+        expect(opened()).toContain("u:autorun:a");
+        await publish();
+        await publish("a");
+        expect(expanded("u:autorun:a")).toBe("false");
+      });
+
       it("keeps the headings on screen when the stored list is full", async () => {
         const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
         writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun:b", ...gone, "u:autorun"]));
@@ -950,6 +981,36 @@ describe("ActiveSection", () => {
         expect(cards()).toEqual(["run-a", "run-b"]);
         expect(opened()).toHaveLength(200);
         expect(opened()).not.toContain("u:autorun:gone0");
+      });
+
+      it("caps folded and opened entries apart", async () => {
+        const gone = Array.from({ length: 199 }, (_, i) => "u:autorun:gone" + i);
+        // A full list of opened headings, and one fold by hand of a queue with no run right now.
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["-u:autorun:z", "u:autorun", ...gone]));
+        await render(runs.slice(0, 1));
+        await publish("a");
+        expect(opened()).toContain("-u:autorun:z");
+        expect(opened()).toContain("u:autorun:a");
+        // Folding one by hand takes no room from the opened ones.
+        const before = opened().filter((k) => !k.startsWith("-")).length;
+        await press("u:autorun:a");
+        expect(opened().filter((k) => !k.startsWith("-"))).toHaveLength(before - 1);
+        expect(opened()).toContain("-u:autorun:z");
+      });
+
+      it("compares nothing with another tenant's rows after a switch and back while hidden", async () => {
+        await publish("a");
+        await render(runs.slice(0, 1));
+        await press("u:autorun:a");
+        const mine = foldScopeKey();
+        await render(runs.slice(0, 1), mine, false);
+        await act(async () => setFoldScope({ tenant: "t2" }));
+        await render([sess("run-a", { origin: "queue" })], foldScopeKey(), false);
+        const theirs = foldScopeKey();
+        await act(async () => setFoldScope({ tenant: "t1" }));
+        // Back, and on screen before this tenant's list has arrived.
+        await render([sess("run-a", { origin: "queue" })], theirs);
+        expect(opened()).toEqual(["u:autorun:a"]);
       });
 
       it("writes nothing while the rows on screen are still the previous tenant's", async () => {

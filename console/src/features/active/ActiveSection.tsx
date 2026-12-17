@@ -141,7 +141,7 @@ export const ActiveSection = memo(function ActiveSection() {
     // Rows of another tenant or member are neither compared nor kept, and the new one's list can
     // arrive in the very commit that switches.
     seenRuns.current = { scope, at: listCurrent ? visibleRuns(groups, openedSet) : new Map() };
-    if (before.scope !== scope) return;
+    if (!listCurrent || before.scope !== scope) return;
     const keys = runsMovedInto(before.at, groups).filter((k) => !openedSet.has(k));
     if (keys.length > 0) openMoved(keys, headings);
   }, [groups, openedSet, listCurrent, shown]);

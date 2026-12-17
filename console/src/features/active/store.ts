@@ -1,7 +1,7 @@
 // Which parents the member opened in the Active view (ADR 0145). Kept like the left pane's
 // other folds (foldStore): per browser, and per signed-in member and tenant, because a session
 // name means nothing in another workspace.
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useFoldValue } from "../../lib/useFold.ts";
 import { readFoldValue } from "../../lib/foldStore.ts";
 
@@ -39,6 +39,7 @@ const FOLDED_MARK = "-";
 const groupOf = (entry: string) => (entry.startsWith(FOLDED_MARK) ? entry.slice(FOLDED_MARK.length) : entry);
 
 /** The unattended headings. `opened` also carries the marked entries, which match no group key.
+ *  Every write starts from the stored value, so one tab does not erase what another chose.
  *  `onScreen` is the keys of the headings listed now: past the cap the oldest entries go first,
  *  but never one of these, or a heading the member is looking at would close by itself. */
 export function useActiveOpenedGroups(): {
@@ -48,18 +49,26 @@ export function useActiveOpenedGroups(): {
 } {
   const [raw, setRaw] = useFoldValue(ACTIVE_GROUPS_OPENED_KEY);
   const opened = useMemo(() => parse(raw), [raw]);
+  // Storage refused the last write (full, or blocked): it is older than what this tab shows.
+  const unsaved = useRef(false);
+  const latest = () => parse((unsaved.current ? null : readFoldValue(ACTIVE_GROUPS_OPENED_KEY)) ?? raw);
   const write = (next: string[], onScreen: ReadonlySet<string>) => {
-    let over = next.length - ACTIVE_GROUPS_FOLDED_MAX;
-    setRaw(JSON.stringify(next.filter((e) => onScreen.has(groupOf(e)) || over-- <= 0)));
+    // Opened and folded entries are capped apart, so neither kind pushes the other out.
+    const marked = next.filter((e) => e.startsWith(FOLDED_MARK)).length;
+    let overFolded = marked - ACTIVE_GROUPS_FOLDED_MAX;
+    let overOpened = next.length - marked - ACTIVE_GROUPS_FOLDED_MAX;
+    const value = JSON.stringify(next.filter((e) => onScreen.has(groupOf(e)) || (e.startsWith(FOLDED_MARK) ? overFolded-- : overOpened--) <= 0));
+    setRaw(value);
+    unsaved.current = readFoldValue(ACTIVE_GROUPS_OPENED_KEY) !== value;
   };
   const toggle = (key: string, onScreen: ReadonlySet<string>) =>
-    write([...opened.filter((e) => groupOf(e) !== key), opened.includes(key) ? FOLDED_MARK + key : key], onScreen);
+    write([...latest().filter((e) => groupOf(e) !== key), opened.includes(key) ? FOLDED_MARK + key : key], onScreen);
   // Opening for a moved run is no choice of the member's, so it must not overrule one: another tab
   // of this browser may have folded the heading since this one last read the list.
   const openMoved = (keys: string[], onScreen: ReadonlySet<string>) => {
-    const latest = parse(readFoldValue(ACTIVE_GROUPS_OPENED_KEY) ?? raw);
-    const chosen = new Set(latest.map(groupOf));
-    write([...latest, ...keys.filter((k) => !chosen.has(k))], onScreen);
+    const stored = latest();
+    const chosen = new Set(stored.map(groupOf));
+    write([...stored, ...keys.filter((k) => !chosen.has(k))], onScreen);
   };
   return { opened, toggle, openMoved };
 }
