@@ -66,7 +66,7 @@ func loseLFSObject(t *testing.T, repo, content string) {
 
 func assertPointer(t *testing.T, path string) {
 	t.Helper()
-	if !isLFSPointer(path) {
+	if !isLFSPointer(filepath.Dir(path), filepath.Base(path)) {
 		b, _ := os.ReadFile(path)
 		t.Errorf("%s = %q, want a pointer", filepath.Base(path), b)
 	}
@@ -414,10 +414,13 @@ func TestFailedWorktreeAddLeavesAnothersCopy(t *testing.T) {
 func TestWorktreeAddsOfOneBranchAreSerialised(t *testing.T) {
 	_, parent := lfsClone(t)
 	_, wt, _ := WorktreeTarget(parent, "work")
+	// The second asks from another working copy of the same repository.
+	linked := wt + "-linked"
+	runIntegrationGit(t, parent, "worktree", "add", "-q", "--detach", linked)
 	second := make(chan error, 1)
 	afterWorktreeBranch = func() {
 		go func() {
-			_, err := addWorktree(parent, wt+"-other", worktreeSpec{checkout: "work"})
+			_, err := addWorktree(linked, wt+"-other", worktreeSpec{checkout: "work"})
 			second <- err
 		}()
 		select {
@@ -647,7 +650,7 @@ func TestLFSPointerCheckDoesNotFollowALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan bool, 1)
-	go func() { done <- isLFSPointer(filepath.Join(dir, "link")) }()
+	go func() { done <- isLFSPointer(dir, "link") }()
 	select {
 	case got := <-done:
 		if got {
@@ -655,5 +658,98 @@ func TestLFSPointerCheckDoesNotFollowALink(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("blocked on the FIFO")
+	}
+}
+
+// Somebody else's branch of the same name at the same commit: the add that loses keeps it.
+func TestLosingBranchCreationDeletesNothing(t *testing.T) {
+	_, parent := lfsClone(t)
+	runIntegrationGit(t, parent, "branch", "shared", "main")
+	for _, track := range []string{"", "--track", "--no-track"} {
+		if _, err := makeWorktreeBranch(parent, worktreeSpec{newBranch: "shared", from: "main", track: track}); err == nil {
+			t.Fatalf("%q: want an error", track)
+		}
+		if !branchExists(parent, "shared") {
+			t.Fatalf("%q: the branch is gone", track)
+		}
+	}
+}
+
+// A branch git guessed from a remote goes with a failed add, whatever the remote is called.
+func TestFailedWorktreeAddDropsAGuessFromASlashedRemote(t *testing.T) {
+	src, parent := lfsClone(t)
+	runIntegrationGit(t, src, "branch", "far")
+	runIntegrationGit(t, parent, "remote", "add", "team/origin", src)
+	runIntegrationGit(t, parent, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	runIntegrationGit(t, parent, "fetch", "-q", "team/origin")
+	failingHook(t, parent, "exit 1")
+	_, wt, _ := WorktreeTarget(parent, "far")
+	if _, err := addWorktree(parent, wt, worktreeSpec{checkout: "far"}); err == nil {
+		t.Fatal("want an error")
+	}
+	if _, err := os.Stat(wt); err == nil {
+		t.Error("the copy is still there")
+	}
+	if branchExists(parent, "far") {
+		t.Error("the branch was left behind")
+	}
+}
+
+// A tag of the branch's name changes how git prints the branch, not whose copy it is.
+func TestFailedWorktreeAddWithATagOfTheSameName(t *testing.T) {
+	_, parent := lfsClone(t)
+	runIntegrationGit(t, parent, "tag", "conflict")
+	failingHook(t, parent, "exit 1")
+	_, wt, _ := WorktreeTarget(parent, "conflict")
+	if _, _, err := EnsureWorktreeNew(parent, "main", "conflict", ""); err == nil {
+		t.Fatal("want an error")
+	}
+	if _, err := os.Stat(wt); err == nil {
+		t.Error("the copy is still there")
+	}
+	if branchExists(parent, "conflict") {
+		t.Error("the branch was left behind")
+	}
+}
+
+func failingHook(t *testing.T, parent, body string) {
+	t.Helper()
+	hook := filepath.Join(parent, ".git", "hooks", "post-checkout")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A folder of the checkout replaced by a link: nothing behind it is read or listed.
+func TestLFSPointerCheckStaysInTheCopy(t *testing.T) {
+	out, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "old.txt"), []byte("version https://git-lfs.github.com/spec/v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, filepath.Join(dir, "data")); err != nil {
+		t.Fatal(err)
+	}
+	if !isLFSPointer(out, "old.txt") {
+		t.Fatal("the fixture is not a pointer")
+	}
+	if isLFSPointer(dir, "data/old.txt") {
+		t.Error("read through a linked folder")
+	}
+}
+
+// What the recorded work deleted is not a file of it.
+func TestChangedPathsLeavesOutDeletions(t *testing.T) {
+	_, parent := lfsClone(t)
+	base := GitBranchSHA(parent, "main")
+	runIntegrationGit(t, parent, "rm", "-q", "a.bin")
+	if err := os.WriteFile(filepath.Join(parent, "new.txt"), []byte("n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, parent, "add", "new.txt")
+	runIntegrationGit(t, parent, "commit", "-q", "-m", "snap")
+	snap := GitBranchSHA(parent, "main")
+	runIntegrationGit(t, parent, "checkout", "-q", base)
+	if got := changedPaths(parent, snap); !slices.Equal(got, []string{"new.txt"}) {
+		t.Errorf("changedPaths = %v, want [new.txt]", got)
 	}
 }

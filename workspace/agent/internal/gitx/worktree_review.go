@@ -214,7 +214,7 @@ type NewWorktree struct {
 // create can check it out as soon as the copy is gone, and nothing keeps a delete from taking it
 // away under that one. The error says why the copy stays.
 func (w NewWorktree) Undo() error {
-	if on, err := Run(w.Dir, "symbolic-ref", "--short", "HEAD"); err != nil || on != w.Branch {
+	if !onBranch(w.Dir, w.Branch) {
 		return fmt.Errorf("the working copy is no longer on %q", w.Branch)
 	}
 	if w.MadeAt != "" {

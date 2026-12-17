@@ -287,9 +287,9 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 	return nil
 }
 
-// changedPaths lists what differs between HEAD and commit.
+// changedPaths lists what commit has that differs from HEAD.
 func changedPaths(dir, commit string) []string {
-	raw, err := Cmd(dir, "diff", "--name-only", "-z", "--no-renames", "HEAD", commit, "--").Output()
+	raw, err := Cmd(dir, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "HEAD", commit, "--").Output()
 	if err != nil || len(raw) == 0 {
 		return nil
 	}

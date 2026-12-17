@@ -1,8 +1,8 @@
 // A new worktree whose Git LFS objects could not all be downloaded is made anyway, and the
 // Agent adds a repo-job row naming the pointer files. The idle poll of that list is 60s, so
 // whoever made the worktree reads it at once and says so.
-import { useRepoJobsStore } from "./jobs.ts";
-import { getTenant } from "../../core/api/client.ts";
+import { useRepoJobsStore, type RepoJob } from "./jobs.ts";
+import { api, getTenant } from "../../core/api/client.ts";
 import { toast } from "../../ui/toast.ts";
 import { t } from "../../lib/i18n/index.ts";
 
@@ -21,12 +21,16 @@ export function watchWorktreePointers(): (name: string) => Promise<void> {
   return async (name) => {
     if (!name || tenant === undefined) return;
     try {
-      // The first call can join a read begun before the worktree existed; only the next one
-      // is certain to have started after it.
-      await useRepoJobsStore.getState().refresh();
-      const jobs = await useRepoJobsStore.getState().refresh();
-      if (getTenant() !== tenant) return;
-      if (!jobs.some((j) => j.op === "worktree" && j.state === "incomplete" && j.name === name)) return;
+      // The panel's row. Twice: the first call can join a read begun before the worktree existed.
+      const store = useRepoJobsStore.getState();
+      void store
+        .refresh()
+        .then(() => store.refresh())
+        .catch(failed);
+      // A read of its own decides: the store answers a failed one with the list it already had.
+      const d: { jobs?: RepoJob[] } = await api("api/repo-jobs");
+      if (getTenant() !== tenant || !Array.isArray(d?.jobs)) return;
+      if (!d.jobs.some((j) => j.op === "worktree" && j.state === "incomplete" && j.name === name)) return;
       toast(t("rp.worktree_incomplete", { name }), { kind: "warn", persist: true });
     } catch (e) {
       failed(e);

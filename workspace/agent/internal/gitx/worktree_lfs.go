@@ -57,7 +57,9 @@ var afterWorktreeBranch = func() {}
 // made with pointers, else "".
 func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err error) {
 	branch := cmp.Or(s.newBranch, s.checkout)
-	l, _ := addRegistry.LoadOrStore(markKey(parent)+"\x00"+branch, &sync.Mutex{})
+	// By the shared git directory: parent can be any working copy of the repository.
+	repo := cmp.Or(commonGitDir(parent), markKey(parent))
+	l, _ := addRegistry.LoadOrStore(repo+"\x00"+branch, &sync.Mutex{})
 	lock := l.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
@@ -71,7 +73,7 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	case commitExists(parent, cmp.Or(s.from, "HEAD")):
 		// `worktree add -b` runs `git branch` itself; running it here tells a branch made by
 		// this call from one another request made first, which a failure must not delete.
-		if madeAt, err = makeWorktreeBranch(parent, s, existed); err != nil {
+		if madeAt, err = makeWorktreeBranch(parent, s); err != nil {
 			return "", fmt.Errorf("worktree add: %w", err)
 		}
 		afterWorktreeBranch()
@@ -104,22 +106,28 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	return "", fmt.Errorf("worktree add: %v: %s%s", err, out, left)
 }
 
-// makeWorktreeBranch makes s.newBranch and returns its commit. git makes the ref before it
-// writes the upstream, so a failing `git branch` can leave the branch; existed says it was
-// there before this call, and then it stays.
-func makeWorktreeBranch(parent string, s worktreeSpec, existed bool) (string, error) {
-	args := []string{"branch"}
+// makeWorktreeBranch makes s.newBranch and returns its commit, in two steps. The first makes
+// the ref alone, so its success is the only proof that the branch is this call's to delete.
+// The second is git's own handling of s.track: writing the upstream can fail on its own, and
+// in one step that failure looks like any other.
+func makeWorktreeBranch(parent string, s worktreeSpec) (string, error) {
+	var from []string
+	if s.from != "" {
+		from = []string{s.from}
+	}
+	if out, err := Combined(parent, append([]string{"branch", "--no-track", s.newBranch}, from...)...); err != nil {
+		return "", fmt.Errorf("%v: %s", err, out)
+	}
+	at := GitBranchSHA(parent, s.newBranch)
+	if s.track == "--no-track" || s.from == "" {
+		return at, nil
+	}
+	args := []string{"branch", "-f"}
 	if s.track != "" {
 		args = append(args, s.track)
 	}
-	args = append(args, s.newBranch)
-	if s.from != "" {
-		args = append(args, s.from)
-	}
-	if out, err := Combined(parent, args...); err != nil {
-		if at, e := Run(parent, "rev-parse", "--verify", cmp.Or(s.from, "HEAD")+"^{commit}"); e == nil && !existed {
-			dropBranchAt(parent, s.newBranch, at)
-		}
+	if out, err := Combined(parent, append(args, s.newBranch, s.from)...); err != nil {
+		dropBranchAt(parent, s.newBranch, at)
 		return "", fmt.Errorf("%v: %s", err, out)
 	}
 	return GitBranchSHA(parent, s.newBranch), nil
@@ -127,16 +135,17 @@ func makeWorktreeBranch(parent string, s worktreeSpec, existed bool) (string, er
 
 // dropAttempt takes back what a failed add left: the branch, and the copy git keeps when only
 // a post-checkout hook failed. madeAt is "" for a branch git made by guessing from a remote's,
-// which goes only while it holds no commit of its own. It returns what to add to the error.
+// which goes only while a remote-tracking branch still holds its commit. It returns what to
+// add to the error.
 func dropAttempt(parent, dir, branch, madeAt string, free bool) string {
 	if madeAt == "" {
 		at := GitBranchSHA(parent, branch)
-		if at == "" || !atRemoteTip(parent, branch, at) {
+		if at == "" || !remoteHolds(parent, at) {
 			return ""
 		}
 		madeAt = at
 	}
-	if _, err := os.Stat(dir); free && err == nil && sameRepoWorktree(parent, dir) && GitCurrentBranch(dir) == branch {
+	if _, err := os.Stat(dir); free && err == nil && sameRepoWorktree(parent, dir) && onBranch(dir, branch) {
 		// Undo keeps a copy holding anything, ignored files and links included: no scratch
 		// link has been made yet, so whatever is there is the hook's.
 		w := NewWorktree{Parent: parent, Dir: dir, Branch: branch, MadeAt: madeAt, linksAreWork: true}
@@ -159,10 +168,18 @@ func dropBranchAt(parent, branch, at string) {
 	}
 }
 
-// atRemoteTip reports whether some remote's branch of the same name is at commit at.
-func atRemoteTip(dir, branch, at string) bool {
-	out, err := Run(dir, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/"+branch)
-	return err == nil && slices.Contains(strings.Fields(out), at)
+// remoteHolds reports whether a remote-tracking branch is at commit at. Any name will do: a
+// remote's own name can hold a slash, and nothing is lost whichever one holds the commit.
+func remoteHolds(dir, at string) bool {
+	out, err := Run(dir, "for-each-ref", "--points-at="+at, "refs/remotes/")
+	return err == nil && out != ""
+}
+
+// onBranch reports whether dir has branch checked out. By the full ref: git shortens it to
+// "heads/<branch>" when a tag has the same name.
+func onBranch(dir, branch string) bool {
+	ref, err := Run(dir, "symbolic-ref", "HEAD")
+	return err == nil && ref == "refs/heads/"+branch
 }
 
 // lfsFallback is what a copy made with pointers is reported from.
@@ -205,7 +222,7 @@ func reportLFSPointers(dir string, f lfsFallback) {
 	var files []string
 	for _, p := range append(all, f.also...) {
 		// git-lfs also lists a file whose content was changed as not checked out.
-		if !slices.Contains(files, p) && isLFSPointer(filepath.Join(dir, p)) {
+		if !slices.Contains(files, p) && isLFSPointer(dir, p) {
 			files = append(files, p)
 		}
 	}
@@ -228,13 +245,19 @@ func reportLFSPointers(dir string, f lfsFallback) {
 	deps.ReportLFSPointers(dir, r)
 }
 
-// isLFSPointer reports whether the file at path holds an LFS pointer rather than content.
-func isLFSPointer(path string) bool {
+// isLFSPointer reports whether name, a path under dir, is a regular file holding an LFS
+// pointer. No link on the way is followed: a listed path can have been replaced by one that
+// leads out of the copy, or to a FIFO whose open would block.
+func isLFSPointer(dir, name string) bool {
 	const head = "version https://git-lfs.github.com/spec/"
-	// Only a regular file: a listed path can be a symlink, and opening one that leads to a
-	// FIFO would block.
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
-		return false
+	path := dir
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		path = filepath.Join(path, part)
+		fi, err := os.Lstat(path)
+		if err != nil || (i < len(parts)-1 && !fi.IsDir()) || (i == len(parts)-1 && !fi.Mode().IsRegular()) {
+			return false
+		}
 	}
 	f, err := os.Open(path)
 	if err != nil {
