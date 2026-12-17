@@ -575,57 +575,37 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 }
 
 // settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
-// When the daemon answers but cannot serve the conversation itself, its record or its messages,
-// that is read from the store under the same id.
+// When the daemon answers but serves none of the conversation — its record or its first messages
+// fail — it is read from the store, under the slot's recorded id only: a conversation the daemon
+// found by directory can be another session's.
 //
-// A subagent the daemon fails to serve is NOT taken from the store, and nothing is asked of the
-// daemon a second time: the turns recorded so far can have been numbered without that subagent,
-// and the fold, which goes by position, would append the ones it moves a second time.
+// Nothing else is taken from the store, so that the two are never compared or mixed. Where the
+// daemon served a part (later pages, or all but a subagent), that part stands: the store can hold
+// less of it, and turns recorded so far can have been numbered without that subagent, which the
+// fold, going by position, would answer by appending the ones it moves a second time. For the same
+// reason the daemon is not asked twice.
 func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
 	turns, ok := usageOfConv(c, err, m)
-	// Only a conversation known by its id: a search by directory can find another session's.
 	id := sids.Read(session.UUID(m.Dir, m.Name))
-	if c.Info != nil {
-		id = c.Info.ID
-	}
 	// An offline reading is the store's own, whole or failed.
-	gone := !c.T.offline && id != "" && (err != nil || c.Info == nil || c.Unread)
+	none := !c.T.offline && (err != nil || c.Info == nil || c.Unread) && len(c.Msgs) == 0
 	var serr error
-	if gone {
+	if none && id != "" {
 		var st v2Conv
 		st, serr = storeConversation(id)
 		if serr == nil && !st.Partial {
-			if stored, _ := usageOfConv(st, nil, m); noLess(stored, turns) {
+			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 {
 				return stored, true
 			}
 		}
 	}
-	if gone || !ok || c.Unread || c.KidUnread {
+	// A daemon that just has no conversation for a slot with no recorded id is not a failure.
+	if !ok || c.Unread || c.KidUnread || (none && id != "") {
 		log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (daemon: %v, store: %v)",
 			m.Name, err, serr)
 	}
 	return turns, ok
-}
-
-// noLess reports that stored has something to record and no less than read: as many turns, and
-// their cost and output. The daemon can have served a part of the conversation (its first pages)
-// that a store behind it holds less of.
-func noLess(stored, read []transcript.Turn) bool {
-	if len(stored) == 0 || len(stored) < len(read) {
-		return false
-	}
-	var cost float64
-	var out int
-	for _, t := range stored {
-		cost += t.CostUSD
-		out += t.OutTok
-	}
-	for _, t := range read {
-		cost -= t.CostUSD
-		out -= t.OutTok
-	}
-	return cost > -1e-9 && out >= 0
 }
 
 // usageOfConv is the ledger's reading of what conversation returned.

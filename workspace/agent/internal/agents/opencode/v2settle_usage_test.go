@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -94,14 +93,25 @@ func TestV2SettleDoesNotAddASubagentFromTheStore(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			d, m, parent, child := subagentConversation(t, settleChild)
 			storeSubagentConversation(t, parent, child, settleChild)
-			failRequests(d, 500, onPath("/api/session/"+child+suffix))
+			asked, p := 0, "/api/session/"+child+suffix
+			failRequests(d, 500, func(r *http.Request) bool {
+				if r.URL.Path != p {
+					return false
+				}
+				asked++
+				return asked == 1
+			})
 			turns, _ := readUsageV2(v2TargetFor(m), m)
 			want := recorded(turns)
+			asked = 0
 			var logged bytes.Buffer
 			log.SetOutput(&logged)
 			defer log.SetOutput(os.Stderr)
 			if got, ok := settle(t, m); !ok || len(want) == 0 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ok = %v, %v, want the daemon's %v", ok, got, want)
+			}
+			if asked != 1 {
+				t.Fatalf("the failed request was made %d times", asked)
 			}
 			if !strings.Contains(logged.String(), "usage: settle v2slot:") {
 				t.Fatalf("not logged: %q", logged.String())
@@ -110,16 +120,28 @@ func TestV2SettleDoesNotAddASubagentFromTheStore(t *testing.T) {
 	}
 }
 
-// With no id to name the conversation by, the store is not searched: the newest one in the
-// directory can be another session's.
+// Only the slot's recorded id names a conversation in the store: what the daemon finds by directory
+// can be another session's, and so can a search of the store.
 func TestV2SettleDoesNotGuessTheConversation(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	d := newV2Daemon(t)
-	m := session.Meta{Name: "v2unmapped", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverManaged}
-	writeV2Store(t, "ses_other", "tool.messages.json")
-	failRequests(d, 500, onPath("/api/session"))
-	if got, ok := settle(t, m); ok || len(got) != 0 {
-		t.Fatalf("ok = %v, %v", ok, got)
+	for name, tc := range map[string]struct{ recorded, failing string }{
+		"no recorded id, the list fails":                  {"", "/api/session"},
+		"no recorded id, the listed one's messages fail":  {"", "/api/session/ses_b/message"},
+		"the recorded one is gone, the listed one's fail": {"ses_a", "/api/session/ses_b/message"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			d := newV2Daemon(t)
+			d.addSession(t, "ses_b", "", "1791931000000", "tool.messages.json")
+			m := session.Meta{Name: "v2unmapped", Dir: "/work", Kind: session.KindOpencode, Driver: session.DriverManaged}
+			if tc.recorded != "" {
+				m = v2Meta(t, tc.recorded)
+			}
+			writeV2Store(t, "ses_b", "tool.messages.json")
+			failRequests(d, 500, onPath(tc.failing))
+			if got, _ := settle(t, m); len(got) != 0 {
+				t.Fatalf("another conversation's turns: %v", got)
+			}
+		})
 	}
 }
 
@@ -151,55 +173,36 @@ func TestV2SettleIgnoresAStoreThatLacksTheConversation(t *testing.T) {
 	}
 }
 
-// A later page failing leaves the first ones: the store replaces them only when it records no less.
-func TestV2SettleKeepsMoreThanTheStoreHas(t *testing.T) {
+// What the daemon did serve stands: a later page failing keeps the first ones, although the store
+// has the whole conversation, which may hold less of them.
+func TestV2SettleKeepsAPartTheDaemonServed(t *testing.T) {
 	var msgs []string
 	for i := 0; i < v2PageSize/2+1; i++ {
-		msgs = append(msgs, fmt.Sprintf(`{"id":"msg_%03d","type":"assistant","agent":"build","model":{"id":"m","providerID":"stub"},"cost":0.001,"tokens":{"input":5,"output":7},"time":{"created":%d,"completed":%d},"content":[{"type":"text","text":"a"}]}`,
+		msgs = append(msgs, fmt.Sprintf(`{"id":"msg_%03d","type":"assistant","agent":"build","model":{"id":"m","providerID":"stub"},"cost":0.001,"time":{"created":%d,"completed":%d},"content":[{"type":"text","text":"a"}]}`,
 			i, 1791931000000+i*2000, 1791931000001+i*2000),
 			fmt.Sprintf(`{"id":"usr_%03d","type":"user","text":"u","time":{"created":%d}}`, i, 1791931001000+i*2000))
 	}
-	// firstPage is what the daemon still serves, with one change.
-	firstPage := func(old, new string) []string {
-		out := slices.Clone(msgs[:v2PageSize])
-		out[0] = strings.Replace(out[0], old, new, 1)
-		return out
+	t.Setenv("HOME", t.TempDir())
+	d := newV2Daemon(t)
+	d.addSession(t, "ses_a", "", "1791931000000", "")
+	d.messages["ses_a"] = msgs
+	m := v2Meta(t, "ses_a")
+	whole, _ := settle(t, m)
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
+	var raws []json.RawMessage
+	for _, s := range msgs {
+		raws = append(raws, json.RawMessage(s))
 	}
-	for name, stored := range map[string][]string{
-		"the store has all":                    msgs,
-		"the store is far behind":              msgs[:4],
-		"the store lacks the last turn read":   msgs[:v2PageSize-1],
-		"the store has an older cost":          firstPage(`"cost":0.001`, `"cost":0.0001`),
-		"the store has an older output figure": firstPage(`"output":7`, `"output":1`),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			d := newV2Daemon(t)
-			d.addSession(t, "ses_a", "", "1791931000000", "")
-			d.messages["ses_a"] = msgs
-			m := v2Meta(t, "ses_a")
-			whole, _ := settle(t, m)
-			db := openTestStore(t)
-			addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
-			var raws []json.RawMessage
-			for _, s := range stored {
-				raws = append(raws, json.RawMessage(s))
-			}
-			addStoreMessages(t, db, "ses_a", raws)
-			failRequests(d, 500, func(r *http.Request) bool {
-				return strings.HasSuffix(r.URL.Path, "/message") && r.URL.Query().Get("cursor") != ""
-			})
-			turns, _ := readUsageV2(v2TargetFor(m), m)
-			want := recorded(turns)
-			if name == "the store has all" {
-				want = whole
-			}
-			if len(turns) >= len(whole) {
-				t.Fatalf("the daemon's reading is not cut: %d of %d turns", len(turns), len(whole))
-			}
-			if got, ok := settle(t, m); !ok || !reflect.DeepEqual(got, want) {
-				t.Fatalf("ok = %v, %d turns, want %d", ok, len(got), len(want))
-			}
-		})
+	addStoreMessages(t, db, "ses_a", raws)
+	failRequests(d, 500, func(r *http.Request) bool {
+		return strings.HasSuffix(r.URL.Path, "/message") && r.URL.Query().Get("cursor") != ""
+	})
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	if len(turns) == 0 || len(turns) >= len(whole) {
+		t.Fatalf("the daemon's reading is not cut: %d of %d turns", len(turns), len(whole))
+	}
+	if got, ok := settle(t, m); !ok || !reflect.DeepEqual(got, recorded(turns)) {
+		t.Fatalf("ok = %v, %d turns, want the daemon's %d", ok, len(got), len(turns))
 	}
 }
