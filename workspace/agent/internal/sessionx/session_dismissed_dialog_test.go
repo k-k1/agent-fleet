@@ -1,7 +1,7 @@
 package sessionx
 
 import (
-	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,19 +9,20 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // composerFrame is the foot of a claude pane at its input box, as captured on 2.1.351 right after
 // a plan was rejected with Escape.
 const composerFrame = `  ⎿  Rejected Claude's plan:
-─────────────────────────────────
+────────────────────────────────────────
 ❯ 
-─────────────────────────────────
+────────────────────────────────────────
   ⏸ plan mode on (shift+tab to cycle)`
 
-// dialogPane puts a fake tmux on PATH whose pane is whatever show was last given, and returns
-// what was typed into it.
+// dialogPane puts a fake tmux on PATH whose pane is whatever show was last given. log returns
+// the keys and pasted text it took, in order.
 func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,7 +33,7 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 		"  list-panes) printf '1 %%3\\n' ;;\n" +
 		"  capture-pane) /bin/cat " + screen + " 2>/dev/null ;;\n" +
 		"  load-buffer) /bin/cat >> " + keys + " ; echo >> " + keys + " ;;\n" +
-		"  send-keys) echo \"$@\" >> " + keys + " ;;\n" +
+		"  paste-buffer|send-keys) echo \"$@\" >> " + keys + " ;;\n" +
 		"esac\n"
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -51,28 +52,33 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 	return log, show
 }
 
-// recordRejection appends what claude 2.1.351 writes to its transcript for an Escape on a dialog.
-func recordRejection(t *testing.T, sid, tool, call string, at time.Time) {
+// recordRejection writes what claude 2.1.351 puts in its transcript for an Escape on a plan
+// dialog.
+func recordRejection(t *testing.T, sid, call string, at time.Time) {
 	t.Helper()
 	dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ts := at.UTC().Format("2006-01-02T15:04:05.000Z")
-	lines := `{"type":"assistant","timestamp":"` + ts + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + call + `","name":"` + tool + `","input":{}}]}}` + "\n" +
+	lines := `{"type":"assistant","timestamp":"` + ts + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + call + `","name":"ExitPlanMode","input":{}}]}}` + "\n" +
 		`{"type":"user","timestamp":"` + ts + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + call + `","is_error":true,"content":"The user doesn't want to proceed with this tool use. The tool use was rejected"}]}}` + "\n"
-	f, err := os.OpenFile(filepath.Join(dir, sid+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(lines); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
+func footerFixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // The chat reply that follows a rejected plan reaches the session with no Console open and before
-// any pane self-heal. The permission prompt the dialog records about itself is covered too.
+// any pane self-heal, whether or not the dialog's own permission prompt was recorded.
 func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 	for _, prompted := range []bool{false, true} {
 		m, sid := planFileEnv(t, "")
@@ -84,70 +90,88 @@ func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 			clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
 		}
 		show(composerFrame)
-		recordRejection(t, sid, "ExitPlanMode", "toolu_1", time.Now().Add(time.Second))
+		recordRejection(t, sid, "toolu_1", time.Now().Add(time.Second))
 
+		// The check reads: it retires nothing, so a hook writing meanwhile loses nothing.
+		if got := promptBlocker(m.Name); got != "" {
+			t.Fatalf("prompted=%v: promptBlocker = %q, want free", prompted, got)
+		}
+		if _, ok := status.ReadPendingPlan(sid); !ok {
+			t.Errorf("prompted=%v: the check removed the pending plan", prompted)
+		}
+
+		before := len(keys())
 		if err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember}); err != nil {
 			t.Fatalf("prompted=%v: reply refused: %v", prompted, err)
 		}
-		if got := strings.Join(keys(), "\n"); !strings.Contains(got, "use tabs instead") {
-			t.Fatalf("prompted=%v: reply not typed:\n%s", prompted, got)
-		}
-		if _, ok := status.ReadPendingPlan(sid); ok {
-			t.Errorf("prompted=%v: the rejected plan is still pending", prompted)
+		got := keys()[before:]
+		// Text and Enter, both into the pane the check read.
+		if len(got) != 2 || got[0] != "send-keys -t %3 -l -- use tabs instead" || got[1] != "send-keys -t %3 Enter" {
+			t.Fatalf("prompted=%v: reply not typed and submitted: %q", prompted, got)
 		}
 	}
 }
 
-// A cancelled question is dropped the same way.
-func TestPromptBlockerDropsACancelledQuestion(t *testing.T) {
-	m, sid := planFileEnv(t, "")
-	_, show := dialogPane(t)
-	show(composerFrame)
-	status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"q"}]`))
-	status.Persist(sid, "question")
-	recordRejection(t, sid, "AskUserQuestion", "toolu_q", time.Now().Add(time.Second))
-	if got := promptBlocker(m.Name); got != "" {
-		t.Fatalf("promptBlocker = %q, want free", got)
-	}
-}
-
-// Without both proofs the reply stays refused and nothing is typed: a typed Enter would approve.
-func TestDismissedDialogNeedsBothProofs(t *testing.T) {
-	dialog, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", "modal_plan_approval.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
+// Anything short of this plan's own result with the main composer on screen keeps the reply out:
+// a typed Enter would answer whatever dialog is open.
+func TestDismissedPlanDialogNeedsEveryProof(t *testing.T) {
 	for _, c := range []struct {
-		name    string
-		frame   string
-		decided time.Duration // when the recorded decision landed, relative to the plan
+		name  string
+		setup func(t *testing.T, sid string, at time.Time, show func(string))
 	}{
 		// The state is written before claude draws the dialog, so the composer can still show.
-		{"composer drawn, the recorded decision is an earlier plan's", composerFrame, -time.Minute},
-		// A dialog is up although the transcript has a newer decision.
-		{"decision recorded, a dialog on screen", string(dialog), time.Second},
-		{"pane unreadable", "", time.Second},
+		{"the result is an earlier plan's", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_0", at.Add(time.Second))
+			show(composerFrame)
+		}},
+		{"the plan's dialog is on screen", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+			show(footerFixture(t, "modal_plan_approval.txt"))
+		}},
+		// A prompt queued behind the plan's dialog is older than the decision that revealed it.
+		{"a queued permission prompt is on screen", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			status.WritePendingPermission(sid, "Bash")
+			recordRejection(t, sid, "toolu_1", time.Now().Add(time.Second))
+			show("────────\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel")
+		}},
+		{"a permission prompt raised after the decision", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+			status.WritePendingPermission(sid, "Bash")
+			later := at.Add(2 * time.Second)
+			if err := os.Chtimes(filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			show(composerFrame)
+		}},
+		{"a modal state written after the decision", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_1", at.Add(-time.Second))
+			status.Persist(sid, "permission")
+			show(composerFrame)
+		}},
+		{"the input box is bound to a background agent", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+			show(footerFixture(t, "agents_rail_agent_selected.txt"))
+		}},
+		{"the pane is unreadable", func(t *testing.T, sid string, at time.Time, show func(string)) {
+			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, sid := planFileEnv(t, "")
 			keys, show := dialogPane(t)
-			show(c.frame)
-			raisePlan(t, sid, "# Plan", "toolu_2")
+			raisePlan(t, sid, "# Plan", "toolu_1")
 			at, ok := status.PendingPlanAt(sid)
 			if !ok {
 				t.Fatal("no pending plan")
 			}
-			recordRejection(t, sid, "ExitPlanMode", "toolu_1", at.Add(c.decided))
+			c.setup(t, sid, at, show)
 
 			err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
-			if err != errInjectDecisionPending {
+			if !errors.Is(err, errInjectDecisionPending) {
 				t.Fatalf("inject = %v, want errInjectDecisionPending", err)
 			}
 			if got := keys(); len(got) != 0 {
-				t.Fatalf("typed into an open dialog: %v", got)
-			}
-			if _, ok := status.ReadPendingPlan(sid); !ok {
-				t.Error("the pending plan was dropped")
+				t.Fatalf("typed into an open dialog: %q", got)
 			}
 		})
 	}

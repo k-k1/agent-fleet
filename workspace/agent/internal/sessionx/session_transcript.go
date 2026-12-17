@@ -903,26 +903,6 @@ func sweepSettledPending(sid string, lines [][]byte) {
 	sweepSettledState(sid, decided)
 }
 
-// settleDismissedDialog runs the pending sweep for a sender that is about to be refused. A dialog
-// closed with Escape (a rejected plan, a cancelled question) fires no PostToolUse, and without
-// this the composer stays refused until a Console polls /messages or the pane self-heal has seen
-// idleSettleWindow pass. claude records the decision as the dialog closes (measured on 2.1.351:
-// within 0.2 s of the Escape).
-//
-// It takes two proofs, the composer drawn and the decision in the transcript:
-//   - The pane alone proves nothing: the state is written before the dialog is drawn, so a frame
-//     with the composer can be followed by a dialog whose Enter approves the plan.
-//   - Nor does the transcript alone: a permission prompt raised by a background subagent and
-//     queued behind the rejected dialog is older than that decision, so the sweep would drop its
-//     state while it is on screen.
-func settleDismissedDialog(meta session.Meta, sid string) {
-	kind := NormalizeKind(meta.Kind)
-	if !transcriptTraitsOf(kind).ownMessagesPath || PaneMode(kind, session.TmuxName(meta.Name)) == "" {
-		return
-	}
-	sweepSettledPending(sid, claude.TranscriptLines(sid))
-}
-
 // sweepSettledState drops the STATE that named a modal the transcript proved is gone —
 // the other half of the leftover, and the one every non-display reader believes.
 //
