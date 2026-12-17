@@ -351,7 +351,7 @@ func TestClosedStderrReaderIsSIGPIPE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := ghRun(t, `: >"$DIR/up"; while [ ! -e "$DIR/go" ]; do sleep 0.02; done; echo one >&2; : >"$DIR/after"; exit 3`)
+		cmd := ghRun(t, `: >"$DIR/up"; while [ ! -e "$DIR/go" ]; do sleep 0.02; done; echo one >&2; : >"$DIR/after"; exec sleep 60`)
 		cmd.Stderr = w
 		if before {
 			r.Close()
@@ -410,6 +410,26 @@ func TestSignalEndsTheCallWhenStderrIsStalled(t *testing.T) {
 		_ = cmd.Process.Signal(c.sig)
 		if ws := finish(t, cmd); !c.ok(ws) {
 			t.Errorf("%s: status %v", name, ws)
+		}
+	}
+}
+
+// The same when gh has handled the group's Ctrl-C and exited before this process got to see it.
+func TestGroupInterruptSeenLateEndsAStalledCall(t *testing.T) {
+	for range 4 {
+		_, w, _ := filledPipe(t, 0)
+		cmd := ghRun(t, `trap 'exit 2' INT; echo x >&2; echo $$ >"$DIR/pid.tmp"; mv "$DIR/pid.tmp" "$DIR/pid"; while :; do sleep 0.02; done`)
+		cmd.Stderr = w
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		start(t, cmd)
+		pid := ghPid(t, cmd)
+		_ = cmd.Process.Signal(syscall.SIGSTOP)
+		waitFor(t, "the wrapper to stop", func() bool { return procState(cmd.Process.Pid) == "T" })
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+		waitFor(t, "gh to exit", func() bool { return procState(pid) == "Z" })
+		_ = cmd.Process.Signal(syscall.SIGCONT)
+		if ws := finish(t, cmd); ws.ExitStatus() != 2 {
+			t.Errorf("status %v (signaled %v)", ws, ws.Signaled())
 		}
 	}
 }

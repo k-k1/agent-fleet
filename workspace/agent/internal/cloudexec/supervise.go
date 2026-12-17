@@ -58,9 +58,6 @@ type Supervision struct {
 type Outcome struct {
 	Code   int
 	Signal syscall.Signal
-	// Interrupted is set when this process was asked to end (SIGINT, SIGQUIT, SIGTERM or SIGHUP)
-	// while the command ran, whatever the command made of it.
-	Interrupted bool
 }
 
 // Supervise starts the command and returns when it has ended, with what the caller should
@@ -170,7 +167,6 @@ func Supervise(s Supervision) (Outcome, error) {
 	var stopped *Stop
 	var killTimer <-chan time.Time
 	var ws unix.WaitStatus
-	interrupted := false
 loop:
 	for {
 		select {
@@ -188,10 +184,6 @@ loop:
 				break loop
 			}
 		case sig := <-sigs:
-			switch sig {
-			case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
-				interrupted = true
-			}
 			switch sig {
 			case syscall.SIGINT, syscall.SIGQUIT:
 				if !s.ForwardAll && foregroundOfTerminal() {
@@ -237,9 +229,9 @@ loop:
 	}
 	switch {
 	case ws.Signaled():
-		return Outcome{Signal: syscall.Signal(ws.Signal()), Code: 128 + int(ws.Signal()), Interrupted: interrupted}, nil
+		return Outcome{Signal: syscall.Signal(ws.Signal()), Code: 128 + int(ws.Signal())}, nil
 	case ws.Exited():
-		return Outcome{Code: ws.ExitStatus(), Interrupted: interrupted}, nil
+		return Outcome{Code: ws.ExitStatus()}, nil
 	}
 	return Outcome{}, errors.New("the command's status could not be read")
 }

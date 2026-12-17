@@ -9,10 +9,12 @@
 package ghrun
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"time"
 
@@ -71,33 +73,58 @@ func supervise(prog string, argv []string) (cloudexec.Outcome, error) {
 	if err := r.SetReadDeadline(time.Time{}); err != nil {
 		return none, err
 	}
-	rl := &relay{src: r, dst: dst, done: make(chan struct{})}
+	// Caught beside Supervise's own handler and until the end of this process: one Ctrl-C can end gh
+	// before this process has seen it, and must still bound the wait below.
+	asked := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			signal.Notify(asked, sig)
+		}
+	}
+	rl := &relay{src: r, dst: dst, closed: make(chan struct{}), done: make(chan struct{})}
 	rl.seen.api = len(argv) > 1 && argv[1] == "api"
 	go rl.run()
 
 	out, err := cloudexec.Supervise(cloudexec.Supervision{
 		Prog: prog, Argv: argv, Env: os.Environ(),
 		CommandStderr: w, ForwardAll: true, DeathSignal: syscall.SIGKILL,
+		// Its write to a closed stderr would have been gh's end; ours comes a moment later.
+		Side: func(ctx context.Context, stop func(cloudexec.Stop)) {
+			select {
+			case <-rl.closed:
+				stop(cloudexec.Stop{})
+			case <-ctx.Done():
+			}
+		},
+		Grace: stalledWait,
 	})
 	if err != nil {
 		return none, err
 	}
-	// gh is gone and the signals are back to their defaults. A reader that is merely slow is waited
-	// for, as gh would have; one that stalls must not hold a call that was told to end.
+	// gh is gone. A reader that is merely slow is waited for, as gh would have; one that stalls must
+	// not hold a call that was told to end.
 	_ = r.SetReadDeadline(time.Unix(1, 0))
-	if out.Signal != 0 || out.Interrupted {
+	var limit <-chan time.Time
+	if out.Signal != 0 {
+		limit = time.After(stalledWait)
+	}
+wait:
+	for {
 		select {
 		case <-rl.done:
-		case <-time.After(stalledWait):
+			break wait
+		case <-asked:
+			if limit == nil {
+				limit = time.After(stalledWait)
+			}
+		case <-limit:
 			return out, nil
 		}
 	}
-	<-rl.done
 	if out.Signal != 0 {
 		return out, nil
 	}
 	if rl.unread {
-		// gh's write went into our pipe; on the caller's it would have been its end.
 		return cloudexec.Outcome{Signal: syscall.SIGPIPE, Code: 128 + int(syscall.SIGPIPE)}, nil
 	}
 	if out.Code == 0 {
@@ -127,8 +154,9 @@ type relay struct {
 	src, dst *os.File
 	seen     classifier
 	last     byte
-	// unread is set when the caller's side was closed (EPIPE).
+	// unread is set, and closed is closed, when the caller's side turned out to be closed (EPIPE).
 	unread bool
+	closed chan struct{}
 	done   chan struct{}
 }
 
@@ -186,6 +214,7 @@ func (rl *relay) pass(p []byte) bool {
 	_, err := rl.dst.Write(p)
 	if errors.Is(err, syscall.EPIPE) {
 		rl.unread = true
+		close(rl.closed)
 		return false
 	}
 	rl.seen.Write(p)

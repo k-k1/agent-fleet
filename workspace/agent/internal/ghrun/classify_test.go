@@ -35,6 +35,8 @@ func TestUpstream5xxInGhsOwnWords(t *testing.T) {
 		"422":                     {in: "HTTP 422: Validation Failed (" + graphql + ")\n"},
 		"graphql 401":             {in: "non-200 OK status code: 401 Unauthorized body: \"\"\n"},
 		"graphql error text":      {in: "failed: GraphQL: HTTP 503: up (https://api.github.com/x)\n"},
+		"graphql 5xx text":        {in: "GraphQL: non-200 OK status code: 503 Service Unavailable\n"},
+		"graphql text in lines":   {in: "GraphQL: up\nHTTP 503: up (https://api.github.com/x)\n"},
 		"5xx quoted before a URL": {in: "HTTP 422: hook said HTTP 500: no (" + graphql + ")\n"},
 		"5xx on a 422's own line": {in: "HTTP 422: Validation Failed (" + graphql + ")\nHTTP 500: hook (https://api.github.com/x)\n"},
 		"a title":                 {in: "could not add label: 'HTTP 500' not found\n"},
@@ -72,6 +74,9 @@ func TestTargetsGitHub(t *testing.T) {
 	onlyGitHub := config("# gh\ngithub.com:\n    user: ghe.example.com\n    users:\n        a:\n")
 	both := config("github.com:\n    user: a\nghe.example.com:\n    user: a\n")
 	proxied := config("github.com:\n    user: a\n    api_host: proxy.example.com\n")
+	onlyGHE := config("  ghe.example.com:\n    user: a\n")
+	flow := config("github.com: {user: a, api_host: proxy.example.com}\n")
+	broken := config("github.com: [\n")
 	const ghe = "ghe.example.com"
 	for name, c := range map[string]struct {
 		url  string
@@ -102,6 +107,15 @@ func TestTargetsGitHub(t *testing.T) {
 		"GH_REPO without a host":       {args: "pr view 7", env: map[string]string{"GH_REPO": "o/r"}, want: true},
 		"GH_HOST":                      {args: "pr view 7", env: map[string]string{"GH_HOST": ghe}},
 		"GH_HOST github.com":           {args: "pr view 7", env: map[string]string{"GH_HOST": "GitHub.com", "GH_CONFIG_DIR": both}, want: true},
+		"api ignores GH_REPO":          {args: "api user", env: map[string]string{"GH_REPO": "github.com/o/r", "GH_CONFIG_DIR": onlyGHE}},
+		"api, GH_REPO elsewhere":       {args: "api user", env: map[string]string{"GH_REPO": ghe + "/o/r"}, want: true},
+		"GH_REPO may be ignored":       {args: "search repos x", env: map[string]string{"GH_REPO": "github.com/o/r", "GH_CONFIG_DIR": onlyGHE}},
+		"an indented hosts.yml":        {args: "api user", env: map[string]string{"GH_CONFIG_DIR": onlyGHE}},
+		"a flow-style api_host":        {args: "api user", env: map[string]string{"GH_CONFIG_DIR": flow}},
+		"a broken hosts.yml":           {args: "api user", env: map[string]string{"GH_CONFIG_DIR": broken}},
+		"-i=false":                     {args: "api -i=false user", want: true},
+		"-i=false, then a URL":         {args: "api -i=false https://" + ghe + "/x"},
+		"--include=false":              {args: "api --include=false user", want: true},
 		"GH_REPO and GH_HOST disagree": {args: "api user", env: map[string]string{"GH_REPO": "github.com/o/r", "GH_HOST": ghe}},
 		"api on a URL":                 {args: "api https://" + ghe + "/api/v3/user"},
 		"api on a github.com URL":      {args: "api https://api.github.com/user", env: map[string]string{"GH_HOST": ghe}, want: true},

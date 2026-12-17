@@ -1,13 +1,15 @@
 package ghrun
 
 import (
-	"bufio"
 	"bytes"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // maxLine is how much of one stderr line is held. A longer one (a GraphQL 5xx carries the whole HTML
@@ -44,7 +46,7 @@ type classifier struct {
 	long bool
 	// message is set from the first "gh: " line of `gh api` on.
 	message bool
-	// other is set by any status that is not a 5xx. An API message can quote one ("HTTP 500" in a
+	// other is set by any status that is not a 5xx, and by a GraphQL error in an answered call. An API message can quote one ("HTTP 500" in a
 	// 422, possibly on a line of its own), and then the failure is not GitHub's: no hint.
 	other bool
 	// status is the last 5xx gh reported ("" for none) and url the address in that report, if any.
@@ -92,9 +94,13 @@ func (c *classifier) look(end bool) {
 		}
 		return
 	}
+	if strings.Contains(line, "GraphQL: ") {
+		// GitHub answered; from here on it is its text, which may have more lines.
+		c.other = true
+	}
 	if m := fromGraphQL.FindStringSubmatch(line); m != nil {
 		c.status, c.url = m[1], ""
-	} else if m := withURL.FindStringSubmatch(line); m != nil && end && !c.long && !strings.Contains(line, "GraphQL: ") {
+	} else if m := withURL.FindStringSubmatch(line); m != nil && end && !c.long {
 		c.status, c.url = m[1], m[2]
 	}
 }
@@ -119,15 +125,15 @@ func isGitHub(host string) bool {
 }
 
 // targetsGitHub reports whether the failed call went to github.com. The URL gh reported settles
-// it, then what `gh api` was told on its command line. Otherwise every host named by -R, GH_REPO
-// and GH_HOST has to be github.com, and with none named gh must have no account elsewhere: it
-// picks another host by itself only then. When in doubt, it answers false.
+// it, then what `gh api` was told on its command line. Otherwise every host named by GH_HOST, -R and
+// GH_REPO has to be github.com, and unless one of the first two names it gh must have no account
+// elsewhere: it picks another host by itself only then. When in doubt, it answers false.
 func targetsGitHub(reported string, args []string, getenv func(string) string) bool {
 	if reported != "" {
 		u, err := url.Parse(reported)
 		return err == nil && isGitHub(u.Hostname())
 	}
-	hosts := []string{getenv("GH_HOST"), repoHost(getenv("GH_REPO"))}
+	hosts := []string{getenv("GH_HOST")}
 	if len(args) > 0 && args[0] == "api" {
 		host, absolute, ok := apiTarget(args[1:])
 		switch {
@@ -139,6 +145,11 @@ func targetsGitHub(reported string, args []string, getenv func(string) string) b
 			hosts = []string{host}
 		}
 	} else {
+		// Not every command reads GH_REPO, so it can speak against github.com but not for it.
+		// `gh api` takes only placeholders from it.
+		if h := repoHost(getenv("GH_REPO")); h != "" && !isGitHub(h) {
+			return false
+		}
 		hosts = append(hosts, repoFlagHosts(args)...)
 	}
 	named := false
@@ -212,6 +223,9 @@ func apiTarget(args []string) (host string, absolute, ok bool) {
 				if strings.IndexByte(apiBoolShorthands, a[j]) < 0 {
 					return "", false, false
 				}
+				if j+1 < len(a) && a[j+1] == '=' { // -i=false
+					break
+				}
 			}
 		case !seen:
 			endpoint, seen = a, true
@@ -274,27 +288,22 @@ func logins(getenv func(string) string) (other, redirected bool) {
 			dir = filepath.Join(getenv("HOME"), ".config", "gh")
 		}
 	}
-	f, err := os.Open(filepath.Join(dir, "hosts.yml"))
-	if err != nil {
-		unknown := !os.IsNotExist(err)
-		return other || unknown, unknown
+	b, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return other, false
 	}
-	defer f.Close()
-	// The top-level keys are the host names; nothing else of the file is looked at but api_host.
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		key, _, ok := strings.Cut(sc.Text(), ":")
-		if !ok || key == "" {
-			continue
-		}
-		name := strings.Trim(key, `"'`+" \t")
-		switch {
-		case name == "api_host":
-			redirected = true
-		case !strings.ContainsAny(key[:1], " \t#") && !isGitHub(name):
+	// Only the host names and whether one has an api_host; the file also holds tokens.
+	var hosts map[string]map[string]yaml.Node
+	if err != nil || yaml.Unmarshal(b, &hosts) != nil {
+		return true, true
+	}
+	for name, host := range hosts {
+		if !isGitHub(name) {
 			other = true
 		}
+		if _, ok := host["api_host"]; ok {
+			redirected = true
+		}
 	}
-	unknown := sc.Err() != nil
-	return other || unknown, redirected || unknown
+	return other, redirected
 }
