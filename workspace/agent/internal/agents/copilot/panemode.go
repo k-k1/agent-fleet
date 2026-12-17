@@ -41,7 +41,11 @@ func composerFooterDrawn(pane string) bool {
 	if !ok {
 		return false
 	}
-	footer := strings.TrimSpace(agents.PaneTail(strings.Join(lines[bottom+1:], "\n"), 1))
+	if bottom+1 >= len(lines) {
+		return false
+	}
+	// Only the row under the rule: text further down is not the footer.
+	footer := strings.TrimSpace(lines[bottom+1])
 	// A working footer, whose "Working" is the first thing a narrow pane eats.
 	if strings.Contains(footer, "ctrl+c") {
 		return true

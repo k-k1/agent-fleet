@@ -300,7 +300,9 @@ func (b *bootWatch) lastLook(ctx context.Context, stopsBefore uint64) error {
 	look, cancel := context.WithTimeout(ctx, finalLookTimeout)
 	defer cancel()
 	var err error
-	if b.waited {
+	// A composer-wait kind reads it again even without a wait: a permission prompt that opened
+	// since the first read is on a screen no probe judges, and the Enter would answer it.
+	if b.waited || sendWaitsForComposer(b.kind) {
 		switch st, ok := b.blocker(look); {
 		case !ok:
 			err = errStillBooting

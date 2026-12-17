@@ -139,6 +139,28 @@ func TestSubmitGateOnInput(t *testing.T) {
 }
 
 // Text still in the composer with no failure on screen is not called lost.
+// The composer reads as up while a turn runs, narrow pane included, so no send waits; a permission
+// prompt that opens after the first read must still stop the text and its Enter.
+func TestSubmitGatePermissionOpensBeforeTheKeys(t *testing.T) {
+	p := newGatePane(t, "gate-late-permission", "healthy-wide", "healthy-wide")
+	b, err := os.ReadFile("../agents/copilot/testdata/footer/working-26.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.before = string(b)
+	prev := sendBlocker
+	t.Cleanup(func() { sendBlocker = prev })
+	// The first read is promptBlocker itself and finds nothing; sendBlocker is the one at the keys.
+	sendBlocker = func(string) string { return "permission" }
+	w := p.input("late words")
+	if w.Code != http.StatusConflict {
+		t.Errorf("/input = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if got := p.read(); got != "SENTINEL" {
+		t.Errorf("typed %q into a pane with a permission prompt", got)
+	}
+}
+
 func TestSubmitGateKeepsQuietAboutHeldText(t *testing.T) {
 	p := newGatePane(t, "gateheld", "list-failed", "list-failed")
 	p.after = strings.Replace(p.after, "\n❯", "\n❯ reply OK", 1)

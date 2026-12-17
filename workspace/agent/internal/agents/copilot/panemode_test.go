@@ -41,6 +41,7 @@ func TestPaneModeTruncatedLabelAndShell(t *testing.T) {
 		" Inbox…  Claude Sonnet 4.5":   "",
 		" Shell · Manual Approval":     "",
 		" ":                            "",
+		" ● Loading:\n ctrl+c cancel":  "",
 	} {
 		pane := rule + "\n❯ \n" + rule + "\n" + footer + "\n"
 		if got := PaneMode(pane); got != want {
