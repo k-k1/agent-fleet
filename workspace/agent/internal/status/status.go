@@ -952,7 +952,7 @@ var removeFile = os.Remove
 
 // dropPendingPlanFile removes the record at path. In a directory that takes no changes it cannot be
 // removed, so it is emptied in place, through a file opened before the attempt: a record another
-// hook renames over path meanwhile is another file and stays.
+// hook renames over path once the removal was tried is another file and stays.
 func dropPendingPlanFile(path string) {
 	old, openErr := os.OpenFile(path, os.O_WRONLY, 0)
 	if openErr == nil {

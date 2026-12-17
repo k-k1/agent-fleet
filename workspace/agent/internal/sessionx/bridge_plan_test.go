@@ -376,9 +376,81 @@ func TestPlanButtonWhenTheKeyIsMissed(t *testing.T) {
 		if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out == decisionFeedback("approve", false) || len(sent()) != 1 {
 			t.Errorf("%s: %q, keys %q", state, out, sent())
 		}
-		if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || len(sent()) != 2 {
-			t.Errorf("%s: the Console could not answer the open dialog: %d %s, keys %q", state, code, body, sent())
+		if st, _ := status.Read(sid); st.State != state {
+			t.Errorf("state %q after a missed key, want %q", st.State, state)
 		}
+		decision := `{"decision":"approve"}`
+		if state == "permission" { // the automatic review's decision needs the dialog's own state
+			decision = `{"decision":"reject","expect_plan":"` + planPresentation(sid) + `"}`
+		}
+		if code, body := postPlanRespond(t, m.Name, decision, nil); code != 200 || len(sent()) != 2 {
+			t.Errorf("%s: the open dialog could not be answered: %d %s, keys %q", state, code, body, sent())
+		}
+	}
+}
+
+// A pane that cannot be read after the key, or a tmux that hangs, says nothing about the dialog. The
+// key most likely closed it, so nothing else may type one, and the lock comes back in time.
+func TestPlanButtonWhenTheResultCannotBeRead(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	open := filepath.Join(t.TempDir(), "open")
+	if err := os.WriteFile(open, []byte(screen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, capture := range map[string]string{
+		"fails":                "!exit 1",
+		"hangs":                "!exec sleep 20",
+		"fails after one look": "!if [ -e seen ]; then exit 1; fi; touch seen; cat " + open + "; exit",
+	} {
+		for _, choice := range []string{"approve", "reject"} {
+			m, sid := planFileEnv(t, "")
+			sent := fakeTmuxPane(t, "4242", screen, capture)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+			start := time.Now()
+			out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("%s: the click held the lock for %v", name, took)
+			}
+			if out == decisionFeedback(choice, false) || len(sent()) != 1 {
+				t.Errorf("%s %s: %q, keys %q", name, choice, out, sent())
+			}
+			if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 1 {
+				t.Errorf("%s %s: the Console typed again: %d %s, keys %q", name, choice, code, body, sent())
+			}
+		}
+	}
+}
+
+// A hook that reports while the click waits for the dialog to close is not overwritten.
+func TestPlanApproveKeepsAStateReportedMeanwhile(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	m, sid := planFileEnv(t, "")
+	gate := filepath.Join(t.TempDir(), "gate")
+	sent := fakeTmuxPane(t, "4242", screen, "!while [ ! -e "+gate+" ]; do sleep 0.01; done; echo '❯ '; exit")
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+	out := make(chan string, 1)
+	go func() {
+		pi, _ := bridge.ParseCustomID("af|pl|approve|" + m.Name + "|" + tok)
+		s, _ := answerInteraction(pi)
+		out <- s
+	}()
+	for i := 0; len(sent()) == 0; i++ {
+		if i > 500 {
+			t.Fatal("the click never typed its key")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	feedStatusHook(t, "idle", `{"session_id":"`+sid+`"}`)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := <-out; s != decisionFeedback("approve", false) {
+		t.Errorf("outcome %q", s)
+	}
+	if st, _ := status.Read(sid); st.State != "idle" {
+		t.Errorf("state %q, want the hook's idle", st.State)
 	}
 }
 

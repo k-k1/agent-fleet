@@ -598,12 +598,17 @@ func fakeTmuxKeyLog(t *testing.T, screen string) (calls func() []string) {
 }
 
 // fakeTmuxPane is the general form: active is the pid in the active pane (4242 is the launched
-// one), and the screen turns from before into after with the first key.
+// one), and the screen turns from before into after with the first key. An after that starts with
+// "!" is the shell command capture-pane runs from then on instead.
 func fakeTmuxPane(t *testing.T, active, before, after string) (calls func() []string) {
 	t.Helper()
 	bin := t.TempDir()
+	broken, isCmd := strings.CutPrefix(after, "!")
+	if !isCmd {
+		broken = ""
+	}
 	for name, body := range map[string]string{
-		"pane": before, "after": after, "launch": "4242 0 claude; " + session.ExitRecorder("planner") + "\n",
+		"pane": before, "after": after, "broken": broken, "launch": "4242 0 claude; " + session.ExitRecorder("planner") + "\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -616,7 +621,7 @@ case "$1" in
   has-session) exit 0 ;;
   list-panes) printf '1 %%3\n' ;;
   display-message) echo ` + active + ` ;;
-  capture-pane) cat pane ;;
+  capture-pane) [ -e keys.log ] && . ./broken; cat pane ;;
   send-keys) echo "$@" >> keys.log; cp after pane ;;
 esac
 `

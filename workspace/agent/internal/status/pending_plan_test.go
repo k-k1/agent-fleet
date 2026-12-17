@@ -71,9 +71,9 @@ func TestPendingPlanFailedWriteInAReadOnlyDirectory(t *testing.T) {
 	}
 }
 
-// A record another hook stores while the old one is being dropped stays, whether the removal
-// worked or not.
-func TestDropPendingPlanKeepsANewerRecord(t *testing.T) {
+// A record another hook stores right after the removal was tried stays, whether the removal worked
+// or not.
+func TestDropPendingPlanKeepsARecordStoredAfterTheRemoval(t *testing.T) {
 	for name, fail := range map[string]bool{"removed": false, "not removed": true} {
 		t.Setenv("HOME", t.TempDir())
 		const sid = "sid-plan"
