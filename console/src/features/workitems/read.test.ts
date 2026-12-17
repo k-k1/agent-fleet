@@ -137,17 +137,27 @@ describe("keepSeenFailure", () => {
     readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
   const red = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
   const wait = { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 };
+  // Approved meanwhile: the workflow is queued now.
+  const queued = { state: "pending", total: 1, failed: 0, pending: 1 };
 
-  it("keeps the red of the same head over a partial answer, and takes the rest of it", () => {
-    const got = keepSeenFailure(red, detail({ checks: wait, checksRead: false, title: "renamed" }));
-    expect(got.checks).toEqual(red.checks);
+  it("carries the failure over a partial answer of the same head, and takes what is waiting from it", () => {
+    const got = keepSeenFailure(red, detail({ checks: queued, checksRead: false, title: "renamed" }));
+    expect(got.checks).toEqual({ state: "failure", total: 2, failed: 1, pending: 1 });
     expect(got.title).toBe("renamed");
+    // A second partial answer in a row, with no held workflow left to tell by.
+    expect(keepSeenFailure(got, detail({ checks: queued, checksRead: false })).checks).toEqual(got.checks);
   });
 
   it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
     for (const over of [{ checksRead: true }, {}, { checksRead: false, headSha: "b" }, { checksRead: false, state: "done" }, { checksRead: false, merged: true }]) {
       expect(keepSeenFailure(red, detail({ checks: wait, ...over })).checks, JSON.stringify(over)).toEqual(wait);
     }
+  });
+
+  it("leaves a pull request without held workflows to its re-reads as before", () => {
+    const plain = detail({ checks: { state: "failure", total: 1, failed: 1, pending: 0 } });
+    const next = detail({ checks: queued, checksRead: false });
+    expect(keepSeenFailure(plain, next)).toBe(next);
   });
 });
 

@@ -546,6 +546,8 @@ describe("WorkItemDetailModal CI row over a partial re-read", () => {
       workItemDetail.mockReset();
       workItemDetail.mockResolvedValueOnce(answer(red, true));
       workItemDetail.mockResolvedValueOnce(answer(wait, false));
+      // Approved, with the status source still missing: the workflow is queued now.
+      workItemDetail.mockResolvedValueOnce(answer({ state: "pending", total: 1, failed: 0, pending: 1 }, false));
       workItemDetail.mockResolvedValue(answer(wait, true));
       await render([], undefined, pr);
       expect(row()).toContain(redText);
@@ -554,6 +556,9 @@ describe("WorkItemDetailModal CI row over a partial re-read", () => {
       expect(row()).toContain(redText);
       await act(async () => vi.advanceTimersByTimeAsync(20_000));
       expect(workItemDetail).toHaveBeenCalledTimes(3);
+      expect(row()).toContain(t("wi.detail_checks_failed_running", { failed: 1, total: 2, pending: 1 }));
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(workItemDetail).toHaveBeenCalledTimes(4);
       expect(row()).toContain(t("wi.detail_checks_approval", { awaiting: 1, total: 1 }));
     } finally {
       vi.useRealTimers();
