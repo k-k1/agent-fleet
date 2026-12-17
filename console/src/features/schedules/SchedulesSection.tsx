@@ -451,12 +451,17 @@ export const SchedulesSection = memo(function SchedulesSection() {
   const [openRuns, setOpenRuns] = useState<string | null>(null);
   const [runs, setRuns] = useState<Record<string, ScheduleRun[]>>({});
   const [detail, setDetail] = useState<ScheduleDTO | null>(null);
+  // Which visit to a tenant is on screen. A -> B -> A is a new visit, though the tenant's name is
+  // the same again. `visit` is the one a render (and the handlers made in it) belongs to.
+  const tenantGen = useRef(0);
+  const [visit, setVisit] = useState(0);
   useLayoutEffect(() => {
+    setVisit(++tenantGen.current);
     setDetail(null);
   }, [tenant]);
   // The rows whose approve or edit answered 409: the copy on screen is the rejected generation, so
   // opening or retargeting it again would only earn a second 409. Held from the 409 until a list read
-  // begun after it lands (the retry tick drops every older read), so no stale copy can reopen the
+  // begun after it lands (rereadList drops every older read), so no stale copy can reopen the
   // details. A Set because a second row can be refused while the first one's re-read is still out.
   const [staleIds, setStaleIds] = useState<ReadonlySet<string>>(() => new Set());
   // The section owns its open state (a controlled Section) because a reveal from a
@@ -532,19 +537,18 @@ export const SchedulesSection = memo(function SchedulesSection() {
         setFirstReadDone(true);
       });
   const guard = useGuardedPoll((tk) => void load(tk), POLL_MS, [tenant, reloadTick]);
-  // Drop every list read already begun and read again. The claim is what stops an answer that
-  // lands before the tick is committed (only the commit resets the guard). The new read is what
-  // makes dropping safe: one of the dropped reads may be the one a 409 started, and its row stays
-  // held until a list lands.
-  const rereadList = () => {
-    guard.claim("list");
-    setReloadTick((n) => n + 1);
-  };
-  // After a row action was applied on screen: a list read begun before it may still carry the old
-  // row. `tenant` is the one the action was sent under; after a switch the reads in flight are the
-  // new tenant's and are left alone.
-  const rereadAfterAction = () => {
-    if (useTenantStore.getState().tenant === tenant) rereadList();
+  // After a row action's answer (applied, or refused with a 409): a list read begun before it may
+  // still carry the old row, so drop those and read again at once. The new read is what makes
+  // dropping safe: one of the dropped reads may be the one a 409 started, and its row stays held
+  // until a list lands. False when the member has moved to another tenant: the answer is not about
+  // the list on screen. Back in the same tenant on a later visit, its first read is the one that
+  // replaces the other tenant's rows, so nothing is dropped and the new read lands after it.
+  const rereadList = (): boolean => {
+    if (useTenantStore.getState().tenant !== tenant) return false;
+    if (tenantGen.current === visit) guard.claim("list");
+    const tk = guard.begin();
+    if (tk.current()) void load(tk); // not once the section has unmounted
+    return true;
   };
 
   const sorted = useMemo(() => sortSchedules(items), [items]);
@@ -612,12 +616,9 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // The row whose menu is open: only its latest run's session is looked up on the shelf, so a closed
   // menu costs no archive reads.
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  // Generation of the tenant, and the order of the reads of each row: an answer is applied only when
-  // nothing newer was asked for that row and the tenant is still the one it was asked under (an
-  // A -> B -> A switch is a new generation, though the tenant's name is the same again).
-  const tenantGen = useRef(0);
+  // The order of the reads of each row: an answer is applied only when nothing newer was asked for
+  // that row and the visit to the tenant (tenantGen) is still the one it was asked under.
   useLayoutEffect(() => {
-    tenantGen.current++;
     setLatestRuns({});
     setMenuFor(null);
   }, [tenant]);
@@ -710,7 +711,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
       const s = dto as ScheduleDTO;
       setItems((cur) => cur.map((x) => (x.id === s.id ? s : x)));
       serRef.current = ""; // force the next poll to re-apply (order may have changed)
-      rereadAfterAction();
+      rereadList();
       return true;
     }
     return false;
@@ -735,8 +736,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
 
   // The CP refused a write made from the copy on screen: hold the row and read the list again.
   const markStale = (id: string) => {
-    setStaleIds((cur) => new Set(cur).add(id));
-    rereadList();
+    if (rereadList()) setStaleIds((cur) => new Set(cur).add(id));
   };
 
   const retargetTo = useRetarget();
@@ -790,7 +790,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
       }
       setItems((cur) => cur.filter((x) => x.id !== s.id));
       serRef.current = ""; // the next list is applied even if it equals the last one
-      rereadAfterAction();
+      rereadList();
       if (openRuns === s.id) setOpenRuns(null);
       toast(t("sched.deleted"), { kind: "success" });
     } catch {

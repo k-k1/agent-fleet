@@ -994,4 +994,77 @@ describe("SchedulesSection slow list read around a row action", () => {
     await act(async () => pending[0]!([{ ...sched, id: "sch_t2" }]));
     expect(ids()).toEqual(["sch_t2"]);
   });
+
+  // Answers a pause sent on the first visit to t1, after t1 -> t2 -> t1, with t2's rows on screen.
+  async function answerOnSecondVisit(): Promise<void> {
+    useTenantStore.setState({ tenant: "t1" });
+    await renderThenHold([sched]);
+    let answer!: (v: unknown) => void;
+    schedulePause.mockReturnValue(new Promise((r) => (answer = r)));
+    await rowAction("sch_1", t("sched.pause"));
+    await act(async () => useTenantStore.setState({ tenant: "t2" }));
+    await act(async () => pending[0]!([{ ...sched, id: "sch_t2" }]));
+    await act(async () => useTenantStore.setState({ tenant: "t1" }));
+    expect(pending).toHaveLength(2); // the second visit's first read
+    await act(async () => answer(paused));
+    expect(pending).toHaveLength(3); // the one the answer started
+  }
+
+  it("lets a later visit's first read replace the other tenant's rows, even if the extra read fails", async () => {
+    await answerOnSecondVisit();
+    expect(ids()).toEqual(["sch_t2"]);
+    await act(async () => pending[2]!({ error: { code: "http_502", message: "bad gateway" } }));
+    await act(async () => pending[1]!([paused]));
+    expect(ids()).toEqual(["sch_1"]);
+  });
+
+  it("corrects an old first read of a later visit with the read begun after the answer", async () => {
+    await answerOnSecondVisit();
+    await act(async () => pending[1]!([sched]));
+    await act(async () => pending[2]!([paused]));
+    expect(isPaused("sch_1")).toBe(true);
+  });
+
+  describe("a 409 and an older read answering together", () => {
+    const held = { ...sched, id: "sch_held", approval_pending: true, generation: 2 };
+    const review = () => host.querySelector<HTMLButtonElement>('[data-sched-id="sch_held"] .sched-approve-btn')!;
+    const conflict = { error: { code: "schedule_changed", message: "x" } };
+    let answer!: (v: unknown) => void;
+    async function approveHeld(): Promise<void> {
+      scheduleApprove.mockReturnValue(new Promise((r) => (answer = r)));
+      await act(async () => review().click());
+      await act(async () =>
+        [...document.querySelectorAll<HTMLButtonElement>(".sched-detail-modal button")].find((b) => b.textContent === t("sched.approve"))!.click(),
+      );
+    }
+    // In one act, so nothing is committed between the two answers.
+    const together = (list: unknown[]) =>
+      act(async () => {
+        answer(conflict);
+        await Promise.resolve();
+        await Promise.resolve();
+        pending[0]!(list);
+      });
+
+    it("keeps the row held until the read begun after the 409 lands", async () => {
+      await renderThenHold([held]);
+      await poll();
+      await approveHeld();
+      await together([held]);
+      expect(review().disabled).toBe(true);
+      expect(pending).toHaveLength(2);
+      await act(async () => pending[1]!([{ ...held, generation: 3 }]));
+      expect(review().disabled).toBe(false);
+    });
+
+    it("does not touch the new tenant's list when the 409 is for the previous one", async () => {
+      useTenantStore.setState({ tenant: "t1" });
+      await renderThenHold([held]);
+      await approveHeld();
+      await act(async () => useTenantStore.setState({ tenant: "t2" }));
+      await together([{ ...sched, id: "sch_t2" }]);
+      expect(ids()).toEqual(["sch_t2"]);
+      expect(pending).toHaveLength(1);
+    });
+  });
 });
