@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -889,29 +890,45 @@ func TestABitbucketPRDeclinedAgainAfterAReopenIsToldAgain(t *testing.T) {
 	}
 }
 
-// When the version of a Bitbucket close cannot be kept, the close is neither told nor recorded,
-// and a later poll tells it.
+// When the version of a Bitbucket close cannot be read or cannot be kept, the close is neither told
+// nor recorded, and a later poll tells it.
 func TestABitbucketMergeWhoseVersionCannotBeKeptIsTriedAgain(t *testing.T) {
-	f, store, restart, _, pr, notices := bbMergeFixture(t)
-	store.broken = true
-	restart()
-	if err := os.MkdirAll(filepath.Dir(prCloseIDs.Dir()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(prCloseIDs.Dir(), nil, 0o600); err != nil { // a file where the directory goes
-		t.Fatal(err)
-	}
-	merged := pr("merged", "2026-11-01T00:00:00Z")
-	f.poll(prRowsOf(merged, "a"))
-	if m, _ := session.ReadMeta("a"); len(notices()) != 0 || m.Links[0].State != "open" {
-		t.Fatalf("outbox %v, link state %q, want nothing told and open kept", notices(), m.Links[0].State)
-	}
-	if err := os.Remove(prCloseIDs.Dir()); err != nil {
-		t.Fatal(err)
-	}
-	f.poll(prRowsOf(merged, "a"))
-	if m, _ := session.ReadMeta("a"); len(notices()) != 1 || m.Links[0].State != "merged" {
-		t.Fatalf("outbox %v, link state %q, want the merge told and recorded", notices(), m.Links[0].State)
+	for _, c := range []struct {
+		name           string
+		damage, repair func(path string) error // path is the close's record
+	}{
+		{"unreadable", func(path string) error { // a good record that a write could still replace
+			return errors.Join(os.WriteFile(path, []byte(`{"state":"pr-merged","version":"t0"}`), 0o600), os.Chmod(path, 0))
+		}, func(path string) error { return os.Chmod(path, 0o600) }},
+		{"unwritable", func(path string) error { return os.Chmod(filepath.Dir(path), 0o500) },
+			func(path string) error { return os.Chmod(filepath.Dir(path), 0o700) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, store, restart, _, pr, notices := bbMergeFixture(t)
+			store.broken = true
+			restart()
+			path := prCloseIDs.Path(prCloseIDKey("bitbucket", "w/r#7"))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.damage(path); err != nil {
+				t.Fatal(err)
+			}
+			merged := pr("merged", "2026-11-01T00:00:00Z")
+			f.poll(prRowsOf(merged, "a"))
+			m, _ := session.ReadMeta("a")
+			before := notices()
+			if err := c.repair(path); err != nil { // before any Fatal: the temp dir must be removable
+				t.Fatal(err)
+			}
+			if len(before) != 0 || m.Links[0].State != "open" {
+				t.Fatalf("outbox %v, link state %q, want nothing told and open kept", before, m.Links[0].State)
+			}
+			f.poll(prRowsOf(merged, "a"))
+			if m, _ := session.ReadMeta("a"); len(notices()) != 1 || m.Links[0].State != "merged" {
+				t.Fatalf("outbox %v, link state %q, want the merge told and recorded", notices(), m.Links[0].State)
+			}
+		})
 	}
 }
 
