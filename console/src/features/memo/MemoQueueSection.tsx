@@ -266,7 +266,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
   const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
   const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
-  const newImages = useMemo(() => drafts.filter((d) => d.owner === (tenant ?? "")).map((d) => d.image), [drafts, tenant]);
+  // An owner of "" is an upload sent before the tenant was resolved. The Control Plane accepts one
+  // without a tenant only from a single membership, so it belongs to whichever tenant resolves.
+  const onScreen = (owner: string) => owner === "" || owner === (tenant ?? "");
+  const newImages = useMemo(() => drafts.filter((d) => onScreen(d.owner)).map((d) => d.image), [drafts, tenant]);
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
@@ -274,8 +277,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   draftImagesRef.current = draftImages;
   const adoptHold = useComposerHold(draftImages, newText, tenant ?? "", workspaceRunning);
   // Uploads running, per tenant: one tenant's upload must not show in another's composer.
-  const [uploads, setUploads] = useState<Record<string, number>>({});
-  const imgBusy = (uploads[tenant ?? ""] ?? 0) > 0;
+  // A Map, because a tenant slug may be a name every object already has ("constructor").
+  const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const imgBusy = [...uploads].some(([owner, n]) => n > 0 && onScreen(owner));
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
@@ -634,7 +638,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     // The draft these files were put into. The whole batch goes to its workspace, however the
     // tenant picker moves while it uploads.
     const owner = getTenant();
-    const busyBy = (d: number) => setUploads((u) => ({ ...u, [owner]: (u[owner] ?? 0) + d }));
+    const busyBy = (d: number) => setUploads((u) => new Map(u).set(owner, (u.get(owner) ?? 0) + d));
     busyBy(1);
     try {
       for (const f of imgs) {
@@ -664,6 +668,16 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     for (const a of pending) keep.add(a.name);
     for (const n of pendingMemoUploads()) keep.add(n);
     void memoImageGC([...keep]).catch(() => {});
+  };
+
+  // The sweep after a delete, from a fresh list: the one on screen can predate a memo another
+  // surface just created (a Start working stash, another device), whose files it would not know to
+  // keep. No list, no sweep — the sweep is only hygiene. Nor after a tenant switch: this list's
+  // names, sent to another workspace, would not keep that workspace's memo images.
+  const sweepImages = async () => {
+    const listed = getTenant();
+    const fresh = await memoList().catch(() => null);
+    if (Array.isArray(fresh) && getTenant() === listed) runImageGC(fresh, draftImagesRef.current);
   };
 
   const addMemo = async () => {
@@ -766,11 +780,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         return n;
       });
       // Prune the deleted memo's images (keep every other memo's + composer's in-flight).
-      // From a fresh list: the one on screen can predate a memo another surface just created
-      // (a Start working stash, another device), whose files it would not know to keep. No
-      // list, no sweep — the sweep is only hygiene.
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, draftImages);
+      await sweepImages();
       bumpMemos();
     } catch {
       toast(t("common.delete_failed"));
@@ -818,8 +828,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         for (const id of gone) delete n[id];
         return n;
       });
-      const fresh = await memoList().catch(() => null);
-      if (Array.isArray(fresh)) runImageGC(fresh, draftImagesRef.current);
+      await sweepImages();
       bumpMemos();
     }
     if (left > 0) toast(t("memo.delete_selected_left", { deleted, count: left }), { kind: "warn" });

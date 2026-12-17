@@ -12,10 +12,13 @@ const memoPasteImage = vi.fn((_f: File, _o?: { hold?: boolean; tenant?: string }
 const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
 const memoCreate = vi.fn(async (_in: unknown): Promise<object> => ({ id: "m1" }));
 const memoImageGC = vi.fn(async (_keep: string[]) => ({}));
+const memoList = vi.fn(async (): Promise<object[]> => [memo]);
+type Share = { text: string; files: File[] } | null;
+const consumeShare = vi.fn(async (): Promise<Share> => null);
 const memo = { id: "m9", kind: "text", body: "queued", repo: "", category: "", state: "pending" };
 
 vi.mock("./api.ts", () => ({
-  memoList: async () => [memo],
+  memoList: () => memoList(),
   memoCategoryList: async () => [],
   memoCreate: (i: unknown) => memoCreate(i),
   memoDelete: async () => ({ ok: true }),
@@ -25,7 +28,7 @@ vi.mock("./api.ts", () => ({
   memoImageURL: (n: string) => n,
   memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
 }));
-vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
+vi.mock("./share.ts", () => ({ consumeShare: () => consumeShare(), registerShareSW: () => {} }));
 vi.mock("./MemoImageThumb.tsx", () => ({
   MemoImageThumb: ({ name, onRemove }: { name: string; onRemove?: () => void }) => (
     <button type="button" data-thumb={name} onClick={onRemove} />
@@ -64,15 +67,9 @@ const spinner = () => host.querySelector(".memo-thumb.loading");
 const add = () => host.querySelector<HTMLButtonElement>(".memo-add-row .ui-btn-primary")!;
 const releases = () => memoImageHold.mock.calls.filter((c) => c[2]).map((c) => c.slice(0, 2));
 
-beforeEach(async () => {
-  localStorage.clear();
-  uploads = 0;
-  memoPasteImage.mockClear();
-  memoImageHold.mockClear();
-  memoCreate.mockClear();
-  memoImageGC.mockClear();
-  setTenant("t1");
-  useTenantStore.setState({ tenant: "t1" });
+async function mount(tenant: string): Promise<void> {
+  setTenant(tenant);
+  useTenantStore.setState({ tenant });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -87,10 +84,32 @@ beforeEach(async () => {
   });
   await act(async () => useMemoStore.getState().requestCompose());
   await settle();
-});
-afterEach(async () => {
+}
+async function unmount(): Promise<void> {
   await act(async () => root.unmount());
   host.remove();
+}
+// The first memo in the list, ticked and deleted from the selection bar.
+async function deleteSelected(): Promise<void> {
+  await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await settle();
+  await act(async () => host.querySelector<HTMLButtonElement>(".memo-selbar .ui-btn-danger")!.click());
+  await settle();
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .ui-btn-danger')!.click());
+  await settle();
+}
+
+beforeEach(async () => {
+  localStorage.clear();
+  uploads = 0;
+  memoPasteImage.mockClear();
+  memoImageHold.mockClear();
+  memoCreate.mockClear();
+  memoImageGC.mockClear();
+  await mount("t1");
+});
+afterEach(async () => {
+  await unmount();
   setTenant("");
   useTenantStore.setState({ tenant: "" });
 });
@@ -140,13 +159,64 @@ describe("the memo composer across a tenant switch", () => {
     await paste();
     await switchTo("t2");
     await paste();
-    host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    await deleteSelected();
+    expect(memoImageGC).toHaveBeenCalledTimes(1);
+    expect(memoImageGC.mock.calls[0][0].sort()).toEqual(["paste-1.png", "paste-2.png"]);
+  });
+
+  it("does not sweep one tenant with the other's list after a switch", async () => {
+    let listed: (l: object[]) => void = () => {};
+    // The read the sweep asks for is the first one after the delete; hold it open over a switch.
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await settle();
     await act(async () => host.querySelector<HTMLButtonElement>(".memo-selbar .ui-btn-danger")!.click());
     await settle();
+    memoList.mockImplementationOnce(() => new Promise((r) => (listed = r)));
     await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .ui-btn-danger')!.click());
     await settle();
-    expect(memoImageGC).toHaveBeenCalledTimes(1);
-    expect(memoImageGC.mock.calls[0][0].sort()).toEqual(["paste-1.png", "paste-2.png"]);
+    await switchTo("t2");
+    await act(async () => listed([]));
+    await settle();
+    expect(memoImageGC).not.toHaveBeenCalled();
+  });
+
+  it("uploads a share that arrives after a switch into the tenant on screen", async () => {
+    await unmount();
+    let arrive: (s: Share) => void = () => {};
+    consumeShare.mockImplementationOnce(() => new Promise<Share>((r) => (arrive = r)));
+    await mount("t1");
+    await switchTo("t2");
+    await act(async () => arrive({ text: "", files: [new File(["x"], "s.png", { type: "image/png" })] }));
+    await settle();
+    expect(memoPasteImage.mock.calls[0][1]).toMatchObject({ tenant: "t2" });
+    expect(thumbs()).toEqual(["paste-1.png"]);
+  });
+
+  it("keeps an upload sent before the tenant was resolved once it is", async () => {
+    await unmount();
+    await mount("");
+    let finish: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-early.png")))));
+    await paste();
+    await switchTo("only");
+    expect(spinner()).not.toBeNull();
+    await act(async () => finish());
+    await settle();
+    expect(spinner()).toBeNull();
+    expect(thumbs()).toEqual(["paste-early.png"]);
+    await act(async () => add().click());
+    await settle();
+    expect(memoCreate.mock.calls[0][0]).toMatchObject({ attachments: [{ name: "paste-early.png" }] });
+  });
+
+  it("shows the spinner for a tenant named like an object member", async () => {
+    await switchTo("constructor");
+    let finish: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-c.png")))));
+    await paste();
+    expect(spinner()).not.toBeNull();
+    await act(async () => finish());
+    await settle();
+    expect(spinner()).toBeNull();
   });
 });

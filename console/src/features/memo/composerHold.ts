@@ -58,7 +58,8 @@ export function useComposerHold(
   // Renewed when the person is at the tab, never on a timer: the Control Plane counts a POST as
   // activity, so an unattended tab would keep its workspace from stopping when idle.
   const renew = useCallback(() => {
-    const names = [...held.current].filter(([, owner]) => owner === tenant).map(([n]) => n);
+    // "" was uploaded before the tenant was resolved, which only a single membership can do.
+    const names = [...held.current].filter(([, owner]) => owner === "" || owner === tenant).map(([n]) => n);
     const at = Date.now();
     if (!names.length || !workspaceRunning || document.hidden) return;
     if (at - renewedAt.current < HOLD_RENEW_MS || at - triedAt.current < HOLD_RETRY_MS) return;
