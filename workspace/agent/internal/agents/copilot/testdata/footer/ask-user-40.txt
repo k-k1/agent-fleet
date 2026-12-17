@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues  →
+
+  ╭─╮╭─╮
+  ╰─╯╰─╯  Copilot v1.0.128 uses AI.
+  █ ▘▝ █  Check for mistakes.
+   ▔▔▔▔
+
+ ! Model "gpt-5.4" works best with
+   wireApi: "responses". Set
+   COPILOT_PROVIDER_WIRE_API=responses
+   to enable full model capabilities.
+
+ ❯ DOASK                         18:01
+
+ ○ Asking user Which one do you wa… 7s
+
+
+
+────────────────────────────────────────
+ Copilot needs information.
+ Which one do you want?
+
+ c:
+ ❯ alpha
+   beta
+   Other (type your answer)
+
+ ↑/↓ select · enter accept · ctrl+d
+ decline · esc cancel
+────────────────────────────────────────

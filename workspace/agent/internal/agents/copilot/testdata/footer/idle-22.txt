@@ -1,0 +1,30 @@
+ [Current] →
+
+
+╭─╮╭─╮
+
+╰─╯╰─╯   Copilot v1.
+   ▘ █   AI.
+█        Check for m
+
+▔▔▔▔
+
+ ! Model "gpt-5.4"
+   works best with
+   wireApi:
+   "responses". Set
+   COPILOT_PROVIDER_
+   WIRE_API=response
+   s to enable full
+   model
+   capabilities.
+
+
+
+
+ /home/dev/.../work
+  Run on: This compu…
+──────────────────────
+❯
+──────────────────────
+ Interactive  gpt-5.4

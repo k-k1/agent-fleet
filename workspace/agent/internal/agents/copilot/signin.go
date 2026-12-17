@@ -31,11 +31,22 @@ const (
 )
 
 // composerBox splits a captured pane at the composer: above is every row over its top rule,
-// draft the text between the rules. The rules start in column 0 and the composer indents its
-// continuation rows, so typed text is never taken for the frame.
+// draft the text between the rules.
 func composerBox(pane string) (above []string, draft string, ok bool) {
-	lines := strings.Split(strings.TrimRight(pane, "\n"), "\n")
-	bottom, top := -1, -1
+	lines, top, bottom, ok := composerRules(pane)
+	if !ok {
+		return nil, "", false
+	}
+	draft = strings.TrimPrefix(strings.Join(lines[top+1:bottom], "\n"), composerPrompt)
+	return lines[:top], strings.TrimSpace(draft), true
+}
+
+// composerRules finds the composer's two rules. They start in column 0 and the composer indents
+// its continuation rows, so typed text is never taken for the frame. The dialogs that draw rules
+// of their own indent the rows between them, so they are not a composer either.
+func composerRules(pane string) (lines []string, top, bottom int, ok bool) {
+	lines = strings.Split(strings.TrimRight(pane, "\n"), "\n")
+	bottom, top = -1, -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if !composerRule(lines[i]) {
 			continue
@@ -47,11 +58,8 @@ func composerBox(pane string) (above []string, draft string, ok bool) {
 		top = i
 		break
 	}
-	if top < 0 || bottom-top < 2 || !strings.HasPrefix(lines[top+1], composerPrompt) {
-		return nil, "", false
-	}
-	draft = strings.TrimPrefix(strings.Join(lines[top+1:bottom], "\n"), composerPrompt)
-	return lines[:top], strings.TrimSpace(draft), true
+	ok = top >= 0 && bottom-top >= 2 && strings.HasPrefix(lines[top+1], composerPrompt)
+	return lines, top, bottom, ok
 }
 
 func composerRule(line string) bool {
