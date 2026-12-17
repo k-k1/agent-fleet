@@ -138,7 +138,6 @@ func TestSubmitGateOnInput(t *testing.T) {
 	}
 }
 
-// Text still in the composer with no failure on screen is not called lost.
 // The composer reads as up while a turn runs, narrow pane included, so no send waits; a permission
 // prompt that opens after the first read must still stop the text and its Enter.
 func TestSubmitGatePermissionOpensBeforeTheKeys(t *testing.T) {
@@ -161,6 +160,7 @@ func TestSubmitGatePermissionOpensBeforeTheKeys(t *testing.T) {
 	}
 }
 
+// Text still in the composer with no failure on screen is not called lost.
 func TestSubmitGateKeepsQuietAboutHeldText(t *testing.T) {
 	p := newGatePane(t, "gateheld", "list-failed", "list-failed")
 	p.after = strings.Replace(p.after, "\n❯", "\n❯ reply OK", 1)
