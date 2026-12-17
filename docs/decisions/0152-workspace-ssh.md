@@ -140,7 +140,7 @@ Not yet shown: the desktop runs above reached the reference host through a port 
 
 `af-ssh-helper` (`windows/amd64`, TCP mode) was the `ProxyCommand` of a Windows OpenSSH alias whose `HostName` does not resolve, so a client that ignored the `ProxyCommand` could not connect. The helper dialled an SSM-forwarded port of the reference host (Workspace image 0.56.0), with all forwarding refused. The WebSocket mode and the AF relay were not involved.
 
-`ssh`, Claude Code Desktop and Codex Desktop each connected. Both apps edited the synthetic file and ran the test (exit 0), and after a full restart read the edited file. Codex Desktop was ChatGPT for Windows 26.1212.41730, released 2026-12-16; the Claude Code Desktop version was not re-read for this run.
+`ssh`, Claude Code Desktop and Codex Desktop each connected. Both apps edited the synthetic file and ran the test (exit 0), and after a full restart read the edited file. Codex Desktop was ChatGPT for Windows 26.1212.41730, released 2026-12-16; Claude Code Desktop was 19.9903.1.
 
 Claude Code Desktop used `session` channels with `exec` and the `sftp` subsystem, held up to 3 concurrent connections, and left its `server` and CLI processes running. Codex Desktop used `session` channels with `exec` only, one connection at a time across 11 connections (which include the `ssh` sign-in), and again asked for remote socket and TCP forwarding, was refused, and completed the task.
 

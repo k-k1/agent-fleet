@@ -140,7 +140,7 @@ Codex がホストで起動した `codex` プロセスは、Claude Code Desktop 
 
 `af-ssh-helper`（`windows/amd64`、TCP モード）を、`HostName` が名前解決できない Windows OpenSSH の接続先の `ProxyCommand` にした。`ProxyCommand` を無視するクライアントは接続できない。ヘルパーは、SSM でポート転送した参照ホスト（Workspace イメージ 0.56.0、転送はすべて拒否）につないだ。WebSocket モードと AF の中継は使っていない。
 
-`ssh`、Claude Code Desktop、Codex Desktop はいずれも接続できた。両アプリは合成ファイルを編集してテストを実行し（終了コード 0）、完全に再起動したあと編集後のファイルを読んだ。Codex Desktop は ChatGPT for Windows 26.1212.41730（2026-12-16 リリース）だった。Claude Code Desktop のバージョンは今回取り直していない。
+`ssh`、Claude Code Desktop、Codex Desktop はいずれも接続できた。両アプリは合成ファイルを編集してテストを実行し（終了コード 0）、完全に再起動したあと編集後のファイルを読んだ。Codex Desktop は ChatGPT for Windows 26.1212.41730（2026-12-16 リリース）で、Claude Code Desktop は 19.9903.1 だった。
 
 Claude Code Desktop は `session` チャネル（`exec` と `sftp` サブシステム）を使い、同時接続は最大 3 本で、`server` と CLI のプロセスを残した。Codex Desktop は `session` チャネルの `exec` だけを使い、11 本の接続（サインインの `ssh` を含む）を通して同時接続は 1 本だった。今回もリモート側のソケット転送と TCP 転送を要求して拒否され、作業は成功した。
 
