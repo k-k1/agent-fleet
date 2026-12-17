@@ -84,7 +84,9 @@ export function useComposerHold(
 
   useEffect(() => {
     const now = images.map((a) => a.name);
-    release(held.current, drawn.current.filter((n) => !now.includes(n)));
+    const left = drawn.current.filter((n) => !now.includes(n));
+    release(held.current, left);
+    for (const n of left) asked.current.delete(n);
     drawn.current = now;
   }, [images]);
 
@@ -112,6 +114,9 @@ export function useComposerHold(
   // For adopt, which is stable.
   const renewNow = useRef(renew);
   renewNow.current = renew;
+  // With no tenant on screen an upload has just landed in the only workspace a request can reach.
+  const onScreen = useRef(tenant);
+  onScreen.current = tenant;
   useEffect(() => {
     asked.current.clear();
     renew();
@@ -147,7 +152,7 @@ export function useComposerHold(
     if (!mounted.current) release(held.current, [name]);
     // An upload of unknown owner can finish after the tenant on screen changed, and nothing else
     // would ask that workspace about it.
-    else if (!owner) renewNow.current();
+    else if (!owner && onScreen.current) renewNow.current();
     return mounted.current;
   }, []);
 }

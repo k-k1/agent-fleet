@@ -243,6 +243,22 @@ describe("useComposerHold", () => {
     expect(renewals()[1]).toEqual([["paste-2.png"], "t1"]);
   });
 
+  it("does not ask on an upload's arrival with no tenant on screen", async () => {
+    await draw({ tenant: "" });
+    await act(async () => void adopt("paste-1.png", ""));
+    expect(renewals()).toEqual([]);
+  });
+
+  it("forgets when it asked about an image that leaves the draft", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    expect(renewals()).toHaveLength(2);
+  });
+
   it("releases an image that leaves the draft, and the rest when the composer unmounts", async () => {
     await draw({});
     await attach({ images: [A, B] });
