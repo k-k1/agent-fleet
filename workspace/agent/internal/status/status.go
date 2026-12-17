@@ -117,8 +117,6 @@ var (
 	exitFiles        = fstore.JSON[ExitInfo](paths.AgentStateDir, "session-exit", ".json")
 	pendingQuestions = fstore.Raw(paths.AgentStateDir, "pending-question", ".json")
 	pendingPlans     = fstore.Strings(paths.AgentStateDir, "pending-plan", ".md")
-	// pendingPlanCalls is the tool_use id of the ExitPlanMode call the pending plan came from.
-	pendingPlanCalls = fstore.Strings(paths.AgentStateDir, "pending-plan", ".call")
 	planFiles        = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms     = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
 	lastTools        = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
@@ -925,32 +923,47 @@ func RemovePendingText(sid string)              { pendingTexts.Remove(sid) }
 
 // A pending ExitPlanMode plan (the tool_input.plan markdown), kept only while the
 // session waits for plan approval so the Console can show it / open it in a pane.
-func WritePendingPlan(sid, plan string)         { WritePendingPlanCall(sid, plan, "") }
-func ReadPendingPlan(sid string) (string, bool) { return pendingPlans.Read(sid) }
-func RemovePendingPlan(sid string) {
-	pendingPlans.Remove(sid)
-	pendingPlanCalls.Remove(sid)
+func WritePendingPlan(sid, plan string) { WritePendingPlanCall(sid, plan, "") }
+func ReadPendingPlan(sid string) (string, bool) {
+	v, ok := pendingPlans.Read(sid)
+	plan, _ := splitPlan(v)
+	return plan, ok
 }
+func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 
-// WritePendingPlanCall is WritePendingPlan plus the tool_use id of the ExitPlanMode call. The id
-// goes first, and one that cannot be stored drops the previous one: a new plan must never be
-// read under an older call's id.
+// WritePendingPlanCall is WritePendingPlan plus the tool_use id of the ExitPlanMode call, which
+// becomes the presentation's id (PendingPlanID); without one the write makes an id up. Plan and id
+// are one record and one atomic write, so neither can be read with another presentation's half.
 func WritePendingPlanCall(sid, plan, toolUseID string) {
-	if toolUseID == "" || pendingPlanCalls.Write(sid, toolUseID) != nil {
-		pendingPlanCalls.Remove(sid)
+	id := "call:" + toolUseID
+	if toolUseID == "" {
+		id = "rev:" + newRev()
 	}
-	_ = pendingPlans.Write(sid, plan)
+	_ = pendingPlans.Write(sid, plan+recordSep+id)
 }
 
-// PendingPlanID names the presentation of the pending plan, "" when none is pending: its call's
-// tool_use id, which a hook run twice for one call repeats, else the moment it was captured.
+// splitPlan undoes WritePendingPlanCall's join. A record an older Agent wrote has no id.
+func splitPlan(v string) (plan, id string) {
+	if i := strings.LastIndex(v, recordSep); i >= 0 {
+		return v[:i], v[i+len(recordSep):]
+	}
+	return v, ""
+}
+
+// PendingPlanID names the presentation of the pending plan, "" when none is pending or it cannot
+// be read. Another presentation has another id, whatever its text and time; a hook run twice for
+// one call keeps it.
 func PendingPlanID(sid string) string {
-	at, ok := pendingPlans.ModTime(sid)
+	v, ok := pendingPlans.Read(sid)
 	if !ok {
 		return ""
 	}
-	if id, ok := pendingPlanCalls.Read(sid); ok && id != "" {
-		return "call:" + id
+	if _, id := splitPlan(v); id != "" {
+		return id
+	}
+	at, ok := pendingPlans.ModTime(sid)
+	if !ok {
+		return ""
 	}
 	return "at:" + strconv.FormatInt(at.UnixNano(), 36)
 }

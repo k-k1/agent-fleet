@@ -251,8 +251,10 @@ func planButtonToken(id string) string {
 // only the presentation its button was posted for (pi.Token): a button stays in the chat after
 // its plan was handled elsewhere, and by then the session can be waiting on another plan.
 //
-// It holds the same lock and keeps the same planDecided record as HandleSessionPlanRespond, so a
-// presentation gets one decision whichever side takes it first.
+// It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
+// Console answered takes no second decision here. It does not add to that record: the state "plan"
+// is set before claude draws the dialog, so a quick click can type into nothing, and the Console
+// must then still be able to answer.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
 	// Resolved before the checks, so that nothing slow stands between them and the keys.
@@ -260,7 +262,8 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
 	id := status.PendingPlanID(sid)
-	if st.State != "plan" || id == "" || planAnswered(meta.Name, id, st.State) {
+	done, _ := planDecided.Load(meta.Name)
+	if st.State != "plan" || id == "" || done == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
@@ -273,7 +276,6 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	if err := sendNamedKeys(pane, planKeys(pi.Choice)); err != nil {
 		return "", err
 	}
-	planDecided.Store(meta.Name, planDecision{ID: id, BeforePrompt: true})
 	markSessionWorking(meta.Name)
 	return decisionFeedback(pi.Choice, en), nil
 }

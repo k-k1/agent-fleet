@@ -211,23 +211,7 @@ var planRespondMu sync.Map // session name -> *sync.Mutex
 // the same presentation is refused, because the hook that retires the card runs later and until
 // then a second Enter or Escape would land on the composer or interrupt the work an approval
 // just started.
-var planDecided sync.Map // session name -> planDecision
-
-type planDecision struct {
-	ID string // status.PendingPlanID
-	// BeforePrompt marks a chat button's decision, which is only ever sent before the dialog's own
-	// permission prompt was recorded. Claude may not have drawn the dialog yet, and the keys then
-	// went into nothing; the buttons are gone from the chat, so the Console must stay able to answer.
-	BeforePrompt bool
-}
-
-// planAnswered reports whether the presentation already took its one decision. A BeforePrompt one
-// stops counting when the prompt arrives after it: the dialog is still waiting.
-func planAnswered(name, id, state string) bool {
-	v, _ := planDecided.Load(name)
-	d, ok := v.(planDecision)
-	return ok && d.ID == id && !(d.BeforePrompt && state == "permission")
-}
+var planDecided sync.Map // session name -> status.PendingPlanID
 
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that
 // the handler re-checks under planRespondLock. Unexported, so no request can set it.
@@ -329,7 +313,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	planID := status.PendingPlanID(sid)
-	if planID != "" && planAnswered(name, planID, st.State) {
+	if done, ok := planDecided.Load(name); ok && planID != "" && done == planID {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "this plan presentation was already answered")
 		return
 	}
@@ -357,7 +341,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
 		}
-		planDecided.Store(name, planDecision{ID: planID})
+		planDecided.Store(name, planID)
 		markSessionWorking(name)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "decision": "approve"})
 		return
@@ -369,7 +353,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}
-	planDecided.Store(name, planDecision{ID: planID})
+	planDecided.Store(name, planID)
 	resp := map[string]any{"responded": name, "decision": "reject"}
 	if req.Feedback != "" {
 		delivered := false

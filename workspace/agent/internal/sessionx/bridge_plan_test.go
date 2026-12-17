@@ -64,14 +64,10 @@ func TestPlanButtonDecidesOnlyItsOwnPlan(t *testing.T) {
 					capturedAt, _ := status.PendingPlanAt(sid)
 					// Handled in the Console, then the turn went on.
 					feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode"}`)
-					if calls[0] == "" {
-						time.Sleep(20 * time.Millisecond) // only the capture time tells them apart
-					}
 					current := raisePlan(t, sid, next, calls[1])
-					if calls[1] != "" { // the call id alone tells them apart
-						if err := os.Chtimes(filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md"), capturedAt, capturedAt); err != nil {
-							t.Fatal(err)
-						}
+					// The capture time must not be what tells the two apart.
+					if err := os.Chtimes(filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md"), capturedAt, capturedAt); err != nil {
+						t.Fatal(err)
 					}
 
 					for _, stale := range []string{id + "|" + old, id} {
@@ -136,70 +132,65 @@ func TestPlanButtonSurvivesChangesUnderAWaitingPlan(t *testing.T) {
 	}
 }
 
-// A click typed before claude drew the dialog went into nothing. When the dialog's own permission
-// prompt arrives after it, the Console can still answer the plan.
+// A click typed before claude drew the dialog went into nothing, and its buttons are gone from the
+// chat. The Console can still answer the plan.
 func TestPlanClickBeforeTheDialogLeavesTheConsoleAble(t *testing.T) {
-	m, sid := planFileEnv(t, "")
-	keys := fakeTmuxLogging(t)
-	tok := raisePlan(t, sid, "# Plan", "toolu_1")
-	clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
-	first := keys()
-	if code, _ := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 409 || keys() != first {
-		t.Fatalf("a second decision with no sign of the dialog: %d, keys %d -> %d", code, first, keys())
-	}
-	feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
-	if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || keys() == first {
-		t.Fatalf("the Console could not answer the open dialog: %d %s", code, body)
+	for _, prompt := range []bool{false, true} { // the dialog's own permission prompt recorded or not
+		m, sid := planFileEnv(t, "")
+		keys := fakeTmuxLogging(t)
+		tok := raisePlan(t, sid, "# Plan", "toolu_1")
+		clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
+		first := keys()
+		if prompt {
+			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+		}
+		if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || keys() == first {
+			t.Errorf("prompt=%v: the Console could not answer the open dialog: %d %s", prompt, code, body)
+		}
 	}
 }
 
-// The Console and the chat share one decision per presentation, also when the second one arrives
-// while the first is still typing its key.
-func TestPlanButtonAndConsoleDecideOnce(t *testing.T) {
-	const closed = "この確認はもう完了しています"
-	for _, first := range []string{"console", "chat"} {
-		t.Run(first+" first", func(t *testing.T) {
-			m, sid := planFileEnv(t, "")
-			dir := t.TempDir()
-			log, gate := filepath.Join(dir, "keys.log"), filepath.Join(dir, "gate")
-			// send-keys logs its key, then blocks until the gate file exists.
-			script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n" +
-				"  send-keys) echo \"$@\" >> " + log + "; while [ ! -e " + gate + " ]; do sleep 0.01; done ;;\nesac\n"
-			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-			keys := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "\n") }
-			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+// A chat click that arrives while the Console's decision is still typing its key waits for it and
+// then sends nothing.
+func TestPlanButtonWaitsForTheConsoleDecision(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	dir := t.TempDir()
+	log, gate := filepath.Join(dir, "keys.log"), filepath.Join(dir, "gate")
+	// send-keys logs its key, then blocks until the gate file exists.
+	script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n" +
+		"  send-keys) echo \"$@\" >> " + log + "; while [ ! -e " + gate + " ]; do sleep 0.01; done ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	keys := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "\n") }
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
 
-			answers := map[string]func() bool{ // true = the decision was taken
-				"console": func() bool {
-					code, _ := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil)
-					return code == 200
-				},
-				"chat": func() bool {
-					pi, _ := bridge.ParseCustomID("af|pl|approve|" + m.Name + "|" + tok)
-					out, err := answerInteraction(pi)
-					return err == nil && out != closed
-				},
-			}
-			second := map[string]string{"console": "chat", "chat": "console"}[first]
-			one, two := make(chan bool, 1), make(chan bool, 1)
-			go func() { one <- answers[first]() }()
-			for i := 0; keys() == 0; i++ {
-				if i > 500 {
-					t.Fatal("the first decision never typed its key")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			go func() { two <- answers[second]() }()
-			time.Sleep(200 * time.Millisecond) // long enough for an unserialised second key
-			if err := os.WriteFile(gate, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if a, b := <-one, <-two; !a || b || keys() != 1 {
-				t.Fatalf("%s taken=%v, %s taken=%v, %d keys sent", first, a, second, b, keys())
-			}
-		})
+	code := make(chan int, 1)
+	go func() {
+		c, _ := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil)
+		code <- c
+	}()
+	for i := 0; keys() == 0; i++ {
+		if i > 500 {
+			t.Fatal("the Console's decision never typed its key")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// With the first key still blocked, a click that did not wait types a second one.
+	out := make(chan string, 1)
+	go func() {
+		pi, _ := bridge.ParseCustomID("af|pl|approve|" + m.Name + "|" + tok)
+		s, _ := answerInteraction(pi)
+		out <- s
+	}()
+	for i := 0; i < 50 && keys() == 1; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, s := <-code, <-out; c != 200 || s != "この確認はもう完了しています" || keys() != 1 {
+		t.Fatalf("console %d, chat %q, %d keys sent", c, s, keys())
 	}
 }
