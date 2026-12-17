@@ -165,10 +165,6 @@ type Turn struct {
 	// turn would renumber every later one past the fold's watermark. AnchorID carries the
 	// message's own stable id: a cost-only ledger row is identified by it, not by position.
 	CostOnly bool `json:"-"`
-	// Conv and At are the id of the conversation a turn was read in and the instant (unix ms) it
-	// was created, for a usage fold that records by call id (opencode). Ledger-only, so json:"-".
-	Conv string `json:"-"`
-	At   int64  `json:"-"`
 	// Route and Billing are the per-call evidence of where this call ran and how it was
 	// charged (usagex.Route*/Billing*), read by the parser off the call's own record. Ledger-only
 	// (json:"-"). Empty = the transcript does not prove it; the usage fold must never fill the

@@ -666,42 +666,15 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		if k.Running && len(kid) > 0 {
 			kid[len(kid)-1].turn.Open = true
 		}
-		// The store says nothing about what runs, so for accounting an unfinished newest message
-		// may still be running: the daemon could be back with more of it. Only what was made from
-		// that message is held, which can be nothing.
-		if id := v2UnfinishedID(k.Msgs); usage && c.T.offline && id != "" {
-			for i := range kid {
-				kid[i].turn.Open = kid[i].turn.Open || kid[i].turn.AnchorID == id
-			}
-		}
 		all = append(all, kid...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].created < all[j].created })
 	out := make([]transcript.Turn, len(all))
 	for i, s := range all {
-		s.turn.Idx, s.turn.Conv, s.turn.At = i, c.Info.ID, s.created
+		s.turn.Idx = i
 		out[i] = s.turn
 	}
 	return out
-}
-
-// v2UnfinishedID is the turn id of the conversation's newest message when that is an answer or a
-// compaction with no end yet, else "". A run of answers is one turn, named by its first message.
-func v2UnfinishedID(msgs []v2Msg) string {
-	i := len(msgs) - 1
-	if i < 0 {
-		return ""
-	}
-	switch last := msgs[i]; {
-	case last.Type == "compaction" && last.Status == "running":
-		return last.ID
-	case last.Type == "assistant" && last.Time.Completed == 0 && last.Error == nil:
-		for i > 0 && msgs[i-1].Type == "assistant" {
-			i--
-		}
-		return msgs[i].ID
-	}
-	return ""
 }
 
 // v2Children lists the subagent sessions the conversation's subagent tool calls started.

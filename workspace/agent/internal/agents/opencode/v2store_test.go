@@ -7,12 +7,10 @@ package opencode
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -634,122 +632,6 @@ func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
 			turns, ok := src.Turns()
 			if ok != c.whole || len(turns) != 1 {
 				t.Fatalf("usage source = %d turns, ok=%v; want 1 turn, ok=%v", len(turns), ok, c.whole)
-			}
-		})
-	}
-}
-
-// A read that fails with the daemon answering leaves the conversation partial: it can be shown and
-// is not accounted. A subagent that is gone is not a failure.
-func TestV2FailedReadIsNotAccounted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	d, m, _, child := subagentConversation(t, nil)
-	var path string
-	var status int
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == path {
-			http.Error(w, "boom", status)
-			return
-		}
-		d.serve(w, r)
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	for _, tc := range []struct {
-		name, path string
-		status     int
-		accounted  bool
-	}{
-		{"whole", "", 0, true},
-		{"the conversation's messages fail", "/api/session/ses_a/message", http.StatusInternalServerError, false},
-		{"a subagent's record fails", "/api/session/" + child, http.StatusInternalServerError, false},
-		{"a subagent's messages fail", "/api/session/" + child + "/message", http.StatusInternalServerError, false},
-		{"a subagent is gone", "/api/session/" + child + "/message", http.StatusNotFound, true},
-		{"the running list fails", "/api/session/active", http.StatusInternalServerError, false},
-		{"the running list is not found", "/api/session/active", http.StatusNotFound, false},
-	} {
-		path, status = tc.path, tc.status
-		if _, ok := src.Turns(); ok != tc.accounted {
-			t.Errorf("%s: accounted = %v, want %v", tc.name, ok, tc.accounted)
-		}
-	}
-}
-
-// A subagent that goes away between two pages of its messages was not read whole.
-func TestV2SubagentGonePartWayIsNotAccounted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	msg := `{"id":"msg_%d","type":"user","text":"x","time":{"created":1791931541500}}`
-	var msgs []string
-	for i := range v2PageSize + 1 {
-		msgs = append(msgs, fmt.Sprintf(msg, i))
-	}
-	d, m, _, child := subagentConversation(t, msgs)
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/session/"+child+"/message" && r.URL.Query().Get("cursor") != "" {
-			http.Error(w, "gone", http.StatusNotFound)
-			return
-		}
-		d.serve(w, r)
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	if _, ok := src.Turns(); ok {
-		t.Error("a half-read subagent was accounted")
-	}
-}
-
-// The store says nothing about what runs: for accounting, what was made from a subagent's
-// unfinished newest message is taken to be running still, and nothing else. Every turn names its
-// conversation and when it was made.
-func TestV2StoreUnfinishedSubagentMessageIsOpen(t *testing.T) {
-	const prompt = `{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`
-	answer := func(id string, at int, completed, text string) string {
-		content := ""
-		if text != "" {
-			content = fmt.Sprintf(`{"type":"text","text":%q}`, text)
-		}
-		return fmt.Sprintf(`{"id":%q,"type":"assistant","agent":"general","model":{"id":"m","providerID":"p"},"time":{"created":%d%s},"content":[%s],"cost":2,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}`,
-			id, at, completed, content)
-	}
-	compaction := func(status string) string {
-		return fmt.Sprintf(`{"id":"msg_k","type":"compaction","status":%q,"model":{"id":"m","providerID":"p"},"time":{"created":1791931541650},"cost":2}`, status)
-	}
-	const done = `,"completed":1791931541700`
-	unbilled := `{"id":"msg_c3","type":"assistant","agent":"general","time":{"created":1791931541800},"content":[]}`
-	for name, tc := range map[string]struct {
-		msgs []string
-		open []string
-	}{
-		"unfinished answer":       {[]string{prompt, answer("msg_c2", 1791931541600, "", "partial")}, []string{"msg_c2"}},
-		"finished answer":         {[]string{prompt, answer("msg_c2", 1791931541600, done, "whole")}, nil},
-		"unfinished run":          {[]string{prompt, answer("msg_c2", 1791931541600, done, "one"), answer("msg_c3", 1791931541800, "", "two")}, []string{"msg_c2"}},
-		"running compaction":      {[]string{prompt, compaction("running")}, []string{"msg_k"}},
-		"finished compaction":     {[]string{prompt, compaction("completed")}, nil},
-		"unshown answer after it": {[]string{prompt, compaction("completed"), unbilled}, nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			_, m, parent, child := subagentConversation(t, tc.msgs)
-			storeSubagentConversation(t, parent, child, tc.msgs)
-			useTarget(t, deadDaemon(t))
-			src, _ := (agentImpl{}).UsageSource(m)
-			turns, ok := src.Turns()
-			if !ok {
-				t.Fatal("the store's conversation was not accounted")
-			}
-			var open []string
-			sub := 0
-			for _, tn := range turns {
-				if tn.Conv != "ses_a" || tn.At <= 0 {
-					t.Fatalf("turn without its conversation or instant: %+v", tn)
-				}
-				if tn.Sidechain {
-					sub++
-				}
-				if tn.Open {
-					open = append(open, tn.AnchorID)
-				}
-			}
-			if sub < 2 || !slices.Equal(open, tc.open) {
-				t.Fatalf("open = %v, want %v (%d subagent turns)", open, tc.open, sub)
 			}
 		})
 	}

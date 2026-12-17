@@ -29,7 +29,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -76,16 +75,9 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
-	// Calls, Floors and Pending are kept for a watermark folded by call id (foldsByID, a kind that
-	// is agents.InterleavedSubagentRecorder). Calls holds the hash of every recorded call's id,
-	// bareCall appended when no input figures went with it; Groups is then only the Idx
-	// high-water mark. LastAt is when the newest recorded call was created (unix ms), and Floors
-	// holds, per conversation folded, LastAt as it was when that one was first met. Pending is the
-	// batch being written, as usageAgentMark.Pending.
-	Calls   []string         `json:"calls,omitempty"`
-	LastAt  int64            `json:"lastAt,omitempty"`
-	Floors  map[string]int64 `json:"floors,omitempty"`
-	Pending []usagex.Record  `json:"pending,omitempty"`
+	// Apart is the conversation's own position when its subagents' calls are recorded separately
+	// (foldApart). The fields above then hold the position over the whole reading.
+	Apart *usageFoldMark `json:"apart,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -334,12 +326,9 @@ type usageTurnRow struct {
 	// connMixed: the calls agree on route and billing and differ only in their connection (one
 	// proven, one not, or two keys). The route is still proven, so only the connection is dropped.
 	connMixed bool
-	// at are the positions of the turns the row is made of, cost-only ones included.
-	at []int
-	// tokensOnly marks a row that adds to a turn another row already counts; ctx is then the
-	// input size it is priced at (lateJoin).
-	tokensOnly bool
-	ctx        int
+	// perCall marks a row that is one subagent call: what it grows by later is not another call.
+	// tokensOnly marks a row of such growth.
+	perCall, tokensOnly bool
 	// segs are the row's contributions in order, adjacent ones with the same evidence merged. A
 	// mixed row keeps them (settleRoute) only when every contribution proves its billing, which
 	// is what makes the boundary between two of them provable; usageRecordsOf then writes one
@@ -570,7 +559,6 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 	for i, t := range turns {
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
-				cur.at = append(cur.at, i)
 				cur.covered = cur.covered || covered[i]
 				cur.uncovered = cur.uncovered || !covered[i]
 				cur.CostUSD += t.CostUSD
@@ -585,7 +573,6 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			p.CostUSD += t.CostUSD
 			p.noteRoute(t.Route, t.Billing, t.Connection)
 			p.pushCall(t, false)
-			p.at = append(p.at, i)
 			if t.TS != "" {
 				p.TS = t.TS
 			}
@@ -614,7 +601,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			cur = usageTurnRow{Trigger: trigger, Sidechain: sidechain}
 			inGroup = true
 			if p := &pending[side(sidechain)]; p.CostUSD > 0 {
-				cur.CostUSD, cur.at = p.CostUSD, p.at
+				cur.CostUSD = p.CostUSD
 				cur.absorbRoute(*p)
 				for _, sg := range p.segs {
 					cur.pushSeg(sg)
@@ -622,7 +609,6 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 				*p = usageTurnRow{}
 			}
 		}
-		cur.at = append(cur.at, i)
 		cur.covered = cur.covered || covered[i]
 		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
@@ -704,7 +690,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	// it is parsed again next pass instead of being recorded as seen.
 	stamp, load := foldUsageSource(m)
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty, marked := 0, false, false, false
+	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {
 		turns, ok := load()
 		if !ok && recordsKeyedCosts(m.Kind) {
@@ -717,13 +703,12 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
-		before := st.Sessions[m.Name]
+		reconciled := st.Sessions[m.Name].KeyedReconciled
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
-		// A mark that moved with nothing to append (a renumbering, another conversation) still has
-		// to be saved.
-		marked = !reflect.DeepEqual(before, st.Sessions[m.Name])
+		// A renumbering with nothing to append still has to be saved.
+		renumbered = st.Sessions[m.Name].KeyedReconciled != reconciled
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -732,7 +717,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty || marked
+	dirty := n > 0 || subDirty || renumbered
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -944,6 +929,11 @@ func foldRetiredAgent(m session.Meta, mark usageAgentMark, src sessionx.Subagent
 
 // foldAgentTurns is the per-turn difference of an agent whose mark still holds its event ids.
 func foldAgentTurns(m session.Meta, mark usageAgentMark, src sessionx.SubagentSource, turns []transcript.Turn) (usageAgentMark, []usagex.Record) {
+	return foldAgentRows(m, mark, src, foldTurnRows(turns, true))
+}
+
+// foldAgentRows writes what each row has over what the mark holds for it.
+func foldAgentRows(m session.Meta, mark usageAgentMark, src sessionx.SubagentSource, rows []usageTurnRow) (usageAgentMark, []usagex.Record) {
 	next := usageAgentMark{Seq: mark.Seq, Turns: slices.Clone(mark.Turns), Stamp: src.Stamp}
 	at := map[string]int{} // event id hash -> index in next.Turns
 	for i, t := range next.Turns {
@@ -953,7 +943,7 @@ func foldAgentTurns(m session.Meta, mark usageAgentMark, src sessionx.SubagentSo
 	}
 	agent := usageAgentID(src.ID)
 	var out []usagex.Record
-	for _, r := range foldTurnRows(turns, true) {
+	for _, r := range rows {
 		if r.Orphan {
 			continue
 		}
@@ -975,6 +965,8 @@ func foldAgentTurns(m session.Meta, mark usageAgentMark, src sessionx.SubagentSo
 		delta.Tokens.CacheRead -= was.CacheRead
 		delta.Tokens.CacheCreate -= was.CacheCreate
 		delta.CostUSD -= was.CostUSD
+		// A call that had nothing yet wrote no row, so its first one still counts it.
+		delta.tokensOnly = r.perCall && (was.In != 0 || was.Out != 0 || was.CacheRead != 0 || was.CacheCreate != 0 || was.CostUSD != 0)
 		if delta.Tokens != (usagex.Tokens{}) || delta.CostUSD != 0 {
 			next.Seq++
 			delta.Idx = next.Seq
@@ -1041,17 +1033,20 @@ func recordsKeyedCosts(kind string) bool {
 
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
 // can be verified without a real transcript. The returned int is the number of rows
-// appended to the ledger; st can be modified although it is 0.
+// appended to the ledger; 0 means the caller need not rewrite the watermark.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
+	if mark := st.Sessions[m.Name]; foldsApart(m.Kind, mark) {
+		return foldApart(m, st, mark, turns, includeTrailing)
+	}
+	return foldByPosition(m, st, turns, includeTrailing)
+}
+
+// foldByPosition records the turns past the watermark's position.
+func foldByPosition(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
-	keyed, byID := recordsKeyedCosts(m.Kind), recordsByID(m.Kind) && foldsByID(mark)
-	if byID {
-		turns = withCallIDs(turns)
-	}
-	// By id, a keyed row's calls are recorded like any other, and inferring from its key would
-	// cover a late call that sorts ahead of it.
-	if keyed && !byID {
+	keyed := recordsKeyedCosts(m.Kind)
+	if keyed {
 		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
@@ -1067,9 +1062,6 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		case len(mark.OrphanKeys) == 0:
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
-	}
-	if byID {
-		return foldByIDUsage(m, st, mark, turns, rows, includeTrailing)
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
@@ -1199,9 +1191,8 @@ func usageRecordOf(m session.Meta, r usageTurnRow, agent string) usagex.Record {
 		OK:       true,
 		Measured: MeasuredForKind(m.Kind),
 	}
-	if r.tokensOnly {
-		rec.TokensOnly, rec.Ctx = true, r.ctx
-	} else if agent == "" && !r.Orphan {
+	rec.TokensOnly = r.tokensOnly
+	if agent == "" && !r.Orphan {
 		// The row's input is one call's snapshot (replace, not sum; see foldTurnRows), so it
 		// is that call's input size. A subagent row is a delta against what was written before,
 		// which is not a size, so it stays unknown (priced at the base tier).
