@@ -377,6 +377,29 @@ describe("a note with its own run recipe", () => {
     queuesFail = false;
   });
 
+  it("flags nothing while the category's own settings are in doubt, and judges again once read", async () => {
+    const { queueScope } = await import("./queueSettingsCache.ts");
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).not.toBeNull();
+    // An approval whose answer was lost: the row on screen may predate a route it wrote.
+    await act(async () => useQueueSettingsCache.getState().markUnsure(queueScope(), "c1"));
+    expect(misfit()).toBeNull();
+    memoQueues = [{ categoryId: "c1", agentKind: "claude", route: "bedrock-deployment", enabled: true }];
+    const ticket = useQueueSettingsCache.getState().begin();
+    const { readMemoQueues } = await import("./queues.ts");
+    await act(async () => useQueueSettingsCache.getState().publish(queueScope(), ticket, readMemoQueues({ tenantEnabled: true, queues: memoQueues })!));
+    await settle();
+    expect(misfit()).toBeNull();
+    const back = useQueueSettingsCache.getState().begin();
+    await act(async () => useQueueSettingsCache.getState().publish(queueScope(), back, readMemoQueues({ tenantEnabled: true, queues: [{ categoryId: "c1", agentKind: "claude", enabled: true }] })!));
+    expect(misfit()).not.toBeNull();
+  });
+
   it("flags an empty model when the note names another agent, which takes none of the category's", async () => {
     restricted = true;
     saveDefaultRoute("bedrock-deployment");
