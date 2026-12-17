@@ -34,14 +34,11 @@ import (
 // and from the watch state, because it must hold when the last link is gone and while the watch
 // state cannot be read.
 
-// prCloseID is what the newest read of one Bitbucket PR showed.
+// prCloseID is the record of one Bitbucket PR.
 type prCloseID struct {
 	State string `json:"state"` // branchpr.PR.State: "open", "merged" or "closed"
 	// Version is the once key's version of a close: the PR's last update as first read.
 	Version string `json:"version,omitempty"`
-	// ObservedAt is when the read that showed State was sent: the first one of a close, the newest
-	// one of an open PR (on disk the first). A read older than it that shows another state is late.
-	ObservedAt time.Time `json:"observed_at"`
 }
 
 var prCloseIDs = fstore.JSON[prCloseID](paths.AgentStateDir, "pr-close-id", ".json")
@@ -56,7 +53,14 @@ var prCloses struct {
 
 type prCloseKnown struct {
 	prCloseID
-	saved bool // false when an open PR's record could not be written; memory is right, not the file
+	// at is when the read that showed State was sent: the first one of a close, the newest one of
+	// an open PR. A read older than it that shows another state is late. It is not on disk: every
+	// read of this process is newer than one of an earlier process, whatever the wall clock did.
+	at time.Time
+	// saved is false when an open PR's record could not be written; memory is right, not the file.
+	saved bool
+	// unshared is a closed PR with no record, kept for the order of its reads alone.
+	unshared bool
 }
 
 // prCloseIDKeep is how long a record is kept after it last moved, as long as the marker of the
@@ -122,30 +126,44 @@ func savePRCloseLocked(k string, id prCloseID) error {
 
 // latePRRead reports whether pr is older than known and shows another state.
 func latePRRead(known prCloseKnown, pr *branchpr.PR) bool {
-	return known.State != pr.State && prReadAt(pr).Before(known.ObservedAt)
+	return known.State != pr.State && prReadAt(pr).Before(known.at)
 }
 
-// notePROpen ends the identity of a Bitbucket PR's last close, and begins its record, once the PR
-// is read open, so that its next close is news. Asked on every read of an open PR, not only on a
-// change of a link's state: the link that saw the close may be gone. A record that could not be
-// written is tried again on the next read; until then memory holds it.
-func notePROpen(subject watch.SubjectID, pr *branchpr.PR) {
-	if !strings.HasPrefix(string(subject), "bitbucket:") || pr == nil || pr.State != "open" {
-		return
+// notePRRead takes a read of a PR into its record, and reports whether the read came too late to say
+// anything: it is then not to be told, fed to the engine or recorded on a link. Every teller asks
+// it first, on every read and not only on a change of a link's state: the link that saw the close
+// may be gone.
+//
+// An open read begins the record and ends the identity of the last close, so that the next one is
+// news. A record that could not be written is tried again on the next read; until then memory holds
+// it. A closed read only moves a record in settlePRClose.
+func notePRRead(subject watch.SubjectID, pr *branchpr.PR) (late bool) {
+	closed := hasPRCloseID(subject, pr)
+	if !closed && (!strings.HasPrefix(string(subject), "bitbucket:") || pr == nil || pr.State != "open") {
+		return false
 	}
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
 	k := prCloseIDKey(subject)
-	known, ok, _ := loadPRCloseLocked(k) // one that cannot be read is replaced
+	known, ok, err := loadPRCloseLocked(k)
 	if ok && latePRRead(known, pr) {
-		return
+		return true
 	}
-	id := prCloseID{State: "open", ObservedAt: prReadAt(pr)}
-	if ok && known.State == "open" && id.ObservedAt.Before(known.ObservedAt) {
-		id.ObservedAt = known.ObservedAt
+	at := prReadAt(pr)
+	if closed {
+		if err == nil && (!ok || (known.unshared && known.State != pr.State)) {
+			keepPRCloseLocked(k, prCloseKnown{prCloseID: prCloseID{State: pr.State}, at: at, unshared: true})
+		}
+		return false
 	}
-	saved := (ok && known.State == "open" && known.saved) || savePRCloseLocked(k, id) == nil
-	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, saved: saved})
+	wasOpen := ok && known.State == "open"
+	if wasOpen && at.Before(known.at) {
+		at = known.at
+	}
+	id := prCloseID{State: "open"}
+	saved := (wasOpen && known.saved) || savePRCloseLocked(k, id) == nil // also over one that cannot be read
+	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, at: at, saved: saved})
+	return false
 }
 
 // settlePRClose is the version the close of pr goes under: the one on its record, else the one pr
@@ -164,24 +182,29 @@ func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
 	switch {
 	case err != nil:
 		return "", err
-	case !ok:
-		return pr.ClosedAt, nil
-	case latePRRead(known, pr):
+	case ok && latePRRead(known, pr):
 		return "", errPRReadLate
+	case !ok || known.unshared:
+		return pr.ClosedAt, nil
 	case known.State == pr.State:
 		return known.Version, nil
 	}
-	id := prCloseID{State: pr.State, Version: pr.ClosedAt, ObservedAt: prReadAt(pr)}
+	id := prCloseID{State: pr.State, Version: pr.ClosedAt}
 	if err := savePRCloseLocked(k, id); err != nil {
 		return "", err
 	}
-	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, saved: true})
+	keepPRCloseLocked(k, prCloseKnown{prCloseID: id, at: prReadAt(pr), saved: true})
 	return id.Version, nil
 }
 
-// prCloseReadLate reports whether pr is a closed read that came too late to say anything.
-func prCloseReadLate(subject watch.SubjectID, pr *branchpr.PR) bool {
-	known, ok := prCloseRecord(subject, pr)
+// prReadIsLate is notePRRead's answer for a read already taken in, after other reads were too.
+func prReadIsLate(subject watch.SubjectID, pr *branchpr.PR) bool {
+	if !strings.HasPrefix(string(subject), "bitbucket:") || pr == nil {
+		return false
+	}
+	prCloses.mu.Lock()
+	defer prCloses.mu.Unlock()
+	known, ok, _ := loadPRCloseLocked(prCloseIDKey(subject))
 	return ok && latePRRead(known, pr)
 }
 
@@ -193,18 +216,10 @@ func canTellPRCloseNow(subject watch.SubjectID, pr *branchpr.PR) bool {
 	if !hasPRCloseID(subject, pr) {
 		return true
 	}
-	known, ok := prCloseRecord(subject, pr)
-	return ok && !latePRRead(known, pr)
-}
-
-func prCloseRecord(subject watch.SubjectID, pr *branchpr.PR) (prCloseKnown, bool) {
-	if !hasPRCloseID(subject, pr) {
-		return prCloseKnown{}, false
-	}
 	prCloses.mu.Lock()
 	defer prCloses.mu.Unlock()
 	known, ok, err := loadPRCloseLocked(prCloseIDKey(subject))
-	return known, ok && err == nil
+	return err == nil && ok && !known.unshared && !latePRRead(known, pr)
 }
 
 // prunePRCloseIDsLocked removes what is past prCloseIDKeep, at most once an hour. An open PR still
@@ -215,6 +230,11 @@ func prunePRCloseIDsLocked(now time.Time) {
 		return
 	}
 	prCloses.pruned = now
+	for k, known := range prCloses.known {
+		if known.unshared && now.Sub(known.at) >= prReadsKeep {
+			delete(prCloses.known, k) // no read older than it is still under way
+		}
+	}
 	entries, err := os.ReadDir(prCloseIDs.Dir())
 	if err != nil {
 		return

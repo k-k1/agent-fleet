@@ -164,9 +164,12 @@ func prReadBehind(e *watch.Engine, subject watch.SubjectID, at time.Time) bool {
 // built outside the cache) is fed unordered and moves nothing.
 //
 // An open PR ends the shared identity of its last close before the engine sees it: a next close fed
-// between the two would be pinned under the old version.
+// between the two would be pinned under the old version. A read that came late (notePRRead) is no
+// observation.
 func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, now time.Time) {
-	notePROpen(subject, pr)
+	if notePRRead(subject, pr) {
+		return
+	}
 	e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 		var at time.Time
 		if pr != nil {

@@ -518,10 +518,10 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir
-		// Before any row is judged: one poll can hold an open and an older closed read of a PR.
+		// Before any row is judged: one poll can hold two reads of a PR that show different states.
 		if s.PR != nil {
 			if provider, key, ok := prLinkKey(s.PR); ok {
-				notePROpen(prSubject(provider, key), s.PR)
+				notePRRead(prSubject(provider, key), s.PR)
 			}
 		}
 	}
@@ -561,7 +561,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// this poll would be baselined as history on the next. The hold still goes to the notices,
 		// or its subscription would be retired.
 		subject := prSubject(provider, key)
-		behind := prCloseReadLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
+		behind := prReadIsLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
 		if held && !takes && cur.State != state {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
 				!toldNow[subject] {

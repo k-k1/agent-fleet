@@ -926,8 +926,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 	for _, w := range watched {
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)
-		notePROpen(prSubject(w.provider, w.linkKey), w.pr)
-		if prCloseReadLate(prSubject(w.provider, w.linkKey), w.pr) {
+		if notePRRead(prSubject(w.provider, w.linkKey), w.pr) {
 			continue
 		}
 		for _, h := range w.holders {
