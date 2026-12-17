@@ -68,9 +68,10 @@ func (s *Server) setup() error {
 //
 //   - Public keys only, for the Agent's own user only.
 //   - Session channels and SFTP.
-//   - Client-side TCP and Unix socket forwarding together: OpenSSH cannot grant the second
-//     without the first (measured on 10.0p2 and 10.6p2), and VS Code's socket mode needs it.
-//     Claude Code Desktop and Codex Desktop did not.
+//   - No forwarding of any kind: the first release covers ssh, sftp, Claude Code Desktop and
+//     Codex Desktop, which were measured to work without it. VS Code's socket mode needs Unix
+//     socket forwarding, and OpenSSH cannot grant that without TCP forwarding (measured on
+//     10.0p2 and 10.6p2), so it waits for the second release.
 //   - No agent forwarding, X11, tunnels, user environment or gateway ports.
 func (s *Server) configText(username string) string {
 	lines := []string{
@@ -86,8 +87,8 @@ func (s *Server) configText(username string) string {
 		"KbdInteractiveAuthentication no",
 		"PermitRootLogin no",
 		"PermitUserEnvironment no",
-		"AllowTcpForwarding local",
-		"AllowStreamLocalForwarding local",
+		"AllowTcpForwarding no",
+		"AllowStreamLocalForwarding no",
 		"AllowAgentForwarding no",
 		"X11Forwarding no",
 		"PermitTunnel no",

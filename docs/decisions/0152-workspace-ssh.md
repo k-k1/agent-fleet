@@ -120,3 +120,18 @@ The same reference host and Windows client, with all forwarding refused, and Cod
 It opened `session` channels only, with `exec`; no SFTP. Unlike the other clients it also asked for remote forwarding, where the host listens and the connection leads back to the device: `streamlocal-forward@openssh.com` on a socket under `/tmp/codex-daemon-1000/`, and `tcpip-forward` on a loopback port. The settings refuse both (checked separately with the OpenSSH client), and the edit and test still succeeded. What Codex uses them for was not determined, so which features are lost without them is open.
 
 A `codex` process it started on the host was detached from sshd (parent PID 1), as with Claude Code Desktop. After a full restart of the app it reconnected and read the edited file, and that process was still running. Across both starts it held one connection at a time, with one session each.
+
+## Addendum (2026-12-17) — release in two stages, with our own helper
+
+The client device runs a dedicated helper as `ProxyCommand`, built in this project, as the proposed preview describes. A public SSH port on the Control Plane, which would need no helper, was set aside: it needs a second ingress beside HTTPS, and its port is often blocked on corporate networks.
+
+The clients are released in two stages, split by what the measured runs needed.
+
+| Stage | Clients | SSH settings | Helper distribution |
+|---|---|---|---|
+| 1 | OpenSSH `ssh` and `sftp`, Claude Code Desktop, Codex Desktop | all forwarding refused | handed out |
+| 2 | VS Code Remote - SSH | client-side forwarding, or an endpoint that filters channel types | possibly a VS Code extension that carries the helper and writes the OpenSSH alias |
+
+This replaces the initial acceptance group in "Client support scope": VS Code moves to stage 2, and whether to accept TCP forwarding for its Unix socket mode is decided then. Stage 1 therefore offers no `ssh -L`.
+
+Not yet shown: the desktop runs above reached the reference host through a port forward, not through a `ProxyCommand`. Claude Code Desktop and Codex Desktop through the helper is the first thing stage 1 has to establish.

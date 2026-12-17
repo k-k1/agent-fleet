@@ -242,7 +242,7 @@ func TestConfigTextIsTheMeasuredMinimum(t *testing.T) {
 	}
 	for _, want := range []string{
 		"AllowUsers dev", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
-		"AllowTcpForwarding local", "AllowStreamLocalForwarding local",
+		"AllowTcpForwarding no", "AllowStreamLocalForwarding no",
 		"AllowAgentForwarding no", "X11Forwarding no", "PermitTunnel no", "GatewayPorts no",
 		"PermitUserEnvironment no", "HostKey /state/" + hostKeyName,
 		"AuthorizedKeysFile /state/" + keysName, "Subsystem sftp /usr/lib/openssh/sftp-server",

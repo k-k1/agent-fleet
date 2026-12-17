@@ -1,6 +1,8 @@
 package sshx
 
 import (
+	"bytes"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +10,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +115,12 @@ func newRealRig(t *testing.T) *realRig {
 
 func (r *realRig) ssh(t *testing.T, tool string, hostCheck string, key string, opts []string, args ...string) (string, error) {
 	t.Helper()
+	out, err := r.command(t, tool, hostCheck, key, opts, args...).CombinedOutput()
+	return string(out), err
+}
+
+func (r *realRig) command(t *testing.T, tool string, hostCheck string, key string, opts []string, args ...string) *exec.Cmd {
+	t.Helper()
 	me, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +138,7 @@ func (r *realRig) ssh(t *testing.T, tool string, hostCheck string, key string, o
 		cmd = exec.Command("ssh", append(append(append(common, opts...), me.Username+"@af-test"), args...)...)
 	}
 	cmd.Env = append(os.Environ(), bridgeEnv+"=ws"+strings.TrimPrefix(r.ts.URL, "http"))
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return cmd
 }
 
 func TestRealSSHDExecAndEnvironment(t *testing.T) {
@@ -189,11 +198,84 @@ func TestRealSSHDRefusesAnUnknownKey(t *testing.T) {
 	}
 }
 
-func TestRealSSHDForwardingMatchesTheMeasuredPolicy(t *testing.T) {
+func TestRealSSHDRefusesRemoteForwarding(t *testing.T) {
 	r := newRealRig(t)
-	// Local forwarding is allowed (VS Code needs it); remote forwarding and agent forwarding are not.
 	out, err := r.ssh(t, "ssh", "accept-new", r.key, []string{"-o", "ExitOnForwardFailure=yes", "-R", "0:127.0.0.1:1"}, "true")
 	if err == nil || !strings.Contains(strings.ToLower(out), "forward") {
 		t.Fatalf("remote forwarding was not refused by sshd (err=%v):\n%s", err, out)
 	}
+}
+
+// refuseLocalForward opens a connection through `ssh -L` and returns ssh's output. The target
+// is really listening, so the only reason for it to see nothing is that sshd refused.
+func refuseLocalForward(t *testing.T, network, target string) {
+	t.Helper()
+	r := newRealRig(t)
+	remoteNet := network
+	if network == "unix" {
+		target = filepath.Join(r.dir, target)
+	}
+	backend, err := net.Listen(remoteNet, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	var reached atomic.Bool
+	go func() {
+		if c, err := backend.Accept(); err == nil {
+			reached.Store(true)
+			_ = c.Close()
+		}
+	}()
+	if network == "tcp" {
+		target = backend.Addr().String()
+	}
+	local := filepath.Join(r.dir, "local.sock")
+	cmd := r.command(t, "ssh", "accept-new", r.key, []string{"-N", "-L", local + ":" + target})
+	var out lockedBuffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	eventually(t, "ssh to open the local end of the forward", func() bool {
+		c, err := net.Dial("unix", local)
+		if err == nil {
+			t.Cleanup(func() { _ = c.Close() })
+		}
+		return err == nil
+	})
+	eventually(t, "sshd to refuse the channel", func() bool {
+		// A refused TCP channel reads "administratively prohibited", a refused socket channel only
+		// "connect failed"; both are "open failed".
+		return strings.Contains(out.String(), "open failed")
+	})
+	if reached.Load() {
+		t.Fatal("the forwarded connection reached its target")
+	}
+}
+
+func TestRealSSHDRefusesLocalTCPForwarding(t *testing.T) {
+	refuseLocalForward(t, "tcp", "127.0.0.1:0")
+}
+
+func TestRealSSHDRefusesLocalSocketForwarding(t *testing.T) {
+	refuseLocalForward(t, "unix", "backend.sock")
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
