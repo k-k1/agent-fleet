@@ -50,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -570,6 +571,48 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 // readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
+	return usageOfConv(c, err, m)
+}
+
+// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
+// When the daemon answers but serves none of the conversation — its record or its first messages
+// fail — it is read from the store, under the slot's recorded id only: a conversation the daemon
+// found by directory can be another session's.
+//
+// Nothing else is taken from the store, so that the two are never compared or mixed. Where the
+// daemon served a part (later pages, or all but a subagent), that part stands: the store can hold
+// less of it, and turns recorded so far can have been numbered without that subagent, which the
+// fold, going by position, would answer by appending the ones it moves a second time. For the same
+// reason the daemon is not asked twice.
+func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
+	c, err := t.conversation(m)
+	turns, ok := usageOfConv(c, err, m)
+	id := sids.Read(session.UUID(m.Dir, m.Name))
+	// A record that is not found sends the daemon to the newest conversation in the directory, which
+	// may be another slot's, just opened: nothing of this one was served then either. An offline
+	// reading is the store's own, whole or failed.
+	other := id != "" && c.Info != nil && c.Info.ID != id
+	none := !c.T.offline && (err != nil || c.Info == nil || c.Unread || other) && len(c.Msgs) == 0
+	var serr error
+	if none && id != "" {
+		var st v2Conv
+		st, serr = storeConversation(id)
+		if serr == nil && !st.Partial {
+			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 {
+				return stored, true
+			}
+		}
+	}
+	// A daemon that just has no conversation for a slot with no recorded id is not a failure.
+	if !ok || c.Unread || c.KidUnread || (none && id != "") {
+		log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (daemon: %v, store: %v)",
+			m.Name, err, serr)
+	}
+	return turns, ok
+}
+
+// usageOfConv is the ledger's reading of what conversation returned.
+func usageOfConv(c v2Conv, err error, m session.Meta) ([]transcript.Turn, bool) {
 	if err != nil || c.Info == nil {
 		return nil, err == nil
 	}

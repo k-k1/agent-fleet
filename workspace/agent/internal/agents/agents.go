@@ -559,6 +559,15 @@ type UsageSourcer interface {
 	UsageSource(m session.Meta) (UsageSource, bool)
 }
 
+// UsageSettler is an optional Agent capability: the usage fold's reading for a settle, the last one
+// taken of a session that is being deleted or shelved. No later pass is sure to follow it, so
+// SettleUsage asks another source the kind has before it answers with a reading that lacks
+// something. It must not add turns ahead of ones an ordinary pass can have recorded without
+// them. ok is as in UsageSource.Turns.
+type UsageSettler interface {
+	SettleUsage(m session.Meta) (turns []transcript.Turn, ok bool)
+}
+
 // UsageMissMemo is an optional Agent capability for the usage fold ONLY: it may remember that a
 // session had neither a transcript nor subagent transcripts, so a pass over a session that
 // never talked costs no directory sweep. The fold is accounting with a watermark that catches up,

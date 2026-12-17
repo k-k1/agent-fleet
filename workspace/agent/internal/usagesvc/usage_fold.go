@@ -683,6 +683,9 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	// The stamp is taken before the parse: a write that lands during it changes the stamp, so
 	// it is parsed again next pass instead of being recorded as seen.
 	stamp, load := foldUsageSource(m)
+	if includeTrailing {
+		load = sessionx.UsageSettleSourceOf(m, load)
+	}
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
 	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {

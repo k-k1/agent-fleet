@@ -61,6 +61,10 @@ type v2Conv struct {
 	// Partial: a read of the store failed, so messages or content may be missing. It can be
 	// shown; it must not be accounted.
 	Partial bool
+	// Unread and KidUnread: the daemon answered a read of the conversation's own messages, or of a
+	// subagent's record or messages, with an error. Only a settle looks at them (settleUsageV2): it
+	// reads the store for the first and logs the second.
+	Unread, KidUnread bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -72,6 +76,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		return c, err
 	}
 	c.Partial = t.offline && err != nil
+	c.Unread = !t.offline && err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
 	// Not from the cache, which can predate the child. The store says nothing about what runs, and
@@ -91,11 +96,13 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
 		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
 		c.Partial = c.Partial || (t.offline && err != nil)
+		c.KidUnread = c.KidUnread || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		if err != nil && len(cm) == 0 {
 			continue
 		}
@@ -127,6 +134,15 @@ func (t apiTarget) conversation(m session.Meta) (v2Conv, error) {
 	}
 	c, _ := off.readConv(info)
 	return c, nil
+}
+
+// storeConversation is conversation id read from the store, never another one.
+func storeConversation(id string) (v2Conv, error) {
+	info, err := storeSessionByID(id)
+	if err != nil {
+		return v2Conv{}, err
+	}
+	return apiTarget{offline: true}.readConv(info)
 }
 
 // openV2Store opens the database the v2 opencode of this workspace writes.

@@ -435,3 +435,12 @@ func UsageSourceOf(m session.Meta) (stamp string, turns func() ([]transcript.Tur
 	}
 	return "", func() ([]transcript.Turn, bool) { return UsageTurns(m), true }
 }
+
+// UsageSettleSourceOf is the loader for a settle: the kind's own last reading
+// (agents.UsageSettler), else turns, the loader of an ordinary pass.
+func UsageSettleSourceOf(m session.Meta, turns func() ([]transcript.Turn, bool)) func() ([]transcript.Turn, bool) {
+	if us, ok := AgentOf(m.Kind).(agents.UsageSettler); ok {
+		return func() ([]transcript.Turn, bool) { return us.SettleUsage(m) }
+	}
+	return turns
+}

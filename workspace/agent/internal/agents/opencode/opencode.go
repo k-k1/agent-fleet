@@ -113,6 +113,11 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	}}, true
 }
 
+// SettleUsage implements agents.UsageSettler (settleUsageV2).
+func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
+	return settleUsageV2(v2TargetFor(m), m)
+}
+
 // PendingModal hands the wait-for-a-human state that existed just before folding up over
 // to the carry-forward (docs/log/75 P5).
 //

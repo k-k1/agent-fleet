@@ -33,6 +33,7 @@ func TestKindPolicyCapabilityHolders(t *testing.T) {
 		{"TranscriptBusyReporter", func(a agents.Agent) bool { _, ok := a.(agents.TranscriptBusyReporter); return ok }, []string{session.KindClaude}},
 		{"LiveContextReader", func(a agents.Agent) bool { _, ok := a.(agents.LiveContextReader); return ok }, []string{session.KindKiro, session.KindMuse}},
 		{"KeyedCostRecorder", func(a agents.Agent) bool { _, ok := a.(agents.KeyedCostRecorder); return ok }, []string{session.KindOpencode}},
+		{"UsageSettler", func(a agents.Agent) bool { _, ok := a.(agents.UsageSettler); return ok }, []string{session.KindOpencode}},
 		{"PlaceholderDialectWriter", func(a agents.Agent) bool { _, ok := a.(agents.PlaceholderDialectWriter); return ok },
 			[]string{session.KindClaude, session.KindCopilot, session.KindCursor, session.KindOpencode}},
 	}
