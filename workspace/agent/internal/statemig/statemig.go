@@ -92,8 +92,8 @@ var Entries = []string{
 	// What the PR feedback watch told about each PR (sessionx pr_feedback.go). Introduced
 	// directly under AgentStateDir.
 	"pr-feedback",
-	// The once-key version of each Bitbucket merge or close told (sessionx
-	// session_pr_close_id.go). Introduced directly under AgentStateDir.
+	// What the newest read of each Bitbucket PR showed, and the version its close is told under
+	// (sessionx session_pr_close_id.go). Introduced directly under AgentStateDir.
 	"pr-close-id",
 	// The watch engine's subscriptions and per-subject cursors (sessionx watch_engine.go, ADR
 	// 0133). Introduced directly under AgentStateDir.
