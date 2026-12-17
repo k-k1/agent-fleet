@@ -120,3 +120,53 @@ func TestMemoQueuePutBeforeTheApprovalCommits(t *testing.T) {
 		t.Fatalf("saved %+v", q)
 	}
 }
+
+// The list leaves out a tidy destination whose settings are gone, and the row still names it: the
+// form opened from that list is not an old one.
+func TestMemoQueuePutRevisionWithARemovedTidyDestination(t *testing.T) {
+	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+		dest, cat := e.category("repo-a", "later"), e.category("repo-a", "issues")
+		e.queue(dest)
+		if r := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "x", "spendCapUsd": 0.1, "tidy": true,
+			"tidyDestinations": []string{dest}}); r.Code != http.StatusOK {
+			t.Fatalf("put: %d %s", r.Code, r.Body.String())
+		}
+		if r := e.do("a", "DELETE", "/api/memo-queues/"+dest, nil); r.Code != http.StatusNoContent {
+			t.Fatalf("delete: %d", r.Code)
+		}
+		list := decode[memoQueuesWire](t, e.do("a", "GET", "/api/memo-queues", nil)).Queues
+		if q, _ := e.queueOf(cat); len(list) != 1 || len(list[0].TidyDestinations) != 0 || len(q.TidyDestinations) != 1 {
+			t.Fatalf("list %+v, row %+v", list, q)
+		}
+		if r := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "y", "spendCapUsd": 0.1, "tidy": true,
+			"tidyDestinations": list[0].TidyDestinations, "revision": list[0].Revision}); r.Code != http.StatusOK {
+			t.Fatalf("save from the list: %d %s", r.Code, r.Body.String())
+		}
+	})
+}
+
+// Asking the Agent about the model leaves the transaction, and the settings may change meanwhile:
+// the transaction that runs after the answer compares the revision again.
+func TestMemoQueuePutRevisionMovesDuringTheModelCheck(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		c := e.useModelCheck("")
+		id := e.queueWith("app", "impl", nil)
+		old := e.queueRevision("a", id)
+		other := 0
+		c.mu.Lock()
+		c.onAsk = func() {
+			other = e.do("a", "PUT", "/api/memo-queues/"+id, map[string]any{"instruction": "from another tab", "revision": old}).Code
+		}
+		c.mu.Unlock()
+		rec := e.do("a", "PUT", "/api/memo-queues/"+id, map[string]any{"instruction": "late", "agentKind": "codex", "model": "gpt-9", "revision": old})
+		if other != http.StatusOK {
+			t.Fatalf("the other tab's save: %d", other)
+		}
+		if rec.Code != http.StatusConflict || deliveryErrCode(t, rec) != errCodeMemoQueueSettingsStale {
+			t.Fatalf("save after the model check: %d %s", rec.Code, rec.Body.String())
+		}
+		if q := e.queueRow(id); q.Instruction != "from another tab" || q.AgentKind != "claude" {
+			t.Fatalf("saved %+v", q)
+		}
+	})
+}

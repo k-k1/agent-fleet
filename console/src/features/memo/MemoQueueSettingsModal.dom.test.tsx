@@ -415,6 +415,32 @@ describe("MemoQueueSettingsModal refused save of an old form", () => {
     expect(useQueueSettingsCache.getState().queues[0].revision).toBe("r3");
   });
 
+  it("locks the approval and the removal of a refused form too", async () => {
+    repoAnswer = {
+      categoryId: "cat1",
+      commit: "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff",
+      found: true,
+      entry: true,
+      approvalTag: "t1",
+      errors: [],
+      warnings: [],
+      diffs: [{ key: "batch", field: "batch", line: 4, current: 1, file: 2, raise: false }],
+    };
+    await read("r1", 60);
+    await open();
+    await act(async () => document.querySelector<HTMLButtonElement>(".memo-reposet-head button:not(.ui-field-info)")!.click());
+    await flush();
+    const locked = () =>
+      [
+        document.querySelector<HTMLButtonElement>(".memo-reposet-card .ui-btn-primary")!,
+        document.querySelector<HTMLInputElement>(".memo-reposet-card input[type=checkbox]")!,
+        [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("memo.q_remove"))!,
+      ].map((el) => el.disabled);
+    expect(locked()).toEqual([false, false, false]);
+    await submit(); // nothing edited: the approval is not merely held by unsaved edits
+    expect(locked()).toEqual([true, true, true]);
+  });
+
   it("pins the revision of the row the form was opened on", async () => {
     await read("r1", 60);
     await open();
