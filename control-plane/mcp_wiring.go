@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
@@ -165,6 +166,9 @@ func (d cpDeps) RoutePolicyErr(ctx context.Context, mv store.MembershipView, rt 
 
 func (d cpDeps) HiddenKinds(ctx context.Context, tenantID string) (map[string]bool, error) {
 	v, err := routepolicysrv.TenantPolicy(ctx, d.m.store, tenantID)
+	if routepolicysrv.Unsettled(err) {
+		return nil, fmt.Errorf("%w: %w", mcpsrv.ErrPolicyUnsettled, err)
+	}
 	if err != nil {
 		return nil, err
 	}

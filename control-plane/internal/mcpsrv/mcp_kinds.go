@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -221,19 +222,36 @@ func spaced(s string) string {
 	return s + " "
 }
 
+// ErrPolicyUnsettled: the credential policy cannot be answered because a newer Control Plane is
+// taking over (the REST's 503), so the same call succeeds shortly.
+var ErrPolicyUnsettled = errors.New("the credential policy is being replaced by a newer Control Plane")
+
+// errKindsUnsettled is list_models' and create_session's refusal while ErrPolicyUnsettled holds.
+// It answers hidden, shown and unknown kinds alike, so it tells none of them apart (D10a).
+var errKindsUnsettled = errors.New("the Control Plane is being updated, so which agent kinds are available cannot be confirmed now; try again shortly")
+
+// kindRefusal is the refusal of a kind that is not among shown.
+func kindRefusal(unsettled bool, prefix string, shown []string) error {
+	if unsettled {
+		return errKindsUnsettled
+	}
+	return fmt.Errorf("%s %s", prefix, listKinds(shown, "or"))
+}
+
 // hiddenKinds is what the caller's tenant policy hides altogether. It fails closed: when the
 // membership or the policy cannot be read, every kind that runs a model is hidden, so the texts
 // name none and list_models and create_session refuse every model kind until it can be read
-// (D10a: a hidden item stays absent even while the policy is unknown).
-func (a API) hiddenKinds(ctx context.Context, tenantID string, ok bool) hiddenKinds {
+// (D10a: a hidden item stays absent even while the policy is unknown). unsettled says the read
+// failed with ErrPolicyUnsettled, so those refusals ask for a retry.
+func (a API) hiddenKinds(ctx context.Context, tenantID string, ok bool) (hidden hiddenKinds, unsettled bool) {
 	if !ok {
-		return allModelKinds()
+		return allModelKinds(), false
 	}
 	h, err := a.cp.HiddenKinds(ctx, tenantID)
 	if err != nil {
-		return allModelKinds()
+		return allModelKinds(), errors.Is(err, ErrPolicyUnsettled)
 	}
-	return h
+	return h, false
 }
 
 // tenantOf is the tenant behind the caller's membership, read once per tool list; false when it

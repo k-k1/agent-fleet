@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -102,6 +103,45 @@ func SyncCeiling(ctx context.Context, st store.Store) error {
 	}
 	log.Printf("route policy: the operator ceiling changed, recorded at revision %d", after.Revision)
 	return nil
+}
+
+// ceilingHoldWait bounds a held read. A var for tests.
+var ceilingHoldWait = 30 * time.Second
+
+// ceilingHold is closed by HoldCeiling's release; nil while nothing is held.
+var ceilingHold atomic.Pointer[chan struct{}]
+
+// HoldCeiling keeps TenantPolicy from recording this process's ceiling until release is called.
+// main holds it from LoadCeiling until it has recorded the ceiling itself, right before serving:
+// a start that fails after a background loop's policy read recorded it would leave the older
+// Control Plane answering 503 with no newer one to take over. Meanwhile a read that finds another
+// ceiling stored waits, for at most ceilingHoldWait, so that a caller on the start-up path itself
+// gets a retryable error rather than a deadlock.
+func HoldCeiling() (release func()) {
+	ch := make(chan struct{})
+	ceilingHold.Store(&ch)
+	return sync.OnceFunc(func() {
+		ceilingHold.CompareAndSwap(&ch, nil)
+		close(ch)
+	})
+}
+
+// awaitCeilingHold returns nil once nothing is held, errCeilingUnsettled when the wait ends first:
+// RouteRefusal lets any other error through where this CP's own ceiling restricts nothing.
+func awaitCeilingHold(ctx context.Context) error {
+	ch := ceilingHold.Load()
+	if ch == nil {
+		return nil
+	}
+	t := time.NewTimer(ceilingHoldWait)
+	defer t.Stop()
+	select {
+	case <-*ch:
+		return nil
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return errCeilingUnsettled
 }
 
 func currentCeiling() ceilingState {
@@ -200,9 +240,13 @@ func layerOf(row store.RoutePolicyRow) (policyLayerWire, error) {
 // retries and lands on the newer task.
 var errCeilingUnsettled = errors.New("route policy: the recorded operator ceiling belongs to a newer Control Plane (a rollover is in progress), try again shortly")
 
+// Unsettled reports whether a failed TenantPolicy read is the retryable rollover case, which the
+// REST answers as 503, rather than a policy that could not be read.
+func Unsettled(err error) bool { return errors.Is(err, errCeilingUnsettled) }
+
 // policyErr is the API answer for a failed policy read: the unsettled ceiling is retryable.
 func policyErr(err error) *APIError {
-	if errors.Is(err, errCeilingUnsettled) {
+	if Unsettled(err) {
 		return &APIError{Status: http.StatusServiceUnavailable, Code: CodePolicyUnconfirmed, Message: "the credential policy is being replaced by a newer Control Plane; try again shortly"}
 	}
 	return internalErr(err)
@@ -230,6 +274,9 @@ func TenantPolicy(ctx context.Context, st store.Store, tenantID string) (tenantP
 		}
 		if attempt == 3 {
 			return tenantPolicyWire{}, errCeilingUnsettled
+		}
+		if err := awaitCeilingHold(ctx); err != nil {
+			return tenantPolicyWire{}, err
 		}
 		if err := SyncCeiling(ctx, st); err != nil {
 			if errors.Is(err, ErrCeilingSuperseded) {

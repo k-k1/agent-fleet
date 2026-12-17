@@ -120,7 +120,8 @@ type CP interface {
 	// judged.
 	RoutePolicyErr(ctx context.Context, mv store.MembershipView, rt runtime.Runtime, kind, route string) error
 	// HiddenKinds is the set of harnesses the tenant's credential policy forbids altogether
-	// (ADR 0138 D10a), which the tool texts leave out (#4241). An error means it cannot be read.
+	// (ADR 0138 D10a), which the tool texts leave out (#4241). An error means it cannot be read;
+	// one wrapping ErrPolicyUnsettled that it can be shortly.
 	HiddenKinds(ctx context.Context, tenantID string) (map[string]bool, error)
 	// AllowedRoutes is, per harness, the routes the tenant's effective policy allows (the tenant
 	// view's owners[].allowed), for create_session's route text (#4323).

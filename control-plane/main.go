@@ -210,6 +210,9 @@ func main() {
 	if err := routepolicysrv.LoadCeiling(); err != nil {
 		log.Fatalf("route policy: %v", err)
 	}
+	// Recorded only once this process is about to serve (bindThenRecord below): a background
+	// loop's policy read must not record it earlier.
+	releaseCeiling := routepolicysrv.HoldCeiling()
 	// GITHUB_OAUTH_CLIENT_ID is deliberately NOT injected into the workspace any more
 	// (docs/log/71 §71.5). The GitHub device flow moved into the CP, where the app can be
 	// read per tenant from the database; container env is fixed at container start and
@@ -285,13 +288,6 @@ func main() {
 		log.Fatalf("db migrate: %v", err)
 	}
 	reconcileSSMSignIns(ctx, st)
-	// The ceiling read above is recorded under a revision of its own, so a change of it reaches
-	// every member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops.
-	if err := routepolicysrv.SyncCeiling(ctx, st); errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
-		log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")
-	} else if err != nil {
-		log.Fatalf("route policy: %v", err)
-	}
 	mgr.store = st
 	mgr.push = pushsrv.New(st)
 	mgr.initGitDataGuard()
@@ -783,11 +779,11 @@ func main() {
 	served := newPreviewHostAPI(cfg).dispatch(gzipMiddleware(etagJSON(writegate.FrameHeaders(handler))))
 	// The workspace-only listener (ADR 0106 decision 8). Unset = no second port, today's
 	// behaviour.
-	if addr := strings.TrimSpace(os.Getenv("AF_CP_INTERNAL_LISTEN")); addr != "" {
-		if workspaceListenerOnEveryInterface(rtProfile, addr) {
-			log.Printf("WARNING: AF_CP_INTERNAL_LISTEN=%s binds every interface of this docker host, so the workspace listener is reachable from the LAN as well as from workspaces — bind the docker0 gateway address instead (09 §9.3)", addr)
+	wsAddr := strings.TrimSpace(os.Getenv("AF_CP_INTERNAL_LISTEN"))
+	if wsAddr != "" {
+		if workspaceListenerOnEveryInterface(rtProfile, wsAddr) {
+			log.Printf("WARNING: AF_CP_INTERNAL_LISTEN=%s binds every interface of this docker host, so the workspace listener is reachable from the LAN as well as from workspaces — bind the docker0 gateway address instead (09 §9.3)", wsAddr)
 		}
-		serveWorkspaceListener(addr, mux, cfg.mgr)
 	} else if mgr.internalBaseURL != "" {
 		log.Printf("WARNING: AF_CP_INTERNAL_URL is set without AF_CP_INTERNAL_LISTEN — workspaces are sent to an address this CP does not serve")
 	}
@@ -809,10 +805,52 @@ func main() {
 		}
 		os.Exit(code)
 	}()
+	// The ceiling is recorded under a revision of its own, so a change of it reaches every
+	// member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops.
+	ln, wsLn, err := bindThenRecord(cfg.addr, wsAddr, func() error {
+		err := routepolicysrv.SyncCeiling(ctx, st)
+		if errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
+			log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		log.Fatalf("control-plane: %v", err)
+	}
+	releaseCeiling()
+	if wsLn != nil {
+		serveWorkspaceListener(wsLn, mux, cfg.mgr)
+	}
 	srv := &http.Server{Addr: cfg.addr, Handler: mainListenerHandler(served, mgr), ReadHeaderTimeout: 10 * time.Second}
-	if err := srv.ListenAndServe(); err != nil {
+	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// bindThenRecord binds the listeners (wsAddr "" = no workspace listener) and then runs record,
+// which stores this process's operator ceiling. From that write on an older Control Plane still
+// serving a different ceiling answers every policy read 503 (#4711), so everything that can stop
+// this start, the binds included, has to come before it: a process that exits after it leaves
+// nobody answering. Connections wait in the backlog until the caller serves.
+func bindThenRecord(addr, wsAddr string, record func() error) (ln, wsLn net.Listener, err error) {
+	if ln, err = net.Listen("tcp", addr); err != nil {
+		return nil, nil, err
+	}
+	if wsAddr != "" {
+		if wsLn, err = net.Listen("tcp", wsAddr); err != nil {
+			ln.Close()
+			return nil, nil, fmt.Errorf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %w", wsAddr, err)
+		}
+	}
+	if err = record(); err != nil {
+		ln.Close()
+		if wsLn != nil {
+			wsLn.Close()
+		}
+		return nil, nil, fmt.Errorf("route policy: %w", err)
+	}
+	return ln, wsLn, nil
 }
 
 // superAdminEmailList returns SUPER_ADMIN_EMAILS as a slice (the manager keeps the

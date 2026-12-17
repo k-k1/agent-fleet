@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicy"
@@ -762,5 +763,75 @@ func TestCeilingOlderControlPlaneAnswersRetryableToAgents(t *testing.T) {
 	}
 	if env := PolicyEnv(ctx, st, tn.ID); len(env) != 1 || !strings.Contains(env[0], "unknown") {
 		t.Errorf("older CP policy env = %v, want the unknown marker", env)
+	}
+}
+
+// While the ceiling is held (a Control Plane still starting), a policy read that finds another
+// ceiling stored records nothing: it waits, and answers once the hold is released. When the wait
+// runs out, or the caller gives up, the answer is the retryable one, also for an explicit route.
+func TestCeilingHeldIsNotRecordedByAPolicyRead(t *testing.T) {
+	st, _, tn := routePolicyFixture(t, "")
+	ctx := context.Background()
+	actAs(t, "classes=provided", 100) // the old task, serving
+	if err := SyncCeiling(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := st.GetRoutePolicy(ctx, store.RoutePolicyCeiling, "")
+
+	actAs(t, "", 200) // the new task, starting
+	release := HoldCeiling()
+	t.Cleanup(release)
+	old := ceilingHoldWait
+	t.Cleanup(func() { ceilingHoldWait = old })
+	ceilingHoldWait = time.Millisecond
+	if _, err := TenantPolicy(ctx, st, tn.ID); !Unsettled(err) {
+		t.Fatalf("held read = %v, want the retryable error", err)
+	}
+	ceilingHoldWait = time.Minute
+	gone, cancel := context.WithCancel(ctx)
+	time.AfterFunc(10*time.Millisecond, cancel)
+	if e := RouteRefusal(gone, st, tn.ID, "openai-api"); e == nil || e.Status != http.StatusServiceUnavailable {
+		t.Errorf("held explicit route, caller gone: %+v, want 503", e)
+	}
+	if after, _ := st.GetRoutePolicy(ctx, store.RoutePolicyCeiling, ""); after != row {
+		t.Fatalf("a held read recorded the ceiling: %+v -> %+v", row, after)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := TenantPolicy(ctx, st, tn.ID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the read did not wait for the release: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := SyncCeiling(ctx, st); err != nil { // main's own record is not held
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("released read: %v", err)
+	}
+	if after, _ := st.GetRoutePolicy(ctx, store.RoutePolicyCeiling, ""); after.Rule != "{}" || after.Revision <= row.Revision {
+		t.Errorf("the new ceiling was not recorded: %+v", after)
+	}
+}
+
+// A starting Control Plane whose ceiling equals the stored one answers without waiting.
+func TestCeilingHeldEqualDoesNotWait(t *testing.T) {
+	st, _, tn := routePolicyFixture(t, "")
+	ctx := context.Background()
+	actAs(t, "classes=provided", 100)
+	if err := SyncCeiling(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	actAs(t, "classes=provided", 200)
+	t.Cleanup(HoldCeiling())
+	short, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := TenantPolicy(short, st, tn.ID); err != nil {
+		t.Fatal(err)
 	}
 }

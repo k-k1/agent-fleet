@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -91,7 +92,7 @@ func TestToolTextsLeaveOutHiddenKinds(t *testing.T) {
 	// Another tenant, hiding nothing: the texts are exactly the unhidden ones.
 	plain := hidingCP{memCP: base, byTenant: nil}
 	got := New(plain).toolsFor(context.Background(), &prin)
-	want := memberToolsHiding(nil, allAllowed)
+	want := memberToolsHiding(nil, false, allAllowed)
 	for _, name := range []string{"list_models", "create_session"} {
 		if toolTexts(t, got, name) != toolTexts(t, want, name) {
 			t.Errorf("%s changed for a tenant that hides nothing", name)
@@ -111,7 +112,7 @@ func TestToolTextsWithEveryKindHidden(t *testing.T) {
 	if s := listModelsKindNotes(all); s != "" {
 		t.Errorf("list_models notes %q", s)
 	}
-	for _, tl := range memberToolsHiding(all, allAllowed) {
+	for _, tl := range memberToolsHiding(all, false, allAllowed) {
 		if strings.Contains(tl.desc, ";  ") || strings.Contains(tl.desc, "  If") || strings.Contains(tl.desc, "`kind`.  ") {
 			t.Errorf("%s: malformed description %q", tl.name, tl.desc)
 		}
@@ -324,5 +325,40 @@ func TestAgentUsageLeavesOutHiddenKinds(t *testing.T) {
 				t.Errorf("%s: %s shown but not answered", name, k)
 			}
 		}
+	}
+}
+
+// While a newer Control Plane is taking over, list_models and create_session ask for a retry
+// instead of listing the kinds left (none): the same words for a hidden, a shown and an unknown
+// kind. tools/list still names no model kind, a shell is still created, and any other unreadable
+// policy keeps its answer.
+func TestKindRefusalAsksForARetryWhileThePolicyIsUnsettled(t *testing.T) {
+	base := newMemCP(t, memStore(t), "running")
+	prin := mcpPrincipal{identityID: base.prin.identityID, membershipID: base.prin.membershipID, scope: "write"}
+	var paths []string
+	cp := hidingCP{memCP: base, err: fmt.Errorf("%w: rollover", ErrPolicyUnsettled), paths: &paths}
+	for _, tool := range []string{"list_models", "create_session"} {
+		for _, kind := range []string{"", "claude", "codex", "bogus"} {
+			_, err := runTool(t, cp, &prin, tool, map[string]any{"kind": kind})
+			if err == nil || err.Error() != errKindsUnsettled.Error() || !strings.Contains(err.Error(), "try again shortly") {
+				t.Errorf("%s(kind=%q) = %v, want the retry message", tool, kind, err)
+			}
+		}
+		_, err := runTool(t, hidingCP{memCP: base, err: errors.New("database is locked")}, &prin, tool, map[string]any{"kind": "codex"})
+		if err == nil || !strings.Contains(err.Error(), "kind must be") {
+			t.Errorf("%s with an unreadable policy = %v, want the kind refusal", tool, err)
+		}
+	}
+	if len(paths) != 0 {
+		t.Errorf("a refused call reached the Agent: %v", paths)
+	}
+	text := serializedToolList(t, New(cp), &prin)
+	for _, k := range agentroutes.ModelKinds() {
+		if namesKind(text, k) || namesKind(errKindsUnsettled.Error(), k) {
+			t.Errorf("%s is named while the policy is unsettled", k)
+		}
+	}
+	if _, err := runTool(t, cp, &prin, "create_session", map[string]any{"kind": "shell"}); errors.Is(err, errKindsUnsettled) {
+		t.Errorf("create_session(kind=shell) = %v, want it judged as before", err)
 	}
 }
