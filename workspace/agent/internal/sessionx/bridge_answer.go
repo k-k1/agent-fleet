@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -93,8 +94,7 @@ func answerInteraction(pi bridge.ParsedInteraction) (string, error) {
 	case "p":
 		return answerClaudePermission(meta, pi.Token, en), nil
 	case "pl":
-		return answerClaudeDecision(meta, "plan", planKeys(pi.Choice),
-			decisionFeedback(pi.Choice, en), en)
+		return answerClaudePlan(meta, pi, en)
 	}
 	return "", nil
 }
@@ -236,34 +236,47 @@ func buildInteractionAnswers(picks map[int]int, n int) []agents.InteractionAnswe
 	return out
 }
 
-// answerClaudeDecision drives a claude allow/deny or approve/reject modal. It guards
-// on the live state (permission / plan) so a stale button click — after the prompt
-// was already handled — can't inject stray navigation keys into a live composer.
-func answerClaudeDecision(meta session.Meta, wantState string, keys []string, feedback string, en bool) (string, error) {
-	out, _, sent, err := sendClaudeDecision(meta, wantState, keys, feedback, en)
-	if sent {
-		markSessionWorking(meta.Name)
+// planButtonToken names the pending plan in a chat button's id: the payload file's mtime, which
+// only a new ExitPlanMode moves (as permissionToken). Not planPresentation, whose plan file path a
+// background subagent's own plan file can change while this plan still waits; its button would
+// then be refused.
+func planButtonToken(sid string) string {
+	at, ok := status.PendingPlanAt(sid)
+	if !ok {
+		return ""
 	}
-	return out, err
+	return strconv.FormatInt(at.UnixNano(), 36)
 }
 
-// sendClaudeDecision is answerClaudeDecision without the optimistic working mark. sent reports
-// whether the keys went out (a nil error with sent=false is a prompt already gone, which must
-// not be recorded as answered), and rev is the status record it checked before sending.
-func sendClaudeDecision(meta session.Meta, wantState string, keys []string, feedback string, en bool) (out, rev string, sent bool, err error) {
+// answerClaudePlan drives claude's plan approval dialog for one button click. The click decides
+// only the presentation its button was posted for (pi.Token): a button stays in the chat after
+// its plan was handled elsewhere, and by then the session can be waiting on another plan.
+//
+// It holds the same lock and keeps the same planDecided record as HandleSessionPlanRespond, so a
+// presentation gets one decision whichever side takes it first.
+func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
+	defer planRespondLock(meta.Name)()
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
-	if st.State != wantState {
-		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), "", false, nil
+	current := planPresentation(sid)
+	done, _ := planDecided.Load(meta.Name)
+	if st.State != "plan" || current == "" || done == current {
+		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
+	}
+	if pi.Token != planButtonToken(sid) {
+		return Fb(en, "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください",
+			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
 	pane, err := claudePane(meta.Name)
 	if err != nil {
-		return "", "", false, err
+		return "", err
 	}
-	if err := sendNamedKeys(pane, keys); err != nil {
-		return "", "", false, err
+	if err := sendNamedKeys(pane, planKeys(pi.Choice)); err != nil {
+		return "", err
 	}
-	return feedback, st.Rev, true, nil
+	planDecided.Store(meta.Name, current)
+	markSessionWorking(meta.Name)
+	return decisionFeedback(pi.Choice, en), nil
 }
 
 // buildClaudeSingleSelectKeys reproduces console questionKeys.ts buildClaudeSeq for

@@ -30,8 +30,8 @@ var errNoOperatorApprovalTarget = errors.New("no operator thread to request appr
 // the decision into each button's custom_id (af|op|approve|<id> / af|op|reject|<id>).
 func approvalRow(id string, en bool) []any {
 	return decisionRow(
-		"op", id, "approve", label(en, "承認", "Approve"), buttonSuccess,
-		"reject", label(en, "却下", "Reject"), buttonDanger)
+		customID("op", "approve", id), label(en, "承認", "Approve"), buttonSuccess,
+		customID("op", "reject", id), label(en, "却下", "Reject"), buttonDanger)
 }
 
 // PostOperatorApproval posts an approve/reject prompt for a destructive operator action

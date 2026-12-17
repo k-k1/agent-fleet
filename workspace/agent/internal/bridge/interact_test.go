@@ -36,7 +36,14 @@ func TestParseCustomIDRoundTrip(t *testing.T) {
 	if pi, ok = ParseCustomID("af|p|allow|sxyz"); !ok || pi.Token != "" || pi.Session != "sxyz" {
 		t.Fatalf("legacy p parse=%+v ok=%v", pi, ok)
 	}
-	for _, bad := range []string{"af|p|allow|s|", "af|p|allow|s|t|x", "af|pl|approve|s|t"} {
+	// plan token: the same two forms
+	if pi, ok = ParseCustomID(customID("pl", "approve", "sxyz", "1abc")); !ok || pi.Kind != "pl" || pi.Token != "1abc" || pi.Session != "sxyz" {
+		t.Fatalf("pl token parse=%+v ok=%v", pi, ok)
+	}
+	if pi, ok = ParseCustomID("af|pl|approve|sxyz"); !ok || pi.Token != "" || pi.Session != "sxyz" {
+		t.Fatalf("legacy pl parse=%+v ok=%v", pi, ok)
+	}
+	for _, bad := range []string{"af|p|allow|s|", "af|p|allow|s|t|x", "af|pl|approve|s|", "af|pl|approve|s|t|x"} {
 		if _, ok := ParseCustomID(bad); ok {
 			t.Errorf("ParseCustomID(%q) accepted, want reject", bad)
 		}
@@ -110,10 +117,14 @@ func TestButtonMessagesPermissionAndPlan(t *testing.T) {
 	if got := legacy.Text("en"); !strings.Contains(got, "Console terminal") {
 		t.Fatalf("missing terminal guidance: %q", got)
 	}
-	plan := d.buttonMessages(Message{Kind: "plan-approval", SessionName: "sp"})
+	plan := d.buttonMessages(Message{Kind: "plan-approval", SessionName: "sp", PlanToken: "tok1"})
 	pc := buttonCustomIDs(t, plan[0])
-	if len(pc) != 2 || pc[0] != customID("pl", "approve", "sp") || pc[1] != customID("pl", "reject", "sp") {
+	if len(pc) != 2 || pc[0] != "af|pl|approve|sp|tok1" || pc[1] != "af|pl|reject|sp|tok1" {
 		t.Fatalf("plan custom_ids=%v", pc)
+	}
+	// Queued before tokens existed: the notification goes out without buttons.
+	if got := d.buttonMessages(Message{Kind: "plan-approval", SessionName: "sp"}); got != nil {
+		t.Errorf("a plan without a token got buttons: %v", got)
 	}
 	// answer-ready has no buttons.
 	if got := d.buttonMessages(Message{Kind: "answer-ready", SessionName: "sp"}); got != nil {

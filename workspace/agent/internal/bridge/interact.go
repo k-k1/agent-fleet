@@ -37,12 +37,14 @@ const (
 //
 //	af|q|<sid>|<qi>|<oi>|<fp>   AskUserQuestion option (qi/oi = question/option index)
 //	af|p|<allow|deny>|<sid>|<tok>  legacy tool-permission button
-//	af|pl|<approve|reject>|<sid>  plan approval decision
+//	af|pl|<approve|reject>|<sid>|<tok>  plan approval decision
 //	af|op|<approve|reject>|<id>   operator destructive-action approval (P3, approval.go)
 //
 // The fingerprint (fp) on question buttons is a short digest of the questions
 // payload; the answer path rejects a click whose fp no longer matches the current
-// pending question (the form changed / was already answered).
+// pending question (the form changed / was already answered). The token (tok) on plan
+// buttons does the same for one presentation of a plan: without it a button left in the
+// chat decides whichever plan is waiting when it is clicked.
 const customIDPrefix = "af"
 
 // qkQuestion is the slice of claude's tool_input.questions we render (labels +
@@ -85,22 +87,26 @@ func (d *discordProvider) buttonMessages(m Message) []outMsg {
 	en := d.creds.Lang == "en"
 	switch m.Kind {
 	case "plan-approval":
+		if m.PlanToken == "" {
+			return nil // a click could not be tied to this plan, so it would be refused
+		}
 		return []outMsg{{components: decisionRow(
-			"pl", m.SessionName, "approve", label(en, "承認", "Approve"), buttonSuccess,
-			"reject", label(en, "却下", "Reject"), buttonDanger)}}
+			customID("pl", "approve", m.SessionName, m.PlanToken), label(en, "承認", "Approve"), buttonSuccess,
+			customID("pl", "reject", m.SessionName, m.PlanToken), label(en, "却下", "Reject"), buttonDanger)}}
 	case "question":
 		return questionMessages(m.SessionName, m.Questions, en)
 	}
 	return nil
 }
 
-// decisionRow builds an action row of approval buttons for a plan or operator action.
-func decisionRow(kind, sid, a, aLabel string, aStyle int, b, bLabel string, bStyle int) []any {
+// decisionRow builds an action row of approval buttons for a plan or operator action from
+// each button's custom_id, label and style.
+func decisionRow(aID, aLabel string, aStyle int, bID, bLabel string, bStyle int) []any {
 	return []any{map[string]any{
 		"type": compActionRow,
 		"components": []any{
-			button(customID(kind, a, sid), aLabel, aStyle),
-			button(customID(kind, b, sid), bLabel, bStyle),
+			button(aID, aLabel, aStyle),
+			button(bID, bLabel, bStyle),
 		},
 	}}
 }
@@ -180,7 +186,7 @@ type ParsedInteraction struct {
 	Session  string
 	QI, OI   int    // question/option index (Kind == "q")
 	Fp       string // questions fingerprint (Kind == "q")
-	Token    string // permission token (Kind == "p"); "" for an id posted before tokens existed
+	Token    string // permission / plan token (Kind == "p" / "pl"); "" for an id posted before tokens existed
 	Choice   string // "allow"/"deny" (p), "approve"/"reject" (pl / op)
 	Approval string // operator approval id (Kind == "op")
 }
@@ -203,13 +209,13 @@ func ParseCustomID(s string) (ParsedInteraction, bool) {
 			return ParsedInteraction{}, false
 		}
 		return ParsedInteraction{Kind: "q", Session: parts[2], QI: qi, OI: oi, Fp: parts[5]}, true
-	case "p":
-		// af|p|<choice>|<sid>[|<tok>]: the 4-field form predates the token and parses with
+	case "p", "pl":
+		// af|<p|pl>|<choice>|<sid>[|<tok>]: the 4-field form predates the token and parses with
 		// Token "" so the answer path can refuse it with a reply instead of dropping it.
 		if len(parts) != 4 && len(parts) != 5 {
 			return ParsedInteraction{}, false
 		}
-		pi := ParsedInteraction{Kind: "p", Session: parts[3], Choice: parts[2]}
+		pi := ParsedInteraction{Kind: parts[1], Session: parts[3], Choice: parts[2]}
 		if len(parts) == 5 {
 			if parts[4] == "" {
 				return ParsedInteraction{}, false
@@ -217,11 +223,6 @@ func ParseCustomID(s string) (ParsedInteraction, bool) {
 			pi.Token = parts[4]
 		}
 		return pi, true
-	case "pl":
-		if len(parts) != 4 {
-			return ParsedInteraction{}, false
-		}
-		return ParsedInteraction{Kind: parts[1], Session: parts[3], Choice: parts[2]}, true
 	case "op":
 		// af|op|<approve|reject>|<id> — an operator destructive-action approval (P3).
 		// There is no session; the id keys the bridge-approvals handshake record.

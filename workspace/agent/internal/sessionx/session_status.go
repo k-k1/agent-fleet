@@ -431,6 +431,11 @@ func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedA
 				ev.Payload["questions"] = q
 			}
 		}
+		// The plan's buttons carry which presentation they were posted for. The hook writes the
+		// payload before it calls this, so the token describes the plan being announced.
+		if kind == "plan-approval" {
+			ev.PlanToken = planButtonToken(sid)
+		}
 		// answer-ready is a terminal event that fires exactly once per turn-end.
 		// notice.Put fires for every call, so a spurious second idle hook (heal wipe
 		// → status.Remove → another Stop arriving before UserPromptSubmit) would
