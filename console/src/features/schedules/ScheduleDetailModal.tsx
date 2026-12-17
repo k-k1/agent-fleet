@@ -162,7 +162,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   // Named even while the schedule's own kind keeps it listed: every run is refused until the reset.
   // Not where no fire reads the agent: an assistant or wake schedule, and a reuse pinned to a
   // session it never recreates with no route named, which sends to whatever that session runs.
-  const sendsOnly = s.session_mode === "reuse" && !!s.reuse_target && s.missing_target_policy === "fail" && !s.route;
+  const sendsOnly = s.session_mode === "reuse" && !!s.reuse_target && s.missing_target_policy === "fail" && !routeKey;
   const usesAgent = s.session_mode !== "assistant" && s.session_mode !== "wake" && !sendsOnly;
   const goneUsedUp = usesAgent ? usedUpKinds(catalog.kinds).filter((u) => AGENT_KINDS.includes(u.kind)) : [];
 

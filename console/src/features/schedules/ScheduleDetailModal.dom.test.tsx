@@ -624,7 +624,6 @@ describe("ScheduleDetailModal under the credential policy", () => {
       [{ session_mode: "assistant" }, false],
       [{ session_mode: "wake" }, false],
       [{ ...pinned, missing_target_policy: "fail" }, false],
-      [{ ...pinned, missing_target_policy: "fail", route: "bedrock-deployment" }, true],
       [{ ...pinned, missing_target_policy: "recreate" }, true],
       [pinned, true],
       [{ session_mode: "reuse", missing_target_policy: "fail" }, true],
@@ -636,6 +635,17 @@ describe("ScheduleDetailModal under the credential policy", () => {
       expect(agentOptions()).toEqual(["agy"]);
       expect(hint() !== null, JSON.stringify(extra)).toBe(says);
     }
+    // A named route is judged at every fire, so the line stays until the editor drops it.
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude", { ...pinned, missing_target_policy: "fail", route: "bedrock-deployment" });
+    expect(hint()).toContain("Claude Code");
+    const sel = document.querySelector<HTMLSelectElement>("#sched-route")!;
+    await act(async () => {
+      sel.value = "";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(hint()).toBeNull();
   });
 
   it("offers the allowed routes and the default route, and patches the one chosen", async () => {
