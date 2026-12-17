@@ -1681,6 +1681,17 @@ func promptBlocker(name string) string {
 		return agents.StateAuth
 	}
 	sid := session.UUID(meta.Dir, name)
+	blocked := recordedBlocker(sid)
+	// Before refusing: the state outlives a dialog that was closed with Escape.
+	if status.ModalState(blocked) {
+		settleDismissedDialog(meta, sid)
+		blocked = recordedBlocker(sid)
+	}
+	return blocked
+}
+
+// recordedBlocker is promptBlocker's reading of the status store.
+func recordedBlocker(sid string) string {
 	st, ok := status.Read(sid)
 	if !ok {
 		return ""
