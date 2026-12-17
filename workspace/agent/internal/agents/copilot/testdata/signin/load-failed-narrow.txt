@@ -1,0 +1,30 @@
+ [Current]  Sessions  →
+
+   a token for the selected      ┃
+   account                       ┃
+                                 ┃
+ ✗ Failed to start MCP Servers:  ┃
+   Error: GitHub credential      ┃
+   authority error: GitHub CLI   ┃
+   could not provide a token for ┃
+   the selected account          ┃
+                                 ┃
+ ! Managed account policy could  ┃
+   not be refreshed: the         ┃
+   managed-settings fetch        ┃
+   failed. Retrying              ┃
+   automatically.                ┃
+                                 ┃
+ ✗ Failed to load models: Error: ┃
+   resolve_capi_credentials_for_ ┃
+   snapshot: GitHub credential   ┃
+   authority error: GitHub CLI   ┃
+   could not provide a token for ┃
+   the selected account          ┃
+                                 ┃
+ /home/dev/.../work
+  Run on: This computer ctrl+e c…
+──────────────────────────────────
+❯ reply OK
+──────────────────────────────────
+ Interactive · Allow All · @ fi…

@@ -79,6 +79,12 @@ Relaunch the session with the model set to **"Default"**. Choosing a specific mo
 
 Provider errors such as `Model … is not available` appear as error text in the conversation and are returned by `get_session_output`. The turn finishes as failed, so a parent session's `fleet.session.idle` watch and status reason record `turn-failed`.
 
+## A GitHub Copilot session says "not signed in … the prompt was not submitted"
+
+A Terminal (CLI) Copilot session has no working sign-in, or could not load its models. The terminal shows `Please use /login to sign in to use Copilot`, `Authentication token found but could not be validated.` or `Failed to load models`. No turn starts from a prompt typed into Copilot in this state, so Agent Fleet refuses the send.
+
+Check the GitHub connection ([Connect GitHub Copilot](../agents/copilot.md)) and the account's Copilot plan, then stop and resume the session: a running session does not recover when the connection does. Running `/login` in the terminal also works. After `Failed to load models`, the last prompt may be left in the terminal's input box.
+
 ## An opencode session stays "working" and nothing comes back
 
 Check above the conversation for the banner **"The provider returned an error and the agent is retrying (attempt N): …"**. `opencode` is retrying a provider error; see [Connect OpenCode](../agents/opencode.md#the-provider-returned-an-error-and-the-agent-is-retrying-appears) for causes and fixes.

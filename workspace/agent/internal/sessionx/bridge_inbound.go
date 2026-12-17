@@ -422,6 +422,9 @@ func injectFailureReason(err error) string {
 	case errors.Is(err, errStillBooting):
 		return Fb(en, "⚠️ セッションの CLI がまだ起動中です。少し待ってから返信し直してください",
 			"⚠️ The session's CLI is still starting — reply again in a moment")
+	case isGateRefusal(err):
+		return Fb(en, "⚠️ セッションの CLI がサインインできていないため、返信を送っていません。Console で接続を確認してください",
+			"⚠️ The session's CLI is not signed in, so your reply was not sent — check the connection in the Console")
 	case errors.Is(err, errInjectNotRunning):
 		return Fb(en, "⚠️ セッションが停止しています。開始してから返信してください",
 			"⚠️ The session isn't running — start it, then reply")
