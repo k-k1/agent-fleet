@@ -636,3 +636,36 @@ func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
 		})
 	}
 }
+
+// A read that fails with the daemon answering leaves the conversation partial: it can be shown and
+// is not accounted. A subagent that is gone is not a failure.
+func TestV2FailedReadIsNotAccounted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, m, _, child := subagentConversation(t, nil)
+	var path string
+	var status int
+	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			http.Error(w, "boom", status)
+			return
+		}
+		d.serve(w, r)
+	})
+	src, _ := (agentImpl{}).UsageSource(m)
+	for _, tc := range []struct {
+		name, path string
+		status     int
+		accounted  bool
+	}{
+		{"whole", "", 0, true},
+		{"the conversation's messages fail", "/api/session/ses_a/message", http.StatusInternalServerError, false},
+		{"a subagent's record fails", "/api/session/" + child, http.StatusInternalServerError, false},
+		{"a subagent's messages fail", "/api/session/" + child + "/message", http.StatusInternalServerError, false},
+		{"a subagent is gone", "/api/session/" + child + "/message", http.StatusNotFound, true},
+	} {
+		path, status = tc.path, tc.status
+		if _, ok := src.Turns(); ok != tc.accounted {
+			t.Errorf("%s: accounted = %v, want %v", tc.name, ok, tc.accounted)
+		}
+	}
+}

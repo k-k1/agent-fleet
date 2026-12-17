@@ -226,6 +226,109 @@ func TestFoldByIDCrashThenLateCall(t *testing.T) {
 	}
 }
 
+// A keyed row of an earlier Agent whose call is not in the first reading after the update is still
+// known by its key when the call turns up.
+func TestFoldTakeoverKeyedCallMissingAtFirst(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc29")
+	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_k"}},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
+	k := byIDCall("msg_k", 8, true, 30)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDTask, k, byIDUser}, 0)
+	if rows := usagex.ReadRows(); len(rows) != 0 {
+		t.Fatalf("rows = %+v, want none", rows)
+	}
+}
+
+// A first pass that records nothing (everything still running) does not turn the next one into a
+// takeover, which would take the waiting rows for recorded ones.
+func TestFoldByIDFirstPassRecordsNothing(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc30")
+	open := byIDCall("msg_sub", 8, true, 2)
+	open.Open = true
+	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, open, byIDUser}, false)
+	if got := ledgerCost(); got != 0 {
+		t.Fatalf("ledger = $%v, want $0", got)
+	}
+	open.Open = false
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, open, byIDUser}, 8)
+}
+
+// Switching away and back: the first conversation keeps its own floor.
+func TestFoldByIDBackToAnEarlierConversation(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc31")
+	a := byIDCall("msg_a", 1, false, 9)
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), a, byIDUser}, 1)
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_b", 4, false, 10), byIDUser}, 5)
+	x := costOnlyID("msg_x", 8, false, "2026-10-04T00:00:03Z")
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), x, byIDUser, a, byIDUser}, 13)
+}
+
+// A running call holds its whole row, so the row is written once with its final input.
+func TestFoldByIDRunningCallHoldsItsRow(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc32")
+	x := costOnlyID("msg_x", 1, true, "2026-10-04T00:00:01Z")
+	s := byIDCall("msg_s", 2, true, 2)
+	s.Open = true
+	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, false)
+	if got := len(usagex.ReadRows()); got != 0 {
+		t.Fatalf("rows while running = %d, want 0", got)
+	}
+	s.Open = false
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, 3)
+	in := 0
+	for _, r := range usagex.ReadRows() {
+		in += r.In
+	}
+	if in != 100 {
+		t.Fatalf("input = %d, want 100", in)
+	}
+}
+
+// A call that joins a turn of which only a cost was recorded brings the turn's input with it, and
+// no second call.
+func TestFoldByIDCallJoinsARecordedCost(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc33")
+	x := costOnlyID("msg_x", 1, true, "2026-10-04T00:00:01Z")
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, x, byIDUser}, 1)
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, x, byIDCall("msg_s", 2, true, 2), byIDUser}, 3)
+	wantCallsAndInput(t, 1, 100)
+}
+
+// A cost-only call that joins a recorded turn late adds its cost and no call.
+func TestFoldByIDLateCostJoinsARecordedTurn(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc34")
+	a := byIDCall("msg_a", 1, false, 1)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser}, 1)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, costOnlyID("msg_x", 4, false, "2026-10-04T00:00:02Z"), byIDUser}, 5)
+	wantCallsAndInput(t, 1, 100)
+}
+
+func wantCallsAndInput(t *testing.T, calls, in int) {
+	t.Helper()
+	gotCalls, gotIn := 0, 0
+	for _, r := range usagex.ReadRows() {
+		gotIn += r.In
+		if !r.TokensOnly {
+			gotCalls++
+		}
+	}
+	if gotCalls != calls || gotIn != in {
+		t.Fatalf("calls %d input %d, want %d and %d (rows %+v)", gotCalls, gotIn, calls, in, usagex.ReadRows())
+	}
+}
+
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
 func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	UseTempUsageDir(t)

@@ -491,6 +491,7 @@ func earlierFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
 	}
 	delete(st["sessions"][m.Name], "keyedReconciled")
 	delete(st["sessions"][m.Name], "calls")
+	delete(st["sessions"][m.Name], "floors")
 	if b, err = json.Marshal(st); err != nil {
 		t.Fatal(err)
 	}

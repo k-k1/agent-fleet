@@ -58,8 +58,8 @@ type v2Conv struct {
 	Info *v2SessionInfo
 	Msgs []v2Msg
 	Kids []v2Kid
-	// Partial: a read of the store failed, so messages or content may be missing. It can be
-	// shown; it must not be accounted.
+	// Partial: a read failed, so messages or content may be missing. It can be shown; it must
+	// not be accounted.
 	Partial bool
 }
 
@@ -71,7 +71,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if c.Msgs, err = t.messages(info.ID); daemonGone(err) {
 		return c, err
 	}
-	c.Partial = t.offline && err != nil
+	c.Partial = err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
 	// Not from the cache, which can predate the child. The store says nothing about what runs, and
@@ -90,12 +90,12 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 			k.Born = ci.Time.Created
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
-		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
-		c.Partial = c.Partial || (t.offline && err != nil)
+		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		if err != nil && len(cm) == 0 {
 			continue
 		}

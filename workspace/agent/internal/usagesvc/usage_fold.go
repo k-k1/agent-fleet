@@ -76,15 +76,14 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
-	// Calls, Conv, Floor and Pending are kept for a kind that interleaves subagent turns
+	// Calls, Floors and Pending are kept for a kind that interleaves subagent turns
 	// (agents.InterleavedSubagentRecorder, foldByIDUsage). Calls holds the hash of every recorded
-	// call's id; Groups is then only the Idx high-water mark. Conv is the conversation last folded,
-	// and Floor the newest recorded turn when it last changed. Pending is the batch being written,
-	// as usageAgentMark.Pending.
-	Calls   []string        `json:"calls,omitempty"`
-	Conv    string          `json:"conv,omitempty"`
-	Floor   string          `json:"floor,omitempty"`
-	Pending []usagex.Record `json:"pending,omitempty"`
+	// call's id; Groups is then only the Idx high-water mark. Floors holds, per conversation folded,
+	// the newest recorded turn when it was first met. Pending is the batch being written, as
+	// usageAgentMark.Pending.
+	Calls   []string          `json:"calls,omitempty"`
+	Floors  map[string]string `json:"floors,omitempty"`
+	Pending []usagex.Record   `json:"pending,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -1048,10 +1047,14 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	if byID {
 		turns = withCallIDs(turns)
 	}
-	// With ids recorded nothing is left to infer from the keyed rows, and inferring would cover a
-	// late call that sorts ahead of one.
-	if keyed && !(byID && len(mark.Calls) > 0) {
-		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
+	if keyed {
+		keys := mark.OrphanKeys
+		if byID {
+			// A key whose call is recorded by id covers nothing else, and inferring from it would
+			// cover a late call that sorts ahead of it.
+			keys = unnotedKeys(mark)
+		}
+		turns, covered = dropKeyedCosts(turns, keys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
 	mark = rebaseCappedMark(m, mark, rows)
