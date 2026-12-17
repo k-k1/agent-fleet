@@ -272,13 +272,15 @@ func TestJiraHintsStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
 	}
 }
 
-// The bkt wrapper is a shell script and carries its own copy of the hint.
-func TestBktWrapperCarriesStatusHint(t *testing.T) {
-	b, err := os.ReadFile("../../../bkt-auth-wrapper.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := StatusHint("bitbucket"); !strings.Contains(string(b), want) {
-		t.Errorf("workspace/bkt-auth-wrapper.sh does not contain %q", want)
+// The bkt and jira wrappers are shell scripts and carry their own copies of the hint.
+func TestShellWrappersCarryStatusHint(t *testing.T) {
+	for file, service := range map[string]string{"bkt-auth-wrapper.sh": "bitbucket", "jira-auth-wrapper.sh": "jira"} {
+		b, err := os.ReadFile("../../../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := StatusHint(service); !strings.Contains(string(b), want) {
+			t.Errorf("workspace/%s does not contain %q", file, want)
+		}
 	}
 }

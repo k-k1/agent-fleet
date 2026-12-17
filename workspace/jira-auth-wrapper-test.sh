@@ -1871,6 +1871,83 @@ if command -v script >/dev/null 2>&1; then
   [ ! -f "$T/desc.argv" ] && grep -q '^ARG=x$' "$T/jira.seen" || fail "describe tty: body taken from jira-cli"
 fi
 
+# A Jira Cloud 5xx, as jira-cli 1.7.0 prints it (measured against a local server), gets one line
+# naming the status watch after jira's own error; a 4xx, a success, a self-hosted site, a status
+# quoted in Jira's message, a terminal-free run without a bound and the user's own setup get none.
+OUTAGE_HINT="agent-fleet: Jira answered 503 (if Jira is degraded, watch source=status ref=jira types=status.recovered waits for it)"
+cli_err() { # cli_err <status line> [message]: jira-cli's ExitIfError output for that answer
+  if [ -n "${2:-}" ]; then printf '\nError:\n  - %s\n' "$2"; fi
+  printf "\njira: Received unexpected response '%s'.\nPlease check the parameters you supplied and try again." "$1"
+}
+hints() { grep -c '^agent-fleet: ' "$T/err"; }
+siteof() { sed -i "s#^site=.*#site=$1#" "$T/agent.out"; }
+# hint_case <label> <status hinted at, or 0> <site> <plan rc> <plan stderr> <run args...>
+hint_case() {
+  local label="$1" want="$2" site="$3" prc="$4" perr="$5"
+  shift 5
+  reset; oauth; siteof "$site"
+  plan 1 "$prc" "OUT" "$perr"
+  run "$@"
+  [ "$(hints)" = "$([ "$want" = 0 ] && echo 0 || echo 1)" ] || fail "hint [$label]: $(hints) hint lines, want a hint at $want; stderr '$(cat "$T/err")'"
+  [ "$(cat "$T/out")" = OUT ] || fail "hint [$label]: stdout '$(cat "$T/out")'"
+  [ "$rc" = "$prc" ] || fail "hint [$label]: rc=$rc, want $prc"
+  grep -qF "$(printf '%s\n' "$perr" | tail -n 1)" "$T/err" || fail "hint [$label]: jira's stderr lost: '$(cat "$T/err")'"
+  if [ "$want" != 0 ] && [ "$(tail -n 1 "$T/err")" != "${OUTAGE_HINT/503/$want}" ]; then
+    fail "hint [$label]: last stderr line '$(tail -n 1 "$T/err")', want the hint"
+  fi
+}
+rm -rf "$T/tmp" && mkdir "$T/tmp"
+E503="$(cli_err '503 Service Unavailable' 'Service down')"
+hint_case "read 503" 503 "$SITE" 1 "$E503" -- issue view AB-1
+hint_case "read 503, no body" 503 "$SITE" 1 "$(cli_err '503 Service Unavailable')" -- issue list --plain
+hint_case "write 503" 503 "$SITE" 1 "$E503" -- issue move AB-1 Done
+hint_case "write 502" 502 "$SITE" 1 "$(cli_err '502 Bad Gateway' x)" -- issue assign AB-1 x
+hint_case "site :443" 503 "https://Acme.atlassian.net:443/" 1 "$E503" -- issue view AB-1
+hint_case "read 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' 'Issue does not exist')" -- issue view AB-1
+hint_case "write 400" 0 "$SITE" 1 "$(cli_err '400 Bad Request' x)" -- issue move AB-1 Done
+hint_case "success" 0 "$SITE" 0 "" -- issue view AB-1
+hint_case "failed, exit 0" 0 "$SITE" 0 "$E503" -- issue move AB-1 Done
+hint_case "self-hosted" 0 "https://jira.example.com" 1 "$E503" -- issue view AB-1
+hint_case "self-hosted write" 0 "https://jira.example.com" 1 "$E503" -- issue move AB-1 Done
+hint_case "other port" 0 "https://acme.atlassian.net:8443" 1 "$E503" -- issue view AB-1
+hint_case "look-alike" 0 "https://acme.atlassian.net.example.com" 1 "$E503" -- issue view AB-1
+hint_case "no site" 0 "" 1 "$E503" -- issue view AB-1
+hint_case "quoted in a 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' "x
+$(cli_err '503 Service Unavailable')")" -- issue view AB-1
+hint_case "quoted, several failed" 0 "$SITE" 1 "
+SOME REQUESTS REPORTED ERROR:
+  - AB-2: x$(cli_err '503 Service Unavailable')" -- epic add AB-1 AB-2
+hint_case "jira-cli's own error" 0 "$SITE" 1 "Error: 503 Service Unavailable" -- issue view AB-1
+hint_case "own error quoting" 0 "$SITE" 1 "Error: x$(cli_err '503 Service Unavailable' y)" -- issue view AB-1
+hint_case "status elsewhere" 0 "$SITE" 1 "
+Error:
+  - jira: Received unexpected response '503 X'.
+
+Jira: Received unexpected response '503 X'.
+Please check the parameters you supplied and try again." -- issue view AB-1
+hint_case "text after" 0 "$SITE" 1 "$E503
+later" -- issue view AB-1
+hint_case "own config" 0 "$SITE" 1 "$E503" -- -c "$T/home/own.yml" issue view AB-1
+hint_case "no bound" 0 "$SITE" 1 "$E503" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
+# Only the last attempt of a re-run read counts, and once.
+reset; oauth
+plan 1 1 "" "$RESET_ERR"
+plan 2 1 OUT "$E503"
+run -- issue view AB-1
+[ "$(count)" = 2 ] && [ "$(hints)" = 1 ] && [ "$(tail -n 1 "$T/err")" = "$OUTAGE_HINT" ] ||
+  fail "hint after a re-run: attempts=$(count) stderr '$(cat "$T/err")'"
+reset; oauth
+plan 1 1 "" "$E503"
+plan 2 0 OUT ""
+run -- issue view AB-1
+[ "$(count)" = 1 ] && [ "$(hints)" = 1 ] || fail "hint: a 5xx was re-run (attempts=$(count))"
+# A create whose stderr the description path already holds; the held file is removed either way.
+reset; desc_reset; oauth
+plan 1 1 "" "$E503"
+run -- issue create -p AB -t Task -s sum -b body --no-input
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] && [ ! -f "$T/desc.argv" ] || fail "hint create: rc=$rc stderr '$(cat "$T/err")'"
+[ -z "$(ls -A "$T/tmp")" ] || fail "hint: files left in TMPDIR: $(ls -A "$T/tmp")"
+
 if [ "$fails" != 0 ]; then
   echo "jira-auth-wrapper-test: $fails failure(s)" >&2
   exit 1

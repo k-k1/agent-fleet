@@ -73,6 +73,11 @@
 #     the Agent helpers (30 s). A timed-out read counts as a transport failure and is re-run like
 #     one. A timed-out write is never re-run: it exits 124 and says the change may exist, because
 #     `issue create` is not idempotent and the agent cannot tell the two apart.
+# - When a Jira Cloud site answered a jira-cli call with a 5xx, one line after jira's own error
+#   names the status watch that waits for recovery (ADR 0133; outage_hint below). Only on the runs
+#   that already capture or bound jira (no terminal, a bound in force) with this connection
+#   injected: a read's last attempt, and a write, whose stderr is then held until jira exits. The
+#   Agent's own subcommands (comment, attachment, description) add the same line themselves.
 # - The token only ever lives in this shell's variables and, at the very end, in the exec'd
 #   jira's environment: never argv, never a file, never printed. xtrace and allexport are
 #   switched off first, and the variables are unset so none inherits an export attribute:
@@ -82,6 +87,7 @@ unset comment_cmd cred tok server auth login cfg sub sub2 sub3 proj cfg_argv own
 unset eff key cdir types derived yaml hint basekey soft npos ikey haveproj hasasg dd pv site why
 unset sbody stmpl spos spbody ssum injected fpid fsig fout spos3 spos4 nobody brc bin bout
 unset dkey dfile dout derr skip rest lim rc berr bwhat snoinput sweb sskip sbad shelp attach_cmd bdef
+unset cloud h
 
 real="${AF_JIRA_REAL:-/usr/local/libexec/jira}"
 
@@ -293,17 +299,24 @@ run_bounded() {
 # and the like in that message; bdef replaces the default bound of 120 s. Signals meant for the wrapper are forwarded: a bash that dies on
 # TERM would leave timeout and jira behind. A timeout or a signal ends the wrapper here.
 run_write() {
-  local lim pid="" rc start sig="" what
+  local lim pid="" rc start sig="" what e="${berr:-}" herr="" jr=""
   lim="$(attempt_limit "${bdef:-120}")"
+  # jira-cli's stderr is held to look for a 5xx in it (outage_hint), on a run with no terminal.
+  if [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && nontty; then
+    jr=1
+    if [ -z "$e" ]; then herr="$(mktemp 2>/dev/null)" && e="$herr"; fi
+  fi
   # Duplicated, not reopened: /dev/stdin cannot be reopened when it is a socket.
   if [ -n "${bin:-}" ]; then exec 3<"$bin"; else exec 3<&0; fi
   if [ -n "${bout:-}" ]; then exec 4>"$bout"; else exec 4>&1; fi
-  if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
+  if [ -n "$e" ]; then exec 5>"$e"; else exec 5>&2; fi
   if ! nontty || [ -z "$lim" ] || ! command -v timeout >/dev/null 2>&1; then
     "$@" <&3 >&4 2>&5 3<&- 4>&- 5>&-; brc=$?
     exec 3<&- 4>&- 5>&-
     [ -z "${bout:-}" ] || cat "$bout"
-    [ -z "${berr:-}" ] || cat "$berr" >&2
+    [ -z "$e" ] || cat "$e" >&2
+    [ -z "$jr" ] || outage_hint "$e" "$brc"
+    [ -z "$herr" ] || rm -f "$herr"
     return 0
   fi
   start=$SECONDS
@@ -316,7 +329,9 @@ run_write() {
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
   trap - INT TERM HUP
   [ -z "${bout:-}" ] || cat "$bout"
-  [ -z "${berr:-}" ] || cat "$berr" >&2
+  [ -z "$e" ] || cat "$e" >&2
+  [ -z "$jr" ] || [ -n "$sig" ] || timed_out "$rc" "$start" "$lim" || outage_hint "$e" "$rc"
+  [ -z "$herr" ] || rm -f "$herr"
   [ -z "$sig" ] || exit "$rc"
   if timed_out "$rc" "$start" "$lim"; then
     case "$sub2" in
@@ -386,6 +401,40 @@ bounded() {
   else
     "$@"
   fi
+}
+# The status of a failed jira-cli 1.7.0 call that Jira answered with a 5xx, from its stderr in the
+# file $1; nothing otherwise. Its ExitIfError prints the error body Jira sent (an empty line,
+# "Error:" or "Warning:" and the items), then an empty line, "jira: Received unexpected response
+# '<status line>'." and one fixed line, and exits 1. The body is Jira's text and can quote a status,
+# or those very lines, so the output must start as ExitIfError's does and end with the status line
+# and the fixed line. Anything else gives nothing: an error of jira-cli's own (`Error: ...`, `jira
+# init`'s), several failed requests (`epic add`), or text before or after the error.
+jira_5xx() {
+  Q="'" awk '
+    NR == 1 { bad = ($0 != "") }
+    NR == 2 { two = $0 }
+    { prev = cur; cur = $0 }
+    END {
+      if (bad || cur != "Please check the parameters you supplied and try again.") exit
+      if (two != "Error:" && two != "Warning:" && two != prev) exit
+      if (index(prev, "jira: Received unexpected response " ENVIRON["Q"]) != 1) exit
+      s = substr(prev, 37)
+      if (s ~ ("^5[0-9][0-9]( .*)?" ENVIRON["Q"] "\\.$")) print substr(s, 1, 3)
+    }' "$1" 2>/dev/null
+}
+# outage_hint FILE RC: after a failed jira-cli run whose stderr is in FILE (already relayed), one
+# line naming the status watch when Jira Cloud answered it with a 5xx (ADR 0133). Only for this
+# connection's site under atlassian.net ($cloud): a self-hosted Jira has no public status page.
+# jira-cli sends every call to the injected server (the site, or api.atlassian.com for OAuth),
+# which answers it in place. A hint only: nothing creates the watch. The wording is
+# watch.StatusHint("jira"); a Go test compares the two.
+outage_hint() {
+  local st
+  [ -n "$cloud" ] && [ -n "$injected" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0
+  st="$(jira_5xx "$1")"
+  [ -z "$st" ] || printf 'agent-fleet: Jira answered %s (%s)\n' "$st" \
+    "if Jira is degraded, watch source=status ref=jira types=status.recovered waits for it" >&2
+  return 0
 }
 # The final step of a path that runs jira unchanged: no terminal means stdin and time are bounded.
 exec_real() {
@@ -562,6 +611,14 @@ server="$(printf '%s\n' "$cred" | field server)"
 auth="$(printf '%s\n' "$cred" | field auth)"
 login="$(printf '%s\n' "$cred" | field login)"
 soft="$(printf '%s\n' "$cred" | field software)"
+# Whether the site is Jira Cloud's, by the rule of watch.JiraCloudHost: a host under
+# atlassian.net, with no port or 443. Only such a site gets the 5xx hint (outage_hint).
+cloud=""
+case "$site" in
+  https://* | http://*)
+    h="${site#*://}" h="${h%%/*}" h="${h,,}" h="${h%:443}"
+    case "$h" in ?*.atlassian.net) cloud=1 ;; esac ;;
+esac
 if [ -z "$tok" ] || [ -z "$server" ] || [ -z "$auth" ]; then
   if [ -n "$why" ]; then
     case "$sub" in
@@ -950,6 +1007,7 @@ run_read_only() {
     cat "$d/out"
   fi
   cat "$d/err" >&2
+  [ -n "$late" ] || outage_hint "$d/err" "$rc"
   exit "$rc"
 }
 # The description of `issue create -b/-T` and `issue edit -b`: jira-cli sends it as v2 wiki

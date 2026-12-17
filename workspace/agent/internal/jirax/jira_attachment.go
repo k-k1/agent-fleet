@@ -281,7 +281,7 @@ func jiraIssueAttachments(c *secrets.JiraCreds, a jiraAttachmentArgs) ([]jiraAtt
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("%s", jiraAttachmentFailure(a, status, raw))
+		return nil, &HTTPError{status, jiraAttachmentFailure(a, status, raw)}
 	}
 	var out struct {
 		Fields struct {
@@ -311,6 +311,7 @@ func jiraAttachmentList(c *secrets.JiraCreds, a jiraAttachmentArgs, stdout, stde
 	list, err := jiraIssueAttachments(c, a)
 	if err != nil {
 		fmt.Fprintln(stderr, "jira:", err)
+		jiraOutageHintFor(stderr, c, err)
 		return 1
 	}
 	if len(list) == 0 {
@@ -351,6 +352,7 @@ func jiraAttachmentAdd(ctx context.Context, c *secrets.JiraCreds, a jiraAttachme
 			// A gateway can answer 5xx after Jira stored the file.
 			fmt.Fprintf(stderr, "jira: %s: %s; it may have been attached - check `jira issue attachment list %s` before running it again\n", f, jiraAttachmentFailure(a, status, raw), a.key)
 			jiraAttachmentNotSent(a.files[i+1:], stderr)
+			jiraOutageHint(stderr, c, status)
 			return 1
 		}
 		if status != http.StatusOK && status != http.StatusCreated {
@@ -458,6 +460,7 @@ func jiraAttachmentDownload(ctx context.Context, c *secrets.JiraCreds, a jiraAtt
 	at, err := jiraFindAttachment(c, a)
 	if err != nil {
 		fmt.Fprintln(stderr, "jira:", err)
+		jiraOutageHintFor(stderr, c, err)
 		return 1
 	}
 	// Only an explicit -o - means stdout: an attachment may itself be named "-".
@@ -498,6 +501,7 @@ func jiraAttachmentDownload(ctx context.Context, c *secrets.JiraCreds, a jiraAtt
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		fmt.Fprintln(stderr, "jira:", jiraAttachmentFailure(a, resp.StatusCode, raw))
+		jiraOutageHint(stderr, c, resp.StatusCode)
 		return 1
 	}
 	if toStdout {
@@ -574,6 +578,7 @@ func jiraAttachmentDelete(c *secrets.JiraCreds, a jiraAttachmentArgs, stdout, st
 	at, err := jiraFindAttachment(c, a)
 	if err != nil {
 		fmt.Fprintln(stderr, "jira:", err)
+		jiraOutageHintFor(stderr, c, err)
 		return 1
 	}
 	raw, status, afterTransport, err := jiraCommentCall(c, "DELETE", APIBase(c)+"/rest/api/3/attachment/"+a.id, nil)
@@ -588,6 +593,7 @@ func jiraAttachmentDelete(c *secrets.JiraCreds, a jiraAttachmentArgs, stdout, st
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
 		fmt.Fprintln(stderr, "jira:", jiraAttachmentFailure(a, status, raw))
+		jiraOutageHint(stderr, c, status)
 		return 1
 	}
 	fmt.Fprintf(stdout, "Attachment %s (%q) on %s deleted\n", a.id, at.Filename, a.key)

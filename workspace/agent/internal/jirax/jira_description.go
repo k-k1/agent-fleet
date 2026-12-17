@@ -90,6 +90,7 @@ func jiraDescriptionRun(c *secrets.JiraCreds, args []string, stdin io.Reader, st
 		fmt.Fprintf(stderr, "jira: cannot set the description of %s (404): there is no such issue, or it is not visible to this account\n", key)
 	default:
 		fmt.Fprintf(stderr, "jira: cannot set the description of %s (%d): %s\n", key, status, ErrText(raw))
+		jiraOutageHint(stderr, c, status)
 	}
 	return 1
 }
