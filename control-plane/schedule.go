@@ -460,7 +460,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		return
 	}
 	if p.Generation == nil && !viaScheduleToken(r) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "generation (the version being edited) is required; reload the Console"})
+		writeAPIErr(w, errScheduleGenerationRequired)
 		return
 	}
 	// Before the fields are judged: a patch built on an old version may be invalid only against the
@@ -537,6 +537,13 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	sch.UpdatedAt = store.NowTS()
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
 		if errors.Is(err, store.ErrScheduleChanged) {
+			// The same refusal covers two cases the member answers differently. With the generation
+			// unmoved only the booking changed (a fire was recorded, a run-now was pressed): what they
+			// saw is still the schedule, and the same edit can be sent again.
+			if cur, ok, gerr := a.store.GetSchedule(r.Context(), id); gerr == nil && ok && cur.Generation == before.Generation {
+				writeAPIErr(w, errScheduleEditRaced)
+				return
+			}
 			writeAPIErr(w, errScheduleEditStale)
 			return
 		}
@@ -567,7 +574,15 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 }
 
 // errScheduleEditStale refuses an edit made from a version of the schedule that is no longer current.
-var errScheduleEditStale = &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request or a run since it was read; read it again and retry"}
+var errScheduleEditStale = &apiError{http.StatusConflict, "schedule_changed", "schedule was changed by another request since it was read; read it again and retry"}
+
+// errScheduleEditRaced refuses an edit whose write met a run of the same version of the schedule:
+// nothing was written and sending it again is safe.
+var errScheduleEditRaced = &apiError{http.StatusConflict, "schedule_run_raced", "the schedule's next run moved while the edit was being saved; nothing was changed, send the edit again"}
+
+// errScheduleGenerationRequired has a code of its own because a Console loaded before the field
+// existed shows the message of a code it does not know, and its own words for bad_request.
+var errScheduleGenerationRequired = &apiError{http.StatusBadRequest, "schedule_generation_required", "generation (the version being edited) is required; reload the Console and edit the schedule again"}
 
 // scheduleRunShapeChanged reports whether an edit changed anything a fire does or when it fires:
 // prompt, timing, target, delivery, and the policies that alter whether or how a fire starts.

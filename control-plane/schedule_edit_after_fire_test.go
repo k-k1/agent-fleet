@@ -31,8 +31,8 @@ func (s *writeAfterStore) UpdateSchedule(ctx context.Context, sc store.Schedule,
 // written: its write would put back the booking the fire spent, and the next tick would fire the
 // same slot a second time (#5998). The same holds for a run-now booked between the read and the
 // write. Read again, the same edit goes through and leaves the booking as the other write left it.
-// Neither race moves the generation, so the Console rows' precondition (generation 0) still holds
-// and what refuses them is the booking.
+// Neither race moves the generation, so the Console rows' precondition (generation 0) still holds,
+// what refuses them is the booking, and the answer (schedule_run_raced) lets the same form retry.
 // On both dialects.
 func TestScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T) {
 	archiveDialects(t, testScheduleEditReadBeforeAFireKeepsTheSlotSpent)
@@ -137,8 +137,8 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 			if !raced {
 				t.Fatalf("the edit never reached its write: %d %s", rr.Code, rr.Body.String())
 			}
-			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "schedule_changed") {
-				t.Fatalf("an edit read before the race: %d %s, want 409 schedule_changed", rr.Code, rr.Body.String())
+			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "schedule_run_raced") {
+				t.Fatalf("an edit read before the race: %d %s, want 409 schedule_run_raced", rr.Code, rr.Body.String())
 			}
 			got := get(t, sc.ID)
 			c.kept(t, got)

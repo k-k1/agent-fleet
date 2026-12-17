@@ -510,6 +510,8 @@ export const errors = {
   "err.inbox_body_too_large": "本文が長すぎます（16 KiB まで）。",
   "err.inbox_rate_limited": "1 時間に送れる数（30 件）を超えました。しばらくしてから送ってください。",
   "err.inbox_pending_limit": "宛先の人への未処理が上限（10 件）に達しています。",
+  "err.schedule_run_raced": "保存と同時にスケジュールが実行されたため、何も変更していません。もう一度試してください。",
+  "err.schedule_generation_required": "この Console は古い版です。再読み込みしてから、スケジュールを編集し直してください。",
   "err.inbox_bad_request": "受信箱への要求が正しくありません。",
   "err.inbox_state_conflict": "この項目は、すでに別の状態になっています。",
   "err.inbox_not_found": "項目が見つかりません。",

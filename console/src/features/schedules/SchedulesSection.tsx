@@ -895,7 +895,9 @@ export const SchedulesSection = memo(function SchedulesSection() {
               onMenuClose={(x) => setMenuFor((cur) => (cur === x.id ? null : cur))}
               listReady={loadedFor === tenant}
               onToggleRuns={(x) => void toggleRuns(x)}
-              onDetail={(x) => setDetail(x)}
+              // A form parked behind an opened session keeps the copy it was seeded from: swapped for
+              // the row's newer one, its untouched fields would read as edits and undo that change.
+              onDetail={(x) => setDetail((cur) => (cur?.id === x.id ? cur : x))}
               onPause={(x) => void doToggle(x)}
               onRunNow={(x) => void doRunNow(x)}
               onDelete={(x) => void doDelete(x)}
@@ -909,7 +911,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
           // Opening another schedule must seed its own form, even if the previous editor was parked.
           key={detail.id}
           s={detail}
-          onClose={() => setDetail(null)}
+          // Only this form: a write answered late must not close the one opened since.
+          onClose={() => setDetail((cur) => (cur === detail ? null : cur))}
           scheduleTarget={targets.get(DETAIL_KEY) ?? null}
           targetState={stateOf(DETAIL_KEY)}
           retarget={retargetOffer(detail, stateOf(DETAIL_KEY), sessions, running)}
@@ -917,7 +920,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
           onStale={() => markStale(detail.id)}
           onSaved={(dto) => {
             applyDTO(dto);
-            setDetail(null);
+            setDetail((cur) => (cur === detail ? null : cur));
           }}
         />
       )}

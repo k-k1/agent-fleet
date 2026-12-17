@@ -577,6 +577,8 @@ describe("assistant target and the detail modal", () => {
 
 describe("retarget a handed-over target", () => {
   const retargetBtn = () => host.querySelector<HTMLButtonElement>(".sched-retarget-btn");
+  const detailItem = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".sched-menu .ui-menu-item")].find((b) => b.textContent?.includes(t("sched.detail")))!;
   const confirmBtn = () => document.querySelector<HTMLButtonElement>(".ui-confirm-actions button:last-child");
 
   it("offers the successor and sends a PATCH of reuse_target alone once confirmed", async () => {
@@ -614,12 +616,52 @@ describe("retarget a handed-over target", () => {
     // The list is read at once, and the rejected copy cannot be retargeted until it lands.
     expect(scheduleList.mock.calls.length).toBe(reads + 1);
     expect(retargetBtn()!.disabled).toBe(true);
+    await openMenu();
+    expect(detailItem().disabled).toBe(true);
     await act(async () => land([row]));
     expect(host.textContent).toContain("from the second tab");
     expect(retargetBtn()!.disabled).toBe(false);
+    expect(detailItem().disabled).toBe(false);
+    await act(async () => host.querySelector<HTMLButtonElement>(".sched-menu-btn")!.click());
     await act(async () => retargetBtn()!.click());
     await act(async () => confirmBtn()!.click());
     expect(row).toMatchObject({ reuse_target: "sTwo", spec_label: "from the second tab" });
+  });
+
+  it("keeps a form parked behind an opened session on the version it was seeded from", async () => {
+    vi.useFakeTimers();
+    scheduleUpdate.mockResolvedValue({ error: { code: "schedule_changed", message: "x" } });
+    const note = () => document.querySelector(".sched-outdated-note");
+    const label = () => document.querySelector<HTMLInputElement>("#sched-label")!;
+    const prompt = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+    await render([reuse("sOne", { prompt: "p" })], [sess("sOne")]);
+    await openMenu();
+    await act(async () => detailItem().click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(prompt(), "typed here");
+      prompt().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => document.querySelector<HTMLElement>(".sched-dd a.md-session-link")!.click());
+    expect(document.querySelector(".sched-return-to-edit")).not.toBeNull();
+    // A second tab renames it; the poll brings the new row in and the member picks it again.
+    scheduleList.mockResolvedValue([reuse("sOne", { prompt: "p", spec_label: "from the second tab", generation: 5 })]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(16_000)));
+    expect(host.textContent).toContain("from the second tab");
+    await openMenu();
+    await act(async () => detailItem().click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".sched-return-to-edit")!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".sched-detail-modal button[type=submit]")!.click());
+    expect(scheduleUpdate).toHaveBeenCalledWith("sch_1", 4, { prompt: "typed here" });
+    expect(note()).not.toBeNull();
+    expect(prompt().value).toBe("typed here");
+    // Closed and opened again, the form starts from the new version.
+    const cancel = [...document.querySelectorAll<HTMLButtonElement>(".sched-detail-modal button")].find((b) => b.textContent === t("common.cancel"))!;
+    await act(async () => cancel.click());
+    await openMenu();
+    await act(async () => detailItem().click());
+    expect(note()).toBeNull();
+    expect(label().value).toBe("from the second tab");
+    vi.useRealTimers();
   });
 
   it("sends the version the member confirmed on, not one a poll brought in under the dialog", async () => {

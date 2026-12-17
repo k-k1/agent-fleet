@@ -877,20 +877,41 @@ describe("ScheduleDetailModal save from an outdated version", () => {
     expect(update).toHaveBeenCalledTimes(1);
   });
 
-  it("does not approve from it either once the edits are undone", async () => {
-    vi.mocked(scheduleApprove).mockReset();
+  it("neither approves nor retargets from it once the edits are undone", async () => {
     update.mockResolvedValue({ error: { code: "schedule_changed", message: "x" } } as never);
-    await render("claude", { generation: 7, approval_pending: true });
+    const onRetarget = vi.fn(async () => null);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <ScheduleDetailModal
+            s={{ ...base, agent_kind: "claude", generation: 7, approval_pending: true, session_mode: "reuse", reuse_target: "sOne" } as never}
+            onClose={onCloseSpy}
+            onSaved={() => {}}
+            targetState={{ kind: "handed", to: "sTwo" }}
+            scheduleTarget={{ name: "sOne", conv: false }}
+            retarget={{ to: "sTwo", blocked: null }}
+            onRetarget={onRetarget}
+          />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+    const retarget = () => document.querySelector<HTMLButtonElement>(".sched-retarget-btn")!;
+    expect(retarget().disabled).toBe(false);
     await type("edited");
     await act(async () => save().click());
     await flush();
     await type("hi");
     const approve = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === t("sched.approve"))!;
     expect(approve.disabled).toBe(true);
+    expect(retarget().disabled).toBe(true);
+    await act(async () => retarget().click());
+    expect(onRetarget).not.toHaveBeenCalled();
   });
 
-  it("leaves the form saveable after any other refusal", async () => {
-    update.mockResolvedValue({ error: { code: "bad_spec", message: "x" } } as never);
+  // schedule_run_raced: the save met a run of the same version, so the same form may send it again.
+  it.each(["schedule_run_raced", "bad_spec"])("leaves the form saveable after %s", async (code) => {
+    update.mockResolvedValue({ error: { code, message: "x" } } as never);
     await render("claude", { generation: 7 });
     await type("edited");
     await act(async () => save().click());
@@ -898,5 +919,8 @@ describe("ScheduleDetailModal save from an outdated version", () => {
     expect(note()).toBeNull();
     expect(onStaleSpy).not.toHaveBeenCalled();
     expect(save().disabled).toBe(false);
+    await act(async () => save().click());
+    expect(update).toHaveBeenLastCalledWith("sch_1", 7, { prompt: "edited" });
+    expect(update).toHaveBeenCalledTimes(2);
   });
 });

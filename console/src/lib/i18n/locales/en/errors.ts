@@ -514,6 +514,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.inbox_body_too_large": "The message is too long (16 KiB at most).",
   "err.inbox_rate_limited": "You have sent the most items allowed in one hour (30). Try again later.",
   "err.inbox_pending_limit": "A recipient already has the most pending items from you (10).",
+  "err.schedule_run_raced": "The schedule was run while this was being saved, so nothing was changed. Try again.",
+  "err.schedule_generation_required": "This Console is out of date. Reload it, then edit the schedule again.",
   "err.inbox_bad_request": "The inbox request is not valid.",
   "err.inbox_state_conflict": "This item is already in a different state.",
   "err.inbox_not_found": "Item not found.",

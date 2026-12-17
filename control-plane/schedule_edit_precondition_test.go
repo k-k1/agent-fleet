@@ -94,7 +94,7 @@ func TestScheduleEditPreconditionPerFace(t *testing.T) {
 		return sch.Prompt
 	}
 
-	if rr := doJSON(api.update, mv, "PATCH", `{"prompt":"no version"}`, d.ID); rr.Code != http.StatusBadRequest || prompt() != "p" {
+	if rr := doJSON(api.update, mv, "PATCH", `{"prompt":"no version"}`, d.ID); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "schedule_generation_required") || prompt() != "p" {
 		t.Fatalf("Console edit without a generation: %d %s, prompt %q", rr.Code, rr.Body.String(), prompt())
 	}
 	if rr := doTokenJSON(api.update, mv, "PATCH", `{"prompt":"token"}`, d.ID); rr.Code != http.StatusOK || prompt() != "token" {
@@ -109,5 +109,27 @@ func TestScheduleEditPreconditionPerFace(t *testing.T) {
 	}
 	if rr := consolePatch(api, mv, `{"prompt":"current"}`, d.ID); rr.Code != http.StatusOK || prompt() != "current" {
 		t.Fatalf("Console edit of the current version: %d %s, prompt %q", rr.Code, rr.Body.String(), prompt())
+	}
+}
+
+// Another edit landing between the handler's read and its write is a changed schedule, not a raced
+// run: the form it came from must not be sent again (#5492).
+func TestScheduleEditRacingAnotherEditIsChanged(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	var d scheduleDTO
+	_ = json.Unmarshal(doJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	st := api.store
+	api.store = &writeAfterStore{ScheduleStore: st, before: func() {
+		cur, _, _ := st.GetSchedule(ctx, d.ID)
+		cur.SpecLabel = "second tab"
+		if err := st.UpdateSchedule(ctx, cur, cur.Arm()); err != nil {
+			t.Error(err)
+		}
+	}}
+	if rr := consolePatchAt(api, mv, `{"prompt":"first tab"}`, d.ID, d.Generation); !scheduleChangedAnswer(rr) {
+		t.Fatalf("edit racing an edit: %d %s, want 409 schedule_changed", rr.Code, rr.Body.String())
+	}
+	if got, _, _ := st.GetSchedule(ctx, d.ID); got.SpecLabel != "second tab" || got.Prompt != "p" {
+		t.Fatalf("the refused edit changed the row: %+v", got)
 	}
 }

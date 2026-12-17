@@ -109,7 +109,7 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.retarget_moved_on": "{name} has itself moved to another agent, so a run sent there would be refused.",
   "sched.retarget_handover_changed": "{name} is no longer handed over to that session, so nothing was changed.",
   "sched.retarget_recheck_failed": "Could not read the session list to check the handover, so nothing was changed. Try again.",
-  "sched.retarget_changed": "The schedule changed after you opened it, so nothing was changed. Review the new version before retargeting.",
+  "sched.retarget_changed": "The schedule changed before it could be retargeted, so nothing was written. Review the new version, then try again.",
   "sched.retarget_unsaved": "Save or discard your edits first.",
   "sched.retargeted": "Retargeted to {name}",
   "sched.target_not_openable": "Session {name} can't be opened right now.",
