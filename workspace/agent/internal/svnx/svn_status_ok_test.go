@@ -92,6 +92,49 @@ func TestRepoEntryTimedOutStatusIsNotOK(t *testing.T) {
 	}
 }
 
+// Callers that ride along on a running scan get its failure too, not a clean answer.
+func TestSvnDirtySharesAFailedScan(t *testing.T) {
+	wc := fakeWorkingCopy(t)
+	release := filepath.Join(t.TempDir(), "release")
+	stubSvn(t, "while [ ! -e '"+release+"' ]; do sleep 0.01; done; exit 1")
+	type answer struct{ dirty, ok bool }
+	leader := make(chan answer, 1)
+	go func() {
+		dirty, ok := svnDirty(wc)
+		leader <- answer{dirty, ok}
+	}()
+	// The stub holds the scan open until it is released, so it is there to be found.
+	var scan *svnDirtyScan
+	for deadline := time.Now().Add(10 * time.Second); scan == nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no scan is running")
+		}
+		svnDirtyState.mu.Lock()
+		scan = svnDirtyState.running[wc]
+		svnDirtyState.mu.Unlock()
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-leader; got != (answer{false, false}) {
+		t.Fatalf("leader = %+v, want dirty and ok false", got)
+	}
+
+	// Listing the finished scan as running again makes the next call a rider without having to
+	// catch it waiting. A call that scanned for itself would answer true, true from this stub.
+	stubSvn(t, "echo 'M       a.txt'")
+	svnDirtyState.mu.Lock()
+	svnDirtyState.running[wc] = scan
+	svnDirtyState.mu.Unlock()
+	dirty, ok := svnDirty(wc)
+	svnDirtyState.mu.Lock()
+	delete(svnDirtyState.running, wc)
+	svnDirtyState.mu.Unlock()
+	if dirty || ok {
+		t.Fatalf("rider: dirty=%v ok=%v, want the shared scan's false, false", dirty, ok)
+	}
+}
+
 // svn reads an "@" in a path as a peg revision and refuses the status of such a folder.
 func TestSvnDirtyFolderNameWithAt(t *testing.T) {
 	if !svnAvailable() {
