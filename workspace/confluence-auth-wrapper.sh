@@ -284,20 +284,18 @@ confluence_5xx() {
 #   such a redirect target would be told as Confluence's.
 # - A signal that arrived while the output was read wins: run_bounded's trap only sets $sig.
 # The line is written by a separate, bounded process, so a reader that has gone (SIGPIPE) or
-# stopped reading cannot end or hold the wrapper.
+# stopped reading cannot end or hold the wrapper; without timeout it could not be bounded, so it is
+# not written. --foreground keeps that process in the wrapper's process group: with `stty tostop`
+# a writer outside the terminal's foreground group is stopped and the line lost.
 outage_hint() {
   local st
   [ -n "$cloud" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0
   [ -z "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ] || return 0
   st="$(confluence_5xx "$1")"
-  [ -n "$st" ] && [ -z "${sig:-}" ] || return 0
-  set -- 'agent-fleet: Confluence answered %s (%s)\n' "$st" \
-    "if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it"
-  if command -v timeout >/dev/null 2>&1; then
-    timeout -k 1 1 printf "$@" >&2 2>/dev/null || :
-  else
-    (printf "$@" >&2) 2>/dev/null || :
-  fi
+  [ -n "$st" ] && [ -z "${sig:-}" ] && command -v timeout >/dev/null 2>&1 || return 0
+  timeout --foreground -k 1 1 printf 'agent-fleet: Confluence answered %s (%s)\n' "$st" \
+    "if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it" \
+    >&2 2>/dev/null || :
   return 0
 }
 # Runs the CLI into a private directory, re-running a read-only command on a transport failure

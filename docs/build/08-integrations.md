@@ -618,8 +618,10 @@ them in for one `exec`:
   CONNECT status as if the server had sent it. The status is taken as the site's. That is an
   assumption: axios follows a redirect to another host without naming it, and none of these
   commands is known to be redirected off the site, but a 5xx from such a target would be
-  told as Confluence's. A hint line is written by a bounded `timeout printf`, so a closed or stalled
-  stderr reader cannot end or hold the wrapper, and a signal during the check still exits 130.
+  told as Confluence's. A hint line is written by a bounded `timeout --foreground printf`, so a
+  closed or stalled stderr reader cannot end or hold the wrapper, and the writer stays in the
+  terminal's foreground group (`stty tostop` would stop it otherwise). Without `timeout` on `PATH`
+  the line is not written. A signal during the check still exits 130.
 - **Pin**: `CONFLUENCE_CLI_VERSION` in the Dockerfile. The package ships an
   `npm-shrinkwrap.json`, so its dependency tree is pinned with it. The Dockerfile checks that
   `--version` prints the pin.

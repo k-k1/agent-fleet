@@ -572,7 +572,7 @@ for cmdline in "search q" "read 1" "children 1" "attachments 1" "create T SP -c 
   [ "$(cat "$T/out")" = PARTIAL ] || fail "5xx hint [$cmdline]: stdout '$(cat "$T/out")'"
   grep -q "may or may not" "$T/err" && fail "5xx hint [$cmdline]: unknown-outcome line on an answered error"
 done
-# Every 5xx, alone or with a body, coloured, and the --json object.
+# Every 5xx, alone or with a body, and coloured.
 for msg in "Error: Request failed with status code 500" "Error: Request failed with status code 502" \
   "$(printf 'Error: Request failed with status code 504\nAPI response: <html>\n<p>Gateway timeout</p>')" \
   "$(printf '%s[31mError:%s[39m Request failed with status code 503' "$esc" "$esc")"; do
@@ -719,6 +719,22 @@ env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_CF_FAILS=9 
   AF_CONFLUENCE_REAL="$T/bin/confluence-real" script -qec "bash '$WRAPPER' update 1 -c x" /dev/null >"$T/out" 2>&1
 [ "$(hints "$T/out")" = 1 ] || fail "tty write 503: $(cat "$T/out")"
 grep -q "may or may not" "$T/out" && fail "tty write 503: unknown-outcome line"
+# With `stty tostop` only the terminal's foreground group may write to it: the hint's writer must
+# stay in the wrapper's group, or it is stopped and the line is lost.
+reset; oauth_answer
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" WRAPPER="$WRAPPER" \
+  AF_CONFLUENCE_REAL="$T/bin/confluence-real" script -qec 'stty tostop; bash "$WRAPPER" update 1 -c x' /dev/null >"$T/out" 2>&1
+[ "$(hints "$T/out")" = 1 ] || fail "tty write 503 with tostop: $(cat "$T/out")"
+# Without timeout the line could not be bounded, so it is not written; the CLI's error and exit
+# status are unchanged.
+mkdir -p "$T/nt"
+for f in /usr/bin/* /bin/*; do
+  b="${f##*/}"
+  [ "$b" = timeout ] || [ -e "$T/nt/$b" ] || ln -s "$f" "$T/nt/$b"
+done
+reset; oauth_answer
+run "PATH=$T/bin:$T/nt" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+[ "$rc" = 1 ] && [ "$(hints "$T/err")" = 0 ] && grep -q 'status code 503' "$T/err" || fail "no timeout: rc=$rc $(cat "$T/err")"
 # An inherited nounset does not stop the wrapper on any of these paths.
 for site in cloud self-hosted; do
   for cmdline in "search q" "update 1 -c x" "delete 1"; do
