@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,34 @@ func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 		if len(got) != 2 || got[0] != "send-keys -t %3 -l -- use tabs instead" || got[1] != "send-keys -t %3 Enter" {
 			t.Fatalf("prompted=%v: reply not typed and submitted: %q", prompted, got)
 		}
+	}
+}
+
+// A carried answer is typed after its request has returned, with no second look, so a dismissed
+// plan keeps it refused and its card stays.
+func TestCarriedAnswerWaitsForTheStoredStateToHeal(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys, show := dialogPane(t)
+	raisePlan(t, sid, "# Plan", "toolu_1")
+	show(composerFrame)
+	ageDialog(t, sid)
+	recordRejection(t, sid, "toolu_1", decidedAt())
+	if !status.PutCarried(sid, status.Carried{Kind: "permission", Permission: "Bash · ls"}, "halt") {
+		t.Fatal("the carried interaction cannot be written")
+	}
+	if got := promptBlocker(m.Name); got != "" {
+		t.Fatalf("promptBlocker = %q, want the premise: a send that looks again is free", got)
+	}
+
+	w := callHandler(HandleSessionCarriedAnswer, http.MethodPost, m.Name, `{"decision":"continue"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "plan_pending") {
+		t.Fatalf("carried answer = %d %s, want 409 plan_pending", w.Code, w.Body)
+	}
+	if _, ok := status.ReadCarried(sid); !ok {
+		t.Fatal("the card was dropped")
+	}
+	if got := keys(); len(got) != 0 {
+		t.Fatalf("typed: %q", got)
 	}
 }
 

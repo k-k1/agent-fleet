@@ -1655,6 +1655,17 @@ var promptFreeStates = map[string]bool{"idle": true, "working": true}
 // through for claude even though the same accident applies, and any state added
 // upstream would silently join them. Anything not on the whitelist therefore blocks.
 func promptBlocker(name string) string {
+	blocked := storedPromptBlocker(name)
+	if blocked == "plan" && planDialogDismissed(name) {
+		return ""
+	}
+	return blocked
+}
+
+// storedPromptBlocker is promptBlocker without the dismissed-plan exception, for a send that does
+// not look again before it types: a carried answer is delivered after its request has returned,
+// so a dialog raised in between would take it.
+func storedPromptBlocker(name string) string {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return ""
@@ -1689,11 +1700,7 @@ func promptBlocker(name string) string {
 	// tool's own permission_prompt wrote, so the refusal names the modal that is really
 	// on screen (plan_pending, not permission_pending) and the operator is pointed at
 	// the surface that can actually decide it.
-	blocked := blockingState(effectiveModal(sid, st.State))
-	if blocked == "plan" && planDialogDismissed(meta, sid, st.State) {
-		return ""
-	}
-	return blocked
+	return blockingState(effectiveModal(sid, st.State))
 }
 
 // planDialogSettle is how long a plan's decision must have stood before the screen is believed:
@@ -1709,7 +1716,16 @@ const planDialogSettle = time.Second
 // Read-only: the state and payloads stay for their own retirers (the reply's UserPromptSubmit hook
 // among them), so a hook writing at the same moment loses nothing and every later send is judged
 // again against the screen. Any doubt answers false, since typing into an open dialog approves it.
-func planDialogDismissed(meta session.Meta, sid, state string) bool {
+func planDialogDismissed(name string) bool {
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return false
+	}
+	sid := session.UUID(meta.Dir, name)
+	st, ok := status.Read(sid)
+	if !ok {
+		return false
+	}
 	if !transcriptTraitsOf(NormalizeKind(meta.Kind)).ownMessagesPath {
 		return false
 	}
@@ -1727,7 +1743,7 @@ func planDialogDismissed(meta session.Meta, sid, state string) bool {
 	if at, ok := status.PendingPermissionAt(sid); ok && !at.Before(decided) {
 		return false
 	}
-	if status.ModalState(state) {
+	if status.ModalState(st.State) {
 		if at, ok := status.StateAt(sid); !ok || !at.Before(decided) {
 			return false
 		}
