@@ -171,7 +171,7 @@ func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
 	return mgr.refusePublicDevAuth(workspaceEdge(handler, mgr.emailHeader))
 }
 
-// serveWorkspaceListener serves the workspace listener on ln, bound by bindThenRecord. One that
+// serveWorkspaceListener serves the workspace listener on ln, bound by recordThenServe. One that
 // cannot bind or stops serving is fatal, like the main one: workspaces configured to call it would
 // otherwise fail one feature at a time with nothing in the log saying why.
 func serveWorkspaceListener(ln net.Listener, full *http.ServeMux, mgr *manager) {

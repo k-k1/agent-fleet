@@ -210,7 +210,7 @@ func main() {
 	if err := routepolicysrv.LoadCeiling(); err != nil {
 		log.Fatalf("route policy: %v", err)
 	}
-	// Recorded only once this process is about to serve (bindThenRecord below): a background
+	// Recorded only once this process is about to serve (recordThenServe below): a background
 	// loop's policy read must not record it earlier.
 	releaseCeiling := routepolicysrv.HoldCeiling()
 	// GITHUB_OAUTH_CLIENT_ID is deliberately NOT injected into the workspace any more
@@ -805,52 +805,66 @@ func main() {
 		}
 		os.Exit(code)
 	}()
-	// The ceiling is recorded under a revision of its own, so a change of it reaches every
-	// member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops.
-	ln, wsLn, err := bindThenRecord(cfg.addr, wsAddr, func() error {
-		err := routepolicysrv.SyncCeiling(ctx, st)
-		if errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
-			log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		log.Fatalf("control-plane: %v", err)
-	}
-	releaseCeiling()
-	if wsLn != nil {
-		serveWorkspaceListener(wsLn, mux, cfg.mgr)
-	}
 	srv := &http.Server{Addr: cfg.addr, Handler: mainListenerHandler(served, mgr), ReadHeaderTimeout: 10 * time.Second}
-	if err := srv.Serve(ln); err != nil {
-		log.Fatal(err)
-	}
+	err = recordThenServe(cfg.addr, wsAddr,
+		func() error {
+			if err := recordCeiling(ctx, st); err != nil {
+				return err // still held: this process exits, and no policy read may record instead
+			}
+			releaseCeiling()
+			return nil
+		},
+		func(ln net.Listener) { serveWorkspaceListener(ln, mux, cfg.mgr) },
+		func(ln net.Listener) error {
+			log.Printf("listening on %s", ln.Addr())
+			return srv.Serve(ln)
+		})
+	log.Fatalf("control-plane: %v", err)
 }
 
-// bindThenRecord binds the listeners (wsAddr "" = no workspace listener) and then runs record,
-// which stores this process's operator ceiling. From that write on an older Control Plane still
-// serving a different ceiling answers every policy read 503 (#4711), so everything that can stop
-// this start, the binds included, has to come before it: a process that exits after it leaves
-// nobody answering. Connections wait in the backlog until the caller serves.
-func bindThenRecord(addr, wsAddr string, record func() error) (ln, wsLn net.Listener, err error) {
-	if ln, err = net.Listen("tcp", addr); err != nil {
-		return nil, nil, err
+// recordThenServe binds the listeners (wsAddr "" = no workspace listener), runs record, which
+// stores this process's operator ceiling, and only then serves; it returns why it stopped. From
+// that record on an older Control Plane still serving a different ceiling answers every policy
+// read 503 (#4711), so every check of the start, the binds included, comes before it: a process
+// that failed one after it would leave nobody answering. serveWorkspace must not block.
+func recordThenServe(addr, wsAddr string, record func() error, serveWorkspace func(net.Listener), serve func(net.Listener) error) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
 	}
+	defer ln.Close()
+	var wsLn net.Listener
 	if wsAddr != "" {
 		if wsLn, err = net.Listen("tcp", wsAddr); err != nil {
-			ln.Close()
-			return nil, nil, fmt.Errorf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %w", wsAddr, err)
+			return fmt.Errorf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %w", wsAddr, err)
 		}
+		defer wsLn.Close()
 	}
-	if err = record(); err != nil {
-		ln.Close()
-		if wsLn != nil {
-			wsLn.Close()
-		}
-		return nil, nil, fmt.Errorf("route policy: %w", err)
+	if err := record(); err != nil {
+		return fmt.Errorf("route policy: %w", err)
 	}
-	return ln, wsLn, nil
+	if wsLn != nil {
+		serveWorkspace(wsLn)
+	}
+	return serve(ln)
+}
+
+// recordCeilingTimeout bounds recordCeiling. A var for tests.
+var recordCeilingTimeout = 30 * time.Second
+
+// recordCeiling records the ceiling under a revision of its own, so a change of it reaches every
+// member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops. Bounded, because
+// the ports are already bound: a database that never answers would leave them accepting
+// connections nobody serves.
+func recordCeiling(ctx context.Context, st store.Store) error {
+	ctx, cancel := context.WithTimeout(ctx, recordCeilingTimeout)
+	defer cancel()
+	err := routepolicysrv.SyncCeiling(ctx, st)
+	if errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
+		log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")
+		return nil
+	}
+	return err
 }
 
 // superAdminEmailList returns SUPER_ADMIN_EMAILS as a slice (the manager keeps the

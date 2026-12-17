@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -766,6 +767,20 @@ func TestCeilingOlderControlPlaneAnswersRetryableToAgents(t *testing.T) {
 	}
 }
 
+// layersReadStore calls read after each layers read that succeeded, before TenantPolicy sees it.
+type layersReadStore struct {
+	store.Store
+	read func()
+}
+
+func (s layersReadStore) GetRoutePolicyLayers(ctx context.Context, tenantID string) (store.RoutePolicyLayers, error) {
+	l, err := s.Store.GetRoutePolicyLayers(ctx, tenantID)
+	if err == nil {
+		s.read()
+	}
+	return l, err
+}
+
 // While the ceiling is held (a Control Plane still starting), a policy read that finds another
 // ceiling stored records nothing: it waits, and answers once the hold is released. When the wait
 // runs out, or the caller gives up, the answer is the retryable one, also for an explicit route.
@@ -789,19 +804,19 @@ func TestCeilingHeldIsNotRecordedByAPolicyRead(t *testing.T) {
 	}
 	ceilingHoldWait = time.Minute
 	gone, cancel := context.WithCancel(ctx)
-	time.AfterFunc(10*time.Millisecond, cancel)
-	if e := RouteRefusal(gone, st, tn.ID, "openai-api"); e == nil || e.Status != http.StatusServiceUnavailable {
+	if e := RouteRefusal(gone, layersReadStore{st, cancel}, tn.ID, "openai-api"); e == nil || e.Status != http.StatusServiceUnavailable {
 		t.Errorf("held explicit route, caller gone: %+v, want 503", e)
 	}
 	if after, _ := st.GetRoutePolicy(ctx, store.RoutePolicyCeiling, ""); after != row {
 		t.Fatalf("a held read recorded the ceiling: %+v -> %+v", row, after)
 	}
 
-	done := make(chan error, 1)
+	done, read := make(chan error, 1), make(chan struct{})
 	go func() {
-		_, err := TenantPolicy(ctx, st, tn.ID)
+		_, err := TenantPolicy(ctx, layersReadStore{st, sync.OnceFunc(func() { close(read) })}, tn.ID)
 		done <- err
 	}()
+	<-read
 	select {
 	case err := <-done:
 		t.Fatalf("the read did not wait for the release: %v", err)

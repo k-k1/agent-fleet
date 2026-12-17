@@ -225,10 +225,11 @@ func TestToolListFailsClosed(t *testing.T) {
 func runTool(t *testing.T, cp hidingCP, prin *mcpPrincipal, name string, args map[string]any) (string, error) {
 	t.Helper()
 	a := New(cp)
-	for _, tl := range a.toolsFor(context.Background(), prin) {
+	ctx := withMCPCall(context.Background(), mcpCallInfo{patID: "grant_k"})
+	for _, tl := range a.toolsFor(ctx, prin) {
 		if tl.name == name {
-			res, _ := cp.ResolveByMembership(context.Background(), "", "")
-			return tl.run(context.Background(), a, res, args)
+			res, _ := cp.ResolveByMembership(ctx, "", "")
+			return tl.run(ctx, a, res, args)
 		}
 	}
 	t.Fatalf("tool %s not listed", name)
@@ -358,7 +359,7 @@ func TestKindRefusalAsksForARetryWhileThePolicyIsUnsettled(t *testing.T) {
 			t.Errorf("%s is named while the policy is unsettled", k)
 		}
 	}
-	if _, err := runTool(t, cp, &prin, "create_session", map[string]any{"kind": "shell"}); errors.Is(err, errKindsUnsettled) {
-		t.Errorf("create_session(kind=shell) = %v, want it judged as before", err)
+	if _, err := runTool(t, cp, &prin, "create_session", map[string]any{"kind": "shell"}); err != nil || !reflect.DeepEqual(paths, []string{"/sessions-mcp"}) {
+		t.Errorf("create_session(kind=shell) = %v, Agent paths %v, want it created as before", err, paths)
 	}
 }
