@@ -86,6 +86,7 @@ Questions, plans, and permissions can also be answered using buttons:
 | Permission request | Allow / Deny | Claude in Terminal (CLI) |
 
 - Multi-select questions and questions with 26 or more options do not display buttons; answer them in the Console.
+- Plan buttons apply only to the plan they were posted with; an older button never decides a later plan. If a button has no effect, review the plan in the Console.
 - Shell and SSM sessions cannot be answered from chat. Replies receive a refusal in the thread and nothing is sent to the terminal.
 - Only replies and button presses from the member who connected the bridge are accepted.
 

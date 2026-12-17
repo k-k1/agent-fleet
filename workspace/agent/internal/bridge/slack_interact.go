@@ -50,30 +50,33 @@ func (sp *slackProvider) buttonMessages(m Message) []slackMsg {
 	en := sp.creds.Lang == "en"
 	switch m.Kind {
 	case "plan-approval":
-		return []slackMsg{{blocks: slackDecisionBlocks("pl", m.SessionName,
-			"approve", label(en, "承認", "Approve"), "primary",
-			"reject", label(en, "却下", "Reject"), "danger")}}
+		if m.PlanToken == "" {
+			return nil // a click could not be tied to this plan, so it would be refused
+		}
+		return []slackMsg{{blocks: slackDecisionBlocks(
+			customID("pl", "approve", m.SessionName, m.PlanToken), label(en, "承認", "Approve"), "primary",
+			customID("pl", "reject", m.SessionName, m.PlanToken), label(en, "却下", "Reject"), "danger")}}
 	case "question":
 		return slackQuestionMessages(m.SessionName, m.Questions, en)
 	}
 	return nil
 }
 
-// slackDecisionBlocks builds a single actions block of two decision buttons (allow/deny,
-// approve/reject). kind is the custom_id tag ("pl" / "op").
-func slackDecisionBlocks(kind, sid, a, aLabel, aStyle, b, bLabel, bStyle string) []any {
+// slackDecisionBlocks builds a single actions block of two decision buttons (approve/reject)
+// from each button's custom_id, label and style.
+func slackDecisionBlocks(aID, aLabel, aStyle, bID, bLabel, bStyle string) []any {
 	return []any{slackActions([]any{
-		slackButton(customID(kind, a, sid), aLabel, aStyle),
-		slackButton(customID(kind, b, sid), bLabel, bStyle),
+		slackButton(aID, aLabel, aStyle),
+		slackButton(bID, bLabel, bStyle),
 	})}
 }
 
 // slackApprovalBlocks builds the Approve/Reject blocks for a P3 operator destructive-action
 // approval id (af|op|approve|<id> / af|op|reject|<id>).
 func slackApprovalBlocks(id string, en bool) []any {
-	return slackDecisionBlocks("op", id,
-		"approve", label(en, "承認", "Approve"), "primary",
-		"reject", label(en, "却下", "Reject"), "danger")
+	return slackDecisionBlocks(
+		customID("op", "approve", id), label(en, "承認", "Approve"), "primary",
+		customID("op", "reject", id), label(en, "却下", "Reject"), "danger")
 }
 
 // slackQuestionMessages renders one message per question (a heading section + an option-button

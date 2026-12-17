@@ -227,6 +227,16 @@ func TestOneShotDenyAllRefusesAProbeThatTimesOut(t *testing.T) {
 	old := denyAllProbeBudget
 	denyAllProbeBudget = 3 * time.Second
 	t.Cleanup(func() { denyAllProbeBudget = old })
+	// The killed probe gives its slot back about a second after the caller has left; the next test's
+	// probe must not find it taken.
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(30 * time.Second); len(denyAllProbeSlot) > 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Error("the timed-out probe never gave its slot back")
+				return
+			}
+		}
+	})
 	logDir := fakeDenyAllClaude(t, fakeRun{Out: lines(initClean, probeResult), Sleep: 20}, cleanRun)
 	_, err := runDenyAll(t)
 	if !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "did not finish in time") {

@@ -130,7 +130,7 @@ var stopUnpublishedLaunch = func(m session.Meta) error {
 			return errors.New("the managed session is still running")
 		}
 	} else {
-		out, err := tmuxx.CombinedOutput("kill-session", "-t", session.ExactTarget(session.TmuxName(m.Name)))
+		out, err := EndPane(session.TmuxName(m.Name), paneRefreshCap)
 		if err != nil {
 			live, probeErr := tmuxx.LiveSessionNamesChecked()
 			if probeErr != nil || live[m.Name] {

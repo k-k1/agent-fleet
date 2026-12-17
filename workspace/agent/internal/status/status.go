@@ -923,9 +923,59 @@ func RemovePendingText(sid string)              { pendingTexts.Remove(sid) }
 
 // A pending ExitPlanMode plan (the tool_input.plan markdown), kept only while the
 // session waits for plan approval so the Console can show it / open it in a pane.
-func WritePendingPlan(sid, plan string)         { _ = pendingPlans.Write(sid, plan) }
-func ReadPendingPlan(sid string) (string, bool) { return pendingPlans.Read(sid) }
-func RemovePendingPlan(sid string)              { pendingPlans.Remove(sid) }
+func WritePendingPlan(sid, plan string) { WritePendingPlanCall(sid, plan, "") }
+func ReadPendingPlan(sid string) (string, bool) {
+	v, ok := pendingPlans.Read(sid)
+	plan, _ := splitPlan(v)
+	return plan, ok
+}
+func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
+
+// WritePendingPlanCall is WritePendingPlan plus the tool_use id of the ExitPlanMode call, which
+// becomes the presentation's id (PendingPlanID); without one the write makes an id up. Plan and id
+// are one record and one atomic write, so neither can be read with another presentation's half.
+//
+// A write that fails drops an earlier presentation's record: its plan is no longer the one on
+// screen, and a chat button posted for it would decide the new one.
+func WritePendingPlanCall(sid, plan, toolUseID string) {
+	id := "call:" + toolUseID
+	if toolUseID == "" {
+		id = "rev:" + newRev()
+	}
+	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
+		RemovePendingPlan(sid)
+	}
+}
+
+// planIDMark joins the plan and its id. A record an older Agent wrote is the plan alone, which may
+// hold any bytes a hook can send, so the mark is one no plan text runs into by accident.
+const planIDMark = "\x00agent-fleet-plan-id\x00"
+
+// splitPlan undoes WritePendingPlanCall's join; id is "" for an older Agent's record.
+func splitPlan(v string) (plan, id string) {
+	if i := strings.LastIndex(v, planIDMark); i >= 0 {
+		return v[:i], v[i+len(planIDMark):]
+	}
+	return v, ""
+}
+
+// PendingPlanID names the presentation of the pending plan, "" when none is pending or it cannot
+// be read. Another presentation has another id, whatever its text and time; a hook run twice for
+// one call keeps it.
+func PendingPlanID(sid string) string {
+	v, ok := pendingPlans.Read(sid)
+	if !ok {
+		return ""
+	}
+	if _, id := splitPlan(v); id != "" {
+		return id
+	}
+	at, ok := pendingPlans.ModTime(sid)
+	if !ok {
+		return ""
+	}
+	return "at:" + strconv.FormatInt(at.UnixNano(), 36)
+}
 
 // PendingPayloadPresent reports whether a pending question, plan or permission file may exist for
 // sid: only a file the file system says does not exist counts as absent. A caller about to delete

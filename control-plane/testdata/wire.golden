@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 750
+# count: 751
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -692,6 +692,7 @@ usageTotal.tenant string
 usageTotal.user_key string
 workItemDTO.assignee string
 workItemDTO.canComment bool
+workItemDTO.checks.awaitingApproval number,omitempty
 workItemDTO.checks.failed number
 workItemDTO.checks.pending number
 workItemDTO.checks.state string

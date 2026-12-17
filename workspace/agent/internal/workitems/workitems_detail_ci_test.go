@@ -151,7 +151,10 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 		routes map[string]string
 		want   bool
 	}{
-		"every source read in full":                     {with(nil), true},
+		"every source read in full": {with(nil), true},
+		"workflows awaiting approval": {with(map[string]string{
+			runs: `{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"action_required","check_suite_id":9}]}`,
+		}), true},
 		"no CI at all, as empty arrays":                 {with(map[string]string{checkRuns: `{"total_count":0,"check_runs":[]}`}), true},
 		"workflow runs not read (Actions-only failure)": {ciRoutes(map[string]string{status: whole[status]}), false},
 		"statuses not read":                             {ciRoutes(map[string]string{runs: whole[runs]}), false},
@@ -190,6 +193,33 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 			}
 			if out.ChecksRead != tc.want || !out.MergeableRead {
 				t.Errorf("checksRead=%v mergeableRead=%v, want %v / true", out.ChecksRead, out.MergeableRead, tc.want)
+			}
+		})
+	}
+}
+
+// #6460: a red counts as read however little else answered, so the panel is told separately that a
+// source is missing: held workflows may be behind it.
+func TestGitHubPanelChecksPartialWithARed(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	red := `{"total_count":1,"statuses":[{"context":"dco","state":"failure"}]}`
+	for name, tc := range map[string]struct {
+		routes  map[string]string
+		partial bool
+	}{
+		"workflow runs unread": {ciRoutes(map[string]string{status: red}), true},
+		"every source read": {ciRoutes(map[string]string{
+			status: red, ciBase + "/actions/runs": `{"total_count":0,"workflow_runs":[]}`,
+		}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.ChecksRead || out.ChecksPartial != tc.partial {
+				t.Errorf("checksRead=%v checksPartial=%v, want true / %v", out.ChecksRead, out.ChecksPartial, tc.partial)
 			}
 		})
 	}
@@ -534,5 +564,57 @@ func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
 	}
 	if !read || c.Failed != 1 || c.State != "failure" {
 		t.Errorf("read=%v counts=%+v, want the red of page one kept", read, c)
+	}
+}
+
+// #6460: a fork's workflows held for a maintainer's approval are runs completed as action_required
+// with no job. They wait; a real red beside them, or a workflow that could not start, stays red.
+func TestGitHubPanelCIWorkflowRunsAwaitingApproval(t *testing.T) {
+	held := `{"status":"completed","conclusion":"action_required","check_suite_id":7},
+	  {"status":"completed","conclusion":"action_required","check_suite_id":8},
+	  {"status":"completed","conclusion":"action_required","check_suite_id":9}`
+	noChecks := `{"total_count":0,"check_runs":[]}`
+	for name, tc := range map[string]struct {
+		checkRuns, runs string
+		want            workItemChecksOut
+	}{
+		"three held, no check run": {noChecks, `{"total_count":3,"workflow_runs":[` + held + `]}`,
+			workItemChecksOut{State: "pending", Total: 3, Pending: 3, AwaitingApproval: 3}},
+		"held beside a failed check": {
+			`{"total_count":1,"check_runs":[{"name":"dco","status":"completed","conclusion":"failure","check_suite":{"id":1}}]}`,
+			`{"total_count":3,"workflow_runs":[` + held + `]}`,
+			workItemChecksOut{State: "failure", Total: 4, Failed: 1, Pending: 3, AwaitingApproval: 3}},
+		"held beside a startup failure": {noChecks,
+			`{"total_count":4,"workflow_runs":[` + held + `,{"status":"completed","conclusion":"startup_failure","check_suite_id":10}]}`,
+			workItemChecksOut{State: "failure", Total: 4, Failed: 1, Pending: 3, AwaitingApproval: 3}},
+		"an action_required check run is still a failure": {
+			`{"total_count":1,"check_runs":[{"name":"cla","status":"completed","conclusion":"action_required","check_suite":{"id":1}}]}`,
+			`{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"action_required","check_suite_id":1}]}`,
+			workItemChecksOut{State: "failure", Total: 1, Failed: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ciDetail(t, ciRoutes(map[string]string{
+				ciBase + "/commits/" + mergeSHA + "/check-runs": tc.checkRuns,
+				ciBase + "/actions/runs":                        tc.runs,
+			}))
+			if got != tc.want {
+				t.Errorf("= %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The held runs are part of pending beside a queued run and a required context nobody reported,
+// and, not being red, no longer hide that context.
+func TestGitHubPanelCIAwaitingApprovalBesidePending(t *testing.T) {
+	got := ciDetail(t, ciRoutes(map[string]string{
+		ciBase + "/actions/runs": `{"workflow_runs":[
+		  {"status":"completed","conclusion":"action_required","check_suite_id":7},
+		  {"status":"queued","check_suite_id":8}]}`,
+		ciBase + "/rules/branches/main": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]`,
+	}))
+	want := workItemChecksOut{State: "pending", Total: 5, Pending: 3, AwaitingApproval: 1}
+	if got != want {
+		t.Errorf("= %+v, want %+v", got, want)
 	}
 }

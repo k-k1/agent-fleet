@@ -6,6 +6,7 @@ import { t } from "../../lib/i18n/index.ts";
 import {
   branchForItem,
   checksText,
+  keepHeldChecks,
   canComment,
   querySaveOutcome,
   reportSessions,
@@ -110,6 +111,65 @@ describe("checksText", () => {
     expect(checksText({ state: "pending", total: 5, failed: 0, pending: 2 })).toBe(t("wi.detail_checks_pending", { pending: 2, total: 5 }));
     expect(checksText({ state: "success", total: 7, failed: 0, pending: 0 })).toBe(t("wi.detail_checks_ok", { total: 7 }));
     expect(checksText({ state: "", total: 0, failed: 0, pending: 0 })).toBe("");
+  });
+
+  // #6460: workflows held for approval are part of `pending`, and nothing is running them.
+  it("words workflows held for approval apart from running ones", () => {
+    const vars = { failed: 1, total: 6, awaiting: 3, pending: 2 };
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval", { ...vars, pending: 0 }));
+    expect(checksText({ state: "pending", total: 6, failed: 0, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_approval_pending", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 3, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval", vars));
+    expect(checksText({ state: "failure", total: 6, failed: 1, pending: 5, awaitingApproval: 3 })).toBe(t("wi.detail_checks_failed_approval_pending", vars));
+  });
+
+  it("keeps the approval count through the read, and drops a zero or malformed one", () => {
+    const read = (awaitingApproval: unknown) =>
+      readWorkItems({ items: [{ id: "1", checks: { state: "pending", total: 3, failed: 0, pending: 3, awaitingApproval } }], queries: [] }).payload!.items[0].checks;
+    expect(read(3).awaitingApproval).toBe(3);
+    expect(read(0)).not.toHaveProperty("awaitingApproval");
+    expect(read("3")).not.toHaveProperty("awaitingApproval");
+  });
+});
+
+// #6460: a re-read with one source missing must not replace a line that has held workflows.
+describe("keepHeldChecks", () => {
+  const detail = (over: Record<string, unknown>) =>
+    readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
+  const held = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
+  const heldOnly = detail({ checks: { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 } });
+  const passed = { state: "success", total: 1, failed: 0, pending: 0 };
+  const red = { state: "failure", total: 1, failed: 1, pending: 0 };
+
+  it("keeps the earlier line whole over a partial answer of the same head, however many follow", () => {
+    const got = keepHeldChecks(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
+    expect(got.checks).toEqual(held.checks);
+    expect(got.checksKept).toBe(true);
+    expect(got.title).toBe("renamed");
+    expect(checksPending(got)).toBe(true);
+    // A partial answer that saw a red counts as read; the held workflows are still missing from it.
+    const again = keepHeldChecks(got, detail({ checks: red, checksRead: true, checksPartial: true }));
+    expect(again.checks).toEqual(held.checks);
+    expect(checksPending(again)).toBe(true);
+  });
+
+  it("shows a red only the partial answer saw, and keeps reading", () => {
+    const got = keepHeldChecks(heldOnly, detail({ checks: red, checksPartial: true }));
+    expect(got.checks).toEqual(red);
+    expect(checksPending(got)).toBe(true);
+    expect(keepHeldChecks(got, detail({ checks: passed, checksPartial: true })).checks).toEqual(red);
+  });
+
+  it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
+    for (const over of [{ checksRead: true }, {}, { checksPartial: true, headSha: "b" }, { checksPartial: true, state: "done" }, { checksPartial: true, merged: true }]) {
+      const next = detail({ checks: passed, ...over });
+      expect(keepHeldChecks(held, next), JSON.stringify(over)).toBe(next);
+    }
+  });
+
+  it("leaves a pull request without held workflows to its re-reads as before", () => {
+    const plain = detail({ checks: red });
+    const next = detail({ checks: passed, checksPartial: true });
+    expect(keepHeldChecks(plain, next)).toBe(next);
   });
 });
 
@@ -897,6 +957,7 @@ describe("mergeGate", () => {
     const checks = (state: string, failed = 0, pending = 0) => ({ state, total: 39, failed, pending });
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("failure", 1, 2) })).whyKey).toBe("wi.merge_why_unstable");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("pending", 0, 1) })).whyKey).toBe("wi.merge_why_pending");
+    expect(mergeGate(pr({ mergeableState: "unstable", checks: { ...checks("pending", 0, 3), awaitingApproval: 3 } })).whyKey).toBe("wi.merge_why_approval");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("success") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable", checks: checks("") })).whyKey).toBe("wi.merge_why_other");
     expect(mergeGate(pr({ mergeableState: "unstable" })).whyKey).toBe("wi.merge_why_other");

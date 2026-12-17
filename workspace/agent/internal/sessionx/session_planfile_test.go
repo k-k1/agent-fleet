@@ -19,6 +19,7 @@ func planFileEnv(t *testing.T, plan string) (session.Meta, string) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	m := session.Meta{Name: "planner", Dir: t.TempDir(), Kind: session.KindClaude}
 	session.WriteMeta(m)
+	planDecided.Delete(m.Name) // process-wide; the tests share the name
 	sid := session.UUID(m.Dir, m.Name)
 	if plan != "" {
 		status.WritePendingPlan(sid, plan)

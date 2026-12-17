@@ -1391,7 +1391,7 @@ func HandleStopSession(w http.ResponseWriter, r *http.Request) {
 	if !hadMeta {
 		// A pane with no meta (an orphan) has nothing to put in the trash: end it, that is all.
 		endRouteTokens(name)
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", fmt.Sprintf("%v: %s", err, out))
 			return
 		}
@@ -1591,7 +1591,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 		stopped = gs.GracefulStop(m)
 	}
 	if !stopped {
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			return m, fmt.Errorf("%v: %s", err, out)
 		}
 	}
@@ -1710,7 +1710,7 @@ func archiveSession(m session.Meta, guard func() error) error {
 	PromoteCarriedFor(m)
 	endRouteTokens(name)
 	if tmuxx.HasSession(tn) {
-		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
+		_, _ = EndPane(tn, paneRefreshCap)
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
 	forgetSessionCaches(name)
@@ -1956,7 +1956,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	PromoteCarriedFor(m)
 	endRouteTokens(m.Name)
 	if tmuxx.HasSession(tn) {
-		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
+		_, _ = EndPane(tn, paneRefreshCap)
 	}
 	dropManagedRuntime(m) // managed: drop the runtime handle instead of a pane
 	forgetSessionCaches(m.Name)

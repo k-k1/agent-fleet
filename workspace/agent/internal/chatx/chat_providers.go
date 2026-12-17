@@ -382,7 +382,7 @@ func (ClaudeChat) Send(ctx context.Context, c *ChatConversation, prompt string) 
 	args = append(args, c.mcpConfigArgs()...)
 	cmd := chatClaudeCmd(ctx, args...)
 	cmd.Stdin = strings.NewReader(prompt)
-	out, err := cmd.Output()
+	out, err := claudeOutput(cmd, nil)
 	// On an error result (e.g. context overflow) claude prints its JSON result AND exits
 	// non-zero, so cmd.Output() returns an ExitError while `out` still holds the structured
 	// message. Parse it first: a bare "exit status 1" would hide "Prompt is too long …" and
@@ -492,13 +492,8 @@ func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt st
 	args = append(args, c.mcpConfigArgs()...)
 	cmd := chatClaudeCmd(ctx, args...)
 	cmd.Stdin = strings.NewReader(prompt)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
+	stdout, wait, err := claudeStdout(cmd)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to start claude: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
 		return "", nil, fmt.Errorf("failed to start claude: %v", err)
 	}
 
@@ -563,7 +558,7 @@ func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt st
 			break // EOF or read error — the process is done streaming
 		}
 	}
-	waitErr := cmd.Wait()
+	stderr, waitErr := wait()
 	// A stop by the user, or an abnormal exit before the result event, brings no modelUsage.
 	// Degrade to the last snapshot seen on an assistant event (partial, since the output side
 	// was still in flight). Without it the row would read "0 tokens / measured=none" and the
@@ -578,7 +573,7 @@ func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt st
 		return "", nil, fmt.Errorf("claude returned an error: %s", result)
 	}
 	if waitErr != nil {
-		return "", nil, fmt.Errorf("claude execution failed: %s", stderrOr(waitErr, &stderr))
+		return "", nil, fmt.Errorf("claude execution failed: %s", stderrOr(waitErr, stderr))
 	}
 	call.OK = true
 	ctxTrack.apply(c) // context-fill snapshot (chat_usage.go)
@@ -2605,7 +2600,7 @@ func oneShotOnClaude(ctx context.Context, call *usagex.Call, run oneShotRun) (st
 	call.Kind, call.ModelReq = session.KindClaude, claudeModel
 	cmd := claudeOneShotCmd(ctx, claudeOneShotArgs(persona, claudeModel))
 	cmd.Stdin = strings.NewReader(prompt)
-	out, err := cmd.Output()
+	out, err := claudeOutput(cmd, nil)
 	var r claudeResult
 	perr := json.Unmarshal(out, &r)
 	// claude alone returns a measured per-model breakdown and its cost (docs/log/46 §0). An

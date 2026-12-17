@@ -137,7 +137,8 @@ func gracefulShutdown(budget time.Duration) {
 	// (they exit on SIGTERM).
 	shutdownManaged(lifecycles)
 	for _, tn := range owned {
-		_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).Run()
+		// What is left of the budget bounds the wait: the runtime's SIGKILL follows it.
+		_, _ = sessionx.EndPane(tn, time.Until(deadline))
 	}
 }
 
