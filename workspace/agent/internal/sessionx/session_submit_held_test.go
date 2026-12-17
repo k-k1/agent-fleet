@@ -820,3 +820,71 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
 	}
 }
+
+// The pane answers a read with the screen of when it was asked: a slow answer of a screen older
+// than the Enter's effect does not get another Enter.
+func TestHeldSubmitDoesNotEnterOnAnOldScreen(t *testing.T) {
+	screen := heldUntil(t, 0)
+	dialog := "Do you want to run this command?\n❯ 1. Yes\n  2. No\n"
+	p := newHeldPane(t, "held-old-screen", nil)
+	answer := paneScreen(p, screen)
+	looks := 0
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		s, err := answer(ctx, pane)
+		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyEnter) {
+			switch looks++; {
+			case looks == 1: // taken now, but slow to arrive
+				time.Sleep(200 * time.Millisecond)
+			default:
+				return dialog, nil
+			}
+		}
+		return s, err
+	}
+	submitCheckWindow, enterObserve, heldEnterEvery = time.Second, 150*time.Millisecond, 100*time.Millisecond
+	_ = typeLineAndSubmit(p.name, p.pane, heldPrompt)
+	if got, want := p.keys(), heldPrompt+keyEnter; got != want {
+		t.Errorf("keys = %q, want %q", got, want)
+	}
+}
+
+// A further Enter that is slow to go out leaves no room to erase within the time the next send
+// waits for the pane: no erase starts, and the text is reported as left.
+func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+	window, observe, every, settle, enter := submitCheckWindow, enterObserve, submitCheckEvery, submitSettle, heldEnterEvery
+	p := newHeldPane(t, "held-slow-enter", heldUntil(t, 0))
+	submitCheckWindow, enterObserve, submitCheckEvery, submitSettle, heldEnterEvery = window, observe, every, settle, enter
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		time.Sleep(950 * time.Millisecond)
+		return press(pane, d, keys...)
+	}
+	start := time.Now()
+	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("err = %v, want the text reported as left", err)
+	}
+	if took := time.Since(start); took >= sendLockWait {
+		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+	}
+	if got := p.keys(); strings.Contains(got, keyErase) {
+		t.Errorf("keys = %q: an erase started with no room for it", got)
+	}
+}
+
+// The retry's launch read is short, not the whole of what is left of the budget.
+func TestHeldInitialPromptReadsTheLaunchBriefly(t *testing.T) {
+	p := retried(t, "held-launch-read", secondAttemptTakes(t, startupFrame(t, "taken-after-refusal")), func(*heldPane) {})
+	initialHeldBudget = time.Hour
+	real := paneLaunch
+	var longest time.Duration
+	paneLaunch = func(ctx context.Context, tn string) (string, time.Time, bool) {
+		if d, ok := ctx.Deadline(); ok {
+			longest = max(longest, time.Until(d))
+		}
+		return real(ctx, tn)
+	}
+	deliverInitialPrompt(p.name, heldPrompt)
+	if longest == 0 || longest > lockedRead {
+		t.Errorf("launch read given %v, want at most %v", longest, lockedRead)
+	}
+}

@@ -44,12 +44,20 @@ var (
 // enterObserve is how long after an Enter the pane is watched before what it shows is acted on:
 // it draws what an Enter did up to half a second late. A further Enter goes only while that much
 // of the watch's window is left. keyTimeout bounds one extra key press, which goes out under the
-// terminal lock, and nudgeBudget each look of the launch nudge there.
+// terminal lock, and lockedRead each read of the launch nudge and the launch retry there.
 var (
 	enterObserve = 600 * time.Millisecond
 	keyTimeout   = time.Second
-	nudgeBudget  = time.Second
+	lockedRead   = time.Second
 )
+
+// paneLaunch reads which launch a pane belongs to. A test seam.
+var paneLaunch = tmuxx.PaneLaunchContext
+
+// eraseSlack is how far past its window the watch may run and still start an erase. A later one
+// would hold the terminal lock past sendLockWait with the submit delay ahead of it, and one cut
+// short would leave half a prompt in the composer: the text is reported as left instead.
+const eraseSlack = 100 * time.Millisecond
 
 // minKey is the least a key press is given when its caller's budget is nearly over.
 const minKey = 200 * time.Millisecond
@@ -153,10 +161,12 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 	refused := false
 	for {
 		time.Sleep(submitCheckEvery)
+		// Measured from before the read, not after it: a slow read hands back the screen of
+		// when it was asked. Until the latest Enter is old enough to have been drawn, nothing is
+		// concluded from a prompt still shown as held.
+		asked := time.Now()
 		s, ok := gatePaneWithin(pane, submitCheckWindow-time.Since(start))
-		// What the latest Enter did may not be drawn yet: until then nothing is concluded from a
-		// prompt still shown as held.
-		observed := time.Since(entered) >= enterObserve
+		observed := asked.Sub(entered) >= enterObserve
 		last := time.Since(start) >= submitCheckWindow && observed
 		now, read := "", false
 		if ok {
@@ -179,15 +189,17 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 					if observed {
 						return submitAbandoned, held
 					}
+				case last && time.Since(start) > submitCheckWindow+eraseSlack:
+					return submitLeft, ""
 				case last:
 					return submitHeld, held
-				case time.Since(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
+				case asked.Sub(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
 					if pressKeys(pane, keyTimeout, "Enter") != nil {
 						return submitLeft, ""
 					}
 					entered = time.Now()
 				}
-			case read && now == "" && time.Since(start) >= submitSettle && !(g.Refused(s) && (held != "" || !look.refused)):
+			case read && now == "" && asked.Sub(start) >= submitSettle && !(g.Refused(s) && (held != "" || !look.refused)):
 				return submitWent, ""
 			}
 			// A refusal that was not there before the keys went in answers this send, whether or
@@ -267,12 +279,12 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 		return
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), nudgeBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), lockedRead)
 	defer cancel()
-	if id, _, ok := tmuxx.PaneLaunchContext(ctx, session.TmuxName(name)); !ok || id != launch {
+	if id, _, ok := paneLaunch(ctx, session.TmuxName(name)); !ok || id != launch {
 		return
 	}
-	s, ok := gatePaneWithin(pane, nudgeBudget)
+	s, ok := gatePaneWithin(pane, lockedRead)
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
 		return
 	}

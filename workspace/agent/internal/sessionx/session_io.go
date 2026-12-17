@@ -1404,19 +1404,21 @@ func typeInitialPrompt(name, prompt string) string {
 	// retype is the last look of a further attempt: the launch may have ended, a dialog opened or
 	// somebody started typing while it waited.
 	retype := func(until time.Time) error {
-		// The lease is held: each read gets no longer than the budget has left.
-		ctx, cancel := context.WithDeadline(context.Background(), until)
+		// The terminal lock and the lease are held: each read is short, and no longer than the
+		// budget has left.
+		within := min(lockedRead, time.Until(until))
+		ctx, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
-		if id, _, ok := tmuxx.PaneLaunchContext(ctx, tn); !ok || id != boot.launch {
+		if id, _, ok := paneLaunch(ctx, tn); !ok || id != boot.launch {
 			if ctx.Err() != nil {
 				return errSubmitHeld // out of time, which says nothing about the launch
 			}
 			return errLaunchGone
 		}
-		if sendBlocker(name) != "" {
+		if st, read := boot.blocker(ctx); !read || st != "" {
 			return errSubmitHeld
 		}
-		s, ok := gatePaneWithin(pane, time.Until(until))
+		s, ok := gatePaneWithin(pane, within)
 		if !ok {
 			return errSubmitHeld
 		}
