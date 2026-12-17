@@ -211,7 +211,8 @@ When GitHub or an Atlassian cloud service has an outage, an agent can wait for t
 - **Hint after a 5xx.** When a call fails because the service answered with a 5xx error, the error says that a `status` watch can wait for the recovery. It is only a hint: no watch is created by itself.
   - **Creating or reading a watch.** GitHub, Bitbucket Cloud and Jira Cloud. For Jira this needs a site under `atlassian.net`: a self-hosted Jira has no public status page.
   - **The `gh` command.** When github.com answered an agent's `gh` command with a 5xx, the same line is added to its error output. Not when the error output is a terminal, and not for `gh auth`, `gh codespace` or extensions.
-  - The `bkt`, `jira` and `confluence` commands do not add it.
+  - **The `bkt` command.** When bitbucket.org answered an agent's `bkt` command with a 5xx, the same line is added to its error output. Not when the error output is a terminal, not for `bkt api` or `bkt pipeline logs` (another host may have answered), not for `bkt auth`, `bkt project`, `bkt skill` or extensions, and not when you use [your own `bkt` setup](../integrations/bitbucket-cli.md#use-your-own-setup), which may be a Data Center host.
+  - The `jira` and `confluence` commands do not add it.
 
 #### Resolved incidents
 

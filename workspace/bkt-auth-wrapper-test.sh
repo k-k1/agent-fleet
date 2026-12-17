@@ -235,6 +235,10 @@ run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --template pr pipeline list
 grep -q 'Pipelines: Read' "$T/err" || fail "--template value taken as the subcommand"
 run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --jq=.x -c work pipeline list
 grep -q 'Pipelines: Read' "$T/err" || fail "-c value taken as the subcommand"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- -mmsg pr decline 42
+grep -q 'Pull requests: Read and Write' "$T/err" || fail "-mmsg took the subcommand as its value"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$scope403" -- --workspace w pr list
+grep -q 'Pull requests: Read and Write' "$T/err" || fail "--workspace value taken as the subcommand"
 
 # 14. Only bkt gets the token: the filter and the FIFO helpers run without it.
 reset
@@ -318,6 +322,201 @@ sleep 0.2
 if [ -n "$apid" ] && kill -0 "$apid" 2>/dev/null; then fail "orphan: the filter outlived the wrapper"; kill "$apid"; fi
 kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
 rm -f "$T/bin/awk" "$T/bin/bkt-orphan"
+
+# 18. A 5xx from Bitbucket Cloud adds one line naming the status watch; bkt's error, stdout and
+#     exit status stay. The wordings are bkt 0.42.8's, taken from a local server.
+watch_hint='if Bitbucket is degraded, watch source=status ref=bitbucket types=status.recovered waits for it'
+hinted() { # hinted <label> <status> <bkt's stderr>
+  [ "$(cat "$T/err")" = "$3
+agent-fleet: Bitbucket answered $2 ($watch_hint)" ] || fail "$1: stderr: $(cat "$T/err")"
+}
+unhinted() { # unhinted <label> <bkt's stderr>
+  [ "$(cat "$T/err")" = "$2" ] || fail "$1: stderr changed: $(cat "$T/err")"
+}
+oauth() {
+  reset
+  printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
+}
+oauth
+e='Error: 503 Service Unavailable'
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" STUB_BKT_OUT='{"partial":true}' -- pr list
+hinted '5xx' 503 "$e"
+[ "$rc" = 1 ] || fail "5xx: exit status $rc, want 1 from bkt"
+[ "$(cat "$T/out")" = '{"partial":true}' ] || fail "5xx: stdout changed: $(cat "$T/out")"
+no_leak 5xx fake-oauth-tok
+run STUB_BKT_EXIT=4 STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 4 ] || fail "5xx: exit status $rc, want 4 from bkt"
+while IFS='|' read -r want e; do
+  e="$(printf '%b' "$e")"
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+  hinted "wording '$e'" "$want" "$e"
+done <<'CASES'
+500|Error: 500 Internal Server Error: Something went wrong
+502|Error: 502 Bad Gateway: <html>\n<body>502: 404 Not Found</body>\nError: 400 Bad Request
+520|Error: 520 : x
+599|Error: 599 Custom
+503|Error: resolve current Bitbucket user "a@example.com": 503 Service Unavailable
+503|Error: fetch failed after 3 attempts: 503 Service Unavailable
+502|Error: created inline comment 404 on pull request #7. Could not confirm task creation: 502 Bad Gateway
+500|Error: failed to create variable "KEY": 500 Internal Server Error
+503|  Error fetching status (attempt 1/3): 500 Internal Server Error\nError: 503 Service Unavailable: upstream said: 404 Not Found
+CASES
+e='Error: 503 Service Unavailable'
+for c in branch commit issue pipeline pr repo status variable webhook; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- --format json "$c"
+  hinted "command $c" 503 "$e"
+done
+reset
+printf 'username=x-bitbucket-api-token-auth\npassword=fake-git-tok\n' >"$T/git.out"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+hinted 'api token' 503 "$e"
+
+# 19. No hint: another status, one only quoted by the API or in an error of bkt's own, a retry that
+#     recovered, a call that succeeded, or a command that another host can have answered.
+oauth
+for e in \
+  'Error: 404 Not Found' \
+  'Error: 429 Too Many Requests' \
+  'Error: 400 Bad Request: upstream said: 503 Service Unavailable' \
+  'Error: 400 Bad Request: bad
+Error: 503 Service Unavailable' \
+  'Error: fetch mergeability checks: 403 Forbidden: 503 Service Unavailable' \
+  'Error: exit status 128
+Error: 503 Service Unavailable' \
+  'Error: 5031 things are wrong' \
+  'Error: jq evaluation failed: error: 503 Service Unavailable' \
+  'Error: jq evaluation failed: 503 Service Unavailable' \
+  'Error: failed to download a.txt: 503 Service Unavailable' \
+  'Error: failed to upload /tmp/image: 503 Service Unavailable.png: 403 Forbidden' \
+  'Error: failed to create variable "a: 503 b": 403 Forbidden' \
+  'Error: refusing to send credentials to https://503 x' \
+  '<-- 503 Service Unavailable' \
+  '  ⚠ Error fetching status (attempt 1/3): 503 Service Unavailable'; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr checks 1
+  unhinted "no hint for '$e'" "$e"
+  [ "$rc" = 1 ] || fail "no hint for '$e': exit status $rc"
+done
+e='Error: 503 Service Unavailable'
+run STUB_BKT_ERR="$e" -- pr list
+unhinted 'success' "$e"
+[ "$rc" = 0 ] || fail "success: exit status $rc"
+for c in api auth context extension mcp project skill; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- "$c" pr
+  unhinted "command $c" "$e"
+done
+for a in 'pipeline logs 42' 'pipeline --workspace w logs 42' '--json pipeline --json logs 42' \
+  'pipeline -c w --repo=r logs 42' '--workspace pr pipeline logs 42'; do
+  # shellcheck disable=SC2086 # one word per argument
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
+  unhinted "$a" "$e"
+done
+for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs' \
+  '--workspace w pipeline list' '--json pr list' '-cwork pr list' \
+  '-Rapp variable list' '-R app variable list' '-m=x pr list'; do
+  # shellcheck disable=SC2086 # one word per argument
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
+  hinted "$a" 503 "$e"
+done
+
+# 20. The user's own setup may be a Data Center host, which has no public status page.
+run BKT_HOST=https://bitbucket.example.test BKT_TOKEN=mine STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'own host' "$e"
+mkdir -p "$T/home/.config/bkt"
+: >"$T/home/.config/bkt/config.yml"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'own config' "$e"
+reset
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'no credential' "$e"
+
+# 21. The next cases act between bkt's last error and the hint, when the wrapper runs rm: the stub
+#     runs $STUB_RM there. (mawk passes the error on only when bkt has ended, so bkt cannot do it.)
+#     A caller that closed stderr by then still gets bkt's exit status.
+oauth
+cat >"$T/bin/rm" <<'STUB'
+#!/bin/sh
+eval "$STUB_RM"
+exec /usr/bin/rm "$@"
+STUB
+chmod +x "$T/bin/rm"
+# shellcheck disable=SC2016 # expanded by the stub
+await='for _ in $(seq 50); do [ -e "$STUB_DIR/go" ] && break; sleep 0.1; done'
+/usr/bin/rm -f "$T/go"
+# shellcheck disable=SC2016 # expanded by the inner shell
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$await" bash -c '
+    bash "$1" pr list 2> >(read -r _; exec <&-; : >"$STUB_DIR/go")
+    echo $? >"$STUB_DIR/rc"' _ "$WRAPPER"
+[ -e "$T/go" ] || fail "closed stderr: the reader never left (test is void)"
+[ "$(cat "$T/rc")" = 7 ] || fail "closed stderr: exit status $(cat "$T/rc"), want 7"
+
+# 22. A caller that holds stderr open, full and unread, does not hold up the call for long.
+mkfifo "$T/err.fifo"
+exec 9<>"$T/err.fifo"
+# shellcheck disable=SC2016 # expanded by the stub
+fill='dd if=/dev/zero of="$STUB_DIR/err.fifo" oflag=nonblock bs=1 2>/dev/null; : >"$STUB_DIR/filled"'
+timeout 10 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$fill" bash "$WRAPPER" pr list 2>"$T/err.fifo"
+rc=$?
+[ "$rc" = 7 ] || fail "stalled stderr: exit status $rc, want 7"
+[ -e "$T/filled" ] || fail "stalled stderr: the pipe was never filled (test is void)"
+read -r -t 5 line <&9
+[ "$line" = "$e" ] || fail "stalled stderr: first line '$line'"
+dd if="$T/err.fifo" of=/dev/null iflag=nonblock bs=64k 2>/dev/null
+
+#     A signal ends the wrapper while the hint is stuck there, and the hint never comes. The stub
+#     lets the writer wait much longer than the wrapper does.
+cat >"$T/bin/timeout" <<'STUB'
+#!/bin/sh
+: >"$STUB_DIR/writing"
+shift
+exec /usr/bin/timeout 8 "$@"
+STUB
+chmod +x "$T/bin/timeout"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$fill" bash "$WRAPPER" pr list 2>"$T/err.fifo" &
+wpid=$!
+for _ in $(seq 50); do [ -e "$T/writing" ] && break; sleep 0.1; done
+[ -e "$T/writing" ] || fail "signal while writing: no hint was begun (test is void)"
+sleep 0.3
+start=$SECONDS
+kill -TERM "$wpid"
+wait "$wpid"
+rc=$?
+[ "$rc" = 7 ] || fail "signal while writing: exit status $rc, want 7"
+[ $((SECONDS - start)) -lt 5 ] || fail "signal while writing: the wrapper waited for the writer"
+dd if="$T/err.fifo" of="$T/drained" iflag=nonblock bs=64k 2>/dev/null
+if grep -aq agent-fleet "$T/drained"; then fail "signal while writing: the hint was printed"; fi
+grep -aqF "$e" "$T/drained" || fail "signal while writing: bkt's error is missing"
+/usr/bin/rm -f "$T/bin/timeout"
+exec 9>&-
+
+# 23. A signal that arrives then suppresses the hint.
+/usr/bin/rm -f "$T/go" "$T/rm.in"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM=": >\"\$STUB_DIR/rm.in\"; $await" \
+  bash "$WRAPPER" pr list >/dev/null 2>"$T/err" &
+wpid=$!
+for _ in $(seq 50); do [ -e "$T/rm.in" ] && break; sleep 0.1; done
+[ -e "$T/rm.in" ] || fail "late signal: the cleanup never ran (test is void)"
+kill -TERM "$wpid"
+: >"$T/go"
+wait "$wpid"
+rc=$?
+[ "$rc" = 7 ] || fail "late signal: exit status $rc, want 7"
+unhinted 'late signal' "$e"
+/usr/bin/rm -f "$T/bin/rm"
+
+# 24. An inherited errexit changes neither the exit status nor the cleanup.
+oauth
+mkdir "$T/tmp"
+run TMPDIR="$T/tmp" SHELLOPTS=errexit STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 0 ] || fail "errexit: exit status $rc, want 0"
+unhinted 'errexit success' "$e"
+run TMPDIR="$T/tmp" SHELLOPTS=errexit STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 7 ] || fail "errexit: exit status $rc, want 7"
+hinted 'errexit failure' 503 "$e"
+[ -z "$(ls -A "$T/tmp")" ] || fail "errexit: temporary directory left behind"
 
 if [ "$fails" != 0 ]; then
   echo "bkt-auth-wrapper-test: $fails failure(s)" >&2
