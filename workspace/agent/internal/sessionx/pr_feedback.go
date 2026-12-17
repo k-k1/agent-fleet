@@ -958,7 +958,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			if moved {
 				if kind, extra := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
 					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
-					if !sendPRNotice(&s, kind, w.provider, w.linkKey, extra, w.pr) {
+					if !tellPRClose(&s, kind, w.provider, w.linkKey, extra, w.pr) {
 						continue
 					}
 				}

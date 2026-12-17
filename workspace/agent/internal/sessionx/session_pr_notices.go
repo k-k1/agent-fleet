@@ -174,7 +174,7 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		if !at.IsZero() && at.Before(reads[subject].at) {
 			return nil, cur, false
 		}
-		events, next, ok := watch.PRConditions(subject, pr, cur, now)
+		events, next, ok := watch.PRConditions(subject, namedPRClose(subject, pr, cur), cur, now)
 		if ok && !at.IsZero() {
 			reads[subject] = prRead{at: at, fed: time.Now()}
 			if time.Since(prReads.pruned) >= prReadsKeep {
@@ -188,6 +188,28 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		}
 		return events, next, ok
 	})
+}
+
+// namedPRClose is pr as the engine is to see it: a Bitbucket close under the version every teller
+// shares (settlePRClose). A close the cursor already pinned keeps the cursor's version, which is
+// the one to share. When the record cannot be read or kept, pr goes to the engine as it is: its
+// link may hold the close already, so an observation skipped here could be lost.
+func namedPRClose(subject watch.SubjectID, pr *branchpr.PR, cursor json.RawMessage) *branchpr.PR {
+	if !hasPRCloseID(subject, pr) {
+		return pr
+	}
+	version := pr.ClosedAt
+	var cur watch.PRCursor
+	if len(cursor) > 0 && json.Unmarshal(cursor, &cur) == nil && cur.Closed == pr.State {
+		version = cur.ClosedAt
+	}
+	version, err := settlePRClose(subject, version, pr)
+	if err != nil {
+		return pr
+	}
+	named := *pr
+	named.ClosedAt = version
+	return &named
 }
 
 // notifyPRNotices puts the notifications of one PR notices subscription. It is safe to repeat:
@@ -208,7 +230,6 @@ func notifyPRNotices(sub watch.Subscription, evs []watch.Event) error {
 		default:
 			continue
 		}
-		pr.ObservedAt = ev.At
 		if !sendPRNotice(&s, kind, sub.Source, sub.Ref, ev.Version, pr) {
 			return errors.New("the notification outbox could not be written")
 		}
@@ -316,14 +337,7 @@ func prReadBeforeLaunch(pr *branchpr.PR, link session.WorkItemLink, now time.Tim
 // is in the outbox (now or earlier). An outbox that cannot be written answers false: the engine
 // offers the notification again on its next tick, and the PR feedback watch keeps the state
 // change that prompted it so its next tick tries again.
-//
-// A Bitbucket merge or close goes under the version every teller shares (prCloseVersion), not
-// under extra, which the PR's later updates move.
 func sendPRNotice(s *session.Session, kind, provider, key, extra string, pr *branchpr.PR) bool {
-	extra, err := prCloseVersion(kind, provider, key, extra, pr)
-	if err != nil {
-		return false
-	}
 	once := kind + "|" + provider + ":" + key
 	if extra != "" {
 		once += "|" + extra
