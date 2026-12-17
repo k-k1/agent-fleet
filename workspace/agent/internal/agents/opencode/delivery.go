@@ -221,10 +221,14 @@ func storeInputSince(m session.Meta, since int64, prompt string) inputFound {
 			found = inputUnsure
 			continue
 		}
-		switch matches := typ == "user" && carriesPrompt(body, want); {
+		matches, readable := false, true // a shell row is never the pasted prompt
+		if typ == "user" {
+			matches, readable = carriesPrompt(body, want)
+		}
+		switch {
 		case matches && (id == recorded || unclaimed):
 			return inputOwn
-		case matches || mayBecomeAttachment(prompt):
+		case matches || !readable || mayBecomeAttachment(prompt):
 			found = inputUnsure
 		case own && found == inputNone:
 			found = inputOther
@@ -238,15 +242,17 @@ func storeInputSince(m session.Meta, since int64, prompt string) inputFound {
 
 // carriesPrompt reports that a row's text is the prompt, or holds it: a draft left in the composer
 // is submitted with it. A short prompt has to be the whole text, or "ok" would match anything.
-func carriesPrompt(body, want string) bool {
+// readable=false for a row with no text where opencode 2.5.1 keeps it: after a change of its
+// private schema, "not this prompt" would call every send lost.
+func carriesPrompt(body, want string) (matches, readable bool) {
 	var row struct {
-		Text string `json:"text"`
+		Text *string `json:"text"`
 	}
-	if json.Unmarshal([]byte(body), &row) != nil {
-		return false
+	if json.Unmarshal([]byte(body), &row) != nil || row.Text == nil {
+		return false, false
 	}
-	got := comparableText(row.Text)
-	return got == want || (len([]rune(want)) >= 16 && strings.Contains(got, want))
+	got := comparableText(*row.Text)
+	return got == want || (len([]rune(want)) >= 16 && strings.Contains(got, want)), true
 }
 
 // comparableText drops what a paste does not keep: ANSI sequences, control characters and all

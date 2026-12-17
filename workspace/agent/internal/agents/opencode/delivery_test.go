@@ -26,6 +26,7 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OPENCODE_DB", "")
 	db := openTestStore(t)
 	if _, err := db.Exec(`CREATE TABLE session_inbox (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
 		type TEXT NOT NULL, payload TEXT NOT NULL, time_created INTEGER NOT NULL)`); err != nil {
@@ -292,6 +293,12 @@ func TestPromptSeen(t *testing.T) {
 			addStoreSession(t, db, "ses_kid", "ses_own", 5500, 5500)
 			storedPrompt(t, db, "ses_kid", "m", 5600, prompt)
 		}, missing},
+		{"a row that is not JSON", prompt, func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_message VALUES ('x', 'ses_own', 'user', 2, 6000, 6000, 'not json')`)
+		}, unknown},
+		{"a row with its text somewhere else", prompt, func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_inbox VALUES ('i', 'ses_own', 'user', '{"prompt":"x"}', 6000)`)
+		}, unknown},
 		{"no inbox table", prompt, func(t *testing.T, db *sql.DB) { execStore(t, db, `DROP TABLE session_inbox`) }, unknown},
 		{"a blank prompt", " \n", own(prompt), unknown},
 	}

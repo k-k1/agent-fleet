@@ -29,6 +29,7 @@ func TestContractV2InputSeen(t *testing.T) {
 	pane := idlePane // no TUI here: the serve is what says a turn runs
 	setPane(t, &pane)
 	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OPENCODE_DB", "")
 	setPaneEnviron(t, []string{"HOME=" + paths.HomeDir()})
 
 	send := func(prompt string) {

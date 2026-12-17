@@ -56,10 +56,11 @@ func ocAccept(t *testing.T, db *sql.DB, dir, prompt string) {
 	}
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(`INSERT OR IGNORE INTO session_v2 VALUES ('ses_1', NULL, 'build', '{}', ?, ?, ?)`, dir, now, now); err != nil {
-		t.Fatal(err)
+		t.Error(err) // a goroutine calls this: no FailNow
+		return
 	}
 	if _, err := db.Exec(`INSERT INTO session_message VALUES ('msg_1', 'ses_1', 'user', 1, ?, ?, ?)`, now, now, string(data)); err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
 }
 
@@ -68,6 +69,7 @@ func ocSession(t *testing.T, name string) (*bootPane, session.Meta, string, *sql
 	t.Helper()
 	// Before the pane: its tmux server takes this environment, and the check reads the pane's.
 	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OPENCODE_DB", "")
 	p := newBootPane(t, name, "ready")
 	p.finishBoot()
 	db := ocStore(t)
