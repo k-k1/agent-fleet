@@ -154,15 +154,17 @@ func addMadeBranch(out, branch string) bool {
 	return strings.Contains(git, "Preparing worktree (new branch '"+branch+"')") && !branchTaken(git, branch)
 }
 
-// bornAt is the commit branch was made at, from its reflog: by the time a failed add returns,
-// a post-checkout hook can have committed on it. "" when git kept no record.
+// bornAt is the commit branch was made at, from the reflog entry of its creation: by the time
+// a failed add returns, a post-checkout hook can have committed on it. "" when git kept no
+// such entry; the oldest one can then be a later write, by a hook that turned reflogs on.
 func bornAt(dir, branch string) string {
-	out, err := Run(dir, "log", "-g", "--format=%H", "refs/heads/"+branch, "--")
-	entries := strings.Fields(out)
-	if err != nil || len(entries) == 0 {
+	out, err := Run(dir, "log", "-g", "--format=%H %gs", "refs/heads/"+branch, "--")
+	lines := strings.Split(out, "\n")
+	at, subject, _ := strings.Cut(lines[len(lines)-1], " ")
+	if err != nil || !strings.HasPrefix(subject, "branch: Created from ") {
 		return ""
 	}
-	return entries[len(entries)-1]
+	return at
 }
 
 // dropAttempt takes back what a failed add left of the branch this call made at madeAt: the

@@ -787,6 +787,24 @@ func TestFailedPostCheckoutHookKeepsItsCommit(t *testing.T) {
 	}
 }
 
+// With reflogs off there is no record of the branch's start, and the oldest entry can be the
+// hook's own commit: it is not taken for the start.
+func TestFailedPostCheckoutHookKeepsItsCommitWithReflogsOff(t *testing.T) {
+	src, parent := lfsClone(t)
+	runIntegrationGit(t, src, "branch", "far")
+	runIntegrationGit(t, parent, "fetch", "-q")
+	runIntegrationGit(t, parent, "config", "core.logAllRefUpdates", "false")
+	failingHook(t, parent, "git -c core.logAllRefUpdates=true -c user.name=h -c user.email=h@example.invalid commit -q --allow-empty -m hook\nexit 1")
+	_, wt, _ := WorktreeTarget(parent, "far")
+	_, err := addWorktree(parent, wt, worktreeSpec{checkout: "far"})
+	if err == nil || !strings.Contains(err.Error(), "is kept") {
+		t.Fatalf("err = %v, want one saying the branch is kept", err)
+	}
+	if subject, err := Run(parent, "log", "-1", "--format=%s", "refs/heads/far"); err != nil || subject != "hook" {
+		t.Errorf("the hook's commit = %q (%v), want it still on the branch", subject, err)
+	}
+}
+
 // What a hook says is not git's report of the add.
 func TestFailedWorktreeAddIgnoresWhatTheHookSays(t *testing.T) {
 	src, parent := lfsClone(t)
