@@ -61,6 +61,9 @@ type v2Conv struct {
 	// Partial: a read of the store failed, so messages or content may be missing. It can be
 	// shown; it must not be accounted.
 	Partial bool
+	// Incomplete: a read through the daemon failed, so messages may be missing. An ordinary pass
+	// accounts what there is and reads again; a settle asks the store (settleUsageV2).
+	Incomplete bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -72,6 +75,7 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		return c, err
 	}
 	c.Partial = t.offline && err != nil
+	c.Incomplete = !t.offline && err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
 	// Not from the cache, which can predate the child. The store says nothing about what runs, and
@@ -91,11 +95,13 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
 		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Incomplete = c.Incomplete || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
 		c.Partial = c.Partial || (t.offline && err != nil)
+		c.Incomplete = c.Incomplete || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		if err != nil && len(cm) == 0 {
 			continue
 		}

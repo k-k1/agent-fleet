@@ -50,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -570,6 +571,46 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 // readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
+	return usageOfConv(c, err, m)
+}
+
+// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler). A reading with any failure in it
+// is asked for once more, from the store, which holds the conversation the daemon serves. The
+// daemon answering with an error is no reason to keep away from the store here, unlike for a read
+// that is shown: no later pass may come, and an older reading records less, never something else.
+func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
+	c, err := t.conversation(m)
+	turns, ok := usageOfConv(c, err, m)
+	if err == nil && !c.Partial && !c.Incomplete {
+		return turns, ok
+	}
+	// The store finds a slot's conversation by the newest in its directory when it lacks the
+	// recorded one, which can be another session's.
+	want := sids.Read(session.UUID(m.Dir, m.Name))
+	if c.Info != nil {
+		want = c.Info.ID
+	}
+	st, serr := apiTarget{offline: true}.conversation(m)
+	if serr == nil && !st.Partial && st.Info != nil && (want == "" || st.Info.ID == want) {
+		if again, _ := usageOfConv(st, nil, m); settleTakes(len(turns), ok, len(again)) {
+			return again, true
+		}
+	}
+	log.Printf("usage: settle %s: the opencode conversation could not be read whole; spend not recorded yet may be lost (read: %v, store: %v)",
+		m.Name, err, serr)
+	return turns, ok
+}
+
+// settleTakes reports that the store's whole reading of again turns replaces the first one. Fewer
+// turns than a reading that stands means the store is behind. A reading that failed is not counted
+// against it: the fold records nothing from one, and it can hold more turns than the whole
+// conversation (messages without their content are a turn each).
+func settleTakes(first int, firstOK bool, again int) bool {
+	return again > 0 && (!firstOK || again >= first)
+}
+
+// usageOfConv is the ledger's reading of what conversation returned.
+func usageOfConv(c v2Conv, err error, m session.Meta) ([]transcript.Turn, bool) {
 	if err != nil || c.Info == nil {
 		return nil, err == nil
 	}
