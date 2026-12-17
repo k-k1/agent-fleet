@@ -135,3 +135,15 @@ The clients are released in two stages, split by what the measured runs needed.
 This replaces the initial acceptance group in "Client support scope": VS Code moves to stage 2, and whether to accept TCP forwarding for its Unix socket mode is decided then. Stage 1 therefore offers no `ssh -L`.
 
 Not yet shown: the desktop runs above reached the reference host through a port forward, not through a `ProxyCommand`. Claude Code Desktop and Codex Desktop through the helper is the first thing stage 1 has to establish.
+
+## Evidence (2026-12-17) — the desktop apps through the helper
+
+`af-ssh-helper` (`windows/amd64`, TCP mode) was the `ProxyCommand` of a Windows OpenSSH alias whose `HostName` does not resolve, so a client that ignored the `ProxyCommand` could not connect. The helper dialled an SSM-forwarded port of the reference host (Workspace image 0.56.0), with all forwarding refused. The WebSocket mode and the AF relay were not involved.
+
+`ssh`, Claude Code Desktop and Codex Desktop each connected. Both apps edited the synthetic file and ran the test (exit 0), and after a full restart read the edited file. App versions were not re-read for this run.
+
+Claude Code Desktop used `session` channels with `exec` and the `sftp` subsystem, held up to 3 concurrent connections, and left its `server` and CLI processes running. Codex Desktop used `session` channels with `exec` only, one connection at a time across 11 connections (which include the `ssh` sign-in), and again asked for remote socket and TCP forwarding, was refused, and completed the task.
+
+In the Claude Code Desktop run most connections ended after key exchange without authenticating. The logs that could explain it were deleted before they were read. A saved connection to the previous host, whose host key had changed, is a likely but unconfirmed cause; the Codex run had none.
+
+A command passed to `ssh` runs in a non-login shell, so tools under `~/.local/bin` were not on `PATH` (`codex login` needed `bash -lc`). What environment an SSH session gets inside a real Workspace is still to be decided.
