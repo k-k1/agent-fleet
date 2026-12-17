@@ -34,6 +34,11 @@ var (
 	refreshKillCap = 3 * time.Minute
 )
 
+// refreshWatchers bounds the goroutines that read the locks. The Agent has three probes, each one
+// at a time; a fourth watcher means some are stuck on a config dir that does not answer, and one
+// more would only get stuck too.
+var refreshWatchers = make(chan struct{}, 3)
+
 // KillAfterRefresh makes cmd, built with exec.CommandContext, outlive its context for as long as a
 // token refresh is in flight, and be killed as usual otherwise. The lock is shared by the whole
 // workspace, so another process's refresh delays the kill too.
@@ -49,10 +54,14 @@ func KillAfterRefresh(cmd *exec.Cmd) {
 		// The config dir can be a network volume that stops answering, so nothing that reads it
 		// runs here: the cap has to hold then too.
 		await, poll, stale := awaitRefresh, refreshPoll, refreshLockStale
-		go func() {
-			defer close(clear)
-			await(quit, poll, stale)
-		}()
+		select {
+		case refreshWatchers <- struct{}{}:
+			go func() {
+				defer func() { <-refreshWatchers; close(clear) }()
+				await(quit, poll, stale)
+			}()
+		default: // nothing can be learned about the locks: the cap decides
+		}
 		limit := time.NewTimer(refreshKillCap)
 		defer limit.Stop()
 		tick := time.NewTicker(poll)
@@ -94,7 +103,7 @@ var awaitRefresh = func(quit <-chan struct{}, poll, stale time.Duration) {
 		}
 		if !held {
 			held = true
-			log.Printf("claude probe is past its deadline during a token refresh, not killing it yet: %s", RefreshLockSnapshot(now))
+			log.Print("claude probe is past its deadline during a token refresh, not killing it yet")
 		}
 		select {
 		case <-quit:

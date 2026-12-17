@@ -266,6 +266,10 @@ rmdir "$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
 	if _, err := runDenyAll(t); !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "did not finish in time") {
 		t.Fatalf("err = %v, want ErrDenyAllUnavailable from the probe timeout", err)
 	}
+	// A retry meanwhile must not put a second CLI beside the one still alive.
+	if _, err := runDenyAll(t); !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "an earlier probe") {
+		t.Fatalf("retry: err = %v, want a refusal for the probe still alive", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}

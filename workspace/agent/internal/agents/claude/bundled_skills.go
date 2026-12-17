@@ -159,10 +159,11 @@ func probeBundledSkills() ([]string, bool) {
 		return nil, false
 	}
 	// A child the killed CLI leaves behind holds the pipe open, and the reads below would never
-	// end: every later caller would join this probe for nothing.
+	// end: every later caller would join this probe for nothing. The delay leaves them time for
+	// what the CLI had already written.
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
-		defer out.Close()
+		defer time.AfterFunc(time.Second, func() { _ = out.Close() })
 		return kill()
 	}
 	if err := cmd.Start(); err != nil {

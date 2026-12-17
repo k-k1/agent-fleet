@@ -340,6 +340,7 @@ var probeStatus = func() map[string]any {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", "auth", "status")
 	KillAfterRefresh(cmd)
+	cmd.WaitDelay = time.Second // a child that outlives the CLI must not hold the probe slot
 	// Read off how the process ended, not off the error: a kill that meets a process which has just
 	// exited 0 makes Output report the deadline all the same.
 	out, _ := cmd.Output()

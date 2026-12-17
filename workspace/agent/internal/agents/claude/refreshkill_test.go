@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,24 +130,59 @@ func TestLockWatch(t *testing.T) {
 	}
 }
 
-// The cap holds when the config dir itself does not answer.
-func TestKillAfterRefreshCapHoldsWhenTheLockCannotBeRead(t *testing.T) {
-	refreshEnv(t, "exec sleep 60\n")
-	setVar(t, &refreshKillCap, 200*time.Millisecond)
-	stuck, gone := make(chan struct{}), make(chan struct{})
-	setVar(t, &awaitRefresh, func(<-chan struct{}, time.Duration, time.Duration) { <-stuck; close(gone) })
-	t.Cleanup(func() { close(stuck); <-gone })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "claude")
-	KillAfterRefresh(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+// waitKilled waits for cmd to be killed and returns how long that took. It never waits on the code
+// under test alone: a process nobody kills is reported and cleaned up here.
+func waitKilled(t *testing.T, cmd *exec.Cmd) time.Duration {
+	t.Helper()
 	start := time.Now()
-	cancel()
-	if err := cmd.Wait(); err == nil || time.Since(start) > 30*time.Second {
-		t.Errorf("err = %v after %v, want a kill at the cap", err, time.Since(start))
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the hung process ended by itself")
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("the hung process was not killed")
+	}
+	return time.Since(start)
+}
+
+// The cap holds when the config dir itself does not answer, and probe after probe does not pile up
+// watchers stuck on it.
+func TestKillAfterRefreshCapHoldsWhenTheLocksCannotBeRead(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	refreshEnv(t, "exec sleep 60\n")
+	setVar(t, &refreshKillCap, limit)
+	var watching atomic.Int32
+	stuck := make(chan struct{})
+	setVar(t, &awaitRefresh, func(<-chan struct{}, time.Duration, time.Duration) { watching.Add(1); <-stuck })
+	t.Cleanup(func() {
+		close(stuck)
+		for range cap(refreshWatchers) { // all of them have let go
+			refreshWatchers <- struct{}{}
+		}
+		for range cap(refreshWatchers) {
+			<-refreshWatchers
+		}
+	})
+
+	for range cap(refreshWatchers) + 2 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cmd := exec.CommandContext(ctx, "claude")
+		KillAfterRefresh(cmd)
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cancel()
+		if took := waitKilled(t, cmd); took < limit/2 {
+			t.Errorf("killed after %v, before the %v cap, with the locks unread", took, limit)
+		}
+	}
+	if n := int(watching.Load()); n != cap(refreshWatchers) {
+		t.Errorf("%d watchers are stuck, want %d and no more", n, cap(refreshWatchers))
 	}
 }
 
@@ -202,15 +238,9 @@ func TestKillAfterRefreshKillsWhenNoRefreshIsLive(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			start := time.Now()
 			cancel()
-			err := cmd.Wait()
-			took := time.Since(start)
-			if err == nil {
-				t.Fatal("the hung process was not killed")
-			}
-			if took < tc.min || took > 30*time.Second {
-				t.Errorf("killed after %v, want at least %v and no long wait", took, tc.min)
+			if took := waitKilled(t, cmd); took < tc.min {
+				t.Errorf("killed after %v, want at least %v", took, tc.min)
 			}
 		})
 	}
@@ -222,7 +252,7 @@ func TestBundledSkillsReturnsOnTimeWhileItsProbeRefreshes(t *testing.T) {
 	dir, lock := refreshEnv(t, `echo run >> "$CLAUDE_CONFIG_DIR/runs"
 `+refreshingScript(`while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done`, `{"type":"system","subtype":"init","skills":["dataviz"]}`))
 	mkLock(t, lock, time.Now())
-	setVar(t, &bundledProbeTimeout, 300*time.Millisecond)
+	setVar(t, &bundledProbeTimeout, time.Second) // counts from before the process starts
 	resetBundled(t)
 
 	// The refresh ends only after both calls have returned; the second joins the first's probe.
@@ -272,61 +302,62 @@ func resetBundled(t *testing.T) {
 // A caller that joins a probe of the binary an update has replaced gets the new one's answer,
 // whatever became of the old probe.
 func TestBundledSkillsAfterAnUpdateMidProbe(t *testing.T) {
-	for _, old := range []struct{ name, out string }{
-		{"old probe answers", `{"type":"system","subtype":"init","skills":["old"]}`},
-		{"old probe fails", `no init frame`},
-	} {
-		t.Run(old.name, func(t *testing.T) {
-			dir, _ := refreshEnv(t, `touch "$CLAUDE_CONFIG_DIR/started"
-while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done
-echo '`+old.out+`'
+	for name, names := range map[string][]string{"old probe answered": {"old"}, "old probe failed": nil} {
+		t.Run(name, func(t *testing.T) {
+			refreshEnv(t, `echo '{"type":"system","subtype":"init","skills":["new"]}'
 `)
 			resetBundled(t)
-			first := make(chan []string, 1)
-			go func() { first <- BundledSkills() }()
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-				if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the first probe did not start")
-				}
+			old := &bundledRun{key: "the replaced binary", done: make(chan struct{}), names: names}
+			setOut := func(r *bundledRun) {
+				bundled.mu.Lock()
+				bundled.out = r
+				bundled.mu.Unlock()
 			}
+			setOut(old)
 
-			bin, err := exec.LookPath("claude")
-			if err != nil {
-				t.Fatal(err)
+			got := make(chan []string, 1)
+			go func() { got <- BundledSkills() }()
+			select {
+			case old.done <- struct{}{}: // only a caller waiting on the old probe can take this
+			case <-time.After(10 * time.Second):
+				setOut(nil)
+				t.Fatal("the caller did not join the probe in flight")
 			}
-			next := bin + ".new"
-			if err := os.WriteFile(next, []byte("#!/bin/sh\necho '"+`{"type":"system","subtype":"init","skills":["new"]}`+"'\n"), 0o755); err != nil {
-				t.Fatal(err)
+			setOut(nil)
+			close(old.done)
+			if g := strings.Join(<-got, ","); g != "new" {
+				t.Errorf("skills = %q, want the new binary's", g)
 			}
-			if err := os.Rename(next, bin); err != nil {
-				t.Fatal(err)
-			}
-			second := make(chan []string, 1)
-			go func() { second <- BundledSkills() }()
-			time.Sleep(50 * time.Millisecond) // let it join; if it has not, the test only gets easier
-			if err := os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Join(<-second, ","); got != "new" {
-				t.Errorf("after the update: skills = %q, want the new binary's", got)
-			}
-			<-first
 		})
 	}
 }
 
-// A child that keeps the killed probe's stdout open must not keep the probe in flight.
+// A child that keeps the killed probe's stdout open must not keep the probe in flight, nor cost it
+// what the CLI had already printed.
 func TestBundledProbeEndsDespiteAChildHoldingItsPipe(t *testing.T) {
-	refreshEnv(t, "sleep 30 &\nexec sleep 30\n")
-	setVar(t, &bundledProbeTimeout, 300*time.Millisecond)
-	start := time.Now()
-	if _, ok := probeBundledSkills(); ok {
-		t.Error("a probe without an init frame succeeded")
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("the probe ended after %v, with its orphan", took)
+	// Longer deadlines until the child is seen to run: a kill before that proves nothing.
+	for timeout := 500 * time.Millisecond; ; timeout *= 2 {
+		dir, _ := refreshEnv(t, `echo '{"type":"system","subtype":"init","skills":["dataviz"]}'
+sleep 60 &
+touch "$CLAUDE_CONFIG_DIR/child"
+exec sleep 60
+`)
+		setVar(t, &bundledProbeTimeout, timeout)
+		start := time.Now()
+		names, ok := probeBundledSkills()
+		took := time.Since(start)
+		if _, err := os.Stat(filepath.Join(dir, "child")); err != nil {
+			if timeout > 10*time.Second {
+				t.Fatal("the fake claude never got to start its child")
+			}
+			continue
+		}
+		if !ok || strings.Join(names, ",") != "dataviz" {
+			t.Errorf("skills = %v, %v, want what was printed before the kill", names, ok)
+		}
+		if took > 40*time.Second {
+			t.Errorf("the probe ended after %v, with its orphan", took)
+		}
+		return
 	}
 }

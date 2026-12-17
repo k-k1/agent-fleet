@@ -127,6 +127,11 @@ func WarmDenyAllKind() {
 // denyAllProbeBudget bounds the probe: it starts a CLI process and talks to no model.
 var denyAllProbeBudget = 45 * time.Second
 
+// denyAllProbeSlot is held for as long as a probe's process lives, which a token refresh can
+// stretch past the call that started it. The caller (memotidy) admits one CLI at a time, and a
+// retry must not add a second one beside it.
+var denyAllProbeSlot = make(chan struct{}, 1)
+
 // denyAllProbePrompt is a built-in slash command, answered locally by the CLI: measured on
 // 2.1.302 as num_turns 0, zero tokens, zero cost, with the init event printed first. Were a
 // CLI to send it to the model instead, the cost is one tiny prompt.
@@ -274,6 +279,14 @@ func runClaudeDenyAll(ctx context.Context, persona, prompt, selected string) (_ 
 func verifyClaudeDenyAll(ctx context.Context, persona, model string) error {
 	ctx, cancel := context.WithTimeout(ctx, denyAllProbeBudget)
 	defer cancel()
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrDenyAllUnavailable, fmt.Sprintf(format, args...))
+	}
+	select {
+	case denyAllProbeSlot <- struct{}{}:
+	case <-ctx.Done():
+		return fail("an earlier probe has not ended yet")
+	}
 	cmd := claudeOneShotCmd(ctx, claudeOneShotArgsFormat(persona, model, true))
 	cmd.Stdin = strings.NewReader(denyAllProbePrompt)
 	cmd.WaitDelay = time.Second // a child that outlives the killed CLI must not hold the probe open
@@ -284,10 +297,8 @@ func verifyClaudeDenyAll(ctx context.Context, persona, model string) error {
 	go func() {
 		defer close(done)
 		out, err = cmd.Output()
+		<-denyAllProbeSlot
 	}()
-	fail := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", ErrDenyAllUnavailable, fmt.Sprintf(format, args...))
-	}
 	// The budget is the caller's: a token refresh may keep the process past it, not the caller.
 	select {
 	case <-done:
