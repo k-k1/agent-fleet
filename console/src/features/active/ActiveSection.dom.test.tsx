@@ -995,12 +995,14 @@ describe("ActiveSection", () => {
         const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
         writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun:b", ...gone, "u:autorun"]));
         await publish("b");
-        await render(runs.slice(0, 1));
-        await publish("a", "b");
-        expect(cards()).toEqual(["run-a"]);
-        await render(runs.slice(0, 2));
+        await render([runs[0], runs[2]]);
+        await publish("a", "b", "c");
+        expect(cards()).toEqual(["run-a", "run-c"]);
+        // Closing one by hand does not cut the list back either.
+        await press("u:autorun:a");
+        await render(runs);
         expect(expanded("u:autorun:b")).toBe("true");
-        expect(opened()).toHaveLength(201);
+        expect(opened()).toHaveLength(202);
       });
 
       it("caps folded and opened entries apart", async () => {

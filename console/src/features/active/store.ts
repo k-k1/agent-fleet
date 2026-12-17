@@ -40,15 +40,6 @@ const FOLDED_MARK = "f:";
 const isMarked = (entry: string) => entry.startsWith(FOLDED_MARK);
 const groupOf = (entry: string) => (isMarked(entry) ? "u:" + entry.slice(FOLDED_MARK.length) : entry);
 
-/** Past the cap the oldest entries go first, opened and folded counted apart so that neither
- *  kind pushes the other out. */
-function capped(entries: string[]): string[] {
-  const marked = entries.filter(isMarked).length;
-  let overFolded = marked - ACTIVE_GROUPS_FOLDED_MAX;
-  let overOpened = entries.length - marked - ACTIVE_GROUPS_FOLDED_MAX;
-  return entries.filter((e) => (isMarked(e) ? overFolded-- : overOpened--) <= 0);
-}
-
 /** The unattended headings. `opened` also carries the marked entries, which match no group key.
  *  Every write starts from the stored value, so one tab does not erase what another chose. */
 export function useActiveOpenedGroups(): {
@@ -66,9 +57,14 @@ export function useActiveOpenedGroups(): {
     setRaw(value);
     unsaved.current = readFoldValue(ACTIVE_GROUPS_OPENED_KEY) !== value;
   };
+  // The cap is one out for one in, opened and folded counted apart. A list that moves took past it
+  // is not cut back: a press on one heading must not lose the choices of others.
   const toggle = (key: string) => {
     const entry = opened.includes(key) ? FOLDED_MARK + key.slice("u:".length) : key;
-    write(capped([...latest().filter((e) => groupOf(e) !== key), entry]));
+    const rest = latest().filter((e) => groupOf(e) !== key);
+    const same = rest.filter((e) => isMarked(e) === isMarked(entry));
+    const out = same.length >= ACTIVE_GROUPS_FOLDED_MAX ? same[0] : undefined;
+    write([...rest.filter((e) => e !== out), entry]);
   };
   // Opening for a moved run is no choice of the member's. It must not overrule one (another tab of
   // this browser may have folded the heading since this one last read the list), and it does not
