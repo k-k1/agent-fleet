@@ -573,3 +573,18 @@ func TestGitHubPanelCIWorkflowRunsAwaitingApproval(t *testing.T) {
 		})
 	}
 }
+
+// The held runs are part of pending beside a queued run and a required context nobody reported,
+// and, not being red, no longer hide that context.
+func TestGitHubPanelCIAwaitingApprovalBesidePending(t *testing.T) {
+	got := ciDetail(t, ciRoutes(map[string]string{
+		ciBase + "/actions/runs": `{"workflow_runs":[
+		  {"status":"completed","conclusion":"action_required","check_suite_id":7},
+		  {"status":"queued","check_suite_id":8}]}`,
+		ciBase + "/rules/branches/main": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]`,
+	}))
+	want := workItemChecksOut{State: "pending", Total: 5, Pending: 3, AwaitingApproval: 1}
+	if got != want {
+		t.Errorf("= %+v, want %+v", got, want)
+	}
+}
