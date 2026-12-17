@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -54,8 +55,21 @@ type Supervision struct {
 	// Asked, when not nil, also gets SIGINT, SIGQUIT, SIGTERM and SIGHUP, and goes on getting them
 	// after Supervise has returned, where they no longer end this process: the command can have
 	// acted on a Ctrl-C and exited before this process saw it. Supervise registers it, after its
-	// own handler: a caller doing so earlier would swallow a signal that arrives in between.
+	// own handler: a caller doing so earlier would swallow a signal that arrives in between. Give
+	// it a buffer; a full one is not waited for.
 	Asked chan<- os.Signal
+}
+
+// betweenHandlers lets a test act after Supervise's own handler is in and before Asked is.
+var betweenHandlers = func() {}
+
+// endRequest reports whether sig asks this process to end.
+func endRequest(sig os.Signal) bool {
+	switch sig {
+	case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
+		return true
+	}
+	return false
 }
 
 // Outcome is how a supervised command ended. Signal is set when the command died of one
@@ -116,20 +130,36 @@ func Supervise(s Supervision) (Outcome, error) {
 	if s.ForwardAll {
 		caught = append(caught, syscall.SIGTSTP)
 	}
-	for _, sig := range caught {
+	caught = slices.DeleteFunc(caught, func(sig os.Signal) bool {
 		// Catching an ignored signal would also undo the ignoring in the command.
-		if signal.Ignored(sig) {
-			continue
-		}
-		signal.Notify(sigs, sig)
-		switch sig {
-		case syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP:
-			if s.Asked != nil {
+		return signal.Ignored(sig)
+	})
+	if len(caught) > 0 { // Notify without signals means all of them
+		signal.Notify(sigs, caught...)
+	}
+	defer signal.Stop(sigs)
+	betweenHandlers()
+	if s.Asked != nil {
+		for _, sig := range caught {
+			if endRequest(sig) {
 				signal.Notify(s.Asked, sig)
 			}
 		}
+		// What came before that is only in sigs. Tell Asked, and keep it for the command.
+		for n := len(sigs); n > 0; n-- {
+			sig := <-sigs
+			if endRequest(sig) {
+				select {
+				case s.Asked <- sig:
+				default:
+				}
+			}
+			select {
+			case sigs <- sig:
+			default:
+			}
+		}
 	}
-	defer signal.Stop(sigs)
 
 	if err := cmd.Start(); err != nil {
 		return Outcome{}, err

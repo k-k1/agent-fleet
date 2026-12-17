@@ -23,8 +23,19 @@ func init() {
 		return
 	}
 	args := os.Args[1:]
+	asked := make(chan os.Signal, 1)
+	early := os.Getenv("AF_SUPERVISE_EARLY_TERM") == "1"
+	if early {
+		betweenHandlers = func() {
+			_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 	out, err := Supervise(Supervision{Prog: args[0], Argv: args, Env: os.Environ(),
-		ForwardAll: os.Getenv("AF_SUPERVISE_FORWARD_ALL") == "1"})
+		ForwardAll: os.Getenv("AF_SUPERVISE_FORWARD_ALL") == "1", Asked: asked})
+	if early && len(asked) != 1 {
+		os.Exit(98)
+	}
 	if err != nil {
 		os.Stderr.WriteString("helper: " + err.Error() + "\n")
 		os.Exit(99)
@@ -411,5 +422,20 @@ func TestSuperviseKeepsAnIgnoredSIGHUP(t *testing.T) {
 	err = waitBounded(t, cmd)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
 		t.Fatalf("wrapper ended with %v; want exit 5", err)
+	}
+}
+
+// A request to end that arrives before Asked is registered reaches both Asked and the command.
+func TestSuperviseHandsOnASignalAskedWasTooLateFor(t *testing.T) {
+	t.Setenv("AF_SUPERVISE_EARLY_TERM", "1")
+	err := waitBounded(t, startHelper(t, "", "exec sleep 30"))
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("helper ended with %v", err)
+	}
+	if ee.ExitCode() == 98 {
+		t.Error("Asked did not get the signal")
+	} else if ws := ee.Sys().(syscall.WaitStatus); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Errorf("the command did not get the signal: %v", err)
 	}
 }
