@@ -755,11 +755,12 @@ func TestStoppedTTLArchivesWhenTheOutcomeCannotBeRead(t *testing.T) {
 		t.Fatalf("episode = %+v (%v), want the booking kept while its outcome is unread", st, has)
 	}
 	cur, _ := session.ReadMeta(m.Name)
-	resume := now.Add(time.Hour) // archiveRLEnv's ResumeAt
-	if !awaitsBookedResume(cur, resume.Add(bookedResumeWait-time.Minute)) {
+	// archiveRLEnv's ResumeAt plus the 24 hours the guide promises, written out on purpose.
+	bound := now.Add(time.Hour + 24*time.Hour)
+	if !awaitsBookedResume(cur, bound.Add(-time.Minute)) {
 		t.Error("the wait ended before its bound")
 	}
-	if _, wrote := archiveExpiredStopped(m.Name, cur.StoppedAt, resume.Add(bookedResumeWait+time.Minute)); !wrote {
+	if _, wrote := archiveExpiredStopped(m.Name, cur.StoppedAt, bound.Add(time.Minute)); !wrote {
 		t.Error("still held back past the bound")
 	}
 }

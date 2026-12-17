@@ -301,5 +301,7 @@ about to resume: the fire was recorded against a missing or archived target and 
   time does not move, so the TTL does not start over.
 - **The wait is bounded at 24 hours past the booked instant.** Some bookings are never settled by the
   sweep (an unfinished move, a spend limit, a kind or driver no longer watched, a Control Plane that
-  cannot be asked). A day leaves room for the Control Plane to fire late after its own downtime.
+  cannot be asked). A day leaves room for the Control Plane to fire late after its own downtime. It
+  bounds this wait only, not the booking: the sweep applies its own, shorter limit to a booking still
+  pending past its instant (docs/log/47 §4-16).
 - Decision 4 (a locked row is exempt) is unchanged.
