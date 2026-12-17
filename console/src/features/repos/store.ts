@@ -15,9 +15,9 @@ export interface Repo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
-  /** False when the Agent could not read `git status`: branch, dirty, ahead, behind and unborn
-   *  then say nothing, and the copy must not be taken for clean. Absent for svn and from an
-   *  Agent that predates the field. */
+  /** False when the Agent could not read `git status` (`svn status` for svn): branch, dirty,
+   *  ahead, behind and unborn then say nothing, and the copy must not be taken for clean.
+   *  Absent from an Agent that predates the field. */
   statusOk?: boolean;
   /** Linked worktrees: HEAD is reachable from a remote-tracking ref, so a remote has every
    *  commit. `ahead` 0 cannot say that (no upstream, a local upstream, a detached HEAD). Absent
