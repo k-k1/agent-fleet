@@ -307,6 +307,80 @@ func TestPlanButtonWhenItsDialogIsNotOnScreen(t *testing.T) {
 	}
 }
 
+// Once the cursor was moved off the approving rows, Enter would not approve: Approve types nothing.
+// Reject does not depend on the row.
+func TestPlanButtonWithAnotherRowSelected(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	screen = strings.Replace(strings.Replace(screen, "❯ 1.", "  1.", 1), "  3. Tell", "❯ 3. Tell", 1)
+	for _, prompt := range []bool{false, true} {
+		m, sid := planFileEnv(t, "")
+		sent := fakeTmuxKeyLog(t, screen)
+		tok := raisePlan(t, sid, "# Plan", "toolu_1")
+		if prompt {
+			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+		}
+		if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out == decisionFeedback("approve", false) || len(sent()) != 0 {
+			t.Errorf("approve: %q, keys %q", out, sent())
+		}
+		if out := clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok); out != decisionFeedback("reject", false) || len(sent()) != 1 {
+			t.Errorf("reject: %q, keys %q", out, sent())
+		}
+	}
+}
+
+// A chat decision typed into the dialog on screen is the plan's one decision: the Console's next one
+// would reach the turn the approval started, or the composer.
+func TestPlanButtonDecidesForTheConsoleToo(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	for _, prompt := range []bool{false, true} {
+		for _, choice := range []string{"approve", "reject"} {
+			m, sid := planFileEnv(t, "")
+			sent := fakeTmuxKeyLog(t, screen)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			if prompt {
+				feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+			}
+			clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok)
+			if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 1 {
+				t.Errorf("prompt=%v, %s: the Console decided again: %d %s, keys %q", prompt, choice, code, body, sent())
+			}
+		}
+	}
+}
+
+// The next plan is on screen, but its record could be neither stored nor the old one removed: the
+// old plan's button must not decide it.
+func TestPlanButtonWhenTheOldPlanCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory mode")
+	}
+	m, sid := planFileEnv(t, "")
+	sent := fakeTmuxKeyLog(t, readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt"))
+	tok := raisePlan(t, sid, "# Plan A", "toolu_1")
+	feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"Bash"}`)
+	dir := filepath.Join(paths.AgentStateDir(), "pending-plan")
+	for _, d := range []string{filepath.Join(dir, fstore.StagingSubdir), dir} {
+		if err := os.Chmod(d, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+	}
+	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"toolu_2","tool_input":{"plan":"# Plan B"}}`)
+	if next := queuedPlan(t); next.PlanToken != "" {
+		t.Errorf("the notification carries token %q for a plan that was not stored", next.PlanToken)
+	}
+	for _, prompt := range []bool{false, true} {
+		if prompt {
+			feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+		}
+		for _, choice := range []string{"approve", "reject"} {
+			if out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || len(sent()) != 0 {
+				t.Errorf("prompt=%v, %s: %q, keys %q", prompt, choice, out, sent())
+			}
+		}
+	}
+}
+
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

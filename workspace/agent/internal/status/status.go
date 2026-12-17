@@ -927,7 +927,7 @@ func WritePendingPlan(sid, plan string) { WritePendingPlanCall(sid, plan, "") }
 func ReadPendingPlan(sid string) (string, bool) {
 	v, ok := pendingPlans.Read(sid)
 	plan, _ := splitPlan(v)
-	return plan, ok
+	return plan, ok && v != "" // emptied by WritePendingPlanCall
 }
 func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 
@@ -936,7 +936,8 @@ func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 // are one record and one atomic write, so neither can be read with another presentation's half.
 //
 // A write that fails drops an earlier presentation's record: its plan is no longer the one on
-// screen, and a chat button posted for it would decide the new one.
+// screen, and a chat button posted for it would decide the new one. In a directory that takes no
+// changes the record can be neither replaced nor removed, so it is emptied in place instead.
 func WritePendingPlanCall(sid, plan, toolUseID string) {
 	id := "call:" + toolUseID
 	if toolUseID == "" {
@@ -944,6 +945,11 @@ func WritePendingPlanCall(sid, plan, toolUseID string) {
 	}
 	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
 		RemovePendingPlan(sid)
+		if PendingPlanID(sid) != "" {
+			if err := os.Truncate(pendingPlans.Path(sid), 0); err != nil {
+				log.Printf("pending plan: %s still holds an earlier plan: %v", pendingPlans.Path(sid), err)
+			}
+		}
 	}
 }
 
@@ -964,7 +970,7 @@ func splitPlan(v string) (plan, id string) {
 // one call keeps it.
 func PendingPlanID(sid string) string {
 	v, ok := pendingPlans.Read(sid)
-	if !ok {
+	if !ok || v == "" {
 		return ""
 	}
 	if _, id := splitPlan(v); id != "" {

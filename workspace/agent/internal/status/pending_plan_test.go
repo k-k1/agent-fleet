@@ -51,6 +51,26 @@ func TestPendingPlanRecord(t *testing.T) {
 	}
 }
 
+// The same where the directory takes no changes at all, so the old record cannot be removed either.
+func TestPendingPlanFailedWriteInAReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory mode")
+	}
+	t.Setenv("HOME", t.TempDir())
+	const sid = "sid-plan"
+	WritePendingPlanCall(sid, "# A", "toolu_1")
+	for _, dir := range []string{filepath.Join(pendingPlans.Dir(), fstore.StagingSubdir), pendingPlans.Dir()} {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	WritePendingPlanCall(sid, "# B", "toolu_2")
+	if plan, ok := ReadPendingPlan(sid); ok || PendingPlanID(sid) != "" {
+		t.Fatalf("plan %q (id %q) is still readable after another plan failed to be stored", plan, PendingPlanID(sid))
+	}
+}
+
 // A plan that cannot be stored must not leave the previous one readable in its place. A second
 // write of the stored presentation may fail without losing it.
 func TestPendingPlanFailedWrite(t *testing.T) {

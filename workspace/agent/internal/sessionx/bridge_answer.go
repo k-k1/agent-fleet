@@ -253,9 +253,10 @@ func planButtonToken(id string) string {
 // its plan was handled elsewhere, and by then the session can be waiting on another plan.
 //
 // It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
-// Console answered takes no second decision here. It does not add to that record: the state "plan"
-// is set before claude draws the dialog, so a quick click can type into nothing, and the Console
-// must then still be able to answer. planClicked refuses a second chat click instead.
+// Console answered takes no second decision here. It adds to that record only when the dialog was
+// on screen: the state "plan" is set before claude draws it, so a quick click can type into
+// nothing, and the Console must then still be able to answer. planClicked refuses a second chat
+// click in either case.
 //
 // The dialog's own permission prompt, or a background subagent's tool, overwrites the state "plan"
 // while the dialog is up. The pending plan alone does not prove that: a plan rejected in the
@@ -267,7 +268,10 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	// also has to be read before the pending plan: the hook that records a plan runs before its
 	// dialog is drawn, so the plan read next is the one on that screen.
 	pane, paneErr := claudePane(meta.Name)
-	onScreen := paneErr == nil && claude.PlanDialogUp(tmuxx.CapturePaneID(pane))
+	var onScreen, enterApproves bool
+	if paneErr == nil {
+		onScreen, enterApproves = claude.PlanDialog(tmuxx.CapturePaneID(pane))
+	}
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
 	id := status.PendingPlanID(sid)
@@ -287,10 +291,17 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 		return Fb(en, "計画の承認画面を確認できなかったため、何も送信していません。Console で計画を確認してください",
 			"Nothing was sent: the plan approval is not on the session's screen. Review the plan in the Console."), nil
 	}
+	if onScreen && pi.Choice == "approve" && !enterApproves {
+		return Fb(en, "端末で承認以外の選択肢が選ばれているため、何も送信していません。Console で計画を確認してください",
+			"Nothing was sent: another option is selected in the terminal. Review the plan in the Console."), nil
+	}
 	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
 		return "", err
 	}
 	planClicked.Store(meta.Name, id)
+	if onScreen {
+		planDecided.Store(meta.Name, id)
+	}
 	return decisionFeedback(pi.Choice, en), nil
 }
 

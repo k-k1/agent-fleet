@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -15,7 +16,7 @@ func readCapture(t *testing.T, path ...string) string {
 	return string(b)
 }
 
-func TestPlanDialogUp(t *testing.T) {
+func TestPlanDialog(t *testing.T) {
 	live := readCapture(t, "testdata", "planmenu", "2_1_351_width80.txt")
 	const composer = "\n────────────────────────\n❯ \n────────────────────────\n  ⏸ plan mode on (shift+tab to cycle)\n"
 	permission := readCapture(t, "testdata", "permmenu", "bash_four_options.txt")
@@ -41,8 +42,17 @@ func TestPlanDialogUp(t *testing.T) {
 		"first row is no approval":       {"   Would you like to proceed?\n\n   ❯ 1. No\n     2. Yes\n\n   ctrl+g to edit in Vim ·", false},
 		"another question":               {"   Delete it?\n\n   ❯ 1. Yes\n     2. No\n\n   ctrl+g to edit in Vim ·", false},
 	} {
-		if got := PlanDialogUp(c.pane); got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
+		if up, approves := PlanDialog(c.pane); up != c.want || approves != c.want {
+			t.Errorf("%s: up %v, Enter approves %v, want %v", name, up, approves, c.want)
 		}
+	}
+
+	moved := strings.Replace(strings.Replace(live, "❯ 1.", "  1.", 1), "  3. Tell", "❯ 3. Tell", 1)
+	if up, approves := PlanDialog(moved); !up || approves {
+		t.Errorf("cursor on the feedback row: up %v, Enter approves %v", up, approves)
+	}
+	second := strings.Replace(strings.Replace(live, "❯ 1.", "  1.", 1), "  2. Yes", "❯ 2. Yes", 1)
+	if up, approves := PlanDialog(second); !up || !approves {
+		t.Errorf("cursor on the second Yes: up %v, Enter approves %v", up, approves)
 	}
 }

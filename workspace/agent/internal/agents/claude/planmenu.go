@@ -8,7 +8,7 @@ import (
 var (
 	planFooterRe  = regexp.MustCompile(`^\s*ctrl\+g to edit\b`)
 	planFirstRow  = regexp.MustCompile(`^\s*❯?\s*1\.\s+Yes\b`)
-	planCursorRow = regexp.MustCompile(`^\s*❯\s*\d\.\s+\S`)
+	planCursorRow = regexp.MustCompile(`^\s*❯\s*\d\.\s+(Yes\b)?`)
 )
 
 const (
@@ -21,13 +21,14 @@ const (
 	planMenuLines  = 24
 )
 
-// PlanDialogUp reports whether the plan approval dialog is at the bottom of a claude pane. It
-// decides whether an Enter or Escape may be typed, so when in doubt it answers false.
+// PlanDialog reports whether the plan approval dialog is at the bottom of a claude pane, and
+// whether an Enter would approve: the cursor can have been moved to a row that does not. It
+// decides whether a key may be typed, so when in doubt it answers false.
 //
 // Like ParsePermissionMenu it is anchored on the bottom, which keeps a dialog quoted in the
 // conversation above from being read as the live one. The number of rows and the labels after
 // the first differ by CLI version and are not checked.
-func PlanDialogUp(pane string) bool {
+func PlanDialog(pane string) (up, enterApproves bool) {
 	var lines []string
 	for _, ln := range strings.Split(strings.ReplaceAll(pane, "\r", ""), "\n") {
 		if strings.TrimSpace(ln) != "" {
@@ -40,17 +41,20 @@ func PlanDialogUp(pane string) bool {
 	foot := len(lines) - 1
 	for ; foot >= 0 && !planFooterRe.MatchString(lines[foot]); foot-- {
 		if len(lines)-1-foot >= planFooterWrap || strings.ContainsAny(lines[foot], "❯─") {
-			return false
+			return false, false
 		}
 	}
 	cursor := false
 	for i := foot - 1; i > 0 && i >= foot-planMenuLines; i-- {
-		cursor = cursor || planCursorRow.MatchString(lines[i])
+		if m := planCursorRow.FindStringSubmatch(lines[i]); m != nil && !cursor {
+			cursor, enterApproves = true, m[1] != ""
+		}
 		if planFirstRow.MatchString(lines[i]) {
 			// The question wraps in a narrow pane.
 			above := strings.Join(strings.Fields(strings.Join(lines[max(0, i-4):i], " ")), " ")
-			return cursor && strings.HasSuffix(above, planQuestion)
+			up = cursor && strings.HasSuffix(above, planQuestion)
+			return up, up && enterApproves
 		}
 	}
-	return false
+	return false, false
 }
