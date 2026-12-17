@@ -17,7 +17,9 @@ interface Trap {
   opener: HTMLElement | null;
   /** The control last focused inside, to go back to when a lock lifts. */
   last: HTMLElement | null;
-  wasLocked: boolean;
+  locked: boolean;
+  /** Set by a lock, cleared once focus has gone back: a lock can lift under another dialog. */
+  restorePending: boolean;
 }
 
 // Open dialogs in mount order.
@@ -42,15 +44,33 @@ function focusable(root: HTMLElement): HTMLElement[] {
   // contents aren't fixed.) A locked dialog's controls still match the selector from inside
   // their inert subtree; counting them would let the browser's own Tab walk out of the dialog.
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-    (el) => (el.offsetParent !== null || el === document.activeElement) && !el.closest("[inert]"),
+    (el) =>
+      (el.offsetParent !== null || el === document.activeElement) && !el.matches(":disabled") && !el.closest("[inert]"),
   );
 }
 
-// A `[data-autofocus]` descendant (e.g. a confirm dialog's primary action) wins over the plain
-// first-focusable fallback, so Space/Enter can fire it without Tabbing.
-function initialFocus(container: HTMLElement): HTMLElement {
+// Focus the remembered control, else a `[data-autofocus]` one (e.g. a confirm dialog's primary
+// action, so Space/Enter can fire it without Tabbing), else the first, else the container. A
+// hidden control passes every attribute check and silently ignores focus(), so see that it landed.
+function focusInside(trap: Trap, options?: FocusOptions): void {
+  const { container, last } = trap;
   const marked = container.querySelector<HTMLElement>("[data-autofocus]");
-  return (marked && usable(marked) ? marked : focusable(container)[0]) ?? container;
+  for (const el of [last, marked, ...focusable(container)]) {
+    if (!el || !container.contains(el) || !usable(el)) continue;
+    el.focus(options);
+    if (document.activeElement === el) return;
+  }
+  container.focus(options);
+}
+
+// Once a lock is over and the dialog is on top, put focus back where the request took it from.
+function settle(trap: Trap): void {
+  if (!trap.restorePending || trap.locked || topTrap() !== trap) return;
+  trap.restorePending = false;
+  if (coarsePointer()) return;
+  const el = document.activeElement;
+  // Anything else means the caller already put focus where it wants it.
+  if (el === trap.container || el === document.body) focusInside(trap, { preventScroll: true });
 }
 
 // Whether a key aimed at el belongs to nothing above the dialog on top: focus was lost to <body>,
@@ -68,7 +88,9 @@ function onKeyBehind(e: KeyboardEvent): void {
   if (e.key !== "Tab" && e.key !== "Enter" && e.key !== " ") return;
   const top = topTrap();
   const el = e.target instanceof Element ? e.target : null;
-  if (!top || !isBehind(el, top)) return;
+  // A locked dialog's own container takes these too: a portal's keys bubble through React to
+  // the element that rendered it, which may be the dialog underneath.
+  if (!top || !((top.locked && el === top.container) || isBehind(el, top))) return;
   // Enter / Space on <body> activate nothing; other listeners may still want them.
   if (e.key !== "Tab" && (!el || el === document.body)) return;
   e.preventDefault();
@@ -90,7 +112,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       container,
       opener,
       last: opener !== container && container.contains(opener) ? opener : null,
-      wasLocked: false,
+      locked: false,
+      restorePending: false,
     };
     trapRef.current = trap;
     if (traps.push(trap) === 1) document.addEventListener("keydown", onKeyBehind, true);
@@ -124,8 +147,17 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     container.addEventListener("keydown", onKey);
 
     // Give the dialog focus so Tab has somewhere to cycle from — unless a child
-    // already grabbed it (autoFocus) or we're on touch.
-    if (!coarsePointer() && !container.contains(document.activeElement)) initialFocus(container).focus?.();
+    // already grabbed it (autoFocus) or we're on touch. One that mounts behind a confirm takes
+    // nothing, and hands back what a child's autoFocus took.
+    if (!coarsePointer()) {
+      const top = topTrap()!;
+      const el = document.activeElement;
+      if (top === trap) {
+        if (!container.contains(el)) focusInside(trap);
+      } else if (el === document.body || container.contains(el)) {
+        focusInside(top);
+      }
+    }
 
     return () => {
       container.removeEventListener("focusin", onFocus);
@@ -136,13 +168,20 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       trapRef.current = null;
       // A dialog opened from this one must not lose its way back when this one goes first.
       for (const t of traps) if (t.opener && container.contains(t.opener)) t.opener = trap.opener;
-      // Closed under another dialog: focus stays with the one on top.
-      if (!wasTop || coarsePointer()) return;
+      if (coarsePointer()) return;
+      const next = topTrap();
+      // Closed under another dialog: focus stays with the one on top, or goes back to it.
+      if (!wasTop) {
+        const el = document.activeElement;
+        if (next && (el === document.body || container.contains(el))) focusInside(next);
+        return;
+      }
       // Return focus to whoever opened the dialog, if it's still around.
       if (trap.opener && document.contains(trap.opener)) trap.opener.focus?.();
+      if (!next) return;
       // The opener can be gone or disabled by now; keep the keyboard in the dialog underneath.
-      const next = topTrap();
-      if (next && !next.container.contains(document.activeElement)) next.container.focus();
+      if (!next.container.contains(document.activeElement)) next.container.focus();
+      settle(next);
     };
   }, [active, ref]);
 
@@ -151,22 +190,16 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     const trap = trapRef.current;
     if (!trap) return;
     const { container } = trap;
-    if (locked) {
-      trap.wasLocked = true;
-      const el = document.activeElement;
-      // The focused control is about to be disabled, which would drop focus to <body>.
-      if (topTrap() === trap && (container.contains(el) || isBehind(el, trap))) {
-        container.focus({ preventScroll: true });
-      }
+    trap.locked = locked;
+    if (!locked) {
+      settle(trap);
       return;
     }
-    if (!trap.wasLocked) return;
-    trap.wasLocked = false;
-    if (topTrap() !== trap || coarsePointer()) return;
+    trap.restorePending = true;
     const el = document.activeElement;
-    // Anything else means the caller already put focus where it wants it.
-    if (el !== container && el !== document.body) return;
-    const back = trap.last && container.contains(trap.last) && usable(trap.last) ? trap.last : initialFocus(container);
-    back.focus({ preventScroll: true });
+    // The focused control is about to be disabled, which would drop focus to <body>.
+    if (topTrap() === trap && (container.contains(el) || isBehind(el, trap))) {
+      container.focus({ preventScroll: true });
+    }
   }, [active, locked]);
 }

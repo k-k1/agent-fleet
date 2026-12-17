@@ -58,7 +58,13 @@ export function ConfirmDialog({
     <div className="ui-modal-backdrop ui-confirm-backdrop" {...backdrop}>
       <div className="confirm" ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onClick={(e: MouseEvent) => e.stopPropagation()}>
         <h3 className="confirm-title" id={titleId}>{title}</h3>
-        <div className="confirm-body" inert={busy}>{children}</div>
+        <div className="confirm-body">
+          {/* A disabled fieldset, not `inert`: inert would also take the text a screen reader is
+              reading (what is about to happen, to which things) out of the accessibility tree. */}
+          <fieldset className="confirm-lock" disabled={busy}>
+            {children}
+          </fieldset>
+        </div>
         <div className="confirm-actions">
           <Button variant="ghost" onClick={onCancel} disabled={busy}>
             {tr("ui.cancel")}

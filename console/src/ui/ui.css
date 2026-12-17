@@ -222,7 +222,8 @@
   color: var(--dialog-muted);
   opacity: 1;
 }
-.ui-modal-lock {
+.ui-modal-lock,
+.confirm-lock {
   display: contents;
 }
 .ui-modal-head {

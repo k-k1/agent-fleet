@@ -9,6 +9,8 @@ vi.mock("../lib/device.ts", async (orig) => ({ ...(await orig<object>()), coarse
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { ConfirmProvider } from "./ConfirmProvider.tsx";
+import { askConfirm } from "./confirmBridge.ts";
 import { Modal } from "./Modal.tsx";
 
 let host: HTMLDivElement;
@@ -131,6 +133,53 @@ describe("a locked Modal keeps the keyboard", () => {
     expect(document.activeElement).toBe(byId("b"));
   });
 
+  it("moves on to a control that takes focus when the remembered one has been hidden", async () => {
+    await render(<Single locked={false} />);
+    await focus(byId("a"));
+    await render(<Single locked />);
+    // What a browser does with a display:none control: every attribute check passes, focus() is ignored.
+    vi.spyOn(byId("a"), "focus").mockImplementation(() => {});
+    await render(<Single locked={false} />);
+    expect(document.activeElement).toBe(panelOf("a").querySelector(".ui-modal-head button"));
+  });
+
+  it("keeps its own Enter from the React ancestors that rendered it", async () => {
+    const seen = vi.fn();
+    const ui = (locked: boolean) => (
+      <div onKeyDown={seen} onKeyDownCapture={seen}>
+        <Modal title="t" lockClose={locked} backClose={false}>
+          <div className="ui-modal-body">
+            <input id="a" />
+          </div>
+        </Modal>
+      </div>
+    );
+    await render(ui(false));
+    press("Enter", byId("a"));
+    expect(seen).toHaveBeenCalled(); // the portal does bubble there
+    await render(ui(true));
+    seen.mockClear();
+    for (const key of ["Enter", " ", "Tab"]) expect(press(key, panelOf("a"))).toBe(true);
+    expect(seen).not.toHaveBeenCalled();
+    expect(press("Escape", panelOf("a"))).toBe(false);
+  });
+
+  it("wraps from the last enabled control when a disabled fieldset follows it", async () => {
+    await render(
+      <Modal title="t" backClose={false}>
+        <div className="ui-modal-body">
+          <input id="a" />
+          <fieldset disabled>
+            <button id="off">off</button>
+          </fieldset>
+        </div>
+      </Modal>,
+    );
+    await focus(byId("a"));
+    expect(press("Tab")).toBe(true);
+    expect(document.activeElement).toBe(panelOf("a").querySelector(".ui-modal-head button"));
+  });
+
   it("brings Tab back from <body> and from the page", async () => {
     await render(<Single locked />);
     await act(async () => (document.activeElement as HTMLElement).blur());
@@ -226,7 +275,38 @@ describe("a locked dialog stacked on another", () => {
     expect(document.activeElement).toBe(panelOf("under"));
   });
 
-  it("treats a confirm as on top of a modal that mounted after it", async () => {
+  it.each([false, true])("leaves focus on a confirm when a modal mounts behind it (autoFocus: %s)", async (auto) => {
+    function Both({ modal }: { modal: boolean }) {
+      return (
+        <>
+          <ConfirmDialog title="c">
+            <input id="in-confirm" />
+          </ConfirmDialog>
+          {modal && (
+            <Modal title="late" backClose={false}>
+              <div className="ui-modal-body">
+                <button id="late" autoFocus={auto}>
+                  late
+                </button>
+              </div>
+            </Modal>
+          )}
+        </>
+      );
+    }
+    await render(<Both modal={false} />);
+    await focus(byId("in-confirm"));
+    await render(<Both modal />);
+    expect(document.activeElement).toBe(byId("in-confirm"));
+    await focus(byId("late"));
+    expect(press("Enter")).toBe(true);
+    expect(document.activeElement).toBe(panelOf("in-confirm"));
+    await focus(byId("in-confirm"));
+    await render(<Both modal={false} />);
+    expect(document.activeElement).toBe(byId("in-confirm"));
+  });
+
+  it("gives focus to the confirm when the dialog behind it closes holding it", async () => {
     function Both({ modal }: { modal: boolean }) {
       return (
         <>
@@ -244,10 +324,35 @@ describe("a locked dialog stacked on another", () => {
       );
     }
     await render(<Both modal={false} />);
+    await focus(byId("in-confirm"));
     await render(<Both modal />);
     await focus(byId("late"));
-    expect(press("Enter")).toBe(true);
-    expect(document.activeElement).toBe(panelOf("in-confirm"));
+    await render(<Both modal={false} />);
+    expect(document.activeElement).toBe(byId("in-confirm"));
+  });
+
+  it.each([false, true])("goes back to the control once the confirm over it closes (lock lifted first: %s)", async (first) => {
+    const ui = (locked: boolean) => (
+      <ConfirmProvider>
+        <Modal title="t" lockClose={locked} backClose={false}>
+          <div className="ui-modal-body">
+            <input id="a" />
+          </div>
+        </Modal>
+      </ConfirmProvider>
+    );
+    await render(ui(false));
+    await focus(byId("a"));
+    await render(ui(true));
+    await act(async () => void askConfirm({ title: "q", body: "b", confirmLabel: "Go" }));
+    if (first) await render(ui(false));
+    const cancel = document.querySelector<HTMLElement>(".ui-confirm-actions button")!;
+    await act(async () => cancel.click());
+    if (!first) {
+      expect(document.activeElement).toBe(panelOf("a"));
+      await render(ui(false));
+    }
+    expect(document.activeElement).toBe(byId("a"));
   });
 });
 
@@ -255,6 +360,7 @@ describe("a busy ConfirmDialog", () => {
   it("holds focus on the box and gives it back when the request fails", async () => {
     const ui = (busy: boolean) => (
       <ConfirmDialog title="c" busy={busy}>
+        <p id="what">what is about to happen</p>
         <input id="in-confirm" />
       </ConfirmDialog>
     );
@@ -264,7 +370,9 @@ describe("a busy ConfirmDialog", () => {
     await render(ui(true));
     const box = panelOf("in-confirm");
     expect(document.activeElement).toBe(box);
-    expect(byId("in-confirm").closest("[inert]")).not.toBeNull();
+    expect(byId("in-confirm").matches(":disabled")).toBe(true);
+    // The explanation stays readable: nothing takes it out of the accessibility tree.
+    expect(byId("what").closest("[inert]")).toBeNull();
     expect(press("Tab")).toBe(true);
     expect(document.activeElement).toBe(box);
     await render(ui(false));
