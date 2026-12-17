@@ -9,7 +9,9 @@ const upload = (name: string): Upload => ({ status: 201, path: `/x/${name}`, nam
 let uploads = 0;
 const nextUpload = async (): Promise<Upload> => upload(`paste-${++uploads}.png`);
 const memoPasteImage = vi.fn((_f: File, _o?: { hold?: boolean; tenant?: string }) => nextUpload());
-const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
+const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean): Promise<object> => ({ ok: true }));
+// What the hold route of each tenant's workspace answers it has no file for.
+const swept = new Map<string, string[]>();
 const memoCreate = vi.fn(async (_in: unknown): Promise<object> => ({ id: "m1" }));
 const memoImageGC = vi.fn(async (_keep: string[], _listedAt: number) => ({}));
 const memoImageGCClock = vi.fn(async (): Promise<number | null> => 1);
@@ -40,6 +42,7 @@ vi.mock("./MemoImageThumb.tsx", () => ({
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
 const { useMemoStore } = await import("./store.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { setTenant } = await import("../../core/api/client.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -68,6 +71,8 @@ const thumbs = () => [...host.querySelectorAll<HTMLElement>("[data-thumb]")].map
 const spinner = () => host.querySelector(".memo-thumb.loading");
 const add = () => host.querySelector<HTMLButtonElement>(".memo-add-row .ui-btn-primary")!;
 const releases = () => memoImageHold.mock.calls.filter((c) => c[2]).map((c) => c.slice(0, 2));
+const lost = () => host.querySelector(".memo-add-lost");
+const closeLost = () => act(async () => lost()!.querySelector("button")!.click());
 
 // A tenant of "" mounts as at a boot whose membership read has not answered.
 async function mount(tenant: string): Promise<void> {
@@ -106,15 +111,22 @@ beforeEach(async () => {
   localStorage.clear();
   uploads = 0;
   memoPasteImage.mockClear();
+  swept.clear();
   memoImageHold.mockClear();
+  memoImageHold.mockImplementation(async (names: string[], tenant: string, release?: boolean) => {
+    const missing = release ? [] : names.filter((n) => swept.get(tenant)?.includes(n));
+    return missing.length ? { ok: true, status: 200, json: async () => ({ missing }) } : { ok: true, status: 204 };
+  });
   memoCreate.mockClear();
   memoImageGC.mockClear();
+  useWorkspaceStore.setState({ state: "running" });
   await mount("t1");
 });
 afterEach(async () => {
   await unmount();
   setTenant("");
   useTenantStore.setState({ tenant: "", resolved: false });
+  useWorkspaceStore.setState({ state: "none" });
 });
 
 describe("the memo composer across a tenant switch", () => {
@@ -259,6 +271,168 @@ describe("the memo composer across a tenant switch", () => {
     await settle();
     expect(memoPasteImage).not.toHaveBeenCalled();
     await mount("a"); // for afterEach
+  });
+
+  it("asks on the return for an image the workspace lost meanwhile, and saves without it", async () => {
+    await paste(2);
+    await switchTo("t2");
+    swept.set("t1", ["paste-1.png"]);
+    expect(lost()).toBeNull();
+
+    await switchTo("t1");
+    expect(thumbs()).toEqual(["paste-2.png"]);
+    expect(lost()!.textContent).toContain("1");
+    // Another tenant's loss is not this one's to hear about.
+    await switchTo("t2");
+    expect(lost()).toBeNull();
+    await switchTo("t1");
+    expect(lost()).not.toBeNull();
+
+    await act(async () => add().click());
+    await settle();
+    expect(memoCreate.mock.calls[0][0]).toMatchObject({ attachments: [{ name: "paste-2.png" }] });
+    expect(lost()).toBeNull();
+    // Dismissed with the add: it is out of the draft, so a later return does not ask about it.
+    await switchTo("t2");
+    await switchTo("t1");
+    expect(lost()).toBeNull();
+  });
+
+  it("has nothing to add once the only image is gone, and the notice can be closed", async () => {
+    await paste();
+    await switchTo("t2");
+    swept.set("t1", ["paste-1.png"]);
+    await switchTo("t1");
+    expect(thumbs()).toEqual([]);
+    expect(add().disabled).toBe(true);
+    await closeLost();
+    expect(lost()).toBeNull();
+    expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
+  });
+
+  it("hides an image of unknown owner only where the workspace has no file for it", async () => {
+    await unmount();
+    await mount("");
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    await paste(); // no tenant named: which workspace took it is unknown
+    swept.set("b", ["paste-1.png"]);
+
+    await switchTo("b");
+    expect(thumbs()).toEqual([]);
+    expect(add().disabled).toBe(true);
+    expect(lost()).not.toBeNull();
+    await closeLost();
+    expect(lost()).toBeNull();
+
+    await switchTo("a");
+    expect(thumbs()).toEqual(["paste-1.png"]);
+    expect(lost()).toBeNull();
+    await switchTo("b");
+    expect(thumbs()).toEqual([]);
+    expect(lost()).toBeNull();
+  });
+
+  // Holds the next renewal's answer back; the returned function lets it go, naming `missing`.
+  function holdAnswer(): (...missing: string[]) => Promise<void> {
+    let answer: (r: object) => void = () => {};
+    memoImageHold.mockImplementationOnce(() => new Promise<object>((r) => (answer = r)));
+    return async (...missing) => {
+      await act(async () => answer({ ok: true, status: 200, json: async () => ({ missing }) }));
+      await settle();
+    };
+  }
+  const focus = () => act(async () => void window.dispatchEvent(new Event("focus")));
+
+  it("applies an answer that arrives after a switch to the tenant it was asked of", async () => {
+    await paste();
+    await switchTo("t2");
+    await paste();
+    const answer = holdAnswer();
+    await switchTo("t1");
+    await switchTo("t2");
+    await answer("paste-1.png");
+    expect(thumbs()).toEqual(["paste-2.png"]);
+    expect(lost()).toBeNull();
+    await switchTo("t1");
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
+  });
+
+  it("says after an add that a sent image was found missing while it was being saved", async () => {
+    await paste();
+    await switchTo("t2");
+    const answer = holdAnswer();
+    await switchTo("t1");
+    let saved: () => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (saved = () => r({ id: "m2" }))));
+    await act(async () => add().click());
+    await answer("paste-1.png");
+    await act(async () => saved());
+    await settle();
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
+    await closeLost();
+    expect(lost()).toBeNull();
+  });
+
+  it("keeps a sent image of unknown owner out of other drafts, its notice where it was sent", async () => {
+    await unmount();
+    await mount("");
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    await paste(); // no tenant named
+    const answer = holdAnswer();
+    await switchTo("a");
+    let saved: () => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (saved = () => r({ id: "m2" }))));
+    await act(async () => add().click());
+    await answer("paste-1.png");
+    await act(async () => saved());
+    await settle();
+    expect(lost()).not.toBeNull();
+
+    memoImageHold.mockClear();
+    await switchTo("b");
+    expect(thumbs()).toEqual([]);
+    expect(add().disabled).toBe(true);
+    expect(lost()).toBeNull();
+    // Nothing renews it, and no sweep from here keeps it.
+    await focus();
+    expect(memoImageHold.mock.calls.filter((c) => !c[2])).toEqual([]);
+    await deleteSelected();
+    expect(memoImageGC.mock.calls[0][0]).toEqual([]);
+
+    await switchTo("a");
+    await closeLost();
+    expect(lost()).toBeNull();
+  });
+
+  it("applies an answer that arrives after an add to nothing that was sent or attached since", async () => {
+    await paste();
+    await switchTo("t2");
+    const answer = holdAnswer();
+    await switchTo("t1");
+    await act(async () => add().click());
+    await settle();
+    await paste();
+    await answer("paste-1.png");
+    expect(thumbs()).toEqual(["paste-2.png"]);
+    expect(lost()).toBeNull();
+  });
+
+  it("checks an upload of unknown owner that finishes after a switch", async () => {
+    await unmount();
+    await mount("");
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    let finish: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-new.png")))));
+    await paste();
+    swept.set("b", ["paste-new.png"]);
+    await switchTo("b");
+    await focus();
+    await act(async () => finish());
+    await settle();
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
   });
 
   it("shows the spinner for a tenant named like an object member", async () => {

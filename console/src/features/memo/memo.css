@@ -345,6 +345,17 @@
   outline: none;
   border-color: var(--lp-accent, var(--accent));
 }
+.memo-add-lost {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-11);
+  color: var(--warn, var(--fg));
+}
+.memo-add-lost > span:not(.codicon) {
+  flex: 1;
+  min-width: 0;
+}
 .memo-add-hint {
   font-size: var(--fs-10);
   color: var(--muted2);

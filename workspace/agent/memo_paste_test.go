@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -542,6 +543,92 @@ func TestMemoImageGCJudgesListAndFilesByOneTime(t *testing.T) {
 	}
 }
 
+// TestMemoImageHoldNamesTheMissingImages is #6503: the draft of a tenant left unvisited is not
+// renewed, so its hold expires and a sweep takes the file. The renewal on the person's return has
+// to name it, and only it.
+func TestMemoImageHoldNamesTheMissingImages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	gone := storeOldMemoImage(t, "paste-1.png")
+	kept := storeOldMemoImage(t, "paste-2.png")
+	marker := holdMemoImage(t, "paste-2.png")
+	goneMarker := filepath.Join(memoImagesDir(), memoImageHoldPrefix+"paste-1.png")
+	if err := os.WriteFile(goneMarker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageMemoFile(t, goneMarker, memoImageHoldTTL+memoImageGCGrace+2*time.Minute)
+	ageMemoFile(t, gone, memoImageHoldTTL+2*memoImageGCGrace)
+	// The first sweep past the expiry starts the image's grace; the next one after it removes it.
+	if got := postMemoImageGC(t, nil); got != 0 {
+		t.Fatalf("removed = %d by the sweep that finds the hold expired", got)
+	}
+	ageMemoFile(t, gone, memoImageGCGrace+time.Minute)
+	if got := postMemoImageGC(t, nil); got != 1 || memoFileExists(gone) || !memoFileExists(kept) {
+		t.Fatalf("removed = %d, expired present = %v, held present = %v", got, memoFileExists(gone), memoFileExists(kept))
+	}
+
+	renew := func(release bool, names ...string) (int, []string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"names": names, "release": release})
+		rec := httptest.NewRecorder()
+		handleMemoImageHold(rec, httptest.NewRequest(http.MethodPost, "/memos/images/hold", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			return rec.Code, nil
+		}
+		var ans memoImageHoldAnswer
+		if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+			t.Fatalf("hold body %s: %v", rec.Body, err)
+		}
+		return rec.Code, ans.Missing
+	}
+	if code, missing := renew(false, "paste-1.png", "paste-2.png"); code != http.StatusOK || !slices.Equal(missing, []string{"paste-1.png"}) {
+		t.Errorf("renewal = %d, missing %v, want 200 naming paste-1.png", code, missing)
+	}
+	if code, _ := renew(false, "paste-2.png"); code != http.StatusNoContent || !memoFileExists(marker) {
+		t.Errorf("renewal of a present image = %d, hold present = %v", code, memoFileExists(marker))
+	}
+	// A release has nothing to report: the draft has already let go.
+	if code, _ := renew(true, "paste-1.png"); code != http.StatusNoContent {
+		t.Errorf("release of a missing image = %d", code)
+	}
+}
+
+// TestMemoImageHoldReportsWhatItKnowsWhenPartOfTheBatchFails: a name that cannot be renewed or
+// looked at must neither hide the ones known to be gone nor pass for a present file.
+func TestMemoImageHoldReportsWhatItKnowsWhenPartOfTheBatchFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	storeOldMemoImage(t, "paste-2.png")
+	holdMemoImage(t, "paste-2.png")
+	renew := func(names ...string) (int, memoImageHoldAnswer) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"names": names})
+		rec := httptest.NewRecorder()
+		handleMemoImageHold(rec, httptest.NewRequest(http.MethodPost, "/memos/images/hold", bytes.NewReader(body)))
+		var ans memoImageHoldAnswer
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+				t.Fatalf("hold body %s: %v", rec.Body, err)
+			}
+		}
+		return rec.Code, ans
+	}
+	real := memoImageChtimes
+	t.Cleanup(func() { memoImageChtimes = real })
+
+	memoImageChtimes = func(string, time.Time, time.Time) error { return errors.New("disk trouble") }
+	if code, ans := renew("paste-1.png", "paste-2.png"); code != http.StatusOK || !ans.Partial || !slices.Equal(ans.Missing, []string{"paste-1.png"}) {
+		t.Errorf("mixed batch = %d %+v, want 200 partial naming paste-1.png", code, ans)
+	}
+	if code, _ := renew("paste-2.png"); code != http.StatusInternalServerError {
+		t.Errorf("failed renewal = %d, want 500", code)
+	}
+	// A name too long to stat: it cannot be said to be there or gone.
+	memoImageChtimes = func(string, time.Time, time.Time) error { return nil }
+	unreadable := "paste-" + strings.Repeat("x", 300)
+	if code, _ := renew(unreadable); code != http.StatusInternalServerError {
+		t.Errorf("unreadable file = %d, want 500", code)
+	}
+}
+
 // TestMemoImageHoldEdges: a file that is gone gets no hold, a hold whose image is gone is swept,
 // releasing what nothing holds changes nothing, and a name cannot leave the store.
 func TestMemoImageHoldEdges(t *testing.T) {
@@ -549,7 +636,7 @@ func TestMemoImageHoldEdges(t *testing.T) {
 	img := storeOldMemoImage(t, "paste-1.png")
 	dir := memoImagesDir()
 
-	if code := postMemoImageHold(t, false, "paste-9.png"); code != http.StatusNoContent {
+	if code := postMemoImageHold(t, false, "paste-9.png"); code != http.StatusOK {
 		t.Errorf("hold of a missing file = %d", code)
 	}
 	if memoFileExists(filepath.Join(dir, memoImageHoldPrefix+"paste-9.png")) {
