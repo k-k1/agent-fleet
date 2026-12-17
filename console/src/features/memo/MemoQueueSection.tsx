@@ -167,8 +167,9 @@ function groupMemos(memos: Memo[], cats: MemoCategory[]): RepoBlock[] {
 
 // One image of the composer's unsent draft. `owner` is the tenant it was uploaded to. `absent`
 // lists the tenants whose workspace answered that it has no such file, `told` those whose notice
-// about it was dismissed.
-type ImageDraft = { owner: string; image: MemoAttachment; absent: string[]; told: string[] };
+// about it was dismissed. `sent` is one a memo already took with it, kept only for that notice:
+// it is out of the draft, so nothing holds it or keeps it from a sweep.
+type ImageDraft = { owner: string; image: MemoAttachment; absent: string[]; told: string[]; sent?: boolean };
 
 export const MemoQueueSection = memo(function MemoQueueSection() {
   const workspaceRunning = useWorkspaceStore((s) => s.state) === "running";
@@ -271,7 +272,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // stays mounted across a tenant switch: the composer shows and sends `newImages`, the ones of
   // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
   const [drafts, setDrafts] = useState<ImageDraft[]>([]);
-  const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
+  const draftImages = useMemo(() => drafts.filter((d) => !d.sent).map((d) => d.image), [drafts]);
   // An owner of "" was uploaded without naming a tenant, so which workspace took it is unknown (a
   // membership can be added before the list is read again): it is hidden only where a workspace
   // answered that it has no such file.
@@ -754,7 +755,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       const at = tenant ?? "";
       setDrafts((cur) =>
         cur.flatMap((d) =>
-          !newImages.includes(d.image) ? [d] : d.absent.includes(at) ? [{ ...d, owner: at }] : [],
+          !newImages.includes(d.image) ? [d] : d.absent.includes(at) ? [{ ...d, owner: at, sent: true }] : [],
         ),
       );
       // The notice on screen at the press has been seen; one raised since then stays.

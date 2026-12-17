@@ -184,10 +184,11 @@ describe("useComposerHold", () => {
     ]);
   });
 
-  it("asks about an upload of unknown owner alone as it arrives, however lately it asked", async () => {
+  it("asks about an upload of unknown owner alone as it arrives, leaving the others' times", async () => {
     await draw({});
     await attach({ images: [A] });
     await comeBack();
+    await later(HOLD_RENEW_MS - HOLD_RETRY_MS);
     memoImageHold.mockImplementationOnce(async () => gone("paste-2.png"));
     await act(async () => void adopt("paste-2.png", ""));
     expect(renewals()).toEqual([
@@ -195,34 +196,51 @@ describe("useComposerHold", () => {
       [["paste-2.png"], "t1"],
     ]);
     expect(onMissing.mock.calls).toEqual([[["paste-2.png"], "t1"]]);
-    // The others are renewed no sooner for it.
+    // The first is still due an hour after its own renewal.
     await later(HOLD_RETRY_MS);
     await comeBack();
-    expect(renewals()).toHaveLength(2);
+    expect(renewals()[2]).toEqual([["paste-1.png"], "t1"]);
   });
 
-  it("asks again when the check on an arrival fails, or could not be made", async () => {
+  it("asks again soon about the arrival alone when its check fails, whatever finishes after it", async () => {
     await draw({});
     await attach({ images: [A] });
+    let answer: (r: Answer) => void = () => {};
+    memoImageHold.mockImplementationOnce(() => new Promise((r) => (answer = r)));
     await comeBack();
     memoImageHold.mockImplementationOnce(async () => ({ ok: false }));
     await act(async () => void adopt("paste-2.png", ""));
+    await act(async () => answer({ ok: true, status: 204 }));
     await later(HOLD_RETRY_MS);
     await comeBack();
-    expect(renewals()).toHaveLength(3);
-    hidden = true;
-    await act(async () => void adopt("paste-3.png", ""));
-    expect(renewals()).toHaveLength(3);
-    hidden = false;
-    await later(HOLD_RETRY_MS);
-    await comeBack();
-    expect(renewals()[3]).toEqual([["paste-1.png", "paste-2.png", "paste-3.png"], "t1"]);
+    expect(renewals().slice(2)).toEqual([[["paste-2.png"], "t1"]]);
   });
 
-  it("does not ask on an upload's arrival with no tenant on screen", async () => {
-    await draw({ tenant: "" });
-    await act(async () => void adopt("paste-1.png", ""));
-    expect(renewals()).toEqual([]);
+  it("does not let one tenant's failed check renew another's images again", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    let answer: (r: Answer) => void = () => {};
+    memoImageHold.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await act(async () => void adopt("paste-2.png", ""));
+    await draw({ images: [A], tenant: "t2" });
+    expect(renewals()[2]).toEqual([["paste-2.png"], "t2"]);
+    await act(async () => answer({ ok: false }));
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()).toHaveLength(3);
+  });
+
+  it("asks about an arrival in a hidden tab once the person is back", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    hidden = true;
+    await act(async () => void adopt("paste-2.png", ""));
+    expect(renewals()).toHaveLength(1);
+    hidden = false;
+    await comeBack();
+    expect(renewals()[1]).toEqual([["paste-2.png"], "t1"]);
   });
 
   it("releases an image that leaves the draft, and the rest when the composer unmounts", async () => {

@@ -390,12 +390,16 @@ describe("the memo composer across a tenant switch", () => {
     await settle();
     expect(lost()).not.toBeNull();
 
-    // Held back, so that what shows is what the draft holds before "b" has answered.
-    holdAnswer();
+    memoImageHold.mockClear();
     await switchTo("b");
     expect(thumbs()).toEqual([]);
     expect(add().disabled).toBe(true);
     expect(lost()).toBeNull();
+    // Nothing renews it, and no sweep from here keeps it.
+    await focus();
+    expect(memoImageHold.mock.calls.filter((c) => !c[2])).toEqual([]);
+    await deleteSelected();
+    expect(memoImageGC.mock.calls[0][0]).toEqual([]);
 
     await switchTo("a");
     await closeLost();

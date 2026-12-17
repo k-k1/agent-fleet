@@ -77,8 +77,10 @@ export function useComposerHold(
   // adopted image may still be waiting to be drawn when the effect of an older list runs.
   const drawn = useRef<string[]>([]);
   const mounted = useRef(false);
-  const renewedAt = useRef(0);
-  const triedAt = useRef(0);
+  // When each image was last asked about, in the scope on screen. Each request makes its own
+  // entry, so an answer that arrives after a later request, or after the scope changed, marks
+  // nothing that still counts.
+  const asked = useRef(new Map<string, { tried: number; done: number }>());
 
   useEffect(() => {
     const now = images.map((a) => a.name);
@@ -89,33 +91,29 @@ export function useComposerHold(
   // Renewed when the person is at the tab, never on a timer: the Control Plane counts a POST as
   // activity, so an unattended tab would keep its workspace from stopping when idle.
   const renew = useCallback(() => {
-    // An owner of "" was uploaded without naming a tenant: any workspace may be the one with it.
-    const names = [...held.current].filter(([, owner]) => !owner || owner === tenant).map(([n]) => n);
+    if (!workspaceRunning || document.hidden) return;
     const at = Date.now();
-    if (!names.length || !workspaceRunning || document.hidden) return;
-    if (at - renewedAt.current < HOLD_RENEW_MS || at - triedAt.current < HOLD_RETRY_MS) return;
-    triedAt.current = at;
+    const names = [...held.current]
+      .filter(([n, owner]) => {
+        // An owner of "" was uploaded without naming a tenant: any workspace may be the one
+        // with it.
+        if (owner && owner !== tenant) return false;
+        const last = asked.current.get(n);
+        return !last || (at - last.done >= HOLD_RENEW_MS && at - last.tried >= HOLD_RETRY_MS);
+      })
+      .map(([n]) => n);
+    if (!names.length) return;
+    const entry = { tried: at, done: -Infinity };
+    for (const n of names) asked.current.set(n, entry);
     void ask(names, tenant, missingRef).then((done) => {
-      // Only for the scope it was asked in: the next one starts from nothing.
-      if (done && triedAt.current === at) renewedAt.current = at;
+      if (done) entry.done = at;
     });
   }, [tenant, workspaceRunning]);
-  // An upload of unknown owner is asked about as it arrives, since the tenant on screen can have
-  // changed while it ran. Alone: the other images keep their renewal times. A ref, for adopt is
-  // stable.
-  const arrived = useRef((_name: string) => {});
-  arrived.current = (name) => {
-    if (!tenant) return; // the upload has just landed in the only workspace a request can reach
-    // Left to the next renewal when it cannot be asked now, or the answer is not complete.
-    const again = () => {
-      renewedAt.current = 0;
-    };
-    if (!workspaceRunning || document.hidden) again();
-    else void ask([name], tenant, missingRef).then((done) => done || again());
-  };
+  // For adopt, which is stable.
+  const renewNow = useRef(renew);
+  renewNow.current = renew;
   useEffect(() => {
-    renewedAt.current = 0;
-    triedAt.current = 0;
+    asked.current.clear();
     renew();
     document.addEventListener("visibilitychange", renew);
     window.addEventListener("focus", renew);
@@ -147,7 +145,9 @@ export function useComposerHold(
   return useCallback((name, owner) => {
     held.current.set(name, owner);
     if (!mounted.current) release(held.current, [name]);
-    else if (!owner) arrived.current(name);
+    // An upload of unknown owner can finish after the tenant on screen changed, and nothing else
+    // would ask that workspace about it.
+    else if (!owner) renewNow.current();
     return mounted.current;
   }, []);
 }
