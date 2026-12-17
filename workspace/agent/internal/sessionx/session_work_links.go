@@ -542,6 +542,7 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		if s.OriginSession != "" && dirOf[s.OriginSession] == s.Dir {
 			role = session.LinkWatching
 		}
+		forgetPRClose(provider, key, s.PR)
 		state := prLinkState(s.PR)
 		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
@@ -603,14 +604,13 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	syncPRNotices(notices, now)
 }
 
-// tellClosesNow tells, while the watch engine takes no notice input, each GitHub merge or close
+// tellClosesNow tells, while the watch engine takes no notice input, each merge or close
 // this poll would record on a working link, to the holder the engine would name (prHoldBefore),
 // as recordWatchedLinkStates tells one. It reports, per PR, whether the notice is in the outbox:
 // only then may the poll record the change, which might otherwise never be told (the link
 // unlinked or its session deleted before the read passes). The once key is the one the engine's
-// notice uses, so the two never both tell it. GitHub's close time is stable; Bitbucket's is its
-// last update, which moves, and the engine would key the same close anew on its first sight
-// after the read passes, so a Bitbucket close is left unrecorded for the engine to tell then.
+// notice uses, so the two never both tell it: GitHub's close time is stable, and a Bitbucket close,
+// whose time is its last update and moves, is keyed by the version both share (prCloseVersion).
 func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
 	type cand struct {
 		hold prNoticeHold
@@ -623,7 +623,7 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		provider, key, ok := prLinkKey(s.PR)
-		if !ok || provider != "github" {
+		if !ok {
 			continue
 		}
 		cur, held := heldLink(s.Links, provider, key)

@@ -208,6 +208,7 @@ func notifyPRNotices(sub watch.Subscription, evs []watch.Event) error {
 		default:
 			continue
 		}
+		pr.ObservedAt = ev.At
 		if !sendPRNotice(&s, kind, sub.Source, sub.Ref, ev.Version, pr) {
 			return errors.New("the notification outbox could not be written")
 		}
@@ -315,7 +316,14 @@ func prReadBeforeLaunch(pr *branchpr.PR, link session.WorkItemLink, now time.Tim
 // is in the outbox (now or earlier). An outbox that cannot be written answers false: the engine
 // offers the notification again on its next tick, and the PR feedback watch keeps the state
 // change that prompted it so its next tick tries again.
+//
+// A Bitbucket merge or close goes under the version every teller shares (prCloseVersion), not
+// under extra, which the PR's later updates move.
 func sendPRNotice(s *session.Session, kind, provider, key, extra string, pr *branchpr.PR) bool {
+	extra, err := prCloseVersion(kind, provider, key, extra, pr)
+	if err != nil {
+		return false
+	}
 	once := kind + "|" + provider + ":" + key
 	if extra != "" {
 		once += "|" + extra

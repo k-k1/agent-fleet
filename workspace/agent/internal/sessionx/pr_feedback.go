@@ -926,6 +926,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 	for _, w := range watched {
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)
+		forgetPRClose(w.provider, w.linkKey, w.pr)
 		for _, h := range w.holders {
 			if h.viaBranch {
 				continue
