@@ -62,12 +62,14 @@ interface FieldsProps {
   categoryAgent: string;
   /** The note is being moved out of every auto-run category: its own setting is dropped. */
   dropped?: boolean;
+  /** False while the queue settings are unread: what the note inherits is then unknown. */
+  categoryKnown?: boolean;
   /** The route a run on that agent would carry (the Control Plane's memorecipe.Effective). */
   routeFor?: (kind: string) => string | undefined;
 }
 
 /** The editor row: agent (default "category setting"), model and effort. */
-export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, routeFor = () => undefined }: FieldsProps) {
+export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, categoryKnown = true, routeFor = () => undefined }: FieldsProps) {
   const tr = useT();
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
@@ -89,8 +91,9 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   const agent = value.agentKind || categoryAgent;
   const ownModel = value.model.trim();
   const otherAgent = !!categoryAgent && !!value.agentKind && value.agentKind !== categoryAgent;
-  // A run naming a route does not use the saved default.
-  const judged = !dropped && !!(ownModel || otherAgent) && !routeFor(agent);
+  // A run naming a route does not use the saved default, and whether one is inherited from the
+  // category is unknown until its settings are read.
+  const judged = categoryKnown && !dropped && !!(ownModel || otherAgent) && !routeFor(agent);
   // A default whose connection is gone takes no model at all. Said even when that left the agent
   // with no usable route, and so off the list the hints are otherwise drawn from.
   const gone = judged && restricted && savedBindingGone(savedRoute(agent), held);

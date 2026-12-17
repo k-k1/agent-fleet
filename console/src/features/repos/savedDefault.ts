@@ -10,8 +10,9 @@ import { bedrockModelOk, markedProfiles, routeModelFilter } from "./bedrockProfi
 const UNKNOWN: HeldBindings = { profileIds: null, lcppBinding: null };
 
 /** The connections saved defaults can name, read only for the routes in `routes`. Unlike the
- *  launch dialog's profile list, a failed read stays unknown: it must not take an agent away. */
-export function useHeldBindings(routes: readonly (string | undefined)[], identity: string): HeldBindings {
+ *  launch dialog's profile list, a failed read stays unknown: it must not take an agent away.
+ *  A screen that stays open passes `revision` to read them again when it changes. */
+export function useHeldBindings(routes: readonly (string | undefined)[], identity: string, revision?: unknown): HeldBindings {
   const wantProfiles = routes.includes("bedrock");
   const wantLcpp = routes.includes("member-llamacpp");
   const [answer, setAnswer] = useState<{ owner: string } & HeldBindings>({ owner: "", ...UNKNOWN });
@@ -35,7 +36,7 @@ export function useHeldBindings(routes: readonly (string | undefined)[], identit
     return () => {
       live = false;
     };
-  }, [wantProfiles, wantLcpp, identity]);
+  }, [wantProfiles, wantLcpp, identity, revision]);
   // Masked by what is wanted now, so an answer read for an earlier default is not handed out.
   const own = answer.owner === identity ? answer : UNKNOWN;
   return { profileIds: wantProfiles ? own.profileIds : null, lcppBinding: wantLcpp ? own.lcppBinding : null };

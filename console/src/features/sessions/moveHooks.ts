@@ -64,7 +64,9 @@ export function useMoveGate(): {
   // member's saved default: the move needs both to pass.
   const settings = useSettings();
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
-  const held = useHeldBindings(restricted ? Object.values(settings.agentLaunchDefaults).map((d) => savedRouteOf(d.route)?.route) : [], identity);
+  // Read again with each catalogue answer: a profile unmarked while the dialog is open drops the
+  // kind from the catalogue, and the reason has to follow it.
+  const held = useHeldBindings(restricted ? Object.values(settings.agentLaunchDefaults).map((d) => savedRouteOf(d.route)?.route) : [], identity, kinds);
   const judgeSaved = useCallback(
     (k: SessionKind): { refused: boolean; why: SavedDefaultRefusal | null } => {
       const ok = { refused: false, why: null };

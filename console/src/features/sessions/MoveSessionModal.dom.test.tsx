@@ -485,6 +485,22 @@ describe("MoveSessionModal: a saved default route", () => {
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
+  it("gives the reason when the default's profile is unmarked while the dialog is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setup();
+    saveDefaultRoute("opencode", { route: "bedrock", connection: "p1@us-east-1" });
+    await render();
+    expect(item("opencode")).toContain(t("move.reason.saved_default_bedrock"));
+    routes["GET api/ssm/profiles"] = [];
+    const next = catalog(true);
+    next.kinds[1] = { kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"], usableRoutes: ["opencode-zen"] };
+    routes["GET api/agents/kinds"] = next;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(CATALOG_REFRESH_MS)));
+    await flush();
+    expect(item("opencode")).toContain(t("move.reason.saved_default_connection"));
+    vi.useRealTimers();
+  });
+
   it("leaves out without a reason a default the policy or the credential turns down", async () => {
     setup();
     saveDefaultRoute("codex", { route: "openai-api" });

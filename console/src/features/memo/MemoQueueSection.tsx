@@ -1383,6 +1383,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       onSave={(body, category, clearRef, after, startAfter, recipe) => saveEdit(m, body, category, clearRef, after, startAfter, recipe)}
                       isQueueCategory={(name) => !!cats.find((c) => c.repo === m.repo && c.name === name)?.queue}
                       recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
+                      recipeSettingsKnown={tenantKnown}
                       recipeAgentOf={(category) => {
                         const target = cats.find((c) => c.repo === m.repo && c.name === category);
                         const q = target ? queueByCat.get(target.id) : undefined;
@@ -2077,6 +2078,8 @@ interface MemoRowProps {
   onSave: (body: string, category: string, clearRef: boolean, after?: string[], startAfter?: string, recipe?: Partial<RecipeDraft>) => Promise<SaveRefusal | null>;
   /** The note may carry a run recipe of its own: a held or waiting note of an auto-run category. */
   recipeEditable?: boolean;
+  /** The queue settings have been read; until then the two answers below say nothing. */
+  recipeSettingsKnown?: boolean;
   /** The agent of the typed category's settings, "" when it has none. */
   recipeAgentOf?: (category: string) => string;
   /** The route a run would carry on kind, were the note saved under category. */
@@ -2295,7 +2298,7 @@ function MemoRow(props: MemoRowProps) {
             </Button>
           </div>
           {props.recipeEditable && (
-            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
+            <MemoRecipeFields value={recipe} onChange={setRecipe} categoryAgent={props.recipeAgentOf?.(cat.trim()) ?? ""} dropped={!recipeApplies} categoryKnown={props.recipeSettingsKnown} routeFor={(k) => props.recipeRouteOf?.(cat.trim(), k)} />
           )}
           {afterOptions && (
             <fieldset className="memo-edit-after">

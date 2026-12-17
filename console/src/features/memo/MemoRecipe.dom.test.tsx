@@ -22,7 +22,7 @@ vi.mock("./api.ts", () => ({
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
   memoImageGCClock: async () => 1,
-  memoQueueList: async () => ({ tenantEnabled: true, queues: memoQueues }),
+  memoQueueList: async () => (queuesFail ? { error: { code: "boom" } } : { tenantEnabled: true, queues: memoQueues }),
   memoRelease: async () => ({}),
   memoQueueResume: async () => ({}),
 }));
@@ -31,6 +31,7 @@ let restricted = false;
 let connectionsAnswer: unknown = {};
 let profilesAnswer: unknown = {};
 let memoQueues: Record<string, unknown>[] = [];
+let queuesFail = false;
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
   api: async (url: string) =>
@@ -47,6 +48,7 @@ const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { useQueueSettingsCache } = await import("./queueSettingsCache.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -359,6 +361,20 @@ describe("a note with its own run recipe", () => {
     await typeInto(recipeInputs()[0], "amazon-bedrock/anthropic.claude-v1:0#high");
     expect(misfit()).toBeNull();
     setSettings({ agentLaunchDefaults: was });
+  });
+
+  it("flags nothing while the queue settings are unread, since the category may carry a route", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude];
+    queuesFail = true;
+    useQueueSettingsCache.getState().reset();
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "claude", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".memo-edit-recipe")).not.toBeNull();
+    expect(misfit()).toBeNull();
+    queuesFail = false;
   });
 
   it("flags an empty model when the note names another agent, which takes none of the category's", async () => {
