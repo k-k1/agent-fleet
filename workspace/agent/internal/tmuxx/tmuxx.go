@@ -170,6 +170,11 @@ func Run(args ...string) error {
 	return timedOut(ctx, args, c.Run())
 }
 
+// RunContext is Run under the caller's deadline.
+func RunContext(ctx context.Context, args ...string) error {
+	return timedOut(ctx, args, commandContext(ctx, args...).Run())
+}
+
 // spinnerRe matches claude's live working-spinner header — the "<glyph> <Gerund>…
 // (<elapsed> · …)" line that ticks while a turn is in flight, e.g.
 //

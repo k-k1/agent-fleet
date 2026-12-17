@@ -1,6 +1,11 @@
 package copilot
 
-import "strings"
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
 
 // Shortly after launch copilot 1.0.128 draws a composer that takes text but refuses the Enter: it
 // adds a "! … is still loading" row, keeps the prompt in the composer, writes nothing to
@@ -19,9 +24,49 @@ var startupRefusals = []string{
 
 // SubmitHeld is agents.SubmitGate. A draft typed in the terminal under a row that no turn has
 // followed yet reads the same.
-func (agentImpl) SubmitHeld(pane string) bool {
-	above, draft, ok := composerBox(pane)
-	return ok && draft != "" && standingNotice(above, startupRefusals)
+func (a agentImpl) SubmitHeld(pane string) bool {
+	_, draft, ok := composerBox(pane)
+	return ok && draft != "" && a.Refused(pane)
+}
+
+// Refused is agents.SubmitGate.
+func (agentImpl) Refused(pane string) bool {
+	above, _, ok := composerBox(pane)
+	return ok && standingNotice(above, startupRefusals)
+}
+
+// How the 1.0.128 composer shows a paste, measured except the saved one (read from the bundle):
+// up to pasteInlineLines lines as typed, wrapped, and scrolled to its end when it outgrows the
+// composer; more lines as one "[Paste #n - m lines]" item; a paste of many KiB as a
+// "[Saved pasted content …]" item.
+const (
+	pasteInlineLines = 10
+	savedPasteBytes  = 4096
+	// minScrolled is how much of the end of a prompt a scrolled composer has to show to be
+	// taken for it.
+	minScrolled = 40
+)
+
+// The paste items, matched without whitespace: a narrow pane wraps them.
+var (
+	pasteItem      = regexp.MustCompile(`^\[Paste#\d+-(\d+)lines\]$`)
+	savedPasteItem = regexp.MustCompile(`^\[Savedpastedcontenttoworkspace\(.*\)id=\d+\]$`)
+)
+
+// OwnDraft is agents.SubmitGate. Whitespace is ignored: wrapping and tab expansion change it.
+func (agentImpl) OwnDraft(text, draft string) bool {
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	text = strings.TrimRight(text, "\r\n")
+	whole, shown := squash(text), squash(draft)
+	lines := strings.Count(text, "\n") + 1
+	if m := pasteItem.FindStringSubmatch(shown); m != nil {
+		return lines > pasteInlineLines && m[1] == strconv.Itoa(lines)
+	}
+	if savedPasteItem.MatchString(shown) {
+		return len(text) > savedPasteBytes
+	}
+	return shown != "" && (shown == whole ||
+		utf8.RuneCountInString(shown) >= minScrolled && strings.HasSuffix(whole, shown))
 }
 
 // TurnRunning is agents.SubmitGate. A narrow pane loses the word "Working" first, so the footer

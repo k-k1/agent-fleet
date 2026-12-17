@@ -79,7 +79,9 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 func restoreSubmitSeams(t *testing.T) {
 	capture, window, every := captureBootPane, submitCheckWindow, submitCheckEvery
 	settle, enter, pause, budget := submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget
+	observe, key, erase, round := enterObserve, keyTimeout, eraseBudget, eraseEvery
 	t.Cleanup(func() {
+		enterObserve, keyTimeout, eraseBudget, eraseEvery = observe, key, erase, round
 		captureBootPane, submitCheckWindow, submitCheckEvery = capture, window, every
 		submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget = settle, enter, pause, budget
 	})

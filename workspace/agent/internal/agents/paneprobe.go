@@ -63,6 +63,12 @@ type SubmitGate interface {
 	// SubmitHeld reports a prompt the CLI refused because it is still starting up and kept in the
 	// composer: a later Enter submits it.
 	SubmitHeld(pane string) bool
+	// Refused reports that refusal still on screen with no turn after it, whatever the composer
+	// holds: an empty composer under it means the prompt did not go.
+	Refused(pane string) bool
+	// OwnDraft reports a composer draft that is text, typed by a send, as this CLI shows it.
+	// When in doubt, false: it licenses keys pressed on that draft.
+	OwnDraft(text, draft string) bool
 	// TurnRunning reports a turn in progress on screen: what was just submitted was taken.
 	TurnRunning(pane string) bool
 	// EraseKeys delete the composer's last line with the cursor at its end; a send repeats them

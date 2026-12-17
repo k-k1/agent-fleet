@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func startupFrame(t *testing.T, name string) string {
@@ -94,5 +95,46 @@ func TestSubmitHeldYieldsToALaterLoadFailure(t *testing.T) {
 	}
 	if !a.PromptStuck(s) {
 		t.Error("PromptStuck = false")
+	}
+}
+
+func TestOwnDraft(t *testing.T) {
+	var a agentImpl
+	long := strings.Repeat("alpha beta gamma delta ", 40)
+	sixteen := strings.Repeat("row\n", 16)
+	for _, c := range []struct {
+		name, text, draft string
+		want              bool
+	}{
+		{"as typed", "reply with OK only", "reply with OK only", true},
+		{"wrapped and tabs expanded", "one\ttwo three", "one    two\n  three", true},
+		{"scrolled to its end", long, long[len(long)-200:], true},
+		{"a short end of it", long, "gamma delta", false},
+		{"a part that is not the end", long, long[:200], false},
+		{"other words", "reply with OK only", "reply with OK", false},
+		{"empty", "x", "", false},
+		{"paste item", sixteen, "[Paste #1 - 16 lines]", true},
+		{"paste item wrapped", sixteen, "[Paste #12 - 16\n  lines]", true},
+		{"paste item of another length", sixteen, "[Paste #1 - 17 lines]", false},
+		{"paste item for a short prompt", "a\nb", "[Paste #1 - 2 lines]", false},
+		{"saved paste", strings.Repeat("x", 5000), "[Saved pasted content to workspace (5.0 kB) id=1]", true},
+		{"saved paste for a short prompt", "x", "[Saved pasted content to workspace (5.0 kB) id=1]", false},
+	} {
+		if got := a.OwnDraft(c.text, c.draft); got != c.want {
+			t.Errorf("%s: OwnDraft = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A captured composer scrolled to the end of a long prompt: what it shows is the prompt's end.
+func TestOwnDraftOnAScrolledComposer(t *testing.T) {
+	var a agentImpl
+	text := strings.Repeat("これは長い日本語の起動指示です。Issue を読んで実装し、テストを足してから PR を出してください。", 25)
+	draft, ok := a.ComposerDraft(startupFrame(t, "scrolled"))
+	if !ok || utf8.RuneCountInString(draft) >= utf8.RuneCountInString(text) {
+		t.Fatalf("draft = %q, %v: want a part of the prompt", draft, ok)
+	}
+	if !a.OwnDraft(text, draft) {
+		t.Errorf("OwnDraft = false for %q", draft)
 	}
 }

@@ -1115,14 +1115,15 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 	if !gated || slashCmdRe.MatchString(strings.TrimSpace(text)) {
 		return nil
 	}
-	result, held := watchSubmit(gate, name, pane, look.doubtful, mark)
+	typed := shapedPrompt(name, text)
+	result, held := watchSubmit(gate, name, pane, typed, look, mark)
 	if result == submitWent {
 		return nil
 	}
 	erased := false
-	if (result == submitHeld || result == submitAbandoned) && look.emptyBox {
+	if result == submitHeld || result == submitAbandoned {
 		var taken bool
-		if erased, taken = eraseComposer(gate, pane, held); taken {
+		if erased, taken = eraseComposer(gate, pane, typed, held); taken {
 			return nil
 		}
 	}
@@ -1402,10 +1403,7 @@ func typeInitialPrompt(name, prompt string) string {
 	gate, gated := submitGate(kind)
 	// retype is the last look of a further attempt: the launch may have ended, a dialog opened or
 	// somebody started typing while it waited.
-	retype := func() error {
-		if stopAsked(name, mark) {
-			return errSubmitStopped
-		}
+	retype := func(until time.Time) error {
 		if id, _, ok := tmuxx.PaneLaunch(tn); !ok || id != boot.launch {
 			return errLaunchGone
 		}
@@ -1417,6 +1415,13 @@ func typeInitialPrompt(name, prompt string) string {
 			return errSubmitHeld
 		}
 		if draft, read := gate.ComposerDraft(s); !read || draft != "" {
+			return errSubmitHeld
+		}
+		// Last, after the reads above, which can take seconds.
+		switch {
+		case stopAsked(name, mark):
+			return errSubmitStopped
+		case !time.Now().Before(until):
 			return errSubmitHeld
 		}
 		return nil
@@ -1452,10 +1457,7 @@ func typeInitialPrompt(name, prompt string) string {
 				if err := guard(); err != nil {
 					return err
 				}
-				if !time.Now().Before(until) {
-					return errSubmitHeld
-				}
-				return retype()
+				return retype(until)
 			}
 		}
 		err := typeLineAndSubmitGuarded(name, pane, prompt, last)
@@ -1507,7 +1509,7 @@ func typeInitialPrompt(name, prompt string) string {
 	initialNudgePause()
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
-		nudgeDraft(gate, name, pane, mark)
+		nudgeDraft(gate, name, pane, shapedPrompt(name, prompt), boot.launch, mark)
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -39,6 +40,21 @@ var (
 	eraseBudget = 600 * time.Millisecond
 	eraseEvery  = 50 * time.Millisecond
 )
+
+// enterObserve is the least of the watch's window a further Enter has to leave: the pane draws
+// what an Enter did up to half a second late, and a prompt judged held before that may have gone.
+// keyTimeout bounds one extra key press, which goes out under the terminal lock.
+var (
+	enterObserve = 600 * time.Millisecond
+	keyTimeout   = time.Second
+)
+
+// pressKeys presses keys in pane; on an error whether they arrived is unknown.
+func pressKeys(pane string, keys ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), keyTimeout)
+	defer cancel()
+	return tmuxx.RunContext(ctx, append([]string{"send-keys", "-t", pane}, keys...)...)
+}
 
 // minLook is the least a pane read of the watch is given, its window over or not.
 const minLook = 500 * time.Millisecond
@@ -119,17 +135,18 @@ const (
 
 // watchSubmit follows a prompt after its Enter, pressing Enter again while the CLI holds it. It
 // answers as soon as a turn runs or the composer has settled empty, and also when the window ends
-// without a refusal ever seen: text the CLI is merely keeping is not reported as lost. Once a
-// refusal was seen, only the draft first seen under it is entered again or (draft, for submitHeld
-// and submitAbandoned) offered for erasing. mark is stopMark from before the keys went in.
-func watchSubmit(g agents.SubmitGate, name, pane string, doubtful bool, mark uint64) (result submitResult, draft string) {
+// without a refusal ever seen: text the CLI is merely keeping is not reported as lost. A further
+// key needs the composer to have been empty before this send (look) and to show this send's text,
+// unchanged since it was first seen held: draft is that text, for submitHeld and submitAbandoned.
+// mark is stopMark from before the keys went in.
+func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, mark uint64) (result submitResult, draft string) {
 	start := time.Now()
 	entered := start
 	held := ""
 	for {
 		time.Sleep(submitCheckEvery)
-		last := time.Since(start) >= submitCheckWindow
 		s, ok := gatePaneWithin(pane, submitCheckWindow-time.Since(start))
+		last := time.Since(start) >= submitCheckWindow
 		now, read := "", false
 		if ok {
 			if g.TurnRunning(s) {
@@ -139,6 +156,9 @@ func watchSubmit(g agents.SubmitGate, name, pane string, doubtful bool, mark uin
 			switch {
 			case g.SubmitHeld(s):
 				if held == "" {
+					if !look.emptyBox || !g.OwnDraft(text, now) {
+						return submitLeft, ""
+					}
 					held = now
 				}
 				switch {
@@ -148,20 +168,23 @@ func watchSubmit(g agents.SubmitGate, name, pane string, doubtful bool, mark uin
 					return submitAbandoned, held
 				case last:
 					return submitHeld, held
-				case time.Since(entered) >= heldEnterEvery:
-					// A failed key press shows as a prompt still held at the next look.
-					_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+				case time.Since(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
+					if pressKeys(pane, "Enter") != nil {
+						return submitLeft, ""
+					}
 					entered = time.Now()
 				}
-			case read && now == "" && time.Since(start) >= submitSettle:
+			case read && now == "" && time.Since(start) >= submitSettle && (held == "" || !g.Refused(s)):
 				return submitWent, ""
 			}
 		}
 		if last {
 			switch {
-			case held != "" && (!read || now != ""):
+			// Once seen held, only a composer read empty with a turn after the refusal (or the
+			// refusal gone) says it went.
+			case held != "" && (!read || now != "" || g.Refused(s)):
 				return submitLeft, ""
-			case held == "" && ok && doubtful && g.PromptStuck(s):
+			case held == "" && ok && look.doubtful && g.PromptStuck(s):
 				return submitStuck, ""
 			}
 			return submitWent, ""
@@ -169,16 +192,32 @@ func watchSubmit(g agents.SubmitGate, name, pane string, doubtful bool, mark uin
 	}
 }
 
-// eraseComposer deletes held, this send's text, which the caller has just read in the composer,
-// and reports whether it reads empty. Every further key needs the composer to show what is left of
-// held: a draft typed over it, a dialog or an unreadable screen gets none. taken reports a turn
-// that started meanwhile, so the prompt went after all.
-func eraseComposer(g agents.SubmitGate, pane, held string) (erased, taken bool) {
-	args := append([]string{"send-keys", "-t", pane}, g.EraseKeys()...)
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
-	want := squash(held)
+// eraseComposer deletes held, this send's text, and reports whether it is gone unsubmitted: an
+// empty composer under a refusal no turn has followed. Every key needs the composer to show held,
+// or what is left of text once lines are deleted from its end: a draft typed over it, a dialog or
+// an unreadable screen gets none. taken reports a turn running, so the prompt went after all.
+func eraseComposer(g agents.SubmitGate, pane, text, held string) (erased, taken bool) {
+	s, ok := gatePane(pane)
+	switch {
+	case !ok:
+		return false, false
+	case g.TurnRunning(s):
+		return false, true
+	}
+	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held {
+		return false, false
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	remains := func(draft string) bool {
+		for k := len(lines); k > 0; k-- {
+			if g.OwnDraft(strings.Join(lines[:k], "\n"), draft) {
+				return true
+			}
+		}
+		return false
+	}
 	for deadline := time.Now().Add(eraseBudget); time.Now().Before(deadline); {
-		if tmuxx.Run(args...) != nil {
+		if pressKeys(pane, g.EraseKeys()...) != nil {
 			return false, false
 		}
 		time.Sleep(eraseEvery)
@@ -190,30 +229,35 @@ func eraseComposer(g agents.SubmitGate, pane, held string) (erased, taken bool) 
 			return false, true
 		}
 		draft, read := g.ComposerDraft(s)
-		if !read || !strings.HasPrefix(want, squash(draft)) {
+		switch {
+		case !read:
 			return false, false
-		}
-		if draft == "" {
-			return true, false
+		case draft == "":
+			return g.Refused(s), false
+		case !remains(draft):
+			return false, false
 		}
 	}
 	return false, false
 }
 
 // nudgeDraft is a launch prompt's second Enter for a kind with a submit gate: pressed only while
-// the composer still shows a draft, so that it reaches no dialog and no turn, and under the
-// terminal lock, so that it submits nobody's text half typed.
-func nudgeDraft(g agents.SubmitGate, name, pane string, mark uint64) {
+// the composer of the same launch still shows the prompt, so that it reaches no dialog, no turn
+// and nobody else's text, and under the terminal lock.
+func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64) {
 	unlock, err := lockSend(name)
 	if err != nil {
 		return
 	}
 	defer unlock()
+	if id, _, ok := tmuxx.PaneLaunch(session.TmuxName(name)); !ok || id != launch {
+		return
+	}
 	s, ok := gatePane(pane)
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
 		return
 	}
-	if draft, read := g.ComposerDraft(s); read && draft != "" {
-		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) {
+		_ = pressKeys(pane, "Enter")
 	}
 }
