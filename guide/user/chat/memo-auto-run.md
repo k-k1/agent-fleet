@@ -40,7 +40,7 @@ Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed 
 | Field | Description |
 |---|---|
 | Instruction | Standing prompt followed by every session receiving memos from this category. Required to enable auto-run (up to 16 KB); memos are appended as data. |
-| Agent | Agent executing the memos unless overridden per memo ([Run a memo with its own agent, model or effort](#run-a-memo-with-its-own-agent-model-or-effort)). Defaults to `claude`; choose from agents that support unattended execution ([Agents reference](../../ref/agents.md)). A run names no model route unless the queue's settings carry one, so an agent that can run only on a route chosen at launch is listed only while the organization restricts routes and that route is saved as its default in **⚙ Settings → Agents**. |
+| Agent | Agent executing the memos unless overridden per memo ([Run a memo with its own agent, model or effort](#run-a-memo-with-its-own-agent-model-or-effort)). Defaults to `claude`; choose from agents that support unattended execution ([Agents reference](../../ref/agents.md)). A run names no model route unless the queue's settings or the memo already hold one. While the organization restricts routes, an agent that needs a route named (such as Claude Code) is therefore listed only when one is held, or saved as the agent's default in **⚙ Settings → Agents**. |
 | Model | Leave blank for the agent's default, or override per memo. |
 | Effort | Leave blank for the default, or choose `low`, `medium`, `high`, `xhigh`, or `max`. Can be overridden per memo. |
 | Spend limit (USD) | Per-run budget cap from `0` to `10,000` (`0` means unlimited). Defaults to `0`. |

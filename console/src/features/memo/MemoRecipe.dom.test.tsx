@@ -21,12 +21,13 @@ vi.mock("./api.ts", () => ({
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
-  memoQueueList: async () => ({ tenantEnabled: true, queues: [{ categoryId: "c1", agentKind: "claude", enabled: true }] }),
+  memoQueueList: async () => ({ tenantEnabled: true, queues: memoQueues }),
   memoRelease: async () => ({}),
   memoQueueResume: async () => ({}),
 }));
 let liveKinds: Record<string, unknown>[] = [];
 let restricted = false;
+let memoQueues: Record<string, unknown>[] = [];
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
   api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
@@ -122,6 +123,7 @@ beforeEach(() => {
   memoUpdate.mockResolvedValue({});
   liveKinds = [];
   restricted = false;
+  memoQueues = [{ categoryId: "c1", agentKind: "claude", enabled: true }];
   saveDefaultRoute(undefined);
   useWorkspaceStore.setState({ state: "running" } as never);
   host = document.createElement("div");
@@ -214,6 +216,17 @@ describe("a note with its own run recipe", () => {
     expect(hint()).toContain("Claude Code");
     await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
     expect(hint()).toBeNull();
+  });
+
+  it("keeps an agent whose run carries the category's own route", async () => {
+    restricted = true;
+    liveKinds = [{ kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }, { kind: "agy" }];
+    memoQueues = [{ categoryId: "c1", agentKind: "claude", route: "bedrock-deployment", enabled: true }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
+    expect(options()).toContain("claude");
   });
 
   it("offers no agent a run cannot start without naming a route", async () => {

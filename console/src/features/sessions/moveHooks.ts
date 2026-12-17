@@ -33,12 +33,12 @@ export function useMoveGate(): {
   /** The kind's own login check passes (true while the connection check is cold): a kind that is
    *  logged in yet not `connected` is hidden by the policy or the member, not unconnected. */
   loggedIn: (k: SessionKind) => boolean;
-  /** The policy leaves the kind no way to take a move (routelessAllowed), so no login would help.
+  /** The Agent would refuse a move to the kind (routelessAllowed), so no login would help.
    *  False while there is no catalogue to say so. */
   barred: (k: SessionKind) => boolean;
 } {
   const running = useWorkspaceStore((s) => s.state) === "running";
-  const { kinds, pending } = useMemberCatalog(running);
+  const { kinds, pending, restricted } = useMemberCatalog(running);
   const conns = useSyncExternalStore(subscribeConns, getCachedConns, getCachedConns);
   useEffect(() => {
     if (conns) return;
@@ -51,13 +51,14 @@ export function useMoveGate(): {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount; `conns` is the warm-cache guard
   }, []);
+  // Judged before the connection check and the route probes: no login or credential changes it.
+  const barred = useCallback((k: SessionKind) => !!kinds && !routelessAllowed(k, kinds, !!restricted), [kinds, restricted]);
   const connected = useMemo(
     () =>
-      pending ? null : (k: SessionKind) => (conns ? kindLaunchable(k, { conns }, kinds, { routeless: true }) : routelessOk(k, kinds)),
-    [conns, kinds, pending],
+      pending ? null : (k: SessionKind) => !barred(k) && (conns ? kindLaunchable(k, { conns }, kinds, { routeless: true }) : routelessOk(k, kinds)),
+    [barred, conns, kinds, pending],
   );
   const loggedIn = useCallback((k: SessionKind) => !conns || agentOf(k).available({ conns }), [conns]);
-  const barred = useCallback((k: SessionKind) => !!kinds && !routelessAllowed(k, kinds), [kinds]);
   return { connected, pending: !!pending, connsKnown: !!conns, loggedIn, barred };
 }
 

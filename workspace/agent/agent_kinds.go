@@ -195,7 +195,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 		out.Access = &a
 	}
 	for _, k := range kinds {
-		if live && (hiding && hide.HidesKind(kindRoutesOf(k)) || sessionx.KindSwitchedOff(k)) {
+		if live && (hiding && hide.HidesKind(listedRoutesOf(k)) || sessionx.KindSwitchedOff(k)) {
 			continue
 		}
 		c := sessionx.AgentOf(k).Caps()
@@ -236,10 +236,10 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			}
 			if hiding {
 				e.Routes, e.FixedRoutes = hide.Filter(e.Routes), hide.Filter(e.FixedRoutes)
-				// Listed only to say when a used-up route resets (kindRoutesOf): nothing here can
+				// Listed only to say when a used-up route resets (listedRoutesOf): nothing here can
 				// be launched, and that has to be said even when the probe missed its budget, since
 				// an absent list reads as "unknown", which a caller may offer.
-				if len(e.Routes) == 0 && len(e.FixedRoutes) == 0 && len(kindRoutesOf(k)) > 0 {
+				if hide.HidesKind(kindRoutesOf(k)) {
 					e.UsableRoutes = &[]string{}
 				}
 			}
@@ -271,7 +271,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 func memberAccessOf(kinds []string, hide routepolicy.Policy, hiding bool, switchedOff func(string) bool) memberAccessWire {
 	allowed, on := 0, 0
 	for _, k := range kinds {
-		rs := kindRoutesOf(k)
+		rs := listedRoutesOf(k)
 		if len(rs) == 0 || hiding && hide.HidesKind(rs) {
 			continue
 		}
@@ -305,10 +305,7 @@ func addableRoutesOf(kinds []string, hide routepolicy.Policy, switchedOff func(s
 }
 
 // kindRoutesOf is every route kind may run on: the selectable routes it offers or declares and the
-// fixed ones it resolves to with no selection, plus a provided route that is only used up until its
-// reset. Without the last, whether the policy hides a kind would turn on the month's budget, and a
-// member allowed only that route would lose the harness with no reason given. Empty for a kind that
-// runs no model. Never a list to launch on.
+// fixed ones it resolves to with no selection. Empty for a kind that runs no model.
 func kindRoutesOf(kind string) []string {
 	a, ok := sessionx.RegisteredAgent(kind)
 	if !ok {
@@ -320,7 +317,20 @@ func kindRoutesOf(kind string) []string {
 	} else if ra, ok := a.(agents.RouteAdapter); ok {
 		out = append(out, ra.Routes()...)
 	}
-	out = append(out, agents.FixedRoutesOf(a)...)
+	return append(out, agents.FixedRoutesOf(a)...)
+}
+
+// listedRoutesOf decides whether the kind catalog and its member summary hide a kind: kindRoutesOf
+// plus a provided route that is only used up until its reset. Without it, whether the policy hides
+// a kind would turn on the month's budget, and a member allowed only that route would lose the
+// harness with no reason given. The model and connection listings keep kindRoutesOf: a row kept to
+// say why launches nothing.
+func listedRoutesOf(kind string) []string {
+	out := kindRoutesOf(kind)
+	a, ok := sessionx.RegisteredAgent(kind)
+	if !ok {
+		return out
+	}
 	if uo, ok := a.(agents.UsedUpOfferer); ok {
 		for _, p := range usedUpRoutesOf(uo.BudgetRoutes(), out) {
 			out = append(out, p.Route)

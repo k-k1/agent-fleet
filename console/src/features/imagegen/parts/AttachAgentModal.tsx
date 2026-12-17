@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getTenant, isTransientErr } from "../../../core/api/client.ts";
 import { agentOf } from "../../../agents/registry.ts";
-import { routelessCreateOk, usedUpDefaultKinds } from "../../../agents/launchAccess.ts";
+import { routelessCreateOk, usedUpRunKinds } from "../../../agents/launchAccess.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindColorClasses, kindDisplayName } from "../../../lib/sessionkind.ts";
 import { resolveModel } from "../../../lib/repoLast.ts";
@@ -101,7 +101,7 @@ export function AttachAgentModal({
   const [folded, setFolded] = useState(!!last);
 
   const [driver, setDriver] = useState<StudioDriver>(last?.driver || "tui");
-  // The attach names no route, so a kind the Agent would refuse such a create of is not offered.
+  // The attach names no route, so a kind the policy would refuse such a create of is not offered.
   const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
   const restricted = !!ctx.access.restricted;
   // A kind with no row to judge by stays as launchKinds has it.
@@ -110,7 +110,7 @@ export function AttachAgentModal({
   const firstOpen = choices.find((c) => !c.blocked)?.kind || "";
   // Left out for its used-up budget, and listed again under this method once it resets: a kind the
   // method blocks anyway would still not be selectable, so its budget is not the reason to give.
-  const goneUsedUp = usedUpDefaultKinds(ctx.access.kinds, savedRoute, restricted).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
+  const goneUsedUp = usedUpRunKinds(ctx.access.kinds, restricted, (k) => savedRoute(k)?.route).filter((u) => studioKindChoices(driver).some((c) => c.kind === u.kind && !c.blocked));
   const [kind, setKind] = useState<string>(last?.kind || firstOpen);
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");

@@ -11,8 +11,8 @@ import {
   routelessCreateOk,
   routelessOk,
   unaffordableMin,
-  usedUpDefaultKinds,
   usedUpKinds,
+  usedUpRunKinds,
   type LiveKindAccess,
 } from "./launchAccess.ts";
 
@@ -215,16 +215,32 @@ describe("a kind listed only for a used-up route", () => {
 });
 
 describe("routelessAllowed", () => {
-  it("is false where the policy leaves only routes to be chosen, and for a kind not listed", () => {
-    expect(routelessAllowed("claude", live(claude(["bedrock-deployment"], [])))).toBe(false);
-    expect(routelessAllowed("claude", live())).toBe(false);
-    expect(routelessAllowed("opencode", live({ kind: "opencode", routes: ["bedrock"] }))).toBe(false);
+  const open = (routes: string[], fixedRoutes?: string[], usableRoutes?: string[]): LiveKindAccess => ({
+    kind: "opencode",
+    routes,
+    ...(fixedRoutes ? { fixedRoutes } : {}),
+    ...(usableRoutes ? { usableRoutes } : {}),
   });
 
-  it("is true where a login could still make the kind a target", () => {
-    expect(routelessAllowed("claude", live(claude(["anthropic-subscription"], [])))).toBe(true);
-    expect(routelessAllowed("opencode", live({ kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"] }))).toBe(true);
-    expect(routelessAllowed("codex", live({ kind: "codex" }))).toBe(true);
+  it("is false where the policy leaves only routes to be chosen, and for a kind not listed", () => {
+    expect(routelessAllowed("claude", live(claude(["bedrock-deployment"], [])), false)).toBe(false);
+    expect(routelessAllowed("claude", live(), false)).toBe(false);
+    expect(routelessAllowed("opencode", live(open(["bedrock"])), false)).toBe(false);
+    // A probe that missed its budget leaves usableRoutes out; the answer is certain anyway.
+    expect(routelessAllowed("opencode", live(open(["bedrock"])), true)).toBe(false);
+  });
+
+  it("asks claude to name its route under a restriction: its login does not prove one", () => {
+    const sub = live(claude(["anthropic-subscription"], ["anthropic-subscription"]));
+    expect(routelessAllowed("claude", sub, false)).toBe(true);
+    expect(routelessAllowed("claude", sub, true)).toBe(false);
+  });
+
+  it("is true where a login, or an approved endpoint's provider, could still run it", () => {
+    // Only Bedrock is reported usable, yet a model on the member's own endpoint runs with no route.
+    expect(routelessAllowed("opencode", live(open(["bedrock"], ["custom-api"], ["bedrock"])), true)).toBe(true);
+    expect(routelessAllowed("codex", live({ kind: "codex", fixedRoutes: ["chatgpt-subscription"] }), true)).toBe(true);
+    expect(routelessAllowed("codex", live({ kind: "codex" }), true)).toBe(true);
   });
 });
 
@@ -236,13 +252,16 @@ describe("routelessCreateOk", () => {
     expect(routelessCreateOk("claude", only, deployment, true)).toBe(true);
     expect(routelessCreateOk("claude", only, undefined, true)).toBe(false);
     // The Agent fills an unusable default in and refuses, even where "no route" alone would run.
-    const sub = live(claude(["anthropic-subscription"], ["anthropic-subscription"]));
-    expect(routelessCreateOk("claude", sub, deployment, true)).toBe(false);
-    expect(routelessCreateOk("claude", sub, undefined, true)).toBe(true);
+    const codex = live({ kind: "codex", fixedRoutes: ["chatgpt-subscription"] });
+    expect(routelessCreateOk("codex", codex, { route: "openai-api" }, true)).toBe(false);
+    expect(routelessCreateOk("codex", codex, undefined, true)).toBe(true);
   });
 
-  it("ignores the saved default without a restriction, as the Agent does", () => {
-    expect(routelessCreateOk("claude", only, deployment, false)).toBe(false);
+  // Also an Agent too old to say it restricts, and an API key the CLI reads from the environment,
+  // which the catalogue cannot tell from a stored one.
+  it("takes nothing away without a restriction", () => {
+    expect(routelessCreateOk("claude", only, undefined, false)).toBe(true);
+    expect(routelessCreateOk("claude", live(claude(["anthropic-api"], ["anthropic-api"])), undefined, false)).toBe(true);
   });
 
   it("offers nothing without a catalogue row", () => {
@@ -251,18 +270,19 @@ describe("routelessCreateOk", () => {
   });
 });
 
-describe("usedUpDefaultKinds", () => {
+describe("usedUpRunKinds", () => {
   const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
   const row = live({ kind: "claude", usableRoutes: [], providedRoutes: [spent] });
+  const named = [{ kind: "claude", route: spent }];
 
-  it("names a kind whose restricted saved default is the used-up route", () => {
-    expect(usedUpDefaultKinds(row, () => ({ route: "bedrock-deployment" }), true)).toEqual([{ kind: "claude", route: spent }]);
+  it("names a kind whose run would be on the used-up route", () => {
+    expect(usedUpRunKinds(row, true, () => "bedrock-deployment")).toEqual(named);
+    expect(usedUpRunKinds(row, false, () => undefined)).toEqual(named);
   });
 
-  it("names nothing the reset would not bring back", () => {
-    expect(usedUpDefaultKinds(row, () => undefined, true)).toEqual([]);
-    expect(usedUpDefaultKinds(row, () => ({ route: "anthropic-api" }), true)).toEqual([]);
-    expect(usedUpDefaultKinds(row, () => ({ route: "bedrock-deployment" }), false)).toEqual([]);
+  it("names nothing the reset would not bring back under a restriction", () => {
+    expect(usedUpRunKinds(row, true, () => undefined)).toEqual([]);
+    expect(usedUpRunKinds(row, true, () => "anthropic-api")).toEqual([]);
   });
 });
 

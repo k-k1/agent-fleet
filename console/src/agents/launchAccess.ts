@@ -144,16 +144,18 @@ export function emptyRouteOk(kind: string, k: LiveKindAccess | undefined): boole
 const declaresNoRoute = (k: LiveKindAccess): boolean => !k.routes && !k.fixedRoutes && !k.providedRoutes?.length;
 
 /**
- * routelessAllowed: the policy leaves kind some way to run with no route named, so that connecting
- * it can make it a target for a caller that cannot name one. False for a kind the catalogue leaves
- * out: a login is not what it lacks, and the screen must not name it (D10a).
+ * routelessAllowed: the policy leaves kind some way to run with no route named. False only where
+ * the Agent is certain to refuse such a launch, as far as the catalogue shows: a kind it leaves
+ * out, one with no allowed route that needs no selection, and, under a restriction, a kind whose
+ * login does not prove its route (claude: sessionx judgeNewLaunch asks it to name one). It does not
+ * promise that a launch will run.
  */
-export function routelessAllowed(kind: string, live: LiveKinds): boolean {
+export function routelessAllowed(kind: string, live: LiveKinds, restricted: boolean): boolean {
   const k = live.get(kind);
   if (!k) return false;
   if (declaresNoRoute(k)) return true;
   const r = noSelectionRoute(kind);
-  return r ? allowedOf(k).includes(r) : !!k.fixedRoutes?.length;
+  return r ? !restricted && allowedOf(k).includes(r) : !!k.fixedRoutes?.length;
 }
 
 /** routelessOk: kind may be offered to a caller that cannot name a route, from the catalogue alone
@@ -176,31 +178,31 @@ export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSe
 }
 
 /**
- * routelessCreateOk: a create that names no route would not be refused for it, so a caller with no
- * route picker (the image studio's attach, a message queue's run) may offer kind. Under a
- * restriction the Agent fills the saved default in and refuses the create when it cannot be used
- * (sessionx applyDefaultRoute), so a saved default decides there. Otherwise, and with no
- * restriction at all, where the Agent ignores it, the kind has to run with no route.
+ * routelessCreateOk: the policy would not refuse a create that names no route, so a caller with no
+ * route picker (the image studio's attach, a message queue's run) may offer kind, beside its own
+ * checks. With no restriction nothing is refused, and nothing is taken away here (an Agent too old
+ * to say it restricts counts as none). Under one the Agent fills the saved default in and refuses
+ * the create when it cannot be used (sessionx applyDefaultRoute), so a saved default decides.
  */
 export function routelessCreateOk(kind: string, live: LiveKinds | null, saved: RouteSel | undefined, restricted: boolean): boolean {
   const k = live?.get(kind);
-  if (!k) return false;
-  return restricted && saved ? defaultRouteUsable(k, saved) : emptyRouteOk(kind, k);
+  if (!live || !k) return false;
+  if (!restricted) return true;
+  return saved ? defaultRouteUsable(k, saved) : routelessAllowed(kind, live, true);
 }
 
 /**
- * usedUpDefaultKinds: the kinds a routeless caller refuses only until a budget resets, which it has
- * to say instead of usedUpKinds: the used-up route is the saved default such a create would be
- * filled with. A harness that lacks that default is no target after the reset either, so naming
- * the reset there would promise one it does not bring.
+ * usedUpRunKinds: the used-up kinds such a caller has to explain. With no restriction that is
+ * usedUpKinds. Under one, a run is on the route it carries or the saved default, so a kind is named
+ * when that route is the used-up one: the reset brings it back, and only then.
  */
-export function usedUpDefaultKinds(live: LiveKinds | null | undefined, savedOf: (kind: string) => RouteSel | undefined, restricted: boolean): UsedUpKind[] {
-  if (!restricted) return [];
+export function usedUpRunKinds(live: LiveKinds | null | undefined, restricted: boolean, routeOf: (kind: string) => string | undefined): UsedUpKind[] {
+  if (!restricted) return usedUpKinds(live);
   return Object.keys(AGENTS).flatMap((kind) => {
-    const saved = savedOf(kind)?.route;
+    const route = routeOf(kind);
     return exhaustedRoutes(live?.get(kind))
-      .filter((p) => p.route === saved)
-      .map((route) => ({ kind, route }));
+      .filter((p) => p.route === route)
+      .map((p) => ({ kind, route: p }));
   });
 }
 
@@ -231,8 +233,8 @@ export function quickLaunchRoute(kind: string, live: LiveKinds | null, saved: Ro
  * kindOfferedForRuns: a kind a schedule or a memo queue may be pointed at, from the catalogue.
  * Absent (forbidden, switched off) is out, and so is a kind whose usable routes are known and
  * empty: the policy allows it but nothing it could run on is held, so every run would be refused.
- * No connection check: a run starts later, and its login may be added meanwhile. A run that names
- * no route (a memo queue's) also needs routelessCreateOk.
+ * No connection check: a run starts later, and its login may be added meanwhile. A run that may
+ * name no route (a memo queue's) also needs routelessCreateOk.
  */
 export function kindOfferedForRuns(kind: string, live: LiveKinds | null): boolean {
   const k = live?.get(kind);

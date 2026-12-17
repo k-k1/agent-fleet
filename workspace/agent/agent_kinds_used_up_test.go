@@ -1,9 +1,11 @@
 package main
 
 import (
-	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -135,16 +137,29 @@ func TestKindCatalogKeepsAProvidedOnlyKindWhileUsedUp(t *testing.T) {
 	if a := buildKindCatalog(true).Access; a == nil || a.NoRouteAvailable {
 		t.Errorf("access = %+v, want a route available", a)
 	}
-	if got := kindRoutesOf(session.KindClaude); !slices.Contains(got, routes.RouteBedrockDeployment) {
-		t.Errorf("kindRoutesOf = %v", got)
+	// The row is kept to say why, and opens nothing else: no models, no login of a forbidden route.
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".claude"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// The other listings judge the kind the same way.
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".claude", ".credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/agents/claude/models", nil)
 	req.SetPathValue("kind", session.KindClaude)
 	handleAgentModels(rec, req)
-	if body := rec.Body.String(); rec.Code != http.StatusOK || bytes.Contains([]byte(body), []byte("route_policy")) {
-		t.Errorf("models = %d %s", rec.Code, body)
+	var menu struct {
+		Models []agents.ModelChoice `json:"models"`
+		Reason string               `json:"reason"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &menu); err != nil || len(menu.Models) != 0 || menu.Reason != "route_policy" {
+		t.Errorf("models = %s (%v)", rec.Body.String(), err)
+	}
+	rec = httptest.NewRecorder()
+	handleConnectionsGet(rec, httptest.NewRequest(http.MethodGet, "/connections", nil))
+	var conns map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &conns); err != nil || len(conns) == 0 || conns[session.KindClaude] != nil {
+		t.Errorf("connections = %s (%v)", rec.Body.String(), err)
 	}
 
 	// A probe that misses the budget would leave "unknown", which a caller may offer.

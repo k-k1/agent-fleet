@@ -13,7 +13,7 @@
 // With the tenant's switch off the dialog says so instead of offering to save. Removing the
 // settings stays possible then: the Control Plane does not gate DELETE.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -21,7 +21,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, routelessCreateOk, usedUpDefaultKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, routelessCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -125,23 +125,31 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const running = useWorkspaceStore((st) => st.state) === "running";
   const catalog = useMemberCatalog(running);
   // A queue's runs name no route unless its settings already carry one for its own agent, so a
-  // kind the Agent would refuse such a create of is not offered.
+  // kind the policy would refuse such a create of is not offered.
   const settings = useSettings();
   const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const namedRoute = (k: string) => (queue?.route && k === (queue.agentKind || "claude") ? queue.route : undefined);
   const restricted = !!catalog.restricted;
   const allowed: string[] = scheduledKinds.filter(
-    (k) => kindOfferedForRuns(k, catalog.kinds) && ((!!queue?.route && k === queue.agentKind) || routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted)),
+    (k) => kindOfferedForRuns(k, catalog.kinds) && (!!namedRoute(k) || routelessCreateOk(k, catalog.kinds, savedRoute(k), restricted)),
   );
   const kinds = allowed.includes(draft.agentKind) ? allowed : [draft.agentKind, ...allowed];
-  // A new queue starts on an agent nobody chose: move it off one this member cannot run.
-  const unrunnable = !queue && allowed.length > 0 && !allowed.includes(draft.agentKind) ? allowed[0] : "";
+  // A new queue starts on an agent nobody chose. Once, on the first answer and only while the form
+  // is untouched, it is moved off one this member cannot run; never after, so a choice stays.
+  const answered = !!catalog.kinds;
+  const replacement = allowed.includes(draft.agentKind) ? "" : (allowed[0] ?? "");
+  const startSettled = useRef(false);
   useEffect(() => {
-    if (!unrunnable) return;
-    setInitial((d) => ({ ...d, agentKind: unrunnable }));
-    setDraft((d) => ({ ...d, agentKind: unrunnable }));
-  }, [unrunnable]);
+    if (!answered || startSettled.current) return;
+    startSettled.current = true;
+    if (queue || dirty || !replacement) return;
+    setInitial((d) => ({ ...d, agentKind: replacement }));
+    setDraft((d) => ({ ...d, agentKind: replacement }));
+  }, [answered, replacement, queue, dirty]);
   // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
-  const goneUsedUp = usedUpDefaultKinds(catalog.kinds, savedRoute, restricted).filter((u) => (scheduledKinds as string[]).includes(u.kind));
+  const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, (k) => namedRoute(k) ?? savedRoute(k)?.route).filter((u) =>
+    (scheduledKinds as string[]).includes(u.kind),
+  );
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,

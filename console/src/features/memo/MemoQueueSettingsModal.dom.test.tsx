@@ -36,6 +36,7 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useQueueSettingsCache } = await import("./queueSettingsCache.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
 
 const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
 // A claude the policy allows only the deployment's route, with budget left or used up.
@@ -83,6 +84,12 @@ afterEach(() => {
   host.remove();
 });
 
+// The catalogue's own periodic refresh, without waiting for it (vi.useFakeTimers before render).
+async function refreshCatalog() {
+  await act(async () => void vi.advanceTimersByTime(CATALOG_REFRESH_MS));
+  for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+}
+
 describe("MemoQueueSettingsModal agent picker", () => {
   it("lists only allowed kinds with something usable", async () => {
     liveKinds = [{ kind: "claude", usableRoutes: ["anthropic-api"] }, { kind: "codex", usableRoutes: [] }, { kind: "agy" }];
@@ -124,17 +131,38 @@ describe("MemoQueueSettingsModal agents a run can start without naming a route",
     expect(document.querySelector<HTMLSelectElement>("#memo-q-agent")!.value).toBe("agy");
   });
 
-  it("offers it once a usable default route is saved, and only under a restriction", async () => {
+  it("offers it once a usable default route is saved", async () => {
+    restricted = true;
     saveDefaultRoute("bedrock-deployment");
     liveKinds = [providedOnly(false), { kind: "agy" }];
     await render();
-    // Unrestricted, the Agent ignores the default and the run would start with no login.
-    expect(agentOptions()).not.toContain("claude");
-    act(() => root?.unmount());
-    root = createRoot(host);
-    restricted = true;
+    expect(agentOptions()).toContain("claude");
+  });
+
+  // Unrestricted the Agent refuses nothing, and the CLI may hold a login the catalogue cannot see.
+  it("takes no agent away without a restriction", async () => {
+    liveKinds = [{ kind: "claude", usableRoutes: ["anthropic-api"] }, { kind: "agy" }];
     await render();
     expect(agentOptions()).toContain("claude");
+  });
+
+  it("keeps an agent the member chose when a refresh takes it off", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedOnly(false), { kind: "agy" }];
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await render();
+    const sel = () => document.querySelector<HTMLSelectElement>("#memo-q-agent")!;
+    for (const v of ["agy", "claude"])
+      await act(async () => {
+        sel().value = v;
+        sel().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    liveKinds = [providedOnly(true), { kind: "agy" }];
+    await refreshCatalog();
+    expect(document.querySelector(".launch-used-up-kind")).not.toBeNull(); // the new answer arrived
+    expect(sel().value).toBe("claude");
+    vi.useRealTimers();
   });
 
   it("keeps the queue's own agent when its settings carry the route", async () => {

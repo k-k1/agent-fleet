@@ -132,6 +132,30 @@ describe("MoveSessionModal: before the move", () => {
     expect(document.querySelector('.move-not-offered li[data-kind="opencode"]')).toBeNull();
   });
 
+  // Under a restriction the Agent asks claude to name its route, and a move names none.
+  it("drops claude from both lists under a restriction, whatever is connected", async () => {
+    for (const connected of [false, true]) {
+      routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }] });
+      routes["GET api/agents/kinds"] = {
+        kinds: [{ kind: "claude", routes: ["bedrock-deployment"], fixedRoutes: ["anthropic-subscription"], usableRoutes: ["anthropic-subscription"] }],
+        access: { policyConfirmed: true, restricted: true },
+      };
+      setCachedConns({ claude: { connected } } as never);
+      await render({ ...src, kind: "codex" }, false);
+      expect(document.querySelector('.move-not-offered li[data-kind="claude"]')).toBeNull();
+      expect(kindButtons()).toEqual([]);
+      act(() => root?.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  it("offers no pick for a chosen-route-only kind while the connections are unread", async () => {
+    routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "opencode", eligible: true }] });
+    routes["GET api/agents/kinds"] = { kinds: [{ kind: "opencode", routes: ["bedrock"] }], access: { policyConfirmed: true, restricted: true } };
+    await render({ ...src, kind: "codex" }, false);
+    expect(kindButtons()).toEqual([]);
+  });
+
   it("still asks for a login where the policy allows the route a move runs on", async () => {
     routes[PREVIEW] = preview({ kind: "codex", targets: [{ kind: "claude", eligible: true }] });
     routes["GET api/agents/kinds"] = {
