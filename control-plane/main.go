@@ -806,8 +806,8 @@ func main() {
 		os.Exit(code)
 	}()
 	srv := &http.Server{Addr: cfg.addr, Handler: mainListenerHandler(served, mgr), ReadHeaderTimeout: 10 * time.Second}
-	err = recordThenServe(cfg.addr, wsAddr,
-		func() error {
+	err = recordThenServe(ctx, (&net.ListenConfig{}).Listen, cfg.addr, wsAddr,
+		func(ctx context.Context) error {
 			if err := recordCeiling(ctx, st); err != nil {
 				return err // still held: this process exits, and no policy read may record instead
 			}
@@ -822,25 +822,33 @@ func main() {
 	log.Fatalf("control-plane: %v", err)
 }
 
+// recordTimeout bounds recordThenServe up to the serving. A var for tests.
+var recordTimeout = 30 * time.Second
+
 // recordThenServe binds the listeners (wsAddr "" = no workspace listener), runs record, which
 // stores this process's operator ceiling, and only then serves; it returns why it stopped. From
 // that record on an older Control Plane still serving a different ceiling answers every policy
 // read 503 (#4711), so every check of the start, the binds included, comes before it: a process
-// that failed one after it would leave nobody answering. serveWorkspace must not block.
-func recordThenServe(addr, wsAddr string, record func() error, serveWorkspace func(net.Listener), serve func(net.Listener) error) error {
-	ln, err := net.Listen("tcp", addr)
+// that failed one after it would leave nobody answering. Bounded by recordTimeout, because a bound
+// port accepts connections nobody serves yet: neither a database nor a name lookup that never
+// answers may keep it so. serveWorkspace must not block.
+func recordThenServe(ctx context.Context, listen func(ctx context.Context, network, addr string) (net.Listener, error), addr, wsAddr string,
+	record func(context.Context) error, serveWorkspace func(net.Listener), serve func(net.Listener) error) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	ln, err := listen(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
 	var wsLn net.Listener
 	if wsAddr != "" {
-		if wsLn, err = net.Listen("tcp", wsAddr); err != nil {
+		if wsLn, err = listen(ctx, "tcp", wsAddr); err != nil {
 			return fmt.Errorf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %w", wsAddr, err)
 		}
 		defer wsLn.Close()
 	}
-	if err := record(); err != nil {
+	if err := record(ctx); err != nil {
 		return fmt.Errorf("route policy: %w", err)
 	}
 	if wsLn != nil {
@@ -849,16 +857,9 @@ func recordThenServe(addr, wsAddr string, record func() error, serveWorkspace fu
 	return serve(ln)
 }
 
-// recordCeilingTimeout bounds recordCeiling. A var for tests.
-var recordCeilingTimeout = 30 * time.Second
-
 // recordCeiling records the ceiling under a revision of its own, so a change of it reaches every
-// member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops. Bounded, because
-// the ports are already bound: a database that never answers would leave them accepting
-// connections nobody serves.
+// member's effective revision (ADR 0138 D9, D12). Unrecorded, the start stops.
 func recordCeiling(ctx context.Context, st store.Store) error {
-	ctx, cancel := context.WithTimeout(ctx, recordCeilingTimeout)
-	defer cancel()
 	err := routepolicysrv.SyncCeiling(ctx, st)
 	if errors.Is(err, routepolicysrv.ErrCeilingSuperseded) {
 		log.Printf("route policy: a newer Control Plane recorded another operator ceiling; this one is being replaced and answers policy reads as retryable")

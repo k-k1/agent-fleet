@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -153,70 +154,73 @@ func TestFailedStartLeavesTheRecordedCeiling(t *testing.T) {
 	}
 }
 
-// Neither listener is served before the record is done; a failed record serves neither and frees
-// both ports.
-func TestRecordThenServe(t *testing.T) {
-	for name, recordErr := range map[string]error{"recorded": nil, "not recorded": errors.New("no database")} {
-		t.Run(name, func(t *testing.T) {
-			// Roomy, so a wrong or repeated send shows as a count rather than blocking.
-			served := make(chan net.Listener, 8)
-			recording, finish := make(chan struct{}), make(chan struct{})
-			done := make(chan error, 1)
-			go func() {
-				done <- recordThenServe("127.0.0.1:0", "127.0.0.1:0",
-					func() error { close(recording); <-finish; return recordErr },
-					func(ln net.Listener) { served <- ln },
-					func(ln net.Listener) error { served <- ln; return http.ErrServerClosed })
-			}()
-			<-recording
-			if len(served) != 0 {
-				t.Error("a listener was served before the record")
-			}
-			close(finish)
-			err := <-done
-			if recordErr != nil {
-				if !errors.Is(err, recordErr) || len(served) != 0 {
-					t.Errorf("failed record: %v, %d listeners served", err, len(served))
-				}
-				return
-			}
-			if !errors.Is(err, http.ErrServerClosed) || len(served) != 2 {
-				t.Errorf("recorded: %v, %d listeners served, want both", err, len(served))
-			}
-		})
+// fakeListener records that it was closed.
+type fakeListener struct {
+	net.Listener
+	addr   string
+	closed bool
+}
+
+func (l *fakeListener) Close() error { l.closed = true; return nil }
+
+// serveRig runs recordThenServe over fake listeners and keeps what happened, in order.
+type serveRig struct {
+	main, ws *fakeListener
+	wsErr    error
+	record   func(context.Context) error
+	steps    []string
+}
+
+func (g *serveRig) run(wsAddr string) error {
+	g.main, g.ws = &fakeListener{addr: "main"}, &fakeListener{addr: "ws"}
+	listen := func(_ context.Context, _, addr string) (net.Listener, error) {
+		if addr == "main" {
+			g.steps = append(g.steps, "bind main")
+			return g.main, nil
+		}
+		if g.wsErr != nil {
+			return nil, g.wsErr
+		}
+		g.steps = append(g.steps, "bind ws")
+		return g.ws, nil
+	}
+	served := func(ln net.Listener) {
+		l := ln.(*fakeListener)
+		if l.closed {
+			g.steps = append(g.steps, "closed")
+		}
+		g.steps = append(g.steps, "serve "+l.addr)
+	}
+	return recordThenServe(context.Background(), listen, "main", wsAddr,
+		func(ctx context.Context) error { g.steps = append(g.steps, "record"); return g.record(ctx) },
+		served, func(ln net.Listener) error { served(ln); return http.ErrServerClosed })
+}
+
+// Both ports are bound before the record, and neither is served until it is done.
+func TestRecordThenServeOrder(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	for wsAddr, want := range map[string][]string{
+		"":   {"bind main", "record", "serve main"},
+		"ws": {"bind main", "bind ws", "record", "serve ws", "serve main"},
+	} {
+		g := &serveRig{record: ok}
+		if err := g.run(wsAddr); !errors.Is(err, http.ErrServerClosed) || !slices.Equal(g.steps, want) {
+			t.Errorf("workspace listener %q: %v, steps %v, want %v", wsAddr, err, g.steps, want)
+		}
 	}
 }
 
-// A failed record or a busy workspace port closes what was bound.
-func TestRecordThenServeFreesThePorts(t *testing.T) {
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// A start that fails serves nothing and closes what it bound; without the workspace port it does
+// not record either.
+func TestRecordThenServeClosesWhatItBound(t *testing.T) {
+	failed := errors.New("failed")
+	g := &serveRig{record: func(context.Context) error { return failed }}
+	if err := g.run("ws"); !errors.Is(err, failed) || !g.main.closed || !g.ws.closed || !slices.Equal(g.steps, []string{"bind main", "bind ws", "record"}) {
+		t.Errorf("failed record: %v, main closed %v, workspace closed %v, steps %v", err, g.main.closed, g.ws.closed, g.steps)
 	}
-	defer busy.Close()
-	addr := strings.Replace(busy.Addr().String(), "127.0.0.1", "127.0.0.2", 1)
-	if probe, err := net.Listen("tcp", addr); err != nil {
-		t.Skipf("no second loopback address: %v", err)
-	} else {
-		probe.Close()
-	}
-	never := func(net.Listener) { t.Error("the workspace listener was served") }
-	fail := func(net.Listener) error { t.Error("the main listener was served"); return nil }
-	for name, c := range map[string]struct {
-		wsAddr string
-		record func() error
-	}{
-		"record fails":   {"", func() error { return errors.New("no database") }},
-		"workspace busy": {busy.Addr().String(), func() error { t.Error("recorded without the workspace port"); return nil }},
-	} {
-		if err := recordThenServe(addr, c.wsAddr, c.record, never, fail); err == nil {
-			t.Errorf("%s: no error", name)
-		}
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Fatalf("%s: the main port is still held: %v", name, err)
-		}
-		ln.Close()
+	g = &serveRig{wsErr: failed}
+	if err := g.run("ws"); !errors.Is(err, failed) || !g.main.closed || !slices.Equal(g.steps, []string{"bind main"}) {
+		t.Errorf("failed workspace bind: %v, main closed %v, steps %v", err, g.main.closed, g.steps)
 	}
 }
 
@@ -228,12 +232,25 @@ func (stuckStore) GetRoutePolicy(ctx context.Context, _, _ string) (store.RouteP
 	return store.RoutePolicyRow{}, ctx.Err()
 }
 
-// A database that does not answer fails the record instead of holding the bound ports for ever.
-func TestRecordCeilingIsBounded(t *testing.T) {
-	old := recordCeilingTimeout
-	recordCeilingTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { recordCeilingTimeout = old })
-	if err := recordCeiling(context.Background(), stuckStore{}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("recordCeiling = %v, want a deadline error", err)
+// A database or a name lookup that does not answer fails the start instead of holding a bound port
+// for ever.
+func TestRecordThenServeIsBounded(t *testing.T) {
+	old := recordTimeout
+	recordTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { recordTimeout = old })
+	g := &serveRig{record: func(ctx context.Context) error { return recordCeiling(ctx, stuckStore{}) }}
+	if err := g.run("ws"); !errors.Is(err, context.DeadlineExceeded) || !g.main.closed {
+		t.Errorf("stuck database: %v, main closed %v", err, g.main.closed)
+	}
+	main := &fakeListener{}
+	err := recordThenServe(context.Background(), func(ctx context.Context, _, addr string) (net.Listener, error) {
+		if addr == "main" {
+			return main, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, "main", "ws", nil, nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || !main.closed {
+		t.Errorf("stuck workspace lookup: %v, main closed %v", err, main.closed)
 	}
 }
