@@ -111,19 +111,33 @@ func PersistIf(sid, state string, wasRev string, existed bool) bool {
 	return true
 }
 
+// SendBaseline is what a sender reads before its keys go in, for PersistWorkingSince.
+type SendBaseline struct {
+	Rev string
+	// inFlight: the record showed a turn running (working, or a dialog inside one).
+	inFlight  bool
+	turnStart string
+}
+
+// ReadSendBaseline reads sid's baseline.
+func ReadSendBaseline(sid string) SendBaseline {
+	st, _ := Read(sid)
+	return SendBaseline{Rev: st.Rev, inFlight: st.State != "" && st.State != "idle", turnStart: LastTurnStart(sid)}
+}
+
 // PersistWorkingSince is PersistRev(sid, "working") for a sender that writes some time after
-// its Enter, when the CLI's hooks may already have reported on the turn: before is the record
-// read before the keys went in. A record written since then stands when it is
+// its Enter, when the CLI's hooks may already have reported on the turn. A record written since
+// the baseline stands when it is
 //   - a "working": the hook's own;
 //   - a question, plan or permission dialog: "working" would lift its free-text block;
-//   - a turn end, which "working" would leave with nothing to end it. Not when before showed a
-//     turn in flight: the end may be that turn's (a poll of a hook-less kind), and the new
-//     turn would then run unrecorded.
+//   - a turn end, which "working" would leave with nothing to end it. With a turn already in
+//     flight at the baseline, only if a turn has started since: otherwise the end is that
+//     earlier turn's (a poll of a hook-less kind), and the new one would run unrecorded.
 //
 // Anything else (the SessionStart reset) reports on no turn and is replaced. It returns the Rev
 // of the working record the turn now stands under, this write's or a hook's, "" when the record
 // says something else.
-func PersistWorkingSince(sid string, before SessionStatus) (rev string) {
+func PersistWorkingSince(sid string, before SendBaseline) (rev string) {
 	unlock, _ := lockSid(sid) // a lock timeout still decides and writes: giving way would leave a hook-less kind with no "working" at all
 	defer unlock()
 	if st, ok := Read(sid); ok && st.Rev != before.Rev {
@@ -132,7 +146,7 @@ func PersistWorkingSince(sid string, before SessionStatus) (rev string) {
 			return st.Rev
 		case ModalState(st.State):
 			return ""
-		case st.TurnEnd && (before.State == "" || before.State == "idle"):
+		case st.TurnEnd && (!before.inFlight || LastTurnStart(sid) != before.turnStart):
 			return ""
 		}
 	}

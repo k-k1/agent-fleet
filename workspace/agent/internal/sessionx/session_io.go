@@ -1358,10 +1358,10 @@ func typeInitialPrompt(name, prompt string) string {
 	// Read before the keys go in: what follows the Enter comes long enough after it for the
 	// CLI's hooks to have reported a dialog, or the turn's end.
 	var sid string
-	var before status.SessionStatus
+	var before status.SendBaseline
 	if metaOK {
 		sid = session.UUID(meta.Dir, name)
-		before, _ = status.Read(sid)
+		before = status.ReadSendBaseline(sid)
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
@@ -1636,9 +1636,9 @@ func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 }
 
 // markSessionWorkingSince is markSessionWorkingFrom for typeInitialPrompt, which writes only
-// after its Enter nudge: before is the status record read before the keys went in, so a turn end
-// or a dialog the CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
-func markSessionWorkingSince(name string, before status.SessionStatus, pre turnMarkBaseline) {
+// after its Enter nudge: before was read before the keys went in, so a turn end or a dialog the
+// CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
+func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		return

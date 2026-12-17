@@ -51,6 +51,13 @@ func TestInitialPromptKeepsWhatTheHooksReported(t *testing.T) {
 		{name: "running turn ended", want: "working", marked: true,
 			before: func(sid string) { status.PersistOpen(sid, "working", "") },
 			report: func(sid string) { status.PersistTurnEnd(sid, "idle") }},
+		// Its end, then the new turn's whole run: the last end is the new turn's own.
+		{name: "running turn ended and the new one too", want: "idle", kept: true,
+			before: func(sid string) { status.PersistOpen(sid, "working", "") },
+			report: func(sid string) {
+				status.PersistTurnEnd(sid, "idle")
+				ended(sid)
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, m, sid, _ := ocSession(t, "oc_initial_"+strings.ReplaceAll(tc.name, " ", "_"))
