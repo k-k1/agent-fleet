@@ -518,6 +518,12 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir
+		// Before any row is judged: one poll can hold two reads of a PR that show different states.
+		if s.PR != nil {
+			if provider, key, ok := prLinkKey(s.PR); ok {
+				notePRRead(prSubject(provider, key), s.PR)
+			}
+		}
 	}
 	var notices []prNoticeHold
 	// While the watch state cannot be read the engine takes no notice input
@@ -554,10 +560,11 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// not be recorded either: a merge recorded here but never observed by a PR notice made on
 		// this poll would be baselined as history on the next. The hold still goes to the notices,
 		// or its subscription would be retired.
-		behind := held && prReadBehind(eng, prSubject(provider, key), s.PR.ObservedAt)
+		subject := prSubject(provider, key)
+		behind := prReadIsLate(subject, s.PR) || (held && prReadBehind(eng, subject, s.PR.ObservedAt))
 		if held && !takes && cur.State != state {
 			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
-				!toldNow[prSubject(provider, key)] {
+				!toldNow[subject] {
 				continue // facts included: they are one read with the state, tried again next poll
 			}
 		}
@@ -603,14 +610,15 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	syncPRNotices(notices, now)
 }
 
-// tellClosesNow tells, while the watch engine takes no notice input, each GitHub merge or close
+// tellClosesNow tells, while the watch engine takes no notice input, each merge or close
 // this poll would record on a working link, to the holder the engine would name (prHoldBefore),
 // as recordWatchedLinkStates tells one. It reports, per PR, whether the notice is in the outbox:
 // only then may the poll record the change, which might otherwise never be told (the link
 // unlinked or its session deleted before the read passes). The once key is the one the engine's
-// notice uses, so the two never both tell it. GitHub's close time is stable; Bitbucket's is its
-// last update, which moves, and the engine would key the same close anew on its first sight
-// after the read passes, so a Bitbucket close is left unrecorded for the engine to tell then.
+// notice uses, so the two never both tell it: GitHub's close time is stable, and a Bitbucket close,
+// whose time is its last update and moves, is keyed by the version both share (settlePRClose). One
+// that may have been told under a version nobody can know now (canTellPRCloseNow) is left unrecorded
+// for the engine to tell.
 func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
 	type cand struct {
 		hold prNoticeHold
@@ -623,14 +631,15 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 			continue
 		}
 		provider, key, ok := prLinkKey(s.PR)
-		if !ok || provider != "github" {
+		if !ok {
 			continue
 		}
 		cur, held := heldLink(s.Links, provider, key)
 		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) || cur.State == prLinkState(s.PR) {
 			continue
 		}
-		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); kind == prMergedNotice || kind == prClosedNotice {
+		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
+			canTellPRCloseNow(prSubject(provider, key), s.PR) {
 			cands = append(cands, cand{prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR}, s})
 		}
 	}
@@ -641,8 +650,8 @@ func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time
 		if _, done := told[subject]; done {
 			continue
 		}
-		kind, extra := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
-		told[subject] = sendPRNotice(c.row, kind, c.hold.provider, c.hold.key, extra, c.hold.pr)
+		kind, _ := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
+		told[subject] = tellPRClose(c.row, kind, c.hold.provider, c.hold.key, c.hold.pr)
 	}
 	return told
 }
