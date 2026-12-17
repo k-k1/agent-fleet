@@ -138,6 +138,11 @@ func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 func TestCarriedAnswerWaitsForTheStoredStateToHeal(t *testing.T) {
 	m, sid := planFileEnv(t, "")
 	keys, show := dialogPane(t)
+	// Should the refusal regress, the handler must not start the real delivery, which would
+	// outlive the test's HOME and PATH.
+	prev := deliverInitialPromptFn
+	deliverInitialPromptFn = func(string, string) {}
+	t.Cleanup(func() { deliverInitialPromptFn = prev })
 	raisePlan(t, sid, "# Plan", "toolu_1")
 	show(composerFrame)
 	ageDialog(t, sid)
