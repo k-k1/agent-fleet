@@ -1122,3 +1122,26 @@ func TestFetchSinceLeavesAKeyWaitingOutItsOwnBackoffOutOfTheCall(t *testing.T) {
 		t.Errorf("the waiting key is in the result: %v", got[bad])
 	}
 }
+
+func TestFetchSinceReportsTheHTTPStatus(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestCache(server(t, &calls, http.StatusServiceUnavailable, nil).URL, "tok")
+	_, err := c.FetchSince(context.Background(), []Key{{Repo: "o/r", Number: 1}}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.HTTPStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want a 503 StatusError", err)
+	}
+}
+
+// A background refresh's 503 puts the cache on hold; a watch refused by the hold still learns it.
+func TestFetchSinceHeldOffKeepsTheHTTPStatus(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestCache(server(t, &calls, http.StatusServiceUnavailable, nil).URL, "tok")
+	c.Lookup([]Key{{Repo: "o/r", Branch: "main"}}, time.Now())
+	before := calls.Load()
+	_, err := c.FetchSince(context.Background(), []Key{{Repo: "o/r", Number: 1}}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.Code != http.StatusServiceUnavailable || calls.Load() != before {
+		t.Fatalf("err = %v after %d calls, want the held 503 without a call", err, calls.Load()-before)
+	}
+}

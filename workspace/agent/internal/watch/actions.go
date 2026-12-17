@@ -265,16 +265,24 @@ func (a *GitHubActions) Resolve(ctx context.Context, ref, defaultRepo string) (R
 	if r.runID != 0 {
 		var run ghRun
 		status, _, err := a.GH.get(ctx, runPath(r.repo, r.runID, r.attempt), "", &run)
-		switch {
-		case err != nil:
+		if err != nil {
 			return Resolved{}, err
-		case (status == http.StatusNotFound || status == http.StatusForbidden) && r.attempt > 0 && a.baseRunReadable(ctx, r.repo, r.runID):
-			// The run exists but this attempt does not yet: wait for it.
-			return Resolved{Subject: runSubject(r.repo, r.runID, r.attempt)}, nil
+		}
+		if (status == http.StatusNotFound || status == http.StatusForbidden) && r.attempt > 0 {
+			ok, err := a.baseRunReadable(ctx, r.repo, r.runID)
+			if err != nil {
+				return Resolved{}, err
+			}
+			if ok {
+				// The run exists but this attempt does not yet: wait for it.
+				return Resolved{Subject: runSubject(r.repo, r.runID, r.attempt)}, nil
+			}
+		}
+		switch {
 		case status == http.StatusNotFound || status == http.StatusForbidden:
 			return Resolved{}, &ErrRefused{fmt.Sprintf("%s run %d is not a workflow run your GitHub connection can read", r.repo, r.runID)}
 		case status != http.StatusOK:
-			return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+			return Resolved{}, errors.New(ghAnswered(status))
 		}
 		return Resolved{Subject: runSubject(r.repo, r.runID, r.attempt), URL: SafeURL(run.HTMLURL)}, nil
 	}
@@ -286,7 +294,7 @@ func (a *GitHubActions) Resolve(ctx context.Context, ref, defaultRepo string) (R
 	case status == http.StatusNotFound || status == http.StatusForbidden:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s is not a workflow file in a repository your GitHub connection can read", r.repo+"/"+r.file)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	floorID, floorUnix := floorOf(list.Runs)
 	if d, err := http.ParseTime(hdr.Get("Date")); err == nil && len(list.Runs) > 0 {
@@ -341,11 +349,15 @@ func floorOf(runs []ghRun) (id, unix int64) {
 	return id, unix
 }
 
-// baseRunReadable is true when the run itself (any attempt) can be read.
-func (a *GitHubActions) baseRunReadable(ctx context.Context, repo string, id int64) bool {
+// baseRunReadable is true when the run itself (any attempt) can be read. A read that did not
+// answer (5xx included) is an error, not "unreadable": that would refuse or end the watch.
+func (a *GitHubActions) baseRunReadable(ctx context.Context, repo string, id int64) (bool, error) {
 	var run ghRun
 	status, _, err := a.GH.get(ctx, runPath(repo, id, 0), "", &run)
-	return err == nil && status == http.StatusOK
+	if err == nil && status >= 500 {
+		err = errors.New(ghAnswered(status))
+	}
+	return err == nil && status == http.StatusOK, err
 }
 
 // actionsGet reads path with the cursor's ETag and keeps the answer on a 200. A subject that is
@@ -376,7 +388,7 @@ func actionsGet[T any](g *GitHub, ctx context.Context, path string, c *ghCached[
 	case http.StatusNotFound, http.StatusGone:
 		return &ErrGone{gone}
 	}
-	return fmt.Errorf("GitHub answered %d for %s", status, path)
+	return fmt.Errorf("%s for %s", ghAnswered(status), path)
 }
 
 func (a *GitHubActions) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, _ []string) ([]Event, json.RawMessage, Hint, error) {
@@ -400,9 +412,15 @@ const goneRun = "the workflow run was deleted or can no longer be read with your
 func (a *GitHubActions) pollRun(ctx context.Context, subject SubjectID, repo string, id int64, attempt int, cur *actionsCursor, raw json.RawMessage) ([]Event, json.RawMessage, Hint, error) {
 	if err := actionsGet(a.GH, ctx, runPath(repo, id, attempt), &cur.Run, goneRun); err != nil {
 		var gone *ErrGone
-		if attempt > 0 && errors.As(err, &gone) && a.baseRunReadable(ctx, repo, id) {
-			// A pinned attempt that has not started yet is not a deleted run.
-			return nil, raw, Hint{After: actionsQueuedAfter}, nil
+		if attempt > 0 && errors.As(err, &gone) {
+			ok, baseErr := a.baseRunReadable(ctx, repo, id)
+			if baseErr != nil {
+				return nil, raw, Hint{}, baseErr
+			}
+			if ok {
+				// A pinned attempt that has not started yet is not a deleted run.
+				return nil, raw, Hint{After: actionsQueuedAfter}, nil
+			}
 		}
 		return nil, raw, Hint{}, err
 	}

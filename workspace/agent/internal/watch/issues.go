@@ -150,7 +150,7 @@ func (a *GitHubIssues) Resolve(ctx context.Context, ref, defaultRepo string) (Re
 	case status == http.StatusNotFound || status == http.StatusGone || status == http.StatusForbidden:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not an issue your GitHub connection can read", repo, n)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is a pull request: watch it with pr.merged or pr.closed", repo, n)}
@@ -672,12 +672,12 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 		if _, ok := rateLimitUntil(resp, g.clock()); ok || strings.Contains(strings.ToLower(string(b)), "rate limit") {
 			return g.gqlLimited(resp)
 		}
-		return fmt.Errorf("GitHub answered %d for GraphQL", resp.StatusCode)
+		return fmt.Errorf("%s for GraphQL", ghAnswered(resp.StatusCode))
 	case resp.StatusCode == http.StatusUnauthorized:
 		return errRejected
 	case resp.StatusCode != http.StatusOK:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		return fmt.Errorf("GitHub answered %d for GraphQL", resp.StatusCode)
+		return fmt.Errorf("%s for GraphQL", ghAnswered(resp.StatusCode))
 	}
 	var env struct {
 		Data   json.RawMessage `json:"data"`

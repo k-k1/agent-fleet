@@ -272,6 +272,9 @@ type Cache struct {
 	entries   map[Key]*entry
 	inflight  bool
 	holdUntil time.Time
+	// holdCause is the HTTP status error that set holdUntil, nil for any other cause: a read
+	// refused by the hold still says GitHub answered with an outage.
+	holdCause error
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
 	// panel is the newest detail read of each PR, shown over its snapshot by LookupDisplay only.
@@ -444,11 +447,17 @@ func (c *Cache) refresh(due []Key) {
 	ctx := context.WithValue(context.Background(), byRefresh{}, true)
 	var hold time.Duration
 	var why string // what put the hold on, for the log
+	var cause error
 	defer func() {
 		c.mu.Lock()
 		c.inflight = false
 		if hold > 0 {
 			c.holdUntil = time.Now().Add(hold)
+			c.holdCause = nil
+			var st *StatusError
+			if errors.As(cause, &st) {
+				c.holdCause = st
+			}
 		}
 		c.mu.Unlock()
 		// Logged, because a hold is what makes a newly asked PR wait for its first read: without
@@ -575,7 +584,7 @@ func (c *Cache) refresh(due []Key) {
 					part.keep(kept)
 				}
 			}
-			hold, why = wait, err.Error()
+			hold, why, cause = wait, err.Error(), err
 			return
 		}
 		c.mu.Lock()
@@ -728,7 +737,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		e.asked = now
 		cached[k] = e.pr
 	}
-	hold := c.holdUntil
+	hold, holdCause := c.holdUntil, c.holdCause
 	// A key the provider could not answer waits out its own failBackoff here too, as the cache's
 	// hold made every call wait before a failed key had a wait of its own. It is left out of the
 	// call and, being unanswered, out of the result.
@@ -757,7 +766,11 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		return cached, nil
 	}
 	if now.Before(hold) {
-		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		err := fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		if holdCause != nil {
+			err = fmt.Errorf("%w: %w", err, holdCause)
+		}
+		return nil, err
 	}
 	token, err := c.creds.await(ctx, c.Token)
 	if ctx.Err() != nil {
@@ -883,6 +896,13 @@ func query(keys []Key) (string, map[string]any) {
 	return "query(" + strings.TrimSuffix(decl.String(), ",") + "){" + body.String() + "}", vars
 }
 
+// StatusError is an HTTP answer of GitHub's that carries no result; callers read the status to
+// tell an outage (5xx) from the rest.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string   { return fmt.Sprintf("github %d", e.Code) }
+func (e *StatusError) HTTPStatus() int { return e.Code }
+
 // fetchGitHub runs one batch. failed are the keys GitHub could not answer this time (their alias
 // carried an error other than NOT_FOUND). wait is how long to hold off after an error.
 func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
@@ -910,7 +930,7 @@ func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, nil, failBackoff, fmt.Errorf("github %d: %w", resp.StatusCode, errUnauthorized)
 		}
-		return nil, nil, failBackoff, fmt.Errorf("github %d", resp.StatusCode)
+		return nil, nil, failBackoff, &StatusError{resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

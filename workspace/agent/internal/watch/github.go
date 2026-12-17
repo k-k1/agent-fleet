@@ -156,7 +156,7 @@ func (g *GitHub) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved
 	case status == http.StatusNotFound:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a pull request your GitHub connection can read; for an issue, watch issue.closed, issue.reopened or issue.labeled", repo, n)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	return Resolved{Subject: ghSubject(repo, n), URL: SafeURL(pr.HTMLURL)}, nil
 }
@@ -428,6 +428,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			cur.ThreadFails++
 			unserved = !PokedSince(ctx).IsZero()
 			if cur.ThreadFails >= ghThreadFailLimit {
+				var st interface{ HTTPStatus() int }
+				if errors.As(err, &st) && st.HTTPStatus() >= 500 {
+					return nil, raw, Hint{}, fmt.Errorf("unresolved review threads could not be read %d times; latest error: %s: %w", cur.ThreadFails, ghAnswered(st.HTTPStatus()), err)
+				}
 				return nil, raw, Hint{}, fmt.Errorf("unresolved review threads could not be read %d times: %w", cur.ThreadFails, err)
 			}
 			if cur.ThreadFails == 1 {
@@ -612,6 +616,17 @@ func changesRequested(reviews []ghReview) (int64, []string) {
 	return id, who
 }
 
+// ghAnswered words an answer GitHub gave that a read cannot use. An upstream 5xx also names
+// the status watch that waits for recovery; nothing creates one by itself. The hint comes
+// before any path so that the Console's bounded error text cuts the path, not the hint.
+func ghAnswered(status int) string {
+	msg := fmt.Sprintf("GitHub answered %d", status)
+	if status >= 500 && status <= 599 {
+		msg += " (if GitHub is degraded, watch source=status ref=github types=status.recovered waits for it)"
+	}
+	return msg
+}
+
 // cached GETs path with the stored ETag and refreshes c on a 200; a 304 keeps it.
 func cachedDecode[T any](g *GitHub, ctx context.Context, path string, c *ghCached[T]) error {
 	etag := ""
@@ -632,7 +647,7 @@ func cachedDecode[T any](g *GitHub, ctx context.Context, path string, c *ghCache
 	case http.StatusNotFound:
 		return errors.New("GitHub answered 404: the pull request is gone or no longer readable with your connection")
 	default:
-		return fmt.Errorf("GitHub answered %d for %s", status, path)
+		return fmt.Errorf("%s for %s", ghAnswered(status), path)
 	}
 }
 
