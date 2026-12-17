@@ -24,7 +24,17 @@ function render(node: ReactNode) {
 }
 
 /** The real chip row, ring handler and send column, laid out as MirrorComposer lays them out. */
-function Composer({ showMode, modeDisabled = false }: { showMode: boolean; modeDisabled?: boolean }) {
+function Composer({
+  showMode,
+  modeDisabled = false,
+  sendDisabled = true,
+  onQueue,
+}: {
+  showMode: boolean;
+  modeDisabled?: boolean;
+  sendDisabled?: boolean;
+  onQueue?: () => void;
+}) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const suggest = useReplySuggest({
     session: "s",
@@ -65,7 +75,8 @@ function Composer({ showMode, modeDisabled = false }: { showMode: boolean; modeD
         isPlan={false}
         modeLabel="Normal"
         modeDisabled={modeDisabled}
-        sendDisabled
+        sendDisabled={sendDisabled}
+        onQueue={onQueue}
         onToggleMode={vi.fn()}
         onSend={vi.fn()}
       />
@@ -97,6 +108,18 @@ describe("Tab out of the suggestion chips", () => {
     render(<Composer showMode modeDisabled />);
     tab(button("two"));
     expect(document.activeElement).toBe(input());
+  });
+
+  it("goes to the send button when there is no mode toggle", () => {
+    render(<Composer showMode={false} sendDisabled={false} />);
+    tab(button("two"));
+    expect(document.activeElement).toBe(document.querySelector(".mirror-send"));
+  });
+
+  it("goes to the split send button while a turn runs and the mode toggle is disabled", () => {
+    render(<Composer showMode modeDisabled sendDisabled={false} onQueue={vi.fn()} />);
+    tab(button("two"));
+    expect(document.activeElement).toBe(document.querySelector(".mirror-send-split .mirror-send"));
   });
 
   it("returns to the input with Shift+Tab from the first chip", () => {
