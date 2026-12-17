@@ -94,9 +94,9 @@ func (agentImpl) ConnectionStatus(in agents.StatusInputs) map[string]any { retur
 
 // LiveStateTraits is agents.LiveStater: opencode's own store (LiveState), since its status plugin
 // is unreliable. Turn ends are the plugin's and the driver's to report (no PolledTurnEnd); the
-// turn mark is only for telling a lost Terminal prompt (delivery.go).
+// turn mark, InputSeen and PromptSeen are only for telling a lost Terminal prompt (delivery.go).
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: LiveState, TurnMark: TurnMark, InputSeen: InputSeen, InputWindow: inputWindow}
+	return agents.LiveStateTraits{State: LiveState, TurnMark: TurnMark, InputSeen: InputSeen, InputWindow: inputWindow, PromptSeen: PromptSeen}
 }
 
 // UsageMeasured is agents.UsageMeasurer: usagex.MeasuredExact.

@@ -57,7 +57,9 @@ func newBootPane(t *testing.T, name, first string, next ...string) *bootPane {
 		}
 	}
 	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
-		"-e", "NEXT="+after, "-e", "FRAMES="+frames, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got, "bash --norc -c "+session.ShellQuote(script))
+		"-e", "NEXT="+after, "-e", "FRAMES="+frames, "-e", "FLAG="+p.flag, "-e", "GOT="+p.got,
+		// The exit recorder, as a comment: it is how tmuxx.LaunchPanePID finds a launch pane.
+		"bash --norc -c "+session.ShellQuote(script)+" # "+session.ExitRecorder(name))
 	if err != nil {
 		t.Fatalf("tmux new-session: %v %s", err, out)
 	}

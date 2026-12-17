@@ -574,7 +574,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 			return
 		}
-		if err := confirmSourceSubmit(r.Context(), confirmMeta, sent); err != nil {
+		if _, err := confirmSourceSubmit(r.Context(), confirmMeta, sent); err != nil {
 			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 			return
 		}
@@ -849,6 +849,10 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 type typedSend struct {
 	workingRev string
 	turn       turnMarkBaseline
+	// prompt is what was pasted and at the clock just before it, for confirmSourceSubmit. Set
+	// only for a prompt that starts a turn: a slash command leaves nothing to confirm.
+	prompt string
+	at     time.Time
 }
 
 // submitPromptTUI shares the Terminal guards between /input and /turn.
@@ -924,6 +928,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// The turn identity's baseline is taken BEFORE the input reaches the CLI: a turn that ends
 	// before markSessionWorking runs would otherwise end before the mark and read as stale.
 	pre := captureTurnMark(name)
+	at := time.Now()
 	var guard func() error
 	if gated {
 		// The last look, at the pane the keys go to. A boot that outlasted the wait is refused
@@ -943,7 +948,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// session working, or codex sticks on "in progress" (no Stop hook fires to clear it).
 	// Real prompts still mark working so the chip reacts before the agent's own hook.
 	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre}
+		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
 		cancelStopArmOnNewPrompt(name)

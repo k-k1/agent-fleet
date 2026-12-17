@@ -87,6 +87,6 @@ func handleDeclinedReportRequeue(w http.ResponseWriter, d agents.Driver, meta se
 		httpx.WriteErr(w, http.StatusConflict, "queued_report_requeue_failed", "the declined report could not return to the queue")
 	default:
 		notePersonAct(meta.Name)
-		writeTurnSent(w, meta.Name, req)
+		writeTurnSent(w, meta.Name, req, true)
 	}
 }
