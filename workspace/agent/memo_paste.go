@@ -2,15 +2,18 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // Memo image attachments (docs/log/21 image attachments). A memo is membership-scoped and syncs across
@@ -28,9 +31,30 @@ func memoImagesDir() string {
 }
 
 // handleMemoPasteImage saves one uploaded memo image (multipart, field "file") and
-// returns {path, name}. The path is absolute so a later flush can reference it.
+// returns {path, name}. The path is absolute so a later flush can reference it. With ?hold=1
+// the file is stored held (see memoImageHoldTTL): an open composer asks for it, so its
+// attachment is never without a hold, however late the response is handled. An upload whose hold
+// cannot be written fails, because nothing later would place it.
 func handleMemoPasteImage(w http.ResponseWriter, r *http.Request) {
-	sessionx.SavePastedImageTo(w, r, memoImagesDir())
+	dir := memoImagesDir()
+	if r.URL.Query().Get("hold") != "1" {
+		sessionx.SavePastedImageTo(w, r, dir)
+		return
+	}
+	sessionx.SavePastedImageVia(w, r, dir, func(tmp, dest string) error {
+		memoImageHoldMu.Lock()
+		defer memoImageHoldMu.Unlock()
+		marker := filepath.Join(dir, memoImageHoldPrefix+filepath.Base(dest))
+		if err := memoImageWriteFile(marker, nil, 0o600); err != nil {
+			_ = os.Remove(marker) // it can fail after creating the file
+			return err
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			_ = os.Remove(marker)
+			return err
+		}
+		return nil
+	})
 }
 
 // handleMemoPastedImage serves a stored memo image by basename (GET) for the Console
@@ -40,12 +64,148 @@ func handleMemoPastedImage(w http.ResponseWriter, r *http.Request) {
 }
 
 // memoImageGCGrace is how long a stored memo image is spared by the sweep even when no
-// keep list names it. The keep list cannot name an upload whose response has not reached
-// its client yet (the name is chosen here, at store time), nor one held by another tab's or
-// device's composer, so without this a sweep racing a paste deletes a file a composer is
-// about to show. The cost is hygiene only: a memo deleted within this window of its upload
-// leaves its file for a later sweep.
+// keep list names it and nothing holds it. The keep list cannot name an upload whose response
+// has not reached its client yet (the name is chosen here, at store time), so without this a
+// sweep racing an upload that asked for no hold deletes a file its client is about to use. It
+// also runs from a hold's release: the sweeping tab may have read the memo list just before the
+// memo that took the image was created. The cost is hygiene only: a memo deleted within this
+// window leaves its file for a later sweep.
 const memoImageGCGrace = 10 * time.Minute
+
+// memoImageHoldTTL is how long an unsent composer draft keeps its images without being renewed.
+//
+// A hold is one file's lease, kept beside it as .hold-<name> whose mtime is the last renewal, so
+// it survives an Agent restart. It is acquired when a composer uploads the image, renewed while
+// a person comes back to that composer, and released when the image is removed, the memo is
+// added or the page closes. A renewal never creates a hold, so one that arrives after the
+// release cannot bring it back. Expiry is only for a draft whose page went away without a
+// release (a crash, a discarded tab); the sweep that finds it only starts the image's grace.
+// It is long because renewal must not run on a timer: a request from
+// an unattended tab counts as activity and would keep the workspace from stopping when idle.
+const memoImageHoldTTL = 7 * 24 * time.Hour
+
+const memoImageHoldPrefix = ".hold-"
+
+// memoImageHoldMu makes a sweep and a change of holds exclude each other: a hold is either seen
+// by the sweep or placed after it, never answered as taken for a file being deleted.
+var memoImageHoldMu sync.Mutex
+
+// The os calls a test makes fail.
+var (
+	memoImageChtimes   = os.Chtimes
+	memoImageReadDir   = os.ReadDir
+	memoImageWriteFile = os.WriteFile
+)
+
+// renewMemoImage restarts the lease of a held image; one that is not held stays so. Callers hold
+// memoImageHoldMu.
+func renewMemoImage(dir, name string) error {
+	now := time.Now()
+	err := memoImageChtimes(filepath.Join(dir, memoImageHoldPrefix+name), now, now)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// releaseMemoImage drops the hold on one image and starts its grace period. An image nothing
+// holds is left as it is. Callers hold memoImageHoldMu.
+func releaseMemoImage(dir, name string) error {
+	marker := filepath.Join(dir, memoImageHoldPrefix+name)
+	if _, err := os.Lstat(marker); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	// The grace first: dropping the hold of a file still dated by its upload would leave it bare.
+	now := time.Now()
+	if err := memoImageChtimes(filepath.Join(dir, name), now, now); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Remove(marker)
+}
+
+// handleMemoImageHold renews ({names}) or releases ({names, release:true}) a composer's holds on
+// the images of its unsent draft. 204 once every name is done; one that is not held counts as
+// done.
+func handleMemoImageHold(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Names   []string `json:"names"`
+		Release bool     `json:"release"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	for _, n := range in.Names {
+		if n != filepath.Base(n) || !strings.HasPrefix(n, "paste-") {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid file")
+			return
+		}
+	}
+	apply := renewMemoImage
+	if in.Release {
+		apply = releaseMemoImage
+	}
+	dir := memoImagesDir()
+	memoImageHoldMu.Lock()
+	defer memoImageHoldMu.Unlock()
+	var firstErr error
+	for _, n := range in.Names {
+		if err := apply(dir, n); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", firstErr.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// sweepMemoImageHolds answers which images this sweep must leave alone for their hold, and
+// removes the holds whose image is gone. An expired hold still spares its image in the sweep that
+// first finds it, which starts the image's grace; the hold stays until the image goes, so a
+// person who comes back within the grace can renew it. entries must be the whole directory: a
+// hold missing from it is a draft's image deleted. Callers hold memoImageHoldMu.
+func sweepMemoImageHolds(dir string, entries []os.DirEntry) map[string]bool {
+	byName := make(map[string]os.DirEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name()] = e
+	}
+	now := time.Now()
+	held := map[string]bool{}
+	for _, e := range entries {
+		name, ok := strings.CutPrefix(e.Name(), memoImageHoldPrefix)
+		if !ok {
+			continue
+		}
+		image, ok := byName[name]
+		if !ok {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+			continue
+		}
+		hold, err := e.Info()
+		if err != nil {
+			held[name] = true // unreadable: when in doubt, keep
+			continue
+		}
+		expiry := hold.ModTime().Add(memoImageHoldTTL)
+		if now.Before(expiry) {
+			held[name] = true
+			continue
+		}
+		// An image dated after the expiry has its grace running already. Info can be as old as
+		// the listing, so a grace started here is judged by the next sweep, not by this one; one
+		// that could not be started is tried again there.
+		if info, err := image.Info(); err != nil || !info.ModTime().After(expiry) {
+			held[name] = true
+			_ = memoImageChtimes(filepath.Join(dir, name), now, now)
+		}
+	}
+	return held
+}
 
 // memoImageStoredAt is when a memo image was stored: the later of its mtime and the
 // paste-<unixnano> stamp in its name. The mtime alone is the temp file's last write, which
@@ -66,7 +226,8 @@ func memoImageStoredAt(name string, mtime time.Time) time.Time {
 
 // handleMemoImageGC prunes memo images no longer referenced by any memo. The Console —
 // which holds the full memo list — POSTs the basenames still in use ({keep:[...]}) and
-// the agent unlinks every other paste-* file stored more than memoImageGCGrace ago.
+// the agent unlinks every other paste-* file that no open composer holds (memoImageHoldTTL) and
+// that was stored or released more than memoImageGCGrace ago.
 // Best-effort disk hygiene: the bytes are in ~/.cache, so a miss just leaves a stale file
 // until the next sweep. Only paste-* files are ever removed (the in-flight ".paste-*" temp
 // files are left alone).
@@ -83,12 +244,20 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 		keep[filepath.Base(k)] = true
 	}
 	dir := memoImagesDir()
-	entries, _ := os.ReadDir(dir)
+	memoImageHoldMu.Lock()
+	defer memoImageHoldMu.Unlock()
+	entries, err := memoImageReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// A partial listing can show an image without its hold.
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
+		return
+	}
+	held := sweepMemoImageHolds(dir, entries)
 	cutoff := time.Now().Add(-memoImageGCGrace)
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "paste-") || keep[name] {
+		if e.IsDir() || !strings.HasPrefix(name, "paste-") || keep[name] || held[name] {
 			continue
 		}
 		// An unreadable mtime counts as young: when in doubt, keep.
@@ -98,6 +267,7 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 		}
 		if os.Remove(filepath.Join(dir, name)) == nil {
 			removed++
+			_ = os.Remove(filepath.Join(dir, memoImageHoldPrefix+name))
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"removed": removed})

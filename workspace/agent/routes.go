@@ -279,6 +279,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /memos/paste-image", handleMemoPasteImage)
 	mux.HandleFunc("GET /memos/images/{file}", handleMemoPastedImage)
 	mux.HandleFunc("POST /memos/images/gc", handleMemoImageGC)
+	mux.HandleFunc("POST /memos/images/hold", handleMemoImageHold)
 	// The memo tools' relay (ADR 0137 §3): list_memos, add_memo and update_memo call these, and
 	// the Agent stamps the calling session on a create. Called from inside the workspace only;
 	// the CP relays none of them.

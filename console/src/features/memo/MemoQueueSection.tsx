@@ -53,7 +53,7 @@ import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
 import type { Memo, MemoAfterItem, MemoCategory, MemoAttachment } from "../../types/memo.ts";
-import { errText } from "../../core/api/client.ts";
+import { errText, getTenant } from "../../core/api/client.ts";
 import { MemoQueueSettingsModal } from "./MemoQueueSettingsModal.tsx";
 import { useQueueSettings, useQueueSettingsCache } from "./queueSettingsCache.ts";
 import { MemoProducerText } from "./MemoProducerText.tsx";
@@ -78,6 +78,7 @@ import { afterChoices, afterItemMessage, continuationHeldKey, heldRecipeKey, hel
 import { MemoTidyModal } from "./MemoTidyModal.tsx";
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { MemoImageThumb } from "./MemoImageThumb.tsx";
+import { useComposerHold } from "./composerHold.ts";
 import { consumeShare } from "./share.ts";
 import { setMemoDragData } from "./dnd.ts";
 import { canStartFromMemo, pendingMemoUploads, startFromMemo } from "./launchStash.ts";
@@ -266,6 +267,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // rather than the closure of the click.
   const newImagesRef = useRef(newImages);
   newImagesRef.current = newImages;
+  const adoptHold = useComposerHold(newImages, newText, tenant ?? "", workspaceRunning);
   const [imgBusy, setImgBusy] = useState(false);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -625,8 +627,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     setImgBusy(true);
     try {
       for (const f of imgs) {
-        const res = await memoPasteImage(f);
+        const owner = getTenant(); // the one this upload is sent to
+        const res = await memoPasteImage(f, { hold: true });
         if (res.status === 201 && res.path && res.name) {
+          if (!adoptHold(res.name, owner)) return; // the composer is gone
           setNewImages((cur) => [...cur, { path: res.path!, name: res.name! }]);
         } else {
           toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));
@@ -641,9 +645,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const removeNewImage = (name: string) => setNewImages((cur) => cur.filter((a) => a.name !== name));
 
   // Best-effort prune of orphaned container images: keep everything referenced by a memo
-  // plus the composer's uploads (not yet committed to a memo). An upload whose response has
-  // not arrived cannot be named here; the agent spares recently stored files for that
-  // (memoImageGCGrace). Fire-and-forget.
+  // plus the composer's uploads (not yet committed to a memo). What this tab cannot name, an
+  // upload whose response has not arrived or a draft open in another tab or device, the agent
+  // spares by its hold (composerHold.ts). Fire-and-forget.
   const runImageGC = (memoList: Memo[], pending: MemoAttachment[]) => {
     const keep = new Set<string>();
     for (const m of memoList) for (const a of m.attachments || []) keep.add(a.name);
@@ -674,7 +678,8 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
-      setNewImages([]);
+      // Only what was sent: an upload that finished meanwhile stays in the draft.
+      setNewImages((cur) => cur.filter((a) => !newImages.includes(a)));
       bumpMemos();
     } catch {
       toast(t("memo.add_failed"));
