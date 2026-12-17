@@ -423,6 +423,42 @@ func squashSpace(s string) string {
 	}, s)
 }
 
+// sourceConfirmWindow bounds confirmSourceSubmit; a variable so tests shorten it. It is the same
+// wait as claudeSubmitWindow, which the callers' timeouts already allow for.
+var sourceConfirmWindow = 8 * time.Second
+
+// confirmSourceSubmit verifies a confirm send for a kind that judges delivery from its own source
+// and reports turns through a hook (agents.LiveStateTraits.InputSeen without PolledTurnEnd:
+// opencode Terminal). Only the source seeing the input, from the mark taken for this send, counts:
+// a rewritten status record can be another send's write or the previous turn's late idle. It
+// returns nil when the input is seen and whenever the source cannot say. The error means
+// "not seen yet", no more: it writes no state, since the input may still land, and the list poll
+// flags the record after InputWindow (reconcileInputDelivery). Nothing is retyped.
+func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) error {
+	t := liveStateTraits(m.Kind)
+	if sent.workingRev == "" || !sent.turn.ok || t.PolledTurnEnd || t.InputSeen == nil {
+		return nil
+	}
+	deadline := time.Now().Add(sourceConfirmWindow)
+	for {
+		seen, known := t.InputSeen(m, sent.turn.mark)
+		if seen {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			if !known {
+				return nil
+			}
+			return fmt.Errorf("the prompt has not reached the conversation after %s; check the terminal before sending again", sourceConfirmWindow)
+		}
+		select {
+		case <-ctx.Done():
+			return nil // the caller gave up; the list poll still judges it
+		case <-time.After(deliveryPoll):
+		}
+	}
+}
+
 const (
 	// A cursor Terminal send is watched for cursorSubmitPolls reads, cursorSubmitPoll apart,
 	// after its Enter. cursor takes a prompt it will refuse for about a second (the composer

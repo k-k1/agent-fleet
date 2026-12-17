@@ -512,8 +512,8 @@ type Session struct {
 	// call.
 	LastTurnStartAt string `json:"lastTurnStartAt,omitempty"`
 	// InputNotDelivered is true while the session reads idle because the last input never reached
-	// the CLI (hook-less kinds: the new user line did not show up in the kind's source within its
-	// window). It is not a turn end: LastTurnEndAt is not set and no idle watch version exists.
+	// the CLI (hook-less kinds and opencode Terminal: the input did not show up in the kind's source
+	// within its window). It is not a turn end: LastTurnEndAt is not set and no idle watch version exists.
 	// It clears when the input appears late or the next input starts a turn.
 	InputNotDelivered bool `json:"inputNotDelivered,omitempty"`
 	// LastSay is the opening line of the agent's newest utterance — one line, whitespace

@@ -554,7 +554,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	}
 	// workingRev names the optimistic "working" this send wrote, the one write an unconfirmed
 	// delivery may take back: a record read back afterwards could already be a hook's.
-	workingRev, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
 	if !ok {
 		return
 	}
@@ -567,10 +567,14 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	} else if body.Confirm && confirmMeta.Name != "" {
 		var err error
 		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase); err != nil {
-			withdrawOptimisticWorking(confirmMeta, confirmBase, workingRev)
+			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
 			// Never dress an unconfirmed delivery up as success: the caller (the CP
 			// scheduler / the operator MCP) records and notifies it as an error instead
 			// of manufacturing a false "fired" (docs/log/38, delivery confirmation).
+			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
+			return
+		}
+		if err := confirmSourceSubmit(r.Context(), confirmMeta, sent); err != nil {
 			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
 			return
 		}
@@ -839,12 +843,19 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// submitPromptTUI shares the Terminal guards between /input and /turn. For optimistic
-// sends it returns the revision of its working mark, so /input can withdraw that write.
-func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (workingRev string, ok bool) {
+// typedSend is what an optimistic send left behind: the revision of its "working" write, so
+// /input can withdraw it, and the turn mark taken before the keys went in, so a confirm send can
+// look for this input. Both are empty for a slash command and for claude's observed submit.
+type typedSend struct {
+	workingRev string
+	turn       turnMarkBaseline
+}
+
+// submitPromptTUI shares the Terminal guards between /input and /turn.
+func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
-		return "", false
+		return typedSend{}, false
 	}
 	// The boot wait comes first, outside the composer lock and before every guard: a stop and
 	// other sends must not queue behind it, and what it outlasts has to be read again.
@@ -856,11 +867,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		boot.wait(ctx)
 		if err := boot.refusal(ctx, stops); err != nil {
 			writeSendRefusal(w, err, meta.Kind)
-			return "", false
+			return typedSend{}, false
 		}
 		if err := lease.Check(name); err != nil {
 			writeGateErr(w, err)
-			return "", false
+			return typedSend{}, false
 		}
 	}
 	unlock, err := lockComposer(name, pane, true)
@@ -869,12 +880,12 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
 			"停止をまだ送っている途中です。少し待ってから送り直してください / "+
 				"a stop is still being delivered to this session; send again in a moment")
-		return "", false
+		return typedSend{}, false
 	case errors.Is(err, errInjectPromptInBox):
 		httpx.WriteErr(w, http.StatusConflict, "stopped_prompt_in_box",
 			"止めたメッセージが端末の入力欄に残っています。端末で消してから送り直してください / "+
 				"the stopped message is still in the terminal's input box; clear it there and send again")
-		return "", false
+		return typedSend{}, false
 	}
 	defer unlock()
 	// While ANY interaction is pending (question / plan approval / permission), the TUI
@@ -895,16 +906,16 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			blockedKind = bm.Kind
 		}
 		writeBlockedErr(w, st, blockedKind)
-		return "", false
+		return typedSend{}, false
 	}
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
 			httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session")
-			return "", false
+			return typedSend{}, false
 		}
 		if observe := normalizedTerminalTraits(meta.Kind).ObserveSubmit; observe != nil {
-			return "", submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
+			return typedSend{}, submitObservedClaudePrompt(ctx, w, meta, pane, prompt, observe)
 		}
 	}
 	// Use the same type-and-submit primitive as server-side initial prompts. In
@@ -923,21 +934,21 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
-			return "", false
+			return typedSend{}, false
 		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
-		return "", false
+		return typedSend{}, false
 	}
 	// A slash command (/plan, /model, …) isn't a turn — don't optimistically mark the
 	// session working, or codex sticks on "in progress" (no Stop hook fires to clear it).
 	// Real prompts still mark working so the chip reacts before the agent's own hook.
 	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		workingRev = markSessionWorkingFrom(name, pre)
+		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
 		cancelStopArmOnNewPrompt(name)
 	}
-	return workingRev, true
+	return sent, true
 }
 
 // lockComposer takes the Terminal pane for a send and runs the composer guards every typed send
@@ -1314,6 +1325,12 @@ func typeInitialPrompt(name, prompt string) string {
 		base = deliveryBaseline(meta)
 	}
 	pre := captureTurnMark(name) // before delivery, see submitPromptTUI
+	// A slash command starts no turn and writes nothing to judge it by (/new just empties the
+	// screen), so where the mark only serves the delivery check it is not taken: the check would
+	// call a command that ran "not delivered".
+	if !liveStateTraits(kind).PolledTurnEnd && slashCmdRe.MatchString(prompt) {
+		pre = turnMarkBaseline{}
+	}
 	// Only now, after every boot wait and immediately before the keys go in: a queue delivery's
 	// first-turn ledger counts the turn this prompt starts, and a turn a person started during the
 	// waits above is somebody else's and voids it.

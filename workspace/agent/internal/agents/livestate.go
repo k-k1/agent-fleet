@@ -59,7 +59,9 @@ type LiveStateTraits struct {
 	// line / step has reached the source at or after mark, known=false when the source cannot
 	// say (same cases as EndedAfter). A turn whose input never shows up is the one a stored
 	// "working" would otherwise hold until the next input (sessionx.reconcileInputDelivery).
-	// Set together with TurnMark and EndedAfter, and with InputWindow.
+	// Set together with TurnMark and InputWindow. A PolledTurnEnd kind sets EndedAfter too;
+	// without PolledTurnEnd (opencode, whose hook reports turns) the pair is for delivery alone,
+	// and a send that asks to be confirmed waits on it (sessionx.confirmSourceSubmit).
 	InputSeen func(m session.Meta, mark string) (seen, known bool)
 	// InputWindow is how long after the working write the user line may still be missing
 	// before the input counts as not delivered. It only bounds a transient: an input that lands
