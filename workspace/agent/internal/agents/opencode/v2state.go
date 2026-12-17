@@ -579,9 +579,7 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	if id := sids.Read(session.UUID(m.Dir, m.Name)); id != "" && id == c.Info.ID {
 		bind = ledgerBinder(m)
 	}
-	turns := v2TurnsBound(c, true, bind)
-	// Nothing read and a read failed: there is no turn to hold, so the reading says it failed.
-	return turns, !c.Partial && !(c.Incomplete && len(turns) == 0)
+	return v2TurnsBound(c, true, bind), !c.Partial
 }
 
 func recallSettingsV2(t apiTarget, m session.Meta) agents.RecalledSettings {
@@ -675,9 +673,6 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	for i, s := range all {
 		s.turn.Idx = i
 		out[i] = s.turn
-	}
-	if usage && c.Incomplete && len(out) > 0 {
-		out[0].Open = true
 	}
 	return out
 }

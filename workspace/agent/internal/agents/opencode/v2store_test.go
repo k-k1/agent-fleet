@@ -7,7 +7,6 @@ package opencode
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -638,87 +637,6 @@ func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
 	}
 }
 
-// A reading that failed in part is held: its first turn is Open, so only a settle records it.
-func TestV2FailedReadIsHeldForASettle(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	d, m, _, child := subagentConversation(t, []string{`{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`})
-	var failing map[string]int
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if status := failing[r.URL.Path]; status != 0 {
-			http.Error(w, "boom", status)
-			return
-		}
-		d.serve(w, r)
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	record, messages := "/api/session/"+child, "/api/session/"+child+"/message"
-	for _, tc := range []struct {
-		name    string
-		failing map[string]int
-		held    bool
-	}{
-		{"whole", nil, false},
-		{"a subagent's record is not found, its messages are there", map[string]int{record: 404}, true},
-		{"a subagent's record fails", map[string]int{record: 500}, true},
-		{"a subagent's messages fail", map[string]int{messages: 500}, true},
-		{"a subagent's messages are not found, its record is there", map[string]int{messages: 404}, true},
-		{"a subagent is gone", map[string]int{record: 404, messages: 404}, false},
-		{"a subagent's record is not found, its messages fail", map[string]int{record: 404, messages: 500}, true},
-		{"the running list fails", map[string]int{"/api/session/active": 500}, true},
-		{"the running list is not found", map[string]int{"/api/session/active": 404}, true},
-	} {
-		failing = tc.failing
-		turns, ok := src.Turns()
-		if held := len(turns) > 0 && turns[0].Open; !ok || held != tc.held {
-			t.Errorf("%s: ok = %v, held = %v (%d turns), want %v", tc.name, ok, held, len(turns), tc.held)
-		}
-	}
-	failing = map[string]int{"/api/session/ses_a/message": 500}
-	if turns, ok := src.Turns(); ok || len(turns) != 0 {
-		t.Errorf("the conversation's messages fail: ok = %v, %d turns, want a failed reading", ok, len(turns))
-	}
-	d.mu.Lock()
-	d.active = []string{child}
-	d.mu.Unlock()
-	failing = map[string]int{record: 404, messages: 404}
-	if turns, ok := src.Turns(); !ok || len(turns) == 0 || !turns[0].Open {
-		t.Errorf("a subagent listed as running is not found: ok = %v, %d turns, not held", ok, len(turns))
-	}
-	d.mu.Lock()
-	d.active, d.messages[child] = nil, nil
-	d.mu.Unlock()
-	failing = map[string]int{record: 404}
-	if turns, ok := src.Turns(); !ok || len(turns) == 0 || turns[0].Open {
-		t.Errorf("a subagent with no record and no message: ok = %v, %d turns, held", ok, len(turns))
-	}
-}
-
-// A subagent that goes away between two pages of its messages was not read whole.
-func TestV2SubagentGonePartWayIsHeld(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	msg := `{"id":"msg_%d","type":"user","text":"x","time":{"created":1791931541500}}`
-	var msgs []string
-	for i := range v2PageSize + 1 {
-		msgs = append(msgs, fmt.Sprintf(msg, i))
-	}
-	d, m, _, child := subagentConversation(t, msgs)
-	recordGone := false
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if recordGone && r.URL.Path == "/api/session/"+child ||
-			r.URL.Path == "/api/session/"+child+"/message" && r.URL.Query().Get("cursor") != "" {
-			http.Error(w, "gone", http.StatusNotFound)
-			return
-		}
-		d.serve(w, r)
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	for _, recordGone = range []bool{false, true} {
-		if turns, ok := src.Turns(); !ok || len(turns) == 0 || !turns[0].Open {
-			t.Errorf("record gone %v: a half-read subagent was not held: ok = %v, %d turns", recordGone, ok, len(turns))
-		}
-	}
-}
-
 // The ledger's reading marks a running subagent's newest turn: the fold records nothing from it on.
 func TestV2UsageSourceMarksARunningSubagentOpen(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -741,37 +659,5 @@ func TestV2UsageSourceMarksARunningSubagentOpen(t *testing.T) {
 		if want := running; !ok || (len(open) == 1 && open[0] == "msg_c1") != want || (len(open) == 0) == want {
 			t.Fatalf("running=%v: ok = %v, open = %v", running, ok, open)
 		}
-	}
-}
-
-// A later page of the conversation failing is enough to hold the reading.
-func TestV2SingleFailureIsHeld(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	var msgs []string
-	for i := range v2PageSize + 1 {
-		msgs = append(msgs, fmt.Sprintf(`{"id":"msg_%d","type":"user","text":"x","time":{"created":1791931541500}}`, i))
-	}
-	d, m, _, _ := subagentConversation(t, []string{`{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`})
-	var fail func(*http.Request) bool
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fail(r) {
-			http.Error(w, "boom", http.StatusInternalServerError)
-			return
-		}
-		d.serve(w, r)
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	held := func() bool {
-		turns, ok := src.Turns()
-		return ok && len(turns) > 0 && turns[0].Open
-	}
-	d.mu.Lock()
-	d.messages["ses_a"] = append(msgs, d.messages["ses_a"]...)
-	d.mu.Unlock()
-	fail = func(r *http.Request) bool {
-		return r.URL.Path == "/api/session/ses_a/message" && r.URL.Query().Get("cursor") != ""
-	}
-	if !held() {
-		t.Error("the conversation's second page failed: not held")
 	}
 }

@@ -61,9 +61,6 @@ type v2Conv struct {
 	// Partial: a read of the store failed, so messages or content may be missing. It can be
 	// shown; it must not be accounted.
 	Partial bool
-	// Incomplete: the daemon answered and a read still failed, so turns that sort anywhere may be
-	// missing. The ledger's reading holds it back until a settle, which takes what was read.
-	Incomplete bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -75,38 +72,30 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		return c, err
 	}
 	c.Partial = t.offline && err != nil
-	c.Incomplete = !t.offline && err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
-	// Not from the cache, which can predate the child. The store says nothing about what runs. A
-	// failed read shows every child finished.
+	// Not from the cache, which can predate the child. The store says nothing about what runs, and
+	// a failed read leaves every child finished.
 	var running map[string]bool
 	if len(children) > 0 && !t.offline {
-		var err error
-		running, err = t.activeNow()
-		c.Incomplete = c.Incomplete || err != nil // a 404 too: it says nothing about any one child
+		running, _ = t.activeNow()
 	}
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}
-		ci, recErr := t.sessionInfo(child)
-		if daemonGone(recErr) {
-			return c, recErr
+		ci, err := t.sessionInfo(child)
+		if daemonGone(err) {
+			return c, err
 		}
-		if recErr == nil {
+		if err == nil {
 			k.Born = ci.Time.Created
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
-		c.Partial = c.Partial || (t.offline && recErr != nil && !errors.Is(recErr, statusError(http.StatusNotFound)))
+		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
 		c.Partial = c.Partial || (t.offline && err != nil)
-		// Through the daemon a child is gone only when everything agrees: its record is not found,
-		// no message of it came back, and it is not listed as running.
-		gone := errors.Is(recErr, statusError(http.StatusNotFound)) &&
-			(err == nil || errors.Is(err, statusError(http.StatusNotFound))) && len(cm) == 0 && !running[child]
-		c.Incomplete = c.Incomplete || (!t.offline && (recErr != nil || err != nil) && !gone)
 		if err != nil && len(cm) == 0 {
 			continue
 		}
