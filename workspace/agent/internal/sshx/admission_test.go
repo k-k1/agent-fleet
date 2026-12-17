@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sys/unix"
 )
 
 func refused(t *testing.T, ts *httptest.Server, h http.Header, want int) {
@@ -283,7 +284,15 @@ func TestEndingAStreamSweepsTheGroupOnlyWithWaitid(t *testing.T) {
 				return n
 			}
 			leader, member := pid("leader"), pid("member")
-			t.Cleanup(func() { _ = syscall.Kill(member, syscall.SIGKILL) })
+			// A handle, not the number: by cleanup time the number may name another process.
+			handle, err := unix.PidfdOpen(member, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = unix.PidfdSendSignal(handle, syscall.SIGKILL, nil, 0)
+				_ = unix.Close(handle)
+			})
 			// A killed orphan may linger as a zombie until init reaps it.
 			alive := func(n int) bool {
 				b, err := os.ReadFile("/proc/" + strconv.Itoa(n) + "/stat")
@@ -301,4 +310,13 @@ func TestEndingAStreamSweepsTheGroupOnlyWithWaitid(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Where waitid is refused an sshd could not be reaped, so none is started.
+func TestWithoutWaitidNoSSHDIsStarted(t *testing.T) {
+	old := waitidUsable
+	waitidUsable = func() bool { return false }
+	t.Cleanup(func() { waitidUsable = old })
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
 }

@@ -30,6 +30,9 @@ func (s *Server) setup() error {
 	if s.cfg.StateDir == "" {
 		return fmt.Errorf("no state directory")
 	}
+	if !waitidUsable() {
+		return fmt.Errorf("this host refuses waitid, so an sshd could not be reaped")
+	}
 	if err := os.MkdirAll(s.cfg.StateDir, 0o700); err != nil {
 		return err
 	}

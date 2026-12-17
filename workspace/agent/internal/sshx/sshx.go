@@ -181,15 +181,26 @@ var waitExited = func(pid int) error {
 
 // reap is the only place that signals sshd's process group or reaps sshd, in that order: the
 // group id is sure to be ours only while the leader is unreaped. Ending a stream therefore kills
-// sshd alone and lets this sweep the group. Without waitid the group is left alone.
-func reap(cmd *exec.Cmd) {
+// sshd alone and lets this sweep the group. Without waitid the group is left alone, and the error
+// is returned for the caller to log once nothing waits on it.
+func reap(cmd *exec.Cmd) error {
 	err := waitExited(cmd.Process.Pid)
 	if err == nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	_ = cmd.Wait()
-	if err != nil {
-		log.Printf("sshx: waitid: %v; sshd's process group was not swept", err)
+	return err
+}
+
+// waitidUsable reports whether this host lets the Agent call waitid: asked about the Agent's own
+// pid, never its child, a working waitid answers ECHILD and a sandbox that refuses it does not.
+// Go's cmd.Wait needs it too, so without it sshd could not be reaped. A variable for tests.
+var waitidUsable = func() bool {
+	var info unix.Siginfo
+	for {
+		if err := unix.Waitid(unix.P_PID, os.Getpid(), &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT, nil); err != unix.EINTR {
+			return err == unix.ECHILD
+		}
 	}
 }
 
@@ -353,11 +364,14 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	kill := func() { _ = cmd.Process.Kill() }
 	waited := make(chan struct{})
 	go func() {
-		reap(cmd)
+		err := reap(cmd)
 		// A process that left sshd's group may still hold a pipe, so EOF is not waited for forever.
 		_ = p.stdout.SetReadDeadline(time.Now().Add(drainWait))
 		_ = p.stderr.SetReadDeadline(time.Now().Add(drainWait))
 		close(waited)
+		if err != nil {
+			log.Printf("sshx: waitid: %v; sshd's process group was not swept", err)
+		}
 	}()
 	defer func() {
 		kill()
