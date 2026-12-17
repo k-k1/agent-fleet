@@ -12,7 +12,7 @@ import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useFold } from "../../lib/useFold.ts";
 import { usePublishedHeight } from "../../lib/usePublishedHeight.ts";
 import { useInterval } from "../../lib/useInterval.ts";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, MouseEvent as RMouseEvent, DragEvent as RDragEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Section } from "../../ui/Section.tsx";
@@ -165,6 +165,12 @@ function groupMemos(memos: Memo[], cats: MemoCategory[]): RepoBlock[] {
   return repos.filter((rb) => rb.groups.length > 0);
 }
 
+// One image of the composer's unsent draft. `owner` is the tenant it was uploaded to. `absent`
+// lists the tenants whose workspace answered that it has no such file, `told` those whose notice
+// about it was dismissed. `sent` is one a memo already took with it, kept only for that notice:
+// it is out of the draft, so nothing holds it or keeps it from a sweep.
+type ImageDraft = { owner: string; image: MemoAttachment; absent: string[]; told: string[]; sent?: boolean };
+
 export const MemoQueueSection = memo(function MemoQueueSection() {
   const workspaceRunning = useWorkspaceStore((s) => s.state) === "running";
   const tenant = useTenantStore((s) => s.tenant);
@@ -265,17 +271,39 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // Each file exists only in the workspace of the tenant it was uploaded to, and this section
   // stays mounted across a tenant switch: the composer shows and sends `newImages`, the ones of
   // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
-  const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
-  const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
+  const [drafts, setDrafts] = useState<ImageDraft[]>([]);
+  const draftImages = useMemo(() => drafts.filter((d) => !d.sent).map((d) => d.image), [drafts]);
   // An owner of "" was uploaded without naming a tenant, so which workspace took it is unknown (a
-  // membership can be added before the list is read again): it is never hidden.
-  const newImages = useMemo(() => drafts.filter((d) => !d.owner || d.owner === tenant).map((d) => d.image), [drafts, tenant]);
+  // membership can be added before the list is read again): it is hidden only where a workspace
+  // answered that it has no such file.
+  const newImages = useMemo(
+    () => drafts.filter((d) => (!d.owner || d.owner === tenant) && !d.absent.includes(tenant ?? "")).map((d) => d.image),
+    [drafts, tenant],
+  );
+  // The ones the composer of this tenant has still to say it lost (composerHold.ts).
+  const lostImages = useMemo(() => {
+    const at = tenant ?? "";
+    return drafts
+      .filter((d) => (!d.owner || d.owner === tenant) && d.absent.includes(at) && !d.told.includes(at))
+      .map((d) => d.image);
+  }, [drafts, tenant]);
+  const noteMissing = useCallback((names: string[], at: string) => {
+    setDrafts((cur) => {
+      const gone = (d: ImageDraft) => names.includes(d.image.name) && !d.absent.includes(at);
+      return cur.some(gone) ? cur.map((d) => (gone(d) ? { ...d, absent: [...d.absent, at] } : d)) : cur;
+    });
+  }, []);
+  // A tenant's own image goes for good; one of unknown owner may still be in another workspace.
+  const dismissLost = (images: MemoAttachment[], at: string) =>
+    setDrafts((cur) =>
+      cur.flatMap((d) => (!images.includes(d.image) ? [d] : d.owner ? [] : [{ ...d, told: [...d.told, at] }])),
+    );
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
   const draftImagesRef = useRef(draftImages);
   draftImagesRef.current = draftImages;
-  const adoptHold = useComposerHold(draftImages, newText, tenant ?? "", workspaceRunning);
+  const adoptHold = useComposerHold(draftImages, newText, tenant ?? "", workspaceRunning, noteMissing);
   // Uploads running, per tenant: one tenant's upload must not show in another's composer.
   // A Map, because a tenant slug may be a name every object already has ("constructor").
   const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -660,7 +688,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         const res = await memoPasteImage(f, { hold: true, tenant: owner });
         if (res.status === 201 && res.path && res.name) {
           if (!adoptHold(res.name, owner)) return; // the composer is gone
-          setDrafts((cur) => [...cur, { owner, image: { path: res.path!, name: res.name! } }]);
+          setDrafts((cur) => [...cur, { owner, image: { path: res.path!, name: res.name! }, absent: [], told: [] }]);
         } else {
           toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));
         }
@@ -721,8 +749,17 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
-      // Only what was sent: an upload that finished meanwhile stays in the draft.
-      setDrafts((cur) => cur.filter((d) => !newImages.includes(d.image)));
+      // Only what was sent: an upload that finished meanwhile stays in the draft. A sent one found
+      // missing since the press is kept for its notice, the memo naming a file that is gone, and
+      // becomes this tenant's: one of unknown owner must not turn up in another tenant's draft.
+      const at = tenant ?? "";
+      setDrafts((cur) =>
+        cur.flatMap((d) =>
+          !newImages.includes(d.image) ? [d] : d.absent.includes(at) ? [{ ...d, owner: at, sent: true }] : [],
+        ),
+      );
+      // The notice on screen at the press has been seen; one raised since then stays.
+      dismissLost(lostImages, at);
       bumpMemos();
     } catch {
       toast(t("memo.add_failed"));
@@ -1201,6 +1238,21 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           }
         }}
       />
+      {lostImages.length > 0 && (
+        <div className="memo-add-lost" role="status">
+          <Icon name="warning" />
+          <span>{tr("memo.image_lost", { n: lostImages.length })}</span>
+          <Button
+            small
+            variant="ghost"
+            title={tr("common.close")}
+            aria-label={tr("common.close")}
+            onClick={() => dismissLost(lostImages, tenant ?? "")}
+          >
+            <Icon name="close" />
+          </Button>
+        </div>
+      )}
       {(newImages.length > 0 || imgBusy) && (
         <div className="memo-add-thumbs">
           {newImages.map((a) => (

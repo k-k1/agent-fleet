@@ -26,6 +26,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.image_remove": "Remove image",
   "memo.image_failed": "Failed to load the image",
   "memo.image_too_large": "The image is too large",
+  "memo.image_lost": "Attached images no longer in the workspace: {n}. Attach them again.",
   "memo.flush_images": "Attached images: {names}",
   "memo.flush_image_only": "(image)",
   "memo.empty": "No memos yet. Collect them via a file's right-click menu or the input above.",
