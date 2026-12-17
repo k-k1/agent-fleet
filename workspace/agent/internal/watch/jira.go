@@ -417,7 +417,7 @@ func (t *jiraTicket) fill(p *jiraTicket) {
 // jiraOutageHint is outageHint for an answer of the site host. Only a Jira Cloud site gets one: a
 // self-hosted Jira has no public status page, and a site under any other name may be one.
 func jiraOutageHint(host string, status int) string {
-	if !strings.HasSuffix(host, ".atlassian.net") {
+	if !strings.HasSuffix(strings.TrimSuffix(host, ":443"), ".atlassian.net") {
 		return ""
 	}
 	return outageHint("jira", status)

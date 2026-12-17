@@ -601,7 +601,8 @@ func (c *Cache) refresh(due []Key) {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
 				// own: holding the whole cache for one PR the provider cannot answer made every
 				// other key, a new link's first read among them, wait out the same minutes.
-				if e := c.entries[k]; e != nil {
+				// A read of the key sent later and answered already says this failure is over.
+				if e := c.entries[k]; e != nil && !started.Before(e.direct) {
 					e.retryAt, e.retryCause = retry, causes.of(k)
 				}
 				continue

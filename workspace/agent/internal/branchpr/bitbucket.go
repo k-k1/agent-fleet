@@ -752,6 +752,10 @@ func (b *bitbucket) get(ctx context.Context, auth, path string) ([]byte, time.Du
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		// Before the body, which an outage may cut short: the status is what the caller acts on.
+		return nil, 0, &StatusError{Provider: "bitbucket", Code: resp.StatusCode}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, 0, err

@@ -215,6 +215,8 @@ func TestPipelinesHintStatusWatchOnlyOn5xx(t *testing.T) {
 		checkHint(t, "next run resolve", "bitbucket", c.code, err, c.hint)
 		_, _, _, err = p.Poll(ctx, "bitbucket:w/r/pipelines/runs/57", nil, nil)
 		checkHint(t, "run poll", "bitbucket", c.code, err, c.hint)
+		_, _, _, err = p.Poll(ctx, plPipSubject("w/r", "", "main", 31, 0), nil, nil)
+		checkHint(t, "next run poll", "bitbucket", c.code, err, c.hint)
 		_, _, _, err = p.Poll(ctx, "bitbucket:w/r/pipelines/runs/55", nil, nil)
 		checkHint(t, "steps of a failed run", "bitbucket", c.code, err, c.hint)
 	}
@@ -242,7 +244,7 @@ func TestBitbucketHintsStatusWatchOnlyOn5xx(t *testing.T) {
 func TestJiraHintsStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
 	ctx := context.Background()
 	for host, cloud := range map[string]bool{
-		"acme.atlassian.net": true, "jira.example.com": false, "jira.example.com:8443": false,
+		"acme.atlassian.net": true, "acme.atlassian.net:443": true, "jira.example.com": false, "jira.example.com:8443": false,
 		"acme.atlassian.net.example.com": false, "acme.atlassian.net:8443": false, "notatlassian.net": false,
 	} {
 		for _, c := range outageCases {
