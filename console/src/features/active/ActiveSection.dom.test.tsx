@@ -831,7 +831,7 @@ describe("ActiveSection", () => {
         expect(cards()).toEqual(["run-a", "run-b"]);
         await publish("a", "b");
         expect(cards()).toEqual(["run-a", "run-b"]);
-        expect(opened()).toEqual(["u:autorun", "u:autorun:a", "u:autorun:b"]);
+        expect(opened()).toEqual(["u:autorun", "a:autorun:a", "a:autorun:b"]);
       });
 
       it("leaves a heading the member folded folded, and opens the one never touched", async () => {
@@ -926,7 +926,7 @@ describe("ActiveSection", () => {
         expect(opened()).toEqual(["u:autorun"]);
         await render(runs.slice(0, 1));
         expect(cards()).toEqual(["run-a"]);
-        expect(opened()).toEqual(["u:autorun", "u:autorun:a"]);
+        expect(opened()).toEqual(["u:autorun", "a:autorun:a"]);
       });
 
       it("honors a fold another tab of this browser stored since the list was read", async () => {
@@ -937,7 +937,7 @@ describe("ActiveSection", () => {
         await publish("a", "b");
         expect(expanded("u:autorun:a")).toBe("false");
         expect(expanded("u:autorun:b")).toBe("true");
-        expect(opened()).toEqual(["u:autorun", "f:autorun:a", "u:autorun:b"]);
+        expect(opened()).toEqual(["u:autorun", "f:autorun:a", "a:autorun:b"]);
       });
 
       it("keeps another tab's fold when a different heading is pressed here", async () => {
@@ -984,7 +984,7 @@ describe("ActiveSection", () => {
         } finally {
           full.mockRestore();
         }
-        expect(opened()).toContain("u:autorun:a");
+        expect(opened()).toContain("a:autorun:a");
         await publish();
         await publish("a");
         expect(expanded("u:autorun:a")).toBe("false");
@@ -1003,6 +1003,21 @@ describe("ActiveSection", () => {
         await render(runs);
         expect(expanded("u:autorun:b")).toBe("true");
         expect(opened()).toHaveLength(202);
+      });
+
+      it("takes none of the member's room for a heading a move opened", async () => {
+        const gone = Array.from({ length: 197 }, (_, i) => "u:autorun:gone" + i);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun:b", ...gone, "u:autorun"]));
+        const tick = sess("tick", { origin: "schedule", scheduleId: "sc1" });
+        await publish("b");
+        await render([runs[0], tick]);
+        await publish("a", "b");
+        expect(expanded("u:autorun:a")).toBe("true");
+        // The 200th choice of the member's own: nothing has to make way for it.
+        await press("u:schedule");
+        await render([...runs.slice(0, 2), tick]);
+        expect(expanded("u:autorun:b")).toBe("true");
+        expect(opened()).toContain("u:autorun:b");
       });
 
       it("caps folded and opened entries apart", async () => {
