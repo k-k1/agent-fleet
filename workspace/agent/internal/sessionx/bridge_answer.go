@@ -15,9 +15,10 @@ package sessionx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -236,16 +237,14 @@ func buildInteractionAnswers(picks map[int]int, n int) []agents.InteractionAnswe
 	return out
 }
 
-// planButtonToken names the pending plan in a chat button's id: the payload file's mtime, which
-// only a new ExitPlanMode moves (as permissionToken). Not planPresentation, whose plan file path a
-// background subagent's own plan file can change while this plan still waits; its button would
-// then be refused.
-func planButtonToken(sid string) string {
-	at, ok := status.PendingPlanAt(sid)
-	if !ok {
+// planButtonToken is the short form of a status.PendingPlanID that a chat button's id carries
+// (Discord caps a custom_id at 100 characters), "" for none.
+func planButtonToken(id string) string {
+	if id == "" {
 		return ""
 	}
-	return strconv.FormatInt(at.UnixNano(), 36)
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 // answerClaudePlan drives claude's plan approval dialog for one button click. The click decides
@@ -256,25 +255,25 @@ func planButtonToken(sid string) string {
 // presentation gets one decision whichever side takes it first.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
+	// Resolved before the checks, so that nothing slow stands between them and the keys.
+	pane, paneErr := claudePane(meta.Name)
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
-	current := planPresentation(sid)
-	done, _ := planDecided.Load(meta.Name)
-	if st.State != "plan" || current == "" || done == current {
+	id := status.PendingPlanID(sid)
+	if st.State != "plan" || id == "" || planAnswered(meta.Name, id, st.State) {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
-	if pi.Token != planButtonToken(sid) {
+	if pi.Token != planButtonToken(id) {
 		return Fb(en, "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください",
 			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
-	pane, err := claudePane(meta.Name)
-	if err != nil {
-		return "", err
+	if paneErr != nil {
+		return "", paneErr
 	}
 	if err := sendNamedKeys(pane, planKeys(pi.Choice)); err != nil {
 		return "", err
 	}
-	planDecided.Store(meta.Name, current)
+	planDecided.Store(meta.Name, planDecision{ID: id, BeforePrompt: true})
 	markSessionWorking(meta.Name)
 	return decisionFeedback(pi.Choice, en), nil
 }

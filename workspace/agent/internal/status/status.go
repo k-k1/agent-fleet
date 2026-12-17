@@ -117,6 +117,8 @@ var (
 	exitFiles        = fstore.JSON[ExitInfo](paths.AgentStateDir, "session-exit", ".json")
 	pendingQuestions = fstore.Raw(paths.AgentStateDir, "pending-question", ".json")
 	pendingPlans     = fstore.Strings(paths.AgentStateDir, "pending-plan", ".md")
+	// pendingPlanCalls is the tool_use id of the ExitPlanMode call the pending plan came from.
+	pendingPlanCalls = fstore.Strings(paths.AgentStateDir, "pending-plan", ".call")
 	planFiles        = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms     = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
 	lastTools        = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
@@ -923,9 +925,35 @@ func RemovePendingText(sid string)              { pendingTexts.Remove(sid) }
 
 // A pending ExitPlanMode plan (the tool_input.plan markdown), kept only while the
 // session waits for plan approval so the Console can show it / open it in a pane.
-func WritePendingPlan(sid, plan string)         { _ = pendingPlans.Write(sid, plan) }
+func WritePendingPlan(sid, plan string)         { WritePendingPlanCall(sid, plan, "") }
 func ReadPendingPlan(sid string) (string, bool) { return pendingPlans.Read(sid) }
-func RemovePendingPlan(sid string)              { pendingPlans.Remove(sid) }
+func RemovePendingPlan(sid string) {
+	pendingPlans.Remove(sid)
+	pendingPlanCalls.Remove(sid)
+}
+
+// WritePendingPlanCall is WritePendingPlan plus the tool_use id of the ExitPlanMode call. The id
+// goes first, and one that cannot be stored drops the previous one: a new plan must never be
+// read under an older call's id.
+func WritePendingPlanCall(sid, plan, toolUseID string) {
+	if toolUseID == "" || pendingPlanCalls.Write(sid, toolUseID) != nil {
+		pendingPlanCalls.Remove(sid)
+	}
+	_ = pendingPlans.Write(sid, plan)
+}
+
+// PendingPlanID names the presentation of the pending plan, "" when none is pending: its call's
+// tool_use id, which a hook run twice for one call repeats, else the moment it was captured.
+func PendingPlanID(sid string) string {
+	at, ok := pendingPlans.ModTime(sid)
+	if !ok {
+		return ""
+	}
+	if id, ok := pendingPlanCalls.Read(sid); ok && id != "" {
+		return "call:" + id
+	}
+	return "at:" + strconv.FormatInt(at.UnixNano(), 36)
+}
 
 // PendingPayloadPresent reports whether a pending question, plan or permission file may exist for
 // sid: only a file the file system says does not exist counts as absent. A caller about to delete

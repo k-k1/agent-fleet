@@ -205,12 +205,29 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 
 var planRespondMu sync.Map // session name -> *sync.Mutex
 
-// planDecided remembers, per session, the presentation (planPresentation) that has been given
-// its one decision. Set under planRespondLock once the keys went out; every later decision for
+// planDecided remembers, per session, the presentation (status.PendingPlanID) that has been given
+// its one decision. Not planPresentation: the plan file path in it moves when a background
+// subagent writes a plan file of its own, and the answered plan would take a second decision. Set under planRespondLock once the keys went out; every later decision for
 // the same presentation is refused, because the hook that retires the card runs later and until
 // then a second Enter or Escape would land on the composer or interrupt the work an approval
 // just started.
-var planDecided sync.Map // session name -> presentation token
+var planDecided sync.Map // session name -> planDecision
+
+type planDecision struct {
+	ID string // status.PendingPlanID
+	// BeforePrompt marks a chat button's decision, which is only ever sent before the dialog's own
+	// permission prompt was recorded. Claude may not have drawn the dialog yet, and the keys then
+	// went into nothing; the buttons are gone from the chat, so the Console must stay able to answer.
+	BeforePrompt bool
+}
+
+// planAnswered reports whether the presentation already took its one decision. A BeforePrompt one
+// stops counting when the prompt arrives after it: the dialog is still waiting.
+func planAnswered(name, id, state string) bool {
+	v, _ := planDecided.Load(name)
+	d, ok := v.(planDecision)
+	return ok && d.ID == id && !(d.BeforePrompt && state == "permission")
+}
 
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that
 // the handler re-checks under planRespondLock. Unexported, so no request can set it.
@@ -311,8 +328,8 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "no pending plan approval (already handled?)")
 		return
 	}
-	token := planPresentation(sid)
-	if done, ok := planDecided.Load(name); ok && token != "" && done == token {
+	planID := status.PendingPlanID(sid)
+	if planID != "" && planAnswered(name, planID, st.State) {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "this plan presentation was already answered")
 		return
 	}
@@ -340,7 +357,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
 		}
-		planDecided.Store(name, token)
+		planDecided.Store(name, planDecision{ID: planID})
 		markSessionWorking(name)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "decision": "approve"})
 		return
@@ -352,7 +369,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}
-	planDecided.Store(name, token)
+	planDecided.Store(name, planDecision{ID: planID})
 	resp := map[string]any{"responded": name, "decision": "reject"}
 	if req.Feedback != "" {
 		delivered := false

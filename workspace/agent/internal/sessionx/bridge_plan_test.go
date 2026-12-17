@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -12,10 +14,10 @@ import (
 )
 
 // raisePlan runs the ExitPlanMode hook and returns the token the queued chat notification gave
-// its buttons.
-func raisePlan(t *testing.T, sid, plan string) string {
+// its buttons. call is the tool_use id, "" for a hook that carries none.
+func raisePlan(t *testing.T, sid, plan, call string) string {
 	t.Helper()
-	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_input":{"plan":"`+plan+`"}}`)
+	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"`+call+`","tool_input":{"plan":"`+plan+`"}}`)
 	files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "bridge-queue", "*.json"))
 	if len(files) != 1 {
 		t.Fatalf("%d queued notifications, want 1", len(files))
@@ -52,75 +54,152 @@ func TestPlanButtonDecidesOnlyItsOwnPlan(t *testing.T) {
 	const gone = "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください"
 	for _, choice := range []string{"approve", "reject"} {
 		for _, next := range []string{"# Plan B", "# Plan A"} {
-			t.Run(choice+" "+next, func(t *testing.T) {
-				m, sid := planFileEnv(t, "")
-				keys := fakeTmuxLogging(t)
-				id := "af|pl|" + choice + "|" + m.Name
+			for _, calls := range [][2]string{{"toolu_1", "toolu_2"}, {"", ""}} {
+				t.Run(choice+" "+next+" "+calls[0], func(t *testing.T) {
+					m, sid := planFileEnv(t, "")
+					keys := fakeTmuxLogging(t)
+					id := "af|pl|" + choice + "|" + m.Name
 
-				old := raisePlan(t, sid, "# Plan A")
-				// Handled in the Console, then the turn went on.
-				feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode"}`)
-				current := raisePlan(t, sid, next)
+					old := raisePlan(t, sid, "# Plan A", calls[0])
+					capturedAt, _ := status.PendingPlanAt(sid)
+					// Handled in the Console, then the turn went on.
+					feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode"}`)
+					if calls[0] == "" {
+						time.Sleep(20 * time.Millisecond) // only the capture time tells them apart
+					}
+					current := raisePlan(t, sid, next, calls[1])
+					if calls[1] != "" { // the call id alone tells them apart
+						if err := os.Chtimes(filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md"), capturedAt, capturedAt); err != nil {
+							t.Fatal(err)
+						}
+					}
 
-				for _, stale := range []string{id + "|" + old, id} {
-					if out := clickPlan(t, stale); out != gone || keys() != 0 {
-						t.Fatalf("stale button %q: %q, %d keys sent", stale, out, keys())
+					for _, stale := range []string{id + "|" + old, id} {
+						if out := clickPlan(t, stale); out != gone || keys() != 0 {
+							t.Fatalf("stale button %q: %q, %d keys sent", stale, out, keys())
+						}
+						if st, _ := status.Read(sid); st.State != "plan" {
+							t.Fatalf("stale button %q moved the state to %q", stale, st.State)
+						}
 					}
-					if st, _ := status.Read(sid); st.State != "plan" {
-						t.Fatalf("stale button %q moved the state to %q", stale, st.State)
+					if out := clickPlan(t, id+"|"+current); out != decisionFeedback(choice, false) || keys() == 0 {
+						t.Fatalf("the current plan's button: %q, %d keys sent", out, keys())
 					}
-				}
-				if out := clickPlan(t, id+"|"+current); out != decisionFeedback(choice, false) || keys() == 0 {
-					t.Fatalf("the current plan's button: %q, %d keys sent", out, keys())
-				}
-			})
+				})
+			}
 		}
 	}
 }
 
-// The plan file path may change under a waiting plan (a background subagent writing its own plan
-// file). The button posted for the plan still works.
-func TestPlanButtonSurvivesAPlanFileChange(t *testing.T) {
+// Neither button does anything once the pending plan is gone while the state still reads plan (a
+// closing hook caught between its two writes). An id without a token must not match "none pending".
+func TestPlanButtonWithNoPendingPlan(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys := fakeTmuxLogging(t)
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	status.RemovePendingPlan(sid)
+	for _, id := range []string{"af|pl|approve|" + m.Name, "af|pl|approve|" + m.Name + "|" + tok} {
+		if out := clickPlan(t, id); out != "この確認はもう完了しています" || keys() != 0 {
+			t.Errorf("%s: %q, %d keys sent", id, out, keys())
+		}
+	}
+}
+
+// What may change under a waiting plan leaves its button valid, and leaves it answered once
+// answered: the plan file path (a background subagent writing its own plan file) and a second run
+// of the same hook call.
+func TestPlanButtonSurvivesChangesUnderAWaitingPlan(t *testing.T) {
 	m, sid := planFileEnv(t, "")
 	keys := fakeTmuxLogging(t)
 	status.WritePlanFile(sid, "/p/plan.md")
-	tok := raisePlan(t, sid, "# Plan")
-	status.WritePlanFile(sid, "/p/plan-agent.md")
-	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != decisionFeedback("approve", false) || keys() == 0 {
-		t.Fatalf("%q, %d keys sent", out, keys())
+	disturb := func(path string) {
+		time.Sleep(20 * time.Millisecond) // the second run moves the capture time
+		feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"toolu_1","tool_input":{"plan":"# Plan"}}`)
+		status.WritePlanFile(sid, path)
+	}
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	disturb("/p/plan-agent.md")
+	if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 200 {
+		t.Fatalf("console decision: %d %s", code, body)
+	}
+	first := keys()
+	disturb("/p/plan-agent2.md")
+	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || keys() != first {
+		t.Fatalf("the answered plan took a second decision: %q, keys %d -> %d", out, first, keys())
+	}
+
+	m, sid = planFileEnv(t, "")
+	tok = raisePlan(t, sid, "# Plan", "toolu_1")
+	disturb("/p/plan-agent.md")
+	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != decisionFeedback("approve", false) || keys() == first {
+		t.Fatalf("the waiting plan's button: %q, %d keys sent", out, keys())
 	}
 }
 
-// The Console and the chat share one decision per presentation: the click that comes second,
-// before the hook retired the card, sends nothing.
+// A click typed before claude drew the dialog went into nothing. When the dialog's own permission
+// prompt arrives after it, the Console can still answer the plan.
+func TestPlanClickBeforeTheDialogLeavesTheConsoleAble(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys := fakeTmuxLogging(t)
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
+	first := keys()
+	if code, _ := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 409 || keys() != first {
+		t.Fatalf("a second decision with no sign of the dialog: %d, keys %d -> %d", code, first, keys())
+	}
+	feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+	if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || keys() == first {
+		t.Fatalf("the Console could not answer the open dialog: %d %s", code, body)
+	}
+}
+
+// The Console and the chat share one decision per presentation, also when the second one arrives
+// while the first is still typing its key.
 func TestPlanButtonAndConsoleDecideOnce(t *testing.T) {
 	const closed = "この確認はもう完了しています"
-	t.Run("console first", func(t *testing.T) {
-		m, sid := planFileEnv(t, "")
-		keys := fakeTmuxLogging(t)
-		tok := raisePlan(t, sid, "# Plan")
-		if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 200 {
-			t.Fatalf("console decision: %d %s", code, body)
-		}
-		first := keys()
-		if st, _ := status.Read(sid); st.State != "plan" {
-			t.Fatalf("state %q: the case needs the card not retired yet", st.State)
-		}
-		if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != closed || keys() != first {
-			t.Fatalf("second decision: %q, keys %d -> %d", out, first, keys())
-		}
-	})
-	t.Run("chat first", func(t *testing.T) {
-		m, sid := planFileEnv(t, "")
-		keys := fakeTmuxLogging(t)
-		tok := raisePlan(t, sid, "# Plan")
-		clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
-		first := keys()
-		if first == 0 {
-			t.Fatal("the click sent no key")
-		}
-		if code, _ := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 409 || keys() != first {
-			t.Fatalf("second decision: %d, keys %d -> %d", code, first, keys())
-		}
-	})
+	for _, first := range []string{"console", "chat"} {
+		t.Run(first+" first", func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			dir := t.TempDir()
+			log, gate := filepath.Join(dir, "keys.log"), filepath.Join(dir, "gate")
+			// send-keys logs its key, then blocks until the gate file exists.
+			script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n" +
+				"  send-keys) echo \"$@\" >> " + log + "; while [ ! -e " + gate + " ]; do sleep 0.01; done ;;\nesac\n"
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			keys := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "\n") }
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+
+			answers := map[string]func() bool{ // true = the decision was taken
+				"console": func() bool {
+					code, _ := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil)
+					return code == 200
+				},
+				"chat": func() bool {
+					pi, _ := bridge.ParseCustomID("af|pl|approve|" + m.Name + "|" + tok)
+					out, err := answerInteraction(pi)
+					return err == nil && out != closed
+				},
+			}
+			second := map[string]string{"console": "chat", "chat": "console"}[first]
+			one, two := make(chan bool, 1), make(chan bool, 1)
+			go func() { one <- answers[first]() }()
+			for i := 0; keys() == 0; i++ {
+				if i > 500 {
+					t.Fatal("the first decision never typed its key")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			go func() { two <- answers[second]() }()
+			time.Sleep(200 * time.Millisecond) // long enough for an unserialised second key
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := <-one, <-two; !a || b || keys() != 1 {
+				t.Fatalf("%s taken=%v, %s taken=%v, %d keys sent", first, a, second, b, keys())
+			}
+		})
+	}
 }
