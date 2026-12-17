@@ -140,3 +140,23 @@ func TestOwnDraftOnAScrolledComposer(t *testing.T) {
 		t.Errorf("OwnDraft = false for %q", draft)
 	}
 }
+
+// One press takes a line or an item; several lines typed as they are have no such key.
+func TestEraseKeys(t *testing.T) {
+	var a agentImpl
+	for _, c := range []struct {
+		name, text, draft string
+		want              bool
+	}{
+		{"one line", "reply with OK only", "reply with OK only", true},
+		{"one long line, wrapped", "alpha beta", "alpha\n  beta", true},
+		{"a paste item", strings.Repeat("row\n", 16), "[Paste #1 - 16\n  lines]", true},
+		{"a saved paste item", "a\nb", "[Saved pasted content to workspace (5.0 kB) id=1]", true},
+		{"several lines", "one\ntwo", "one\n  two", false},
+		{"several lines, carriage returns", "one\rtwo", "one\n  two", false},
+	} {
+		if got := a.EraseKeys(c.text, c.draft) != nil; got != c.want {
+			t.Errorf("%s: erasable = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

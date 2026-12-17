@@ -71,9 +71,10 @@ type SubmitGate interface {
 	OwnDraft(text, draft string) bool
 	// TurnRunning reports a turn in progress on screen: what was just submitted was taken.
 	TurnRunning(pane string) bool
-	// EraseKeys delete the composer's last line with the cursor at its end; a send repeats them
-	// to take its own held text back out.
-	EraseKeys() []string
+	// EraseKeys are the keys that delete, in one press with the cursor at its end, all of draft,
+	// this CLI's showing of text; nil when one press cannot. More than one press is never used:
+	// stopped in between, it would leave part of a prompt behind.
+	EraseKeys(text, draft string) []string
 	// SubmitRefusal is the wire code and message of a send refused for a missing sign-in.
 	SubmitRefusal() (code, message string)
 }

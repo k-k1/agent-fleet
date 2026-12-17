@@ -1116,6 +1116,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 		return nil
 	}
 	typed := shapedPrompt(name, text)
+	entered := time.Now()
 	result, held := watchSubmit(gate, name, pane, typed, look, mark)
 	if result == submitWent {
 		return nil
@@ -1123,7 +1124,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 	erased := false
 	if result == submitHeld || result == submitAbandoned {
 		var taken bool
-		if erased, taken = eraseComposer(gate, pane, typed, held); taken {
+		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
 		}
 	}

@@ -79,10 +79,16 @@ func (agentImpl) TurnRunning(pane string) bool {
 	return ok && bottom+1 < len(lines) && strings.Contains(lines[bottom+1], "ctrl+c interrupt")
 }
 
-// EraseKeys is agents.SubmitGate: ctrl+u empties the cursor's line (a pasted placeholder goes
-// with it) and Backspace joins it to the one above. ctrl+e must not be added: on an empty
-// composer it opens the environment dialog.
-func (agentImpl) EraseKeys() []string { return []string{"C-u", "BSpace"} }
+// EraseKeys is agents.SubmitGate. ctrl+u empties the cursor's line, wrapped rows and a pasted
+// item included (measured), so it takes a prompt of one line or one shown as an item. ctrl+e
+// must not be added: on an empty composer it opens the environment dialog.
+func (agentImpl) EraseKeys(text, draft string) []string {
+	shown := strings.Join(strings.Fields(draft), "")
+	if strings.ContainsAny(text, "\r\n") && !pasteItem.MatchString(shown) && !savedPasteItem.MatchString(shown) {
+		return nil
+	}
+	return []string{"C-u"}
+}
 
 // standingNotice reports one of copilot's " ! " rows that opens with one of prefixes and that no
 // turn or failed model load has followed: the row stays on screen after its prompt is erased, and

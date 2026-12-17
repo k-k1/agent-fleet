@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,7 +132,7 @@ func TestHeldSubmitIsErasedAndRefused(t *testing.T) {
 		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
 	}
 	got := p.keys()
-	if !strings.HasSuffix(got, keyErase+"\x7f") {
+	if !strings.HasSuffix(got, keyErase) || strings.Count(got, keyErase) != 1 {
 		t.Errorf("keys = %q, want the held text erased", got)
 	}
 }
@@ -848,26 +849,95 @@ func TestHeldSubmitDoesNotEnterOnAnOldScreen(t *testing.T) {
 	}
 }
 
-// A further Enter that is slow to go out leaves no room to erase within the time the next send
-// waits for the pane: no erase starts, and the text is reported as left.
-func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+// atDefaultTiming is newHeldPane with the timings a send really has.
+func atDefaultTiming(t *testing.T, name string, screen func(keys string) string) *heldPane {
+	t.Helper()
 	window, observe, every, settle, enter := submitCheckWindow, enterObserve, submitCheckEvery, submitSettle, heldEnterEvery
-	p := newHeldPane(t, "held-slow-enter", heldUntil(t, 0))
+	p := newHeldPane(t, name, screen)
 	submitCheckWindow, enterObserve, submitCheckEvery, submitSettle, heldEnterEvery = window, observe, every, settle, enter
-	press := pressKeys
-	pressKeys = func(pane string, d time.Duration, keys ...string) error {
-		time.Sleep(950 * time.Millisecond)
-		return press(pane, d, keys...)
+	return p
+}
+
+// A further Enter that is slow to go out leaves no room to erase within the time the next send
+// waits for the pane, with a stop asked for meanwhile as without: no erase starts, and the text
+// is reported as left.
+func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+	for name, stopped := range map[string]bool{"window": false, "stop": true} {
+		t.Run(name, func(t *testing.T) {
+			p := atDefaultTiming(t, "held-slow-enter-"+name, heldUntil(t, 0))
+			press := pressKeys
+			pressKeys = func(pane string, d time.Duration, keys ...string) error {
+				time.Sleep(950 * time.Millisecond)
+				if stopped {
+					noteStopAsked(p.name)
+				}
+				return press(pane, d, keys...)
+			}
+			start := time.Now()
+			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+				t.Errorf("err = %v, want the text reported as left", err)
+			}
+			if took := time.Since(start); took >= sendLockWait {
+				t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+			}
+			if got := p.keys(); strings.Contains(got, keyErase) {
+				t.Errorf("keys = %q: an erase started with no room for it", got)
+			}
+		})
 	}
-	start := time.Now()
-	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+}
+
+// A read that hangs during the erase does not keep the pane past what the next send waits.
+func TestHeldEraseWithAHungReadLetsTheNextSendIn(t *testing.T) {
+	p := atDefaultTiming(t, "held-hung-erase", nil)
+	answer := paneScreen(p, heldUntil(t, 0))
+	var hung atomic.Bool
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		// The first read after the erase key hangs until its deadline.
+		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyErase) && hung.CompareAndSwap(false, true) {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(10 * time.Second):
+			}
+		}
+		return answer(ctx, pane)
+	}
+	first := make(chan string, 1)
+	go func() { first <- p.input(heldPrompt).Body.String() }()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyEnter) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first send never pressed Enter")
+		}
+	}
+	if w := p.input("/help"); strings.Contains(w.Body.String(), "stop_in_progress") {
+		t.Errorf("the next send = %d %s", w.Code, w.Body.String())
+	}
+	if body := <-first; !strings.Contains(body, "prompt_left_in_box") || !hung.Load() {
+		t.Errorf("first send = %s (read hung: %v), want prompt_left_in_box", body, hung.Load())
+	}
+}
+
+// A prompt of several lines is not taken out line by line: stopped half way, what is left would
+// read as the whole instruction. It stays as typed and is reported as left.
+func TestHeldSubmitDoesNotEraseSeveralLines(t *testing.T) {
+	const prompt = "reply with OK only\nand never delete anything"
+	before, held := startupFrame(t, "erased-after-refusal"), heldAs(t, "reply with OK only\n  and never delete anything")
+	p := newHeldPane(t, "held-lines", func(keys string) string {
+		if strings.Contains(keys, keyEnter) {
+			return held
+		}
+		return before
+	})
+	submitCheckWindow = 300 * time.Millisecond
+	if err := typeLineAndSubmit(p.name, p.pane, prompt); !errors.Is(err, errSubmitLeft) {
 		t.Errorf("err = %v, want the text reported as left", err)
 	}
-	if took := time.Since(start); took >= sendLockWait {
-		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
-	}
-	if got := p.keys(); strings.Contains(got, keyErase) {
-		t.Errorf("keys = %q: an erase started with no room for it", got)
+	if got := p.keys(); strings.Contains(got, keyErase) || !strings.Contains(got, keyEnter+keyEnter) {
+		t.Errorf("keys = %q: want it entered again and nothing erased", got)
 	}
 }
 

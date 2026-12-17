@@ -34,8 +34,9 @@ var (
 	initialHeldBudget = time.Minute
 )
 
-// eraseBudget and eraseEvery bound eraseComposer, which runs under the terminal lock; one round
-// deletes one line.
+// eraseBudget and eraseEvery bound eraseComposer, which runs under the terminal lock: it ends
+// eraseBudget after the watch's window at the latest, short of the sendLockWait the next send
+// gives it.
 var (
 	eraseBudget = 600 * time.Millisecond
 	eraseEvery  = 50 * time.Millisecond
@@ -54,10 +55,8 @@ var (
 // paneLaunch reads which launch a pane belongs to. A test seam.
 var paneLaunch = tmuxx.PaneLaunchContext
 
-// eraseSlack is how far past its window the watch may run and still start an erase. A later one
-// would hold the terminal lock past sendLockWait with the submit delay ahead of it, and one cut
-// short would leave half a prompt in the composer: the text is reported as left instead.
-const eraseSlack = 100 * time.Millisecond
+// minErase is the least time an erase is started with: its key press and a look after it.
+const minErase = minKey + 100*time.Millisecond
 
 // minKey is the least a key press is given when its caller's budget is nearly over.
 const minKey = 200 * time.Millisecond
@@ -111,6 +110,23 @@ func gatePane(pane string) (string, bool) { return gatePaneWithin(pane, finalLoo
 // gatePaneWithin is gatePane given at most d, but never less than minLook.
 func gatePaneWithin(pane string, d time.Duration) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), min(finalLookTimeout, max(d, minLook)))
+	defer cancel()
+	s, err := captureBootPane(ctx, pane)
+	return s, err == nil && s != ""
+}
+
+// eraseBy is when an erase of the prompt entered at entered has to be over.
+func eraseBy(entered time.Time) time.Time {
+	by, latest := time.Now().Add(eraseBudget), entered.Add(submitCheckWindow+eraseBudget)
+	if latest.Before(by) {
+		return latest
+	}
+	return by
+}
+
+// gatePaneBy is gatePane ending at by, however little is left.
+func gatePaneBy(pane string, by time.Time) (string, bool) {
+	ctx, cancel := context.WithDeadline(context.Background(), by)
 	defer cancel()
 	s, err := captureBootPane(ctx, pane)
 	return s, err == nil && s != ""
@@ -189,8 +205,6 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 					if observed {
 						return submitAbandoned, held
 					}
-				case last && time.Since(start) > submitCheckWindow+eraseSlack:
-					return submitLeft, ""
 				case last:
 					return submitHeld, held
 				case asked.Sub(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
@@ -221,36 +235,31 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 }
 
 // eraseComposer deletes held, this send's text, and reports whether it is gone unsubmitted: an
-// empty composer under a refusal no turn has followed. Every key needs the composer to show held,
-// or what is left of text once lines are deleted from its end: a draft typed over it, a dialog or
-// an unreadable screen gets none. taken reports a turn running, so the prompt went after all.
-func eraseComposer(g agents.SubmitGate, pane, text, held string) (erased, taken bool) {
-	deadline := time.Now().Add(eraseBudget)
-	s, ok := gatePaneWithin(pane, eraseBudget)
+// empty composer under a refusal no turn has followed. It presses once, only when that one press
+// takes all of held and the composer still shows it, and only with time for it before by: a
+// draft typed over it, a dialog or an unreadable screen gets no key, and no part of a prompt is
+// ever left behind. taken reports a turn running, so the prompt went after all.
+func eraseComposer(g agents.SubmitGate, pane, text, held string, by time.Time) (erased, taken bool) {
+	keys := g.EraseKeys(text, held)
+	if keys == nil || time.Until(by) < minErase {
+		return false, false
+	}
+	s, ok := gatePaneBy(pane, by)
 	switch {
 	case !ok:
 		return false, false
 	case g.TurnRunning(s):
 		return false, true
 	}
-	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held {
+	if draft, _ := g.ComposerDraft(s); !g.SubmitHeld(s) || draft != held || time.Until(by) < minKey {
 		return false, false
 	}
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	remains := func(draft string) bool {
-		for k := len(lines); k > 0; k-- {
-			if g.OwnDraft(strings.Join(lines[:k], "\n"), draft) {
-				return true
-			}
-		}
-		return false
+	if pressKeys(pane, time.Until(by), keys...) != nil {
+		return false, false
 	}
-	for time.Now().Before(deadline) {
-		if pressKeys(pane, time.Until(deadline), g.EraseKeys()...) != nil {
-			return false, false
-		}
+	for time.Now().Before(by) {
 		time.Sleep(eraseEvery)
-		s, ok := gatePaneWithin(pane, time.Until(deadline))
+		s, ok := gatePaneBy(pane, by)
 		if !ok {
 			return false, false
 		}
@@ -263,7 +272,7 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string) (erased, taken 
 			return false, false
 		case draft == "":
 			return g.Refused(s), false
-		case !remains(draft):
+		case draft != held:
 			return false, false
 		}
 	}
