@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,4 +199,66 @@ func TestUpdateAndCleanupFolderNameWithAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+type bufSink struct{ strings.Builder }
+
+func (s *bufSink) Tail() string { return s.String() }
+
+// The automatic "cleanup, then retry once" for a locked copy must reach cleanup with the
+// terminated target, and must repeat the original command unchanged: a checkout destination
+// that gained an "@" would be another folder.
+func TestLockedCopyHealsWithFolderNameWithAt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	wc := filepath.Join(gitx.ReposRoot(), "docs@main")
+	if err := os.MkdirAll(filepath.Join(wc, ".svn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Records every update / checkout / cleanup; the first update or checkout finds a lock.
+	stub := func(t *testing.T) (calls func() []string) {
+		t.Helper()
+		bin := t.TempDir()
+		log, locked := filepath.Join(bin, "log"), filepath.Join(bin, "locked")
+		script := "#!/bin/sh\ncase \"$*\" in *info*|*status*) exit 0;; esac\n" +
+			"echo \"$*\" >>'" + log + "'\ncase \"$*\" in *cleanup*) exit 0;; esac\n" +
+			"[ -e '" + locked + "' ] && exit 0\n: >'" + locked + "'\n" +
+			"echo 'svn: E155004: working copy locked' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, "svn"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return func() []string {
+			b, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.Split(strings.TrimSpace(string(b)), "\n")
+		}
+	}
+	check := func(t *testing.T, got []string, op string) {
+		t.Helper()
+		want := []string{op, "--non-interactive cleanup " + wc + "@", op}
+		if !slices.Equal(got, want) {
+			t.Fatalf("svn calls = %q, want %q", got, want)
+		}
+	}
+	t.Run("update", func(t *testing.T) {
+		calls := stub(t)
+		req := httptest.NewRequest(http.MethodPost, "/repos/x/svn-update", nil)
+		req.SetPathValue("name", "docs@main")
+		w := httptest.NewRecorder()
+		HandleUpdate(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("update: %d %s", w.Code, w.Body)
+		}
+		check(t, calls(), "--non-interactive --no-auth-cache update "+wc+"@")
+	})
+	t.Run("checkout job", func(t *testing.T) {
+		calls := stub(t)
+		var sink bufSink
+		if out, err := runSvnAuthedHealingSink(t.Context(), &sink, wc, nil, "checkout", "file:///srv", wc); err != nil {
+			t.Fatalf("checkout: %v: %s", err, out)
+		}
+		check(t, calls(), "--non-interactive --no-auth-cache checkout file:///srv "+wc)
+	})
 }
