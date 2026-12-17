@@ -384,8 +384,10 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /ws/pty", handlePTY)
 	// Workspace SSH preview (ADR 0152): one stream per SSH connection, wired to a private
 	// `sshd -i`. Answers 404 ssh_disabled unless AF_WS_SSH=1. Internal (Agent REST) only: the CP
-	// relays it from its own stream route, which is where the member is authorized.
+	// relays it from its own stream route, which is where the member is authorized, and signs
+	// each stream because AGENT_TOKEN alone does not tell it from a session.
 	mux.HandleFunc("GET /ws/ssh", sshx.Handle)
+	mux.HandleFunc("GET /ssh/identity", sshx.HandleIdentity)
 	// Browser pane plus attaching an externally owned Chromium. The table lives in exactly one
 	// place, browserx (internal/browserx/mux.go): a copy here would let an addition to one
 	// side leave the other side's test green. testdata/routes.golden watches that nothing

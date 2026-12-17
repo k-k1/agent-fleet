@@ -38,6 +38,8 @@ const (
 	// still being authorized; that is the Control Plane's lease.
 	pingEvery = 20 * time.Second
 	pongWait  = 60 * time.Second
+	// drainWait is how long output is still read after sshd has exited.
+	drainWait = 2 * time.Second
 
 	// defaultMaxStreams bounds concurrent SSH connections to one Workspace. The clients measured
 	// in ADR 0152 held at most two.
@@ -52,7 +54,7 @@ type Config struct {
 	// SSHD and SFTPServer are the OpenSSH server binaries; empty means the Debian locations.
 	SSHD       string
 	SFTPServer string
-	// StateDir holds the host key, the generated sshd_config and authorized_keys. It has to be
+	// StateDir holds the host key, the generated sshd_config and the per-connection key files. It has to be
 	// on storage that survives a Workspace restart: a host key that changes on restart makes
 	// every client refuse the host.
 	StateDir string
@@ -87,6 +89,9 @@ type Server struct {
 	mu      sync.Mutex
 	streams map[uint64]*stream
 	nextID  atomic.Uint64
+	nonces  nonceCache
+
+	pingEvery, pongWait time.Duration
 }
 
 // New returns a Server for cfg.
@@ -104,6 +109,9 @@ func New(cfg Config) *Server {
 		cfg:      cfg,
 		upgrader: websocket.Upgrader{ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10},
 		streams:  map[uint64]*stream{},
+
+		pingEvery: pingEvery,
+		pongWait:  pongWait,
 	}
 }
 
@@ -112,10 +120,47 @@ var (
 	defaultServer *Server
 )
 
-// Handle serves GET /ws/ssh with the environment's configuration.
-func Handle(w http.ResponseWriter, r *http.Request) {
+func fromEnv() *Server {
 	defaultOnce.Do(func() { defaultServer = New(ConfigFromEnv()) })
-	defaultServer.Handle(w, r)
+	return defaultServer
+}
+
+// Handle serves GET /ws/ssh with the environment's configuration.
+func Handle(w http.ResponseWriter, r *http.Request) { fromEnv().Handle(w, r) }
+
+// Prepare creates the host key and configuration when SSH is enabled, so they exist from the
+// Agent's start and not from the first connection.
+func Prepare() {
+	if s := fromEnv(); s.cfg.Enabled {
+		if err := s.setup(); err != nil {
+			log.Printf("sshx: setup: %v", err)
+		}
+	}
+}
+
+// HandleIdentity serves GET /ssh/identity with the environment's configuration.
+func HandleIdentity(w http.ResponseWriter, r *http.Request) { fromEnv().HandleIdentity(w, r) }
+
+// HandleIdentity tells the Control Plane which Agent process it is talking to and which host key
+// the Workspace presents. Neither is secret. It creates the host key when there is none yet, so
+// the Control Plane can record it before the first connection.
+func (s *Server) HandleIdentity(w http.ResponseWriter, _ *http.Request) {
+	if !s.cfg.Enabled {
+		httpx.WriteErr(w, http.StatusNotFound, "ssh_disabled", "Workspace SSH is not enabled on this Workspace")
+		return
+	}
+	pub, err := s.hostPublicKey()
+	if err != nil {
+		log.Printf("sshx: identity: %v", err)
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, identity{BootID: bootID, HostKey: pub})
+}
+
+type identity struct {
+	BootID  string `json:"bootId"`
+	HostKey string `json:"hostKey"`
 }
 
 type stream struct {
@@ -150,6 +195,16 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "ssh_disabled", "Workspace SSH is not enabled on this Workspace")
 		return
 	}
+	claims, status, err := s.admit(r, time.Now())
+	if err != nil {
+		log.Printf("sshx: refused a stream: %v", err)
+		code := "ssh_refused"
+		if status == http.StatusServiceUnavailable {
+			code = "ssh_unavailable"
+		}
+		httpx.WriteErr(w, status, code, err.Error())
+		return
+	}
 	if err := s.setup(); err != nil {
 		log.Printf("sshx: setup: %v", err)
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
@@ -159,7 +214,16 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	cmd := exec.Command(s.cfg.SSHD, "-i", "-f", s.configPath())
+	keyFile, removeKey, err := s.writeKeyFile(claims.Key)
+	if err != nil {
+		log.Printf("sshx: key file: %v", err)
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
+		return
+	}
+	defer removeKey()
+
+	// A command-line option wins over the file, which refuses every key on its own.
+	cmd := exec.Command(s.cfg.SSHD, "-i", "-f", s.configPath(), "-o", "AuthorizedKeysFile="+keyFile)
 	// The session's environment is sshd's own, built from scratch, so none of the Agent's
 	// (AGENT_TOKEN above all) reaches it; sshd itself needs only these.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LANG=" + os.Getenv("LANG")}
@@ -171,11 +235,15 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "ssh_unavailable", "stdin pipe")
 		return
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Not cmd.StdoutPipe: Wait closes that one as soon as sshd exits, dropping output not read yet.
+	stdout, childStdout, err := os.Pipe()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "ssh_unavailable", "stdout pipe")
 		return
 	}
+	defer stdout.Close()
+	defer childStdout.Close()
+	cmd.Stdout = childStdout
 	cmd.Stderr = &logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}
 
 	// Admission is counted before the upgrade so a refusal is a plain HTTP status.
@@ -199,12 +267,14 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return // the upgrader has answered
 	}
 	defer conn.Close()
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		log.Printf("sshx: start sshd: %v", err)
 		_ = conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "ssh unavailable"), time.Now().Add(time.Second))
 		return
 	}
+	_ = childStdout.Close() // sshd holds its own copy; ours would keep EOF away
 	killGroup := func() {
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -213,6 +283,8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	waited := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
+		// A process sshd left behind may hold the pipe open, so EOF is not waited for forever.
+		_ = stdout.SetReadDeadline(time.Now().Add(drainWait))
 		close(waited)
 	}()
 	defer func() {
@@ -228,6 +300,35 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return conn.WriteMessage(mt, data)
 	}
 
+	// Closing must not wait for the loops below: one may be blocked writing to sshd and another on
+	// the socket, and a read deadline fires in neither case.
+	var lastSeen atomic.Int64
+	seen := func() { lastSeen.Store(int64(time.Since(started))) }
+	seen()
+	go func() {
+		check := time.NewTicker(s.pongWait / 6)
+		defer check.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+			case <-check.C:
+				if time.Since(started)-time.Duration(lastSeen.Load()) < s.pongWait {
+					continue
+				}
+				log.Printf("sshx: stream %d: no response from the peer", id)
+				cancel()
+			}
+			// Once sshd is reaped its process group id may be somebody else's.
+			select {
+			case <-waited:
+			default:
+				killGroup()
+			}
+			_ = conn.Close()
+			return
+		}
+	}()
+
 	// sshd -> WebSocket. End of output means sshd is done with this connection.
 	outDone := make(chan struct{})
 	go func() {
@@ -242,8 +343,8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err != nil {
-				// ErrClosed is the pipe being closed by Wait after the stream was cancelled.
-				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+				// ErrClosed is the pipe closed as the handler returns.
+				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) {
 					log.Printf("sshx: read sshd: %v", err)
 				}
 				_ = write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "ssh closed"))
@@ -255,8 +356,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 
 	// WebSocket -> sshd.
 	conn.SetReadLimit(1 << 20)
-	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(pongWait)) })
+	conn.SetPongHandler(func(string) error { seen(); return nil })
 	go func() {
 		defer cancel()
 		for {
@@ -264,7 +364,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+			seen()
 			if mt != websocket.BinaryMessage {
 				continue
 			}
@@ -274,7 +374,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	tick := time.NewTicker(pingEvery)
+	tick := time.NewTicker(s.pingEvery)
 	defer tick.Stop()
 	for {
 		select {

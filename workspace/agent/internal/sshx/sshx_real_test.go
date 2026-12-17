@@ -70,10 +70,13 @@ func newRealRig(t *testing.T) *realRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.cfg.StateDir, keysName), pub, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ts := httptest.NewServer(http.HandlerFunc(s.Handle))
+	cp := newTestCP(t)
+	cp.device = strings.Join(strings.Fields(string(pub))[:2], " ")
+	// The front signs each connection for the registered key, as the relay will.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		req.Header.Set(StreamHeader, cp.header().Get(StreamHeader))
+		s.Handle(w, req)
+	}))
 	t.Cleanup(ts.Close)
 	return &realRig{helper: helper, ts: ts, srv: s, dir: dir, key: key, knownFile: filepath.Join(dir, "known_hosts")}
 }

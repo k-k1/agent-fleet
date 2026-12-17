@@ -26,7 +26,7 @@ func fakeSSHD(t *testing.T, body string) string {
 	return path
 }
 
-func newServer(t *testing.T, cfg Config) (*Server, *httptest.Server) {
+func newServer(t *testing.T, cfg Config) (*Server, *httptest.Server, *testCP) {
 	t.Helper()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen is not installed")
@@ -34,15 +34,16 @@ func newServer(t *testing.T, cfg Config) (*Server, *httptest.Server) {
 	if cfg.StateDir == "" {
 		cfg.StateDir = filepath.Join(t.TempDir(), "ssh")
 	}
+	cp := newTestCP(t)
 	s := New(cfg)
 	ts := httptest.NewServer(http.HandlerFunc(s.Handle))
 	t.Cleanup(ts.Close)
-	return s, ts
+	return s, ts, cp
 }
 
-func dial(t *testing.T, ts *httptest.Server) (*websocket.Conn, *http.Response, error) {
+func dial(t *testing.T, ts *httptest.Server, cp *testCP) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
-	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), cp.header())
 	if conn != nil {
 		t.Cleanup(func() { _ = conn.Close() })
 	}
@@ -61,16 +62,16 @@ func eventually(t *testing.T, what string, ok func() bool) {
 }
 
 func TestDisabledAnswersNotFound(t *testing.T) {
-	_, ts := newServer(t, Config{Enabled: false, SSHD: fakeSSHD(t, "exec cat")})
-	_, resp, err := dial(t, ts)
+	_, ts, cp := newServer(t, Config{Enabled: false, SSHD: fakeSSHD(t, "exec cat")})
+	_, resp, err := dial(t, ts, cp)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("want a 404 refusal, got err=%v resp=%v", err, resp)
 	}
 }
 
 func TestBytesFlowBothWays(t *testing.T) {
-	_, ts := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
-	conn, _, err := dial(t, ts)
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	conn, _, err := dial(t, ts, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +87,8 @@ func TestBytesFlowBothWays(t *testing.T) {
 
 func TestClientCloseKillsSSHD(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	s, ts := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo $$ > "+pidFile+"\nexec sleep 300")})
-	conn, _, err := dial(t, ts)
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo $$ > "+pidFile+"\nexec sleep 300")})
+	conn, _, err := dial(t, ts, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +107,8 @@ func TestClientCloseKillsSSHD(t *testing.T) {
 }
 
 func TestSSHDExitClosesTheStream(t *testing.T) {
-	_, ts := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo bye")})
-	conn, _, err := dial(t, ts)
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo bye")})
+	conn, _, err := dial(t, ts, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +134,8 @@ func TestSSHDExitClosesTheStream(t *testing.T) {
 func TestSSHDDoesNotInheritTheAgentEnvironment(t *testing.T) {
 	t.Setenv("AGENT_TOKEN", "do-not-leak")
 	t.Setenv("AF_SECRET_PROBE", "do-not-leak")
-	_, ts := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "env")})
-	conn, _, err := dial(t, ts)
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "env")})
+	conn, _, err := dial(t, ts, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,21 +164,21 @@ func TestSSHDDoesNotInheritTheAgentEnvironment(t *testing.T) {
 }
 
 func TestTooManyStreamsAreRefused(t *testing.T) {
-	_, ts := newServer(t, Config{Enabled: true, MaxStreams: 1, SSHD: fakeSSHD(t, "exec cat")})
-	if _, _, err := dial(t, ts); err != nil {
+	_, ts, cp := newServer(t, Config{Enabled: true, MaxStreams: 1, SSHD: fakeSSHD(t, "exec cat")})
+	if _, _, err := dial(t, ts, cp); err != nil {
 		t.Fatal(err)
 	}
-	_, resp, err := dial(t, ts)
+	_, resp, err := dial(t, ts, cp)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("want a 503 refusal, got err=%v resp=%v", err, resp)
 	}
 }
 
 func TestCloseAllEndsEveryStream(t *testing.T) {
-	s, ts := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec sleep 300")})
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec sleep 300")})
 	var conns []*websocket.Conn
 	for i := 0; i < 2; i++ {
-		c, _, err := dial(t, ts)
+		c, _, err := dial(t, ts, cp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,8 +197,8 @@ func TestCloseAllEndsEveryStream(t *testing.T) {
 
 func TestHostKeyIsKeptAndConfigIsRewritten(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ssh")
-	_, ts := newServer(t, Config{Enabled: true, StateDir: dir, SSHD: fakeSSHD(t, "exec cat")})
-	if _, _, err := dial(t, ts); err != nil {
+	_, ts, cp := newServer(t, Config{Enabled: true, StateDir: dir, SSHD: fakeSSHD(t, "exec cat")})
+	if _, _, err := dial(t, ts, cp); err != nil {
 		t.Fatal(err)
 	}
 	key, err := os.ReadFile(filepath.Join(dir, hostKeyName))
@@ -205,6 +206,11 @@ func TestHostKeyIsKeptAndConfigIsRewritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, configName), []byte("tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A key file a killed process left behind.
+	stale := filepath.Join(dir, connDirName, "key-stale")
+	if err := os.WriteFile(stale, []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A new Server on the same directory is a restarted Agent.
@@ -220,10 +226,13 @@ func TestHostKeyIsKeptAndConfigIsRewritten(t *testing.T) {
 	if strings.Contains(string(conf), "tampered") {
 		t.Fatal("sshd_config was not rewritten")
 	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("a stale key file survived: %v", err)
+	}
 	for _, perm := range []struct {
 		path string
 		want os.FileMode
-	}{{dir, 0o700}, {filepath.Join(dir, hostKeyName), 0o600}, {filepath.Join(dir, keysName), 0o600}} {
+	}{{dir, 0o700}, {filepath.Join(dir, hostKeyName), 0o600}, {filepath.Join(dir, connDirName), 0o700}} {
 		info, err := os.Stat(perm.path)
 		if err != nil || info.Mode().Perm() != perm.want {
 			t.Fatalf("%s: mode %v, %v; want %v", perm.path, info.Mode().Perm(), err, perm.want)
@@ -245,7 +254,7 @@ func TestConfigTextIsTheMeasuredMinimum(t *testing.T) {
 		"AllowTcpForwarding no", "AllowStreamLocalForwarding no",
 		"AllowAgentForwarding no", "X11Forwarding no", "PermitTunnel no", "GatewayPorts no",
 		"PermitUserEnvironment no", "HostKey /state/" + hostKeyName,
-		"AuthorizedKeysFile /state/" + keysName, "Subsystem sftp /usr/lib/openssh/sftp-server",
+		"AuthorizedKeysFile none", "Subsystem sftp /usr/lib/openssh/sftp-server",
 	} {
 		if !set[want] {
 			t.Errorf("sshd_config lacks %q", want)

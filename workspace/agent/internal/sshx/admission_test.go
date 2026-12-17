@@ -1,0 +1,180 @@
+package sshx
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func refused(t *testing.T, ts *httptest.Server, h http.Header, want int) {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), h)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("the stream was admitted")
+	}
+	if resp == nil || resp.StatusCode != want {
+		t.Fatalf("want %d, got err=%v resp=%v", want, err, resp)
+	}
+}
+
+func TestAdmissionRefuses(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	with := func(change func(*streamClaims)) http.Header {
+		cl := cp.claims()
+		change(&cl)
+		h := http.Header{}
+		h.Set(StreamHeader, cp.sign(streamSignPrefix, cl))
+		return h
+	}
+	// The unchanged claims are admitted, so each refusal below is due to its one change.
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), with(func(*streamClaims) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	eventually(t, "the stream to close", func() bool { return s.Active() == 0 })
+
+	for name, change := range map[string]func(*streamClaims){
+		"another path":        func(c *streamClaims) { c.Path = "/ws/pty" },
+		"another method":      func(c *streamClaims) { c.Method = http.MethodPost },
+		"another workspace":   func(c *streamClaims) { c.Workspace = "ws-2" },
+		"another member":      func(c *streamClaims) { c.Membership = "mb-2" },
+		"earlier incarnation": func(c *streamClaims) { c.Incarnation = "inc-0" },
+		"earlier boot":        func(c *streamClaims) { c.BootID = "0000" },
+		"no device":           func(c *streamClaims) { c.Device = "" },
+		"no stream":           func(c *streamClaims) { c.Stream = "" },
+		"short nonce":         func(c *streamClaims) { c.Nonce = "abc" },
+		"expired":             func(c *streamClaims) { c.Expires = time.Now().Unix() - 1 },
+		"valid too long":      func(c *streamClaims) { c.Expires = time.Now().Add(time.Hour).Unix() },
+		"key with options":    func(c *streamClaims) { c.Key = `command="true" ` + c.Key },
+		"two keys":            func(c *streamClaims) { c.Key += "\n" + testDeviceKey() },
+		"not ed25519":         func(c *streamClaims) { c.Key = "ssh-rsa AAAAB3NzaC1yc2E=" },
+	} {
+		t.Run(name, func(t *testing.T) { refused(t, ts, with(change), http.StatusForbidden) })
+	}
+	t.Run("no signature", func(t *testing.T) { refused(t, ts, nil, http.StatusForbidden) })
+	t.Run("a member mark's prefix", func(t *testing.T) {
+		h := http.Header{}
+		h.Set(StreamHeader, cp.sign("af-member-origin/v1\n", cp.claims()))
+		refused(t, ts, h, http.StatusForbidden)
+	})
+	t.Run("another signer", func(t *testing.T) {
+		h := cp.header()
+		parts := strings.Split(h.Get(StreamHeader), ".")
+		other := newTestCP(t).sign(streamSignPrefix, cp.claims())
+		h.Set(StreamHeader, parts[0]+"."+parts[1]+"."+strings.Split(other, ".")[2])
+		refused(t, ts, h, http.StatusForbidden)
+	})
+}
+
+func TestAStreamSignatureWorksOnce(t *testing.T) {
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	h := cp.header()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	refused(t, ts, h, http.StatusForbidden)
+}
+
+func TestWithoutAnIncarnationNothingIsAdmitted(t *testing.T) {
+	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	t.Setenv(EnvIncarnation, "")
+	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+}
+
+func TestEachConnectionAcceptsOnlyItsOwnKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	// $5 is the AuthorizedKeysFile option; print the file it names.
+	s, ts, cp := newServer(t, Config{Enabled: true, StateDir: dir, SSHD: fakeSSHD(t, `cat "${5#AuthorizedKeysFile=}"; exec cat`)})
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, got, err := conn.ReadMessage()
+	if err != nil || string(got) != cp.device+"\n" {
+		t.Fatalf("key file = %q, %v; want the one signed key", got, err)
+	}
+	_ = conn.Close()
+	eventually(t, "the key file to be removed", func() bool {
+		left, _ := os.ReadDir(filepath.Join(dir, connDirName))
+		return s.Active() == 0 && len(left) == 0
+	})
+}
+
+// A peer that stops answering is cut off even while the relay is stuck writing to sshd, where no
+// read deadline fires.
+func TestSilentPeerIsCutOffWhileSSHDDoesNotRead(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo $$ > "+pidFile+"\nexec sleep 300")})
+	s.pingEvery, s.pongWait = 50*time.Millisecond, 600*time.Millisecond
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Far more than a pipe holds; never reading means no pong either.
+	chunk := make([]byte, 64<<10)
+	for i := 0; i < 8; i++ {
+		if err := conn.WriteMessage(websocket.BinaryMessage, chunk); err != nil {
+			break
+		}
+	}
+	eventually(t, "the silent stream to close", func() bool { return s.Active() == 0 })
+	b, _ := os.ReadFile(pidFile)
+	if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid <= 0 {
+		t.Fatalf("sshd never started: %q", b)
+	}
+}
+
+func TestAnsweringPeerStaysConnected(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	s.pingEvery, s.pongWait = 50*time.Millisecond, 600*time.Millisecond
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reading is what answers pings.
+	go func() {
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(1500 * time.Millisecond)
+	if s.Active() != 1 {
+		t.Fatal("a peer that answers pings was cut off")
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	_, _, _ = newServer(t, Config{Enabled: true})
+	s := New(Config{Enabled: true, StateDir: filepath.Join(t.TempDir(), "ssh")})
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	var got identity
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if got.BootID != bootID || len(got.BootID) != 32 || !validDeviceKey(got.HostKey) {
+		t.Fatalf("identity = %+v", got)
+	}
+
+	off := New(Config{StateDir: filepath.Join(t.TempDir(), "ssh")})
+	w = httptest.NewRecorder()
+	off.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled identity answered %d", w.Code)
+	}
+}
