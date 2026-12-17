@@ -225,6 +225,42 @@ expect "other command" 0 token=conn-token
 [ "$(cat "$T/git.env")" = "prompt= askpass=" ] || fail "other command: helper environment changed: $(cat "$T/git.env")"
 [ "$(cat "$T/calls")" = "pr list --user Octo-Cat" ] || fail "other command: calls = '$(cat "$T/calls")'"
 
+# The API commands go through `workspace-agent gh-run`, with the token and the arguments intact;
+# every other call, a terminal on stderr and an image without the agent binary exec gh itself.
+cat >"$T/bin/workspace-agent" <<'STUB'
+#!/bin/sh
+printf '<%s>' "$@" >"$STUB_DIR/agent.args"
+shift
+exec "$@"
+STUB
+chmod +x "$T/bin/workspace-agent"
+reset
+rm -f "$T/agent.args"
+run -- pr comment 7 --body "a  b"
+expect "API command" 0 token=conn-token
+[ "$(cat "$T/agent.args" 2>/dev/null)" = "<gh-run><$T/bin/gh-real><pr><comment><7><--body><a  b>" ] ||
+  fail "API command: agent got '$(cat "$T/agent.args" 2>/dev/null)'"
+grep -q conn-token "$T/agent.args" && fail "API command: token in argv"
+
+for args in "auth status" "extension exec x" "codespace ssh" "--version" ""; do
+  rm -f "$T/agent.args"
+  # shellcheck disable=SC2086
+  run -- $args
+  [ -e "$T/agent.args" ] && fail "'$args' went through the agent"
+  [ "$rc" = 0 ] || fail "'$args': rc = $rc"
+done
+run -- auth token --user octo-cat
+expect "named account with the agent present" 0 conn-token
+[ -e "$T/agent.args" ] && fail "auth token went through the agent"
+
+if python3 -c 'import pty' 2>/dev/null; then
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" STUB_DIR="$T" AF_GH_REAL="$T/bin/gh-real" \
+    python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]))' bash "$HERE/gh-auth-wrapper.sh" pr view 7 \
+    >"$T/out" 2>"$T/err" </dev/null
+  grep -q token=conn-token "$T/out" || fail "terminal: gh did not run: $(cat "$T/out" "$T/err")"
+  [ -e "$T/agent.args" ] && fail "terminal: went through the agent"
+fi
+
 if [ "$fails" -ne 0 ]; then
   echo "gh-auth-wrapper-test: $fails failure(s)" >&2
   exit 1

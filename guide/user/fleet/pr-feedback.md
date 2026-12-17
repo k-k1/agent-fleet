@@ -208,7 +208,7 @@ When GitHub or an Atlassian cloud service has an outage, an agent can wait for t
 - A degraded watch tells again when the set or state of the broken components changes; a recovery after a new outage is told again.
 - A component that disappears from the page ends the watch with a notice.
 - **Egress allowlist.** Where outbound access is restricted, allow HTTPS to the hosts of the services you watch: `www.githubstatus.com` (GitHub), `bitbucket.status.atlassian.com`, `jira-software.status.atlassian.com`, `confluence.status.atlassian.com`.
-- **Hint after a 5xx.** When a watch on GitHub fails to be created or read because GitHub answered with a 5xx error, the error says that a `status` watch can wait for the recovery. It is only a hint: no watch is created by itself. A plain `gh` command does not add it.
+- **Hint after a 5xx.** When a watch on GitHub fails to be created or read because GitHub answered with a 5xx error, the error says that a `status` watch can wait for the recovery. A `gh` command an agent runs adds the same line to its error output when github.com answered it with a 5xx (not when the error output is a terminal, and not for `gh auth`, `gh codespace` or extensions). It is only a hint: no watch is created by itself.
 
 #### Resolved incidents
 
