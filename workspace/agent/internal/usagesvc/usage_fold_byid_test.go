@@ -19,6 +19,11 @@ func byIDCall(id string, cost float64, side bool, sec int) transcript.Turn {
 	return tn
 }
 
+// byIDPrompt is a prompt with an id, which names the conversation when it is the first.
+func byIDPrompt(id string) transcript.Turn {
+	return transcript.Turn{Role: "user", Text: "u", AnchorID: id}
+}
+
 var (
 	byIDUser = transcript.Turn{Role: "user", Text: "u"}
 	byIDTask = transcript.Turn{Role: "user", Text: "task", Sidechain: true}
@@ -106,8 +111,8 @@ func TestFoldByIDCrashWindow(t *testing.T) {
 	}
 }
 
-// A watermark left by an Agent that recorded by position holds no ids: nothing up to its newest
-// turn is appended again, what is newer is, and a later late subagent turn is counted.
+// A watermark left by an Agent that recorded by position holds no ids: the first pass appends what
+// that Agent would have, and from then on a late subagent turn is counted.
 func TestFoldPositionalWatermarkTakenOver(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc14")
@@ -118,17 +123,17 @@ func TestFoldPositionalWatermarkTakenOver(t *testing.T) {
 	if err := writeUsageFoldState(st); err != nil {
 		t.Fatal(err)
 	}
-	// msg_early turned up after the old Agent's last pass, ahead of the turn it recorded: that turn
-	// must not be appended again. The early call itself cannot be told apart, and is left out.
-	early := byIDCall("msg_early", 32, true, 7)
-	recorded := []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, early, c, byIDUser}
-	wantLedger(t, m, recorded, 0)
+	sameSecond := byIDCall("msg_b", 16, false, 9) // past the recorded count, no newer by time
+	recorded := []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, c, byIDUser, sameSecond, byIDUser,
+		byIDTask, costOnlyID("msg_orphan", 32, true, "2026-10-04T00:00:02Z"), byIDUser}
+	wantLedger(t, m, recorded, 48)
 	late := byIDCall("msg_late", 8, true, 8)
-	d := byIDCall("msg_d", 16, false, 10)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, early, late, c, byIDUser, d, byIDUser}, 24)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, late, c, byIDUser, sameSecond, byIDUser,
+		byIDTask, costOnlyID("msg_orphan", 32, true, "2026-10-04T00:00:02Z"), byIDUser}, 56)
 }
 
-// The cost-only calls of an older turn are held too, on either side.
+// The takeover holds the cost-only calls a recorded turn absorbed, on either side, when the turn
+// splits later.
 func TestFoldPositionalWatermarkHoldsCostOnlyCalls(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc18")
@@ -139,8 +144,86 @@ func TestFoldPositionalWatermarkHoldsCostOnlyCalls(t *testing.T) {
 	if err := writeUsageFoldState(st); err != nil {
 		t.Fatal(err)
 	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, costOnlyID("msg_a_empty", 4, false, "2026-10-04T00:00:02Z"),
-		byIDTask, sub, costOnlyID("msg_sub_empty", 8, true, "2026-10-04T00:00:03Z"), byIDUser}, 0)
+	mainEmpty := costOnlyID("msg_a_empty", 4, false, "2026-10-04T00:00:02Z")
+	subEmpty := costOnlyID("msg_sub_empty", 8, true, "2026-10-04T00:00:03Z")
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, mainEmpty, byIDTask, sub, subEmpty, byIDUser}, 0)
+	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, byIDCall("msg_late", 16, true, 1), mainEmpty, byIDUser,
+		byIDTask, sub, byIDUser, subEmpty, byIDUser}, 16)
+}
+
+// A keyed row an earlier Agent recorded for two empty calls is keyed by the newer one: the older is
+// part of it.
+func TestFoldPositionalWatermarkKeyedRowOfTwoCalls(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc25")
+	st := usageFoldState{Sessions: map[string]usageFoldMark{
+		m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_s2"}},
+	}}
+	if err := writeUsageFoldState(st); err != nil {
+		t.Fatal(err)
+	}
+	wantLedger(t, m, []transcript.Turn{byIDTask, costOnlyID("msg_s1", 1, true, "2026-10-04T00:00:01Z"),
+		costOnlyID("msg_s2", 4, true, "2026-10-04T00:00:02Z"), byIDUser}, 0)
+}
+
+// A cost-only call that turns up ahead of a recorded cost-only one is counted: the recorded one is
+// known by id, and its key covers nothing else.
+func TestFoldByIDLateCostOnlyCallAheadOfARecordedOne(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc26")
+	k := costOnlyID("msg_k", 1, false, "2026-10-04T00:00:05Z")
+	wantLedger(t, m, []transcript.Turn{byIDUser, k, byIDUser}, 1)
+	x := costOnlyID("msg_x", 4, false, "2026-10-04T00:00:02Z")
+	wantLedger(t, m, []transcript.Turn{byIDUser, x, k, byIDUser}, 5)
+}
+
+// A call that joins a turn already recorded adds its output and cost, not the turn's input again nor
+// another call, and is priced at its own input size.
+func TestFoldByIDLateCallJoinsARecordedTurn(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc27")
+	b := byIDCall("msg_b", 2, true, 5)
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, byIDTask, b, byIDUser}, 2)
+	a := byIDCall("msg_a", 4, true, 3)
+	turns := []transcript.Turn{byIDUser, byIDTask, byIDTask, a, b, byIDUser}
+	wantLedger(t, m, turns, 6)
+	var in, out, calls int
+	for _, r := range usagex.ReadRows() {
+		in, out = in+r.In, out+r.Out
+		if !r.TokensOnly {
+			calls++
+		} else if r.Ctx != 100 {
+			t.Fatalf("joined row priced at input size %d, want 100: %+v", r.Ctx, r)
+		}
+	}
+	session := foldTurnRows(turns, true)
+	if len(session) != 1 || in != session[0].Tokens.In || out != session[0].Tokens.Out || calls != 1 {
+		t.Fatalf("ledger in %d out %d calls %d, want the one turn %+v", in, out, calls, session)
+	}
+}
+
+// The batch is saved before it is appended: after a crash that left the watermark behind, it is
+// replayed as it was, and a late call ahead of it does not take its number.
+func TestFoldByIDCrashThenLateCall(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc28")
+	a, b := byIDCall("msg_a", 1, false, 1), byIDCall("msg_b", 4, false, 9)
+	foldOnce(t, m, []transcript.Turn{byIDUser, a, byIDUser}, false)
+	lost := readUsageFoldState() // the pass whose last save never happens
+	if _, err := foldSessionUsageWithTurns(m, &lost, []transcript.Turn{byIDUser, a, byIDUser, b, byIDUser}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(readUsageFoldState().Sessions[m.Name].Pending); got != 1 {
+		t.Fatalf("saved batch = %d rows, want 1", got)
+	}
+	turns := []transcript.Turn{byIDUser, a, byIDTask, byIDCall("msg_sub", 8, true, 3), byIDUser, b, byIDUser}
+	foldOnce(t, m, turns, false)
+	if got := ledgerCost(); got != 13 {
+		t.Fatalf("ledger = $%v, want $13 (rows %+v)", got, usagex.ReadRows())
+	}
+	if got := len(readUsageFoldState().Sessions[m.Name].Pending); got != 0 {
+		t.Fatalf("batch still pending: %d rows", got)
+	}
 }
 
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
@@ -156,15 +239,17 @@ func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	}
 }
 
-// Another conversation in the same session (a new one, a reverted one): the recorded call is gone,
-// so what is newer is taken and older calls, the subagents' too, are not.
+// Another conversation in the same session (a new one, a resumed one): what is newer than the
+// newest recorded turn is taken, its older calls are not, however late they turn up.
 func TestFoldByIDAnotherConversation(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc16")
-	wantLedger(t, m, []transcript.Turn{byIDUser, byIDCall("msg_a", 1, false, 5), byIDUser}, 1)
-	wantLedger(t, m, []transcript.Turn{byIDUser, byIDCall("msg_old", 2, false, 2), byIDUser,
-		costOnlyID("msg_oldempty", 16, false, "2026-10-04T00:00:02Z"), byIDTask, byIDCall("msg_oldsub", 4, true, 3),
-		byIDUser, byIDCall("msg_new", 8, false, 9), byIDUser}, 9)
+	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), byIDCall("msg_a", 1, false, 5), byIDUser}, 1)
+	old := []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_old", 2, false, 2), byIDUser}
+	wantLedger(t, m, old, 1)
+	old = append(old, byIDTask, byIDCall("msg_oldsub", 4, true, 3), byIDUser)
+	wantLedger(t, m, old, 1)
+	wantLedger(t, m, append(old, byIDCall("msg_new", 8, false, 9), byIDUser), 9)
 }
 
 // A subagent's trailing call is left like any trailing turn and settles with the session.
@@ -185,9 +270,11 @@ func TestFoldByIDCallMissingForAWhile(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc19")
 	a, c, sub := byIDCall("msg_a", 1, false, 1), byIDCall("msg_c", 4, false, 9), byIDCall("msg_sub", 8, true, 3)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 5)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser}, 13)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, c, byIDUser}, 13)
+	first := byIDPrompt("msg_u1")
+	wantLedger(t, m, []transcript.Turn{first, a, byIDUser, c, byIDUser}, 5)
+	// Neither recorded call is in the reading, and the subagent call is older than both.
+	wantLedger(t, m, []transcript.Turn{first, byIDTask, sub, byIDUser}, 13)
+	wantLedger(t, m, []transcript.Turn{first, a, byIDTask, sub, byIDUser, c, byIDUser}, 13)
 }
 
 // A billed call that showed nothing and turns up late is counted, whether it stands alone or falls

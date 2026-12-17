@@ -76,9 +76,15 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
-	// Calls holds the hash of every recorded call's id, for a kind that interleaves subagent turns
-	// (agents.InterleavedSubagentRecorder). Groups is then only the Idx high-water mark.
-	Calls []string `json:"calls,omitempty"`
+	// Calls, Conv, Floor and Pending are kept for a kind that interleaves subagent turns
+	// (agents.InterleavedSubagentRecorder, foldByIDUsage). Calls holds the hash of every recorded
+	// call's id; Groups is then only the Idx high-water mark. Conv is the conversation last folded,
+	// and Floor the newest recorded turn when it last changed. Pending is the batch being written,
+	// as usageAgentMark.Pending.
+	Calls   []string        `json:"calls,omitempty"`
+	Conv    string          `json:"conv,omitempty"`
+	Floor   string          `json:"floor,omitempty"`
+	Pending []usagex.Record `json:"pending,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -301,8 +307,8 @@ type usageTurnRow struct {
 	// input tokens it is additive: each row is one LLM call's own cost, never a re-report.
 	CostUSD float64
 	LastIdx int // transcript line number of the last event (diagnostic)
-	// IDs is the uuid of every event of the turn, cost-only ones included. A copy found later can
-	// add events anywhere in it, so a turn is recognised by any one of them.
+	// IDs is the uuid of every event of the turn. A copy found later can add events anywhere
+	// in it, so a turn is recognised by any one of them.
 	IDs []string
 	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
 	// zeroed, see dropKeyedCosts), and calls none did.
@@ -327,6 +333,12 @@ type usageTurnRow struct {
 	// connMixed: the calls agree on route and billing and differ only in their connection (one
 	// proven, one not, or two keys). The route is still proven, so only the connection is dropped.
 	connMixed bool
+	// at are the positions of the turns the row is made of, cost-only ones included.
+	at []int
+	// tokensOnly marks a row that adds to a turn another row already counts; ctx is then the
+	// input size it is priced at (lateJoin).
+	tokensOnly bool
+	ctx        int
 	// segs are the row's contributions in order, adjacent ones with the same evidence merged. A
 	// mixed row keeps them (settleRoute) only when every contribution proves its billing, which
 	// is what makes the boundary between two of them provable; usageRecordsOf then writes one
@@ -508,9 +520,8 @@ func foldTurnRows(turns []transcript.Turn, includeTrailing bool) []usageTurnRow 
 	return foldCoveredTurnRows(turns, includeTrailing, nil)
 }
 
-// foldCoveredTurnRows is foldTurnRows with the calls at the covered positions already recorded:
-// they open and close rows as ever, add nothing to them, and are noted in covered / uncovered. The
-// grouping and numbering do not depend on them.
+// foldCoveredTurnRows is foldTurnRows noting which rows hold the calls at the covered positions.
+// The grouping and numbering do not depend on them.
 func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered map[int]bool) []usageTurnRow {
 	var rows []usageTurnRow
 	var cur usageTurnRow
@@ -557,19 +568,10 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 	}
 	for i, t := range turns {
 		if t.CostOnly {
-			if covered[i] {
-				if inGroup && cur.Sidechain == t.Sidechain {
-					cur.covered = true
-					cur.addID(t.AnchorID)
-				}
-				continue
-			}
 			if inGroup && cur.Sidechain == t.Sidechain {
-				cur.uncovered = true
-				cur.addID(t.AnchorID)
-				if cur.TS == "" {
-					cur.TS = t.TS
-				}
+				cur.at = append(cur.at, i)
+				cur.covered = cur.covered || covered[i]
+				cur.uncovered = cur.uncovered || !covered[i]
 				cur.CostUSD += t.CostUSD
 				cur.noteRoute(t.Route, t.Billing, t.Connection)
 				cur.pushCall(t, false)
@@ -582,7 +584,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			p.CostUSD += t.CostUSD
 			p.noteRoute(t.Route, t.Billing, t.Connection)
 			p.pushCall(t, false)
-			p.addID(t.AnchorID)
+			p.at = append(p.at, i)
 			if t.TS != "" {
 				p.TS = t.TS
 			}
@@ -611,8 +613,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			cur = usageTurnRow{Trigger: trigger, Sidechain: sidechain}
 			inGroup = true
 			if p := &pending[side(sidechain)]; p.CostUSD > 0 {
-				cur.CostUSD, cur.uncovered = p.CostUSD, true
-				cur.TS, cur.Model, cur.IDs = p.TS, p.Model, p.IDs
+				cur.CostUSD, cur.at = p.CostUSD, p.at
 				cur.absorbRoute(*p)
 				for _, sg := range p.segs {
 					cur.pushSeg(sg)
@@ -620,13 +621,9 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 				*p = usageTurnRow{}
 			}
 		}
-		cur.LastIdx = t.Idx
-		cur.addID(t.AnchorID)
-		if covered[i] {
-			cur.covered = true
-			continue
-		}
-		cur.uncovered = true
+		cur.at = append(cur.at, i)
+		cur.covered = cur.covered || covered[i]
+		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
 		cur.pushCall(t, true)
 		cur.Tokens.Out += t.OutTok
@@ -640,19 +637,16 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 		if t.Model != "" {
 			cur.Model = t.Model
 		}
+		cur.LastIdx = t.Idx
+		if t.AnchorID != "" {
+			cur.IDs = append(cur.IDs, t.AnchorID)
+		}
 	}
 	if includeTrailing {
 		fold()
 		flush()
 	}
 	return rows
-}
-
-// addID notes one event of the row.
-func (r *usageTurnRow) addID(id string) {
-	if id != "" {
-		r.IDs = append(r.IDs, id)
-	}
 }
 
 // usageTriggerFromTurnSource maps the injection source (transcript.Turn.Source) onto the
@@ -726,7 +720,8 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
-		// A mark that moved with nothing to append (a renumbering, calls held) still has to be saved.
+		// A mark that moved with nothing to append (a renumbering, another conversation) still has
+		// to be saved.
 		marked = !reflect.DeepEqual(before, st.Sessions[m.Name])
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
@@ -1053,7 +1048,9 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	if byID {
 		turns = withCallIDs(turns)
 	}
-	if keyed {
+	// With ids recorded nothing is left to infer from the keyed rows, and inferring would cover a
+	// late call that sorts ahead of one.
+	if keyed && !(byID && len(mark.Calls) > 0) {
 		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
@@ -1110,7 +1107,6 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	// The watermark only goes up (a flip to a shorter transcript must not lower it).
 	next := usageFoldMark{
-		Calls:      mark.Calls,
 		Groups:     max(mark.Groups, groups),
 		Uncapped:   true,
 		LastTS:     mark.LastTS,
@@ -1202,7 +1198,9 @@ func usageRecordOf(m session.Meta, r usageTurnRow, agent string) usagex.Record {
 		OK:       true,
 		Measured: MeasuredForKind(m.Kind),
 	}
-	if agent == "" && !r.Orphan {
+	if r.tokensOnly {
+		rec.TokensOnly, rec.Ctx = true, r.ctx
+	} else if agent == "" && !r.Orphan {
 		// The row's input is one call's snapshot (replace, not sum; see foldTurnRows), so it
 		// is that call's input size. A subagent row is a delta against what was written before,
 		// which is not a size, so it stays unknown (priced at the base tier).
