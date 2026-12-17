@@ -134,7 +134,7 @@ Clean up surveys the entire workspace. To clear a single finished job (a parent 
 
 Nested copies shown under that row in the left pane are listed together, **archiving their sessions and deleting their working copies in one step**. Only local working copies are removed; commit history and remote branches remain.
 
-- **Only rows that lose no work are pre-ticked** (merged into parent, no uncommitted changes, no active sessions). Rows with uncommitted or unmerged work, and rows whose Git status could not be read, start unticked so ticking them serves as confirmation.
+- **Only rows that lose no work are pre-ticked** (merged into parent, no uncommitted changes, no active sessions). Rows with uncommitted or unmerged work, and rows whose Git or SVN status could not be read, start unticked so ticking them serves as confirmation.
 - For rows with running sessions, tick **"Stop the running sessions first (N)"** to stop them before deleting (in-flight turns are interrupted).
 - **"Delete the merged branches too (N)"** also removes throwaway `temp/…` branches (recoverable from the trash).
 - Adding **"Delete the branch on the remote (origin) too"** deletes the branch on `origin` as well. **This action cannot be undone.**

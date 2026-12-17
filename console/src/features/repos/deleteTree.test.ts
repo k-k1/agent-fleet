@@ -160,12 +160,14 @@ describe("作業コピーの判定", () => {
     expect(planTree(node(repo("app", { worktree: false, parent: undefined, integration: undefined })), [])[0].grade).toBe("safe");
   });
 
-  // A failed `git status` leaves dirty and ahead unset, exactly like a clean copy. Every other
-  // piece of evidence here says "safe", and none of it may outrank the failed read.
+  // A failed `git status` or `svn status` leaves dirty and ahead unset, exactly like a clean
+  // copy. Every other piece of evidence here says "safe", and none of it may outrank the
+  // failed read.
   it("a copy whose status could not be read is review and unticked, a clean one stays safe", () => {
     const worktree = { pushed: true, integration: { relation: "contained" as const, targetUnique: 1, worktreeUnique: 0 } };
     const base = { worktree: false, parent: undefined, integration: undefined };
-    for (const over of [worktree, base]) {
+    const svn = { ...base, vcs: "svn" as const, branch: undefined };
+    for (const over of [worktree, base, svn]) {
       const [unread] = planTree(node(repo("app@a", { ...over, statusOk: false })), []);
       expect([unread.grade, unread.whyKey]).toEqual(["review", "rp.del.why_status_unread"]);
       expect([...defaultSelection([unread])]).toEqual([]);

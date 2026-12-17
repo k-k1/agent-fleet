@@ -1,0 +1,160 @@
+package svnx
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// stubSvn puts an `svn` whose `status` runs the given shell lines first on PATH, so these
+// cases do not need subversion installed. Every other subcommand answers nothing.
+func stubSvn(t *testing.T, status string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\n[ \"$2\" = status ] || exit 0\n" + status + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "svn"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func fakeWorkingCopy(t *testing.T) string {
+	t.Helper()
+	wc := filepath.Join(t.TempDir(), "wc")
+	if err := os.MkdirAll(filepath.Join(wc, ".svn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wc
+}
+
+// wantEntry checks the row the repository list serves, down to its JSON.
+func wantEntry(t *testing.T, what, dir string, dirty, statusOK bool) {
+	t.Helper()
+	r := RepoEntry(filepath.Base(dir), dir)
+	if r.StatusOK == nil || *r.StatusOK != statusOK || r.Dirty != dirty {
+		got := "absent"
+		if r.StatusOK != nil {
+			got = map[bool]string{true: "true", false: "false"}[*r.StatusOK]
+		}
+		t.Fatalf("%s: dirty=%v statusOk=%s, want %v, %v", what, r.Dirty, got, dirty, statusOK)
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[bool]string{true: `"statusOk":true`, false: `"statusOk":false`}[statusOK]; !strings.Contains(string(b), want) {
+		t.Errorf("%s: wire = %s, want %s", what, b, want)
+	}
+}
+
+// A failed `svn status` leaves dirty false, exactly like a clean copy: statusOk is the only
+// thing that tells the two apart.
+func TestRepoEntrySaysWhetherStatusWasRead(t *testing.T) {
+	wc := fakeWorkingCopy(t)
+	stubSvn(t, "exit 0")
+	wantEntry(t, "clean", wc, false, true)
+	stubSvn(t, "echo 'M       a.txt'")
+	wantEntry(t, "modified", wc, true, true)
+	stubSvn(t, "echo 'svn: E155016: The working copy database is corrupt.' >&2; exit 1")
+	wantEntry(t, "failed", wc, false, false)
+	stubSvn(t, "exit 0")
+	wantEntry(t, "readable again", wc, false, true)
+}
+
+// A scan that outran its budget shows the last answer but never vouches for it: the copy may
+// have been edited since.
+func TestRepoEntryTimedOutStatusIsNotOK(t *testing.T) {
+	budget := svnDirtyTimeout
+	t.Cleanup(func() { svnDirtyTimeout = budget })
+	for _, c := range []struct {
+		name, before string
+		dirty        bool
+	}{
+		{"never scanned", "", false},
+		{"last seen clean", "exit 0", false},
+		{"last seen modified", "echo 'M       a.txt'", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wc := fakeWorkingCopy(t)
+			svnDirtyTimeout = budget
+			if c.before != "" {
+				stubSvn(t, c.before)
+				wantEntry(t, "before", wc, c.dirty, true)
+			}
+			stubSvn(t, "exec sleep 30")
+			svnDirtyTimeout = 50 * time.Millisecond
+			wantEntry(t, "timed out", wc, c.dirty, false)
+		})
+	}
+}
+
+// Callers that ride along on a running scan get its failure too, not a clean answer.
+func TestSvnDirtySharesAFailedScan(t *testing.T) {
+	wc := fakeWorkingCopy(t)
+	release := filepath.Join(t.TempDir(), "release")
+	stubSvn(t, "while [ ! -e '"+release+"' ]; do sleep 0.01; done; exit 1")
+	type answer struct{ dirty, ok bool }
+	leader := make(chan answer, 1)
+	go func() {
+		dirty, ok := svnDirty(wc)
+		leader <- answer{dirty, ok}
+	}()
+	// The stub holds the scan open until it is released, so it is there to be found.
+	var scan *svnDirtyScan
+	for deadline := time.Now().Add(10 * time.Second); scan == nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no scan is running")
+		}
+		svnDirtyState.mu.Lock()
+		scan = svnDirtyState.running[wc]
+		svnDirtyState.mu.Unlock()
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-leader; got != (answer{false, false}) {
+		t.Fatalf("leader = %+v, want dirty and ok false", got)
+	}
+
+	// Listing the finished scan as running again makes the next call a rider without having to
+	// catch it waiting. A call that scanned for itself would answer true, true from this stub.
+	stubSvn(t, "echo 'M       a.txt'")
+	svnDirtyState.mu.Lock()
+	svnDirtyState.running[wc] = scan
+	svnDirtyState.mu.Unlock()
+	dirty, ok := svnDirty(wc)
+	svnDirtyState.mu.Lock()
+	delete(svnDirtyState.running, wc)
+	svnDirtyState.mu.Unlock()
+	if dirty || ok {
+		t.Fatalf("rider: dirty=%v ok=%v, want the shared scan's false, false", dirty, ok)
+	}
+}
+
+// svn reads an "@" in a path as a peg revision and refuses the status of such a folder.
+func TestSvnDirtyFolderNameWithAt(t *testing.T) {
+	if !svnAvailable() {
+		t.Skip("svn not installed")
+	}
+	if _, err := exec.LookPath("svnadmin"); err != nil {
+		t.Skip("svnadmin not installed")
+	}
+	root := t.TempDir()
+	repo := filepath.Join(root, "srv")
+	if out, err := exec.Command("svnadmin", "create", repo).CombinedOutput(); err != nil {
+		t.Fatalf("svnadmin create: %v: %s", err, out)
+	}
+	wc := filepath.Join(root, "docs@main")
+	if out, err := runSvnAuthed(t.Context(), nil, "checkout", "file://"+repo, wc); err != nil {
+		t.Fatalf("checkout: %v: %s", err, out)
+	}
+	wantEntry(t, "fresh checkout", wc, false, true)
+	if err := os.WriteFile(filepath.Join(wc, "new.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantEntry(t, "unversioned file", wc, true, true)
+}

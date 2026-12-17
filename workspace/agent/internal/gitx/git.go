@@ -72,9 +72,10 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
-	// StatusOK says whether `git status` could be read for this copy. When false, Branch,
-	// Dirty, Ahead, Behind and Unborn are zero values that say nothing: a client must never
-	// take such a copy for clean. Set on every git copy of the repository list; absent for SVN.
+	// StatusOK says whether `git status` (`svn status` for SVN) could be read for this copy.
+	// When false, Branch, Dirty, Ahead, Behind and Unborn say nothing (zero values, or for SVN
+	// the last Dirty that was read): a client must never take such a copy for clean. Set on
+	// every copy of the repository list.
 	StatusOK *bool  `json:"statusOk,omitempty"`
 	Pushed   bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
 	Provider string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
