@@ -70,40 +70,16 @@ func recordedCalls(mark usageFoldMark) map[string]bool {
 
 func hasInput(t transcript.Turn) bool { return t.InTok+t.CacheRead+t.CacheCreate > 0 }
 
-// readyByID reports that turns can be folded by id: the watermark holds ids already, or the
-// reading is the one a watermark written by position counted: at least as many turns, a call of
-// the newest recorded turn's second, and the call of every keyed row. A failed or shortened
-// reading, or one of another conversation, is not, and is folded by position as ever.
-func readyByID(mark usageFoldMark, turns []transcript.Turn, covered map[int]bool) bool {
-	if mark.Floors != nil {
-		return true
-	}
-	newest := mark.LastTS == ""
-	calls := map[string]bool{}
-	for _, t := range turns {
-		if isUsageCall(t) {
-			calls[t.AnchorID] = true
-			newest = newest || t.TS == mark.LastTS
-		}
-	}
-	for _, k := range mark.OrphanKeys {
-		if !calls[k] {
-			return false
-		}
-	}
-	n := 0
-	for _, r := range foldCoveredTurnRows(turns, true, covered) {
-		if !r.Orphan {
-			n++
-		}
-	}
-	return newest && n >= mark.Groups
+// foldsByID reports that a watermark can be kept by call id: it already is, or nothing has been
+// recorded under it. One written by position stays by position: it does not name its conversation
+// or its calls, and guessing which ones it counted records some twice.
+func foldsByID(mark usageFoldMark) bool {
+	return mark.Floors != nil || (mark.Groups == 0 && len(mark.OrphanKeys) == 0)
 }
 
-// foldByIDUsage is the rest of foldSessionUsageWithTurns for such a conversation. turns have been
-// through withCallIDs, mark through the renumberings, rows is turns folded as they stand, and
-// covered is the calls a keyed row recorded (only while the watermark is being taken over).
-func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns []transcript.Turn, covered map[int]bool, rows []usageTurnRow, includeTrailing bool) (int, error) {
+// foldByIDUsage is the rest of foldSessionUsageWithTurns for such a watermark. turns have been
+// through withCallIDs and rows is turns folded as they stand.
+func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns []transcript.Turn, rows []usageTurnRow, includeTrailing bool) (int, error) {
 	replayed := len(mark.Pending)
 	if replayed > 0 {
 		// An earlier pass saved this batch and did not finish it. The aggregation drops the rows
@@ -129,39 +105,13 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		}
 		mark.Calls = append(mark.Calls, h)
 	}
-	hold := func(t transcript.Turn) {
-		note(t)
-		if h := usageRefKey(t.AnchorID); noted[h] {
-			held[h] = hasInput(t)
-		}
-	}
-	for i := range covered {
-		hold(turns[i])
-	}
-	// A watermark written by position holds no ids. It is asked the positional way, once, and the
-	// ids of what it holds are noted: the trailing row too, which an earlier Agent records when it
-	// settles a session. Floors, not Calls, tells: a first pass can record nothing.
-	if was.Floors == nil {
-		for _, r := range foldCoveredTurnRows(turns, true, covered) {
-			if len(unfoldedTurnRows([]usageTurnRow{r}, was)) > 0 {
-				continue
-			}
-			for _, i := range r.at {
-				hold(turns[i])
-			}
-		}
-	}
-	// Another conversation in the same session (a new or resumed one): what is no newer than the
+	// Another conversation in the same session (a new or resumed one): what is older than the
 	// newest recorded turn when it is first met is its history, not this session's spend. The first
-	// one has no floor, and keeps none however the session switches.
+	// one met has nothing recorded before it, so it gets no floor and keeps none.
 	conv := conversationID(turns)
 	floor, known := was.Floors[conv]
 	if !known {
-		for k := range was.Floors {
-			if k != "" && conv != "" {
-				floor = was.LastTS
-			}
-		}
+		floor = was.LastTS
 		mark.Floors = maps.Clone(was.Floors)
 		if mark.Floors == nil {
 			mark.Floors = map[string]string{}

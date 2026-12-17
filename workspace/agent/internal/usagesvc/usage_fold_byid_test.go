@@ -111,61 +111,6 @@ func TestFoldByIDCrashWindow(t *testing.T) {
 	}
 }
 
-// A watermark left by an Agent that recorded by position holds no ids: the first pass appends what
-// that Agent would have, and from then on a late subagent turn is counted.
-func TestFoldPositionalWatermarkTakenOver(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc14")
-	a, sub, c := byIDCall("msg_a", 1, false, 1), byIDCall("msg_sub", 2, true, 3), byIDCall("msg_c", 4, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 3, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	sameSecond := byIDCall("msg_b", 16, false, 9) // past the recorded count, no newer by time
-	recorded := []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, c, byIDUser, sameSecond, byIDUser,
-		byIDTask, costOnlyID("msg_orphan", 32, true, "2026-10-04T00:00:02Z"), byIDUser}
-	wantLedger(t, m, recorded, 48)
-	late := byIDCall("msg_late", 8, true, 8)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, late, c, byIDUser, sameSecond, byIDUser,
-		byIDTask, costOnlyID("msg_orphan", 32, true, "2026-10-04T00:00:02Z"), byIDUser}, 56)
-}
-
-// The takeover holds the cost-only calls a recorded turn absorbed, on either side, when the turn
-// splits later.
-func TestFoldPositionalWatermarkHoldsCostOnlyCalls(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc18")
-	a, sub := byIDCall("msg_a", 1, false, 1), byIDCall("msg_sub", 2, true, 3)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 2, LastTS: sub.TS, Uncapped: true, KeyedReconciled: true},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	mainEmpty := costOnlyID("msg_a_empty", 4, false, "2026-10-04T00:00:02Z")
-	subEmpty := costOnlyID("msg_sub_empty", 8, true, "2026-10-04T00:00:03Z")
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, mainEmpty, byIDTask, sub, subEmpty, byIDUser}, 0)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, byIDCall("msg_late", 16, true, 1), mainEmpty, byIDUser,
-		byIDTask, sub, byIDUser, subEmpty, byIDUser}, 16)
-}
-
-// A keyed row an earlier Agent recorded for two empty calls is keyed by the newer one: the older is
-// part of it.
-func TestFoldPositionalWatermarkKeyedRowOfTwoCalls(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc25")
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_s2"}},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDTask, costOnlyID("msg_s1", 1, true, "2026-10-04T00:00:01Z"),
-		costOnlyID("msg_s2", 4, true, "2026-10-04T00:00:02Z"), byIDUser}, 0)
-}
-
 // A cost-only call that turns up ahead of a recorded cost-only one is counted: the recorded one is
 // known by id, and its key covers nothing else.
 func TestFoldByIDLateCostOnlyCallAheadOfARecordedOne(t *testing.T) {
@@ -226,28 +171,8 @@ func TestFoldByIDCrashThenLateCall(t *testing.T) {
 	}
 }
 
-// A keyed row of an earlier Agent whose call is not in the first reading after the update is still
-// known by its key when the call turns up.
-func TestFoldTakeoverKeyedCallMissingAtFirst(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc29")
-	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_k"}},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
-	k := byIDCall("msg_k", 8, true, 30)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDTask, k, byIDUser}, 0)
-	if rows := usagex.ReadRows(); len(rows) != 0 {
-		t.Fatalf("rows = %+v, want none", rows)
-	}
-}
-
-// A first pass that records nothing (everything still running) does not turn the next one into a
-// takeover, which would take the waiting rows for recorded ones.
+// A first pass that records nothing (everything still running) leaves the watermark folding by id,
+// and the waiting rows are counted later.
 func TestFoldByIDFirstPassRecordsNothing(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc30")
@@ -329,79 +254,6 @@ func wantCallsAndInput(t *testing.T, calls, in int) {
 	}
 }
 
-// A first reading after the update that fails, or comes back short, takes nothing over: the next
-// whole one does, and appends nothing the previous Agent recorded.
-func TestFoldTakeoverAfterAFailedRead(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc35")
-	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	for _, failed := range [][]transcript.Turn{nil, {byIDUser, c, byIDUser}} {
-		foldOnce(t, m, failed, false)
-		if got := len(usagex.ReadRows()); got != 0 {
-			t.Fatalf("rows = %d, want 0", got)
-		}
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser, byIDCall("msg_d", 8, false, 12), byIDUser}, 8)
-}
-
-// The previous Agent recorded the trailing turn when it settled the session; the first pass after
-// the update leaves a trailing turn out, and still takes that one over.
-func TestFoldTakeoverOfASettledTrailingTurn(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc36")
-	a, c := byIDCall("msg_a", 1, false, 3), byIDCall("msg_c", 4, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 2, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c}, 0)
-	if readUsageFoldState().Sessions[m.Name].Floors == nil {
-		t.Fatal("not taken over")
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, c, byIDUser}, 0)
-}
-
-// A call recorded without its input (a keyed row) stays so when its content shows: the input of a
-// call that joins the turn later is recorded.
-func TestFoldByIDInputAfterAKeyedRow(t *testing.T) {
-	for name, keyedByPosition := range map[string]bool{"by an earlier Agent": true, "by this one": false} {
-		t.Run(name, func(t *testing.T) {
-			UseTempUsageDir(t)
-			m := byIDMeta("oc37")
-			bare := costOnlyID("msg_a", 1, true, "2026-10-04T00:00:01Z")
-			if keyedByPosition {
-				st := usageFoldState{Sessions: map[string]usageFoldMark{
-					m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_a"}},
-				}}
-				if err := writeUsageFoldState(st); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, bare, byIDUser}, 1)
-			}
-			a := byIDCall("msg_a", 1, true, 1)
-			foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDUser}, false)
-			foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDCall("msg_b", 4, true, 2), byIDUser}, false)
-			in := 0
-			for _, r := range usagex.ReadRows() {
-				in += r.In
-			}
-			if in != 100 {
-				t.Fatalf("input = %d, want 100 (rows %+v)", in, usagex.ReadRows())
-			}
-		})
-	}
-}
-
 // A conversation switched to within the second of the newest recorded turn keeps its usage.
 func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
 	UseTempUsageDir(t)
@@ -411,53 +263,44 @@ func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
 	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), x, byIDUser}, 5)
 }
 
-// A watermark of keyed rows only (no numbered turn) is not taken over from a failed read either:
-// the next whole reading is, and the row's other call is known to be part of it.
-func TestFoldTakeoverOfKeyedRowsAfterAFailedRead(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc39")
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_s2"}},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	whole := []transcript.Turn{byIDTask, costOnlyID("msg_s1", 1, true, "2026-10-04T00:00:01Z"),
-		costOnlyID("msg_s2", 4, true, "2026-10-04T00:00:02Z"), byIDUser}
-	reading, ok := []transcript.Turn(nil), false
-	prev := foldUsageSource
-	foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
-		return "", func() ([]transcript.Turn, bool) { return reading, ok }
-	}
-	t.Cleanup(func() { foldUsageSource = prev })
-	for i, pass := range []struct {
-		turns []transcript.Turn
-		ok    bool
-	}{{nil, false}, {whole[:2], true}, {whole, true}} {
-		reading, ok = pass.turns, pass.ok
-		if _, err := commitSessionUsageFold(m, false); err != nil {
-			t.Fatal(err)
-		}
-		if rows := usagex.ReadRows(); len(rows) != 0 {
-			t.Fatalf("pass %d: rows = %+v, want none", i, rows)
-		}
+// A watermark written by position, with numbered turns or keyed rows only, stays by position: a
+// late subagent turn is treated as before, and nothing already recorded is appended again.
+func TestFoldPositionalWatermarkStaysPositional(t *testing.T) {
+	a, sub, c := byIDCall("msg_a", 1, false, 1), byIDCall("msg_sub", 2, true, 3), byIDCall("msg_c", 4, false, 9)
+	for name, mark := range map[string]usageFoldMark{
+		"numbered turns":  {Groups: 3, LastTS: c.TS, Uncapped: true, KeyedReconciled: true},
+		"keyed rows only": {Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_k"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := byIDMeta("oc14")
+			st := usageFoldState{Sessions: map[string]usageFoldMark{m.Name: mark}}
+			if err := writeUsageFoldState(st); err != nil {
+				t.Fatal(err)
+			}
+			turns := []transcript.Turn{byIDUser, a, byIDTask, sub, byIDUser, c, byIDUser}
+			foldOnce(t, m, turns, false)
+			got := readUsageFoldState().Sessions[m.Name]
+			if got.Floors != nil || got.Calls != nil {
+				t.Fatalf("mark switched to ids: %+v", got)
+			}
+			if name == "numbered turns" && len(usagex.ReadRows()) != 0 {
+				t.Fatalf("rows = %+v, want none", usagex.ReadRows())
+			}
+		})
 	}
 }
 
-// The first reading after the update is of another conversation: nothing is taken over from it, so
-// coming back does not record the recorded turn again.
-func TestFoldTakeoverFromAnotherConversation(t *testing.T) {
+// A call recorded without its input (a keyed row) stays so when its content shows: the input of a
+// call that joins the turn later is recorded.
+func TestFoldByIDInputAfterAKeyedRow(t *testing.T) {
 	UseTempUsageDir(t)
-	m := byIDMeta("oc40")
-	a := byIDCall("msg_a", 4, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 1, LastTS: a.TS, Uncapped: true, KeyedReconciled: true},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_b", 8, false, 3), byIDUser}, 0)
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), a, byIDUser}, 0)
+	m := byIDMeta("oc37")
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, costOnlyID("msg_a", 1, true, "2026-10-04T00:00:01Z"), byIDUser}, 1)
+	a := byIDCall("msg_a", 1, true, 1)
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDUser}, 1)
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, a, byIDCall("msg_b", 4, true, 2), byIDUser}, 5)
+	wantCallsAndInput(t, 1, 100)
 }
 
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
@@ -529,21 +372,6 @@ func TestFoldByIDLateCostOnlyCall(t *testing.T) {
 	}
 }
 
-// The takeover of a positional watermark leaves no hole: a call it had not recorded is taken even
-// when a later one was recorded by a keyed row.
-func TestFoldPositionalWatermarkWithKeyedRow(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc21")
-	a, b, k := byIDCall("msg_a", 1, false, 1), byIDCall("msg_b", 4, false, 5), byIDCall("msg_k", 2, false, 9)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 1, LastTS: a.TS, Uncapped: true, OrphanKeys: []string{"msg_k"}},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, b, byIDUser, k, byIDUser}, 4)
-}
-
 // A running call that gave two turns (a failed compaction: its error and its cost) is left whole:
 // no row for either until it is done.
 func TestFoldRunningCallWithTwoTurns(t *testing.T) {
@@ -569,19 +397,4 @@ func TestFoldByIDCostOnlyCallSplitFromItsRow(t *testing.T) {
 	empty := costOnlyID("msg_empty", 4, false, "2026-10-04T00:00:05Z")
 	wantLedger(t, m, []transcript.Turn{byIDUser, a, empty, byIDUser}, 5)
 	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDTask, byIDCall("msg_sub", 8, true, 3), empty, byIDUser}, 13)
-}
-
-// A cost-only row an earlier Agent recorded can be newer than its newest turn (cost-only rows do
-// not move it): its key keeps it from being appended again.
-func TestFoldPositionalWatermarkKeyedRowNewerThanItsTurns(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc24")
-	a := byIDCall("msg_a", 1, false, 1)
-	st := usageFoldState{Sessions: map[string]usageFoldMark{
-		m.Name: {Groups: 1, LastTS: a.TS, Uncapped: true, KeyedReconciled: true, OrphanKeys: []string{"msg_empty"}},
-	}}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
-	}
-	wantLedger(t, m, []transcript.Turn{byIDUser, a, byIDUser, costOnlyID("msg_empty", 4, false, "2026-10-04T00:00:05Z"), byIDUser}, 0)
 }

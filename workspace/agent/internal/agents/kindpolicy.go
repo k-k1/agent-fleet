@@ -139,8 +139,8 @@ type KeyedCostRecorder interface {
 
 // InterleavedSubagentRecorder: the kind's conversation carries its subagents' turns among its own,
 // ordered by time, so one can turn up ahead of turns the usage fold already recorded. The fold then
-// tells recorded turns apart by their ids, the conversation's own apart from the subagents'.
-// Default: one sequence, recorded by position.
+// tells recorded calls apart by their ids, for a watermark that started that way.
+// Default: recorded by position.
 type InterleavedSubagentRecorder interface {
 	InterleavedSubagentRecorder()
 }

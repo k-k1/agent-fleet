@@ -76,11 +76,11 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
-	// Calls, Floors and Pending are kept for a kind that interleaves subagent turns
-	// (agents.InterleavedSubagentRecorder, foldByIDUsage). Calls holds the hash of every recorded
-	// call's id (bareCall appended when no input figures went with it); Groups is then only the Idx high-water mark. Floors holds, per conversation folded,
-	// the newest recorded turn when it was first met. Pending is the batch being written, as
-	// usageAgentMark.Pending.
+	// Calls, Floors and Pending are kept for a watermark folded by call id (foldsByID, a kind that
+	// is agents.InterleavedSubagentRecorder). Calls holds the hash of every recorded call's id,
+	// bareCall appended when no input figures went with it; Groups is then only the Idx
+	// high-water mark. Floors holds, per conversation folded, the newest recorded turn when it was
+	// first met. Pending is the batch being written, as usageAgentMark.Pending.
 	Calls   []string          `json:"calls,omitempty"`
 	Floors  map[string]string `json:"floors,omitempty"`
 	Pending []usagex.Record   `json:"pending,omitempty"`
@@ -1043,13 +1043,13 @@ func recordsKeyedCosts(kind string) bool {
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
-	keyed, byID := recordsKeyedCosts(m.Kind), recordsByID(m.Kind)
+	keyed, byID := recordsKeyedCosts(m.Kind), recordsByID(m.Kind) && foldsByID(mark)
 	if byID {
 		turns = withCallIDs(turns)
 	}
-	// Folding by id, the calls of every key are recorded by id once taken over, and inferring from
-	// a key would cover a late call that sorts ahead of it.
-	if keyed && !(byID && mark.Floors != nil) {
+	// By id, a keyed row's calls are recorded like any other, and inferring from its key would
+	// cover a late call that sorts ahead of it.
+	if keyed && !byID {
 		turns, covered = dropKeyedCosts(turns, mark.OrphanKeys)
 	}
 	rows := foldCoveredTurnRows(turns, includeTrailing, covered)
@@ -1066,8 +1066,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
 	}
-	if byID && readyByID(mark, turns, covered) {
-		return foldByIDUsage(m, st, mark, turns, covered, rows, includeTrailing)
+	if byID {
+		return foldByIDUsage(m, st, mark, turns, rows, includeTrailing)
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
