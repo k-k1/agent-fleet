@@ -400,6 +400,21 @@ describe("a note with its own run recipe", () => {
     expect(misfit()).not.toBeNull();
   });
 
+  it("flags nothing for a queue category whose settings row has not arrived", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude];
+    // "other" is listed as a queue, while the settings read still knows c1 alone.
+    servedCats = [queueCat, { ...queueCat, id: "c2", name: "other", position: 1 }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "claude", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).not.toBeNull();
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "other");
+    expect(editRow().textContent).not.toContain(t("memo.recipe_dropped"));
+    expect(misfit()).toBeNull();
+  });
+
   it("flags an empty model when the note names another agent, which takes none of the category's", async () => {
     restricted = true;
     saveDefaultRoute("bedrock-deployment");

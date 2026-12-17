@@ -1386,7 +1386,8 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
                       recipeSettingsKnownOf={(category) => {
                         const target = cats.find((c) => c.repo === m.repo && c.name === category);
-                        return tenantKnown && !(target && unsureCats.includes(target.id));
+                        // A category another tab made a queue can be listed before its row arrives.
+                        return tenantKnown && !!target && queueByCat.has(target.id) && !unsureCats.includes(target.id);
                       }}
                       recipeAgentOf={(category) => {
                         const target = cats.find((c) => c.repo === m.repo && c.name === category);
