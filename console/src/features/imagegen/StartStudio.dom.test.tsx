@@ -42,8 +42,10 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
     return new Response("{}", { status: 200 });
   },
 }));
+let launchKinds = ["claude", "codex"];
+let liveKinds: Map<string, unknown> | null = null;
 vi.mock("../repos/useRepoRail.ts", () => ({
-  useRepoRailContext: () => ({ launchKinds: ["claude", "codex"], connsSettling: false }),
+  useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds } }),
 }));
 vi.mock("../../ui/ModelPicker.tsx", () => ({
   ModelPicker: () => <span className="model-picker-stub" />,
@@ -63,6 +65,7 @@ const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
 import { setLocale } from "../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 import type { Repo } from "../repos/store.ts";
 
 const BASE: Repo = { name: "app", path: "/home/dev/repos/app", branch: "main" };
@@ -117,6 +120,8 @@ beforeEach(() => {
   opened.length = 0;
   toast.mockClear();
   spacesAnswer = { spaces: [] };
+  launchKinds = ["claude", "codex"];
+  liveKinds = null;
   sessionRows = [];
   sessionReply = null;
   spacesCalls = 0;
@@ -267,6 +272,53 @@ describe("start a studio from a working-copy row", () => {
     expect(labels).toContain("画像モデル");
     expect(labels).toContain("エージェントのモデル");
     expect(labels).not.toContain("モデル");
+  });
+});
+
+// An agent whose only route is a provided one with its budget used up is not launchable, so it
+// leaves the agent list; the dialog says why and when it returns.
+describe("attach an agent with a used-up provided route", () => {
+  const usedUpClaude = () => {
+    launchKinds = ["codex"];
+    liveKinds = new Map([
+      [
+        "claude",
+        {
+          kind: "claude",
+          routes: [],
+          usableRoutes: [],
+          providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+        },
+      ],
+    ]);
+  };
+  const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+  async function open(): Promise<void> {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+  }
+
+  it("says why the agent is gone, unfolding over a remembered pick of it", async () => {
+    localStorage.setItem(
+      attachLastKey("t1"),
+      JSON.stringify({ driver: "tui", kind: "claude", model: "", effort: "", repo: "app", worktree: true, imageProvider: "comfy", imageModel: "flux" }),
+    );
+    usedUpClaude();
+    await open();
+    expect(summary()).toBeNull();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(hint()).toContain("Claude Code");
+    expect(hint()).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
+  });
+
+  it("says nothing while every agent is offered", async () => {
+    await open();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
+    expect(hint()).toBeNull();
   });
 });
 

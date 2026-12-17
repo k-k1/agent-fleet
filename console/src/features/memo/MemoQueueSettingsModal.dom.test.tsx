@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MemoQueue } from "../../types/memo.ts";
+import { fmtDateTime } from "../../lib/intl.ts";
 
 let liveKinds: Record<string, unknown>[] = [];
 vi.mock("../../core/api/client.ts", () => ({
@@ -78,6 +79,24 @@ describe("MemoQueueSettingsModal agent picker", () => {
     expect(opts).toContain("agy");
     expect(opts).not.toContain("codex");
     expect(opts).not.toContain("cursor");
+  });
+});
+
+describe("MemoQueueSettingsModal used-up provided route", () => {
+  it("says why the agent left the picker and when it returns", async () => {
+    liveKinds = [
+      {
+        kind: "claude",
+        routes: [],
+        usableRoutes: [],
+        providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+      },
+      { kind: "agy" },
+    ];
+    await render();
+    const hint = document.querySelector(".launch-used-up-kind")?.textContent;
+    expect(hint).toContain("Claude Code");
+    expect(hint).toContain(fmtDateTime(new Date("2027-01-01T00:00:00Z")));
   });
 });
 

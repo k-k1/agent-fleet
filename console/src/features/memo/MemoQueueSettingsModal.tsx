@@ -21,7 +21,8 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { MemoQueue } from "../../types/memo.ts";
@@ -126,6 +127,8 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     const allowed = scheduledKinds.filter((k) => kindOfferedForRuns(k, catalog.kinds));
     return allowed.includes(draft.agentKind as never) ? allowed : [draft.agentKind, ...allowed];
   }, [draft.agentKind, catalog.kinds]);
+  // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
+  const goneUsedUp = usedUpKinds(catalog.kinds).filter((u) => (scheduledKinds as string[]).includes(u.kind));
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,
@@ -309,6 +312,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             </datalist>
           </div>
         </div>
+        <UsedUpKindHints usedUp={goneUsedUp} />
 
         <div className="ui-field-row">
           <div className="ui-field memo-q-narrow">

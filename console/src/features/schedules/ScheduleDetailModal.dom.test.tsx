@@ -601,6 +601,25 @@ describe("ScheduleDetailModal under the credential policy", () => {
     expect(agentOptions()).toEqual(["claude"]);
   });
 
+  it("says why a used-up provided route took an agent off, also while the schedule's own", async () => {
+    const usedUp = {
+      kind: "claude",
+      routes: [],
+      usableRoutes: [],
+      providedRoutes: [{ route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true }],
+    };
+    const hint = () => document.querySelector(".launch-used-up-kind")?.textContent ?? null;
+    liveKinds = [usedUp, { kind: "agy" }];
+    await render("agy");
+    expect(agentOptions()).toEqual(["agy"]);
+    expect(hint()).toContain("Claude Code");
+    act(() => root?.unmount());
+    root = createRoot(host);
+    await render("claude");
+    expect(agentOptions()).toEqual(["claude", "agy"]);
+    expect(hint()).toContain("Claude Code");
+  });
+
   it("offers the allowed routes and the default route, and patches the one chosen", async () => {
     liveKinds = [{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] }];
     setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: { route: "anthropic-api" } } } });

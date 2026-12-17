@@ -32,7 +32,8 @@ import {
   scheduleTitle,
 } from "./read.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { defaultRouteUsable, kindOfferedForRuns } from "../../agents/launchAccess.ts";
+import { defaultRouteUsable, kindOfferedForRuns, usedUpKinds } from "../../agents/launchAccess.ts";
+import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettings } from "../../lib/settings.ts";
@@ -157,6 +158,9 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
     () => (allowedKinds.includes(agent) ? allowedKinds : [agent, ...allowedKinds]),
     [agent, allowedKinds],
   );
+
+  // Named even while the schedule's own kind keeps it listed: every run is refused until the reset.
+  const goneUsedUp = usedUpKinds(catalog.kinds).filter((u) => AGENT_KINDS.includes(u.kind));
 
   // The route picker (the user's decision 6a on #4169): the routes the policy lets this kind
   // select, each with the connection it needs, plus "unset", which runs on the member's default
@@ -443,6 +447,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
               <input {...NO_AUTOFILL} id="sched-model" type="text" value={model} onChange={(e) => setModel(e.target.value)} placeholder={tr("sched.f_model_ph")} spellCheck={false} />
             </div>
           </div>
+          <UsedUpKindHints usedUp={goneUsedUp} />
 
           {s.session_mode !== "assistant" && (choices.length > 0 || storedHidden) && (
             <div className="ui-field">

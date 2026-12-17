@@ -30,6 +30,7 @@ import { bedrockConnection, bedrockModelOk, regionOk, rememberBedrockModel, reme
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { OwnSettingsLine } from "../settings/credentials/MemberLines.tsx";
+import { UsedUpKindHints } from "./UsedUpKindHints.tsx";
 import { policyRefusalKey, type PolicyRefusal } from "./launchPolicy.ts";
 import { kindDisplayName } from "../../lib/sessionkind.ts";
 import { readRepoLast, resolveEffortChoice, resolveEffortOverride, resolveModel, resolveStartMode, resolveSubdir } from "../../lib/repoLast.ts";
@@ -1388,11 +1389,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   );
   const stripBelow = (
     <>
-      {goneUsedUp.map(({ kind: k, route: p }) => (
-        <span key={k} className="ui-field-hint ui-field-hint--warn launch-used-up-kind">
-          {tr("launch.provided_kind_used_up", { agent: kindDisplayName(k), reset: resetAt(p) })}
-        </span>
-      ))}
+      <UsedUpKindHints usedUp={goneUsedUp} />
       {policyErr && (
         <div className="ui-field-hint ui-field-hint--warn launch-policy-err" role="alert">
           {tr(policyRefusalKey(policyErr))}
