@@ -231,3 +231,29 @@ func TestPlanButtonWaitsForTheConsoleDecision(t *testing.T) {
 		t.Fatalf("console %d, chat %q, %d keys sent", c, s, keys())
 	}
 }
+
+// Each button types its one key. Only an approval marks the session working: after a rejection it
+// is back at the composer, where no hook would clear the mark. A repeated click types nothing more.
+func TestPlanButtonKeys(t *testing.T) {
+	for _, c := range []struct{ choice, key, state string }{{"approve", "Enter", "working"}, {"reject", "Escape", "plan"}} {
+		t.Run(c.choice, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			sent := fakeTmuxKeyLog(t)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			if out := clickPlan(t, "af|pl|"+c.choice+"|"+m.Name+"|"+tok); out != decisionFeedback(c.choice, false) {
+				t.Fatalf("outcome %q", out)
+			}
+			if got := sent(); len(got) != 1 || !strings.HasSuffix(got[0], " "+c.key) {
+				t.Fatalf("keys sent: %q, want one %s", got, c.key)
+			}
+			if st, _ := status.Read(sid); st.State != c.state {
+				t.Errorf("state after the click %q, want %q", st.State, c.state)
+			}
+			for _, again := range []string{"approve", "reject"} {
+				if out := clickPlan(t, "af|pl|"+again+"|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || len(sent()) != 1 {
+					t.Errorf("second click %s: %q, keys %q", again, out, sent())
+				}
+			}
+		})
+	}
+}
