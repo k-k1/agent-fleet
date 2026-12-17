@@ -222,6 +222,36 @@ describe("the memo composer across a tenant switch", () => {
     expect(thumbs()).toEqual(["paste-1.png"]);
   });
 
+  it("keeps an image sent with no tenant when a first membership appears", async () => {
+    await unmount();
+    await mount("");
+    // A member of no tenant when the list was read: one added since takes the upload.
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    let finish: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-new.png")))));
+    await paste();
+    await switchTo("a");
+    expect(spinner()).not.toBeNull();
+    await act(async () => finish());
+    await settle();
+    expect(spinner()).toBeNull();
+    expect(thumbs()).toEqual(["paste-new.png"]);
+    await act(async () => add().click());
+    await settle();
+    expect(memoCreate.mock.calls[0][0]).toMatchObject({ attachments: [{ name: "paste-new.png" }] });
+  });
+
+  it("uploads nothing for a composer that went away while waiting for the tenant", async () => {
+    await unmount();
+    await mount("");
+    await paste();
+    await unmount();
+    await act(async () => useTenantStore.setState({ tenant: "a", resolved: true }));
+    await settle();
+    expect(memoPasteImage).not.toHaveBeenCalled();
+    await mount("a"); // for afterEach
+  });
+
   it("shows the spinner for a tenant named like an object member", async () => {
     await switchTo("constructor");
     let finish: () => void = () => {};

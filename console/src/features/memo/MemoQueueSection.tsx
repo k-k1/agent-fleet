@@ -266,7 +266,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
   const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
   const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
-  const newImages = useMemo(() => drafts.filter((d) => d.owner === (tenant ?? "")).map((d) => d.image), [drafts, tenant]);
+  // An owner of "" was uploaded without naming a tenant, so which workspace took it is unknown (a
+  // membership can be added before the list is read again): it is never hidden.
+  const newImages = useMemo(() => drafts.filter((d) => !d.owner || d.owner === tenant).map((d) => d.image), [drafts, tenant]);
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
@@ -276,7 +278,14 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // Uploads running, per tenant: one tenant's upload must not show in another's composer.
   // A Map, because a tenant slug may be a name every object already has ("constructor").
   const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const imgBusy = (uploads.get(tenant ?? "") ?? 0) > 0;
+  const imgBusy = !!(uploads.get(tenant ?? "") || uploads.get(""));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
@@ -640,6 +649,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     try {
       // Before the tenant is resolved there is no draft to name yet, so the batch waits for one.
       await tenantNamed();
+      if (!mounted.current) return; // no draft is left to take them
       if (!owner && getTenant()) {
         busyBy(owner, -1);
         owner = getTenant();
