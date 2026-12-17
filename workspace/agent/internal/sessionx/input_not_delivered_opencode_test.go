@@ -227,6 +227,11 @@ func TestConfirmSourceSubmit(t *testing.T) {
 	t.Run("caller gave up", func(t *testing.T) {
 		_, m, _, _ := ocSession(t, "oc_confirm_cancel")
 		sent := sentNow(t, m)
+		// The window is looked at before the context, so a store read slower than it answers
+		// "lost" whoever gave up. A window no read outlasts leaves only the context to end it.
+		short := sourceConfirmWindow
+		sourceConfirmWindow = time.Minute
+		defer func() { sourceConfirmWindow = short }()
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		wantConfirm(t, cancelled, m, sent, "unjudged")
