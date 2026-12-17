@@ -116,9 +116,10 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		}
 		mark.Floors[conv] = floor
 	}
-	// A running call can still grow, so its output and cost wait for a later pass; what is
-	// finished beside it is recorded now, while it can still be read. By id, not position: one
-	// message can give two turns (a failed compaction's error and its cost).
+	// A running call can still grow, so it waits, whole, for a later pass: nothing of it, its
+	// model and ids included, goes into a row. What is finished beside it is recorded now, while
+	// it can still be read. By id, not position: one message can give two turns (a failed
+	// compaction's error and its cost).
 	running := map[string]bool{}
 	for _, t := range turns {
 		if t.Open && !includeTrailing && isUsageCall(t) {
@@ -132,7 +133,7 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		if !r.Orphan {
 			sequence++
 		}
-		var fresh, done []transcript.Turn
+		var fresh []transcript.Turn
 		joined, inputRecorded := false, false
 		for _, i := range r.at {
 			t := turns[i]
@@ -140,34 +141,27 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 			case ok:
 				joined = true
 				inputRecorded = inputRecorded || carried
-			case t.At < floor:
-			case running[t.AnchorID]:
-				// Its input is the turn's figure so far; only that goes into the row.
-				t.OutTok, t.CostUSD = 0, 0
-				fresh = append(fresh, t)
+			case t.At < floor || running[t.AnchorID]:
 			default:
-				fresh, done = append(fresh, t), append(done, t)
+				fresh = append(fresh, t)
 			}
 		}
-		if len(done) == 0 {
+		if len(fresh) == 0 {
 			continue
 		}
-		carried := inputRecorded
-		if len(done) < len(r.at) {
+		if len(fresh) < len(r.at) {
 			part := foldTurnRows(fresh, true) // one side's calls only: a single row
 			if len(part) == 0 {
 				continue
 			}
 			part[0].Trigger = r.Trigger
-			carried = carried || part[0].hasInput()
-			if joined {
-				part[0].lateJoin(inputRecorded)
-			}
 			r = part[0]
-		} else {
-			carried = carried || r.hasInput()
 		}
-		for _, t := range done {
+		carried := inputRecorded || r.hasInput()
+		if joined {
+			r.lateJoin(inputRecorded)
+		}
+		for _, t := range fresh {
 			note(t, carried)
 		}
 		if r.Orphan {

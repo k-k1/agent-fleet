@@ -663,10 +663,16 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		kid := v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)
 		// Everything a running child can still add, growth of this turn included, sorts at or
 		// after its newest turn, whatever that turn's role is.
-		// The store says nothing about what runs, so for accounting an unfinished newest message
-		// may still be running: the daemon could be back with more of it.
-		if (k.Running || usage && c.T.offline && v2Unfinished(k.Msgs)) && len(kid) > 0 {
+		if k.Running && len(kid) > 0 {
 			kid[len(kid)-1].turn.Open = true
+		}
+		// The store says nothing about what runs, so for accounting an unfinished newest message
+		// may still be running: the daemon could be back with more of it. Only what was made from
+		// that message is held, which can be nothing.
+		if id := v2UnfinishedID(k.Msgs); usage && c.T.offline && id != "" {
+			for i := range kid {
+				kid[i].turn.Open = kid[i].turn.Open || kid[i].turn.AnchorID == id
+			}
 		}
 		all = append(all, kid...)
 	}
@@ -679,13 +685,23 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	return out
 }
 
-// v2Unfinished reports that the conversation's newest message is an answer with no end yet.
-func v2Unfinished(msgs []v2Msg) bool {
-	if len(msgs) == 0 {
-		return false
+// v2UnfinishedID is the turn id of the conversation's newest message when that is an answer or a
+// compaction with no end yet, else "". A run of answers is one turn, named by its first message.
+func v2UnfinishedID(msgs []v2Msg) string {
+	i := len(msgs) - 1
+	if i < 0 {
+		return ""
 	}
-	last := msgs[len(msgs)-1]
-	return last.Type == "assistant" && last.Time.Completed == 0 && last.Error == nil
+	switch last := msgs[i]; {
+	case last.Type == "compaction" && last.Status == "running":
+		return last.ID
+	case last.Type == "assistant" && last.Time.Completed == 0 && last.Error == nil:
+		for i > 0 && msgs[i-1].Type == "assistant" {
+			i--
+		}
+		return msgs[i].ID
+	}
+	return ""
 }
 
 // v2Children lists the subagent sessions the conversation's subagent tool calls started.

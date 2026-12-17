@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -695,43 +696,60 @@ func TestV2SubagentGonePartWayIsNotAccounted(t *testing.T) {
 	}
 }
 
-// The store says nothing about what runs: for accounting, a subagent's unfinished newest answer is
-// taken to be running still. Every turn names its conversation and when it was made.
-func TestV2StoreUnfinishedSubagentAnswerIsOpen(t *testing.T) {
+// The store says nothing about what runs: for accounting, what was made from a subagent's
+// unfinished newest message is taken to be running still, and nothing else. Every turn names its
+// conversation and when it was made.
+func TestV2StoreUnfinishedSubagentMessageIsOpen(t *testing.T) {
 	const prompt = `{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`
-	const answer = `{"id":"msg_c2","type":"assistant","agent":"general","model":{"id":"m","providerID":"p"},"time":{"created":1791931541600%s},"content":[{"type":"text","text":"partial"}],"cost":2,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}`
+	answer := func(id string, at int, completed, text string) string {
+		content := ""
+		if text != "" {
+			content = fmt.Sprintf(`{"type":"text","text":%q}`, text)
+		}
+		return fmt.Sprintf(`{"id":%q,"type":"assistant","agent":"general","model":{"id":"m","providerID":"p"},"time":{"created":%d%s},"content":[%s],"cost":2,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}`,
+			id, at, completed, content)
+	}
+	compaction := func(status string) string {
+		return fmt.Sprintf(`{"id":"msg_k","type":"compaction","status":%q,"model":{"id":"m","providerID":"p"},"time":{"created":1791931541650},"cost":2}`, status)
+	}
+	const done = `,"completed":1791931541700`
+	unbilled := `{"id":"msg_c3","type":"assistant","agent":"general","time":{"created":1791931541800},"content":[]}`
 	for name, tc := range map[string]struct {
-		completed string
-		open      bool
+		msgs []string
+		open []string
 	}{
-		"unfinished": {"", true},
-		"finished":   {`,"completed":1791931541700`, false},
+		"unfinished answer":       {[]string{prompt, answer("msg_c2", 1791931541600, "", "partial")}, []string{"msg_c2"}},
+		"finished answer":         {[]string{prompt, answer("msg_c2", 1791931541600, done, "whole")}, nil},
+		"unfinished run":          {[]string{prompt, answer("msg_c2", 1791931541600, done, "one"), answer("msg_c3", 1791931541800, "", "two")}, []string{"msg_c2"}},
+		"running compaction":      {[]string{prompt, compaction("running")}, []string{"msg_k"}},
+		"finished compaction":     {[]string{prompt, compaction("completed")}, nil},
+		"unshown answer after it": {[]string{prompt, compaction("completed"), unbilled}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
-			msgs := []string{prompt, fmt.Sprintf(answer, tc.completed)}
-			_, m, parent, child := subagentConversation(t, msgs)
-			storeSubagentConversation(t, parent, child, msgs)
+			_, m, parent, child := subagentConversation(t, tc.msgs)
+			storeSubagentConversation(t, parent, child, tc.msgs)
 			useTarget(t, deadDaemon(t))
 			src, _ := (agentImpl{}).UsageSource(m)
 			turns, ok := src.Turns()
 			if !ok {
 				t.Fatal("the store's conversation was not accounted")
 			}
-			found := false
+			var open []string
+			sub := 0
 			for _, tn := range turns {
 				if tn.Conv != "ses_a" || tn.At <= 0 {
 					t.Fatalf("turn without its conversation or instant: %+v", tn)
 				}
-				if tn.AnchorID == "msg_c2" {
-					found = true
-					if tn.Open != tc.open || tn.At != 1791931541600 {
-						t.Fatalf("answer open = %v at %d, want %v", tn.Open, tn.At, tc.open)
-					}
+				if tn.Sidechain {
+					sub++
+				}
+				if tn.Open {
+					open = append(open, tn.AnchorID)
 				}
 			}
-			if !found {
-				t.Fatal("the subagent's answer is missing")
+			if sub < 2 || !slices.Equal(open, tc.open) {
+				t.Fatalf("open = %v, want %v (%d subagent turns)", open, tc.open, sub)
 			}
 		})
 	}

@@ -326,8 +326,8 @@ func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
 	wantLedger(t, m, inConv("ses_2", byIDUser, before, byIDUser, same, byIDUser, after, byIDUser), 13)
 }
 
-// A running call's output and cost wait; what is finished in its row is recorded at once, with the
-// turn's input so far, and the call adds no second input or call when it is done.
+// A running call waits; what is finished in its row is recorded at once, and the call adds no
+// second call when it is done.
 func TestFoldByIDRunningCallWaits(t *testing.T) {
 	UseTempUsageDir(t)
 	m := byIDMeta("oc32")
@@ -338,7 +338,7 @@ func TestFoldByIDRunningCallWaits(t *testing.T) {
 	if got := ledgerCost(); got != 1 {
 		t.Fatalf("ledger = $%v, want $1 (rows %+v)", got, usagex.ReadRows())
 	}
-	wantCallsAndInput(t, 1, 100)
+	wantCallsAndInput(t, 1, 0)
 	s.Open = false
 	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, 3)
 	wantCallsAndInput(t, 1, 100)
@@ -351,8 +351,26 @@ func TestFoldByIDFinishedCallGoneBeforeItsSibling(t *testing.T) {
 	a, b := byIDCall("msg_a", 4, true, 1), byIDCall("msg_b", 0, true, 2)
 	b.Open = true
 	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, byIDTask, a, b, byIDUser}, false)
+	wantCallsAndInput(t, 1, 100)
 	b.Open, b.CostUSD = false, 2
 	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, b, byIDUser}, 6)
+	wantCallsAndInput(t, 2, 200)
+}
+
+// A running cost-only call gives the row of the finished one beside it neither its key nor its
+// model, so its own row is not dropped as a replay of that one.
+func TestFoldByIDRunningCostOnlyCall(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc42")
+	a := costOnlyID("msg_a", 4, true, "2026-10-04T00:00:01Z")
+	b := costOnlyID("msg_b", 2, true, "2026-10-04T00:00:02Z")
+	a.Model, b.Model, b.Open = "model-a", "model-b", true
+	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, a, b, byIDUser}, false)
+	if rows := usagex.ReadRows(); len(rows) != 1 || rows[0].CostUSD != 4 || rows[0].ModelRaw != "model-a" {
+		t.Fatalf("rows while running = %+v", rows)
+	}
+	b.Open, b.CostUSD = false, 8
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, a, b, byIDUser}, 12)
 }
 
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
