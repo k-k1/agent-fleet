@@ -220,7 +220,13 @@ a session (same token), so its schedules wait too (#4853).
 `PATCH /api/schedules/{id}` must carry the `generation` the member saw. A missing one is 400, an old one is 409
 `schedule_changed`, and the Console then reads the list again before the member retries, so a form or a retarget
 confirmation left open in one tab cannot overwrite a change from another. On the token face the field is optional.
-A write that only met a run of the same version is 409 `schedule_run_raced`, which the same form may send again.
+A write that only met a change of the next run on the same version (a run, a run-now, a gate check) is 409
+`schedule_run_raced`, which the same form may send again.
+
+**Note (2026-12-18, #5492):** the pin and the reuse ledger move together. The UPDATE that changes `reuse_target` or
+`session_mode` empties the ledger in the same statement, and a fire saves its ledger only while the row still has the
+pin, the mode and the ledger session that fire read. A fire already under way still delivers to the old target; the
+next one goes to the new target.
 
 **Note (2026-11-26, #5212):** one write on the token face is no longer held: the Agent's usage-limit auto-resume booking.
 Held, the resume of a limited session never fired on its own, and a queue run that reached the limit kept its slot

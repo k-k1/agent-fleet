@@ -158,6 +158,8 @@ type ScheduleStore interface {
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]Schedule, error)
 	// UpdateSchedule writes the row only if its generation is still s.Generation and its booking is
 	// still from (both as the caller read them), else ErrScheduleChanged. It bumps the generation.
+	// A write that changes session_mode or reuse_target empties the reuse ledger with it; the ledger
+	// in s is never written.
 	UpdateSchedule(ctx context.Context, s Schedule, from ScheduleArm) error
 	SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error
 	// MarkManualFirePending is run-now: it sets next_run so the ticker fires immediately and
@@ -192,8 +194,9 @@ type ScheduleStore interface {
 	ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID, nextRun, updatedAt string) (resumed bool, err error)
 	// SetScheduleReuse persists the reuse ledger (P6): the current long-lived session,
 	// when it started, and the fire count since the last rotation. Only reuse schedules
-	// use it; the firer calls it, so no membership scoping.
-	SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStartedAt string, runCount int, updatedAt string) error
+	// use it; the firer calls it, so no membership scoping. read is the row the fire was taken
+	// from: saved=false means the schedule has been pointed elsewhere since, and nothing was written.
+	SetScheduleReuse(ctx context.Context, read Schedule, reuseSession, reuseStartedAt string, runCount int, updatedAt string) (saved bool, err error)
 	// AppendScheduleRun inserts a run-history row and trims that schedule's history to
 	// the keepN most recent rows so a frequent schedule cannot grow it without bound.
 	AppendScheduleRun(ctx context.Context, run ScheduleRun, keepN int) error
@@ -416,18 +419,26 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm)
 	// as well as the generation because the writes that spend or move a booking without the member
 	// (a fire's record, a gate evaluation, a hold for removal, run-now) leave the generation alone:
 	// an edit read before one of them would otherwise write the spent slot back, and it fires again.
+	//
+	// The ledger names the session the old pin and mode led to, so it is emptied by the same statement
+	// that changes either: left for a second write, a failure between the two would keep fires going to
+	// the old session under the new pin. In SET, both dialects read the columns as they were before it.
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET owner_conv=?, spec_kind=?, spec=?, spec_label=?, tz=?, wake_policy=?,
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
 		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, managed_kind=?, generation=generation+1,
 		   manual_fire_pending=CASE WHEN ?=1 OR ?=0 OR next_run<>? THEN 0 ELSE manual_fire_pending END,
-		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
+		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END,
+		   reuse_session=CASE WHEN session_mode<>? OR reuse_target<>? THEN '' ELSE reuse_session END,
+		   reuse_started_at=CASE WHEN session_mode<>? OR reuse_target<>? THEN '' ELSE reuse_started_at END,
+		   reuse_run_count=CASE WHEN session_mode<>? OR reuse_target<>? THEN 0 ELSE reuse_run_count END
 		 WHERE id=? AND membership_id=? AND generation=? AND next_run=? AND enabled=? AND manual_fire_pending=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind, b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation,
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), sc.ManagedKind, b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, b2i(sc.Enabled), sc.NextRun, sc.NextRun,
+		sc.SessionMode, sc.ReuseTarget, sc.SessionMode, sc.ReuseTarget, sc.SessionMode, sc.ReuseTarget, sc.ID, sc.MembershipID, sc.Generation,
 		from.NextRun, b2i(from.Enabled), b2i(from.ManualFirePending))
 	if err != nil {
 		return err
@@ -443,11 +454,22 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule, from ScheduleArm)
 // Kept separate from RecordScheduleFire (which advances the cron ledger) because the
 // firer computes these before the fire ledger is stamped, and only reuse schedules touch
 // them.
-func (s *SQL) SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStartedAt string, runCount int, updatedAt string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET reuse_session=?, reuse_started_at=?, reuse_run_count=?, updated_at=? WHERE id=?`,
-		reuseSession, reuseStartedAt, runCount, updatedAt, id)
-	return err
+//
+// A fire can take minutes (it wakes the workspace first), and the owner may point the schedule at
+// another session meanwhile; that edit empties the ledger, and writing this fire's session back would
+// send every later fire to the old target. The generation is not compared, because an edit of the
+// prompt alone must not lose the ledger. The session the fire read is, because an edit away from the
+// pin and back empties the ledger and leaves the pin and mode equal.
+func (s *SQL) SetScheduleReuse(ctx context.Context, read Schedule, reuseSession, reuseStartedAt string, runCount int, updatedAt string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE schedule SET reuse_session=?, reuse_started_at=?, reuse_run_count=?, updated_at=?
+		 WHERE id=? AND session_mode=? AND reuse_target=? AND reuse_session=?`,
+		reuseSession, reuseStartedAt, runCount, updatedAt, read.ID, read.SessionMode, read.ReuseTarget, read.ReuseSession)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetScheduleEnabled is pause and resume. Either one replaces a pending run-now (a pause cancels

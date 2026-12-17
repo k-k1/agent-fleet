@@ -80,7 +80,7 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 		if cerr != nil {
 			return "", "", cerr
 		}
-		f.saveReuse(ctx, sch.ID, name, slot.UTC().Format(time.RFC3339), 1)
+		f.saveReuse(ctx, sch, name, slot.UTC().Format(time.RFC3339), 1)
 		switch {
 		case rotated:
 			return "fired_rotated", name, nil
@@ -108,7 +108,7 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 	if started == "" {
 		started = slot.UTC().Format(time.RFC3339)
 	}
-	f.saveReuse(ctx, sch.ID, cur.Name, started, sch.ReuseRunCount+1)
+	f.saveReuse(ctx, sch, cur.Name, started, sch.ReuseRunCount+1)
 	return "fired", cur.Name, nil
 }
 
@@ -403,13 +403,17 @@ func (f *wakeFirer) sessionReady(ctx context.Context, rt runtime.Runtime, name s
 }
 
 // saveReuse persists the reuse ledger, logging (not failing the fire) on a write error —
-// a lost ledger update at worst recreates the session on the next fire.
-func (f *wakeFirer) saveReuse(ctx context.Context, id, session, startedAt string, runCount int) {
+// a lost ledger update at worst recreates the session on the next fire. sch is the row this fire
+// read: a schedule pointed elsewhere since keeps the empty ledger that edit left.
+func (f *wakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, startedAt string, runCount int) {
 	if startedAtT, err := time.Parse(time.RFC3339, startedAt); err == nil {
 		startedAt = startedAtT.UTC().Format(time.RFC3339)
 	}
-	if err := f.mgr.store.SetScheduleReuse(ctx, id, session, startedAt, runCount, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		log.Printf("scheduler: save reuse ledger %s: %v", id, err)
+	saved, err := f.mgr.store.SetScheduleReuse(ctx, sch, session, startedAt, runCount, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		log.Printf("scheduler: save reuse ledger %s: %v", sch.ID, err)
+	} else if !saved {
+		log.Printf("scheduler: reuse ledger %s not saved: the schedule was retargeted or removed while it fired into %s", sch.ID, session)
 	}
 }
 
