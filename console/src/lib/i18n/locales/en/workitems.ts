@@ -160,6 +160,7 @@ export const workitems: Record<keyof typeof jaWorkitems, string> = {
   "wi.detail_checks_failed": "{failed} of {total} failing",
   "wi.detail_checks_failed_running": "{failed} of {total} failing, {pending} still running",
   "wi.detail_checks_pending": "{pending} of {total} running",
+  "wi.detail_checks_kept": "(earlier result; the last read was incomplete)",
   "wi.detail_checks_approval": "{awaiting} of {total} awaiting workflow approval",
   "wi.detail_checks_approval_pending": "{awaiting} of {total} awaiting workflow approval, {pending} still pending",
   "wi.detail_checks_failed_approval": "{failed} of {total} failing, {awaiting} awaiting workflow approval",

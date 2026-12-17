@@ -6,7 +6,7 @@ import { t } from "../../lib/i18n/index.ts";
 import {
   branchForItem,
   checksText,
-  keepSeenFailure,
+  keepHeldChecks,
   canComment,
   querySaveOutcome,
   reportSessions,
@@ -131,33 +131,35 @@ describe("checksText", () => {
   });
 });
 
-// #6460: a re-read with one source missing must not turn a red line into a wait.
-describe("keepSeenFailure", () => {
+// #6460: a re-read with one source missing must not replace a line that has held workflows.
+describe("keepHeldChecks", () => {
   const detail = (over: Record<string, unknown>) =>
     readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
-  const red = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
-  const wait = { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 };
-  // Approved meanwhile: the workflow is queued now.
-  const queued = { state: "pending", total: 1, failed: 0, pending: 1 };
+  const held = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
+  const passed = { state: "success", total: 1, failed: 0, pending: 0 };
 
-  it("carries the failure over a partial answer of the same head, and takes what is waiting from it", () => {
-    const got = keepSeenFailure(red, detail({ checks: queued, checksRead: false, title: "renamed" }));
-    expect(got.checks).toEqual({ state: "failure", total: 2, failed: 1, pending: 1 });
+  it("keeps the earlier line whole over a partial answer of the same head, however many follow", () => {
+    const got = keepHeldChecks(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
+    expect(got.checks).toEqual(held.checks);
+    expect(got.checksKept).toBe(true);
     expect(got.title).toBe("renamed");
-    // A second partial answer in a row, with no held workflow left to tell by.
-    expect(keepSeenFailure(got, detail({ checks: queued, checksRead: false })).checks).toEqual(got.checks);
+    expect(checksPending(got)).toBe(true);
+    // The same job running again is not added to the earlier counts.
+    const rerun = detail({ checks: { state: "pending", total: 2, failed: 0, pending: 2 }, checksRead: false });
+    expect(keepHeldChecks(got, rerun).checks).toEqual(held.checks);
   });
 
   it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
     for (const over of [{ checksRead: true }, {}, { checksRead: false, headSha: "b" }, { checksRead: false, state: "done" }, { checksRead: false, merged: true }]) {
-      expect(keepSeenFailure(red, detail({ checks: wait, ...over })).checks, JSON.stringify(over)).toEqual(wait);
+      const next = detail({ checks: passed, ...over });
+      expect(keepHeldChecks(held, next), JSON.stringify(over)).toBe(next);
     }
   });
 
   it("leaves a pull request without held workflows to its re-reads as before", () => {
     const plain = detail({ checks: { state: "failure", total: 1, failed: 1, pending: 0 } });
-    const next = detail({ checks: queued, checksRead: false });
-    expect(keepSeenFailure(plain, next)).toBe(next);
+    const next = detail({ checks: passed, checksRead: false });
+    expect(keepHeldChecks(plain, next)).toBe(next);
   });
 });
 

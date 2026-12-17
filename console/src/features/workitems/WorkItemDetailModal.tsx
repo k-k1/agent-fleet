@@ -78,7 +78,7 @@ import {
   canComment,
   canReadLive,
   checksText,
-  keepSeenFailure,
+  keepHeldChecks,
   detailStateLabel,
   checksTone,
   fullLocal,
@@ -277,7 +277,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             setErr(other);
             return;
           }
-          if (detail) setDetail((prev) => keepSeenFailure(prev, detail));
+          if (detail) setDetail((prev) => keepHeldChecks(prev, detail));
           if (detail) syncRail(detail);
         };
         void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
@@ -926,6 +926,7 @@ export function WorkItemDetailModal({
               <dd className={`tone-${checksTone(d.checks)}`}>
                 {live.checksPolling && <Icon name="sync" spin />}
                 {checksText(d.checks)}
+                {d.checksKept && ` ${tr("wi.detail_checks_kept")}`}
                 {live.checksSpent && (
                   <button type="button" className="linklike" onClick={live.recheck}>
                     {tr("wi.detail_merge_recheck")}

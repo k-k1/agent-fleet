@@ -158,6 +158,7 @@ export const workitems = {
   "wi.detail_checks_failed": "失敗 {failed} / {total}",
   "wi.detail_checks_failed_running": "失敗 {failed} / {total}（実行中 {pending}）",
   "wi.detail_checks_pending": "実行中 {pending} / {total}",
+  "wi.detail_checks_kept": "（前回の結果。直近の取得は一部失敗）",
   "wi.detail_checks_approval": "ワークフロー承認待ち {awaiting} / {total}",
   "wi.detail_checks_approval_pending": "ワークフロー承認待ち {awaiting} / {total}（ほかに未完了 {pending}）",
   "wi.detail_checks_failed_approval": "失敗 {failed} / {total}（ワークフロー承認待ち {awaiting}）",

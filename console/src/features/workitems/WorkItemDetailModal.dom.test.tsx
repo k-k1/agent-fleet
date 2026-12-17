@@ -528,38 +528,37 @@ describe("WorkItemDetailModal for a forge item", () => {
   });
 });
 
-// #6460: workflows held for approval keep the panel re-reading a pull request that is already red,
-// and one of those re-reads may miss the source that reported the failure.
+// #6460: workflows held for approval keep the panel re-reading, and a re-read may miss the source
+// that reported them or a failure beside them.
 describe("WorkItemDetailModal CI row over a partial re-read", () => {
-  it("keeps the red until a whole answer says otherwise", async () => {
+  it("keeps the earlier line, says so and keeps reading until a whole answer", async () => {
     const pr: WorkItem = { ...item, id: "pr-held", provider: "github", kind: "pr", key: "acme/web#3", url: "https://github.com/acme/web/pull/3" };
     const answer = (checks: Record<string, unknown>, checksRead: boolean) => ({
       provider: "github", key: pr.key, kind: "pr", title: "Login", state: "open", url: pr.url, headSha: "a",
       mergeable: "clean", mergeableState: "blocked", checks, checksRead,
     });
-    const red = { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 };
-    const wait = { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 };
+    const passed = { state: "success", total: 1, failed: 0, pending: 0 };
     const row = () => [...document.querySelectorAll(".wi-dfacts dd")].map((d) => d.textContent ?? "");
-    const redText = t("wi.detail_checks_failed_approval", { failed: 1, total: 2, awaiting: 1 });
+    const red = t("wi.detail_checks_failed_approval", { failed: 1, total: 2, awaiting: 1 });
+    const kept = `${red} ${t("wi.detail_checks_kept")}`;
     vi.useFakeTimers();
     try {
       workItemDetail.mockReset();
-      workItemDetail.mockResolvedValueOnce(answer(red, true));
-      workItemDetail.mockResolvedValueOnce(answer(wait, false));
-      // Approved, with the status source still missing: the workflow is queued now.
-      workItemDetail.mockResolvedValueOnce(answer({ state: "pending", total: 1, failed: 0, pending: 1 }, false));
-      workItemDetail.mockResolvedValue(answer(wait, true));
+      workItemDetail.mockResolvedValueOnce(answer({ state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 }, true));
+      // The workflow runs not read: only the green check is left to see.
+      workItemDetail.mockResolvedValueOnce(answer(passed, false));
+      workItemDetail.mockResolvedValueOnce(answer(passed, false));
+      workItemDetail.mockResolvedValue(answer(passed, true));
       await render([], undefined, pr);
-      expect(row()).toContain(redText);
+      expect(row()).toContain(red);
       await act(async () => vi.advanceTimersByTimeAsync(15_000));
-      expect(workItemDetail).toHaveBeenCalledTimes(2);
-      expect(row()).toContain(redText);
+      expect(row()).toContain(kept);
       await act(async () => vi.advanceTimersByTimeAsync(20_000));
-      expect(workItemDetail).toHaveBeenCalledTimes(3);
-      expect(row()).toContain(t("wi.detail_checks_failed_running", { failed: 1, total: 2, pending: 1 }));
+      expect(row()).toContain(kept);
       await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(row()).toContain(t("wi.detail_checks_ok", { total: 1 }));
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
       expect(workItemDetail).toHaveBeenCalledTimes(4);
-      expect(row()).toContain(t("wi.detail_checks_approval", { awaiting: 1, total: 1 }));
     } finally {
       vi.useRealTimers();
     }

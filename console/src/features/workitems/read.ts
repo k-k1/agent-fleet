@@ -319,8 +319,8 @@ export interface WorkItemDetail {
   checks: WorkItemChecks;
   /** Set to false when the Agent says it could not read every source of `checks`. */
   checksRead?: false;
-  /** Set by `keepSeenFailure`: the failure on `checks` is from an earlier read. */
-  failureKept?: true;
+  /** Set by `keepHeldChecks`: `checks` is an earlier read's, not this answer's. */
+  checksKept?: true;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
   headSha: string;
@@ -539,21 +539,15 @@ export function checksPending(d: WorkItemDetail | null): boolean {
 }
 
 /** What an automatic re-read puts on the panel. Workflows held for approval keep the panel
- * re-reading a pull request that is already red, and a partial answer must not take that red off
- * the same head: the Agent counts a read with any failure as read, so a `checksRead` false answer
- * carries none, and the source that reported it may simply not have answered. Only the failure is
- * carried over; what is waiting is what this answer saw, which also drives the next re-read. */
-export function keepSeenFailure(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
-  if (!prev || next.checksRead !== false || prev.checks.failed === 0) return next;
-  // Without held workflows the re-reads are the ones this panel always made.
-  if (!prev.checks.awaitingApproval && !prev.failureKept) return next;
+ * re-reading, and a partial answer (`checksRead` false) can be missing the very source that
+ * reported them or a failure: it would read as passed and end the re-reads. So the CI line of the
+ * same head stays as it was, marked as earlier, and its pending count keeps the re-reads going
+ * until a whole answer. The two answers are never mixed: their counts are from different moments.
+ * The Agent counts a read that saw any failure as read, so no new red is held back here. */
+export function keepHeldChecks(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
+  if (!prev || next.checksRead !== false || !prev.checks.awaitingApproval) return next;
   if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
-  const { failed, total } = prev.checks;
-  return {
-    ...next,
-    failureKept: true,
-    checks: { ...next.checks, state: "failure", failed, total: Math.max(total, next.checks.total + failed) },
-  };
+  return { ...next, checks: prev.checks, checksKept: true };
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
