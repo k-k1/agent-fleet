@@ -6,13 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+const branchList = vi.hoisted(() => ({ answer: {} as unknown }));
 vi.mock("../../core/api/client.ts", () => ({
   getTenant: () => "",
   getUser: () => "",
   api: async (url: string) =>
-    url.endsWith("/branches") ? { branches: [{ name: "main", current: true, unix: 200 }, { name: "old", unix: 100 }] } : { kinds: [] },
+    url.endsWith("/branches") ? branchList.answer : { kinds: [] },
   apiJSON: async (url: string) =>
-    url.endsWith("/branch-name/check") ? { warnings: [{ code: "prefix_mismatch", message: "no prefix" }] } : {},
+    url.endsWith("/branch-name/check")
+      ? { warnings: [{ code: "prefix_mismatch", message: "no prefix" }, { code: "other_note", message: "another note" }] }
+      : {},
   repoPromptTemplates: async () => ({ groups: [] }),
   errText: () => "",
   errDetail: () => "",
@@ -62,6 +65,7 @@ async function typeName(text: string): Promise<void> {
 }
 
 beforeEach(() => {
+  branchList.answer = { branches: [{ name: "main", current: true, unix: 200 }, { name: "old", unix: 100 }] };
   localStorage.clear();
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
@@ -95,19 +99,27 @@ describe("a launch opened for a review", () => {
     expect(document.body.textContent).not.toContain(t("rp.branch_unfetched"));
   });
 
+  it("claims nothing about the clone when its branch list could not be read", async () => {
+    branchList.answer = { error: { code: "http_502" } };
+    await render({ initialExistingBranch: "old" });
+    await openLocation();
+    expect(rows()).toHaveLength(0);
+    expect(document.body.textContent).not.toContain(t("rp.branch_unfetched"));
+  });
+
   it.each(["mr-12", "pr-12"])("has no prefix advisory for its own name %s until the member edits it", async (name) => {
     await render({ initialNewBranch: name, initialBase: "refs/merge-requests/12/head" });
     await openLocation();
     await settle(450);
-    expect(warnings()).toHaveLength(0);
+    expect(warnings().map((w) => w.textContent?.trim())).toEqual(["another note"]);
     await typeName("my-review");
-    expect(warnings()).toHaveLength(1);
+    expect(warnings()).toHaveLength(2);
   });
 
   it("keeps the advisory for a proposed name of any other launch", async () => {
     await render({ initialNewBranch: "mr-12" });
     await openLocation();
     await settle(450);
-    expect(warnings()).toHaveLength(1);
+    expect(warnings()).toHaveLength(2);
   });
 });

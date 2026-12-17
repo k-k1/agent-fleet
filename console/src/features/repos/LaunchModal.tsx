@@ -636,9 +636,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // The branch the launch opened on may not be in the clone yet (a review of a branch nobody has
   // fetched). Without a row for it the list marks nothing, and the review reads as if it would run
   // on one of the listed branches. It stays listed after another row is picked, so it can be re-picked.
+  // An empty list is a failed read (a repository has its own branch at least), which says nothing
+  // about what the clone holds.
   const listedBranches = useMemo<Branch[] | null>(
     () =>
-      !branches || !initialExistingBranch || branches.some((b) => b.name === initialExistingBranch)
+      !branches?.length || !initialExistingBranch || branches.some((b) => b.name === initialExistingBranch)
         ? branches
         : [{ name: initialExistingBranch, unfetched: true }, ...branches],
     [branches, initialExistingBranch],

@@ -1,6 +1,6 @@
 // Render test for the item details' session list (#3166): which sessions offer Remove, the
 // confirmation it goes through, and what a failed removal leaves on screen.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -21,7 +21,7 @@ vi.mock("./api.ts", async (orig) => ({
 }));
 
 const { WorkItemDetailModal } = await import("./WorkItemDetailModal.tsx");
-const { t } = await import("../../lib/i18n/index.ts");
+const { t, setLocale } = await import("../../lib/i18n/index.ts");
 type WorkItem = import("./read.ts").WorkItem;
 type WorkItemSessionRef = import("./read.ts").WorkItemSessionRef;
 
@@ -363,7 +363,20 @@ describe("WorkItemDetailModal for a forge item", () => {
     expect(line.getAttribute("title")).toBeNull();
   });
 
+  it("adds no reason line when the read says nothing beyond the headline", async () => {
+    for (const [id, answer] of [["empty", { error: { message: "" } }], ["same", { provider: "gitlab", key: "git.example/grp/proj#4" }]] as const) {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValue(answer);
+      await render([], undefined, { ...forgeRef, id }, true);
+      expect(document.querySelector(".wi-dlive--bad"), id).not.toBeNull();
+      expect(document.querySelector(".wi-dlive-why"), id).toBeNull();
+    }
+  });
+
   it("calls the review a merge request on GitLab and a pull request elsewhere", async () => {
+    // The Japanese hint is one sentence for both kinds; English tells them apart.
+    setLocale("en");
+    onTestFinished(() => setLocale("ja"));
     for (const [provider, key, url, head, hint] of [
       ["gitlab", "git.example/grp/proj!12", "https://git.example/grp/proj/-/merge_requests/12", "wi.detail_start_head_mr", "wi.start_new_worktree_hint_mr"],
       ["gitea", "git.example/grp/proj#12", "https://git.example/grp/proj/pulls/12", "wi.detail_start_head_pr", "wi.start_new_worktree_hint_pr"],

@@ -799,6 +799,8 @@ export function WorkItemDetailModal({
                   : live.stopped
                     ? reference ? tr("wi.detail_live_stopped_ref", { name: providerName }) : tr("wi.detail_live_stopped")
                     : reference || forge ? tr("wi.detail_live_fresh_ref", { name: providerName }) : tr("wi.detail_live_fresh")}
+              {/* The space keeps the two sentences apart when read aloud or copied. */}
+              {!reading && liveReason && " "}
               {!reading && liveReason && <span className="wi-dlive-why">{liveReason}</span>}
             </span>
             {!reading && (live.err || live.stopped) && (

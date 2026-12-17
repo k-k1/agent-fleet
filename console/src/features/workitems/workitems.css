@@ -854,6 +854,15 @@
 }
 
 /* The server's reason for a failed read, on its own lines under the headline. */
+.wi-dlive--bad > .codicon,
+.wi-dlive--bad > .linklike {
+  flex: none;
+}
+
+.wi-dlive--bad > span {
+  min-width: 0;
+}
+
 .wi-dlive-why {
   display: block;
   overflow-wrap: anywhere;
