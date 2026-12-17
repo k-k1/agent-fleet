@@ -68,6 +68,25 @@ func recordRejection(t *testing.T, sid, call string, at time.Time) {
 	}
 }
 
+// ageDialog moves what the hooks have stored for sid ten seconds into the past, so that a
+// decision can be recorded after it and still be older than planDialogSettle.
+func ageDialog(t *testing.T, sid string) {
+	t.Helper()
+	then := time.Now().Add(-10 * time.Second)
+	files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "*", sid+".*"))
+	if len(files) == 0 {
+		t.Fatal("nothing stored to age")
+	}
+	for _, f := range files {
+		if err := os.Chtimes(f, then, then); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// decidedAt is a decision recorded after what ageDialog aged, long enough ago to be believed.
+func decidedAt() time.Time { return time.Now().Add(-5 * time.Second) }
+
 func footerFixture(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", name))
@@ -90,7 +109,8 @@ func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 			clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
 		}
 		show(composerFrame)
-		recordRejection(t, sid, "toolu_1", time.Now().Add(time.Second))
+		ageDialog(t, sid)
+		recordRejection(t, sid, "toolu_1", time.Now().Add(-5*time.Second))
 
 		// The check reads: it retires nothing, so a hook writing meanwhile loses nothing.
 		if got := promptBlocker(m.Name); got != "" {
@@ -117,54 +137,53 @@ func TestReplyRightAfterAPlanRejectionIsDelivered(t *testing.T) {
 func TestDismissedPlanDialogNeedsEveryProof(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		setup func(t *testing.T, sid string, at time.Time, show func(string))
+		setup func(t *testing.T, sid string, show func(string))
 	}{
 		// The state is written before claude draws the dialog, so the composer can still show.
-		{"the result is an earlier plan's", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_0", at.Add(time.Second))
+		{"the result is an earlier plan's", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_0", decidedAt())
 			show(composerFrame)
 		}},
-		{"the plan's dialog is on screen", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+		// A dialog queued behind the plan's may not be drawn yet.
+		{"the result was only just recorded", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", time.Now())
+			show(composerFrame)
+		}},
+		{"the plan's dialog is on screen", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", decidedAt())
 			show(footerFixture(t, "modal_plan_approval.txt"))
 		}},
 		// A prompt queued behind the plan's dialog is older than the decision that revealed it.
-		{"a queued permission prompt is on screen", func(t *testing.T, sid string, at time.Time, show func(string)) {
+		{"a queued permission prompt is on screen", func(t *testing.T, sid string, show func(string)) {
 			status.WritePendingPermission(sid, "Bash")
-			recordRejection(t, sid, "toolu_1", time.Now().Add(time.Second))
+			ageDialog(t, sid)
+			recordRejection(t, sid, "toolu_1", decidedAt())
 			show("────────\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel")
 		}},
-		{"a permission prompt raised after the decision", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+		{"a permission prompt raised after the decision", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", decidedAt())
 			status.WritePendingPermission(sid, "Bash")
-			later := at.Add(2 * time.Second)
-			if err := os.Chtimes(filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), later, later); err != nil {
-				t.Fatal(err)
-			}
 			show(composerFrame)
 		}},
-		{"a modal state written after the decision", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_1", at.Add(-time.Second))
+		{"a modal state written after the decision", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", decidedAt())
 			status.Persist(sid, "permission")
 			show(composerFrame)
 		}},
-		{"the input box is bound to a background agent", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+		{"the input box is bound to a background agent", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", decidedAt())
 			show(footerFixture(t, "agents_rail_agent_selected.txt"))
 		}},
-		{"the pane is unreadable", func(t *testing.T, sid string, at time.Time, show func(string)) {
-			recordRejection(t, sid, "toolu_1", at.Add(time.Second))
+		{"the pane is unreadable", func(t *testing.T, sid string, show func(string)) {
+			recordRejection(t, sid, "toolu_1", decidedAt())
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, sid := planFileEnv(t, "")
 			keys, show := dialogPane(t)
 			raisePlan(t, sid, "# Plan", "toolu_1")
-			at, ok := status.PendingPlanAt(sid)
-			if !ok {
-				t.Fatal("no pending plan")
-			}
-			c.setup(t, sid, at, show)
+			ageDialog(t, sid)
+			c.setup(t, sid, show)
 
 			err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginMember})
 			if !errors.Is(err, errInjectDecisionPending) {

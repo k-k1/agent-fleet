@@ -1696,6 +1696,11 @@ func promptBlocker(name string) string {
 	return blocked
 }
 
+// planDialogSettle is how long a plan's decision must have stood before the screen is believed:
+// claude draws a dialog queued behind the plan's as the plan's closes, and a capture in between
+// would show the composer.
+const planDialogSettle = time.Second
+
 // planDialogDismissed reports that the pending plan's dialog is closed although its state is still
 // stored. A rejection (Escape) fires no PostToolUse, so nothing rewrites the state until a Console
 // polls /messages or the pane self-heal has seen idleSettleWindow pass, while claude records the
@@ -1715,7 +1720,7 @@ func planDialogDismissed(meta session.Meta, sid, state string) bool {
 		return false
 	}
 	decided, _, found := claude.ToolResultWindow(claude.TranscriptLines(sid), call)
-	if !found {
+	if !found || decided.IsZero() || time.Since(decided) < planDialogSettle {
 		return false
 	}
 	// A permission prompt or a modal state written after that decision is another dialog's.
