@@ -457,9 +457,7 @@ func TestMemoImageGCRefusesStaleKeepList(t *testing.T) {
 
 	for name, body := range map[string]map[string]any{
 		"list older than the grace":     {"keep": []string{}, "listedAt": listedAt},
-		"list as old as the grace":      {"keep": []string{}, "listedAt": memoImageClock(t) - memoImageGCGrace.Milliseconds()},
 		"list of unknown age (old tab)": {"keep": []string{}},
-		"list from the future":          {"keep": []string{}, "listedAt": memoImageClock(t) + time.Hour.Milliseconds()},
 	} {
 		rec := sendMemoImageGC(body)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "stale_keep_list") {
@@ -485,6 +483,58 @@ func TestMemoImageGCAcceptsListWithinGrace(t *testing.T) {
 	const stall = memoImageGCGrace - time.Minute
 	ageMemoFile(t, taken, stall-time.Second) // released a second after the list was read
 	if got := postMemoImageGCListedAt(t, nil, memoImageClock(t)-stall.Milliseconds()); got != 1 {
+		t.Errorf("removed = %d, want 1", got)
+	}
+	if memoFileExists(orphan) || !memoFileExists(taken) {
+		t.Errorf("orphan present = %v, taken image present = %v", memoFileExists(orphan), memoFileExists(taken))
+	}
+}
+
+// TestMemoImageGCListAgeBounds pins the edges of an accepted list to the millisecond listedAt has.
+func TestMemoImageGCListAgeBounds(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	now := time.Now().Truncate(time.Millisecond)
+	t.Cleanup(func() { memoImageNow = time.Now })
+	memoImageNow = func() time.Time { return now }
+	for _, c := range []struct {
+		name string
+		age  time.Duration
+		want int
+	}{
+		{"as old as the grace", memoImageGCGrace, http.StatusConflict},
+		{"a millisecond younger than the grace", memoImageGCGrace - time.Millisecond, http.StatusOK},
+		{"read this instant", 0, http.StatusOK},
+		{"a millisecond in the future", -time.Millisecond, http.StatusConflict},
+	} {
+		rec := sendMemoImageGC(map[string]any{"keep": []string{}, "listedAt": now.Add(-c.age).UnixMilli()})
+		if rec.Code != c.want {
+			t.Errorf("%s: status = %d, want %d", c.name, rec.Code, c.want)
+		}
+	}
+}
+
+// TestMemoImageGCJudgesListAndFilesByOneTime: the list is accepted just inside the grace, and
+// reading the directory takes long enough that an image released after the list was read passes
+// its own grace meanwhile. It must be judged by the time the list was accepted at.
+func TestMemoImageGCJudgesListAndFilesByOneTime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	orphan := storeOldMemoImage(t, "paste-1.png")
+	taken := storeOldMemoImage(t, "paste-2.png")
+	// Behind the real clock, so that a cutoff taken from time.Now is caught as well.
+	accepted := time.Now().Add(-5 * time.Second).Truncate(time.Millisecond)
+	now := accepted
+	t.Cleanup(func() { memoImageNow, memoImageReadDir = time.Now, os.ReadDir })
+	memoImageNow = func() time.Time { return now }
+	memoImageReadDir = func(dir string) ([]os.DirEntry, error) {
+		now = now.Add(3 * time.Second)
+		return os.ReadDir(dir)
+	}
+	listedAt := accepted.Add(-memoImageGCGrace + time.Second)
+	released := listedAt.Add(time.Second)
+	if err := os.Chtimes(taken, released, released); err != nil {
+		t.Fatal(err)
+	}
+	if got := postMemoImageGCListedAt(t, nil, listedAt.UnixMilli()); got != 1 {
 		t.Errorf("removed = %d, want 1", got)
 	}
 	if memoFileExists(orphan) || !memoFileExists(taken) {

@@ -98,6 +98,9 @@ var (
 	memoImageWriteFile = os.WriteFile
 )
 
+// memoImageNow is the clock a sweep is judged by; a test fixes it.
+var memoImageNow = time.Now
+
 // renewMemoImage restarts the lease of a held image; one that is not held stays so. Callers hold
 // memoImageHoldMu.
 func renewMemoImage(dir, name string) error {
@@ -236,7 +239,7 @@ type memoImageGCClock struct {
 // list as a fresh one.
 func handleMemoImageGCClock(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.WriteJSON(w, http.StatusOK, memoImageGCClock{Now: time.Now().UnixMilli()})
+	httpx.WriteJSON(w, http.StatusOK, memoImageGCClock{Now: memoImageNow().UnixMilli()})
 }
 
 // handleMemoImageGC prunes memo images no longer referenced by any memo. The Console —
@@ -271,7 +274,7 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 	defer memoImageHoldMu.Unlock()
 	// Read once, under the lock, for both the list and the files: an image released after the list
 	// was read is then newer than any cutoff that accepts the list.
-	now := time.Now()
+	now := memoImageNow()
 	cutoff := now.Add(-memoImageGCGrace)
 	if listed := time.UnixMilli(in.ListedAt); !listed.After(cutoff) || listed.After(now) {
 		httpx.WriteErr(w, http.StatusConflict, "stale_keep_list", "the keep list is too old, or its age is unknown")
