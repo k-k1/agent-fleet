@@ -11,7 +11,8 @@ const nextUpload = async (): Promise<Upload> => upload(`paste-${++uploads}.png`)
 const memoPasteImage = vi.fn((_f: File, _o?: { hold?: boolean; tenant?: string }) => nextUpload());
 const memoImageHold = vi.fn(async (_names: string[], _tenant: string, _release?: boolean) => ({ ok: true }));
 const memoCreate = vi.fn(async (_in: unknown): Promise<object> => ({ id: "m1" }));
-const memoImageGC = vi.fn(async (_keep: string[]) => ({}));
+const memoImageGC = vi.fn(async (_keep: string[], _listedAt: number) => ({}));
+const memoImageGCClock = vi.fn(async (): Promise<number | null> => 1);
 const memoList = vi.fn(async (): Promise<object[]> => [memo]);
 type Share = { text: string; files: File[] } | null;
 const consumeShare = vi.fn(async (): Promise<Share> => null);
@@ -24,7 +25,8 @@ vi.mock("./api.ts", () => ({
   memoDelete: async () => ({ ok: true }),
   memoPasteImage: (f: File, o?: { hold?: boolean; tenant?: string }) => memoPasteImage(f, o),
   memoImageHold: (n: string[], t: string, r?: boolean) => memoImageHold(n, t, r),
-  memoImageGC: (k: string[]) => memoImageGC(k),
+  memoImageGC: (k: string[], at: number) => memoImageGC(k, at),
+  memoImageGCClock: () => memoImageGCClock(),
   memoImageURL: (n: string) => n,
   memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
 }));
@@ -167,14 +169,21 @@ describe("the memo composer across a tenant switch", () => {
 
   it("does not sweep one tenant with the other's list after a switch", async () => {
     let listed: (l: object[]) => void = () => {};
-    // The read the sweep asks for is the first one after the delete; hold it open over a switch.
+    let clock: (at: number) => void = () => {};
+    // Hold the agent's clock back until the delete's own refresh has read the list, so that the
+    // next read is the sweep's; hold that one open over a switch.
+    memoImageGCClock.mockImplementationOnce(() => new Promise((r) => (clock = r)));
     await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await settle();
     await act(async () => host.querySelector<HTMLButtonElement>(".memo-selbar .ui-btn-danger")!.click());
     await settle();
-    memoList.mockImplementationOnce(() => new Promise((r) => (listed = r)));
     await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .ui-btn-danger')!.click());
     await settle();
+    memoList.mockClear();
+    memoList.mockImplementationOnce(() => new Promise((r) => (listed = r)));
+    await act(async () => clock(1));
+    await settle();
+    expect(memoList).toHaveBeenCalledTimes(1);
     await switchTo("t2");
     await act(async () => listed([]));
     await settle();

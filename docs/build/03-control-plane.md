@@ -251,10 +251,15 @@ Memos you accumulate and send to a session in one go (the tables are
   category.
 - **Image attachments live in the container**: a memo stores references, and
   `POST /api/memos/paste-image`, `GET /api/memos/images/{file}`,
-  `POST /api/memos/images/gc` and `POST /api/memos/images/hold` are relayed to the agent.
+  `GET`/`POST /api/memos/images/gc` and `POST /api/memos/images/hold` are relayed to the agent.
   After a delete the Console asks for a sweep (`gc`) naming the images its memo list and its
   own composer use; the agent removes the others, except a file stored or released in the last
-  10 minutes and a file an unsent draft **holds**. A composer acquires the hold with the upload
+  10 minutes and a file an unsent draft **holds**. The Console reads the agent's clock first
+  (`GET …/gc`, an uncached `{now: <Unix ms>}`) and then the list, and sends that time as
+  `listedAt`: the agent refuses a list 10 minutes old, dated in the future or with no date
+  (409 `stale_keep_list`), so a tab that was frozen in between cannot delete the image of a memo
+  saved meanwhile. With no clock (the workspace is stopped, or its agent predates the route) the
+  Console does not sweep. A composer acquires the hold with the upload
   (`?hold=1`) and releases it when the image is removed, the memo is added, or the page closes.
   A hold whose page went away without a release expires 7 days after its last renewal; the
   sweep that finds it expired starts the same 10 minutes. The Console renews only when a person

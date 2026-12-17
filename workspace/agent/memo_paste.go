@@ -68,8 +68,9 @@ func handleMemoPastedImage(w http.ResponseWriter, r *http.Request) {
 // has not reached its client yet (the name is chosen here, at store time), so without this a
 // sweep racing an upload that asked for no hold deletes a file its client is about to use. It
 // also runs from a hold's release: the sweeping tab may have read the memo list just before the
-// memo that took the image was created. The cost is hygiene only: a memo deleted within this
-// window leaves its file for a later sweep.
+// memo that took the image was created. That covers only a list younger than the grace, so a
+// sweep with an older one is refused (handleMemoImageGC). The cost is hygiene only: a memo
+// deleted within this window leaves its file for a later sweep.
 const memoImageGCGrace = 10 * time.Minute
 
 // memoImageHoldTTL is how long an unsent composer draft keeps its images without being renewed.
@@ -96,6 +97,9 @@ var (
 	memoImageReadDir   = os.ReadDir
 	memoImageWriteFile = os.WriteFile
 )
+
+// memoImageNow is the clock a sweep is judged by; a test fixes it.
+var memoImageNow = time.Now
 
 // renewMemoImage restarts the lease of a held image; one that is not held stays so. Callers hold
 // memoImageHoldMu.
@@ -224,16 +228,38 @@ func memoImageStoredAt(name string, mtime time.Time) time.Time {
 	return mtime
 }
 
+// memoImageGCClock is the answer of handleMemoImageGCClock.
+type memoImageGCClock struct {
+	Now int64 `json:"now"` // Unix milliseconds
+}
+
+// handleMemoImageGCClock answers this Agent's time. A sweeping client asks for it before it reads
+// the memo list and sends it back as the sweep's listedAt. It is this clock and not the client's
+// because the sweep compares it with file times: a device whose clock is off would pass an old
+// list as a fresh one.
+func handleMemoImageGCClock(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, memoImageGCClock{Now: memoImageNow().UnixMilli()})
+}
+
 // handleMemoImageGC prunes memo images no longer referenced by any memo. The Console —
-// which holds the full memo list — POSTs the basenames still in use ({keep:[...]}) and
-// the agent unlinks every other paste-* file that no open composer holds (memoImageHoldTTL) and
-// that was stored or released more than memoImageGCGrace ago.
+// which holds the full memo list — POSTs the basenames still in use ({keep:[...], listedAt})
+// and the agent unlinks every other paste-* file that no open composer holds (memoImageHoldTTL)
+// and that was stored or released more than memoImageGCGrace ago.
+//
+// listedAt is when the client began to read that list, by handleMemoImageGCClock. A list as old
+// as the grace is refused with 409: a tab frozen after reading it cannot name a memo saved since,
+// whose image may be past its grace by now. So is one with no listedAt (a page loaded before the
+// field existed, the likeliest to have been frozen) or one from the future (the clock was set
+// back), because their age is unknown.
+//
 // Best-effort disk hygiene: the bytes are in ~/.cache, so a miss just leaves a stale file
 // until the next sweep. Only paste-* files are ever removed (the in-flight ".paste-*" temp
 // files are left alone).
 func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Keep []string `json:"keep"`
+		Keep     []string `json:"keep"`
+		ListedAt int64    `json:"listedAt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -246,6 +272,14 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 	dir := memoImagesDir()
 	memoImageHoldMu.Lock()
 	defer memoImageHoldMu.Unlock()
+	// Read once, under the lock, for both the list and the files: an image released after the list
+	// was read is then newer than any cutoff that accepts the list.
+	now := memoImageNow()
+	cutoff := now.Add(-memoImageGCGrace)
+	if listed := time.UnixMilli(in.ListedAt); !listed.After(cutoff) || listed.After(now) {
+		httpx.WriteErr(w, http.StatusConflict, "stale_keep_list", "the keep list is too old, or its age is unknown")
+		return
+	}
 	entries, err := memoImageReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// A partial listing can show an image without its hold.
@@ -253,7 +287,6 @@ func handleMemoImageGC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	held := sweepMemoImageHolds(dir, entries)
-	cutoff := time.Now().Add(-memoImageGCGrace)
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
