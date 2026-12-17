@@ -164,6 +164,7 @@ func (b *bitbucket) fetch(ctx context.Context, auth string, keys []Key) (map[Key
 				return nil, nil, wait, err
 			case err != nil:
 				failed[k] = true
+				noteFailCause(ctx, k, err)
 			case ok:
 				out[k] = detail(repo, h)
 			}
@@ -751,6 +752,10 @@ func (b *bitbucket) get(ctx context.Context, auth, path string) ([]byte, time.Du
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		// Before the body, which an outage may cut short: the status is what the caller acts on.
+		return nil, 0, &StatusError{Provider: "bitbucket", Code: resp.StatusCode}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, 0, err
@@ -769,5 +774,5 @@ func (b *bitbucket) get(ctx context.Context, auth, path string) ([]byte, time.Du
 	case http.StatusTooManyRequests:
 		return nil, rateWait(resp.Header, time.Now()), fmt.Errorf("bitbucket rate limit")
 	}
-	return nil, 0, fmt.Errorf("bitbucket %d", resp.StatusCode)
+	return nil, 0, &StatusError{Provider: "bitbucket", Code: resp.StatusCode}
 }

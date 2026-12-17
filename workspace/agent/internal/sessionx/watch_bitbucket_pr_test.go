@@ -178,3 +178,43 @@ func TestWatchBitbucketViewMakesNoRequestOfItsOwn(t *testing.T) {
 		t.Fatalf("second poll: err=%v requests %d -> %d view=%+v", err, len(first), n, again.View)
 	}
 }
+
+// The whole path of a Bitbucket outage: the watch's errors name Bitbucket's status watch, a read
+// held back after a background refresh failed included, and the Console's cut keeps the hint.
+func TestWatchBitbucketPRHintsTheStatusWatchOnA5xx(t *testing.T) {
+	const hint = "watch source=status ref=bitbucket types=status.recovered"
+	for _, tc := range []struct {
+		status    int
+		refreshed bool // the session rows' refresh met the failure first
+		want      bool
+	}{
+		{http.StatusServiceUnavailable, false, true},
+		{http.StatusServiceUnavailable, true, true},
+		{http.StatusConflict, false, false},
+		{http.StatusForbidden, false, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
+		defer srv.Close()
+		c := branchpr.NewBitbucket(func() (string, error) { return "Bearer t", nil })
+		c.Endpoint = srv.URL
+		c.Async = func(f func()) { f() }
+		old := sessionBBPRs
+		sessionBBPRs = c
+		defer func() { sessionBBPRs = old }()
+		if tc.refreshed {
+			c.Lookup([]branchpr.Key{{Repo: "w/r", Number: 4}}, time.Now())
+		}
+		src := &watch.Bitbucket{Read: watchBitbucketPR}
+		_, rerr := src.Resolve(context.Background(), "w/r#4", "")
+		_, _, _, perr := src.Poll(context.Background(), "bitbucket:w/r#4", nil, nil)
+		for what, err := range map[string]error{"resolve": rerr, "poll": perr} {
+			if err == nil {
+				t.Errorf("%s on %+v: no error", what, tc)
+				continue
+			}
+			if got := watchRowOf(watch.Listed{LastErr: err.Error()}).Error; strings.Contains(got, hint) != tc.want {
+				t.Errorf("%s on %+v = %q, hint wanted %v", what, tc, got, tc.want)
+			}
+		}
+	}
+}

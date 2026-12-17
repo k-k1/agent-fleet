@@ -316,7 +316,7 @@ func (p *BitbucketPipelines) get(ctx context.Context, rawURL string, v any) (int
 		}
 		return 0, nil, &ErrRateLimited{Until: p.clock().Add(wait)}
 	}
-	return 0, nil, fmt.Errorf("Bitbucket answered %d for a pipelines read", resp.StatusCode)
+	return 0, nil, fmt.Errorf("Bitbucket answered %d%s for a pipelines read", resp.StatusCode, outageHint("bitbucket", resp.StatusCode))
 }
 
 func (p *BitbucketPipelines) do(ctx context.Context, rawURL, auth string) (*http.Response, error) {

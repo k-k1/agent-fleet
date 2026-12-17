@@ -414,6 +414,15 @@ func (t *jiraTicket) fill(p *jiraTicket) {
 	}
 }
 
+// jiraOutageHint is outageHint for an answer of the site host. Only a Jira Cloud site gets one: a
+// self-hosted Jira has no public status page, and a site under any other name may be one.
+func jiraOutageHint(host string, status int) string {
+	if !strings.HasSuffix(strings.TrimSuffix(host, ":443"), ".atlassian.net") {
+		return ""
+	}
+	return outageHint("jira", status)
+}
+
 func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	r, err := parseJiraRef(ref)
 	if err != nil {
@@ -443,7 +452,7 @@ func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	case status == http.StatusTooManyRequests:
 		return Resolved{}, errors.New("jira rate limit reached; try again in a few minutes")
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("jira answered %d", status)
+		return Resolved{}, fmt.Errorf("jira answered %d%s", status, jiraOutageHint(host, status))
 	}
 	var is jiraIssue
 	if err := json.Unmarshal(body, &is); err != nil {
@@ -502,7 +511,7 @@ func (j *Jira) statusID(ctx context.Context, host string, is jiraIssue, target s
 		return "", errors.New("the Jira connection changed sites while the watch was being made; try again")
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("jira answered %d for the project's statuses", status)
+		return "", fmt.Errorf("jira answered %d%s for the project's statuses", status, jiraOutageHint(h, status))
 	}
 	var types []struct {
 		ID       string       `json:"id"`
@@ -655,7 +664,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return nil, raw, Hint{}, errors.New("jira rejected the connection (re-connect Jira under Settings > Connections)")
 	case status != http.StatusOK:
-		return nil, raw, Hint{}, fmt.Errorf("jira answered %d", status)
+		return nil, raw, Hint{}, fmt.Errorf("jira answered %d%s", status, jiraOutageHint(a.Host, status))
 	}
 	var is jiraIssue
 	if err := json.Unmarshal(a.Body, &is); err != nil {

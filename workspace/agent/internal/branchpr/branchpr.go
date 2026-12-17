@@ -204,6 +204,9 @@ type entry struct {
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
 	retryAt time.Time
+	// retryCause is the HTTP status error that set retryAt, nil for any other cause. Read only while
+	// retryAt is ahead, so every place that sets one sets the other.
+	retryCause error
 	// seeded: pr came from another key's read (siblingLocked), not from a call for this key. It is
 	// answered at once but is not fresh, so the key is still read on its own: the other read may
 	// predate the link that asks, and what a link reads first is the state its changes are told from.
@@ -273,7 +276,7 @@ type Cache struct {
 	inflight  bool
 	holdUntil time.Time
 	// holdCause is the HTTP status error that set holdUntil, nil for any other cause: a read
-	// refused by the hold still says GitHub answered with an outage.
+	// refused by the hold still says the provider answered with an outage.
 	holdCause error
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
@@ -506,6 +509,7 @@ func (c *Cache) refresh(due []Key) {
 	// Before every batch's own send time, so a key cut in a later batch still goes ahead of the
 	// keys an earlier one read whole.
 	before := time.Now().Add(-time.Nanosecond)
+	ctx, causes := withFailCauses(ctx)
 	for len(due) > 0 {
 		n := min(len(due), c.batch)
 		batch := due[:n]
@@ -552,7 +556,7 @@ func (c *Cache) refresh(due []Key) {
 							}
 						}
 					case part.failed[k]:
-						e.retryAt, e.tried, e.place = retry, started, time.Time{}
+						e.retryAt, e.retryCause, e.tried, e.place = retry, nil, started, time.Time{}
 					case part.stuck[k]:
 						// Its read was sent and cut, with nothing to store. The rule of a cut key:
 						// behind the head it keeps a place, at the head it keeps the front or yields.
@@ -597,8 +601,9 @@ func (c *Cache) refresh(due []Key) {
 				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
 				// own: holding the whole cache for one PR the provider cannot answer made every
 				// other key, a new link's first read among them, wait out the same minutes.
-				if e := c.entries[k]; e != nil {
-					e.retryAt = retry
+				// A read of the key sent later and answered already says this failure is over.
+				if e := c.entries[k]; e != nil && !started.Before(e.direct) {
+					e.retryAt, e.retryCause = retry, causes.of(k)
 				}
 				continue
 			}
@@ -706,6 +711,26 @@ func (c *Cache) Fetch(ctx context.Context, keys []Key) (map[Key]*PR, error) {
 // ctx bounds the call: once it ends the call returns an error and stores nothing. c.mu is taken
 // without it, being held only over in-memory work, never across a request or a store read.
 func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (map[Key]*PR, error) {
+	ctx, _ = withFailCauses(ctx)
+	return c.fetchSince(ctx, keys, since)
+}
+
+// FetchOne is FetchSince for one key. A key the provider could not answer this time is an error
+// here, wrapping the StatusError behind it when there was one.
+func (c *Cache) FetchOne(ctx context.Context, k Key, since time.Time) (*PR, error) {
+	ctx, causes := withFailCauses(ctx)
+	got, err := c.fetchSince(ctx, []Key{k}, since)
+	if err != nil {
+		return nil, err
+	}
+	pr, ok := got[k]
+	if !ok {
+		return nil, because(fmt.Errorf("%s did not answer for the pull request this time", c.label()), causes.of(k))
+	}
+	return pr, nil
+}
+
+func (c *Cache) fetchSince(ctx context.Context, keys []Key, since time.Time) (map[Key]*PR, error) {
 	if len(keys) == 0 {
 		return map[Key]*PR{}, nil
 	}
@@ -743,15 +768,19 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 	// call and, being unanswered, out of the result.
 	if !allFresh {
 		var ask []Key
+		var cause error
 		for _, k := range keys {
 			if e := c.entries[k]; e != nil && now.Before(e.retryAt) {
+				if cause == nil {
+					cause = e.retryCause
+				}
 				continue
 			}
 			ask = append(ask, k)
 		}
 		if len(ask) == 0 {
 			c.mu.Unlock()
-			return nil, fmt.Errorf("the provider could not answer these keys a moment ago; asked again after %s", failBackoff)
+			return nil, because(fmt.Errorf("the provider could not answer these keys a moment ago; asked again after %s", failBackoff), cause)
 		}
 		keys = ask
 	}
@@ -766,11 +795,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		return cached, nil
 	}
 	if now.Before(hold) {
-		err := fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
-		if holdCause != nil {
-			err = fmt.Errorf("%w: %w", err, holdCause)
-		}
-		return nil, err
+		return nil, because(fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339)), holdCause)
 	}
 	token, err := c.creds.await(ctx, c.Token)
 	if ctx.Err() != nil {
@@ -896,12 +921,56 @@ func query(keys []Key) (string, map[string]any) {
 	return "query(" + strings.TrimSuffix(decl.String(), ",") + "){" + body.String() + "}", vars
 }
 
-// StatusError is an HTTP answer of GitHub's that carries no result; callers read the status to
-// tell an outage (5xx) from the rest.
-type StatusError struct{ Code int }
+// StatusError is an HTTP answer of the provider's that carries no result; callers read the status
+// to tell an outage (5xx) from the rest.
+type StatusError struct {
+	Provider string // "github" or "bitbucket"
+	Code     int
+}
 
-func (e *StatusError) Error() string   { return fmt.Sprintf("github %d", e.Code) }
+func (e *StatusError) Error() string   { return fmt.Sprintf("%s %d", e.Provider, e.Code) }
 func (e *StatusError) HTTPStatus() int { return e.Code }
+
+// failCauses holds, for one refresh or fetch, the StatusError behind keys in fetch's failed map.
+// It travels on fetch's context (withFailCauses), so two reads out at once never mix theirs.
+type failCauses map[Key]*StatusError
+
+type failCausesKey struct{}
+
+func withFailCauses(ctx context.Context) (context.Context, failCauses) {
+	m := failCauses{}
+	return context.WithValue(ctx, failCausesKey{}, m), m
+}
+
+// noteFailCause records why k could not be answered. An error that is no StatusError clears what
+// an earlier attempt of the same read left.
+func noteFailCause(ctx context.Context, k Key, err error) {
+	m, _ := ctx.Value(failCausesKey{}).(failCauses)
+	if m == nil {
+		return
+	}
+	delete(m, k)
+	var st *StatusError
+	if errors.As(err, &st) {
+		m[k] = st
+	}
+}
+
+// of is k's cause, a nil error when none is known.
+func (m failCauses) of(k Key) error {
+	if st := m[k]; st != nil {
+		return st
+	}
+	return nil
+}
+
+// because adds cause to err when there is one.
+func because(err, cause error) error {
+	if cause == nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, cause)
+}
 
 // fetchGitHub runs one batch. failed are the keys GitHub could not answer this time (their alias
 // carried an error other than NOT_FOUND). wait is how long to hold off after an error.
@@ -930,7 +999,7 @@ func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, nil, failBackoff, fmt.Errorf("github %d: %w", resp.StatusCode, errUnauthorized)
 		}
-		return nil, nil, failBackoff, &StatusError{resp.StatusCode}
+		return nil, nil, failBackoff, &StatusError{Provider: "github", Code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

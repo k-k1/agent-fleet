@@ -87,6 +87,26 @@ var StatusHosts = map[string]string{
 	"confluence": "confluence.status.atlassian.com",
 }
 
+// statusNames are the services of StatusHosts as a person writes them.
+var statusNames = map[string]string{"github": "GitHub", "bitbucket": "Bitbucket", "jira": "Jira", "confluence": "Confluence"}
+
+// StatusHint names the status watch that waits for service (a key of StatusHosts) to recover.
+// Only for the hosted service: a self-hosted instance has no public status page.
+func StatusHint(service string) string {
+	return "if " + statusNames[service] + " is degraded, watch source=status ref=" + service + " types=status.recovered waits for it"
+}
+
+func is5xx(status int) bool { return status >= 500 && status <= 599 }
+
+// outageHint is what a read's error adds after the status service answered with: the status watch
+// on a 5xx, nothing otherwise. Nothing creates that watch by itself.
+func outageHint(service string, status int) string {
+	if !is5xx(status) {
+		return ""
+	}
+	return " (" + StatusHint(service) + ")"
+}
+
 var statusAliases = map[string]string{"jira-software": "jira", "githubstatus": "github"}
 
 var (

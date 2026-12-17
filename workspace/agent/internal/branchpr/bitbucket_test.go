@@ -2,12 +2,14 @@ package branchpr
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -939,5 +941,134 @@ func TestBitbucketUnreadableStatusBodyIsAReadFailure(t *testing.T) {
 	c.Lookup(keys, time.Now())
 	if pr := c.Lookup(keys, time.Now())[keys[0]]; pr == nil || !pr.ChecksCount.ReadFailed || pr.Checks != "" {
 		t.Fatalf("an unreadable 200 body: %+v", pr)
+	}
+}
+
+// bbAnswering is a Bitbucket that runs h for every request, and counts them.
+func bbAnswering(t *testing.T, h http.HandlerFunc) (*Cache, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewBitbucket(func() (string, error) { return "Bearer bb", nil })
+	c.Endpoint = srv.URL
+	c.Async = func(f func()) { f() }
+	return c, &calls
+}
+
+func statusOnly(t *testing.T, code int) (*Cache, *atomic.Int32) {
+	t.Helper()
+	return bbAnswering(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+}
+
+// A PR Bitbucket could not answer for is an error that still says which status it got.
+func TestBitbucketFetchOneReportsTheHTTPStatus(t *testing.T) {
+	c, _ := statusOnly(t, http.StatusServiceUnavailable)
+	_, err := c.FetchOne(context.Background(), Key{Repo: "w/r", Number: 4}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.HTTPStatus() != http.StatusServiceUnavailable || st.Error() != "bitbucket 503" {
+		t.Fatalf("err = %v, want Bitbucket's 503", err)
+	}
+	c, _ = statusOnly(t, http.StatusNotFound)
+	if pr, err := c.FetchOne(context.Background(), Key{Repo: "w/r", Number: 4}, time.Time{}); pr != nil || err != nil {
+		t.Fatalf("a missing PR = %v, %v, want neither", pr, err)
+	}
+}
+
+// A background refresh that met a 503 makes the key wait; a watch refused meanwhile, without a
+// call of its own, still learns the status. Another key's failure is not its own.
+func TestBitbucketFetchOneOfAWaitingKeyKeepsTheHTTPStatus(t *testing.T) {
+	c, calls := bbAnswering(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pullrequests/5") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	k := Key{Repo: "w/r", Number: 4}
+	c.Lookup([]Key{k}, time.Now())
+	before := calls.Load()
+	_, err := c.FetchOne(context.Background(), k, time.Time{})
+	var st *StatusError
+	if before == 0 || calls.Load() != before || !errors.As(err, &st) || st.Code != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v after %d calls, want the waiting key's 503 without a call", err, calls.Load()-before)
+	}
+
+	if pr, err := c.FetchOne(context.Background(), Key{Repo: "w/r", Number: 5}, time.Time{}); pr != nil || err != nil {
+		t.Fatalf("a missing PR while another key waits = %v, %v, want neither", pr, err)
+	}
+
+	// The next failure of the key has no status: the old one is not reported again.
+	c.entries[k].retryAt = time.Time{}
+	c.Endpoint = "http://127.0.0.1:0"
+	c.Lookup([]Key{k}, time.Now())
+	if _, err = c.FetchOne(context.Background(), k, time.Time{}); err == nil || errors.As(err, &st) {
+		t.Fatalf("err = %v, want a failure without a status", err)
+	}
+}
+
+// An attempt that a renewed token repeats reports its own cause, not the first attempt's.
+func TestNoteFailCauseKeepsTheLatestAttempt(t *testing.T) {
+	ctx, causes := withFailCauses(context.Background())
+	k := Key{Repo: "w/r", Number: 4}
+	noteFailCause(ctx, k, &StatusError{Provider: "bitbucket", Code: 503})
+	noteFailCause(ctx, k, errors.New("connection reset"))
+	if err := causes.of(k); err != nil {
+		t.Fatalf("cause = %v, want none", err)
+	}
+	noteFailCause(context.Background(), k, &StatusError{Provider: "bitbucket", Code: 503}) // no collector: nothing to do
+}
+
+// The status of an outage answer counts even when its body is cut short.
+func TestBitbucketFetchOneReportsTheStatusOfACutAnswer(t *testing.T) {
+	c, _ := bbAnswering(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("cut"))
+	})
+	_, err := c.FetchOne(context.Background(), Key{Repo: "w/r", Number: 4}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.Code != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want the 503", err)
+	}
+}
+
+// A background refresh whose 503 arrives after a later read of the same key was answered is old
+// news: it neither makes the key wait nor lends it a cause.
+func TestBitbucketLateFailureOfARefreshDoesNotOutliveANewerAnswer(t *testing.T) {
+	var first atomic.Bool
+	first.Store(true)
+	asked, release := make(chan struct{}), make(chan struct{})
+	c, _ := bbAnswering(t, func(w http.ResponseWriter, _ *http.Request) {
+		if first.CompareAndSwap(true, false) {
+			close(asked)
+			<-release
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(bbPR(4, "MERGED", false, "a", "w/r")))
+	})
+	done := make(chan struct{})
+	c.Async = func(f func()) {
+		go func() {
+			defer close(done)
+			f()
+		}()
+	}
+	k := Key{Repo: "w/r", Number: 4}
+	c.Lookup([]Key{k}, time.Now())
+	<-asked
+	time.Sleep(2 * time.Millisecond) // the later read is sent at a later time on any clock
+	if pr, err := c.FetchOne(context.Background(), k, time.Time{}); err != nil || pr == nil {
+		t.Errorf("the later read = %v, %v", pr, err)
+	}
+	close(release)
+	<-done
+	time.Sleep(2 * time.Millisecond)
+	if pr, err := c.FetchOne(context.Background(), k, time.Now()); err != nil || pr == nil {
+		t.Fatalf("a read past the late failure = %v, %v, want it asked and answered", pr, err)
 	}
 }
