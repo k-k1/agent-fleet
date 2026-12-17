@@ -105,6 +105,7 @@ export const ActiveSection = memo(function ActiveSection() {
   const toggleGroup = (key: string) => listCurrent && toggleGroupStored(key);
   const foldedSet = useMemo(() => new Set(foldedGroups), [foldedGroups]);
   const openedSet = useMemo(() => new Set(openedGroups), [openedGroups]);
+  const toggleOpened = (key: string) => listCurrent && toggleOpenedStored(key);
   // Ordinary groups start open and store the folded ones; unattended groups start folded and store the opened ones.
   const isFolded = (g: ActiveGroup) => (isUnattendedKind(g.kind) ? !openedSet.has(g.key) : foldedSet.has(g.key));
   const groupName = (g: ActiveGroup) => {
@@ -125,8 +126,6 @@ export const ActiveSection = memo(function ActiveSection() {
     // `locale` is not named in the body: compareText reads it.
     [sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues, locale],
   );
-  const headings = useMemo(() => new Set(groups.map((g) => g.key)), [groups]);
-  const toggleOpened = (key: string) => listCurrent && toggleOpenedStored(key, headings);
   // A queue list that loads or changes re-files runs between "Other runs" and their queue's own
   // heading, and the two fold separately: open the heading a run on screen moved into, unless the
   // member folded it. The rail keeps this view mounted behind the others, where nothing is on
@@ -143,7 +142,7 @@ export const ActiveSection = memo(function ActiveSection() {
     seenRuns.current = { scope, at: listCurrent ? visibleRuns(groups, openedSet) : new Map() };
     if (!listCurrent || before.scope !== scope) return;
     const keys = runsMovedInto(before.at, groups).filter((k) => !openedSet.has(k));
-    if (keys.length > 0) openMoved(keys, headings);
+    if (keys.length > 0) openMoved(keys);
   }, [groups, openedSet, listCurrent, shown]);
   // The unattended groups are left out of the section's count: it says how many sessions of
   // the member's own are running, and a queue's runs would bury it.

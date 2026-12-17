@@ -839,7 +839,7 @@ describe("ActiveSection", () => {
         await render(runs.slice(0, 2));
         await press("u:autorun:a");
         await press("u:autorun:a");
-        expect(opened()).toEqual(["-u:autorun:a"]);
+        expect(opened()).toEqual(["f:autorun:a"]);
         // The ordinary groups' list, which has its own cap, is not used.
         expect(storedFoldedKeys()).toEqual([]);
         // The settings go: both runs are under "Other runs", which the member opens.
@@ -852,7 +852,7 @@ describe("ActiveSection", () => {
         expect(cards()).toEqual(["run-b"]);
         // Opening it again forgets the fold.
         await press("u:autorun:a");
-        expect(opened()).not.toContain("-u:autorun:a");
+        expect(opened()).not.toContain("f:autorun:a");
         expect(opened()).toContain("u:autorun:a");
         expect(cards()).toEqual(["run-a", "run-b"]);
       });
@@ -933,22 +933,41 @@ describe("ActiveSection", () => {
         await render(runs.slice(0, 2));
         await press("u:autorun");
         // Written past this tree's state, as another tab's write is.
-        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "-u:autorun:a"]));
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "f:autorun:a"]));
         await publish("a", "b");
         expect(expanded("u:autorun:a")).toBe("false");
         expect(expanded("u:autorun:b")).toBe("true");
-        expect(opened()).toEqual(["u:autorun", "-u:autorun:a", "u:autorun:b"]);
+        expect(opened()).toEqual(["u:autorun", "f:autorun:a", "u:autorun:b"]);
       });
 
       it("keeps another tab's fold when a different heading is pressed here", async () => {
         await render(runs.slice(0, 2));
         await press("u:autorun");
-        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "-u:autorun:a"]));
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "f:autorun:a"]));
         await render([...runs.slice(0, 2), sess("tick", { origin: "schedule", scheduleId: "sc1" })]);
         await press("u:schedule");
         await publish("a", "b");
         expect(expanded("u:autorun:a")).toBe("false");
-        expect(opened()).toContain("-u:autorun:a");
+        expect(opened()).toContain("f:autorun:a");
+      });
+
+      it("saves a fold into a storage with no room to grow, so it survives a tenant round trip", async () => {
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await publish("a");
+        const set = Storage.prototype.setItem;
+        const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+          if (k.startsWith(ACTIVE_GROUPS_OPENED_KEY) && v.length > (this.getItem(k)?.length ?? 0)) throw new DOMException("full", "QuotaExceededError");
+          set.call(this, k, v);
+        });
+        try {
+          await press("u:autorun:a");
+          await act(async () => setFoldScope({ tenant: "t2" }));
+          await act(async () => setFoldScope({ tenant: "t1" }));
+        } finally {
+          full.mockRestore();
+        }
+        expect(expanded("u:autorun:a")).toBe("false");
       });
 
       it("keeps a fold that storage refused to save", async () => {
@@ -971,31 +990,34 @@ describe("ActiveSection", () => {
         expect(expanded("u:autorun:a")).toBe("false");
       });
 
-      it("keeps the headings on screen when the stored list is full", async () => {
+      it("pushes no choice out of a full list when it opens a heading for a moved run", async () => {
+        // Queue b's heading is the oldest entry, and its run is out of the list for now.
         const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
         writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun:b", ...gone, "u:autorun"]));
         await publish("b");
-        await render(runs.slice(0, 2));
-        expect(cards()).toEqual(["run-b", "run-a"]);
+        await render(runs.slice(0, 1));
         await publish("a", "b");
-        expect(cards()).toEqual(["run-a", "run-b"]);
-        expect(opened()).toHaveLength(200);
-        expect(opened()).not.toContain("u:autorun:gone0");
+        expect(cards()).toEqual(["run-a"]);
+        await render(runs.slice(0, 2));
+        expect(expanded("u:autorun:b")).toBe("true");
+        expect(opened()).toHaveLength(201);
       });
 
       it("caps folded and opened entries apart", async () => {
         const gone = Array.from({ length: 199 }, (_, i) => "u:autorun:gone" + i);
         // A full list of opened headings, and one fold by hand of a queue with no run right now.
-        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["-u:autorun:z", "u:autorun", ...gone]));
-        await render(runs.slice(0, 1));
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["f:autorun:z", "u:autorun", ...gone]));
         await publish("a");
-        expect(opened()).toContain("-u:autorun:z");
-        expect(opened()).toContain("u:autorun:a");
-        // Folding one by hand takes no room from the opened ones.
-        const before = opened().filter((k) => !k.startsWith("-")).length;
+        await render(runs.slice(0, 1));
+        // Opening one more by hand drops the oldest opened entry, never the fold.
         await press("u:autorun:a");
-        expect(opened().filter((k) => !k.startsWith("-"))).toHaveLength(before - 1);
-        expect(opened()).toContain("-u:autorun:z");
+        expect(opened()).toContain("f:autorun:z");
+        expect(opened()).not.toContain("u:autorun");
+        expect(opened()).toHaveLength(201);
+        // Folding it takes no room from the opened ones.
+        await press("u:autorun:a");
+        expect(opened().filter((k) => !k.startsWith("f:"))).toHaveLength(199);
+        expect(opened()).toContain("f:autorun:z");
       });
 
       it("compares nothing with another tenant's rows after a switch and back while hidden", async () => {
