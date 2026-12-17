@@ -14,7 +14,7 @@
 import type { Repo } from "./store.ts";
 import type { Session } from "../../types/session.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
-import { childNodes, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
+import { childNodes, preselector, sessionsActedOnInFolder, type RepoTreeNode } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
 
 /**
@@ -31,6 +31,9 @@ export interface CopyPlan {
   /** True when the rail shows this copy elsewhere: it was started from a copy in this subtree
    *  but sits outside the subtree's group. It is still part of what this action covers. */
   detached: boolean;
+  /** The rail filter keeps this row out of the initial selection (preselector), whatever its
+   *  grade; the member can still tick it. */
+  unmatched: boolean;
   /** 0 = the copy that was right-clicked; each nested worktree adds one. */
   depth: number;
   /** Sessions living in this copy. Archived ones are not in the list the rail holds. */
@@ -182,6 +185,7 @@ export function planTree(
     branch,
     branchIn,
     detached,
+    unmatched: !preselector(node, depth === 0, sessions)(mine),
   };
   return [
     row,
@@ -194,7 +198,7 @@ export function planTree(
  *  with it is left for the user to tick — that tick IS the confirmation the old flow got
  *  from its second "force delete?" dialog. */
 export function defaultSelection(plans: CopyPlan[]): Set<string> {
-  return new Set(plans.filter((p) => p.grade === "safe").map((p) => p.repo.name));
+  return new Set(plans.filter((p) => p.grade === "safe" && !p.unmatched).map((p) => p.repo.name));
 }
 
 /** The grade a row actually runs at. `withStop` is the modal's "stop the live sessions
@@ -241,7 +245,7 @@ export function stoppableSessions(plans: CopyPlan[]): number {
  *  user to tick, exactly as it does without the option. Not the visibility rule — see
  *  stoppableSessions. */
 export function stopUnblocks(plans: CopyPlan[]): CopyPlan[] {
-  return plans.filter((p) => p.aliveOnlyBlock && p.stoppedGrade === "safe");
+  return plans.filter((p) => p.aliveOnlyBlock && p.stoppedGrade === "safe" && !p.unmatched);
 }
 
 /** Run order: deepest first, so a copy is never removed before the ones nested under it,

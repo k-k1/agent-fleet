@@ -52,6 +52,7 @@ Each row indicates how it will stop:
 - To stop mid-reply sessions immediately as well, tick **"Stop the running sessions right away too (N)"**.
 - Sessions waiting on a question, limit, or expired sign-in have no active turn and always stop immediately.
 - `shell` / `ssm` rows and rows [kept awake](auto-stop.md#keep-a-session-awake) start unticked; tick them manually if you want them stopped.
+- While the left pane is filtered, a working copy that does not match and only leads to a match keeps its Auto-run and scheduled sessions unticked. A copy shown only for a session started through a symlink starts fully unticked, unless you opened the menu on it. Tick rows yourself to include them.
 
 ## Resume a session
 

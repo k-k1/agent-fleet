@@ -69,9 +69,9 @@ export function projectRepoTrees(repos: Repo[], sessions: Session[], options: {
   const displayed = withoutTerminals(withoutUnattended(placeByWorkingCopy(sessions, repos, set), shown));
   const visible = (r: Repo) =>
     repoMatches(r, terms) || sessionsInFolder(displayed, r.name).some((s) => sessionMatches(s, terms, refs));
-  // Bulk actions also reach matches among stored sessions, including unattended runs.
-  // Rows placed by checkout ID for display cannot widen that scope.
+  // Bulk actions reach matches among stored sessions, unattended runs included, and not
+  // `visible`: a row placed by checkout ID draws its copy without widening what they act on.
   const reaches = (r: Repo) =>
-    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, terms, refs));
-  return { scoped, roots: filterRepoTree(scoped, visible, reaches) };
+    repoMatches(r, terms) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, terms, refs));
+  return { scoped, roots: filterRepoTree(scoped, visible, reaches, shown) };
 }
