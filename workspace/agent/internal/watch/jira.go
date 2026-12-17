@@ -414,10 +414,17 @@ func (t *jiraTicket) fill(p *jiraTicket) {
 	}
 }
 
-// jiraOutageHint is outageHint for an answer of the site host. Only a Jira Cloud site gets one: a
-// self-hosted Jira has no public status page, and a site under any other name may be one.
+// JiraCloudHost reports whether host (lower case, with an optional port) is a Jira Cloud site's.
+// Only such a site gets the status hint: a self-hosted Jira has no public status page, and a site
+// under any other name may be one. The jira wrapper (workspace/jira-auth-wrapper.sh) applies the
+// same rule in shell.
+func JiraCloudHost(host string) bool {
+	return strings.HasSuffix(strings.TrimSuffix(host, ":443"), ".atlassian.net")
+}
+
+// jiraOutageHint is outageHint for an answer of the site host.
 func jiraOutageHint(host string, status int) string {
-	if !strings.HasSuffix(strings.TrimSuffix(host, ":443"), ".atlassian.net") {
+	if !JiraCloudHost(host) {
 		return ""
 	}
 	return outageHint("jira", status)

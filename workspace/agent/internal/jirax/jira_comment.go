@@ -223,6 +223,7 @@ func jiraCommentRun(c *secrets.JiraCreds, args []string, stdin io.Reader, stdout
 		}
 		if status != http.StatusOK {
 			fmt.Fprintln(stderr, "jira:", jiraCommentFailure(a, status, raw))
+			jiraOutageHint(stderr, c, status)
 			return 1
 		}
 		var cur struct {
@@ -253,6 +254,7 @@ func jiraCommentRun(c *secrets.JiraCreds, args []string, stdin io.Reader, stdout
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
 		fmt.Fprintln(stderr, "jira:", jiraCommentFailure(a, status, raw))
+		jiraOutageHint(stderr, c, status)
 		return 1
 	}
 	if a.verb == "delete" {
@@ -278,6 +280,7 @@ func jiraCommentAdd(c *secrets.JiraCreds, a jiraCommentArgs, md string, stdout, 
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
 		fmt.Fprintln(stderr, "jira:", jiraCommentFailure(a, status, raw))
+		jiraOutageHint(stderr, c, status)
 		return 1
 	}
 	var out struct {

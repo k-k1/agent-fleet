@@ -435,6 +435,14 @@ Jira は git でなく作業項目インボックス
   認証を注入せずに動く。トークンは引数にもファイルにも出ず、その jira プロセス 1 つの環境に
   だけ存在する（ラッパーはトークンを持つ前に、引き継いだ xtrace と allexport を切る）。`jira version` はヘルパーを呼ばないので、Toolchains の確認でストアのロックは
   取られない。
+- **5xx のヒント**: Jira Cloud のサイト（`watch.JiraCloudHost` の判定で `atlassian.net` の下のホスト）が
+  5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli では
+  読み取り専用のコマンド（`readonly_cmd`）だけで、標準出力と標準エラーが端末でないときに、ラッパーが
+  再実行のために捕まえる stderr（最後の試行）を見る。ほかの jira-cli の実行には、説明文の経路が stderr を
+  溜めて再生する create も含めて付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（空行の後に Jira の
+  エラー本文か、本文が無ければステータス行が来て、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の
+  メッセージや jira-cli 自身のエラーに含まれるステータスは数えない。Agent の `jira-comment`・
+  `jira-attachment`・`jira-description` は自分でこの行を足す。
 
 **知っておくべき制限:**
 

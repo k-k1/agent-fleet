@@ -212,7 +212,9 @@ When GitHub or an Atlassian cloud service has an outage, an agent can wait for t
   - **Creating or reading a watch.** GitHub, Bitbucket Cloud and Jira Cloud. For Jira this needs a site under `atlassian.net`: a self-hosted Jira has no public status page.
   - **The `gh` command.** When github.com answered an agent's `gh` command with a 5xx, the same line is added to its error output. Not when the error output is a terminal, and not for `gh auth`, `gh codespace` or extensions.
   - **The `bkt` command.** When bitbucket.org answered an agent's `bkt` command with a 5xx, the same line is added to its error output. Not when the error output is a terminal, not for `bkt api` or `bkt pipeline logs` (another host may have answered), not for `bkt auth`, `bkt project`, `bkt skill` or extensions, and not when you use [your own `bkt` setup](../integrations/bitbucket-cli.md#use-your-own-setup), which may be a Data Center host.
-  - The `jira` and `confluence` commands do not add it.
+  - **The `jira` command.** When a Jira Cloud site (under `atlassian.net`) answered an agent's `jira` command with a 5xx, the same line is added to its error output. That holds for the comments, attachments and descriptions that Agent Fleet sends to Jira itself instead of jira-cli, and for the commands that list or show issues, boards, sprints, epics and projects (`jira issue view`, `jira issue list`, `jira board list`, `jira me` and the like).
+  - **When `jira` adds no line.** Not for the other jira-cli commands, such as moving, assigning or creating an issue. For the listing and showing commands, not when their output or error output is a terminal. Not with your own `jira` configuration, `JIRA_API_TOKEN` or `JIRA_SERVER`, which may point at a self-hosted Jira.
+  - The `confluence` command does not add it.
 
 #### Resolved incidents
 
