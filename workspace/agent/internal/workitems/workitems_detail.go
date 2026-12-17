@@ -57,6 +57,9 @@ type workItemChecksOut struct {
 	Total   int    `json:"total"`
 	Failed  int    `json:"failed"`
 	Pending int    `json:"pending"`
+	// AwaitingApproval is how many of Pending are workflow runs held until a maintainer approves
+	// them. Nothing runs those meanwhile, so the panel must not word them as running.
+	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
 // settle derives State from the counts. Any failure outranks anything still running: a red job
@@ -132,6 +135,10 @@ type workItemDetailOut struct {
 	// (#5501); the panel does not use them.
 	ChecksRead    bool `json:"checksRead"`
 	MergeableRead bool `json:"mergeableRead"`
+	// ChecksPartial says a source of Checks was not read in full. ChecksRead cannot say it: a
+	// partial read with a certain red counts as read. The panel needs it to not take a missing
+	// source for workflows no longer awaiting approval (GitHub only).
+	ChecksPartial bool `json:"checksPartial,omitempty"`
 	// MergeBlockers holds actionable Bitbucket check details for the live panel.
 	MergeBlockers []bitbucketMergeBlocker `json:"mergeBlockers,omitempty"`
 	// MergeMethods is the subset of "merge" / "squash" / "rebase" the repository allows, in that

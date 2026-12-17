@@ -221,7 +221,14 @@ function oneOf(v: unknown, known: readonly string[]): string {
 
 function readChecks(v: unknown): WorkItemChecks {
   const c = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
-  return { state: oneOf(c.state, CHECK_STATES), total: num(c.total), failed: num(c.failed), pending: num(c.pending) };
+  const awaiting = num(c.awaitingApproval);
+  return {
+    state: oneOf(c.state, CHECK_STATES),
+    total: num(c.total),
+    failed: num(c.failed),
+    pending: num(c.pending),
+    ...(awaiting > 0 ? { awaitingApproval: awaiting } : {}),
+  };
 }
 
 /** One reviewer's standing on a pull request. `state` is "approved", "changes_requested" or
@@ -238,6 +245,8 @@ export interface WorkItemChecks {
   total: number;
   failed: number;
   pending: number;
+  /** How many of `pending` are workflows held until a maintainer approves them (GitHub only). */
+  awaitingApproval?: number;
 }
 
 export const BITBUCKET_MERGE_BLOCKER_LABELS = {
@@ -308,6 +317,10 @@ export interface WorkItemDetail {
   comments: number;
   reviews: WorkItemReview[];
   checks: WorkItemChecks;
+  /** A source of `checks` was not read in full, so it can be missing workflows or a failure. */
+  checksPartial?: true;
+  /** Set by `keepHeldChecks`: a partial re-read, so `checks` may be out of date. */
+  checksKept?: true;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
   headSha: string;
@@ -370,6 +383,8 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
             .filter((r) => r.name)
         : [],
       checks: readChecks(d.checks),
+      // `checksRead` false covers the read that got no check runs at all.
+      ...(d.checksPartial === true || d.checksRead === false ? { checksPartial: true as const } : {}),
       headSha: str(d.headSha),
       mergeableState: str(d.mergeableState),
       mergeBlockers: d.provider === "bitbucket" ? readBitbucketMergeBlockers(d.mergeBlockers) : [],
@@ -451,6 +466,7 @@ export type MergeWhyKey =
   | "wi.merge_why_dirty"
   | "wi.merge_why_unstable"
   | "wi.merge_why_pending"
+  | "wi.merge_why_approval"
   | "wi.merge_why_unknown"
   | "wi.merge_why_other";
 
@@ -481,7 +497,9 @@ export function mergeGate(d: WorkItemDetail | null): MergeGate {
       d.checks.state === "failure"
         ? "wi.merge_why_unstable"
         : d.checks.state === "pending"
-          ? "wi.merge_why_pending"
+          ? d.checks.awaitingApproval
+            ? "wi.merge_why_approval"
+            : "wi.merge_why_pending"
           : "wi.merge_why_other";
     return { show: true, enabled: false, whyKey };
   }
@@ -518,7 +536,20 @@ export function checksPending(d: WorkItemDetail | null): boolean {
   if (!d || d.kind !== "pr" || !MERGE_PROVIDERS.includes(d.provider)) return false;
   if (d.merged || d.state === "done") return false;
   // The count, not the state: the state is "failure" from the first red check while others still run.
-  return d.checks.pending > 0;
+  return !!d.checksKept || d.checks.pending > 0;
+}
+
+/** What an automatic re-read puts on the panel. Workflows held for approval keep the panel
+ * re-reading, and a partial answer can be missing the very source that reported them or a
+ * failure: it would end the re-reads, or read as passed. So the CI line of the same head stays as
+ * it was until a whole answer, marked, and `checksPending` keeps the re-reads going. Only a red
+ * that the line did not have yet replaces it, being certain however little else answered. The two
+ * answers are never added up: their counts are from different moments. */
+export function keepHeldChecks(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
+  if (!prev || !next.checksPartial || !(prev.checks.awaitingApproval || prev.checksKept)) return next;
+  if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
+  const newRed = next.checks.failed > 0 && prev.checks.failed === 0;
+  return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
@@ -689,6 +720,15 @@ export function checksTone(checks: WorkItemChecks): "ok" | "warn" | "bad" | "mut
 /** The CI line with its counts: "failing" alone cannot say whether one job of forty is red.
  * "" when there is nothing to say. */
 export function checksText(c: WorkItemChecks): string {
+  const awaiting = c.awaitingApproval ?? 0;
+  if (awaiting > 0 && (c.state === "failure" || c.state === "pending")) {
+    // Held workflows are counted in `pending`, but nothing runs them until someone approves.
+    const vars = { failed: c.failed, total: c.total, awaiting, pending: c.pending - awaiting };
+    if (c.state === "failure") {
+      return t(vars.pending > 0 ? "wi.detail_checks_failed_approval_pending" : "wi.detail_checks_failed_approval", vars);
+    }
+    return t(vars.pending > 0 ? "wi.detail_checks_approval_pending" : "wi.detail_checks_approval", vars);
+  }
   switch (c.state) {
     case "failure":
       // A failure does not end the run: without the pending count the line reads as if CI had finished.
