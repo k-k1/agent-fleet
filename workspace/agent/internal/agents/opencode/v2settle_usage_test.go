@@ -1,10 +1,14 @@
 package opencode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,7 +45,7 @@ func onPath(p string) func(*http.Request) bool {
 // recorded is what the fold numbers and dates a reading's turns by.
 func recorded(turns []transcript.Turn) (out []string) {
 	for _, tn := range turns {
-		out = append(out, fmt.Sprintf("%d %s %s %s side=%v $%v", tn.Idx, tn.Role, tn.AnchorID, tn.TS, tn.Sidechain, tn.CostUSD))
+		out = append(out, fmt.Sprintf("%d %s %s %s side=%v $%v out=%d", tn.Idx, tn.Role, tn.AnchorID, tn.TS, tn.Sidechain, tn.CostUSD, tn.OutTok))
 	}
 	return out
 }
@@ -81,34 +85,9 @@ func TestV2SettleReadsTheStoreWhenTheDaemonFails(t *testing.T) {
 	}
 }
 
-// One failed request is asked for again, a subagent's too.
-func TestV2SettleAsksTheDaemonAgain(t *testing.T) {
-	for name, path := range map[string]func(child string) string{
-		"the conversation's messages": func(string) string { return "/api/session/ses_a/message" },
-		"a subagent's record":         func(c string) string { return "/api/session/" + c },
-		"a subagent's messages":       func(c string) string { return "/api/session/" + c + "/message" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			d, m, _, child := subagentConversation(t, settleChild)
-			want, _ := settle(t, m)
-			asked, p := 0, path(child)
-			failRequests(d, 500, func(r *http.Request) bool {
-				if r.URL.Path != p {
-					return false
-				}
-				asked++
-				return asked == 1
-			})
-			if got, ok := settle(t, m); !ok || !reflect.DeepEqual(got, want) {
-				t.Fatalf("ok = %v, %v, want %v", ok, got, want)
-			}
-		})
-	}
-}
-
-// A subagent the daemon keeps failing to serve stays out although the store has it: ordinary passes
-// numbered the conversation's turns without it, and adding it would record the later ones again.
+// A subagent the daemon fails to serve stays out although the store has it: ordinary passes can
+// have numbered the conversation's turns without it, and adding it would record the later ones
+// again. It is logged.
 func TestV2SettleDoesNotAddASubagentFromTheStore(t *testing.T) {
 	for name, suffix := range map[string]string{"record": "", "messages": "/message"} {
 		t.Run(name, func(t *testing.T) {
@@ -118,8 +97,14 @@ func TestV2SettleDoesNotAddASubagentFromTheStore(t *testing.T) {
 			failRequests(d, 500, onPath("/api/session/"+child+suffix))
 			turns, _ := readUsageV2(v2TargetFor(m), m)
 			want := recorded(turns)
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
 			if got, ok := settle(t, m); !ok || len(want) == 0 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ok = %v, %v, want the daemon's %v", ok, got, want)
+			}
+			if !strings.Contains(logged.String(), "usage: settle v2slot:") {
+				t.Fatalf("not logged: %q", logged.String())
 			}
 		})
 	}
@@ -166,15 +151,27 @@ func TestV2SettleIgnoresAStoreThatLacksTheConversation(t *testing.T) {
 	}
 }
 
-// A later page failing leaves the first ones: the store replaces them only when it has no less.
+// A later page failing leaves the first ones: the store replaces them only when it records no less.
 func TestV2SettleKeepsMoreThanTheStoreHas(t *testing.T) {
 	var msgs []string
-	for i := 0; i < v2PageSize+1; i++ {
-		msgs = append(msgs, fmt.Sprintf(`{"id":"msg_%03d","type":"assistant","agent":"build","model":{"id":"m","providerID":"stub"},"cost":0.001,"time":{"created":%d,"completed":%d},"content":[{"type":"text","text":"a"}]}`,
+	for i := 0; i < v2PageSize/2+1; i++ {
+		msgs = append(msgs, fmt.Sprintf(`{"id":"msg_%03d","type":"assistant","agent":"build","model":{"id":"m","providerID":"stub"},"cost":0.001,"tokens":{"input":5,"output":7},"time":{"created":%d,"completed":%d},"content":[{"type":"text","text":"a"}]}`,
 			i, 1791931000000+i*2000, 1791931000001+i*2000),
 			fmt.Sprintf(`{"id":"usr_%03d","type":"user","text":"u","time":{"created":%d}}`, i, 1791931001000+i*2000))
 	}
-	for name, stored := range map[string]int{"the store is behind": 4, "the store has all": len(msgs)} {
+	// firstPage is what the daemon still serves, with one change.
+	firstPage := func(old, new string) []string {
+		out := slices.Clone(msgs[:v2PageSize])
+		out[0] = strings.Replace(out[0], old, new, 1)
+		return out
+	}
+	for name, stored := range map[string][]string{
+		"the store has all":                    msgs,
+		"the store is far behind":              msgs[:4],
+		"the store lacks the last turn read":   msgs[:v2PageSize-1],
+		"the store has an older cost":          firstPage(`"cost":0.001`, `"cost":0.0001`),
+		"the store has an older output figure": firstPage(`"output":7`, `"output":1`),
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			d := newV2Daemon(t)
@@ -185,7 +182,7 @@ func TestV2SettleKeepsMoreThanTheStoreHas(t *testing.T) {
 			db := openTestStore(t)
 			addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
 			var raws []json.RawMessage
-			for _, s := range msgs[:stored] {
+			for _, s := range stored {
 				raws = append(raws, json.RawMessage(s))
 			}
 			addStoreMessages(t, db, "ses_a", raws)
@@ -194,7 +191,7 @@ func TestV2SettleKeepsMoreThanTheStoreHas(t *testing.T) {
 			})
 			turns, _ := readUsageV2(v2TargetFor(m), m)
 			want := recorded(turns)
-			if stored == len(msgs) {
+			if name == "the store has all" {
 				want = whole
 			}
 			if len(turns) >= len(whole) {

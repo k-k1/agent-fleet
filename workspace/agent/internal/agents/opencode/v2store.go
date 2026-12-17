@@ -62,7 +62,8 @@ type v2Conv struct {
 	// shown; it must not be accounted.
 	Partial bool
 	// Unread and KidUnread: the daemon answered a read of the conversation's own messages, or of a
-	// subagent's record or messages, with an error. Only a settle acts on them (settleUsageV2).
+	// subagent's record or messages, with an error. Only a settle looks at them (settleUsageV2): it
+	// reads the store for the first and logs the second.
 	Unread, KidUnread bool
 }
 

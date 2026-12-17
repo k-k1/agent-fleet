@@ -574,18 +574,15 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	return usageOfConv(c, err, m)
 }
 
-// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows. A
-// reading the daemon failed any part of is asked for once more. When it still cannot serve the
-// conversation itself, its record or its messages, that is read from the store under the same id.
-// A subagent the daemon keeps failing to serve is NOT taken from the store: the turns recorded so
-// far were numbered without it, and the fold would append the ones it moves a second time.
+// settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
+// When the daemon answers but cannot serve the conversation itself, its record or its messages,
+// that is read from the store under the same id.
+//
+// A subagent the daemon fails to serve is NOT taken from the store, and nothing is asked of the
+// daemon a second time: the turns recorded so far can have been numbered without that subagent,
+// and the fold, which goes by position, would append the ones it moves a second time.
 func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
-	if !c.T.offline && (err != nil || c.Unread || c.KidUnread) {
-		if again, aerr := t.conversation(m); aerr == nil && !again.Partial && !again.Unread && !again.KidUnread {
-			c, err = again, nil
-		}
-	}
 	turns, ok := usageOfConv(c, err, m)
 	// Only a conversation known by its id: a search by directory can find another session's.
 	id := sids.Read(session.UUID(m.Dir, m.Name))
@@ -599,8 +596,7 @@ func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 		var st v2Conv
 		st, serr = storeConversation(id)
 		if serr == nil && !st.Partial {
-			// A store behind what was just read has less to record.
-			if stored, _ := usageOfConv(st, nil, m); len(stored) > 0 && len(stored) >= len(turns) {
+			if stored, _ := usageOfConv(st, nil, m); noLess(stored, turns) {
 				return stored, true
 			}
 		}
@@ -610,6 +606,26 @@ func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 			m.Name, err, serr)
 	}
 	return turns, ok
+}
+
+// noLess reports that stored has something to record and no less than read: as many turns, and
+// their cost and output. The daemon can have served a part of the conversation (its first pages)
+// that a store behind it holds less of.
+func noLess(stored, read []transcript.Turn) bool {
+	if len(stored) == 0 || len(stored) < len(read) {
+		return false
+	}
+	var cost float64
+	var out int
+	for _, t := range stored {
+		cost += t.CostUSD
+		out += t.OutTok
+	}
+	for _, t := range read {
+		cost -= t.CostUSD
+		out -= t.OutTok
+	}
+	return cost > -1e-9 && out >= 0
 }
 
 // usageOfConv is the ledger's reading of what conversation returned.
