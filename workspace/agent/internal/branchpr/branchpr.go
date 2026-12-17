@@ -272,6 +272,9 @@ type Cache struct {
 	entries   map[Key]*entry
 	inflight  bool
 	holdUntil time.Time
+	// holdCause is the HTTP status error that set holdUntil, nil for any other cause: a read
+	// refused by the hold still says GitHub answered with an outage.
+	holdCause error
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
 	// panel is the newest detail read of each PR, shown over its snapshot by LookupDisplay only.
@@ -444,11 +447,17 @@ func (c *Cache) refresh(due []Key) {
 	ctx := context.WithValue(context.Background(), byRefresh{}, true)
 	var hold time.Duration
 	var why string // what put the hold on, for the log
+	var cause error
 	defer func() {
 		c.mu.Lock()
 		c.inflight = false
 		if hold > 0 {
 			c.holdUntil = time.Now().Add(hold)
+			c.holdCause = nil
+			var st *StatusError
+			if errors.As(cause, &st) {
+				c.holdCause = st
+			}
 		}
 		c.mu.Unlock()
 		// Logged, because a hold is what makes a newly asked PR wait for its first read: without
@@ -575,7 +584,7 @@ func (c *Cache) refresh(due []Key) {
 					part.keep(kept)
 				}
 			}
-			hold, why = wait, err.Error()
+			hold, why, cause = wait, err.Error(), err
 			return
 		}
 		c.mu.Lock()
@@ -728,7 +737,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		e.asked = now
 		cached[k] = e.pr
 	}
-	hold := c.holdUntil
+	hold, holdCause := c.holdUntil, c.holdCause
 	// A key the provider could not answer waits out its own failBackoff here too, as the cache's
 	// hold made every call wait before a failed key had a wait of its own. It is left out of the
 	// call and, being unanswered, out of the result.
@@ -757,7 +766,11 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		return cached, nil
 	}
 	if now.Before(hold) {
-		return nil, fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		err := fmt.Errorf("the provider is held off until %s after an error", hold.Format(time.RFC3339))
+		if holdCause != nil {
+			err = fmt.Errorf("%w: %w", err, holdCause)
+		}
+		return nil, err
 	}
 	token, err := c.creds.await(ctx, c.Token)
 	if ctx.Err() != nil {

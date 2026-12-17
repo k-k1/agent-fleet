@@ -430,7 +430,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			if cur.ThreadFails >= ghThreadFailLimit {
 				var st interface{ HTTPStatus() int }
 				if errors.As(err, &st) && st.HTTPStatus() >= 500 {
-					return nil, raw, Hint{}, fmt.Errorf("%s for the unresolved review threads, %d times: %w", ghAnswered(st.HTTPStatus()), cur.ThreadFails, err)
+					return nil, raw, Hint{}, fmt.Errorf("unresolved review threads could not be read %d times; latest error: %s: %w", cur.ThreadFails, ghAnswered(st.HTTPStatus()), err)
 				}
 				return nil, raw, Hint{}, fmt.Errorf("unresolved review threads could not be read %d times: %w", cur.ThreadFails, err)
 			}
