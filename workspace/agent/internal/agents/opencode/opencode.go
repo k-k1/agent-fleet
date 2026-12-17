@@ -103,6 +103,10 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurn
 // billed messages with no content.
 func (agentImpl) KeyedCostRecorder() {}
 
+// InterleavedSubagentRecorder implements agents.InterleavedSubagentRecorder (v2TurnsBound sorts
+// subagents' turns among the conversation's own).
+func (agentImpl) InterleavedSubagentRecorder() {}
+
 // UsageSource implements agents.UsageSourcer. There is no stamp, so every read parses; the point is
 // ok: a conversation read with a failure is missing messages or content, and the ledger's fold
 // would record its calls as cost-only rows, a second time for turns already recorded. The turns

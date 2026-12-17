@@ -29,6 +29,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +76,9 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
+	// Apart is set for a kind that interleaves subagent turns (agents.InterleavedSubagentRecorder).
+	// What is recorded is then told by ids, and Groups is only the highest Idx a row may have had.
+	Apart *usageApartMark `json:"apart,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -297,8 +301,8 @@ type usageTurnRow struct {
 	// input tokens it is additive: each row is one LLM call's own cost, never a re-report.
 	CostUSD float64
 	LastIdx int // transcript line number of the last event (diagnostic)
-	// IDs is the uuid of every event of the turn. A copy found later can add events anywhere
-	// in it, so a turn is recognised by any one of them.
+	// IDs is the uuid of every event of the turn, cost-only ones included. A copy found later can
+	// add events anywhere in it, so a turn is recognised by any one of them.
 	IDs []string
 	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
 	// zeroed, see dropKeyedCosts), and calls none did.
@@ -553,6 +557,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 	for i, t := range turns {
 		if t.CostOnly {
 			if inGroup && cur.Sidechain == t.Sidechain {
+				cur.addID(t.AnchorID)
 				cur.covered = cur.covered || covered[i]
 				cur.uncovered = cur.uncovered || !covered[i]
 				cur.CostUSD += t.CostUSD
@@ -567,6 +572,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			p.CostUSD += t.CostUSD
 			p.noteRoute(t.Route, t.Billing, t.Connection)
 			p.pushCall(t, false)
+			p.addID(t.AnchorID)
 			if t.TS != "" {
 				p.TS = t.TS
 			}
@@ -597,6 +603,7 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			if p := &pending[side(sidechain)]; p.CostUSD > 0 {
 				cur.CostUSD = p.CostUSD
 				cur.absorbRoute(*p)
+				cur.IDs = p.IDs
 				for _, sg := range p.segs {
 					cur.pushSeg(sg)
 				}
@@ -619,15 +626,20 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 			cur.Model = t.Model
 		}
 		cur.LastIdx = t.Idx
-		if t.AnchorID != "" {
-			cur.IDs = append(cur.IDs, t.AnchorID)
-		}
+		cur.addID(t.AnchorID)
 	}
 	if includeTrailing {
 		fold()
 		flush()
 	}
 	return rows
+}
+
+// addID notes one event of the row.
+func (r *usageTurnRow) addID(id string) {
+	if id != "" {
+		r.IDs = append(r.IDs, id)
+	}
 }
 
 // usageTriggerFromTurnSource maps the injection source (transcript.Turn.Source) onto the
@@ -684,7 +696,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	// it is parsed again next pass instead of being recorded as seen.
 	stamp, load := foldUsageSource(m)
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty, renumbered := 0, false, false, false
+	n, seen, empty, marked := 0, false, false, false
 	if !skip {
 		turns, ok := load()
 		if !ok && recordsKeyedCosts(m.Kind) {
@@ -697,12 +709,13 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
-		reconciled := st.Sessions[m.Name].KeyedReconciled
+		before := st.Sessions[m.Name]
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, false, err
 		}
-		// A renumbering with nothing to append still has to be saved.
-		renumbered = st.Sessions[m.Name].KeyedReconciled != reconciled
+		// A mark that moved with nothing to append (a renumbering, a subagent turn still running)
+		// still has to be saved.
+		marked = !reflect.DeepEqual(before, st.Sessions[m.Name])
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -711,7 +724,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty || renumbered
+	dirty := n > 0 || subDirty || marked
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -1020,8 +1033,7 @@ func recordsKeyedCosts(kind string) bool {
 
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
 // can be verified without a real transcript. The returned int is the number of rows
-// appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
-// watermark.
+// appended to the ledger; st can be modified although it is 0.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
@@ -1042,6 +1054,9 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 		case len(mark.OrphanKeys) == 0:
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
+	}
+	if interleavesSubagents(m.Kind) {
+		return foldApartUsage(m, st, mark, turns, covered, rows, includeTrailing)
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
@@ -1080,6 +1095,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	// The watermark only goes up (a flip to a shorter transcript must not lower it).
 	next := usageFoldMark{
+		Apart:      mark.Apart,
 		Groups:     max(mark.Groups, groups),
 		Uncapped:   true,
 		LastTS:     mark.LastTS,
