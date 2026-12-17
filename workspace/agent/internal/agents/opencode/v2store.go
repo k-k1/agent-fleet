@@ -58,9 +58,12 @@ type v2Conv struct {
 	Info *v2SessionInfo
 	Msgs []v2Msg
 	Kids []v2Kid
-	// Partial: a read failed, so messages or content may be missing. It can be shown; it must
-	// not be accounted.
+	// Partial: a read of the store failed, so messages or content may be missing. It can be
+	// shown; it must not be accounted.
 	Partial bool
+	// Incomplete: the daemon answered and a read still failed, so turns that sort anywhere may be
+	// missing. The ledger's reading holds it back until a settle, which takes what was read.
+	Incomplete bool
 }
 
 // readConv reads info's messages and its subagents' through t. Only an unreachable daemon is an
@@ -71,20 +74,23 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	if c.Msgs, err = t.messages(info.ID); daemonGone(err) {
 		return c, err
 	}
-	c.Partial = err != nil
+	c.Partial = t.offline && err != nil
+	c.Incomplete = !t.offline && err != nil
 	children := v2Children(c.Msgs)
 	// Asked before the children's messages: one that ends in between is then only re-sent once.
 	// Not from the cache, which can predate the child. The store says nothing about what runs. A
-	// failed read shows every child finished, and is partial: their turns may still grow.
+	// failed read shows every child finished.
 	var running map[string]bool
 	if len(children) > 0 && !t.offline {
 		var err error
 		running, err = t.activeNow()
-		c.Partial = c.Partial || err != nil // a 404 too: it says nothing about any one child
+		c.Incomplete = c.Incomplete || err != nil // a 404 too: it says nothing about any one child
 	}
+	var read []string // c.Kids' ids
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}
 		ci, err := t.sessionInfo(child)
+		recorded := err == nil
 		if daemonGone(err) {
 			return c, err
 		}
@@ -92,18 +98,32 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 			k.Born = ci.Time.Created
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
-		c.Partial = c.Partial || (err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Incomplete = c.Incomplete || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
-		// Gone part way through its pages is a failed read: what came back is not the whole child.
-		c.Partial = c.Partial || (err != nil && (len(cm) > 0 || !errors.Is(err, statusError(http.StatusNotFound))))
+		c.Partial = c.Partial || (t.offline && err != nil)
+		// Not found is a child that is gone only when nothing else still knows it: not its record,
+		// not the running list, and no page already read.
+		c.Incomplete = c.Incomplete || (!t.offline && err != nil &&
+			(recorded || running[child] || len(cm) > 0 || !errors.Is(err, statusError(http.StatusNotFound))))
 		if err != nil && len(cm) == 0 {
 			continue
 		}
 		k.Msgs = cm
 		c.Kids = append(c.Kids, k)
+		read = append(read, child)
+	}
+	// Asked again: a child that started answering between the first list and the read of its
+	// messages is running too.
+	if len(c.Kids) > 0 && !t.offline {
+		again, err := t.activeNow()
+		c.Incomplete = c.Incomplete || err != nil
+		for i, id := range read {
+			c.Kids[i].Running = c.Kids[i].Running || again[id]
+		}
 	}
 	return c, nil
 }

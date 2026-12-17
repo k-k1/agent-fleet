@@ -674,6 +674,9 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		s.turn.Idx = i
 		out[i] = s.turn
 	}
+	if usage && c.Incomplete && len(out) > 0 {
+		out[0].Open = true
+	}
 	return out
 }
 

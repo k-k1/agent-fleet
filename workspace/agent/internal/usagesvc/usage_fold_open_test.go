@@ -74,3 +74,14 @@ func TestFoldSettleTakesWhatIsBehindARunningSubagent(t *testing.T) {
 		t.Fatalf("settle = %d rows, want 2", n)
 	}
 }
+
+// A reading that failed in part arrives with its first turn Open: nothing until the settle.
+func TestFoldHoldsAReadingOpenFromItsFirstTurn(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("oc13")
+	turns := []transcript.Turn{stillRunning(openUser), openCall("msg_a", 1, false, 1), openUser, openCall("msg_c", 4, false, 9), openUser}
+	wantCost(t, m, turns, 0)
+	if n := foldOnce(t, m, turns, true); n != 2 {
+		t.Fatalf("settle = %d rows, want 2", n)
+	}
+}
