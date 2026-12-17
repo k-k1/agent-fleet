@@ -55,6 +55,7 @@ type bundledCache struct {
 
 // bundledRun is one probe. names is set before done closes: nil for a failed probe.
 type bundledRun struct {
+	key   string // binary identity it was started for
 	done  chan struct{}
 	names []string
 }
@@ -84,38 +85,54 @@ func binaryIdentity() string {
 // the user-level ones; callers dedupe against their own scan). nil when claude is not
 // installed or the probe fails or overruns; a failure is not cached, so the next open retries.
 func BundledSkills() []string {
-	key := binaryIdentity()
-	if key == "" {
-		return nil
-	}
-	bundled.mu.Lock()
-	if bundled.key == key {
-		defer bundled.mu.Unlock()
-		return bundled.names
-	}
-	run := bundled.out
-	if run == nil { // one process at a time; later callers share it
-		run = &bundledRun{done: make(chan struct{})}
-		bundled.out = run
-		go func() {
-			names, ok := probeBundledSkills()
-			bundled.mu.Lock()
-			if ok { // an overrun probe still lands here and serves the next open
-				bundled.key, bundled.names = key, names
-				run.names = names
+	deadline := time.NewTimer(bundledProbeTimeout)
+	defer deadline.Stop()
+	for {
+		key := binaryIdentity()
+		if key == "" {
+			return nil
+		}
+		names, run := bundled.lookup(key)
+		if run == nil {
+			return names
+		}
+		select {
+		case <-run.done:
+			if run.key == key {
+				return run.names
 			}
-			bundled.out = nil
-			bundled.mu.Unlock()
-			close(run.done)
-		}()
+			// It probed the binary an update has since replaced: look again.
+		case <-deadline.C:
+			return nil
+		}
 	}
-	bundled.mu.Unlock()
-	select {
-	case <-run.done:
-		return run.names
-	case <-time.After(bundledProbeTimeout):
-		return nil
+}
+
+// lookup returns the cached names for key, or else the probe to wait for: the one in flight,
+// whichever binary it is for (one process at a time), or a new one.
+func (c *bundledCache) lookup(key string) ([]string, *bundledRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.key == key {
+		return c.names, nil
 	}
+	if c.out != nil {
+		return nil, c.out
+	}
+	run := &bundledRun{key: key, done: make(chan struct{})}
+	c.out = run
+	go func() {
+		names, ok := probeBundledSkills()
+		c.mu.Lock()
+		if ok { // an overrun probe still lands here and serves the next open
+			c.key, c.names = key, names
+			run.names = names
+		}
+		c.out = nil
+		c.mu.Unlock()
+		close(run.done)
+	}()
+	return nil, run
 }
 
 // probeBundledSkills runs the /help probe and returns the init frame's `skills`.
@@ -140,6 +157,13 @@ func probeBundledSkills() ([]string, bool) {
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, false
+	}
+	// A child the killed CLI leaves behind holds the pipe open, and the reads below would never
+	// end: every later caller would join this probe for nothing.
+	kill := cmd.Cancel
+	cmd.Cancel = func() error {
+		defer out.Close()
+		return kill()
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, false

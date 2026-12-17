@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routehealth"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -276,11 +277,24 @@ func verifyClaudeDenyAll(ctx context.Context, persona, model string) error {
 	cmd := claudeOneShotCmd(ctx, claudeOneShotArgsFormat(persona, model, true))
 	cmd.Stdin = strings.NewReader(denyAllProbePrompt)
 	cmd.WaitDelay = time.Second // a child that outlives the killed CLI must not hold the probe open
-	out, err := cmd.Output()
-	ev := parseClaudeStream(out)
+	claude.KillAfterRefresh(cmd)
+	var out []byte
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		out, err = cmd.Output()
+	}()
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrDenyAllUnavailable, fmt.Sprintf(format, args...))
 	}
+	// The budget is the caller's: a token refresh may keep the process past it, not the caller.
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return fail("the probe did not finish in time")
+	}
+	ev := parseClaudeStream(out)
 	switch {
 	case ctx.Err() != nil:
 		return fail("the probe did not finish in time")

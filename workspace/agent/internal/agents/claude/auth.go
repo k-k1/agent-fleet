@@ -340,11 +340,13 @@ var probeStatus = func() map[string]any {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", "auth", "status")
 	KillAfterRefresh(cmd)
-	out, err := cmd.Output()
-	if err != nil && ctx.Err() != nil {
-		return nil // killed: not evidence of being signed out, least of all right after a refresh
+	// Read off how the process ended, not off the error: a kill that meets a process which has just
+	// exited 0 makes Output report the deadline all the same.
+	out, _ := cmd.Output()
+	if killedBySignal(cmd) {
+		return nil // not evidence of being signed out, least of all right after a refresh
 	}
-	if err != nil {
+	if cmd.ProcessState == nil || !cmd.ProcessState.Success() {
 		return map[string]any{"connected": false}
 	}
 	var st struct {

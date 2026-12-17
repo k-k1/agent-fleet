@@ -2813,7 +2813,6 @@ func chatClaudeCmd(ctx context.Context, args ...string) *exec.Cmd {
 	}
 	args = append(pre, args...)
 	cmd := exec.CommandContext(ctx, "claude", args...)
-	claude.KillAfterRefresh(cmd) // a stop or a timeout must not cost the workspace its login
 	cmd.Dir = chatWorkdir()
 	cmd.Env = envWith("CLAUDE_CONFIG_DIR=" + claude.ConfigDir())
 	return cmd

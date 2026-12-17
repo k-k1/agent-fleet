@@ -56,9 +56,9 @@ func mkLock(t *testing.T, path string, mtime time.Time) {
 }
 
 func TestStatusProbeOutlivesItsDeadlineDuringARefresh(t *testing.T) {
-	dir, lock := refreshEnv(t, refreshingScript("sleep 1", `{"loggedIn":true,"email":"a@example.com"}`))
+	dir, lock := refreshEnv(t, refreshingScript("sleep 3", `{"loggedIn":true,"email":"a@example.com"}`))
 	mkLock(t, lock, time.Now())
-	setVar(t, &statusExecCeiling, 300*time.Millisecond)
+	setVar(t, &statusExecCeiling, 2*time.Second) // counts from before the process starts
 
 	m := probeStatus()
 	if _, err := os.Stat(filepath.Join(dir, "saved")); err != nil {
@@ -68,6 +68,16 @@ func TestStatusProbeOutlivesItsDeadlineDuringARefresh(t *testing.T) {
 	// report a login that just renewed itself as signed out.
 	if c, ok := m["connected"].(bool); ok && !c {
 		t.Errorf("status = %v after a successful refresh", m)
+	}
+}
+
+// Past its deadline or not, a probe that exits by itself has answered.
+func TestOverrunStatusProbeCanStillReportSignedOut(t *testing.T) {
+	_, lock := refreshEnv(t, "sleep 3\nexit 1\n")
+	mkLock(t, lock, time.Now())
+	setVar(t, &statusExecCeiling, 2*time.Second)
+	if c, ok := probeStatus()["connected"].(bool); !ok || c {
+		t.Error("an overrun probe that exited 1 was not read as signed out")
 	}
 }
 
@@ -82,6 +92,61 @@ func TestKilledStatusProbeKeepsThePreviousAnswer(t *testing.T) {
 		if m := Status(); m["email"] != "a@example.com" {
 			t.Fatalf("status = %v after a killed probe, want the previous answer", m)
 		}
+	}
+}
+
+func TestLockWatch(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "lock")
+	start := time.Now()
+	mkLock(t, lock, start)
+	touch := func(at time.Time) {
+		if err := os.Chtimes(lock, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A clock an hour behind the lock's, so that only movement can tell.
+	skew := time.Hour
+	w := &lockWatch{path: lock, stale: refreshLockStale}
+	for i := range 20 { // a heartbeat every 30 s, for far longer than refreshLockStale
+		at := start.Add(time.Duration(i) * refreshLockStale / 2)
+		touch(at.Add(skew))
+		if !w.live(at) {
+			t.Fatalf("a lock kept up for %v is not live", at.Sub(start))
+		}
+	}
+	last := start.Add(19 * refreshLockStale / 2)
+	if !w.live(last.Add(refreshLockStale - time.Second)) {
+		t.Error("not live just inside the stale period")
+	}
+	if w.live(last.Add(refreshLockStale)) {
+		t.Error("still live a stale period after the last heartbeat")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if w.live(last) {
+		t.Error("live with no lock there")
+	}
+}
+
+// The cap holds when the config dir itself does not answer.
+func TestKillAfterRefreshCapHoldsWhenTheLockCannotBeRead(t *testing.T) {
+	refreshEnv(t, "exec sleep 60\n")
+	setVar(t, &refreshKillCap, 200*time.Millisecond)
+	stuck, gone := make(chan struct{}), make(chan struct{})
+	setVar(t, &awaitRefresh, func(<-chan struct{}, time.Duration, time.Duration) { <-stuck; close(gone) })
+	t.Cleanup(func() { close(stuck); <-gone })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, "claude")
+	KillAfterRefresh(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	cancel()
+	if err := cmd.Wait(); err == nil || time.Since(start) > 30*time.Second {
+		t.Errorf("err = %v after %v, want a kill at the cap", err, time.Since(start))
 	}
 }
 
@@ -158,19 +223,7 @@ func TestBundledSkillsReturnsOnTimeWhileItsProbeRefreshes(t *testing.T) {
 `+refreshingScript(`while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done`, `{"type":"system","subtype":"init","skills":["dataviz"]}`))
 	mkLock(t, lock, time.Now())
 	setVar(t, &bundledProbeTimeout, 300*time.Millisecond)
-	resetBundled := func() {
-		bundled.mu.Lock()
-		run := bundled.out
-		bundled.mu.Unlock()
-		if run != nil {
-			<-run.done
-		}
-		bundled.mu.Lock()
-		bundled.key, bundled.names = "", nil
-		bundled.mu.Unlock()
-	}
-	resetBundled()
-	t.Cleanup(resetBundled)
+	resetBundled(t)
 
 	// The refresh ends only after both calls have returned; the second joins the first's probe.
 	for range 2 {
@@ -195,5 +248,85 @@ func TestBundledSkillsReturnsOnTimeWhileItsProbeRefreshes(t *testing.T) {
 	runs, _ := os.ReadFile(filepath.Join(dir, "runs"))
 	if n := strings.Count(string(runs), "run"); n != 1 {
 		t.Errorf("%d probes ran, want 1", n)
+	}
+}
+
+// resetBundled empties the cache now and when the test ends, once no probe is in flight.
+func resetBundled(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		bundled.mu.Lock()
+		run := bundled.out
+		bundled.mu.Unlock()
+		if run != nil {
+			<-run.done
+		}
+		bundled.mu.Lock()
+		bundled.key, bundled.names = "", nil
+		bundled.mu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// A caller that joins a probe of the binary an update has replaced gets the new one's answer,
+// whatever became of the old probe.
+func TestBundledSkillsAfterAnUpdateMidProbe(t *testing.T) {
+	for _, old := range []struct{ name, out string }{
+		{"old probe answers", `{"type":"system","subtype":"init","skills":["old"]}`},
+		{"old probe fails", `no init frame`},
+	} {
+		t.Run(old.name, func(t *testing.T) {
+			dir, _ := refreshEnv(t, `touch "$CLAUDE_CONFIG_DIR/started"
+while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done
+echo '`+old.out+`'
+`)
+			resetBundled(t)
+			first := make(chan []string, 1)
+			go func() { first <- BundledSkills() }()
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the first probe did not start")
+				}
+			}
+
+			bin, err := exec.LookPath("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := bin + ".new"
+			if err := os.WriteFile(next, []byte("#!/bin/sh\necho '"+`{"type":"system","subtype":"init","skills":["new"]}`+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(next, bin); err != nil {
+				t.Fatal(err)
+			}
+			second := make(chan []string, 1)
+			go func() { second <- BundledSkills() }()
+			time.Sleep(50 * time.Millisecond) // let it join; if it has not, the test only gets easier
+			if err := os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(<-second, ","); got != "new" {
+				t.Errorf("after the update: skills = %q, want the new binary's", got)
+			}
+			<-first
+		})
+	}
+}
+
+// A child that keeps the killed probe's stdout open must not keep the probe in flight.
+func TestBundledProbeEndsDespiteAChildHoldingItsPipe(t *testing.T) {
+	refreshEnv(t, "sleep 30 &\nexec sleep 30\n")
+	setVar(t, &bundledProbeTimeout, 300*time.Millisecond)
+	start := time.Now()
+	if _, ok := probeBundledSkills(); ok {
+		t.Error("a probe without an init frame succeeded")
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("the probe ended after %v, with its orphan", took)
 	}
 }

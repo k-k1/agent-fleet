@@ -239,6 +239,49 @@ func TestOneShotDenyAllRefusesAProbeThatTimesOut(t *testing.T) {
 	}
 }
 
+// A token refresh keeps the probe's process alive past its budget, so the rotated token is saved,
+// but not the caller: it is refused on time and no transcript run starts.
+func TestOneShotDenyAllProbeOutlivesItsBudgetDuringARefresh(t *testing.T) {
+	denyAllEnv(t)
+	old := denyAllProbeBudget
+	denyAllProbeBudget = 2 * time.Second
+	t.Cleanup(func() { denyAllProbeBudget = old })
+	dir, bin := os.Getenv("CLAUDE_CONFIG_DIR"), t.TempDir()
+	script := `#!/bin/sh
+echo run >> "$CLAUDE_CONFIG_DIR/runs"
+while [ ! -e "$CLAUDE_CONFIG_DIR/answered" ]; do sleep 0.05; done
+echo rotated > "$CLAUDE_CONFIG_DIR/saved"
+rmdir "$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	lock := filepath.Join(dir, ".oauth_refresh.lock")
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The refresh ends only after this has returned.
+	if _, err := runDenyAll(t); !errors.Is(err, ErrDenyAllUnavailable) || !strings.Contains(err.Error(), "did not finish in time") {
+		t.Fatalf("err = %v, want ErrDenyAllUnavailable from the probe timeout", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(lock); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the probe was killed before the rotated token was saved")
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "runs")); strings.Count(string(b), "run") != 1 {
+		t.Errorf("claude ran %d times, want only the probe", strings.Count(string(b), "run"))
+	}
+}
+
 // The probe is not given the transcript, but a CLI's config, endpoint and auth errors can still
 // carry secrets: whatever it printed stays out of the error.
 func TestOneShotDenyAllNeverQuotesWhatTheProbePrinted(t *testing.T) {
