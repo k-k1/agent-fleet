@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // lfsSkipDownloadErrors makes git-lfs write the pointer of an object it cannot download
@@ -47,9 +48,9 @@ type worktreeSpec struct {
 // its copy, which is only safe while no other request can be putting them there.
 var addRegistry sync.Map // repo + branch -> *sync.Mutex
 
-// afterWorktreeBranch runs once the branch of a new-branch add exists and before the copy does:
+// beforeCopyAdd runs once addWorktree has looked at the branch and before it adds the copy:
 // the window another request can use. Tests plant that rival here; nothing else sets it.
-var afterWorktreeBranch = func() {}
+var beforeCopyAdd = func() {}
 
 // addWorktree runs `git worktree add` at dir, leaving pointers for the LFS objects that cannot
 // be downloaded. When it fails, the branch and the copy this call made are taken away again,
@@ -73,10 +74,9 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 	case commitExists(parent, cmp.Or(s.from, "HEAD")):
 		// `worktree add -b` runs `git branch` itself; running it here tells a branch made by
 		// this call from one another request made first, which a failure must not delete.
-		if madeAt, err = makeWorktreeBranch(parent, s); err != nil {
+		if madeAt, err = makeWorktreeBranch(parent, s, existed); err != nil {
 			return "", fmt.Errorf("worktree add: %w", err)
 		}
-		afterWorktreeBranch()
 		args = []string{"worktree", "add", dir, s.newBranch}
 	default:
 		// No commit to branch from (an empty repository), or a start point only git's own
@@ -90,61 +90,69 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 			args = append(args, s.from)
 		}
 	}
+	env := []string{lfsSkipDownloadErrors}
+	if madeAt == "" && !existed {
+		env = append(env, "LC_ALL=C") // git may make the branch: its report of that is read below
+	}
+	beforeCopyAdd()
 	_, statErr := os.Lstat(dir)
 	free := errors.Is(statErr, os.ErrNotExist) // what is at dir after a failure is this call's
-	out, err := combinedEnv(parent, []string{lfsSkipDownloadErrors}, args...)
+	out, err := combinedEnv(parent, env, args...)
 	if err == nil {
 		if lfsSmudgeFailed(out) {
 			return out, nil
 		}
 		return "", nil
 	}
+	if madeAt == "" && !existed && addMadeBranch(out, branch) {
+		madeAt = GitBranchSHA(parent, branch)
+	}
 	left := ""
-	if !existed {
+	if !existed && madeAt != "" {
 		left = dropAttempt(parent, dir, branch, madeAt, free)
 	}
 	return "", fmt.Errorf("worktree add: %v: %s%s", err, out, left)
 }
 
-// makeWorktreeBranch makes s.newBranch and returns its commit, in two steps. The first makes
-// the ref alone, so its success is the only proof that the branch is this call's to delete.
-// The second is git's own handling of s.track: writing the upstream can fail on its own, and
-// in one step that failure looks like any other.
-func makeWorktreeBranch(parent string, s worktreeSpec) (string, error) {
-	var from []string
-	if s.from != "" {
-		from = []string{s.from}
-	}
-	if out, err := Combined(parent, append([]string{"branch", "--no-track", s.newBranch}, from...)...); err != nil {
-		return "", fmt.Errorf("%v: %s", err, out)
-	}
-	at := GitBranchSHA(parent, s.newBranch)
-	if s.track == "--no-track" || s.from == "" {
-		return at, nil
-	}
-	args := []string{"branch", "-f"}
+// makeWorktreeBranch makes s.newBranch and returns its commit. git makes the ref before it
+// writes the upstream, so a failing `git branch` can leave the branch behind; it goes unless
+// git says the name was taken, or existed says it was there before this call.
+func makeWorktreeBranch(parent string, s worktreeSpec, existed bool) (string, error) {
+	args := []string{"branch"}
 	if s.track != "" {
 		args = append(args, s.track)
 	}
-	if out, err := Combined(parent, append(args, s.newBranch, s.from)...); err != nil {
-		dropBranchAt(parent, s.newBranch, at)
+	args = append(args, s.newBranch)
+	if s.from != "" {
+		args = append(args, s.from)
+	}
+	if out, err := combinedEnv(parent, []string{"LC_ALL=C"}, args...); err != nil {
+		if !existed && !branchTaken(out, s.newBranch) {
+			dropBranchAt(parent, s.newBranch, GitBranchSHA(parent, s.newBranch))
+		}
 		return "", fmt.Errorf("%v: %s", err, out)
 	}
 	return GitBranchSHA(parent, s.newBranch), nil
 }
 
-// dropAttempt takes back what a failed add left: the branch, and the copy git keeps when only
-// a post-checkout hook failed. madeAt is "" for a branch git made by guessing from a remote's,
-// which goes only while a remote-tracking branch still holds its commit. It returns what to
-// add to the error.
+// branchTaken reports whether git, run with LC_ALL=C, turned down making branch because
+// somebody else had made it: found before, or between its look and its write.
+func branchTaken(out, branch string) bool {
+	return strings.Contains(out, "a branch named '"+branch+"' already exists") ||
+		strings.Contains(out, "reference already exists")
+}
+
+// addMadeBranch reports whether `git worktree add`, run with LC_ALL=C, made branch itself, as
+// it does from a remote's of the same name. git's own report is the only proof: the commit and
+// the upstream of a branch somebody else makes at the same moment look the same.
+func addMadeBranch(out, branch string) bool {
+	return strings.Contains(out, "Preparing worktree (new branch '"+branch+"')") && !branchTaken(out, branch)
+}
+
+// dropAttempt takes back what a failed add left of the branch this call made at madeAt: the
+// branch, and the copy git keeps when only a post-checkout hook failed. It returns what to add
+// to the error.
 func dropAttempt(parent, dir, branch, madeAt string, free bool) string {
-	if madeAt == "" {
-		at := GitBranchSHA(parent, branch)
-		if at == "" || !remoteHolds(parent, at) {
-			return ""
-		}
-		madeAt = at
-	}
 	if _, err := os.Stat(dir); free && err == nil && sameRepoWorktree(parent, dir) && onBranch(dir, branch) {
 		// Undo keeps a copy holding anything, ignored files and links included: no scratch
 		// link has been made yet, so whatever is there is the hook's.
@@ -166,13 +174,6 @@ func dropBranchAt(parent, branch, at string) {
 	if out, err := Combined(parent, "branch", "-D", branch); err != nil {
 		log.Printf("branch %q: left after a failed worktree add: %v: %s", branch, err, out)
 	}
-}
-
-// remoteHolds reports whether a remote-tracking branch is at commit at. Any name will do: a
-// remote's own name can hold a slash, and nothing is lost whichever one holds the commit.
-func remoteHolds(dir, at string) bool {
-	out, err := Run(dir, "for-each-ref", "--points-at="+at, "refs/remotes/")
-	return err == nil && out != ""
 }
 
 // onBranch reports whether dir has branch checked out. By the full ref: git shortens it to
@@ -220,19 +221,28 @@ func reportLFSPointers(dir string, f lfsFallback) {
 	lfsFallbacks.Store(markKey(dir), f)
 	all, err := lfsPointerFiles(dir)
 	var files []string
+	unsure := false
 	for _, p := range append(all, f.also...) {
 		// git-lfs also lists a file whose content was changed as not checked out.
-		if !slices.Contains(files, p) && isLFSPointer(dir, p) {
+		if slices.Contains(files, p) {
+			continue
+		}
+		if isLFSPointer(dir, p) {
 			files = append(files, p)
+		} else if strings.ContainsRune(p, utf8.RuneError) {
+			// git-lfs's JSON cannot carry a name that is not UTF-8, so the file is not found.
+			unsure = true
 		}
 	}
-	if err == nil && len(files) == 0 {
+	if err == nil && len(files) == 0 && !unsure {
 		deps.ReportLFSPointers(dir, nil)
 		return
 	}
 	output := f.output
 	if err != nil {
 		output += fmt.Sprintf("\ncould not list the Git LFS files: %v", err)
+	} else if unsure {
+		output += "\nsome Git LFS file names are not UTF-8 and could not be checked"
 	}
 	r := &LFSIncompleteError{Files: files, Count: len(files)}
 	if len(r.Files) > lfsPointerListMax {

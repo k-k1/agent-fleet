@@ -399,8 +399,8 @@ func TestFastForwardOfAnOlderWorktreeIsNotReset(t *testing.T) {
 func TestFailedWorktreeAddLeavesAnothersCopy(t *testing.T) {
 	_, parent := lfsClone(t)
 	_, wt, _ := WorktreeTarget(parent, "work")
-	afterWorktreeBranch = func() { runIntegrationGit(t, parent, "worktree", "add", wt, "work") }
-	t.Cleanup(func() { afterWorktreeBranch = func() {} })
+	beforeCopyAdd = func() { runIntegrationGit(t, parent, "worktree", "add", wt, "work") }
+	t.Cleanup(func() { beforeCopyAdd = func() {} })
 	if _, _, err := EnsureWorktreeNew(parent, "main", "work", ""); err == nil {
 		t.Fatal("want an error")
 	}
@@ -418,7 +418,8 @@ func TestWorktreeAddsOfOneBranchAreSerialised(t *testing.T) {
 	linked := wt + "-linked"
 	runIntegrationGit(t, parent, "worktree", "add", "-q", "--detach", linked)
 	second := make(chan error, 1)
-	afterWorktreeBranch = func() {
+	beforeCopyAdd = func() {
+		beforeCopyAdd = func() {} // the second add comes through here too
 		go func() {
 			_, err := addWorktree(linked, wt+"-other", worktreeSpec{checkout: "work"})
 			second <- err
@@ -429,7 +430,7 @@ func TestWorktreeAddsOfOneBranchAreSerialised(t *testing.T) {
 		case <-time.After(time.Second):
 		}
 	}
-	t.Cleanup(func() { afterWorktreeBranch = func() {} })
+	t.Cleanup(func() { beforeCopyAdd = func() {} })
 	if _, _, err := EnsureWorktreeNew(parent, "main", "work", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +667,8 @@ func TestLosingBranchCreationDeletesNothing(t *testing.T) {
 	_, parent := lfsClone(t)
 	runIntegrationGit(t, parent, "branch", "shared", "main")
 	for _, track := range []string{"", "--track", "--no-track"} {
-		if _, err := makeWorktreeBranch(parent, worktreeSpec{newBranch: "shared", from: "main", track: track}); err == nil {
+		// existed is false: the other request's branch appeared after the caller looked.
+		if _, err := makeWorktreeBranch(parent, worktreeSpec{newBranch: "shared", from: "main", track: track}, false); err == nil {
 			t.Fatalf("%q: want an error", track)
 		}
 		if !branchExists(parent, "shared") {
@@ -675,23 +677,81 @@ func TestLosingBranchCreationDeletesNothing(t *testing.T) {
 	}
 }
 
-// A branch git guessed from a remote goes with a failed add, whatever the remote is called.
-func TestFailedWorktreeAddDropsAGuessFromASlashedRemote(t *testing.T) {
+// A branch git made from a remote's goes with a failed add, however the remote and the place
+// it is tracked are named.
+func TestFailedWorktreeAddDropsTheBranchGitMade(t *testing.T) {
+	for name, refspec := range map[string]string{
+		"a slash in the remote's name": "+refs/heads/*:refs/remotes/team/origin/*",
+		"tracked outside refs/remotes": "+refs/heads/*:refs/tracking/team/*",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			runIntegrationGit(t, src, "branch", "far")
+			runIntegrationGit(t, parent, "remote", "add", "team/origin", src)
+			runIntegrationGit(t, parent, "config", "remote.team/origin.fetch", refspec)
+			runIntegrationGit(t, parent, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			runIntegrationGit(t, parent, "fetch", "-q", "team/origin")
+			failingHook(t, parent, "exit 1")
+			_, wt, _ := WorktreeTarget(parent, "far")
+			if _, err := addWorktree(parent, wt, worktreeSpec{checkout: "far"}); err == nil {
+				t.Fatal("want an error")
+			}
+			if _, err := os.Stat(wt); err == nil {
+				t.Error("the copy is still there")
+			}
+			if branchExists(parent, "far") {
+				t.Error("the branch was left behind")
+			}
+		})
+	}
+}
+
+// Another request makes the branch git would have made from a remote's: it is that request's.
+func TestFailedWorktreeAddKeepsABranchMadeMeanwhile(t *testing.T) {
 	src, parent := lfsClone(t)
 	runIntegrationGit(t, src, "branch", "far")
-	runIntegrationGit(t, parent, "remote", "add", "team/origin", src)
-	runIntegrationGit(t, parent, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
-	runIntegrationGit(t, parent, "fetch", "-q", "team/origin")
+	runIntegrationGit(t, parent, "fetch", "-q")
 	failingHook(t, parent, "exit 1")
+	beforeCopyAdd = func() {
+		if !GitCreateBranch(parent, "far", "origin/far") { // what restoring an archive does
+			t.Error("the rival branch was not made")
+		}
+	}
+	t.Cleanup(func() { beforeCopyAdd = func() {} })
 	_, wt, _ := WorktreeTarget(parent, "far")
 	if _, err := addWorktree(parent, wt, worktreeSpec{checkout: "far"}); err == nil {
 		t.Fatal("want an error")
 	}
-	if _, err := os.Stat(wt); err == nil {
-		t.Error("the copy is still there")
+	if !branchExists(parent, "far") {
+		t.Error("the other request's branch is gone")
 	}
-	if branchExists(parent, "far") {
-		t.Error("the branch was left behind")
+}
+
+// A file whose name is not UTF-8 cannot be named from git-lfs's list: the row says so rather
+// than nothing.
+func TestLFSReportWithANameThatIsNotUTF8(t *testing.T) {
+	src := lfsRemote(t)
+	name := "x\xff.bin"
+	if err := os.WriteFile(filepath.Join(src, name), []byte("odd"), 0o644); err != nil {
+		t.Skipf("the filesystem refuses the name: %v", err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-q", "-m", "odd")
+	parent := filepath.Join(ReposRoot(), "app")
+	cmd := Cmd("", "clone", "-q", "file://"+src, parent)
+	cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	loseLFSObject(t, src, "odd")
+	lfsReports.take()
+	dir, err := EnsureWorktree(parent, "main", "work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lfsReports.take()
+	if r, ok := got[dir]; !ok || !strings.Contains(r.Detail, "not UTF-8") {
+		t.Errorf("reports = %+v, want one saying a name could not be checked", got)
 	}
 }
 
