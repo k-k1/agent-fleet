@@ -79,4 +79,30 @@ if [ -n "$injected" ] && asked_login "$@"; then
   [ -n "$err" ] && printf '%s\n' "$err" >&2
   exit "$rc"
 fi
+# An upstream 5xx gets one extra stderr line naming the status watch (ADR 0133); nothing creates
+# one. Only the commands that talk to GitHub, and only when stderr is not a terminal: there the
+# wrapper keeps gh's exec and its TTY. stdout is never touched, and the hint needs both a failure
+# and gh's own wording of a 5xx. Another host (GH_HOST) is not what github's status page covers.
+hint_wanted() {
+  [ ! -t 2 ] && [ "${GH_HOST:-github.com}" = github.com ] || return 1
+  case "${1:-}" in
+    api | cache | gist | issue | label | pr | release | repo | ruleset | run | search | secret | status | variable | workflow) return 0 ;;
+  esac
+  return 1
+}
+
+if hint_wanted "$@" && errlog="$(mktemp 2>/dev/null)"; then
+  trap 'rm -f "$errlog"' EXIT
+  # A pipeline, not a process substitution: it returns only once the last error byte is through.
+  # An inherited errexit would end the script at gh's failure, before the hint.
+  set +e
+  exec {out}>&1
+  "$real" "$@" 2>&1 >&"$out" {out}>&- | tee "$errlog" >&2
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -ne 0 ] &&
+    grep -qE '^gh: .*HTTP 5[0-9]{2}|^HTTP 5[0-9]{2}|non-200 OK status code: 5[0-9]{2}' "$errlog"; then
+    echo "agent-fleet: GitHub answered 5xx. If it is degraded, the watch tool (source status, ref github, type status.recovered) waits for recovery." >&2
+  fi
+  exit "$rc"
+fi
 exec "$real" "$@"

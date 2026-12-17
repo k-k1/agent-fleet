@@ -210,6 +210,7 @@ GitHub や Atlassian クラウドで障害が起きたとき、エージェン�
 - 障害のあるコンポーネントの集合や状態が変わると degraded はもう一度知らせ、新しい障害からの復旧もあらためて知らせます。
 - ページからコンポーネントが消えると、そのウォッチは通知つきで終わります。
 - **外向き通信の許可リスト。** 外向きを制限している環境では、監視するサービスのホストへの HTTPS を許可してください：`www.githubstatus.com`（GitHub）、`bitbucket.status.atlassian.com`、`jira-software.status.atlassian.com`、`confluence.status.atlassian.com`
+- **5xx の後のヒント。** ウォッチの読み取り、またはエージェントが実行した `gh` コマンドに GitHub が 5xx エラーを返すと、エラー文に「`status` ウォッチで復旧を待てる」と添えます。ヒントだけで、ウォッチは自動では作りません。`gh` が添えるのはエラー出力が端末でないときだけで、別の `GH_HOST` には添えません。
 
 #### 解決済みインシデント
 

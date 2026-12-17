@@ -203,6 +203,7 @@ work you could simply do.
     after the `watch` call fire. Incident titles and statuses and component names arrive as quoted data.
     Reads are shared per URL. Hosts for egress allowlists: `www.githubstatus.com`, `bitbucket.status.atlassian.com`,
     `jira-software.status.atlassian.com`, `confluence.status.atlassian.com`.
+    A GitHub 5xx from a watch or from `gh` only hints at this watch; creating it is your call.
   - **GitHub releases and tags**: `github.release.published` / `github.tag.created`. `ref`
     `o/r:releases[+pre][@pattern]` or `o/r:tags[@pattern]` (a `https://github.com/o/r/releases`
     URL works); it goes to `source: github_releases` / `github_tags` by itself. Only a release

@@ -274,7 +274,7 @@ func (a *GitHubActions) Resolve(ctx context.Context, ref, defaultRepo string) (R
 		case status == http.StatusNotFound || status == http.StatusForbidden:
 			return Resolved{}, &ErrRefused{fmt.Sprintf("%s run %d is not a workflow run your GitHub connection can read", r.repo, r.runID)}
 		case status != http.StatusOK:
-			return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+			return Resolved{}, errors.New(ghAnswered(status))
 		}
 		return Resolved{Subject: runSubject(r.repo, r.runID, r.attempt), URL: SafeURL(run.HTMLURL)}, nil
 	}
@@ -286,7 +286,7 @@ func (a *GitHubActions) Resolve(ctx context.Context, ref, defaultRepo string) (R
 	case status == http.StatusNotFound || status == http.StatusForbidden:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s is not a workflow file in a repository your GitHub connection can read", r.repo+"/"+r.file)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	floorID, floorUnix := floorOf(list.Runs)
 	if d, err := http.ParseTime(hdr.Get("Date")); err == nil && len(list.Runs) > 0 {
@@ -376,7 +376,7 @@ func actionsGet[T any](g *GitHub, ctx context.Context, path string, c *ghCached[
 	case http.StatusNotFound, http.StatusGone:
 		return &ErrGone{gone}
 	}
-	return fmt.Errorf("GitHub answered %d for %s", status, path)
+	return fmt.Errorf("%s for %s", ghAnswered(status), path)
 }
 
 func (a *GitHubActions) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, _ []string) ([]Event, json.RawMessage, Hint, error) {

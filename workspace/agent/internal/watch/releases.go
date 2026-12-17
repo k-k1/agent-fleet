@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -276,7 +277,7 @@ func (a *GitHubReleases) Resolve(ctx context.Context, ref, defaultRepo string) (
 	case status == http.StatusNotFound || status == http.StatusForbidden:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s is not a repository your GitHub connection can read", r.repo)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	floorID, floorUnix := releaseFloor(list)
 	if floorUnix == 0 {
@@ -448,7 +449,7 @@ func (a *GitHubTags) Resolve(ctx context.Context, ref, defaultRepo string) (Reso
 	case status == http.StatusNotFound || status == http.StatusForbidden:
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s is not a repository your GitHub connection can read", r.repo)}
 	case status != http.StatusOK:
-		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
+		return Resolved{}, errors.New(ghAnswered(status))
 	}
 	names := make([]string, 0, len(first))
 	for _, t := range first {
@@ -464,7 +465,7 @@ func (a *GitHubTags) Resolve(ctx context.Context, ref, defaultRepo string) (Reso
 			return Resolved{}, err
 		}
 		if st != http.StatusOK {
-			return Resolved{}, fmt.Errorf("GitHub answered %d for the tag list", st)
+			return Resolved{}, fmt.Errorf("%s for the tag list", ghAnswered(st))
 		}
 		if page > tagsMaxPages {
 			if len(more) > 0 {
