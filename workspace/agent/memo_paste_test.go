@@ -592,6 +592,43 @@ func TestMemoImageHoldNamesTheMissingImages(t *testing.T) {
 	}
 }
 
+// TestMemoImageHoldReportsWhatItKnowsWhenPartOfTheBatchFails: a name that cannot be renewed or
+// looked at must neither hide the ones known to be gone nor pass for a present file.
+func TestMemoImageHoldReportsWhatItKnowsWhenPartOfTheBatchFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	storeOldMemoImage(t, "paste-2.png")
+	holdMemoImage(t, "paste-2.png")
+	renew := func(names ...string) (int, memoImageHoldAnswer) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"names": names})
+		rec := httptest.NewRecorder()
+		handleMemoImageHold(rec, httptest.NewRequest(http.MethodPost, "/memos/images/hold", bytes.NewReader(body)))
+		var ans memoImageHoldAnswer
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+				t.Fatalf("hold body %s: %v", rec.Body, err)
+			}
+		}
+		return rec.Code, ans
+	}
+	real := memoImageChtimes
+	t.Cleanup(func() { memoImageChtimes = real })
+
+	memoImageChtimes = func(string, time.Time, time.Time) error { return errors.New("disk trouble") }
+	if code, ans := renew("paste-1.png", "paste-2.png"); code != http.StatusOK || !ans.Partial || !slices.Equal(ans.Missing, []string{"paste-1.png"}) {
+		t.Errorf("mixed batch = %d %+v, want 200 partial naming paste-1.png", code, ans)
+	}
+	if code, _ := renew("paste-2.png"); code != http.StatusInternalServerError {
+		t.Errorf("failed renewal = %d, want 500", code)
+	}
+	// A name too long to stat: it cannot be said to be there or gone.
+	memoImageChtimes = func(string, time.Time, time.Time) error { return nil }
+	unreadable := "paste-" + strings.Repeat("x", 300)
+	if code, _ := renew(unreadable); code != http.StatusInternalServerError {
+		t.Errorf("unreadable file = %d, want 500", code)
+	}
+}
+
 // TestMemoImageHoldEdges: a file that is gone gets no hold, a hold whose image is gone is swept,
 // releasing what nothing holds changes nothing, and a name cannot leave the store.
 func TestMemoImageHoldEdges(t *testing.T) {

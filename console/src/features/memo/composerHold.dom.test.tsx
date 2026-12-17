@@ -131,31 +131,74 @@ describe("useComposerHold", () => {
     expect(onMissing.mock.calls).toEqual([[["paste-1.png"], "t1"]]);
   });
 
-  it("takes an answer of nothing missing, or one it cannot read, for no news", async () => {
+  it("takes a 204 for a finished renewal with nothing missing", async () => {
     await draw({});
     await attach({ images: [A] });
     memoImageHold.mockImplementationOnce(async () => ({ ok: true, status: 204 }));
     await comeBack();
-    await later(HOLD_RENEW_MS);
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()).toHaveLength(1);
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
+  it("asks again soon when the body of an answer is lost on the way", async () => {
+    await draw({});
+    await attach({ images: [A] });
     memoImageHold.mockImplementationOnce(async () => ({
       ok: true,
       status: 200,
-      json: async () => Promise.reject(new SyntaxError("not JSON")),
+      json: async () => Promise.reject(new TypeError("network")),
     }));
+    memoImageHold.mockImplementationOnce(async () => gone("paste-1.png"));
+    await comeBack();
+    expect(onMissing).not.toHaveBeenCalled();
+    await later(HOLD_RETRY_MS);
     await comeBack();
     expect(renewals()).toHaveLength(2);
-    expect(onMissing).not.toHaveBeenCalled();
+    expect(onMissing.mock.calls).toEqual([[["paste-1.png"], "t1"]]);
+  });
+
+  it("passes on what a partial answer names, and asks again soon", async () => {
+    await draw({});
+    await attach({ images: [A, B] });
+    memoImageHold.mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ missing: ["paste-1.png"], partial: true }),
+    }));
+    await comeBack();
+    expect(onMissing.mock.calls).toEqual([[["paste-1.png"], "t1"]]);
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()).toHaveLength(2);
   });
 
   it("asks each tenant about an image uploaded without naming one", async () => {
     await draw({});
     await attach({ images: [A] }, "");
-    await comeBack();
     await draw({ images: [A], tenant: "t2" });
     expect(renewals()).toEqual([
       [["paste-1.png"], "t1"],
       [["paste-1.png"], "t2"],
     ]);
+  });
+
+  it("asks about an upload of unknown owner as it arrives, however lately it asked", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    await act(async () => void adopt("paste-2.png", ""));
+    expect(renewals()).toEqual([
+      [["paste-1.png"], "t1"],
+      [["paste-1.png", "paste-2.png"], "t1"],
+    ]);
+  });
+
+  it("does not ask on an upload's arrival with no tenant on screen", async () => {
+    await draw({ tenant: "" });
+    await act(async () => void adopt("paste-1.png", ""));
+    expect(renewals()).toEqual([]);
   });
 
   it("releases an image that leaves the draft, and the rest when the composer unmounts", async () => {

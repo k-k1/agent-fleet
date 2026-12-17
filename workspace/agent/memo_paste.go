@@ -131,8 +131,10 @@ func releaseMemoImage(dir, name string) error {
 }
 
 // memoImageHoldAnswer is the answer of a renewal that names images this workspace no longer has.
+// Partial says that another name could not be renewed or looked at, so the caller asks again soon.
 type memoImageHoldAnswer struct {
 	Missing []string `json:"missing"`
+	Partial bool     `json:"partial,omitempty"`
 }
 
 // handleMemoImageHold renews ({names}) or releases ({names, release:true}) a composer's holds on
@@ -171,18 +173,22 @@ func handleMemoImageHold(w http.ResponseWriter, r *http.Request) {
 		if in.Release {
 			continue
 		}
-		// Only "does not exist" counts: the composer drops what is named here, so when in doubt
-		// the file is there.
-		if _, err := os.Lstat(filepath.Join(dir, n)); errors.Is(err, fs.ErrNotExist) {
+		// Only "does not exist" counts as missing: the composer drops what is named here. A file
+		// that cannot be looked at is a failure, not a present one.
+		switch _, err := os.Lstat(filepath.Join(dir, n)); {
+		case errors.Is(err, fs.ErrNotExist):
 			missing = append(missing, n)
+		case err != nil && firstErr == nil:
+			firstErr = err
 		}
+	}
+	// What is known to be gone is told even when another name failed.
+	if len(missing) > 0 {
+		httpx.WriteJSON(w, http.StatusOK, memoImageHoldAnswer{Missing: missing, Partial: firstErr != nil})
+		return
 	}
 	if firstErr != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", firstErr.Error())
-		return
-	}
-	if len(missing) > 0 {
-		httpx.WriteJSON(w, http.StatusOK, memoImageHoldAnswer{Missing: missing})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

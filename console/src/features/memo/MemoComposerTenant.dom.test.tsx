@@ -332,6 +332,78 @@ describe("the memo composer across a tenant switch", () => {
     expect(lost()).toBeNull();
   });
 
+  // Holds the next renewal's answer back; the returned function lets it go, naming `missing`.
+  function holdAnswer(): (...missing: string[]) => Promise<void> {
+    let answer: (r: object) => void = () => {};
+    memoImageHold.mockImplementationOnce(() => new Promise<object>((r) => (answer = r)));
+    return async (...missing) => {
+      await act(async () => answer({ ok: true, status: 200, json: async () => ({ missing }) }));
+      await settle();
+    };
+  }
+  const focus = () => act(async () => void window.dispatchEvent(new Event("focus")));
+
+  it("applies an answer that arrives after a switch to the tenant it was asked of", async () => {
+    await paste();
+    await switchTo("t2");
+    await paste();
+    const answer = holdAnswer();
+    await switchTo("t1");
+    await switchTo("t2");
+    await answer("paste-1.png");
+    expect(thumbs()).toEqual(["paste-2.png"]);
+    expect(lost()).toBeNull();
+    await switchTo("t1");
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
+  });
+
+  it("says after an add that a sent image was found missing while it was being saved", async () => {
+    await paste();
+    await switchTo("t2");
+    const answer = holdAnswer();
+    await switchTo("t1");
+    let saved: () => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (saved = () => r({ id: "m2" }))));
+    await act(async () => add().click());
+    await answer("paste-1.png");
+    await act(async () => saved());
+    await settle();
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
+    await closeLost();
+    expect(lost()).toBeNull();
+  });
+
+  it("applies an answer that arrives after an add to nothing that was sent or attached since", async () => {
+    await paste();
+    await switchTo("t2");
+    const answer = holdAnswer();
+    await switchTo("t1");
+    await act(async () => add().click());
+    await settle();
+    await paste();
+    await answer("paste-1.png");
+    expect(thumbs()).toEqual(["paste-2.png"]);
+    expect(lost()).toBeNull();
+  });
+
+  it("checks an upload of unknown owner that finishes after a switch", async () => {
+    await unmount();
+    await mount("");
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    let finish: () => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-new.png")))));
+    await paste();
+    swept.set("b", ["paste-new.png"]);
+    await switchTo("b");
+    await focus();
+    await act(async () => finish());
+    await settle();
+    expect(thumbs()).toEqual([]);
+    expect(lost()).not.toBeNull();
+  });
+
   it("shows the spinner for a tenant named like an object member", async () => {
     await switchTo("constructor");
     let finish: () => void = () => {};

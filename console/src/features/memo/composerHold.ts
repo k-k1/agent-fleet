@@ -73,16 +73,33 @@ export function useComposerHold(
     if (!names.length || !workspaceRunning || document.hidden) return;
     if (at - renewedAt.current < HOLD_RENEW_MS || at - triedAt.current < HOLD_RETRY_MS) return;
     triedAt.current = at;
+    // Only for the scope it was asked in: the next one starts from nothing.
+    const done = () => {
+      if (triedAt.current === at) renewedAt.current = at;
+    };
     memoImageHold(names, tenant).then(async (r) => {
-      // Only for the scope it was asked in: the next one starts from nothing.
-      if (r.ok && triedAt.current === at) renewedAt.current = at;
-      // 204 says nothing is missing, and so does an Agent from before the answer existed. A 200
-      // is true of the workspace it was asked, so it is passed on whatever the scope is by now.
-      if (r.status !== 200) return;
-      const missing: unknown = (await r.json())?.missing;
-      if (Array.isArray(missing)) missingRef.current(names.filter((n) => missing.includes(n)), tenant);
+      // 204 says nothing is missing, and so does an Agent from before the answer existed.
+      if (r.status !== 200) {
+        if (r.ok) done();
+        return;
+      }
+      // Done only once the body is read: an answer lost on the way is asked for again soon.
+      const body: { missing?: unknown; partial?: boolean } | null = await r.json();
+      const missing = body?.missing;
+      if (!Array.isArray(missing)) return;
+      // True of the workspace it was asked, so it is passed on whatever the scope is by now.
+      missingRef.current(names.filter((n) => missing.includes(n)), tenant);
+      if (!body?.partial) done();
     }).catch(() => {});
   }, [tenant, workspaceRunning]);
+  // For adopt, which is stable.
+  const renewNow = useRef(() => {});
+  renewNow.current = () => {
+    if (!tenant) return; // the upload has just landed in the only workspace a request can reach
+    renewedAt.current = 0;
+    triedAt.current = 0;
+    renew();
+  };
   useEffect(() => {
     renewedAt.current = 0;
     triedAt.current = 0;
@@ -117,6 +134,9 @@ export function useComposerHold(
   return useCallback((name, owner) => {
     held.current.set(name, owner);
     if (!mounted.current) release(held.current, [name]);
+    // An upload of unknown owner can finish after the tenant on screen changed, and nothing else
+    // would ask that workspace about it.
+    else if (!owner) renewNow.current();
     return mounted.current;
   }, []);
 }
