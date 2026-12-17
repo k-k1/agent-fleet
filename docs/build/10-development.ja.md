@@ -278,7 +278,8 @@ red になる。contract が通った CLI は更新 issue を開かない（版�
 ## 10.4 テスト
 
 製品は **2 つの Go モジュール** で、それぞれ別に回す（`e2e/` と `deploy/release/scan/` の
-リリーススキャナはそれぞれ独立モジュール）:
+リリーススキャナはそれぞれ独立モジュール。開発者の端末で動く Workspace SSH の `ProxyCommand`
+`ssh-helper/` も別モジュールで、`make test MODULES=ssh-helper` で回す）:
 
 ```bash
 (cd control-plane   && go test ./...)

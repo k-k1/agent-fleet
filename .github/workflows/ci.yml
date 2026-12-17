@@ -184,6 +184,31 @@ jobs:
       - name: go test
         run: make test MODULES=memengine
 
+  # The Workspace SSH helper (ADR 0152): a separate module that runs on the developer's
+  # device, so it is also built for every OS it ships to.
+  ssh-helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      - name: gofmt
+        run: make fmt-check MODULES=ssh-helper
+      - name: go vet
+        run: make vet MODULES=ssh-helper
+      - name: go test
+        run: make test MODULES=ssh-helper
+      - name: cross-compile for the client platforms
+        run: |
+          cd ssh-helper
+          for os in windows darwin linux; do
+            for arch in amd64 arm64; do
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -o /dev/null .
+            done
+          done
+
   control-plane:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}

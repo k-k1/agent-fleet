@@ -13,58 +13,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/gorilla/websocket"
 )
 
-// The tests below drive a real OpenSSH server and client through the endpoint. They run only
+// The tests below drive a real OpenSSH server and client through the endpoint and ssh-helper. They run only
 // when AF_TEST_REAL_SSHD names an unpacked OpenSSH root (usr/sbin/sshd, usr/lib/openssh/...):
 // a fake sshd cannot show that the generated sshd_config is accepted and does what the ADR
 // measured. Point TMPDIR at a directory under $HOME: with StrictModes sshd refuses an
 // authorized_keys whose parent chain includes the sticky /tmp, which production never does.
 
-const bridgeEnv = "AF_SSHX_TEST_BRIDGE_URL"
-
-// TestBridgeProcess is not a test: ssh re-executes this binary as its ProxyCommand, and the
-// process relays stdin and stdout over the WebSocket the way the Windows helper will.
-func TestBridgeProcess(t *testing.T) {
-	url := os.Getenv(bridgeEnv)
-	if url == "" {
-		t.Skip("only runs as the ProxyCommand of the real-sshd tests")
-	}
-	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
-	if err != nil {
-		os.Stderr.WriteString("bridge: " + err.Error() + "\n")
-		os.Exit(1)
-	}
-	go func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := os.Stdin.Read(buf)
-			if n > 0 {
-				if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
-					os.Exit(1)
-				}
-			}
-			if err != nil {
-				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-				return
-			}
-		}
-	}()
-	for {
-		_, data, err := conn.ReadMessage()
-		if err != nil {
-			os.Exit(0)
-		}
-		if _, err := os.Stdout.Write(data); err != nil {
-			os.Exit(1)
-		}
-	}
-}
-
 type realRig struct {
+	helper    string
 	ts        *httptest.Server
 	srv       *Server
 	dir       string
@@ -91,6 +49,13 @@ func newRealRig(t *testing.T) *realRig {
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The real helper is the ProxyCommand, built from its own module.
+	helper := filepath.Join(dir, "af-ssh-helper")
+	build := exec.Command("go", "build", "-o", helper, ".")
+	build.Dir = "../../../../ssh-helper"
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build ssh-helper: %v: %s", err, out)
+	}
 	t.Setenv("AF_TEST_SECRET_TOKEN", "must-not-reach-the-session")
 
 	s := New(Config{Enabled: true, SSHD: wrapper, SFTPServer: root + "/usr/lib/openssh/sftp-server", StateDir: filepath.Join(dir, "state"), MaxStreams: 8})
@@ -110,7 +75,7 @@ func newRealRig(t *testing.T) *realRig {
 	}
 	ts := httptest.NewServer(http.HandlerFunc(s.Handle))
 	t.Cleanup(ts.Close)
-	return &realRig{ts: ts, srv: s, dir: dir, key: key, knownFile: filepath.Join(dir, "known_hosts")}
+	return &realRig{helper: helper, ts: ts, srv: s, dir: dir, key: key, knownFile: filepath.Join(dir, "known_hosts")}
 }
 
 func (r *realRig) ssh(t *testing.T, tool string, hostCheck string, key string, opts []string, args ...string) (string, error) {
@@ -125,7 +90,7 @@ func (r *realRig) command(t *testing.T, tool string, hostCheck string, key strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := os.Args[0] + " -test.run=^TestBridgeProcess$"
+	proxy := r.helper + " ws ws" + strings.TrimPrefix(r.ts.URL, "http")
 	common := []string{
 		"-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", key,
 		"-o", "ProxyCommand=" + proxy, "-o", "UserKnownHostsFile=" + r.knownFile,
@@ -137,7 +102,6 @@ func (r *realRig) command(t *testing.T, tool string, hostCheck string, key strin
 	} else {
 		cmd = exec.Command("ssh", append(append(append(common, opts...), me.Username+"@af-test"), args...)...)
 	}
-	cmd.Env = append(os.Environ(), bridgeEnv+"=ws"+strings.TrimPrefix(r.ts.URL, "http"))
 	return cmd
 }
 

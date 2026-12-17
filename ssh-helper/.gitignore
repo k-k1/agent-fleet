@@ -1,0 +1,4 @@
+# Build outputs: "go build" here writes the binary next to the sources.
+/ssh-helper
+/af-ssh-helper
+/af-ssh-helper.exe
