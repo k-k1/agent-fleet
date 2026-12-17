@@ -748,10 +748,15 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
-      // Only what was sent: an upload that finished meanwhile stays in the draft. So does a sent
-      // one found missing since the press, for its notice: the memo names a file that is gone.
+      // Only what was sent: an upload that finished meanwhile stays in the draft. A sent one found
+      // missing since the press is kept for its notice, the memo naming a file that is gone, and
+      // becomes this tenant's: one of unknown owner must not turn up in another tenant's draft.
       const at = tenant ?? "";
-      setDrafts((cur) => cur.filter((d) => !newImages.includes(d.image) || d.absent.includes(at)));
+      setDrafts((cur) =>
+        cur.flatMap((d) =>
+          !newImages.includes(d.image) ? [d] : d.absent.includes(at) ? [{ ...d, owner: at }] : [],
+        ),
+      );
       // The notice on screen at the press has been seen; one raised since then stays.
       dismissLost(lostImages, at);
       bumpMemos();

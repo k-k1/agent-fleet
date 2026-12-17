@@ -28,6 +28,28 @@ const release = (held: Map<string, string>, names: string[]): void => {
   for (const [owner, list] of byTenant) void memoImageHold(list, owner, true).catch(() => {});
 };
 
+// Renews `names` in the workspace of `tenant` and passes on what it has no file for, which is
+// true of that workspace whatever is on screen by then. False: ask again, which includes an
+// answer whose body was lost on the way. 204 says nothing is missing, and so does an Agent from
+// before the answer existed.
+async function ask(
+  names: string[],
+  tenant: string,
+  onMissing: { readonly current: (names: string[], tenant: string) => void },
+): Promise<boolean> {
+  try {
+    const r = await memoImageHold(names, tenant);
+    if (r.status !== 200) return r.ok;
+    const body: { missing?: unknown; partial?: boolean } | null = await r.json();
+    const missing = body?.missing;
+    if (!Array.isArray(missing)) return false;
+    onMissing.current(names.filter((n) => missing.includes(n)), tenant);
+    return !body?.partial;
+  } catch {
+    return false;
+  }
+}
+
 /** useComposerHold keeps the draft's images held: an image that leaves `images` (removed, or
  *  taken by the memo just added) is released, and all of them are when the composer unmounts or
  *  the page closes. The list must lose its images only once the memo exists.
@@ -73,32 +95,23 @@ export function useComposerHold(
     if (!names.length || !workspaceRunning || document.hidden) return;
     if (at - renewedAt.current < HOLD_RENEW_MS || at - triedAt.current < HOLD_RETRY_MS) return;
     triedAt.current = at;
-    // Only for the scope it was asked in: the next one starts from nothing.
-    const done = () => {
-      if (triedAt.current === at) renewedAt.current = at;
-    };
-    memoImageHold(names, tenant).then(async (r) => {
-      // 204 says nothing is missing, and so does an Agent from before the answer existed.
-      if (r.status !== 200) {
-        if (r.ok) done();
-        return;
-      }
-      // Done only once the body is read: an answer lost on the way is asked for again soon.
-      const body: { missing?: unknown; partial?: boolean } | null = await r.json();
-      const missing = body?.missing;
-      if (!Array.isArray(missing)) return;
-      // True of the workspace it was asked, so it is passed on whatever the scope is by now.
-      missingRef.current(names.filter((n) => missing.includes(n)), tenant);
-      if (!body?.partial) done();
-    }).catch(() => {});
+    void ask(names, tenant, missingRef).then((done) => {
+      // Only for the scope it was asked in: the next one starts from nothing.
+      if (done && triedAt.current === at) renewedAt.current = at;
+    });
   }, [tenant, workspaceRunning]);
-  // For adopt, which is stable.
-  const renewNow = useRef(() => {});
-  renewNow.current = () => {
+  // An upload of unknown owner is asked about as it arrives, since the tenant on screen can have
+  // changed while it ran. Alone: the other images keep their renewal times. A ref, for adopt is
+  // stable.
+  const arrived = useRef((_name: string) => {});
+  arrived.current = (name) => {
     if (!tenant) return; // the upload has just landed in the only workspace a request can reach
-    renewedAt.current = 0;
-    triedAt.current = 0;
-    renew();
+    // Left to the next renewal when it cannot be asked now, or the answer is not complete.
+    const again = () => {
+      renewedAt.current = 0;
+    };
+    if (!workspaceRunning || document.hidden) again();
+    else void ask([name], tenant, missingRef).then((done) => done || again());
   };
   useEffect(() => {
     renewedAt.current = 0;
@@ -134,9 +147,7 @@ export function useComposerHold(
   return useCallback((name, owner) => {
     held.current.set(name, owner);
     if (!mounted.current) release(held.current, [name]);
-    // An upload of unknown owner can finish after the tenant on screen changed, and nothing else
-    // would ask that workspace about it.
-    else if (!owner) renewNow.current();
+    else if (!owner) arrived.current(name);
     return mounted.current;
   }, []);
 }

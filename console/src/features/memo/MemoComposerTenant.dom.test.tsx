@@ -375,6 +375,33 @@ describe("the memo composer across a tenant switch", () => {
     expect(lost()).toBeNull();
   });
 
+  it("keeps a sent image of unknown owner out of other drafts, its notice where it was sent", async () => {
+    await unmount();
+    await mount("");
+    await act(async () => useTenantStore.setState({ resolved: true }));
+    await paste(); // no tenant named
+    const answer = holdAnswer();
+    await switchTo("a");
+    let saved: () => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (saved = () => r({ id: "m2" }))));
+    await act(async () => add().click());
+    await answer("paste-1.png");
+    await act(async () => saved());
+    await settle();
+    expect(lost()).not.toBeNull();
+
+    // Held back, so that what shows is what the draft holds before "b" has answered.
+    holdAnswer();
+    await switchTo("b");
+    expect(thumbs()).toEqual([]);
+    expect(add().disabled).toBe(true);
+    expect(lost()).toBeNull();
+
+    await switchTo("a");
+    await closeLost();
+    expect(lost()).toBeNull();
+  });
+
   it("applies an answer that arrives after an add to nothing that was sent or attached since", async () => {
     await paste();
     await switchTo("t2");

@@ -184,15 +184,39 @@ describe("useComposerHold", () => {
     ]);
   });
 
-  it("asks about an upload of unknown owner as it arrives, however lately it asked", async () => {
+  it("asks about an upload of unknown owner alone as it arrives, however lately it asked", async () => {
     await draw({});
     await attach({ images: [A] });
     await comeBack();
+    memoImageHold.mockImplementationOnce(async () => gone("paste-2.png"));
     await act(async () => void adopt("paste-2.png", ""));
     expect(renewals()).toEqual([
       [["paste-1.png"], "t1"],
-      [["paste-1.png", "paste-2.png"], "t1"],
+      [["paste-2.png"], "t1"],
     ]);
+    expect(onMissing.mock.calls).toEqual([[["paste-2.png"], "t1"]]);
+    // The others are renewed no sooner for it.
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()).toHaveLength(2);
+  });
+
+  it("asks again when the check on an arrival fails, or could not be made", async () => {
+    await draw({});
+    await attach({ images: [A] });
+    await comeBack();
+    memoImageHold.mockImplementationOnce(async () => ({ ok: false }));
+    await act(async () => void adopt("paste-2.png", ""));
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()).toHaveLength(3);
+    hidden = true;
+    await act(async () => void adopt("paste-3.png", ""));
+    expect(renewals()).toHaveLength(3);
+    hidden = false;
+    await later(HOLD_RETRY_MS);
+    await comeBack();
+    expect(renewals()[3]).toEqual([["paste-1.png", "paste-2.png", "paste-3.png"], "t1"]);
   });
 
   it("does not ask on an upload's arrival with no tenant on screen", async () => {
