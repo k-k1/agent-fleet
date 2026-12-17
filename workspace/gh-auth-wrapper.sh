@@ -79,4 +79,16 @@ if [ -n "$injected" ] && asked_login "$@"; then
   [ -n "$err" ] && printf '%s\n' "$err" >&2
   exit "$rc"
 fi
+
+# A 5xx from GitHub gets one more stderr line naming the status watch that waits for recovery
+# (ADR 0133). That takes a parent that reads gh's stderr and keeps its signals, descriptors and
+# exit status, which is Go (workspace/agent/internal/ghrun), not shell. Only for the commands that
+# call GitHub's API; a terminal on stderr keeps gh's plain exec, as does a missing agent binary.
+if [ ! -t 2 ] && command -v workspace-agent >/dev/null 2>&1; then
+  case "${1:-}" in
+    agent | agent-task | agent-tasks | agents | api | at | attestation | cache | co | discussion | event | gist | gpg-key | issue | label | org | pr | project | release | repo | rs | ruleset | run | search | secret | skill | skills | ssh-key | status | variable | workflow)
+      exec workspace-agent gh-run "$real" "$@"
+      ;;
+  esac
+fi
 exec "$real" "$@"
