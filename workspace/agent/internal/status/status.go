@@ -934,18 +934,32 @@ func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 // WritePendingPlanCall is WritePendingPlan plus the tool_use id of the ExitPlanMode call, which
 // becomes the presentation's id (PendingPlanID); without one the write makes an id up. Plan and id
 // are one record and one atomic write, so neither can be read with another presentation's half.
+//
+// A write that fails drops an earlier presentation's record: its plan is no longer the one on
+// screen, and a chat button posted for it would decide the new one.
 func WritePendingPlanCall(sid, plan, toolUseID string) {
-	id := "call:" + toolUseID
+	id := planCallPrefix + toolUseID
 	if toolUseID == "" {
-		id = "rev:" + newRev()
+		id = planRevPrefix + newRev()
 	}
-	_ = pendingPlans.Write(sid, plan+recordSep+id)
+	if pendingPlans.Write(sid, plan+recordSep+id) != nil && PendingPlanID(sid) != id {
+		RemovePendingPlan(sid)
+	}
 }
 
-// splitPlan undoes WritePendingPlanCall's join. A record an older Agent wrote has no id.
+const (
+	planCallPrefix = "call:" // a tool_use id follows
+	planRevPrefix  = "rev:"  // made up by the write
+)
+
+// splitPlan undoes WritePendingPlanCall's join. A record an older Agent wrote is the plan alone,
+// which may hold a separator of its own: only what starts with a known prefix is an id.
 func splitPlan(v string) (plan, id string) {
 	if i := strings.LastIndex(v, recordSep); i >= 0 {
-		return v[:i], v[i+len(recordSep):]
+		id = v[i+len(recordSep):]
+		if strings.HasPrefix(id, planCallPrefix) || strings.HasPrefix(id, planRevPrefix) {
+			return v[:i], id
+		}
 	}
 	return v, ""
 }

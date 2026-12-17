@@ -1,6 +1,12 @@
 package status
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+)
 
 func TestPendingPlanRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -31,14 +37,38 @@ func TestPendingPlanRecord(t *testing.T) {
 		t.Errorf("two writes without a call id share the id %q", b)
 	}
 
-	// A record an older Agent wrote: the plan alone.
-	_ = pendingPlans.Write(sid, "# Old")
-	got, _ := ReadPendingPlan(sid)
-	if id := PendingPlanID(sid); got != "# Old" || id == "" {
-		t.Errorf("old record: plan %q, id %q", got, id)
+	// A record an older Agent wrote: the plan alone, whatever it holds.
+	for _, old := range []string{"# Old", "# Old\nnote\x00\n- next step"} {
+		_ = pendingPlans.Write(sid, old)
+		got, _ := ReadPendingPlan(sid)
+		if id := PendingPlanID(sid); got != old || id == "" {
+			t.Errorf("old record %q: plan %q, id %q", old, got, id)
+		}
 	}
 	RemovePendingPlan(sid)
 	if id := PendingPlanID(sid); id != "" {
 		t.Errorf("id %q after removal", id)
+	}
+}
+
+// A plan that cannot be stored must not leave the previous one readable in its place. A second
+// write of the stored presentation may fail without losing it.
+func TestPendingPlanFailedWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const sid = "sid-plan"
+	WritePendingPlanCall(sid, "# A", "toolu_1")
+	staging := filepath.Join(pendingPlans.Dir(), fstore.StagingSubdir)
+	if err := os.Chmod(staging, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(staging, 0o700) })
+
+	WritePendingPlanCall(sid, "# A", "toolu_1")
+	if plan, ok := ReadPendingPlan(sid); !ok || plan != "# A" {
+		t.Fatalf("the stored plan was lost: %q %v", plan, ok)
+	}
+	WritePendingPlanCall(sid, "# B", "toolu_2")
+	if plan, ok := ReadPendingPlan(sid); ok || PendingPlanID(sid) != "" {
+		t.Fatalf("plan %q (id %q) is still readable after another plan failed to be stored", plan, PendingPlanID(sid))
 	}
 }

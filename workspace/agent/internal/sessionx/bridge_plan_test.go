@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -98,6 +99,27 @@ func TestPlanButtonWithNoPendingPlan(t *testing.T) {
 		if out := clickPlan(t, id); out != "この確認はもう完了しています" || keys() != 0 {
 			t.Errorf("%s: %q, %d keys sent", id, out, keys())
 		}
+	}
+}
+
+// A plan rejected in the terminal can leave its payload behind (no hook retires it). When the next
+// plan cannot be stored, the old button must not decide it.
+func TestPlanButtonWhenTheNextPlanCannotBeStored(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys := fakeTmuxLogging(t)
+	tok := raisePlan(t, sid, "# Plan A", "toolu_1")
+	feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"Write"}`)
+	staging := filepath.Join(paths.AgentStateDir(), "pending-plan", fstore.StagingSubdir)
+	if err := os.Chmod(staging, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(staging, 0o700) })
+	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"toolu_2","tool_input":{"plan":"# Plan B"}}`)
+	if st, _ := status.Read(sid); st.State != "plan" {
+		t.Fatalf("state %q, want plan", st.State)
+	}
+	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || keys() != 0 {
+		t.Fatalf("%q, %d keys sent", out, keys())
 	}
 }
 
