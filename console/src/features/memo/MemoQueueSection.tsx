@@ -1385,7 +1385,8 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                       recipeEditable={isQueue && (m.state === "held" || m.state === "pending")}
                       recipeAgentOf={(category) => {
                         const target = cats.find((c) => c.repo === m.repo && c.name === category);
-                        return (target && queueByCat.get(target.id)?.agentKind) || "";
+                        const q = target ? queueByCat.get(target.id) : undefined;
+                        return q ? q.agentKind || "claude" : "";
                       }}
                       recipeRouteOf={(category, kind) => {
                         // The note's own route outranks any queue's, whatever agent is picked; a

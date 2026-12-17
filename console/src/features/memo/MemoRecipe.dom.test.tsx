@@ -29,11 +29,12 @@ vi.mock("./api.ts", () => ({
 let liveKinds: Record<string, unknown>[] = [];
 let restricted = false;
 let connectionsAnswer: unknown = {};
+let profilesAnswer: unknown = {};
 let memoQueues: Record<string, unknown>[] = [];
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
   api: async (url: string) =>
-    url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : url === "api/connections" ? connectionsAnswer : {},
+    url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : url === "api/connections" ? connectionsAnswer : url === "api/ssm/profiles" ? profilesAnswer : {},
 }));
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
 
@@ -290,6 +291,76 @@ describe("a note with its own run recipe", () => {
     const options = () => [...editRow().querySelectorAll<HTMLOptionElement>(".memo-edit-recipe select option")].map((o) => o.value);
     expect(options()).toContain("agy");
     expect(options()).not.toContain("claude");
+  });
+
+  const misfit = () => editRow().querySelector(".memo-recipe-model-misfit")?.textContent ?? null;
+  const providedClaude = { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"], providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a"], remainingMicro: 1, reset: "2027-01-01T00:00:00Z", reservations: [{ model: "anthropic.a", minMicro: 500 }] }] };
+
+  it("flags a model of the note the saved Bedrock default cannot run", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    // An empty model runs the category's, which its own settings dialog judges.
+    expect(misfit()).toBeNull();
+    await typeInto(recipeInputs()[0], "opus");
+    expect(misfit()).toBe(t("memo.q_model_saved_default", { agent: "claude" }));
+    // Listed, though this month's budget cannot pay a call of it: the run is later.
+    await typeInto(recipeInputs()[0], "anthropic.a");
+    expect(misfit()).toBeNull();
+    await typeInto(recipeInputs()[0], "opus");
+    // The note's own agent stays known out of the auto-run categories, but its recipe is dropped.
+    const agent = editRow().querySelector<HTMLSelectElement>(".memo-edit-recipe select")!;
+    await act(async () => {
+      agent.value = "claude";
+      agent.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(misfit()).not.toBeNull();
+    await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
+    expect(misfit()).toBeNull();
+  });
+
+  it("leaves a gone default to its own hint rather than asking for a model", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [{ id: "other", modelRoute: true }];
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "claude", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".launch-saved-default-gone")).not.toBeNull();
+    expect(misfit()).toBeNull();
+  });
+
+  it("flags an empty model when the note names another agent, which takes none of the category's", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude, { kind: "agy" }];
+    memoQueues = [{ categoryId: "c1", agentKind: "agy", model: "anthropic.a", enabled: true }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "claude" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).toBe(t("memo.q_model_saved_default", { agent: "claude" }));
+  });
+
+  it("flags no model on a run that names its own route, or without a restriction", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [providedClaude];
+    memoQueues = [{ categoryId: "c1", agentKind: "claude", route: "bedrock-deployment", enabled: true }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).toBeNull();
+    act(() => root?.unmount());
+    root = createRoot(host);
+    restricted = false;
+    memoQueues = [{ categoryId: "c1", agentKind: "claude", enabled: true }];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).toBeNull();
   });
 
   it("offers no recipe row on a note outside an auto-run category", async () => {

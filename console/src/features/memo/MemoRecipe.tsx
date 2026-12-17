@@ -9,7 +9,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
-import { useHeldBindings } from "../repos/savedDefault.ts";
+import { savedModelFits, savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
 import { SavedDefaultHints } from "../repos/SavedDefaultHints.tsx";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { Memo } from "../../types/memo.ts";
@@ -84,6 +84,18 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   );
   const staleDefaults = dropped ? [] : scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
   const kinds = value.agentKind && !allowed.includes(value.agentKind) ? [value.agentKind, ...allowed] : allowed;
+  // Only what the note itself chooses is judged: an empty model on the category's agent runs the
+  // category's, which its settings dialog judges. A note naming another agent takes none of it.
+  const agent = value.agentKind || categoryAgent;
+  const ownModel = value.model.trim();
+  const otherAgent = !!categoryAgent && !!value.agentKind && value.agentKind !== categoryAgent;
+  // A run naming a route does not use the saved default, and a default that is gone takes no
+  // model at all (its own hint says so).
+  const modelRule =
+    dropped || !(ownModel || otherAgent) || routeFor(agent) || (staleDefaults as string[]).includes(agent)
+      ? null
+      : savedModelRule(agent, catalog.kinds?.get(agent), savedRoute(agent), restricted);
+  const modelMisfit = !savedModelFits(modelRule, ownModel);
   // Nothing to say of an agent whose setting is being dropped anyway.
   const goneUsedUp = dropped
     ? []
@@ -123,6 +135,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
           ))}
         </datalist>
       </div>
+      {modelMisfit && <div className="ui-field-hint ui-field-hint--warn memo-recipe-model-misfit">{tr("memo.q_model_saved_default", { agent })}</div>}
       <UsedUpKindHints usedUp={goneUsedUp} />
       <SavedDefaultHints kinds={staleDefaults} />
       <div className="memo-edit-hint">{tr(dropped ? "memo.recipe_dropped" : "memo.recipe_hint")}</div>

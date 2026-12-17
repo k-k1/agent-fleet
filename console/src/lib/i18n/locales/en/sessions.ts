@@ -410,6 +410,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "move.note_hint": "Added to the new session's first prompt: what to focus on, what to skip.",
   "move.note_ph": "e.g. Finish the login test first; leave the docs for later.",
   "move.reason.not_connected": "Not connected (log in under Settings › Connections)",
+  "move.reason.saved_default_bedrock": "Its saved default route is Amazon Bedrock, which a move cannot use. Choose another default in Settings > Agents.",
+  "move.reason.saved_default_connection": "The connection of its saved default route is gone. Choose another default in Settings > Agents.",
   "move.warn.managed_cursor_mirror_empty": "A Managed Cursor session's conversation view is empty once it stops. After the move, the handover file is the only record.",
   "move.warn.children_running": "Child sessions this session started are still running. Their ownership does not move: their reports will no longer reach this session, so check them in the Console.",
   "move.git_label": "Working copy",
