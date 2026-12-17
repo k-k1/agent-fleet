@@ -173,10 +173,15 @@ func UpstreamBranch(dir, branch string) (remote, ref string) {
 
 // FastForwardToCommit moves the branch checked out in dir forward to commit, and does nothing when
 // it holds it already. It never drops a commit: a branch that has diverged is ErrBranchDiverged,
-// and any other failure is git's own.
-func FastForwardToCommit(dir, commit string) error {
+// and any other failure is git's own. fresh says the caller has just made dir, which is what
+// allows fastForwardPastSmudge.
+func FastForwardToCommit(dir, commit string, fresh bool) error {
 	before, _ := Run(dir, "rev-parse", "HEAD")
-	if out, err := Combined(dir, "merge", "--ff-only", commit); err != nil {
+	out, err := Combined(dir, "merge", "--ff-only", commit)
+	if err != nil && fresh && lfsSmudgeFailed(out) && fastForwardPastSmudge(dir, commit) == nil {
+		err = nil
+	}
+	if err != nil {
 		if apart, cmpErr := diverged(dir, "HEAD", commit); cmpErr == nil && apart {
 			return ErrBranchDiverged
 		}

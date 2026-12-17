@@ -1,0 +1,381 @@
+package gitx
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type lfsReport struct {
+	name, dir string
+	files     []string
+	count     int
+	detail    string
+}
+
+type lfsReportLog struct {
+	mu  sync.Mutex
+	all []lfsReport
+}
+
+func (l *lfsReportLog) add(r lfsReport) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all = append(l.all, r)
+}
+
+func (l *lfsReportLog) take() []lfsReport {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := l.all
+	l.all = nil
+	return out
+}
+
+var lfsReports lfsReportLog
+
+// lfsClone clones an lfsRemote leaving every file a pointer, so that a worktree has to fetch
+// them. It returns the remote and the clone.
+func lfsClone(t *testing.T) (src, dir string) {
+	t.Helper()
+	src = lfsRemote(t)
+	dir = filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(ReposRoot(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_LFS_SKIP_SMUDGE", "1")
+	runIntegrationGit(t, ReposRoot(), "clone", "file://"+src, dir)
+	if err := os.Unsetenv("GIT_LFS_SKIP_SMUDGE"); err != nil {
+		t.Fatal(err)
+	}
+	lfsReports.take()
+	return src, dir
+}
+
+func loseLFSObject(t *testing.T, repo, content string) {
+	t.Helper()
+	if err := os.Remove(lfsObject(repo, content)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertPointer(t *testing.T, path string) {
+	t.Helper()
+	if !isLFSPointer(path) {
+		b, _ := os.ReadFile(path)
+		t.Errorf("%s = %q, want a pointer", filepath.Base(path), b)
+	}
+}
+
+func assertOneReport(t *testing.T, dir string, files ...string) {
+	t.Helper()
+	got := lfsReports.take()
+	if len(got) != 1 {
+		t.Fatalf("reports = %+v, want one", got)
+	}
+	r := got[0]
+	if r.dir != dir || r.name != filepath.Base(dir) || r.count != len(files) || !slices.Equal(r.files, files) {
+		t.Errorf("report = %+v, want %s %v", r, dir, files)
+	}
+	if !strings.Contains(r.detail, "b.bin") && !strings.Contains(r.detail, "d.bin") {
+		t.Errorf("detail = %q: the row would not say why", r.detail)
+	}
+}
+
+func TestWorktreeKeepsPointersForAMissingLFSObject(t *testing.T) {
+	for _, tc := range []struct{ name, base, newBranch, want string }{
+		{"new branch", "main", "work", "work"},
+		{"new branch from HEAD", "", "work", "work"},
+		{"existing branch", "old", "", "old"},
+		{"branch only on the remote", "far", "", "far"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			runIntegrationGit(t, parent, "branch", "old")
+			runIntegrationGit(t, src, "branch", "far")
+			runIntegrationGit(t, parent, "fetch")
+			loseLFSObject(t, src, "b.bin")
+
+			dir, created, err := EnsureWorktreeNew(parent, tc.base, tc.newBranch, "")
+			if err != nil || !created {
+				t.Fatalf("EnsureWorktreeNew = %q, %v, %v", dir, created, err)
+			}
+			assertFile(t, filepath.Join(dir, "a.bin"), "a.bin")
+			assertFile(t, filepath.Join(dir, "c d.bin"), "c d.bin")
+			assertPointer(t, filepath.Join(dir, "b.bin"))
+			if out, err := Run(dir, "status", "--porcelain"); err != nil || out != "" {
+				t.Errorf("status = %q (%v), want a clean tree", out, err)
+			}
+			if got := GitCurrentBranch(dir); got != tc.want {
+				t.Errorf("branch = %q, want %q", got, tc.want)
+			}
+			assertOneReport(t, dir, "b.bin")
+		})
+	}
+}
+
+func TestWorktreeWithEveryLFSObjectReportsNothing(t *testing.T) {
+	_, parent := lfsClone(t)
+	dir, err := EnsureWorktree(parent, "main", "work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dir, "b.bin"), "b.bin")
+	if got := lfsReports.take(); len(got) != 0 {
+		t.Errorf("reports = %+v, want none", got)
+	}
+}
+
+// failingFilter makes every checkout of a *.x file fail, and branch main of parent holds one,
+// so an add fails after git has made the branch.
+func failingFilter(t *testing.T, src, parent string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(src, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n*.x filter=boom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "f.x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-m", "boom")
+	runIntegrationGit(t, parent, "pull")
+	runIntegrationGit(t, parent, "config", "filter.boom.smudge", "false")
+	runIntegrationGit(t, parent, "config", "filter.boom.required", "true")
+}
+
+func TestFailedWorktreeAddLeavesNoNewBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, newBranch string
+		missingLFS            bool
+	}{
+		{"new branch", "main", "work", false},
+		{"branch only on the remote", "far", "", false},
+		// The LFS retry fails too: it was not only LFS.
+		{"new branch, missing object too", "main", "work", true},
+		{"branch only on the remote, missing object too", "far", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			failingFilter(t, src, parent)
+			runIntegrationGit(t, src, "branch", "far")
+			runIntegrationGit(t, parent, "fetch")
+			if tc.missingLFS {
+				loseLFSObject(t, src, "b.bin")
+			}
+			branch := tc.newBranch
+			if branch == "" {
+				branch = tc.base
+			}
+
+			dir, _, err := EnsureWorktreeNew(parent, tc.base, tc.newBranch, "")
+			if err == nil {
+				t.Fatalf("EnsureWorktreeNew = %q, want an error", dir)
+			}
+			if branchExists(parent, branch) {
+				t.Errorf("branch %q was left behind", branch)
+			}
+			_, wt, _ := WorktreeTarget(parent, branch)
+			if _, err := os.Stat(wt); !os.IsNotExist(err) {
+				t.Errorf("%s was left behind (%v)", wt, err)
+			}
+			if got := lfsReports.take(); len(got) != 0 {
+				t.Errorf("reports = %+v, want none", got)
+			}
+		})
+	}
+}
+
+func TestFailedWorktreeAddKeepsAnEarlierBranch(t *testing.T) {
+	for _, tc := range []struct{ name, base, newBranch string }{
+		{"checked out by the add", "old", ""},
+		{"same name as the new branch", "main", "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			failingFilter(t, src, parent)
+			runIntegrationGit(t, parent, "branch", "old")
+			before := GitBranchSHA(parent, "old")
+			if _, _, err := EnsureWorktreeNew(parent, tc.base, tc.newBranch, ""); err == nil {
+				t.Fatal("want an error")
+			}
+			if got := GitBranchSHA(parent, "old"); got != before {
+				t.Errorf("branch old = %q, want %q", got, before)
+			}
+		})
+	}
+}
+
+// git keeps the worktree when a post-checkout hook fails, so the branch is held by it.
+func TestFailedPostCheckoutHookLeavesNoNewBranch(t *testing.T) {
+	_, parent := lfsClone(t)
+	hook := filepath.Join(parent, ".git", "hooks", "post-checkout")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureWorktreeNew(parent, "main", "work", ""); err == nil {
+		t.Fatal("want an error")
+	}
+	_, wt, _ := WorktreeTarget(parent, "work")
+	if _, err := os.Stat(wt); !os.IsNotExist(err) || branchExists(parent, "work") {
+		t.Errorf("left behind: folder %v, branch %v", err, branchExists(parent, "work"))
+	}
+}
+
+func TestRecreateKeepsPointersForAMissingLFSObject(t *testing.T) {
+	for _, source := range []string{RecreateLocal, RecreateRemote, RecreateMerged, RecreateNew} {
+		t.Run(source, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			c := RecreateCandidate{Source: source, Branch: "gone", SHA: GitBranchSHA(parent, "main")}
+			switch source {
+			case RecreateLocal:
+				runIntegrationGit(t, parent, "branch", "gone")
+			case RecreateRemote:
+				runIntegrationGit(t, src, "branch", "gone")
+				runIntegrationGit(t, parent, "fetch")
+				c.Ref = "origin/gone"
+			case RecreateNew:
+				c.SHA, c.Ref = "", "main"
+			}
+			loseLFSObject(t, src, "b.bin")
+			dir := filepath.Join(ReposRoot(), "app@gone")
+			if err := RecreateWorktreeAt(parent, dir, c, ""); err != nil {
+				t.Fatal(err)
+			}
+			assertFile(t, filepath.Join(dir, "a.bin"), "a.bin")
+			assertPointer(t, filepath.Join(dir, "b.bin"))
+			assertOneReport(t, dir, "b.bin")
+		})
+	}
+}
+
+// The recorded uncommitted work is laid over the checkout with the smudge on, which fails on
+// an object nobody has, here one of a file the work turned back to an older version.
+func TestRecreateDeletedLaysWorkOverPointers(t *testing.T) {
+	src, parent := lfsClone(t)
+	old := GitBranchSHA(parent, "main")
+	if err := os.WriteFile(filepath.Join(src, "b.bin"), []byte("b2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "commit", "-am", "b2")
+	runIntegrationGit(t, parent, "pull")
+	head := GitBranchSHA(parent, "main")
+	loseLFSObject(t, src, "b.bin") // the old version only
+	dir := filepath.Join(ReposRoot(), "app@gone")
+	c := RecreateCandidate{Source: RecreateDeleted, Branch: "gone", SHA: head, Snapshot: old}
+	if err := RecreateWorktreeAt(parent, dir, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dir, "a.bin"), "a.bin")
+	assertPointer(t, filepath.Join(dir, "b.bin"))
+	got := lfsReports.take()
+	if len(got) != 1 || !slices.Equal(got[0].files, []string{"b.bin"}) {
+		t.Errorf("reports = %+v, want one naming b.bin", got)
+	}
+}
+
+// A file the recorded work changed is content, not a pointer, though git-lfs calls it not
+// checked out.
+func TestRecreateReportLeavesOutChangedFiles(t *testing.T) {
+	src, parent := lfsClone(t)
+	head := GitBranchSHA(parent, "main")
+	runIntegrationGit(t, src, "checkout", "-b", "snap")
+	if err := os.WriteFile(filepath.Join(src, "a.bin"), []byte("changed a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "commit", "-am", "snap")
+	runIntegrationGit(t, parent, "fetch")
+	snap, err := Run(parent, "rev-parse", "origin/snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loseLFSObject(t, src, "b.bin")
+	dir := filepath.Join(ReposRoot(), "app@gone")
+	c := RecreateCandidate{Source: RecreateDeleted, Branch: "gone", SHA: head, Snapshot: snap}
+	if err := RecreateWorktreeAt(parent, dir, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dir, "a.bin"), "changed a")
+	assertOneReport(t, dir, "b.bin")
+}
+
+// The remote moved on to a commit with an object nobody has: the fast-forward of the new copy
+// stops part way unless it is finished past the smudge.
+func TestFastForwardOfANewWorktreePastAMissingLFSObject(t *testing.T) {
+	for _, way := range []string{"new branch", "existing branch", "commit"} {
+		t.Run(way, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			base, nb := "main", "work"
+			if way != "new branch" {
+				base, nb = "old", ""
+				runIntegrationGit(t, src, "branch", "old")
+				runIntegrationGit(t, parent, "fetch")
+				runIntegrationGit(t, parent, "branch", "--track", "old", "origin/old")
+				runIntegrationGit(t, src, "checkout", "old")
+			}
+			for _, n := range []string{"d.bin", "e.bin"} {
+				if err := os.WriteFile(filepath.Join(src, n), []byte(n), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runIntegrationGit(t, src, "add", "-A")
+			runIntegrationGit(t, src, "commit", "-m", "more")
+			loseLFSObject(t, src, "d.bin")
+
+			dir, err := EnsureWorktree(parent, base, nb, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, err := Run(src, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch way {
+			case "new branch":
+				FastForwardNewWorktreeToOrigin(dir, base)
+			case "existing branch":
+				FastForwardWorktree(dir, true)
+			case "commit":
+				runIntegrationGit(t, parent, "fetch")
+				if err := FastForwardToCommit(dir, tip, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, _ := Run(dir, "rev-parse", "HEAD"); got != tip {
+				t.Errorf("HEAD = %s, want %s", got, tip)
+			}
+			assertPointer(t, filepath.Join(dir, "d.bin"))
+			assertFile(t, filepath.Join(dir, "e.bin"), "e.bin")
+			if out, err := Run(dir, "status", "--porcelain"); err != nil || out != "" {
+				t.Errorf("status = %q (%v), want a clean tree", out, err)
+			}
+			assertOneReport(t, dir, "d.bin")
+		})
+	}
+}
+
+// A copy the caller did not just make is never reset.
+func TestFastForwardOfAnOlderWorktreeIsNotReset(t *testing.T) {
+	src, parent := lfsClone(t)
+	dir, err := EnsureWorktree(parent, "main", "work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := Run(dir, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(src, "d.bin"), []byte("d.bin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIntegrationGit(t, src, "add", "-A")
+	runIntegrationGit(t, src, "commit", "-m", "more")
+	loseLFSObject(t, src, "d.bin")
+	runIntegrationGit(t, parent, "fetch")
+	tip, _ := Run(parent, "rev-parse", "origin/main")
+	if err := FastForwardToCommit(dir, tip, false); err == nil {
+		t.Fatal("want git's error")
+	}
+	if got, _ := Run(dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved to %s", got)
+	}
+}

@@ -16,6 +16,7 @@
 //     (WorktreeOutputSection). Never part of the checkboxes or the one-shots above.
 //   Trash — the gz safety net that delete_session/delete_branch write before removing
 //     anything: restore (undo) or purge (reclaim for good).
+import { watchWorktreePointers } from "../repos/worktreePointers.ts";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -271,7 +272,10 @@ export function CleanupModal({ onClose, onChanged }: CleanupModalProps) {
   const restore = async (id: string) => {
     setBusy(true);
     try {
+      const announcePointers = watchWorktreePointers();
       const res = await rawJSON(`api/cleanup/archives/${encodeURIComponent(id)}/restore`, "POST");
+      // Also after a refusal: a restore that stopped part way can have made the worktree.
+      void announcePointers();
       const code: string | undefined = res.ok ? undefined : (await res.json().catch(() => null))?.error?.code;
       const wt = archives?.find((a) => a.id === id)?.worktree;
       if (code && wt?.path && NEEDS_RECREATE_DIALOG.has(code)) {

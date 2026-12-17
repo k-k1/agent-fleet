@@ -199,6 +199,8 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "pj.job_pointers": "Cloned, but these Git LFS files could not be downloaded and are still pointers ({n}):",
   "pj.job_pointers_unknown": "Cloned, but the Git LFS files could not be checked. Some may still be pointers.",
   "pj.job_pointers_more": "{n} more not shown",
+  "pj.job_pointers_worktree": "Worktree created, but these Git LFS files could not be downloaded and are still pointers ({n}):",
+  "pj.job_pointers_worktree_unknown": "Worktree created, but its Git LFS files could not be checked. Some may still be pointers.",
   "pj.job_pointers_fix": "Once the server can serve them, run \"git lfs pull\" in the folder.",
   "pj.job_kept": "The partially fetched folder was kept. Delete it and clone again to start over.",
   "pj.job_kept_svn": "The partial working copy was kept. \"Update (svn)\" carries on from where it stopped.",
@@ -290,6 +292,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
 
   // === P5 リポジトリ（RepoPicker/NewRepoModal/CloneForm/DirPicker/Branch* ほか） ===
   "rp.clone_failed": "Clone failed: {err}",
+  "rp.worktree_incomplete": "Created the worktree {name}, but some Git LFS files are still pointers. Repositories lists which.",
   "rp.clone_incomplete": "Cloned {name}, but some Git LFS files are still pointers. Repositories lists which.",
   "rp.managed_unsupported": "This environment doesn't support managed execution; launching in terminal mode",
   "rp.worktree_launch_failed": "Worktree launch failed: {err}",

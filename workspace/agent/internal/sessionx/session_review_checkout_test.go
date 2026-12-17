@@ -199,16 +199,16 @@ func TestFastForwardToCommitTellsAFailureFromADivergence(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitx.FastForwardToCommit(p.repo, originTip); err == nil || errors.Is(err, gitx.ErrBranchDiverged) {
+	if err := gitx.FastForwardToCommit(p.repo, originTip, false); err == nil || errors.Is(err, gitx.ErrBranchDiverged) {
 		t.Fatalf("a locked index: %v, want git's own failure", err)
 	}
-	if err := gitx.FastForwardToCommit(p.repo, strings.Repeat("1", 40)); err == nil || errors.Is(err, gitx.ErrBranchDiverged) {
+	if err := gitx.FastForwardToCommit(p.repo, strings.Repeat("1", 40), false); err == nil || errors.Is(err, gitx.ErrBranchDiverged) {
 		t.Fatalf("a commit git cannot read: %v, want git's own failure", err)
 	}
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitx.FastForwardToCommit(p.repo, originTip); err != nil {
+	if err := gitx.FastForwardToCommit(p.repo, originTip, false); err != nil {
 		t.Fatal(err)
 	}
 }

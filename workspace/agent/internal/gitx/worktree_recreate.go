@@ -10,6 +10,7 @@ package gitx
 // a nested name such as repo@wip-A@wip-B.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -219,53 +220,49 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 	// A worktree deleted outside the Console leaves its registration behind, and
 	// `worktree add` refuses a path that is "missing but already registered".
 	_ = Cmd(parent, "worktree", "prune").Run()
-	var args []string
-	created := "" // the branch this call creates, taken away again if the recreate fails
+	var spec worktreeSpec
 	switch {
 	case newBranch != "":
-		created = newBranch
-		start := c.SHA
-		if start == "" {
-			start = c.Ref
-		}
-		args = []string{"worktree", "add", "-b", newBranch, dir}
-		if start != "" {
-			args = append(args, start)
-		}
+		spec = worktreeSpec{newBranch: newBranch, from: cmp.Or(c.SHA, c.Ref)}
 	case c.Source == RecreateDeleted:
 		if c.Branch == "" {
 			return fmt.Errorf("a new branch is required: HEAD was detached when it was deleted")
 		}
 		if GitBranchExists(parent, c.Branch) {
-			args = []string{"worktree", "add", dir, c.Branch}
+			spec = worktreeSpec{checkout: c.Branch}
 		} else {
-			args = []string{"worktree", "add", "-b", c.Branch, dir, c.SHA}
-			created = c.Branch
+			spec = worktreeSpec{newBranch: c.Branch, from: c.SHA}
 		}
 	case c.Source == RecreateLocal:
-		args = []string{"worktree", "add", dir, c.Branch}
+		spec = worktreeSpec{checkout: c.Branch}
 	case c.Source == RecreateRemote:
-		args = []string{"worktree", "add", "--track", "-b", c.Branch, dir, c.Ref}
+		spec = worktreeSpec{newBranch: c.Branch, from: c.Ref, track: "--track"}
 	case c.Source == RecreateTrash || c.Source == RecreateMerged:
-		args = []string{"worktree", "add", "-b", c.Branch, dir, c.SHA}
+		spec = worktreeSpec{newBranch: c.Branch, from: c.SHA}
 	case c.Source == RecreateNew:
-		args = []string{"worktree", "add", "-b", c.Branch, dir}
-		if c.Ref != "" {
-			args = append(args, c.Ref)
-		}
+		spec = worktreeSpec{newBranch: c.Branch, from: c.Ref}
 	default:
 		return fmt.Errorf("unknown source %q", c.Source)
 	}
-	if out, err := Combined(parent, args...); err != nil {
-		return fmt.Errorf("worktree add: %v: %s", err, out)
+	lfsOutput, err := addWorktree(parent, dir, spec)
+	if err != nil {
+		return err
 	}
+	created := spec.newBranch // taken away again if the recreate fails
 	finishNewWorktree(dir, parent)
 	if c.Source == RecreateDeleted && c.Snapshot != "" {
 		// The working tree as it was deleted, over a checkout of its HEAD. The index stays at
 		// HEAD, so every change comes back unstaged — staged-ness is the one thing the
 		// snapshot does not keep. Files the snapshot lacks are removed, untracked ones in it
 		// come back untracked.
-		if out, err := Combined(dir, "restore", "--source="+c.Snapshot, "--worktree", "--", "."); err != nil {
+		restore := []string{"restore", "--source=" + c.Snapshot, "--worktree", "--", "."}
+		out, err := Combined(dir, restore...)
+		if err != nil && lfsSmudgeFailed(out) {
+			if out, err = combinedEnv(dir, []string{lfsSkipDownloadErrors}, restore...); err == nil {
+				lfsOutput = out
+			}
+		}
+		if err != nil {
 			// Take the checkout away again: left standing, a retry would find the folder back
 			// and count as done, and the uncommitted work would never be laid over it. Nothing
 			// of the user's is in it yet — it is the recorded commit, fresh.
@@ -276,10 +273,14 @@ func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch strin
 			return fmt.Errorf("its uncommitted work could not be laid over the checkout, so nothing was recreated: %v: %s", err, out)
 		}
 	}
+	// Before the fast-forward, which reports again if it has to leave more pointers.
+	if lfsOutput != "" {
+		reportLFSPointers(dir, lfsOutput)
+	}
 	switch {
 	case newBranch != "":
 	case c.Source == RecreateLocal || c.Source == RecreateRemote:
-		FastForwardWorktree(dir) // the branch as it is now, same as an existing-branch launch
+		FastForwardWorktree(dir, true) // the branch as it is now, same as an existing-branch launch
 	case c.Source == RecreateNew:
 		FastForwardNewWorktreeToOrigin(dir, c.Ref)
 	}

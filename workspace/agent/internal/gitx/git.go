@@ -1727,14 +1727,18 @@ func NewWorktreeStartPoint(dir, base string) (string, error) {
 // on a local-only branch, unpushed local commits, real divergence) is a state the user
 // still wants a session in — resolving it is the session's job. A fast-forward that
 // actually moved HEAD re-syncs submodules, whose pinned commits differ per commit.
-func FastForwardWorktree(dir string) {
+//
+// fresh says the caller has just made dir, which is what allows fastForwardPastSmudge.
+func FastForwardWorktree(dir string, fresh bool) {
 	before, _ := Run(dir, "rev-parse", "HEAD")
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
 	if out, err := CmdContext(ctx, dir, "pull", "--ff-only").CombinedOutput(); err != nil {
-		// Not an error path — log it so a "why am I behind?" question is answerable.
-		log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
-		return
+		if !fresh || !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(dir, "FETCH_HEAD") != nil {
+			// Not an error path — log it so a "why am I behind?" question is answerable.
+			log.Printf("worktree %s: fast-forward skipped: %v: %s", filepath.Base(dir), err, strings.TrimSpace(string(out)))
+			return
+		}
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
 		gitSubmodulesUpdate(dir)
@@ -1762,6 +1766,8 @@ func FastForwardWorktree(dir string) {
 // work is the base they meant); no origin at all → nothing to do. HEAD is left alone in
 // each case. `pull` with an explicit refspec sets no upstream, so the new branch keeps
 // the same tracking state (none) it has today.
+//
+// dir must be a copy the caller has just made (fastForwardPastSmudge).
 func FastForwardNewWorktreeToOrigin(dir, base string) {
 	base = strings.TrimSpace(base)
 	if base == "" || strings.HasPrefix(base, "-") {
@@ -1774,10 +1780,12 @@ func FastForwardNewWorktreeToOrigin(dir, base string) {
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
 	if out, err := CmdContext(ctx, dir, "pull", "--ff-only", "origin", base).CombinedOutput(); err != nil {
-		// Not an error path — log it so "why did my branch start behind?" is answerable.
-		log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
-			filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
-		return
+		if !lfsSmudgeFailed(string(out)) || fastForwardPastSmudge(dir, "FETCH_HEAD") != nil {
+			// Not an error path — log it so "why did my branch start behind?" is answerable.
+			log.Printf("worktree %s: base fast-forward to origin/%s skipped: %v: %s",
+				filepath.Base(dir), base, err, strings.TrimSpace(string(out)))
+			return
+		}
 	}
 	if after, _ := Run(dir, "rev-parse", "HEAD"); after != before {
 		gitSubmodulesUpdate(dir) // submodule pins differ per commit
@@ -2050,21 +2058,16 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 		}
 		return "", false, fmt.Errorf("path already exists and is not a worktree: %s", name)
 	}
-	// git worktree add [-b <newBranch>] <dir> [<base>]
-	args := []string{"worktree", "add"}
+	spec := worktreeSpec{checkout: base}
 	if newBranch != "" {
 		// --no-track: a start point that is a remote-tracking ref (NewWorktreeStartPoint)
 		// would otherwise become the new branch's upstream, and `git push` would then aim
 		// at the base instead of creating the new branch.
-		args = append(args, "--no-track", "-b", newBranch, dir)
-		if base != "" {
-			args = append(args, base)
-		}
-	} else {
-		args = append(args, dir, base)
+		spec = worktreeSpec{newBranch: newBranch, from: base, track: "--no-track"}
 	}
-	if out, err := Combined(parentDir, args...); err != nil {
-		return "", false, fmt.Errorf("worktree add: %v: %s", err, out)
+	lfsOutput, err := addWorktree(parentDir, dir, spec)
+	if err != nil {
+		return "", false, err
 	}
 	// Before the submodule and scratch work below, which a killed Agent can interrupt: a copy
 	// that exists is known to have no owning session until a launch names one.
@@ -2072,6 +2075,9 @@ func EnsureWorktreeNew(parentDir, base, newBranch, folderSeg string) (string, bo
 		log.Printf("recording the creation of %s: %v", dir, err)
 	}
 	finishNewWorktree(dir, parentDir)
+	if lfsOutput != "" {
+		reportLFSPointers(dir, lfsOutput)
+	}
 	return dir, true, nil
 }
 

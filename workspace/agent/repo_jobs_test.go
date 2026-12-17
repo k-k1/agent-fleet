@@ -313,3 +313,34 @@ func TestRepoJobIncompleteStaysAndNamesPointers(t *testing.T) {
 		t.Error("an incomplete job could not be dismissed")
 	}
 }
+
+// A worktree made with Git LFS pointers gets a settled row of its own, one per folder, which
+// goes with the folder.
+func TestReportWorktreeLFSPointersRow(t *testing.T) {
+	resetRepoJobs(t)
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(gitx.ReposRoot(), "lfs@work")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reportWorktreeLFSPointers("lfs@work", dir, []string{"a.bin"}, 1, "first")
+	reportWorktreeLFSPointers("lfs@work", dir, []string{"a.bin", "b.bin"}, 2, "Object does not exist")
+	jobs := listRepoJobs()
+	if len(jobs) != 1 {
+		t.Fatalf("jobs = %+v, want one row", jobs)
+	}
+	got := jobs[0]
+	if got.State != repoJobIncomplete || got.Op != repoJobOpWorktree || got.Name != "lfs@work" ||
+		got.PointerCount != 2 || len(got.Pointers) != 2 || got.Error != "Object does not exist" || got.Kept {
+		t.Fatalf("job = %+v", got)
+	}
+	if repoJobActive("lfs@work") {
+		t.Error("the row hides the worktree from the list")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := listRepoJobs(); len(jobs) != 0 {
+		t.Errorf("jobs = %+v, want none once the folder is gone", jobs)
+	}
+}

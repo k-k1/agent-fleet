@@ -104,6 +104,9 @@ func testDeps() Deps {
 			return func(bool) {}, nil
 		},
 		RepoJobActive: func(string) bool { unreached("RepoJobActive"); return false },
+		ReportLFSPointers: func(name, dir string, files []string, count int, detail string) {
+			lfsReports.add(lfsReport{name: name, dir: dir, files: files, count: count, detail: detail})
+		},
 		StartRepoJob: func(string, string, string, string, func(context.Context, RepoJobSink) error) any {
 			unreached("StartRepoJob")
 			return nil
