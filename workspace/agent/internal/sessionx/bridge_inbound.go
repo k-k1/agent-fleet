@@ -134,18 +134,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	// keys go only into the launch this send started with.
 	sameLaunch := func() error { return nil }
 	if gated {
-		launch, _, ok := tmuxx.PaneLaunch(tn)
-		if !ok {
-			return errInjectNotRunning
-		}
-		sameLaunch = func() error {
-			switch now, _, ok := tmuxx.PaneLaunch(tn); {
-			case !ok:
-				return errInjectNotRunning
-			case now != launch:
-				return errStillBooting
-			}
-			return nil
+		sameLaunch = launchCheck(ctx, tn, pane)
+		if err := sameLaunch(); err != nil {
+			return err
 		}
 		boot.wait(ctx)
 		if err := boot.refusal(ctx, stops); err != nil {
@@ -189,14 +180,15 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 				return err
 			}
 		}
-		// The terminal lock and the paste buffer are waits too.
-		if err := sameLaunch(); err != nil {
-			return err
-		}
 		// A boot that outlasted the wait, or a launch still installing the CLI: the text would be
 		// lost and counted as sent.
 		if gated {
-			if err := boot.lastLook(ctx, stops); err != nil {
+			err := boot.lastLook(ctx, stops)
+			// After every check that can wait, the terminal lock and the paste buffer included.
+			if gone := sameLaunch(); gone != nil {
+				return gone
+			}
+			if err != nil {
 				return injectBootRefusal(err)
 			}
 		}
@@ -235,6 +227,28 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		}
 	}
 	return nil
+}
+
+// launchCheck reads which launch pane holds as a pane of tmux session tn, and returns a check
+// that it still does: its first call records the launch. Bounded by finalLookTimeout, since it
+// also runs under the terminal lock; a tmux that does not answer refuses the send as starting.
+func launchCheck(ctx context.Context, tn, pane string) func() error {
+	launch := ""
+	return func() error {
+		look, cancel := context.WithTimeout(ctx, finalLookTimeout)
+		defer cancel()
+		now, live, err := tmuxx.PaneOwner(look, tn, pane)
+		switch {
+		case err != nil:
+			return errStillBooting
+		case !live:
+			return errInjectNotRunning
+		case now == "" || (launch != "" && now != launch):
+			return errStillBooting
+		}
+		launch = now
+		return nil
+	}
 }
 
 // unwrapRefusal returns the guard's own refusal out of typeLineAndSubmitGuarded's wrapping, so a

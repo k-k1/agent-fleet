@@ -482,6 +482,36 @@ func CapturePaneIDContext(ctx context.Context, pane string) (string, error) {
 	return string(out), err
 }
 
+// PaneOwner reads, in one call bounded by ctx, what pane id paneID is now: owner names its tmux
+// session, that session's creation stamp and the pane process's pid, and is "" when there is no
+// such pane. Equal owners are one launch in that very pane, active or not: a new tmux server hands
+// pane ids out again. live reports that tmux session tn exists. An error means tmux did not answer,
+// so neither is known; a server that is gone is an answer.
+func PaneOwner(ctx context.Context, tn, paneID string) (owner string, live bool, err error) {
+	c := commandContext(ctx, "list-panes", "-a", "-F", "#{pane_id} #{session_created} #{pane_pid} #{session_name}")
+	out, err := c.Output()
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return "", false, ctx.Err()
+	case errors.As(err, &exit):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	}
+	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.SplitN(ln, " ", 4)
+		if len(f) != 4 {
+			continue
+		}
+		live = live || f[3] == tn
+		if f[0] == paneID {
+			owner = strings.Join(f[1:], " ")
+		}
+	}
+	return owner, live, nil
+}
+
 // CapturePaneID captures a resolved pane so callers that send keys can use the same target.
 func CapturePaneID(pane string) string {
 	if pane == "" {

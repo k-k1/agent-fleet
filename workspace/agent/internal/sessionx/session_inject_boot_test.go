@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -79,25 +78,6 @@ func TestInjectionRereadsItsGuardsAfterTheWait(t *testing.T) {
 	}
 }
 
-// A stop that lands after the wait, on the last look before the keys, still holds the text back.
-func TestInjectionIsDroppedByAStopRightBeforeTheKeys(t *testing.T) {
-	p := newBootPane(t, "injlatestop", "no-provider")
-	p.onFirstPause = p.finishBoot
-	ready := 0
-	prev := captureBootPane
-	captureBootPane = func(ctx context.Context, pane string) (string, error) {
-		s, err := prev(ctx, pane)
-		// The first ready screen ends the wait; the second one is the last look's.
-		if strings.Contains(s, "Build auto · Claude") {
-			if ready++; ready == 2 {
-				noteStop(p.name)
-			}
-		}
-		return s, err
-	}
-	p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errInjectStopped)
-}
-
 // A kind that waits for its composer (kiro, agy, copilot, cursor) waits on this path too.
 func TestInjectionWaitsOutAShortInstall(t *testing.T) {
 	p, release := newInstallPane(t, "injinstall")
@@ -126,92 +106,175 @@ func TestInjectionIsRefusedWhenTheSessionEndsDuringTheWait(t *testing.T) {
 	}
 }
 
+// relaunch ends the session and starts it again, with the old pane id or (keepServer) a new one.
+// The returned check reads the new launch's first line, which a sentinel typed now is exactly when
+// the injection typed nothing.
+func (p *bootPane) relaunch(keepServer bool) (untyped func()) {
+	p.t.Helper()
+	got := filepath.Join(p.t.TempDir(), "next")
+	if keepServer {
+		if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", "keep", "sleep 60"); err != nil {
+			p.t.Fatalf("tmux: %v %s", err, out)
+		}
+	}
+	if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+		p.t.Fatal(err)
+	}
+	// Retried: the last session's end takes the server with it, which may still be exiting.
+	var out []byte
+	var err error
+	for i := 0; i < 100; i++ {
+		if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-e", "GOT="+got,
+			`bash --norc -c 'read -r line; echo "$line" >"$GOT"; sleep 60'`); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		p.t.Fatalf("tmux new-session: %v %s", err, out)
+	}
+	if same := tmuxx.SessionPaneID(p.tn) == p.pane; same == keepServer {
+		p.t.Fatalf("relaunched pane id same = %v", same)
+	}
+	return func() {
+		p.t.Helper()
+		if err := tmuxx.Run("send-keys", "-t", p.tn, "SENTINEL", "Enter"); err != nil {
+			p.t.Fatal(err)
+		}
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			if b, _ := os.ReadFile(got); strings.HasSuffix(string(b), "\n") {
+				if line := strings.TrimSpace(string(b)); line != "SENTINEL" {
+					p.t.Errorf("the next launch read %q, want nothing typed", line)
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				p.t.Fatal("the next launch read no line")
+			}
+		}
+	}
+}
+
+var relaunches = map[string]bool{"another pane id": true, "the same pane id": false}
+
 // A relaunch during the wait must not get the text, whether or not it has the old pane's id.
 func TestInjectionIsRefusedWhenTheSessionIsRelaunchedDuringTheWait(t *testing.T) {
-	for name, keepServer := range map[string]bool{"another pane id": true, "the same pane id": false} {
+	for name, keepServer := range relaunches {
 		t.Run(name, func(t *testing.T) {
 			// A kind that only waits for its composer has no last look that would stop the keys.
 			p, release := newInstallPane(t, "injrelaunch")
 			bootWaitBudget = 200 * time.Millisecond
-			got := filepath.Join(t.TempDir(), "next")
+			var untyped func()
 			p.onFirstPause = func() {
 				release()
-				if keepServer {
-					if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", "keep", "sleep 60"); err != nil {
-						t.Fatalf("tmux: %v %s", err, out)
-					}
-				}
-				if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-					t.Fatal(err)
-				}
-				// Retried: the last session's end takes the server with it, which may still be exiting.
-				var out []byte
-				var err error
-				for i := 0; i < 100; i++ {
-					if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-e", "GOT="+got,
-						`bash --norc -c 'read -r line; echo "$line" >"$GOT"; sleep 60'`); err == nil {
-						break
-					}
-					time.Sleep(20 * time.Millisecond)
-				}
-				if err != nil {
-					t.Fatalf("tmux new-session: %v %s", err, out)
-				}
-				if same := tmuxx.SessionPaneID(p.tn) == p.pane; same == keepServer {
-					t.Fatalf("relaunched pane id same = %v", same)
-				}
+				untyped = p.relaunch(keepServer)
 			}
 			if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); !errors.Is(err, errStillBooting) {
 				t.Errorf("injectSessionPrompt = %v, want errStillBooting", err)
 			}
-			if err := tmuxx.Run("send-keys", "-t", p.tn, "SENTINEL", "Enter"); err != nil {
-				t.Fatal(err)
-			}
-			for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-				if b, _ := os.ReadFile(got); strings.HasSuffix(string(b), "\n") {
-					if line := strings.TrimSpace(string(b)); line != "SENTINEL" {
-						t.Errorf("the next launch read %q, want nothing typed", line)
-					}
-					return
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the next launch read no line")
-				}
-			}
+			untyped()
 		})
 	}
 }
 
-// The terminal lock is a wait after the boot's: the launch is checked again under it.
-func TestInjectionIsRefusedWhenTheSessionEndsRightBeforeTheKeys(t *testing.T) {
-	p := newBootPane(t, "injlategone", "no-provider")
-	p.finishBoot()
-	// Another session keeps the server up, so the send gets as far as its guard.
-	if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", "keep", "sleep 60"); err != nil {
-		t.Fatalf("tmux: %v %s", err, out)
-	}
-	unlock, ok := lockTerminal(p.name, time.Second)
-	if !ok {
-		t.Fatal("lock")
-	}
-	ready := make(chan struct{})
-	var once sync.Once
+// onLastLook runs do once, on the second read of a ready screen: the first ends the wait, so the
+// second is the last look's, under the terminal lock.
+func onLastLook(t *testing.T, do func()) {
+	t.Helper()
 	prev := captureBootPane
+	t.Cleanup(func() { captureBootPane = prev })
+	ready := 0
 	captureBootPane = func(ctx context.Context, pane string) (string, error) {
-		once.Do(func() { close(ready) })
-		return prev(ctx, pane)
+		s, err := prev(ctx, pane)
+		if strings.Contains(s, "Build auto · Claude") {
+			if ready++; ready == 2 {
+				do()
+			}
+		}
+		return s, err
 	}
-	done := make(chan error, 1)
-	go func() { done <- injectSessionPrompt(p.name, "reply OK", replyOrigin) }()
-	<-ready // the wait's read: the check after it passes, and the send blocks on the lock
-	time.Sleep(200 * time.Millisecond)
-	if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-		t.Fatal(err)
+}
+
+// A stop that lands on the last look still holds the text back.
+func TestInjectionIsDroppedByAStopRightBeforeTheKeys(t *testing.T) {
+	p := newBootPane(t, "injlatestop", "no-provider")
+	p.onFirstPause = p.finishBoot
+	onLastLook(t, func() { noteStop(p.name) })
+	p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errInjectStopped)
+}
+
+// The launch is checked after the last look, which can outlast it.
+func TestInjectionIsRefusedWhenTheLaunchEndsDuringTheLastLook(t *testing.T) {
+	for name, keepServer := range relaunches {
+		t.Run(name, func(t *testing.T) {
+			p := newBootPane(t, "injlaterelaunch", "no-provider")
+			p.onFirstPause = p.finishBoot
+			var untyped func()
+			onLastLook(t, func() { untyped = p.relaunch(keepServer) })
+			if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); !errors.Is(err, errStillBooting) {
+				t.Errorf("injectSessionPrompt = %v, want errStillBooting", err)
+			}
+			if untyped == nil {
+				t.Fatal("the last look never ran")
+			}
+			untyped()
+		})
 	}
-	unlock()
-	if err := <-done; !errors.Is(err, errInjectNotRunning) {
-		t.Errorf("injectSessionPrompt = %v, want errInjectNotRunning", err)
+	t.Run("ended", func(t *testing.T) {
+		p := newBootPane(t, "injlategone", "no-provider")
+		p.onFirstPause = p.finishBoot
+		onLastLook(t, func() {
+			if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); !errors.Is(err, errInjectNotRunning) {
+			t.Errorf("injectSessionPrompt = %v, want errInjectNotRunning", err)
+		}
+	})
+}
+
+// The launch is the target pane's own process, not only its session.
+func TestInjectionIsRefusedWhenThePaneIsRespawnedDuringTheWait(t *testing.T) {
+	// A kind that only waits for its composer: no last look would refuse the new process.
+	p, release := newInstallPane(t, "injrespawn")
+	bootWaitBudget = 200 * time.Millisecond
+	p.onFirstPause = func() {
+		release()
+		if out, err := tmuxx.CombinedOutput("respawn-pane", "-k", "-t", p.pane, "sleep 60"); err != nil {
+			t.Fatalf("tmux respawn-pane: %v %s", err, out)
+		}
 	}
+	if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); !errors.Is(err, errStillBooting) {
+		t.Errorf("injectSessionPrompt = %v, want errStillBooting", err)
+	}
+}
+
+// Selecting another pane during the wait changes neither the target nor its launch.
+func TestInjectionKeepsItsPaneWhenAnotherIsSelected(t *testing.T) {
+	p := newBootPane(t, "injsplit", "no-provider")
+	p.onFirstPause = func() {
+		p.finishBoot()
+		if out, err := tmuxx.CombinedOutput("split-window", "-t", p.pane, "sleep 60"); err != nil {
+			t.Fatalf("tmux split-window: %v %s", err, out)
+		}
+	}
+	if err := injectSessionPrompt(p.name, "reply OK", replyOrigin); err != nil {
+		t.Fatalf("injectSessionPrompt = %v", err)
+	}
+	if got := p.read(); !strings.HasPrefix(got, "reply OK") {
+		t.Errorf("the pane read %q, want the prompt", got)
+	}
+}
+
+// A tmux that does not answer the launch check is not a session that ended.
+func TestInjectionIsRefusedAsStartingWhenTheLaunchCheckTimesOut(t *testing.T) {
+	p := newBootPane(t, "injhung", "no-provider")
+	p.onFirstPause = func() {
+		p.finishBoot()
+		finalLookTimeout = time.Nanosecond
+	}
+	p.wantNothingTyped(injectSessionPrompt(p.name, "reply OK", replyOrigin), errStillBooting)
 }
 
 func TestInjectStoppedReasonIsNotGeneric(t *testing.T) {
