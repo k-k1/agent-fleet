@@ -219,8 +219,11 @@ func TestLockedCopyHealsWithFolderNameWithAt(t *testing.T) {
 		t.Helper()
 		bin := t.TempDir()
 		log, locked := filepath.Join(bin, "log"), filepath.Join(bin, "locked")
-		script := "#!/bin/sh\ncase \"$*\" in *info*|*status*) exit 0;; esac\n" +
-			"echo \"$*\" >>'" + log + "'\ncase \"$*\" in *cleanup*) exit 0;; esac\n" +
+		// The subcommand is matched as a word of its own: a substring of the whole argv would
+		// also match a temp directory that happens to contain "status" or "cleanup".
+		script := "#!/bin/sh\nall=\"$*\"\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\n" +
+			"case \"$1\" in info|status) exit 0;; esac\n" +
+			"echo \"$all\" >>'" + log + "'\n[ \"$1\" = cleanup ] && exit 0\n" +
 			"[ -e '" + locked + "' ] && exit 0\n: >'" + locked + "'\n" +
 			"echo 'svn: E155004: working copy locked' >&2\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(bin, "svn"), []byte(script), 0o755); err != nil {
