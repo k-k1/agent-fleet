@@ -15,8 +15,12 @@ export function scheduleList(): Promise<ScheduleDTO[] | { error?: unknown }> {
 // PATCH the structured, no-NL-needed fields (label/prompt/spec/tz/wake/agent/model). The
 // detail/edit modal sends only the changed fields; the CP leaves omitted fields unchanged
 // and recomputes next_run when the timing (spec_kind/spec/tz) changed. (P5.2)
-export function scheduleUpdate(id: string, patch: ScheduleEditable): Promise<ScheduleDTO | { error?: unknown }> {
-  return apiJSON(`api/schedules/${q(id)}`, "PATCH", patch);
+//
+// `generation` is the version the member was looking at when they decided. The CP refuses (409
+// schedule_changed) when the row has changed since, so a form or confirmation left open never
+// overwrites another tab's change: pass the snapshot's own, never one read again at the write.
+export function scheduleUpdate(id: string, generation: number, patch: ScheduleEditable): Promise<ScheduleDTO | { error?: unknown }> {
+  return apiJSON(`api/schedules/${q(id)}`, "PATCH", { ...patch, generation });
 }
 
 export function scheduleRuns(id: string): Promise<{ schedule_id: string; runs: ScheduleRun[] } | { error?: unknown }> {

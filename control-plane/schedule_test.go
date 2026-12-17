@@ -28,6 +28,26 @@ func newSchedAPITest(t *testing.T) (scheduleAPI, context.Context, store.Membersh
 	return api, ctx, store.MembershipView{MembershipID: "m1", TenantID: "default"}
 }
 
+// consolePatch is the Console's edit: patch plus the generation of the row as it is now.
+func consolePatch(api scheduleAPI, mv store.MembershipView, patch, id string) *httptest.ResponseRecorder {
+	sch, _, err := api.store.GetSchedule(context.Background(), id)
+	if err != nil {
+		panic(err)
+	}
+	return consolePatchAt(api, mv, patch, id, sch.Generation)
+}
+
+// consolePatchAt is consolePatch from a view of the schedule at generation seen.
+func consolePatchAt(api scheduleAPI, mv store.MembershipView, patch, id string, seen int) *httptest.ResponseRecorder {
+	var body map[string]any
+	if err := json.Unmarshal([]byte(patch), &body); err != nil {
+		panic(err)
+	}
+	body["generation"] = seen
+	b, _ := json.Marshal(body)
+	return doJSON(api.update, mv, "PATCH", string(b), id)
+}
+
 // doJSON invokes a bare handler with a JSON body and optional path id.
 func doJSON(h func(http.ResponseWriter, *http.Request, store.MembershipView), mv store.MembershipView, method, body, id string) *httptest.ResponseRecorder {
 	var r *http.Request
@@ -115,7 +135,7 @@ func TestScheduleUpdatePatch(t *testing.T) {
 	origNext := dto.NextRun
 
 	// Patch only the prompt: next_run must NOT change (timing unchanged).
-	up := doJSON(api.update, mv, "PATCH", `{"prompt":"new"}`, dto.ID)
+	up := consolePatch(api, mv, `{"prompt":"new"}`, dto.ID)
 	if up.Code != 200 {
 		t.Fatalf("update code=%d body=%s", up.Code, up.Body.String())
 	}
@@ -128,7 +148,7 @@ func TestScheduleUpdatePatch(t *testing.T) {
 	}
 
 	// Patch the spec: next_run recomputed.
-	up2 := doJSON(api.update, mv, "PATCH", `{"spec":"30 10 * * *"}`, dto.ID)
+	up2 := consolePatch(api, mv, `{"spec":"30 10 * * *"}`, dto.ID)
 	if up2.Code != 200 {
 		t.Fatalf("update2 code=%d body=%s", up2.Code, up2.Body.String())
 	}
@@ -142,19 +162,19 @@ func TestScheduleUpdatePatch(t *testing.T) {
 
 	// Patch report on/off: round-trips through the store, and an unrelated patch
 	// leaves it alone (nil pointer = unchanged).
-	if up3 := doJSON(api.update, mv, "PATCH", `{"report":true}`, dto.ID); up3.Code != 200 {
+	if up3 := consolePatch(api, mv, `{"report":true}`, dto.ID); up3.Code != 200 {
 		t.Fatalf("update3 code=%d body=%s", up3.Code, up3.Body.String())
 	}
 	sch3, _, _ := api.store.GetSchedule(ctx, dto.ID)
 	if !sch3.Report {
 		t.Error("report=true patch not persisted")
 	}
-	_ = doJSON(api.update, mv, "PATCH", `{"prompt":"newer"}`, dto.ID)
+	_ = consolePatch(api, mv, `{"prompt":"newer"}`, dto.ID)
 	sch4, _, _ := api.store.GetSchedule(ctx, dto.ID)
 	if !sch4.Report {
 		t.Error("unrelated patch reset report")
 	}
-	if up5 := doJSON(api.update, mv, "PATCH", `{"report":false}`, dto.ID); up5.Code != 200 {
+	if up5 := consolePatch(api, mv, `{"report":false}`, dto.ID); up5.Code != 200 {
 		t.Fatalf("update5 code=%d body=%s", up5.Code, up5.Body.String())
 	}
 	sch5, _, _ := api.store.GetSchedule(ctx, dto.ID)
@@ -166,19 +186,19 @@ func TestScheduleUpdatePatch(t *testing.T) {
 	// store round trip, an unrelated patch leaves it alone, and it can be turned back off.
 	// A schedule whose option silently reset would keep a woken workspace up all night,
 	// which is the one thing the option exists to stop.
-	if up6 := doJSON(api.update, mv, "PATCH", `{"stop_after_run":true}`, dto.ID); up6.Code != 200 {
+	if up6 := consolePatch(api, mv, `{"stop_after_run":true}`, dto.ID); up6.Code != 200 {
 		t.Fatalf("update6 code=%d body=%s", up6.Code, up6.Body.String())
 	}
 	sch6, _, _ := api.store.GetSchedule(ctx, dto.ID)
 	if !sch6.StopAfterRun {
 		t.Error("stop_after_run=true patch not persisted")
 	}
-	_ = doJSON(api.update, mv, "PATCH", `{"prompt":"newest"}`, dto.ID)
+	_ = consolePatch(api, mv, `{"prompt":"newest"}`, dto.ID)
 	sch7, _, _ := api.store.GetSchedule(ctx, dto.ID)
 	if !sch7.StopAfterRun {
 		t.Error("unrelated patch reset stop_after_run")
 	}
-	if up8 := doJSON(api.update, mv, "PATCH", `{"stop_after_run":false}`, dto.ID); up8.Code != 200 {
+	if up8 := consolePatch(api, mv, `{"stop_after_run":false}`, dto.ID); up8.Code != 200 {
 		t.Fatalf("update8 code=%d body=%s", up8.Code, up8.Body.String())
 	}
 	sch8, _, _ := api.store.GetSchedule(ctx, dto.ID)

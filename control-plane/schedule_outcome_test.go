@@ -170,7 +170,7 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 		t.Fatalf("empty token PATCH: %d %s", rec.Code, rec.Body.String())
 	}
 	stillSkipped("an empty token PATCH")
-	if rec := doJSON(api.update, mv, "PATCH", `{"spec_label":"mine"}`, d.ID); rec.Code != http.StatusOK {
+	if rec := consolePatch(api, mv, `{"spec_label":"mine"}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("label edit: %d %s", rec.Code, rec.Body.String())
 	}
 	stillSkipped("a label edit")

@@ -31,6 +31,8 @@ func (s *writeAfterStore) UpdateSchedule(ctx context.Context, sc store.Schedule,
 // written: its write would put back the booking the fire spent, and the next tick would fire the
 // same slot a second time (#5998). The same holds for a run-now booked between the read and the
 // write. Read again, the same edit goes through and leaves the booking as the other write left it.
+// Neither race moves the generation, so the Console rows' precondition (generation 0) still holds,
+// what refuses them is the booking, and the answer (schedule_run_raced) lets the same form retry.
 // On both dialects.
 func TestScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T) {
 	archiveDialects(t, testScheduleEditReadBeforeAFireKeepsTheSlotSpent)
@@ -101,9 +103,9 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 		// edited reports whether the patch's own change is on the row.
 		edited func(store.Schedule) bool
 	}{
-		{name: "a once, renamed", kind: "once", spec: past, patch: `{"spec_label":"renamed"}`, via: doJSON,
+		{name: "a once, renamed", kind: "once", spec: past, patch: `{"generation":0,"spec_label":"renamed"}`, via: doJSON,
 			kept: spentOnce, edited: func(s store.Schedule) bool { return s.SpecLabel == "renamed" }},
-		{name: "an interval, its prompt edited", kind: "interval", spec: "3600", patch: `{"prompt":"edited"}`, via: doJSON,
+		{name: "an interval, its prompt edited", kind: "interval", spec: "3600", patch: `{"generation":0,"prompt":"edited"}`, via: doJSON,
 			kept: advanced, edited: func(s store.Schedule) bool { return s.Prompt == "edited" }},
 		// The token face keeps an identical timing's next run, so without the guard this one writes
 		// the fired slot back as it is.
@@ -111,7 +113,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 			patch: `{"spec_kind":"interval","spec":"3600","show_in_sessions":true}`, via: doTokenJSON,
 			kept: advanced, edited: func(s store.Schedule) bool { return s.ShowInSessions && !s.ApprovalPending }},
 		// A run-now booked at the very slot the edit read moves only manual_fire_pending.
-		{name: "a run-now at the same instant", kind: "interval", spec: "3600", patch: `{"spec_label":"renamed"}`, via: doJSON,
+		{name: "a run-now at the same instant", kind: "interval", spec: "3600", patch: `{"generation":0,"spec_label":"renamed"}`, via: doJSON,
 			race: func(t *testing.T, id string) {
 				if err := st.MarkManualFirePending(ctx, id, mid, past, store.NowTS()); err != nil {
 					t.Error(err)
@@ -135,8 +137,8 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 			if !raced {
 				t.Fatalf("the edit never reached its write: %d %s", rr.Code, rr.Body.String())
 			}
-			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "schedule_changed") {
-				t.Fatalf("an edit read before the race: %d %s, want 409 schedule_changed", rr.Code, rr.Body.String())
+			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "schedule_run_raced") {
+				t.Fatalf("an edit read before the race: %d %s, want 409 schedule_run_raced", rr.Code, rr.Body.String())
 			}
 			got := get(t, sc.ID)
 			c.kept(t, got)

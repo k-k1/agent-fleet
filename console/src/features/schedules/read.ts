@@ -53,7 +53,7 @@ export interface ScheduleDTO {
   /** A session wrote this schedule (or changed what the member approved): it does not run until the
    * member approves it (#4631). */
   approval_pending?: boolean;
-  /** The version of the row; approve sends back the one the member looked at (#4834). */
+  /** The version of the row; approve and an edit send back the one the member looked at (#4834, #5492). */
   generation?: number;
   next_run?: string;
   next_run_local?: string;
@@ -65,6 +65,12 @@ export interface ScheduleDTO {
   // the schedule is stored but will never fire until an operator enables it. Relayed to the
   // user as a warning toast.
   warning?: string;
+}
+
+/** The CP refused a write because the schedule moved on from the version it was made from. */
+export function isScheduleChanged(res: unknown): boolean {
+  const err = (res as { error?: { code?: unknown } } | null)?.error;
+  return !!err && typeof err === "object" && err.code === "schedule_changed";
 }
 
 // Mirrors the CP scheduleGateDTO (control-plane/scheduler_gate.go). `kind` is the only required

@@ -216,6 +216,12 @@ only to the version the member looked at. The token-face answer carries `approva
 operator persona and tool descriptions tell the user that the schedule waits. The Fleet Operator is not told apart from
 a session (same token), so its schedules wait too (#4853).
 
+**Note (2026-12-17, #5492):** the same generation counter is a precondition on a Console edit.
+`PATCH /api/schedules/{id}` must carry the `generation` the member saw. A missing one is 400, an old one is 409
+`schedule_changed`, and the Console then reads the list again before the member retries, so a form or a retarget
+confirmation left open in one tab cannot overwrite a change from another. On the token face the field is optional.
+A write that only met a run of the same version is 409 `schedule_run_raced`, which the same form may send again.
+
 **Note (2026-11-26, #5212):** one write on the token face is no longer held: the Agent's usage-limit auto-resume booking.
 Held, the resume of a limited session never fired on its own, and a queue run that reached the limit kept its slot
 until a person approved a card that was already past its time. The exemption is not a flag the caller sets. The Agent

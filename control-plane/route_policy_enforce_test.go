@@ -121,7 +121,7 @@ func TestScheduleSaveUnderTheCredentialPolicy(t *testing.T) {
 	// An edit onto a forbidden route is refused too.
 	rec = doJSON(api.create, mv, "POST", `{`+base+`}`, "")
 	id := extractScheduleID(t, rec.Body.String())
-	if rec := doJSON(api.update, mv, "PATCH", `{"route":"anthropic-subscription"}`, id); rec.Code != http.StatusForbidden {
+	if rec := consolePatch(api, mv, `{"route":"anthropic-subscription"}`, id); rec.Code != http.StatusForbidden {
 		t.Errorf("an edit onto a forbidden route: %d %s", rec.Code, rec.Body.String())
 	}
 }

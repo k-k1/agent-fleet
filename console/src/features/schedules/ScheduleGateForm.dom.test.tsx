@@ -23,7 +23,7 @@ const list = workItemList as unknown as ReturnType<typeof vi.fn>;
 let root: Root | null = null;
 let host: HTMLDivElement;
 
-const base = { id: "sch_1", spec_kind: "cron", spec: "0 9 * * *", prompt: "hi", enabled: true, session_mode: "new" };
+const base = { id: "sch_1", generation: 4, spec_kind: "cron", spec: "0 9 * * *", prompt: "hi", enabled: true, session_mode: "new" };
 const payload = {
   items: [],
   sessions: [],
@@ -90,7 +90,7 @@ describe("ScheduleDetailModal gate", () => {
     expect(save().disabled).toBe(true); // no query chosen yet
     await pick("#sched-gate-query", "q2");
     await act(async () => save().click());
-    expect(update).toHaveBeenCalledWith("sch_1", { gate: { kind: "work_items", query_id: "q2", fingerprint: "keys" } });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { gate: { kind: "work_items", query_id: "q2", fingerprint: "keys" } });
   });
 
   it("round-trips an existing gate: no gate in the patch unless it was edited", async () => {
@@ -106,14 +106,14 @@ describe("ScheduleDetailModal gate", () => {
       ta.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => save().click());
-    expect(update).toHaveBeenLastCalledWith("sch_1", { spec_label: "x" });
+    expect(update).toHaveBeenLastCalledWith("sch_1", 4, { spec_label: "x" });
   });
 
   it("keeps the caps and mode when only the query changes", async () => {
     await render({ gate });
     await pick("#sched-gate-query", "q2");
     await act(async () => save().click());
-    expect(update).toHaveBeenCalledWith("sch_1", {
+    expect(update).toHaveBeenCalledWith("sch_1", 4, {
       gate: { kind: "work_items", query_id: "q2", fingerprint: "keys+updated", max_fires_per_day: 5, min_fire_gap_s: 90 },
     });
   });
@@ -128,7 +128,7 @@ describe("ScheduleDetailModal gate", () => {
     await render({ gate });
     await act(async () => el<HTMLInputElement>(".sched-gate input[type=checkbox]").click());
     await act(async () => save().click());
-    expect(update).toHaveBeenCalledWith("sch_1", { gate: { kind: "none" } });
+    expect(update).toHaveBeenCalledWith("sch_1", 4, { gate: { kind: "none" } });
   });
 
   it("refuses out-of-range caps", async () => {
@@ -161,7 +161,7 @@ describe("ScheduleDetailModal gate", () => {
       i.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => save().click());
-    expect(update).toHaveBeenLastCalledWith("sch_1", { spec_label: "y" });
+    expect(update).toHaveBeenLastCalledWith("sch_1", 4, { spec_label: "y" });
   });
 
   it("ignores a half-set gate once the schedule becomes a once", async () => {
@@ -170,7 +170,7 @@ describe("ScheduleDetailModal gate", () => {
     await pick("#sched-kind", "once");
     expect(document.querySelector(".sched-gate")).toBeNull();
     await act(async () => save().click());
-    expect(update).toHaveBeenLastCalledWith("sch_1", { spec_kind: "once" });
+    expect(update).toHaveBeenLastCalledWith("sch_1", 4, { spec_kind: "once" });
   });
 
   it("blocks a gated schedule becoming a once while the gate is on, and allows it with the gate off", async () => {
@@ -180,7 +180,7 @@ describe("ScheduleDetailModal gate", () => {
     expect(el(".sched-gate [data-invalid]")).not.toBeNull();
     await act(async () => el<HTMLInputElement>(".sched-gate input[type=checkbox]").click());
     await act(async () => save().click());
-    expect(update).toHaveBeenLastCalledWith("sch_1", { spec_kind: "once", gate: { kind: "none" } });
+    expect(update).toHaveBeenLastCalledWith("sch_1", 4, { spec_kind: "once", gate: { kind: "none" } });
   });
 
   it("marks a missing query as an error", async () => {

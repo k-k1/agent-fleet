@@ -92,7 +92,7 @@ func TestScheduleTokenEditPutsApprovedBackOnHold(t *testing.T) {
 		t.Fatalf("label edit held it: %d %s", rr.Code, rr.Body.String())
 	}
 	// The member's own edit of the prompt does not hold either.
-	if rr := doJSON(api.update, mv, "PATCH", `{"prompt":"member edit"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
+	if rr := consolePatch(api, mv, `{"prompt":"member edit"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
 		t.Fatalf("member edit held it: %d %s", rr.Code, rr.Body.String())
 	}
 	if len(dueIDs(t, api, ctx)) != 1 {
@@ -338,7 +338,7 @@ func TestSchedulePatchReuseTargetResetsLedgerAndHoldsOnlyTokenWrites(t *testing.
 		t.Fatal(err)
 	}
 
-	rr := doJSON(api.update, mv, "PATCH", `{"reuse_target":"new-sess"}`, d.ID)
+	rr := consolePatch(api, mv, `{"reuse_target":"new-sess"}`, d.ID)
 	if rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
 		t.Fatalf("member retarget: %d %s", rr.Code, rr.Body.String())
 	}
