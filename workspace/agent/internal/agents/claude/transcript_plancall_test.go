@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 func TestPlanCallState(t *testing.T) {
@@ -14,18 +16,24 @@ func TestPlanCallState(t *testing.T) {
 		callB   = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"B","name":"ExitPlanMode","input":{}}]}}` + "\n"
 		bash    = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"C","name":"Bash","input":{"command":"grep \"ExitPlanMode\""}}]}}` + "\n"
 		resultA = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}` + "\n"
+		prompt  = `{"type":"user","message":{"content":[{"type":"text","text":"go on"}]}}` + "\n"
+		side    = `{"type":"user","isSidechain":true,"message":{"content":"go on"}}` + "\n"
+		otherR  = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"C","content":"ok"}]}}` + "\n"
 		other   = `{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"Z","name":"ExitPlanMode","input":{}}]}}` + "\n"
 		stub    = `{"type":"summary"}` + "\n"
 	)
 	for name, c := range map[string]struct {
-		files          []string // newest first
-		open, answered bool
+		files        []string // newest first
+		open, closed bool
 	}{
 		"open":                         {[]string{user + callA}, true, false},
-		"open, other records after it": {[]string{user + callA + bash + other}, true, false},
+		"open, other records after it": {[]string{user + callA + bash + otherR + side + other}, true, false},
 		"answered":                     {[]string{user + callA + resultA}, false, true},
 		"answered, then another plan":  {[]string{user + callA + resultA + callB}, false, true},
-		"another plan after it":        {[]string{user + callA + callB}, false, false},
+		"another plan after it":        {[]string{user + callA + callB}, false, true},
+		"a prompt after it":            {[]string{user + callA + user}, false, true},
+		"a prompt block after it":      {[]string{user + callA + prompt}, false, true},
+		"a plan before it":             {[]string{user + callB + user + callA}, true, false},
 		"no such call":                 {[]string{user}, false, false},
 		"no file":                      {nil, false, false},
 		"unfinished line":              {[]string{user + callA + `{"type"`}, false, false},
@@ -59,12 +67,48 @@ func TestPlanCallState(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if open, answered := PlanCallState("sid", "A"); open != c.open || answered != c.answered {
-				t.Errorf("open %v, answered %v", open, answered)
+			if open, closed := PlanCallState("sid", "A"); open != c.open || closed != c.closed {
+				t.Errorf("open %v, closed %v", open, closed)
 			}
 		})
 	}
-	if open, answered := PlanCallState("sid", ""); open || answered {
+	if open, closed := PlanCallState("sid", ""); open || closed {
 		t.Error("no id")
+	}
+}
+
+// The transcript the session's cwd points to ends the usual search, and is then remembered. The
+// answer can be in a file that search never looks at.
+func TestPlanCallStateLooksInEveryProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	m := session.Meta{Name: "s", Dir: t.TempDir(), Kind: session.KindClaude}
+	session.WriteMeta(m)
+	session.ReadMeta(m.Name)
+	sid := session.UUID(m.Dir, m.Name)
+	write := func(project, body string) {
+		t.Helper()
+		p := filepath.Join(cfg, "projects", project, sid+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const call = `{"type":"user","message":{"content":"plan it"}}` + "\n" +
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"A","name":"ExitPlanMode","input":{}}]}}` + "\n"
+	write("-elsewhere", `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A","content":"rejected"}]}}`+"\n")
+	write(projectKey(m.Dir), call)
+	if got := jsonlPaths(sid); len(got) != 1 || filepath.Base(filepath.Dir(got[0])) != projectKey(m.Dir) {
+		t.Fatalf("the usual search found %q: this test no longer shows its gap", got)
+	}
+	if open, closed := PlanCallState(sid, "A"); open || !closed {
+		t.Errorf("open %v, closed %v", open, closed)
+	}
+	write("-elsewhere", `{"type":"summary"}`+"\n")
+	if open, closed := PlanCallState(sid, "A"); !open || closed {
+		t.Errorf("without the answer: open %v, closed %v", open, closed)
 	}
 }

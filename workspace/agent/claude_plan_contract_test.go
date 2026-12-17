@@ -168,7 +168,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		}
 		up := time.Now()
 		for ; time.Since(up) < 10*time.Second; time.Sleep(100 * time.Millisecond) {
-			if id = claude.LatestPlanCall(claude.TranscriptLines(sid)); id != "" {
+			if id = claude.ReadPlanCall(claude.TranscriptLines(sid), "").Latest; id != "" {
 				if open, _ := claude.PlanCallState(sid, id); open {
 					t.Logf("the %s plan's call %s reads as open %s after its dialog was seen", which, id, time.Since(up))
 					return id
@@ -322,7 +322,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 			"through, yet the tool_result is not being read = the card stays undecided)\nsid=%s\npane:\n%s", planOutcomeWait, sid, tmuxx.CapturePane(tn))
 	}
 	// A chat button types nothing for a plan this call reads as answered (planCallState).
-	if _, answered := claude.PlanCallState(sid, part.QID); !answered {
+	if _, closed := claude.PlanCallState(sid, part.QID); !closed {
 		t.Errorf("the plan was decided, yet its call %q reads as open: a chat button posted for it could decide the next plan", part.QID)
 	}
 	t.Logf("ExitPlanMode outcome (after planAnswerHead): %q", outcome)

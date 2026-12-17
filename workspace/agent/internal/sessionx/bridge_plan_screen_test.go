@@ -4,7 +4,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -461,6 +463,78 @@ func TestPlanButtonWithAHangingTranscript(t *testing.T) {
 	if o := <-out; o != planNothingSent || len(sent()) != 1 {
 		t.Errorf("the click: %q, keys %q", o, sent())
 	}
+	for range 2 {
+		if o := clickPlan(t, planButton(button, "approve", tok)); o != planNothingSent || len(sent()) != 1 {
+			t.Errorf("another click: %q, keys %q", o, sent())
+		}
+	}
+	stacks := make([]byte, 1<<20)
+	if n := strings.Count(string(stacks[:runtime.Stack(stacks, true)]), "claude.PlanCallState("); n != 1 {
+		t.Errorf("%d transcript reads hang, want the first alone", n)
+	}
+}
+
+// A record that takes forever to read costs the click its key, not a stop, whether of this session or
+// of another.
+func TestPlanButtonWithAHangingRecord(t *testing.T) {
+	for _, ext := range []string{".keys", ".md"} {
+		t.Run(ext, func(t *testing.T) { testPlanButtonWithAHangingRecord(t, ext) })
+	}
+}
+
+func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
+	old := planKeyTimeout
+	t.Cleanup(func() { planKeyTimeout = old })
+	planKeyTimeout = time.Second
+	sid, button, tok := overwrittenPlan(t, "permission")
+	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+ext)
+	kept, _ := os.ReadFile(path)
+	_ = os.Remove(path)
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { // let the reader go
+		for i := 0; i < 20; i++ {
+			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	defer release()
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	out := make(chan string, 1)
+	go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+	time.Sleep(300 * time.Millisecond) // the click has the terminal
+	start := time.Now()
+	notePlanKey(t.Context(), "another session", "call:x")
+	if took := time.Since(start); took > 200*time.Millisecond {
+		t.Errorf("another session waited %v", took)
+	}
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%3 Escape" || time.Since(start) > 5*time.Second {
+		t.Errorf("a stop: %d %s after %v, keys %q", rec.Code, rec.Body, time.Since(start), sent())
+	}
+	if o := <-out; o != planNothingSent || len(sent()) != 1 {
+		t.Errorf("the click: %q, keys %q", o, sent())
+	}
+	// The stop itself is remembered, and that a chat key may have gone out.
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 409 || len(sent()) != 1 {
+		t.Errorf("Enter: %d, keys %q", rec.Code, sent())
+	}
+
+	// The disk answers again, and the stop still counts against the chat.
+	release()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if kept != nil {
+		if err := os.WriteFile(path, kept, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if o := clickPlan(t, planButton(button, "approve", tok)); o != planNothingSent || len(sent()) != 1 {
+		t.Errorf("a click after the stop: %q, keys %q", o, sent())
+	}
 }
 
 // Nothing from the Console is typed between a click's look at the dialog and its key, and a click
@@ -614,19 +688,28 @@ func TestPlanButtonAfterKeysStartedBeforeThePlan(t *testing.T) {
 // key after a chat key is still refused, a stop goes out, and a Console key noted meanwhile keeps the
 // chat from typing.
 func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
-	for name, path := range map[string]func(sid string) string{
-		"pending plan": func(sid string) string { return filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md") },
-		"state":        func(sid string) string { return filepath.Join(paths.AgentStateDir(), "session-status", sid+".json") },
+	plan := func(sid string) string { return filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md") }
+	state := func(sid string) string { return filepath.Join(paths.AgentStateDir(), "session-status", sid+".json") }
+	for name, c := range map[string]struct {
+		path    func(sid string) string
+		missing bool
+	}{
+		"pending plan":          {plan, false},
+		"state":                 {state, false},
+		"pending plan, missing": {plan, true},
+		"state, missing":        {state, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// breakRecord makes the file unreadable, for root too, until mend.
 			breakRecord := func(sid string) (mend func()) {
-				p := path(sid)
+				p := c.path(sid)
 				if err := os.Rename(p, p+".kept"); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Mkdir(p, 0o700); err != nil {
-					t.Fatal(err)
+				if !c.missing {
+					if err := os.Mkdir(p, 0o700); err != nil {
+						t.Fatal(err)
+					}
 				}
 				return func() {
 					if err := os.RemoveAll(p); err != nil {
@@ -659,6 +742,9 @@ func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
 
 			sid, button, tok = overwrittenPlan(t, "permission")
 			sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if c.missing && name != "state, missing" {
+				return // nothing names the plan then, and the chat refuses a click for none
+			}
 			mend = breakRecord(sid)
 			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
 				t.Fatalf("the Console without a chat key: %d %s, keys %q", rec.Code, rec.Body, sent())
@@ -707,25 +793,27 @@ func TestPendingPlanUnreadable(t *testing.T) {
 	if id := pendingPlan(sid); id != unknownPlan {
 		t.Errorf("an unreadable record: %q", id)
 	}
-	if ok, _ := claimChatPlanKey(sid, "call:a"); !ok {
+	ctx := t.Context()
+	if ok, _ := claimChatPlanKey(ctx, sid, "call:a"); !ok {
 		t.Fatal("no claim")
 	}
-	if _, sent := chatPlanKeyFor(sid, unknownPlan); !sent {
-		t.Error("the chat's key is not seen for an unreadable plan")
-	}
-	if _, sent := chatPlanKeyFor(sid, "call:b"); sent {
-		t.Error("the chat's key counts for another plan")
-	}
-
-	// It is then the plan of the chat's key that has to be answered.
-	tmuxScreen{}.install(t)
+	here := func() bool { return false }
 	writePlanTranscript(t, sid, planCall("a"))
-	if !chatKeyStillOut(sid, unknownPlan, "planner", "%3") {
-		t.Error("the Console may type over the chat's key")
+	for id, want := range map[string]bool{"call:a": true, unknownPlan: true, "": true, "call:b": false} {
+		if got := chatKeyStillOut(ctx, sid, id, here); got != want {
+			t.Errorf("for the pending plan %q: %v, want %v", id, got, want)
+		}
 	}
+	if chatKeyStillOut(ctx, sid, "call:a", func() bool { return true }) {
+		t.Error("keys for another pane are held")
+	}
+	// It is the plan of the chat's key that has to be closed, and then the key is forgotten.
 	writePlanTranscript(t, sid, planCall("a"), planResult("a"))
-	if chatKeyStillOut(sid, unknownPlan, "planner", "%3") {
-		t.Error("an answered plan still holds the Console's keys")
+	if chatKeyStillOut(ctx, sid, unknownPlan, here) {
+		t.Error("a closed plan still holds the Console's keys")
+	}
+	if k, known := loadPlanKeys(ctx, sid); !known || k.Chat != "" {
+		t.Errorf("the key is not forgotten: %+v, %v", k, known)
 	}
 }
 
@@ -754,6 +842,18 @@ func TestPlanButtonSharesOneDeadline(t *testing.T) {
 		if took := time.Since(start); took > 8*time.Second || out != planNothingSent || len(sent()) != 0 {
 			t.Errorf("%s hangs: %q after %v, keys %q", name, out, took, sent())
 		}
+	}
+}
+
+// Keys for a pane beside the launched one say nothing about the plan, which the chat can still decide.
+func TestPlanButtonAfterKeysForAnotherPane(t *testing.T) {
+	_, button, tok := overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%9 Enter" {
+		t.Fatalf("the Console: %d, keys %q", rec.Code, sent())
+	}
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 2 {
+		t.Errorf("%q, keys %q", out, sent())
 	}
 }
 
