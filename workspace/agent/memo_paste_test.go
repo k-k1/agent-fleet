@@ -294,14 +294,24 @@ func TestMemoImageHoldComesBackWithinTheGrace(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			img := storeOldMemoImage(t, "paste-1.png")
 			marker := holdMemoImage(t, "paste-1.png")
-			ageMemoFile(t, marker, memoImageHoldTTL+memoImageGCGrace)
-			postMemoImageGC(t, nil) // starts the grace
+			// Expired for longer than the age the image is given below: the sweep must not take
+			// that image for one whose grace has not started.
+			ageMemoFile(t, marker, memoImageHoldTTL+2*memoImageGCGrace)
+			ageMemoFile(t, img, memoImageHoldTTL+2*memoImageGCGrace)
+			if got := postMemoImageGC(t, nil); got != 0 { // starts the grace
+				t.Fatalf("removed = %d by the sweep that found the expiry", got)
+			}
 			ageMemoFile(t, img, memoImageGCGrace-time.Second)
 
 			if code := postMemoImageHold(t, release, "paste-1.png"); code != http.StatusNoContent {
 				t.Fatalf("status = %d", code)
 			}
-			if !release {
+			if release {
+				info, err := os.Lstat(img)
+				if err != nil || time.Since(info.ModTime()) > time.Minute || memoFileExists(marker) {
+					t.Fatalf("after the release: %v, %v, hold present = %v; want a full grace and no hold", info, err, memoFileExists(marker))
+				}
+			} else {
 				ageMemoFile(t, img, memoImageGCGrace+time.Minute) // only the hold can save it now
 			}
 			if got := postMemoImageGC(t, nil); got != 0 || !memoFileExists(img) {

@@ -678,7 +678,8 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
       }
       // The Control Plane makes the category row when the note arrives under a new name.
       setNewText("");
-      setNewImages([]);
+      // Only what was sent: an upload that finished meanwhile stays in the draft.
+      setNewImages((cur) => cur.filter((a) => !newImages.includes(a)));
       bumpMemos();
     } catch {
       toast(t("memo.add_failed"));

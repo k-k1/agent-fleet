@@ -92,6 +92,28 @@ describe("the memo composer's image holds", () => {
     expect(releases()).toEqual([["paste-1.png"]]);
   });
 
+  it("keeps an upload that finishes while the memo is being saved in the draft", async () => {
+    await pasteImage();
+    let finish: (u: Upload) => void = () => {};
+    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = r)));
+    await pasteImage();
+    let created: (r: object) => void = () => {};
+    memoCreate.mockImplementationOnce(() => new Promise((r) => (created = r)));
+    const add = () => host.querySelector<HTMLButtonElement>(".memo-add-row .ui-btn-primary")!;
+    await act(async () => add().click());
+    // Both answers land before the composer is drawn again.
+    await act(async () => {
+      finish({ status: 201, path: "/x/paste-2.png", name: "paste-2.png" });
+      created({ id: "m1" });
+    });
+    await settle();
+    expect(releases()).toEqual([["paste-1.png"]]);
+    await act(async () => add().click());
+    await settle();
+    expect(memoCreate.mock.calls[1][0]).toMatchObject({ attachments: [{ name: "paste-2.png" }] });
+    expect(releases()).toEqual([["paste-1.png"], ["paste-2.png"]]);
+  });
+
   it("releases an upload that finishes after the composer is gone", async () => {
     let finish: (u: Upload) => void = () => {};
     memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = r)));
