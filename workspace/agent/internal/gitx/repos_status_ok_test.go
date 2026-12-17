@@ -63,10 +63,26 @@ func TestRepoListSaysWhetherStatusWasRead(t *testing.T) {
 	}
 	wireStatusOK(t, broken, "false")
 
-	// The failure is not remembered: the next list reads again.
+	// Repaired, it reads again.
 	writeFile(t, index, string(good))
 	if r := listedRow(f.copyDir, f.global); r.StatusOK == nil || !*r.StatusOK || !r.Dirty {
 		t.Fatalf("repaired copy: statusOk=%v dirty=%v, want true, true", shown(r.StatusOK), r.Dirty)
+	}
+}
+
+// A failed status is not kept: with no watched file changed, so under the same fingerprint, the
+// next list runs git again.
+func TestRepoListDoesNotCacheFailedStatus(t *testing.T) {
+	f := newCacheFixture(t)
+	// The first listing writes the copy's id marker into .git, which changes the fingerprint.
+	WorkingCopyID(f.copyDir)
+	restore := failGitMatching(t, "*--porcelain=v2*")
+	if r := listedRow(f.copyDir, f.global); r.StatusOK == nil || *r.StatusOK {
+		t.Fatalf("statusOk=%v, want false (status did not fail)", shown(r.StatusOK))
+	}
+	restore()
+	if r := listedRow(f.copyDir, f.global); r.StatusOK == nil || !*r.StatusOK {
+		t.Fatalf("statusOk=%v, want true: the failure was cached", shown(r.StatusOK))
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 //
 //	branch, unborn, ahead, behind  git status --branch: HEAD, the current branch's ref, its
 //	                               upstream ref, packed-refs, config      -> refsFP; maxStatusAge
+//	statusOk                       whether that git status ran; a failed one is never kept
 //	pushed (linked worktrees)      for-each-ref --contains HEAD over refs/remotes, kept with
 //	                               the status: refsFP covers HEAD; a fetch or prune that moves
 //	                               another remote ref is seen within maxStatusAge
