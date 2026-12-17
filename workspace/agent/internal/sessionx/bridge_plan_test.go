@@ -241,11 +241,12 @@ func TestPlanButtonKeys(t *testing.T) {
 		"permission": `"notification_type":"permission_prompt","message":"plan"`,
 		"working":    `"tool_name":"Bash"`,
 	}
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
 	for choice, key := range map[string]string{"approve": "Enter", "reject": "Escape"} {
 		for state, hook := range overwrite {
 			t.Run(choice+" "+state, func(t *testing.T) {
 				m, sid := planFileEnv(t, "")
-				sent := fakeTmuxKeyLog(t)
+				sent := fakeTmuxKeyLog(t, screen)
 				tok := raisePlan(t, sid, "# Plan", "toolu_1")
 				if hook != "" {
 					feedStatusHook(t, state, `{"session_id":"`+sid+`",`+hook+`}`)
@@ -276,31 +277,41 @@ func TestPlanButtonKeys(t *testing.T) {
 	}
 }
 
-// A plan rejected in the terminal leaves its payload behind while the turn goes on. No decision for
-// it may type a key, from its chat button or from the Console: an Escape would interrupt the turn.
-func TestPlanDecisionAfterTheTranscriptSettledIt(t *testing.T) {
-	m, sid := planFileEnv(t, "")
-	sent := fakeTmuxKeyLog(t)
-	tok := raisePlan(t, sid, "# Plan", "toolu_1")
-	feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"Bash"}`)
-	dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// A plan rejected in the terminal stays pending while the turn goes on. Its old buttons type
+// nothing into the running turn or into another tool's permission prompt, and change nothing.
+func TestPlanButtonWhenItsDialogIsNotOnScreen(t *testing.T) {
+	const gone = "計画の承認画面を確認できなかったため、何も送信していません。Console で計画を確認してください"
+	working := `"tool_name":"Bash"`
+	permission := `"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"`
+	for name, c := range map[string]struct{ state, hook, screen string }{
+		"running turn":       {"working", working, readTestFile(t, "../tmuxx/testdata/footers/busy_tokens_early.txt")},
+		"other permission":   {"permission", permission, readTestFile(t, "../agents/claude/testdata/permmenu/bash_four_options.txt")},
+		"unreadable screen":  {"permission", permission, ""},
+		"back at the prompt": {"permission", permission, readTestFile(t, "../tmuxx/testdata/footers/idle_plan_mode.txt")},
+	} {
+		for _, choice := range []string{"approve", "reject"} {
+			t.Run(name+" "+choice, func(t *testing.T) {
+				m, sid := planFileEnv(t, "")
+				sent := fakeTmuxKeyLog(t, c.screen)
+				tok := raisePlan(t, sid, "# Plan", "toolu_1")
+				feedStatusHook(t, c.state, `{"session_id":"`+sid+`",`+c.hook+`}`)
+				id := status.PendingPlanID(sid)
+				if out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok); out != gone || len(sent()) != 0 {
+					t.Errorf("%q, keys %q", out, sent())
+				}
+				if st, _ := status.Read(sid); st.State != c.state || status.PendingPlanID(sid) != id {
+					t.Errorf("the refused click changed the session: state %q, plan %q", st.State, status.PendingPlanID(sid))
+				}
+			})
+		}
+	}
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
-	lines := `{"type":"assistant","timestamp":"` + at + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"ExitPlanMode","input":{"plan":"# Plan"}}]}}` + "\n" +
-		`{"type":"user","timestamp":"` + at + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"rejected"}]}}` + "\n"
-	if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(lines), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out := clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || len(sent()) != 0 {
-		t.Errorf("chat: %q, keys %q", out, sent())
-	}
-	status.WritePendingPlanCall(sid, "# Plan", "toolu_1") // the chat click dropped it
-	if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 0 {
-		t.Errorf("console: %d %s, keys %q", code, body, sent())
-	}
-	if st, _ := status.Read(sid); st.State != "working" {
-		t.Errorf("state %q, want working", st.State)
-	}
+	return string(b)
 }

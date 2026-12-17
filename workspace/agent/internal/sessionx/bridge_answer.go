@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
@@ -255,16 +256,24 @@ func planButtonToken(id string) string {
 // Console answered takes no second decision here. It does not add to that record: the state "plan"
 // is set before claude draws the dialog, so a quick click can type into nothing, and the Console
 // must then still be able to answer. planClicked refuses a second chat click instead.
+//
+// The dialog's own permission prompt, or a background subagent's tool, overwrites the state "plan"
+// while the dialog is up. The pending plan alone does not prove that: a plan rejected in the
+// terminal leaves it behind, and then the key would interrupt the turn that went on or answer
+// another tool's permission prompt. So in those states the dialog must be on screen.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
-	// Resolved before the checks, so that nothing slow stands between them and the keys.
+	// Resolved before the checks, so that nothing slow stands between them and the keys. The screen
+	// also has to be read before the pending plan: the hook that records a plan runs before its
+	// dialog is drawn, so the plan read next is the one on that screen.
 	pane, paneErr := claudePane(meta.Name)
+	onScreen := paneErr == nil && claude.PlanDialogUp(tmuxx.CapturePaneID(pane))
 	sid := session.UUID(meta.Dir, meta.Name)
-	_, waiting := planWaiting(sid)
+	st, _ := status.Read(sid)
 	id := status.PendingPlanID(sid)
 	done, _ := planDecided.Load(meta.Name)
 	clicked, _ := planClicked.Load(meta.Name)
-	if !waiting || id == "" || done == id || clicked == id {
+	if effectiveModal(sid, st.State) != "plan" || id == "" || done == id || clicked == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
@@ -273,6 +282,10 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	}
 	if paneErr != nil {
 		return "", paneErr
+	}
+	if st.State != "plan" && !onScreen {
+		return Fb(en, "計画の承認画面を確認できなかったため、何も送信していません。Console で計画を確認してください",
+			"Nothing was sent: the plan approval is not on the session's screen. Review the plan in the Console."), nil
 	}
 	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
 		return "", err

@@ -26,7 +26,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -230,21 +229,6 @@ func planRespondLock(name string) (unlock func()) {
 	return mu.(*sync.Mutex).Unlock
 }
 
-// planWaiting reports whether a plan approval is waiting for a decision, with the raw state it was
-// read from. Every path that decides a plan goes through it.
-//
-// effectiveModal, not the raw state: ExitPlanMode's own permission_prompt overwrites "plan" with
-// "permission" while its approval dialog is still up (session_status.go). That also makes a plan
-// payload outrank "working", and a plan rejected in the terminal leaves its payload behind with no
-// hook to retire it, so a payload the transcript shows as decided is dropped first: a key sent for
-// it would interrupt the turn that went on.
-func planWaiting(sid string) (state string, waiting bool) {
-	lines, _, _ := claude.TranscriptRead(sid)
-	sweepSettledPending(sid, lines)
-	st, _ := status.Read(sid)
-	return st.State, effectiveModal(sid, st.State) == "plan"
-}
-
 // planDecisionKey is the key that gives claude's plan approval dialog a decision: Enter takes the
 // highlighted row, which is always an approving one; anything else is Escape, which closes the
 // dialog on every menu shape. Never reject by row position: the number of rows depends on the CLI
@@ -340,13 +324,16 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := session.UUID(meta.Dir, meta.Name)
+	// effectiveModal, not the raw state: ExitPlanMode's own permission_prompt overwrites
+	// "plan" with "permission" while its approval dialog is still up (session_status.go),
+	// and judging by the raw state refused every decision taken after that hook fired.
 	// One decision per session at a time, from the check to the keys: without it a member's
 	// approve and an automatic reject both pass the check and send Enter then Escape, and the
 	// Escape interrupts the work the approval just started.
 	unlock := planRespondLock(name)
 	defer unlock()
-	state, waiting := planWaiting(sid)
-	if !waiting {
+	st, _ := status.Read(sid)
+	if effectiveModal(sid, st.State) != "plan" {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "no pending plan approval (already handled?)")
 		return
 	}
@@ -364,7 +351,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, "no_plan", "the plan on the card is not the one this decision was for")
 			return
 		}
-		if state != "permission" {
+		if st.State != "permission" {
 			httpx.WriteErr(w, http.StatusConflict, "dialog_not_shown", "the approval dialog is not on screen yet")
 			return
 		}
