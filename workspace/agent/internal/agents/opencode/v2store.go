@@ -86,44 +86,32 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		running, err = t.activeNow()
 		c.Incomplete = c.Incomplete || err != nil // a 404 too: it says nothing about any one child
 	}
-	var read []string // c.Kids' ids
 	for _, child := range children {
 		k := v2Kid{Running: running[child]}
-		ci, err := t.sessionInfo(child)
-		recorded := err == nil
-		if daemonGone(err) {
-			return c, err
+		ci, recErr := t.sessionInfo(child)
+		if daemonGone(recErr) {
+			return c, recErr
 		}
-		if err == nil {
+		if recErr == nil {
 			k.Born = ci.Time.Created
 		}
 		// A child whose record is gone is not a failed read: it stays gone.
-		c.Partial = c.Partial || (t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
-		c.Incomplete = c.Incomplete || (!t.offline && err != nil && !errors.Is(err, statusError(http.StatusNotFound)))
+		c.Partial = c.Partial || (t.offline && recErr != nil && !errors.Is(recErr, statusError(http.StatusNotFound)))
 		cm, err := t.messages(child)
 		if daemonGone(err) {
 			return c, err
 		}
 		c.Partial = c.Partial || (t.offline && err != nil)
-		// Not found is a child that is gone only when nothing else still knows it: not its record,
-		// not the running list, and no page already read.
-		c.Incomplete = c.Incomplete || (!t.offline && err != nil &&
-			(recorded || running[child] || len(cm) > 0 || !errors.Is(err, statusError(http.StatusNotFound))))
+		// Through the daemon a child is gone only when everything agrees: its record is not found,
+		// no message of it came back, and it is not listed as running.
+		gone := errors.Is(recErr, statusError(http.StatusNotFound)) &&
+			(err == nil || errors.Is(err, statusError(http.StatusNotFound))) && len(cm) == 0 && !running[child]
+		c.Incomplete = c.Incomplete || (!t.offline && (recErr != nil || err != nil) && !gone)
 		if err != nil && len(cm) == 0 {
 			continue
 		}
 		k.Msgs = cm
 		c.Kids = append(c.Kids, k)
-		read = append(read, child)
-	}
-	// Asked again: a child that started answering between the first list and the read of its
-	// messages is running too.
-	if len(c.Kids) > 0 && !t.offline {
-		again, err := t.activeNow()
-		c.Incomplete = c.Incomplete || err != nil
-		for i, id := range read {
-			c.Kids[i].Running = c.Kids[i].Running || again[id]
-		}
 	}
 	return c, nil
 }

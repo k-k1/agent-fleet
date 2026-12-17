@@ -687,6 +687,13 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	n, seen, empty, renumbered := 0, false, false, false
 	if !skip {
 		turns, ok := load()
+		// A settle has no later pass: a reading that failed, or that holds itself back from its
+		// first turn, is asked for once more while its source is still there.
+		if includeTrailing && (!ok || len(turns) > 0 && turns[0].Open) {
+			if again, okAgain := load(); okAgain && len(again) >= len(turns) {
+				turns, ok = again, okAgain
+			}
+		}
 		if !ok && recordsKeyedCosts(m.Kind) {
 			// Its conversation was read with a failure (agents.UsageSourcer): folding what is left
 			// would record an answered call again as a cost-only row. The next pass reads again.

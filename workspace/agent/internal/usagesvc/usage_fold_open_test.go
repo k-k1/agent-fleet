@@ -85,3 +85,50 @@ func TestFoldHoldsAReadingOpenFromItsFirstTurn(t *testing.T) {
 		t.Fatalf("settle = %d rows, want 2", n)
 	}
 }
+
+// A settle asks once more for a reading that failed or is held from its first turn, and keeps
+// what it has when the second one is no better.
+func TestFoldSettleAsksAgainForAReadingThatFailed(t *testing.T) {
+	a, c := openCall("msg_a", 1, false, 1), openCall("msg_c", 4, false, 9)
+	whole := []transcript.Turn{openUser, a, openUser, c}
+	held := []transcript.Turn{stillRunning(openUser), a}
+	type reading struct {
+		turns []transcript.Turn
+		ok    bool
+	}
+	prev := foldUsageSource
+	t.Cleanup(func() { foldUsageSource = prev })
+	for _, tc := range []struct {
+		name          string
+		first, second reading
+		want          float64
+	}{
+		{"failed, then whole", reading{nil, false}, reading{whole, true}, 5},
+		{"held, then whole", reading{held, true}, reading{whole, true}, 5},
+		{"held, then failed", reading{held, true}, reading{nil, false}, 1},
+		{"held, then shorter", reading{held, true}, reading{nil, true}, 1},
+		{"held, then failed with turns", reading{held, true}, reading{whole, false}, 1},
+		{"failed twice", reading{nil, false}, reading{nil, false}, 0},
+	} {
+		UseTempUsageDir(t)
+		m := openMeta("oc14")
+		asked := 0
+		foldUsageSource = func(session.Meta) (string, func() ([]transcript.Turn, bool)) {
+			return "", func() ([]transcript.Turn, bool) {
+				asked++
+				if asked == 1 {
+					return tc.first.turns, tc.first.ok
+				}
+				return tc.second.turns, tc.second.ok
+			}
+		}
+		FinalizeSessionUsage(m)
+		var sum float64
+		for _, r := range usagex.ReadRows() {
+			sum += r.CostUSD
+		}
+		if sum != tc.want || asked != 2 {
+			t.Errorf("%s: ledger = $%v after %d reads, want $%v after 2", tc.name, sum, asked, tc.want)
+		}
+	}
+}

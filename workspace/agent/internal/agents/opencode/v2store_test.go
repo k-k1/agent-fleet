@@ -12,14 +12,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // openTestStore opens (creating it) the workspace's opencode.db with the v2 tables, as opencode
@@ -660,11 +658,12 @@ func TestV2FailedReadIsHeldForASettle(t *testing.T) {
 		held    bool
 	}{
 		{"whole", nil, false},
-		{"the conversation's messages fail", map[string]int{"/api/session/ses_a/message": 500}, false},
+		{"a subagent's record is not found, its messages are there", map[string]int{record: 404}, true},
 		{"a subagent's record fails", map[string]int{record: 500}, true},
 		{"a subagent's messages fail", map[string]int{messages: 500}, true},
 		{"a subagent's messages are not found, its record is there", map[string]int{messages: 404}, true},
 		{"a subagent is gone", map[string]int{record: 404, messages: 404}, false},
+		{"a subagent's record is not found, its messages fail", map[string]int{record: 404, messages: 500}, true},
 		{"the running list fails", map[string]int{"/api/session/active": 500}, true},
 		{"the running list is not found", map[string]int{"/api/session/active": 404}, true},
 	} {
@@ -674,12 +673,23 @@ func TestV2FailedReadIsHeldForASettle(t *testing.T) {
 			t.Errorf("%s: ok = %v, held = %v (%d turns), want %v", tc.name, ok, held, len(turns), tc.held)
 		}
 	}
+	failing = map[string]int{"/api/session/ses_a/message": 500}
+	if turns, ok := src.Turns(); ok || len(turns) != 0 {
+		t.Errorf("the conversation's messages fail: ok = %v, %d turns, want a failed reading", ok, len(turns))
+	}
 	d.mu.Lock()
 	d.active = []string{child}
 	d.mu.Unlock()
 	failing = map[string]int{record: 404, messages: 404}
 	if turns, ok := src.Turns(); !ok || len(turns) == 0 || !turns[0].Open {
 		t.Errorf("a subagent listed as running is not found: ok = %v, %d turns, not held", ok, len(turns))
+	}
+	d.mu.Lock()
+	d.active, d.messages[child] = nil, nil
+	d.mu.Unlock()
+	failing = map[string]int{record: 404}
+	if turns, ok := src.Turns(); !ok || len(turns) == 0 || turns[0].Open {
+		t.Errorf("a subagent with no record and no message: ok = %v, %d turns, held", ok, len(turns))
 	}
 }
 
@@ -734,27 +744,7 @@ func TestV2UsageSourceMarksARunningSubagentOpen(t *testing.T) {
 	}
 }
 
-// A subagent that starts answering after the running list was read is still marked.
-func TestV2SubagentStartingDuringTheReadIsOpen(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	d, m, _, child := subagentConversation(t, []string{`{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`})
-	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		d.serve(w, r)
-		if r.URL.Path == "/api/session/"+child+"/message" {
-			d.mu.Lock()
-			d.active = []string{child}
-			d.mu.Unlock()
-		}
-	})
-	src, _ := (agentImpl{}).UsageSource(m)
-	turns, ok := src.Turns()
-	if !ok || !slices.ContainsFunc(turns, func(tn transcript.Turn) bool { return tn.Open && tn.AnchorID == "msg_c1" }) {
-		t.Fatalf("ok = %v, turns = %+v", ok, turns)
-	}
-}
-
-// One failure is enough to hold the reading: either of the two asks for the running list, or a
-// later page of the conversation itself.
+// A later page of the conversation failing is enough to hold the reading.
 func TestV2SingleFailureIsHeld(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var msgs []string
@@ -774,19 +764,6 @@ func TestV2SingleFailureIsHeld(t *testing.T) {
 	held := func() bool {
 		turns, ok := src.Turns()
 		return ok && len(turns) > 0 && turns[0].Open
-	}
-	for _, nth := range []int{1, 2} {
-		asked := 0
-		fail = func(r *http.Request) bool {
-			if r.URL.Path != "/api/session/active" {
-				return false
-			}
-			asked++
-			return asked == nth
-		}
-		if !held() {
-			t.Errorf("ask %d of the running list failed: not held", nth)
-		}
 	}
 	d.mu.Lock()
 	d.messages["ses_a"] = append(msgs, d.messages["ses_a"]...)
