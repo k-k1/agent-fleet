@@ -163,7 +163,7 @@ func TestWorktreeExistingBranchSync(t *testing.T) {
 	gitAt(t, other, "push")
 	tip, _ := gitx.Run(other, "rev-parse", "HEAD")
 
-	gitx.FastForwardWorktree(wt)
+	gitx.FastForwardWorktree(wt, true)
 	if got, _ := gitx.Run(wt, "rev-parse", "HEAD"); got != tip {
 		t.Errorf("worktree HEAD = %s, want the upstream tip %s", got, tip)
 	}
@@ -180,7 +180,7 @@ func TestWorktreeExistingBranchSync(t *testing.T) {
 	}
 	gitAt(t, wt, "commit", "-am", "hot v3 local")
 	local, _ := gitx.Run(wt, "rev-parse", "HEAD")
-	gitx.FastForwardWorktree(wt) // must not panic, must not destroy the local commit
+	gitx.FastForwardWorktree(wt, true) // must not panic, must not destroy the local commit
 	if got, _ := gitx.Run(wt, "rev-parse", "HEAD"); got != local {
 		t.Errorf("diverged worktree HEAD = %s, want it left alone at %s", got, local)
 	}

@@ -60,7 +60,7 @@ func TestFastForwardNewWorktreeToOrigin(t *testing.T) {
 		t.Fatalf("worktree started at %s, want the parent's local main %s (fixture)", got, stale)
 	}
 
-	gitx.FastForwardNewWorktreeToOrigin(wt, "main")
+	gitx.FastForwardNewWorktreeToOrigin(wt, "main", true)
 
 	if got := gitRev(t, wt, "HEAD"); got != tip {
 		t.Errorf("worktree HEAD = %s, want origin's tip %s", got, tip)
@@ -113,7 +113,7 @@ func TestFastForwardNewWorktreeKeepsDivergedLocalBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gitx.EnsureWorktree: %v", err)
 	}
-	gitx.FastForwardNewWorktreeToOrigin(wt, "main")
+	gitx.FastForwardNewWorktreeToOrigin(wt, "main", true)
 
 	if got := gitRev(t, wt, "HEAD"); got != local {
 		t.Errorf("worktree HEAD = %s, want the local base %s (a diverged base must not be replaced)", got, local)
@@ -135,9 +135,9 @@ func TestFastForwardNewWorktreeWithoutOrigin(t *testing.T) {
 		t.Fatalf("gitx.EnsureWorktree: %v", err)
 	}
 	before := gitRev(t, wt, "HEAD")
-	gitx.FastForwardNewWorktreeToOrigin(wt, "main")
-	gitx.FastForwardNewWorktreeToOrigin(wt, "")                // unknown base
-	gitx.FastForwardNewWorktreeToOrigin(wt, "--upload-pack=x") // a name that would turn into an argument
+	gitx.FastForwardNewWorktreeToOrigin(wt, "main", true)
+	gitx.FastForwardNewWorktreeToOrigin(wt, "", true)                // unknown base
+	gitx.FastForwardNewWorktreeToOrigin(wt, "--upload-pack=x", true) // a name that would turn into an argument
 	if got := gitRev(t, wt, "HEAD"); got != before {
 		t.Errorf("HEAD moved to %s without an origin; want %s", got, before)
 	}

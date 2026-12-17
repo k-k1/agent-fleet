@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 )
 
 // lfsPointerListMax caps the paths carried to the Console; Count still says how many there are.
@@ -32,9 +31,8 @@ func (e *LFSIncompleteError) Error() string {
 
 // lfsCheckoutFailed reports whether a failed clone left a repository behind because the LFS
 // smudge filter failed during checkout. git removes the folder itself when the transfer fails.
-// Both messages are looked for: git's is translated by locale, git-lfs's is not.
 func lfsCheckoutFailed(dir, out string) bool {
-	if !strings.Contains(out, "smudge filter lfs failed") && !strings.Contains(out, "Smudge error:") {
+	if !lfsSmudgeFailed(out) {
 		return false
 	}
 	return IsGitRepo(dir) && OK(dir, "rev-parse", "--verify", "-q", "HEAD^{commit}")

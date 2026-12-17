@@ -44,6 +44,8 @@ func gitDeps() gitx.Deps {
 
 		RecordDeletedWorktree: recordDeletedWorktree,
 
+		ReportLFSPointers: reportWorktreeLFSPointers,
+
 		RepoJobActive: repoJobActive,
 		StartRepoJob:  startGitRepoJob,
 

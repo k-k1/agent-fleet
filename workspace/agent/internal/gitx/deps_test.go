@@ -103,7 +103,8 @@ func testDeps() Deps {
 			unreached("RecordDeletedWorktree")
 			return func(bool) {}, nil
 		},
-		RepoJobActive: func(string) bool { unreached("RepoJobActive"); return false },
+		RepoJobActive:     func(string) bool { unreached("RepoJobActive"); return false },
+		ReportLFSPointers: func(dir string, r *LFSIncompleteError) { lfsReports.set(dir, r) },
 		StartRepoJob: func(string, string, string, string, func(context.Context, RepoJobSink) error) any {
 			unreached("StartRepoJob")
 			return nil
