@@ -225,6 +225,31 @@ func TestPlanButtonAfterTheStateWasOverwrittenInAStoppedSession(t *testing.T) {
 	}
 }
 
+// A plan rejected in the terminal stays pending. Once the session is idle, or a question is what it
+// waits for, a click must not claim that the plan may still wait.
+func TestPlanButtonWithALeftoverPlan(t *testing.T) {
+	for _, c := range []struct {
+		state    string
+		question bool
+	}{{"idle", false}, {"permission", true}, {"working", true}} {
+		t.Run(c.state, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			keys := fakeTmuxLogging(t)
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			if c.question {
+				status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"Q?","options":[{"label":"A"}]}]`))
+			}
+			status.Persist(sid, c.state)
+			if status.PendingPlanID(sid) == "" {
+				t.Fatal("the plan is not pending")
+			}
+			if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || keys() != 0 {
+				t.Fatalf("%q, %d keys sent", out, keys())
+			}
+		})
+	}
+}
+
 // A click typed before claude drew the dialog went into nothing, and its buttons are gone from the
 // chat. The Console can still answer the plan.
 func TestPlanClickBeforeTheDialogLeavesTheConsoleAble(t *testing.T) {
