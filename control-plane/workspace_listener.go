@@ -171,14 +171,15 @@ func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
 	return mgr.refusePublicDevAuth(workspaceEdge(handler, mgr.emailHeader))
 }
 
-// serveWorkspaceListener starts the workspace listener on addr. A listener that cannot
-// bind is fatal, like the main one: workspaces configured to call it would otherwise fail
-// one feature at a time with nothing in the log saying why.
-func serveWorkspaceListener(addr string, full *http.ServeMux, mgr *manager) {
+// serveWorkspaceListener serves the workspace listener on ln, bound by recordThenServe. One that
+// cannot bind or stops serving is fatal, like the main one: workspaces configured to call it would
+// otherwise fail one feature at a time with nothing in the log saying why.
+func serveWorkspaceListener(ln net.Listener, full *http.ServeMux, mgr *manager) {
+	addr := ln.Addr().String()
 	srv := &http.Server{Addr: addr, Handler: workspaceListenerHandler(full, mgr), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("workspace listener on %s (%d routes, ADR 0106 decision 8)", addr, len(workspaceRoutes))
 	go func() {
-		if err := srv.ListenAndServe(); err != nil {
+		if err := srv.Serve(ln); err != nil {
 			log.Fatalf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %v", addr, err)
 		}
 	}()

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -176,5 +177,9 @@ func TestFireRetriesWhileTheCeilingBelongsToANewerControlPlane(t *testing.T) {
 	var retry scheduleRetryable
 	if !errors.As(err, &retry) {
 		t.Errorf("fire = %v, want a retryable error", err)
+	}
+	// The hosted MCP reads the same state as "try again", not as a policy that hides every kind.
+	if _, err := (cpDeps{api.mgr}).HiddenKinds(ctx, tn.ID); !errors.Is(err, mcpsrv.ErrPolicyUnsettled) {
+		t.Errorf("HiddenKinds = %v, want mcpsrv.ErrPolicyUnsettled", err)
 	}
 }

@@ -479,10 +479,11 @@ type mcpTool struct {
 
 // memberTools are the Phase-1 member/drive tools (E). Each runs against the
 // caller's own Workspace, resolved from the PAT's membership.
-func memberTools() []mcpTool { return memberToolsHiding(nil, allAllowed) }
+func memberTools() []mcpTool { return memberToolsHiding(nil, false, allAllowed) }
 
 // memberToolsHiding is memberTools whose texts leave out the kinds hidden names (#4241) and the routes routes does not allow (#4323).
-func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
+// unsettled (hiddenKinds) words the refusal of a kind as a retry.
+func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes) []mcpTool {
 	nameArg := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"name": map[string]any{"type": "string", "description": "session name"}},
@@ -731,7 +732,7 @@ func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
 				kind := argStr(args, "kind")
 				if !slices.Contains(modelKinds(hidden), kind) {
-					return "", fmt.Errorf("kind must be %s", listKinds(modelKinds(hidden), "or"))
+					return "", kindRefusal(unsettled, "kind must be", modelKinds(hidden))
 				}
 				return a.cp.AgentText(ctx, res.RT, "GET", "/agents/"+url.PathEscape(kind)+"/models", nil)
 			},
@@ -768,7 +769,7 @@ func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 						k = "claude"
 					}
 					if !slices.Contains(createKinds(hidden), k) {
-						return "", fmt.Errorf("kind must be one of %s", listKinds(createKinds(hidden), "or"))
+						return "", kindRefusal(unsettled, "kind must be one of", createKinds(hidden))
 					}
 				}
 				// Refused here, with the Workspace untouched, rather than left to the Agent.
@@ -1000,8 +1001,8 @@ func (a API) toolsFor(ctx context.Context, prin *mcpPrincipal) []mcpTool {
 	var out []mcpTool
 	if !a.memoryOnly {
 		tenantID, known := a.tenantOf(ctx, prin)
-		hidden := a.hiddenKinds(ctx, tenantID, known)
-		for _, t := range memberToolsHiding(hidden, a.allowedRoutes(ctx, tenantID, known)) {
+		hidden, unsettled := a.hiddenKinds(ctx, tenantID, known)
+		for _, t := range memberToolsHiding(hidden, unsettled, a.allowedRoutes(ctx, tenantID, known)) {
 			if a.cp.ScopeRank(prin.scope) >= a.cp.ScopeRank(t.minScope) {
 				out = append(out, t)
 			}
