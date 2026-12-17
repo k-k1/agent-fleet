@@ -136,7 +136,9 @@ describe("keepHeldChecks", () => {
   const detail = (over: Record<string, unknown>) =>
     readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
   const held = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
+  const heldOnly = detail({ checks: { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 } });
   const passed = { state: "success", total: 1, failed: 0, pending: 0 };
+  const red = { state: "failure", total: 1, failed: 1, pending: 0 };
 
   it("keeps the earlier line whole over a partial answer of the same head, however many follow", () => {
     const got = keepHeldChecks(held, detail({ checks: passed, checksRead: false, title: "renamed" }));
@@ -144,21 +146,29 @@ describe("keepHeldChecks", () => {
     expect(got.checksKept).toBe(true);
     expect(got.title).toBe("renamed");
     expect(checksPending(got)).toBe(true);
-    // The same job running again is not added to the earlier counts.
-    const rerun = detail({ checks: { state: "pending", total: 2, failed: 0, pending: 2 }, checksRead: false });
-    expect(keepHeldChecks(got, rerun).checks).toEqual(held.checks);
+    // A partial answer that saw a red counts as read; the held workflows are still missing from it.
+    const again = keepHeldChecks(got, detail({ checks: red, checksRead: true, checksPartial: true }));
+    expect(again.checks).toEqual(held.checks);
+    expect(checksPending(again)).toBe(true);
+  });
+
+  it("shows a red only the partial answer saw, and keeps reading", () => {
+    const got = keepHeldChecks(heldOnly, detail({ checks: red, checksPartial: true }));
+    expect(got.checks).toEqual(red);
+    expect(checksPending(got)).toBe(true);
+    expect(keepHeldChecks(got, detail({ checks: passed, checksPartial: true })).checks).toEqual(red);
   });
 
   it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
-    for (const over of [{ checksRead: true }, {}, { checksRead: false, headSha: "b" }, { checksRead: false, state: "done" }, { checksRead: false, merged: true }]) {
+    for (const over of [{ checksRead: true }, {}, { checksPartial: true, headSha: "b" }, { checksPartial: true, state: "done" }, { checksPartial: true, merged: true }]) {
       const next = detail({ checks: passed, ...over });
       expect(keepHeldChecks(held, next), JSON.stringify(over)).toBe(next);
     }
   });
 
   it("leaves a pull request without held workflows to its re-reads as before", () => {
-    const plain = detail({ checks: { state: "failure", total: 1, failed: 1, pending: 0 } });
-    const next = detail({ checks: passed, checksRead: false });
+    const plain = detail({ checks: red });
+    const next = detail({ checks: passed, checksPartial: true });
     expect(keepHeldChecks(plain, next)).toBe(next);
   });
 });

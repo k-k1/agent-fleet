@@ -133,7 +133,8 @@ func githubFoldExtraChecks(
 	// failed job pass), so it is written, with counts that are a lower bound. Failed is only ever
 	// counted from a body that parsed. Nothing else is certain from a partial read: pending can
 	// finish, green can have a red behind it.
-	out.ChecksRead = complete && statusesFull && runsFull || c.Failed > 0
+	out.ChecksPartial = !(complete && statusesFull && runsFull)
+	out.ChecksRead = !out.ChecksPartial || c.Failed > 0
 }
 
 // githubFoldStatuses counts the commit statuses of a combined-status body into c and records

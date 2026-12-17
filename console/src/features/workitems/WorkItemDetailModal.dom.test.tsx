@@ -533,9 +533,9 @@ describe("WorkItemDetailModal for a forge item", () => {
 describe("WorkItemDetailModal CI row over a partial re-read", () => {
   it("keeps the earlier line, says so and keeps reading until a whole answer", async () => {
     const pr: WorkItem = { ...item, id: "pr-held", provider: "github", kind: "pr", key: "acme/web#3", url: "https://github.com/acme/web/pull/3" };
-    const answer = (checks: Record<string, unknown>, checksRead: boolean) => ({
+    const answer = (checks: Record<string, unknown>, checksRead: boolean, checksPartial = !checksRead) => ({
       provider: "github", key: pr.key, kind: "pr", title: "Login", state: "open", url: pr.url, headSha: "a",
-      mergeable: "clean", mergeableState: "blocked", checks, checksRead,
+      mergeable: "clean", mergeableState: "blocked", checks, checksRead, checksPartial,
     });
     const passed = { state: "success", total: 1, failed: 0, pending: 0 };
     const row = () => [...document.querySelectorAll(".wi-dfacts dd")].map((d) => d.textContent ?? "");
@@ -547,7 +547,8 @@ describe("WorkItemDetailModal CI row over a partial re-read", () => {
       workItemDetail.mockResolvedValueOnce(answer({ state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 }, true));
       // The workflow runs not read: only the green check is left to see.
       workItemDetail.mockResolvedValueOnce(answer(passed, false));
-      workItemDetail.mockResolvedValueOnce(answer(passed, false));
+      // The same with a red still in sight: it counts as read, and nothing is running.
+      workItemDetail.mockResolvedValueOnce(answer({ state: "failure", total: 1, failed: 1, pending: 0 }, true, true));
       workItemDetail.mockResolvedValue(answer(passed, true));
       await render([], undefined, pr);
       expect(row()).toContain(red);

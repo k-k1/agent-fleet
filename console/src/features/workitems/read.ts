@@ -317,9 +317,9 @@ export interface WorkItemDetail {
   comments: number;
   reviews: WorkItemReview[];
   checks: WorkItemChecks;
-  /** Set to false when the Agent says it could not read every source of `checks`. */
-  checksRead?: false;
-  /** Set by `keepHeldChecks`: `checks` is an earlier read's, not this answer's. */
+  /** A source of `checks` was not read in full, so it can be missing workflows or a failure. */
+  checksPartial?: true;
+  /** Set by `keepHeldChecks`: a partial re-read, so `checks` may be out of date. */
   checksKept?: true;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
@@ -383,7 +383,8 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
             .filter((r) => r.name)
         : [],
       checks: readChecks(d.checks),
-      ...(d.checksRead === false ? { checksRead: false as const } : {}),
+      // `checksRead` false covers the read that got no check runs at all.
+      ...(d.checksPartial === true || d.checksRead === false ? { checksPartial: true as const } : {}),
       headSha: str(d.headSha),
       mergeableState: str(d.mergeableState),
       mergeBlockers: d.provider === "bitbucket" ? readBitbucketMergeBlockers(d.mergeBlockers) : [],
@@ -535,19 +536,20 @@ export function checksPending(d: WorkItemDetail | null): boolean {
   if (!d || d.kind !== "pr" || !MERGE_PROVIDERS.includes(d.provider)) return false;
   if (d.merged || d.state === "done") return false;
   // The count, not the state: the state is "failure" from the first red check while others still run.
-  return d.checks.pending > 0;
+  return !!d.checksKept || d.checks.pending > 0;
 }
 
 /** What an automatic re-read puts on the panel. Workflows held for approval keep the panel
- * re-reading, and a partial answer (`checksRead` false) can be missing the very source that
- * reported them or a failure: it would read as passed and end the re-reads. So the CI line of the
- * same head stays as it was, marked as earlier, and its pending count keeps the re-reads going
- * until a whole answer. The two answers are never mixed: their counts are from different moments.
- * The Agent counts a read that saw any failure as read, so no new red is held back here. */
+ * re-reading, and a partial answer can be missing the very source that reported them or a
+ * failure: it would end the re-reads, or read as passed. So the CI line of the same head stays as
+ * it was until a whole answer, marked, and `checksPending` keeps the re-reads going. Only a red
+ * that the line did not have yet replaces it, being certain however little else answered. The two
+ * answers are never added up: their counts are from different moments. */
 export function keepHeldChecks(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
-  if (!prev || next.checksRead !== false || !prev.checks.awaitingApproval) return next;
+  if (!prev || !next.checksPartial || !(prev.checks.awaitingApproval || prev.checksKept)) return next;
   if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
-  return { ...next, checks: prev.checks, checksKept: true };
+  const newRed = next.checks.failed > 0 && prev.checks.failed === 0;
+  return { ...next, checks: newRed ? next.checks : prev.checks, checksKept: true };
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.

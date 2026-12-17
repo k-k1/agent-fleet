@@ -198,6 +198,33 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 	}
 }
 
+// #6460: a red counts as read however little else answered, so the panel is told separately that a
+// source is missing: held workflows may be behind it.
+func TestGitHubPanelChecksPartialWithARed(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	red := `{"total_count":1,"statuses":[{"context":"dco","state":"failure"}]}`
+	for name, tc := range map[string]struct {
+		routes  map[string]string
+		partial bool
+	}{
+		"workflow runs unread": {ciRoutes(map[string]string{status: red}), true},
+		"every source read": {ciRoutes(map[string]string{
+			status: red, ciBase + "/actions/runs": `{"total_count":0,"workflow_runs":[]}`,
+		}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.ChecksRead || out.ChecksPartial != tc.partial {
+				t.Errorf("checksRead=%v checksPartial=%v, want true / %v", out.ChecksRead, out.ChecksPartial, tc.partial)
+			}
+		})
+	}
+}
+
 // A draft is "in_progress" and is judged against its workflow runs like an open one: a workflow that
 // never started leaves no check run, so empty check runs and statuses are not "no CI" for it.
 func TestGitHubPanelChecksReadDraftNeedsRuns(t *testing.T) {
