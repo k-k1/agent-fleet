@@ -137,6 +137,7 @@ func TestKiroInitialPromptIsDroppedByAStopDuringTheInstall(t *testing.T) {
 
 func TestKiroInjectionIsRefusedWhileTheLaunchInstalls(t *testing.T) {
 	p, _ := newInstallPane(t, "kiroinject")
+	bootWaitBudget = 50 * time.Millisecond
 	err := injectSessionPrompt(p.name, "reply OK", agents.Origin{Kind: agents.OriginNotice})
 	if !errors.Is(err, errStillBooting) {
 		t.Errorf("injectSessionPrompt = %v, want the still-starting refusal", err)
