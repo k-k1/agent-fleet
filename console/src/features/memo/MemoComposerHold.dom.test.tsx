@@ -25,6 +25,7 @@ vi.mock("./MemoImageThumb.tsx", () => ({ MemoImageThumb: () => null }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
 const { useMemoStore } = await import("./store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 
@@ -44,6 +45,8 @@ async function pasteImage(): Promise<void> {
 }
 
 beforeEach(async () => {
+  // A deployment without tenant slugs: resolved, and the slug stays "".
+  useTenantStore.setState({ tenant: "", resolved: true });
   localStorage.clear();
   memoPasteImage.mockClear();
   memoImageHold.mockClear();

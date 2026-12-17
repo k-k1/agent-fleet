@@ -48,7 +48,7 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { useReposStore } from "../repos/store.ts";
 import { noteRepoOf } from "../../lib/workingSets.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { tenantNamed, useTenantStore } from "../../core/store/tenant.ts";
 import { useDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useSettings } from "../../lib/settings.ts";
@@ -266,13 +266,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // the tenant on screen, while the holds and the sweeps cover `draftImages`, every tenant's.
   const [drafts, setDrafts] = useState<{ owner: string; image: MemoAttachment }[]>([]);
   const draftImages = useMemo(() => drafts.map((d) => d.image), [drafts]);
-  // An owner of "" is an upload sent before the tenant was resolved. The Control Plane accepts one
-  // without a tenant only from a single membership, so it belongs to the first tenant that resolves
-  // and to no other, one added later included.
-  const firstTenant = useRef("");
-  firstTenant.current ||= tenant ?? "";
-  const onScreen = (owner: string) => (owner || firstTenant.current) === (tenant ?? "");
-  const newImages = useMemo(() => drafts.filter((d) => onScreen(d.owner)).map((d) => d.image), [drafts, tenant]);
+  const newImages = useMemo(() => drafts.filter((d) => d.owner === (tenant ?? "")).map((d) => d.image), [drafts, tenant]);
   // The sweep after a bulk delete runs after a confirmation and a loop of requests; an upload that
   // finishes meanwhile must still be kept, so it reads the composer's images through this ref
   // rather than the closure of the click.
@@ -282,7 +276,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // Uploads running, per tenant: one tenant's upload must not show in another's composer.
   // A Map, because a tenant slug may be a name every object already has ("constructor").
   const [uploads, setUploads] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const imgBusy = [...uploads].some(([owner, n]) => n > 0 && onScreen(owner));
+  const imgBusy = (uploads.get(tenant ?? "") ?? 0) > 0;
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [tidy, setTidy] = useState<Memo[] | null>(null);
@@ -640,16 +634,18 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     if (!imgs.length) return;
     // The draft these files were put into. The whole batch goes to its workspace, however the
     // tenant picker moves while it uploads.
-    const batch = getTenant();
-    let owner = batch;
-    const busyBy = (d: number) => setUploads((u) => new Map(u).set(batch, (u.get(batch) ?? 0) + d));
-    busyBy(1);
+    let owner = getTenant();
+    const busyBy = (of: string, d: number) => setUploads((u) => new Map(u).set(of, (u.get(of) ?? 0) + d));
+    busyBy(owner, 1);
     try {
+      // Before the tenant is resolved there is no draft to name yet, so the batch waits for one.
+      await tenantNamed();
+      if (!owner && getTenant()) {
+        busyBy(owner, -1);
+        owner = getTenant();
+        busyBy(owner, 1);
+      }
       for (const f of imgs) {
-        // A batch started before the tenant was resolved is pinned as soon as there is one. The
-        // request would be stamped with the selected tenant anyway, and the draft must name the
-        // workspace the file really went to.
-        owner ||= firstTenant.current || getTenant();
         const res = await memoPasteImage(f, { hold: true, tenant: owner });
         if (res.status === 201 && res.path && res.name) {
           if (!adoptHold(res.name, owner)) return; // the composer is gone
@@ -661,7 +657,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     } catch {
       toast(t("memo.image_failed"));
     } finally {
-      busyBy(-1);
+      busyBy(owner, -1);
     }
   };
   const removeNewImage = (name: string) => setDrafts((cur) => cur.filter((d) => d.image.name !== name));

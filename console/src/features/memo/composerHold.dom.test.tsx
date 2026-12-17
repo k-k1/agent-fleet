@@ -119,13 +119,6 @@ describe("useComposerHold", () => {
     expect(releases()).toEqual([[["paste-1.png"], "t1"]]);
   });
 
-  it("renews a hold taken before the tenant was resolved", async () => {
-    await draw({ tenant: "" });
-    await attach({ images: [A], tenant: "" });
-    await draw({ images: [A], tenant: "t1" });
-    expect(renewals().at(-1)).toEqual([["paste-1.png"], "t1"]);
-  });
-
   it("releases an image that leaves the draft, and the rest when the composer unmounts", async () => {
     await draw({});
     await attach({ images: [A, B] });

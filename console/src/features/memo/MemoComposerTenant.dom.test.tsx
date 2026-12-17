@@ -67,9 +67,10 @@ const spinner = () => host.querySelector(".memo-thumb.loading");
 const add = () => host.querySelector<HTMLButtonElement>(".memo-add-row .ui-btn-primary")!;
 const releases = () => memoImageHold.mock.calls.filter((c) => c[2]).map((c) => c.slice(0, 2));
 
+// A tenant of "" mounts as at a boot whose membership read has not answered.
 async function mount(tenant: string): Promise<void> {
   setTenant(tenant);
-  useTenantStore.setState({ tenant });
+  useTenantStore.setState({ tenant, resolved: !!tenant });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -111,7 +112,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await unmount();
   setTenant("");
-  useTenantStore.setState({ tenant: "" });
+  useTenantStore.setState({ tenant: "", resolved: false });
 });
 
 describe("the memo composer across a tenant switch", () => {
@@ -192,44 +193,33 @@ describe("the memo composer across a tenant switch", () => {
     expect(thumbs()).toEqual(["paste-1.png"]);
   });
 
-  it("keeps an upload sent before the tenant was resolved once it is", async () => {
+  it("sends nothing until the tenant is resolved, then the whole batch to it", async () => {
     await unmount();
     await mount("");
-    let finish: () => void = () => {};
-    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (finish = () => r(upload("paste-early.png")))));
-    await paste();
-    await switchTo("only");
+    await paste(2);
+    expect(memoPasteImage).not.toHaveBeenCalled();
     expect(spinner()).not.toBeNull();
-    await act(async () => finish());
-    await settle();
+
+    await switchTo("a");
+    expect(memoPasteImage.mock.calls.map((c) => c[1]?.tenant)).toEqual(["a", "a"]);
     expect(spinner()).toBeNull();
-    expect(thumbs()).toEqual(["paste-early.png"]);
-    // A membership added later has none of it.
-    await switchTo("added");
+    expect(thumbs()).toEqual(["paste-1.png", "paste-2.png"]);
+
+    await switchTo("b");
     expect(thumbs()).toEqual([]);
-    await switchTo("only");
-    await act(async () => add().click());
-    await settle();
-    expect(memoCreate.mock.calls[0][0]).toMatchObject({ attachments: [{ name: "paste-early.png" }] });
+    await act(async () => void window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false })));
+    expect(releases()).toEqual([[["paste-1.png", "paste-2.png"], "a"]]);
   });
 
-  it("names the workspace each file of a batch went to when the tenant resolves mid-batch", async () => {
+  it("uploads without a tenant once it is resolved that there is none", async () => {
     await unmount();
     await mount("");
-    // Two memberships and no tenant yet: the Control Plane refuses the first file.
-    let refuse: () => void = () => {};
-    memoPasteImage.mockImplementationOnce(() => new Promise<Upload>((r) => (refuse = () => r({ status: 409 }))));
-    await paste(2);
-    await switchTo("a");
-    await switchTo("b");
-    await act(async () => refuse());
+    await paste();
+    await act(async () => useTenantStore.setState({ resolved: true }));
     await settle();
-    expect(memoPasteImage.mock.calls[1][1]).toMatchObject({ tenant: "a" });
-    expect(thumbs()).toEqual([]);
-    await switchTo("a");
+    expect(memoPasteImage.mock.calls[0][1]).toMatchObject({ tenant: "" });
+    expect(spinner()).toBeNull();
     expect(thumbs()).toEqual(["paste-1.png"]);
-    await switchTo("b");
-    expect(thumbs()).toEqual([]);
   });
 
   it("shows the spinner for a tenant named like an object member", async () => {
