@@ -218,6 +218,90 @@ var planDecided sync.Map // session name -> status.PendingPlanID
 // type a second key into the composer. Read and written under planRespondLock.
 var planClicked sync.Map // session name -> status.PendingPlanID
 
+// planKeys remembers, per session, the presentation (status.PendingPlanID) a key was last typed for
+// by a chat click that read the dialog on screen, and by a raw key or a stop from the Console.
+//
+// Such a key has an unknown result until the hook or the transcript retires the plan: a dialog still
+// on screen can mean that claude missed the key or that it has not read it yet, and a second key
+// would then interrupt the work the first one approved. So after a chat key nothing else decides the
+// plan but the session's terminal, and the chat types nothing after a Console key.
+var (
+	planKeysMu sync.Mutex
+	planKeys   = map[string]planKeyed{}
+)
+
+type planKeyed struct{ chat, console string }
+
+// claimChatPlanKey reserves the presentation id for one chat key. It is called right before the key
+// goes out, so of a click and a Console key at the same moment only the first is typed.
+func claimChatPlanKey(name, id string) (ok bool, by planKeyed) {
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	k := planKeys[name]
+	if k.chat == id || k.console == id {
+		return false, k
+	}
+	k.chat = id
+	planKeys[name] = k
+	return true, k
+}
+
+// releaseChatPlanKey undoes claimChatPlanKey for a key that certainly never went out.
+func releaseChatPlanKey(name, id string) {
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	if k := planKeys[name]; k.chat == id {
+		k.chat = ""
+		planKeys[name] = k
+	}
+}
+
+// chatPlanKeySent reports whether a chat key went out for the presentation id.
+func chatPlanKeySent(name, id string) bool {
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	return id != "" && planKeys[name].chat == id
+}
+
+// noteConsolePlanKey records that the Console is about to type into a session whose plan waits for a
+// decision. It reports false when a chat key went out for that plan. A stop ignores the answer: it
+// must always go out, and its Escape can approve nothing.
+func noteConsolePlanKey(name string) (ok bool) {
+	meta, found := session.ReadMeta(name)
+	if !found || !planRespondSupported(meta.Kind) {
+		return true
+	}
+	sid := session.UUID(meta.Dir, meta.Name)
+	id := status.PendingPlanID(sid)
+	if id == "" {
+		return true
+	}
+	if st, _ := status.Read(sid); effectiveModal(sid, st.State) != "plan" {
+		return true // a plan left over from a rejection in the terminal
+	}
+	planKeysMu.Lock()
+	defer planKeysMu.Unlock()
+	k := planKeys[name]
+	if k.chat == id {
+		return false
+	}
+	k.console = id
+	planKeys[name] = k
+	return true
+}
+
+// refusePlanKeys answers a raw key batch from the Console's plan card that would decide a plan the
+// chat already sent a key for, and reports whether it did. Only a batch that can decide is refused.
+func refusePlanKeys(w http.ResponseWriter, name string, decides bool) bool {
+	if noteConsolePlanKey(name) || !decides {
+		return false
+	}
+	httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
+		"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
+			"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
+	return true
+}
+
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that
 // the handler re-checks under planRespondLock. Unexported, so no request can set it.
 type planGuardKey struct{}
@@ -339,6 +423,11 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 	planID := status.PendingPlanID(sid)
 	if done, ok := planDecided.Load(name); ok && planID != "" && done == planID {
 		httpx.WriteErr(w, http.StatusConflict, "no_plan", "this plan presentation was already answered")
+		return
+	}
+	if chatPlanKeySent(name, planID) {
+		httpx.WriteErr(w, http.StatusConflict, "no_plan",
+			"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the session's terminal")
 		return
 	}
 	if g, ok := r.Context().Value(planGuardKey{}).(func() bool); ok && !g() {

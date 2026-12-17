@@ -418,6 +418,9 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			writeViewNavErr(w)
 			return
 		}
+		if refusePlanKeys(w, name, slices.Contains(keys, "Enter")) {
+			return
+		}
 		if err := sendNamedKeys(pane, keys); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
@@ -453,6 +456,10 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		}
 		if !allowViewNavKeys(name, seqKeys) {
 			writeViewNavErr(w)
+			return
+		}
+		// A literal text step can pick a row by its number.
+		if refusePlanKeys(w, name, slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" })) {
 			return
 		}
 		working := false

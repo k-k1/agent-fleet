@@ -195,6 +195,7 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		if restoresInterruptedPrompt(meta.Kind) {
 			before = reclaimCapture(pane)
 		}
+		noteConsolePlanKey(name)
 		if err := sendNamedKeysGap(pane, plan.keys, plan.gap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return

@@ -156,6 +156,25 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		if o := parseLivePlanMenu(frame); len(o) >= 2 && hasYesRow(o) {
 			opts = o
 			t.Logf("ExitPlanMode modal:\n%s", frame)
+			// A chat button types its key only when this reads the dialog (answerClaudePlan).
+			for _, width := range []string{"200", "80", "50"} {
+				if out, err := tmuxx.Cmd("resize-window", "-t", tn, "-x", width, "-y", "50").CombinedOutput(); err != nil {
+					t.Fatalf("resize to %s: %v: %s", width, err, out)
+				}
+				time.Sleep(time.Second)
+				if out, err := tmuxx.Cmd("display-message", "-p", "-t", tn, "#{pane_width}").Output(); err != nil || strings.TrimSpace(string(out)) != width {
+					t.Fatalf("pane width %q after resizing to %s (%v)", out, width, err)
+				}
+				frame := tmuxx.CapturePane(tn)
+				if up, approves := claude.PlanDialog(frame); !up || !approves {
+					t.Errorf("PlanDialog does not recognize the live dialog at width %s: the chat's plan "+
+						"buttons stop working once the permission prompt is recorded\npane:\n%s", width, frame)
+				} else {
+					t.Logf("width %s:\n%s", width, frame)
+				}
+			}
+			_ = tmuxx.Cmd("resize-window", "-t", tn, "-x", "200", "-y", "50").Run()
+			time.Sleep(time.Second)
 			break
 		}
 		time.Sleep(time.Second)
@@ -202,6 +221,10 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 				"means the approve button no longer approves\npane:\n%s",
 				2*planApproveWait, tmuxx.CapturePane(tn))
 		}
+	}
+
+	if frame := tmuxx.CapturePane(tn); planDialogUp(frame) {
+		t.Errorf("PlanDialog still reports the dialog after it closed\npane:\n%s", frame)
 	}
 
 	// --- B: classify the outcome text through production's read path ---------------
@@ -314,6 +337,11 @@ func planMenuUp(frame string) bool {
 		}
 	}
 	return false
+}
+
+func planDialogUp(frame string) bool {
+	up, _ := claude.PlanDialog(frame)
+	return up
 }
 
 func waitPlanMenuGone(tn string, d time.Duration) bool {

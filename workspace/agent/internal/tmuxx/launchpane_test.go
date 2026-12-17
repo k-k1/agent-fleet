@@ -1,6 +1,7 @@
 package tmuxx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,34 @@ func TestLaunchPanePIDAsksForPaneDead(t *testing.T) {
 		t.Setenv("AF_TMUX_SOCKET", "")
 		if got, ok := LaunchPanePID("s1"); got != c.want || ok != c.ok {
 			t.Fatalf("pane_dead=%s: LaunchPanePID = (%d, %v), want (%d, %v)", c.dead, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// The pane to type into is the launched one, whichever pane is active, and none while tmux itself
+// would take the keys or the launch pane cannot be told.
+func TestLaunchPaneID(t *testing.T) {
+	launch := `"claude; __af_ec=$?; ` + session.ExitRecorder("s1") + ` \"$__af_ec\""`
+	for name, c := range map[string]struct{ out, want string }{
+		"launched pane beside a split": {"%7 0 200 0 bash\n%3 0 100 0 " + launch + "\n", "%3"},
+		"copy mode":                    {"%3 1 100 0 " + launch + "\n", ""},
+		"dead":                         {"%3 0 100 1 " + launch + "\n", ""},
+		"two launch panes":             {"%3 0 100 0 " + launch + "\n%4 0 101 0 " + launch + "\n", ""},
+		"not launched here":            {"%7 0 200 0 bash\n", ""},
+		"unreadable":                   {"", ""},
+	} {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "out"), []byte(c.out), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\ncase \"$*\" in *'#{pane_id} #{pane_in_mode} #{pane_pid} #{pane_dead} #{pane_start_command}'*) cat " +
+			filepath.Join(bin, "out") + " ;; *) exit 1 ;; esac\n"
+		if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+":/usr/bin:/bin")
+		if got, ok := LaunchPaneID(context.Background(), "s1"); got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q, %v, want %q", name, got, ok, c.want)
 		}
 	}
 }

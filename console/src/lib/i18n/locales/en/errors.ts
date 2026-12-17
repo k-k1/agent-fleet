@@ -121,6 +121,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.busy_switch": "A turn is running. Wait for it to finish or stop it before switching.",
   "err.stop_in_progress": "A stop is still being delivered to this session. Send again in a moment.",
   "err.stopped_prompt_in_box": "The stopped message is still in the terminal's input box. Clear it there and send again.",
+  "err.plan_key_sent":
+    "A decision for this plan was already sent from the chat. If the plan is still waiting, answer it in the terminal.",
   "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
   "err.send_cancelled": "The request ended before the prompt was sent.",
