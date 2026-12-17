@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -67,6 +68,13 @@ func TestV2SettleReadsTheStoreWhenTheDaemonFails(t *testing.T) {
 			defer d.mu.Unlock()
 			delete(d.sessions, "ses_a")
 		},
+		"not found, and the directory holds another slot's new conversation": func(d *v2Daemon) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			delete(d.sessions, "ses_a")
+			d.addSession(t, "ses_new", "", "1791931900000", "")
+			d.messages["ses_new"] = []string{}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -93,25 +101,22 @@ func TestV2SettleDoesNotAddASubagentFromTheStore(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			d, m, parent, child := subagentConversation(t, settleChild)
 			storeSubagentConversation(t, parent, child, settleChild)
-			asked, p := 0, "/api/session/"+child+suffix
+			var asked atomic.Int32
+			p := "/api/session/" + child + suffix
 			failRequests(d, 500, func(r *http.Request) bool {
-				if r.URL.Path != p {
-					return false
-				}
-				asked++
-				return asked == 1
+				return r.URL.Path == p && asked.Add(1) == 1
 			})
 			turns, _ := readUsageV2(v2TargetFor(m), m)
 			want := recorded(turns)
-			asked = 0
+			asked.Store(0)
 			var logged bytes.Buffer
 			log.SetOutput(&logged)
 			defer log.SetOutput(os.Stderr)
 			if got, ok := settle(t, m); !ok || len(want) == 0 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ok = %v, %v, want the daemon's %v", ok, got, want)
 			}
-			if asked != 1 {
-				t.Fatalf("the failed request was made %d times", asked)
+			if n := asked.Load(); n != 1 {
+				t.Fatalf("the failed request was made %d times", n)
 			}
 			if !strings.Contains(logged.String(), "usage: settle v2slot:") {
 				t.Fatalf("not logged: %q", logged.String())

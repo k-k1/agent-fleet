@@ -588,8 +588,11 @@ func settleUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	c, err := t.conversation(m)
 	turns, ok := usageOfConv(c, err, m)
 	id := sids.Read(session.UUID(m.Dir, m.Name))
-	// An offline reading is the store's own, whole or failed.
-	none := !c.T.offline && (err != nil || c.Info == nil || c.Unread) && len(c.Msgs) == 0
+	// A record that is not found sends the daemon to the newest conversation in the directory, which
+	// may be another slot's, just opened: nothing of this one was served then either. An offline
+	// reading is the store's own, whole or failed.
+	other := id != "" && c.Info != nil && c.Info.ID != id
+	none := !c.T.offline && (err != nil || c.Info == nil || c.Unread || other) && len(c.Msgs) == 0
 	var serr error
 	if none && id != "" {
 		var st v2Conv
