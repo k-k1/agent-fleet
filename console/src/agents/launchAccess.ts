@@ -72,6 +72,15 @@ export interface RouteSel {
   connection?: string;
 }
 
+/** A saved default as the Agent reads it (sessionx defaultRouteOf): trimmed, and none at all
+ *  without a route. ui-prefs stores whatever was put there. */
+export function savedRouteOf(saved: RouteSel | undefined): RouteSel | undefined {
+  const route = typeof saved?.route === "string" ? saved.route.trim() : "";
+  if (!route) return undefined;
+  const connection = typeof saved?.connection === "string" ? saved.connection.trim() : "";
+  return connection ? { route, connection } : { route };
+}
+
 // The route a create with no selection runs on (AgentDescriptor.noSelectionRoute). A kind without
 // one resolves its route from its login (codex, the fixed-route kinds) or per model (opencode), so
 // the catalogue's own answer for it is the one to trust.
@@ -209,6 +218,13 @@ export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSe
   return !savedBindingGone(saved, held);
 }
 
+/** defaultRouteUsable for a default the Agent fills in (sessionx applyDefaultRoute): a custom-api
+ *  one is per connection and the Console saves no reference for it, so it is always refused. */
+export function filledDefaultUsable(k: LiveKindAccess | undefined, saved: RouteSel, held?: HeldBindings): boolean {
+  if (saved.route === "custom-api" && !saved.connection) return false;
+  return defaultRouteUsable(k, saved, held);
+}
+
 /**
  * routelessCreateOk: the policy would not refuse a create that names no route, so a caller with no
  * route picker (the image studio's attach, a message queue's run) may offer kind, beside its own
@@ -226,7 +242,7 @@ export function routelessCreateOk(
   const k = live?.get(kind);
   if (!live || !k) return false;
   if (!restricted) return true;
-  return saved ? defaultRouteUsable(k, saved, held) : routelessAllowed(kind, live, true);
+  return saved ? filledDefaultUsable(k, saved, held) : routelessAllowed(kind, live, true);
 }
 
 /**

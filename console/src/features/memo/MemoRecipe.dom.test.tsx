@@ -334,6 +334,33 @@ describe("a note with its own run recipe", () => {
     expect(misfit()).toBeNull();
   });
 
+  it("says the connection is gone, not to enter a model, when the last profile is unmarked", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock", "gone@us-east-1");
+    profilesAnswer = [];
+    liveKinds = [{ kind: "claude", routes: ["bedrock"], usableRoutes: [] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "claude", model: "opus" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(editRow().querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
+    expect(misfit()).toBeNull();
+  });
+
+  it("flags a typed Bedrock id the Agent would refuse though it carries the prefix", async () => {
+    restricted = true;
+    const was = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...was, opencode: { ...was.opencode, route: { route: "bedrock", connection: "p1@us-east-1" } } } });
+    profilesAnswer = [{ id: "p1", modelRoute: true }];
+    liveKinds = [{ kind: "opencode", routes: ["bedrock"], usableRoutes: ["bedrock"] }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending", agentKind: "opencode", model: "amazon-bedrock/-typo" })];
+    await renderSection();
+    await openEditor("own job");
+    expect(misfit()).toBe(t("memo.q_model_saved_default", { agent: "opencode" }));
+    await typeInto(recipeInputs()[0], "amazon-bedrock/anthropic.claude-v1:0#high");
+    expect(misfit()).toBeNull();
+    setSettings({ agentLaunchDefaults: was });
+  });
+
   it("flags an empty model when the note names another agent, which takes none of the category's", async () => {
     restricted = true;
     saveDefaultRoute("bedrock-deployment");

@@ -4,7 +4,7 @@
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, savedBindingGone, savedRouteOf, usedUpRunKinds } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -74,7 +74,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   // The kinds the credential policy allows and a run would start, with its route or with none; the
   // one the memo already names stays on offer, so opening an edit never rewrites it.
   const settings = useSettings();
-  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const savedRoute = (k: string) => savedRouteOf(settings.agentLaunchDefaults[k]?.route);
   const restricted = !!catalog.restricted;
   const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
   const held = useHeldBindings(restricted ? scheduledKinds.map((k) => savedRoute(k)?.route) : [], identity);
@@ -89,12 +89,13 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   const agent = value.agentKind || categoryAgent;
   const ownModel = value.model.trim();
   const otherAgent = !!categoryAgent && !!value.agentKind && value.agentKind !== categoryAgent;
-  // A run naming a route does not use the saved default, and a default that is gone takes no
-  // model at all (its own hint says so).
-  const modelRule =
-    dropped || !(ownModel || otherAgent) || routeFor(agent) || (staleDefaults as string[]).includes(agent)
-      ? null
-      : savedModelRule(agent, catalog.kinds?.get(agent), savedRoute(agent), restricted);
+  // A run naming a route does not use the saved default.
+  const judged = !dropped && !!(ownModel || otherAgent) && !routeFor(agent);
+  // A default whose connection is gone takes no model at all. Said even when that left the agent
+  // with no usable route, and so off the list the hints are otherwise drawn from.
+  const gone = judged && restricted && savedBindingGone(savedRoute(agent), held);
+  const hinted: string[] = gone && !(staleDefaults as string[]).includes(agent) ? [...staleDefaults, agent] : staleDefaults;
+  const modelRule = judged && !gone ? savedModelRule(agent, catalog.kinds?.get(agent), savedRoute(agent), restricted) : null;
   const modelMisfit = !savedModelFits(modelRule, ownModel);
   // Nothing to say of an agent whose setting is being dropped anyway.
   const goneUsedUp = dropped
@@ -137,7 +138,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
       </div>
       {modelMisfit && <div className="ui-field-hint ui-field-hint--warn memo-recipe-model-misfit">{tr("memo.q_model_saved_default", { agent })}</div>}
       <UsedUpKindHints usedUp={goneUsedUp} />
-      <SavedDefaultHints kinds={staleDefaults} />
+      <SavedDefaultHints kinds={hinted} />
       <div className="memo-edit-hint">{tr(dropped ? "memo.recipe_dropped" : "memo.recipe_hint")}</div>
     </fieldset>
   );

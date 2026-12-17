@@ -20,6 +20,7 @@ const { MoveLimitBanner } = await import("./MoveLimitBanner.tsx");
 const { useSessionUI } = await import("../../sessions/ui.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { setCachedConns, clearCachedConns } = await import("../../repos/connsCache.ts");
+const { getSettings, setSettings } = await import("../../../lib/settings.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 type Session = import("../../../types/session.ts").Session;
 type MovePreview = import("../../sessions/move.ts").MovePreview;
@@ -69,6 +70,23 @@ afterEach(() => {
 });
 
 describe("MoveLimitBanner", () => {
+  it("goes when the only target's saved default can no longer take a move", async () => {
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "opencode", routes: ["bedrock"], fixedRoutes: ["opencode-zen"], usableRoutes: ["opencode-zen", "bedrock"] }],
+      access: { policyConfirmed: true, restricted: true },
+    };
+    routes["GET api/ssm/profiles"] = [{ id: "p1", modelRoute: true }];
+    await render(src());
+    expect(banner()).not.toBeNull();
+    const was = getSettings().agentLaunchDefaults;
+    await act(async () =>
+      setSettings({ agentLaunchDefaults: { ...was, opencode: { ...was.opencode, route: { route: "bedrock", connection: "p1@us-east-1" } } } }),
+    );
+    for (let i = 0; i < 6; i++) await act(async () => await Promise.resolve());
+    expect(banner()).toBeNull();
+    setSettings({ agentLaunchDefaults: was });
+  });
+
   it.each(["limited", "spend_limit"])("is shown for %s and opens the dialog from the limit", async (state) => {
     await render(src({ state }), state);
     expect(banner()).not.toBeNull();

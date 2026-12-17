@@ -23,7 +23,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { scheduledKinds } from "../../agents/registry.ts";
-import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
+import { kindOfferedForRuns, runCreateOk, usedUpRunKinds, savedRouteOf } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { savedModelFits, savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
@@ -139,7 +139,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   // A queue's runs name no route unless its settings already carry one for its own agent, so a
   // kind the policy would refuse such a create of is not offered.
   const settings = useSettings();
-  const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
+  const savedRoute = (k: string) => savedRouteOf(settings.agentLaunchDefaults[k]?.route);
   const namedRoute = (k: string) => (queue?.route && k === (queue.agentKind || "claude") ? queue.route : undefined);
   const restricted = !!catalog.restricted;
   const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);

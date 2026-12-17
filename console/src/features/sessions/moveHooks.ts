@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api } from "../../core/api/client.ts";
 import { agentOf } from "../../agents/registry.ts";
-import { defaultRouteUsable, kindLaunchable, routelessAllowed, routelessOk, savedBindingGone } from "../../agents/launchAccess.ts";
+import { filledDefaultUsable, kindLaunchable, routelessAllowed, routelessOk, savedBindingGone, savedRouteOf } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
@@ -64,15 +64,15 @@ export function useMoveGate(): {
   // member's saved default: the move needs both to pass.
   const settings = useSettings();
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
-  const held = useHeldBindings(restricted ? Object.values(settings.agentLaunchDefaults).map((d) => d.route?.route) : [], identity);
+  const held = useHeldBindings(restricted ? Object.values(settings.agentLaunchDefaults).map((d) => savedRouteOf(d.route)?.route) : [], identity);
   const judgeSaved = useCallback(
     (k: SessionKind): { refused: boolean; why: SavedDefaultRefusal | null } => {
       const ok = { refused: false, why: null };
-      const saved = settings.agentLaunchDefaults[k]?.route;
+      const saved = savedRouteOf(settings.agentLaunchDefaults[k]?.route);
       const row = kinds?.get(k);
       if (!restricted || !saved || !row) return ok;
       // A default the policy or a missing credential turns down is left unnamed (D10a).
-      if (!defaultRouteUsable(row, saved, held)) return { refused: true, why: savedBindingGone(saved, held) ? "connection" : null };
+      if (!filledDefaultUsable(row, saved, held)) return { refused: true, why: savedBindingGone(saved, held) ? "connection" : null };
       // A Bedrock default takes only its own models, which the move's judgement refuses when no
       // route is named: no model passes both.
       return savedModelRule(k, row, saved, true) ? { refused: true, why: "bedrock" } : ok;

@@ -450,6 +450,41 @@ describe("MoveSessionModal: a saved default route", () => {
     expect(item("opencode")).toContain(t("move.reason.saved_default_connection"));
   });
 
+  it("reads a saved value as the Agent does: no route is no default, and padding is trimmed", async () => {
+    setup();
+    for (const route of [{}, { route: " openai-subscription " }]) {
+      saveDefaultRoute("codex", route as never);
+      await render();
+      expect(kindButtons(), JSON.stringify(route)).toEqual(["codex", "opencode"]);
+      act(() => root?.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  it("leaves out a custom-api default, which the Agent refuses for want of a connection", async () => {
+    setup();
+    routes["GET api/agents/kinds"] = {
+      kinds: [{ kind: "codex" }, { kind: "opencode", fixedRoutes: ["custom-api"], usableRoutes: ["custom-api"] }],
+      access: { policyConfirmed: true, restricted: true },
+    };
+    saveDefaultRoute("opencode", { route: "custom-api" });
+    await render();
+    expect(kindButtons()).toEqual(["codex"]);
+  });
+
+  it("keeps a picked target whose default turns unusable, and will not move to it", async () => {
+    setup();
+    await render();
+    await click(document.querySelector('.ui-seg.big [data-kind="opencode"]'));
+    await act(async () => saveDefaultRoute("opencode", { route: "bedrock", connection: "p1@us-east-1" }));
+    await flush();
+    expect(text()).toContain(t("move.pick_gone", { kind: "OpenCode" }));
+    expect(confirmBtn()!.disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLFormElement>("#move-form")!.requestSubmit());
+    await flush();
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
   it("leaves out without a reason a default the policy or the credential turns down", async () => {
     setup();
     saveDefaultRoute("codex", { route: "openai-api" });
