@@ -531,7 +531,21 @@ export const SchedulesSection = memo(function SchedulesSection() {
         if (tk.land("status")) setLoadErr(t("sched.load_failed"));
         setFirstReadDone(true);
       });
-  useGuardedPoll((tk) => void load(tk), POLL_MS, [tenant, reloadTick]);
+  const guard = useGuardedPoll((tk) => void load(tk), POLL_MS, [tenant, reloadTick]);
+  // Drop every list read already begun and read again. The claim is what stops an answer that
+  // lands before the tick is committed (only the commit resets the guard). The new read is what
+  // makes dropping safe: one of the dropped reads may be the one a 409 started, and its row stays
+  // held until a list lands.
+  const rereadList = () => {
+    guard.claim("list");
+    setReloadTick((n) => n + 1);
+  };
+  // After a row action was applied on screen: a list read begun before it may still carry the old
+  // row. `tenant` is the one the action was sent under; after a switch the reads in flight are the
+  // new tenant's and are left alone.
+  const rereadAfterAction = () => {
+    if (useTenantStore.getState().tenant === tenant) rereadList();
+  };
 
   const sorted = useMemo(() => sortSchedules(items), [items]);
   const scoped = useMemo(() => (wset ? sorted.filter((s) => scheduleInSet(wset, s, wctx)) : sorted), [sorted, wset, wctx]);
@@ -696,6 +710,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
       const s = dto as ScheduleDTO;
       setItems((cur) => cur.map((x) => (x.id === s.id ? s : x)));
       serRef.current = ""; // force the next poll to re-apply (order may have changed)
+      rereadAfterAction();
       return true;
     }
     return false;
@@ -721,7 +736,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // The CP refused a write made from the copy on screen: hold the row and read the list again.
   const markStale = (id: string) => {
     setStaleIds((cur) => new Set(cur).add(id));
-    setReloadTick((n) => n + 1);
+    rereadList();
   };
 
   const retargetTo = useRetarget();
@@ -774,6 +789,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
         return;
       }
       setItems((cur) => cur.filter((x) => x.id !== s.id));
+      serRef.current = ""; // the next list is applied even if it equals the last one
+      rereadAfterAction();
       if (openRuns === s.id) setOpenRuns(null);
       toast(t("sched.deleted"), { kind: "success" });
     } catch {
