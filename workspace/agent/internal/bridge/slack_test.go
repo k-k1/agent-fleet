@@ -230,6 +230,26 @@ func TestSlackPermissionNotificationUsesTerminal(t *testing.T) {
 	}
 }
 
+func TestSlackPlanButtonsCarryTheToken(t *testing.T) {
+	sp := &slackProvider{creds: secrets.SlackCreds{Lang: "en"}}
+	msgs := sp.buttonMessages(Message{Kind: "plan-approval", SessionName: "s7", PlanToken: "tok7"})
+	if len(msgs) != 1 {
+		t.Fatalf("messages=%+v", msgs)
+	}
+	b, err := json.Marshal(msgs[0].blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{`"action_id":"af|pl|approve|s7|tok7"`, `"action_id":"af|pl|reject|s7|tok7"`} {
+		if !strings.Contains(string(b), id) {
+			t.Errorf("missing %s in %s", id, b)
+		}
+	}
+	if got := sp.buttonMessages(Message{Kind: "plan-approval", SessionName: "s7"}); got != nil {
+		t.Errorf("a plan without a token got buttons: %v", got)
+	}
+}
+
 // TestSlackMirrorInputGated: mirror echoes into an existing thread when on, nothing when opted
 // out.
 func TestSlackMirrorInput(t *testing.T) {

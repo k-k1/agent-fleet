@@ -43,6 +43,9 @@ type Event struct {
 	// For an event whose chat delivery is decided elsewhere (a scheduled run that named its own
 	// targets, #1560). Not persisted: it only steers Put.
 	NoBridge bool `json:"-"`
+	// PlanToken names the plan presentation of a "plan-approval" event for the chat bridge's
+	// buttons (bridge.Message.PlanToken). Not persisted: only the bridge uses it.
+	PlanToken string `json:"-"`
 }
 
 func dir() string { return filepath.Join(paths.AgentStateDir(), "notification-outbox") }
@@ -95,7 +98,7 @@ func Put(e Event) error {
 	}
 	bridge.Enqueue(bridge.Message{Kind: e.Kind, SessionName: e.SessionName,
 		SessionKind: e.SessionKind, DisplayName: e.DisplayName, CreatedAt: e.CreatedAt,
-		Body: body, Questions: questions})
+		Body: body, Questions: questions, PlanToken: e.PlanToken})
 	return nil
 }
 
