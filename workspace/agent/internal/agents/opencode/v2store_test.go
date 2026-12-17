@@ -694,3 +694,45 @@ func TestV2SubagentGonePartWayIsNotAccounted(t *testing.T) {
 		t.Error("a half-read subagent was accounted")
 	}
 }
+
+// The store says nothing about what runs: for accounting, a subagent's unfinished newest answer is
+// taken to be running still. Every turn names its conversation and when it was made.
+func TestV2StoreUnfinishedSubagentAnswerIsOpen(t *testing.T) {
+	const prompt = `{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`
+	const answer = `{"id":"msg_c2","type":"assistant","agent":"general","model":{"id":"m","providerID":"p"},"time":{"created":1791931541600%s},"content":[{"type":"text","text":"partial"}],"cost":2,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}`
+	for name, tc := range map[string]struct {
+		completed string
+		open      bool
+	}{
+		"unfinished": {"", true},
+		"finished":   {`,"completed":1791931541700`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			msgs := []string{prompt, fmt.Sprintf(answer, tc.completed)}
+			_, m, parent, child := subagentConversation(t, msgs)
+			storeSubagentConversation(t, parent, child, msgs)
+			useTarget(t, deadDaemon(t))
+			src, _ := (agentImpl{}).UsageSource(m)
+			turns, ok := src.Turns()
+			if !ok {
+				t.Fatal("the store's conversation was not accounted")
+			}
+			found := false
+			for _, tn := range turns {
+				if tn.Conv != "ses_a" || tn.At <= 0 {
+					t.Fatalf("turn without its conversation or instant: %+v", tn)
+				}
+				if tn.AnchorID == "msg_c2" {
+					found = true
+					if tn.Open != tc.open || tn.At != 1791931541600 {
+						t.Fatalf("answer open = %v at %d, want %v", tn.Open, tn.At, tc.open)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("the subagent's answer is missing")
+			}
+		})
+	}
+}

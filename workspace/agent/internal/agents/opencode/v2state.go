@@ -663,7 +663,9 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		kid := v2SessionTurnsBound(k.Msgs, cwd, k.Born, true, usage, win, bind)
 		// Everything a running child can still add, growth of this turn included, sorts at or
 		// after its newest turn, whatever that turn's role is.
-		if k.Running && len(kid) > 0 {
+		// The store says nothing about what runs, so for accounting an unfinished newest message
+		// may still be running: the daemon could be back with more of it.
+		if (k.Running || usage && c.T.offline && v2Unfinished(k.Msgs)) && len(kid) > 0 {
 			kid[len(kid)-1].turn.Open = true
 		}
 		all = append(all, kid...)
@@ -671,10 +673,19 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	sort.SliceStable(all, func(i, j int) bool { return all[i].created < all[j].created })
 	out := make([]transcript.Turn, len(all))
 	for i, s := range all {
-		s.turn.Idx = i
+		s.turn.Idx, s.turn.Conv, s.turn.At = i, c.Info.ID, s.created
 		out[i] = s.turn
 	}
 	return out
+}
+
+// v2Unfinished reports that the conversation's newest message is an answer with no end yet.
+func v2Unfinished(msgs []v2Msg) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	last := msgs[len(msgs)-1]
+	return last.Type == "assistant" && last.Time.Completed == 0 && last.Error == nil
 }
 
 // v2Children lists the subagent sessions the conversation's subagent tool calls started.

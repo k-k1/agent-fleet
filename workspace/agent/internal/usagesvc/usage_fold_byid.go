@@ -44,21 +44,20 @@ func withCallIDs(turns []transcript.Turn) []transcript.Turn {
 	return out
 }
 
-// conversationID names the conversation a reading is of: its own first prompt, which a read that
-// lost its later pages still has. "" when it has none.
+// conversationID is the conversation a reading is of, "" when it says none.
 func conversationID(turns []transcript.Turn) string {
 	for _, t := range turns {
-		if t.Role == "user" && !t.Sidechain && !t.Compact && t.AnchorID != "" {
-			return usageRefKey(t.AnchorID)
+		if t.Conv != "" {
+			return t.Conv
 		}
 	}
 	return ""
 }
 
-// bareCall ends an entry of usageFoldMark.Calls whose call was recorded without input figures.
+// bareCall ends an entry of usageFoldMark.Calls whose row was recorded without input figures.
 const bareCall = "~"
 
-// recordedCalls is mark's calls by id hash; true when input figures were recorded with the call.
+// recordedCalls is mark's calls by id hash; true when input figures were recorded with its row.
 func recordedCalls(mark usageFoldMark) map[string]bool {
 	held := make(map[string]bool, len(mark.Calls))
 	for _, k := range mark.Calls {
@@ -67,8 +66,6 @@ func recordedCalls(mark usageFoldMark) map[string]bool {
 	}
 	return held
 }
-
-func hasInput(t transcript.Turn) bool { return t.InTok+t.CacheRead+t.CacheCreate > 0 }
 
 // foldsByID reports that a watermark can be kept by call id: it already is, or nothing has been
 // recorded under it. One written by position stays by position: it does not name its conversation
@@ -94,33 +91,34 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 	held := recordedCalls(was)
 	mark.Calls, mark.OrphanKeys = slices.Clip(was.Calls), slices.Clip(was.OrphanKeys)
 	noted := map[string]bool{}
-	note := func(t transcript.Turn) {
+	note := func(t transcript.Turn, carried bool) {
 		h := usageRefKey(t.AnchorID)
 		if _, ok := held[h]; ok || noted[h] {
 			return
 		}
 		noted[h] = true
-		if !hasInput(t) {
+		if !carried {
 			h += bareCall
 		}
 		mark.Calls = append(mark.Calls, h)
+		mark.LastAt = max(mark.LastAt, t.At)
 	}
 	// Another conversation in the same session (a new or resumed one): what is older than the
-	// newest recorded turn when it is first met is its history, not this session's spend. The first
+	// newest recorded call when it is first met is its history, not this session's spend. The first
 	// one met has nothing recorded before it, so it gets no floor and keeps none.
 	conv := conversationID(turns)
 	floor, known := was.Floors[conv]
 	if !known {
-		floor = was.LastTS
+		floor = was.LastAt
 		mark.Floors = maps.Clone(was.Floors)
 		if mark.Floors == nil {
-			mark.Floors = map[string]string{}
+			mark.Floors = map[string]int64{}
 		}
 		mark.Floors[conv] = floor
 	}
-	// A running call can still grow. Its whole row waits, so that the row is written with its
-	// final figures. By id, not position: one message can give two turns (a failed compaction's
-	// error and its cost).
+	// A running call can still grow, so its output and cost wait for a later pass; what is
+	// finished beside it is recorded now, while it can still be read. By id, not position: one
+	// message can give two turns (a failed compaction's error and its cost).
 	running := map[string]bool{}
 	for _, t := range turns {
 		if t.Open && !includeTrailing && isUsageCall(t) {
@@ -134,10 +132,7 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 		if !r.Orphan {
 			sequence++
 		}
-		if slices.ContainsFunc(r.at, func(i int) bool { return running[turns[i].AnchorID] }) {
-			continue
-		}
-		var fresh []transcript.Turn
+		var fresh, done []transcript.Turn
 		joined, inputRecorded := false, false
 		for _, i := range r.at {
 			t := turns[i]
@@ -145,27 +140,35 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 			case ok:
 				joined = true
 				inputRecorded = inputRecorded || carried
-			// Strictly older: a timestamp has whole seconds, and the newest turn's second can
-			// hold a call of the new conversation.
-			case floor != "" && usageTSAfter(floor, t.TS):
-			default:
+			case t.At < floor:
+			case running[t.AnchorID]:
+				// Its input is the turn's figure so far; only that goes into the row.
+				t.OutTok, t.CostUSD = 0, 0
 				fresh = append(fresh, t)
-				note(t)
+			default:
+				fresh, done = append(fresh, t), append(done, t)
 			}
 		}
-		if len(fresh) == 0 {
+		if len(done) == 0 {
 			continue
 		}
-		if len(fresh) < len(r.at) {
+		carried := inputRecorded
+		if len(done) < len(r.at) {
 			part := foldTurnRows(fresh, true) // one side's calls only: a single row
 			if len(part) == 0 {
 				continue
 			}
 			part[0].Trigger = r.Trigger
+			carried = carried || part[0].hasInput()
 			if joined {
 				part[0].lateJoin(inputRecorded)
 			}
 			r = part[0]
+		} else {
+			carried = carried || r.hasInput()
+		}
+		for _, t := range done {
+			note(t, carried)
 		}
 		if r.Orphan {
 			mark.OrphanKeys = append(mark.OrphanKeys, r.OrphanKey)
@@ -199,9 +202,13 @@ func foldByIDUsage(m session.Meta, st *usageFoldState, mark usageFoldMark, turns
 	return replayed + len(out), nil
 }
 
+func (r usageTurnRow) hasInput() bool {
+	return r.Tokens.In+r.Tokens.CacheRead+r.Tokens.CacheCreate > 0
+}
+
 // lateJoin marks a row that adds to a turn already recorded, so that the turn is not counted
 // again. The turn's input and cache figures replace rather than add, so they are left out when a
-// recorded call already carried them.
+// recorded row of it already carried them.
 func (r *usageTurnRow) lateJoin(inputRecorded bool) {
 	r.tokensOnly, r.ctx = true, r.Tokens.In+r.Tokens.CacheRead+r.Tokens.CacheCreate
 	if !inputRecorded {

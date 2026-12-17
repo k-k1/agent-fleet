@@ -79,11 +79,13 @@ type usageFoldMark struct {
 	// Calls, Floors and Pending are kept for a watermark folded by call id (foldsByID, a kind that
 	// is agents.InterleavedSubagentRecorder). Calls holds the hash of every recorded call's id,
 	// bareCall appended when no input figures went with it; Groups is then only the Idx
-	// high-water mark. Floors holds, per conversation folded, the newest recorded turn when it was
-	// first met. Pending is the batch being written, as usageAgentMark.Pending.
-	Calls   []string          `json:"calls,omitempty"`
-	Floors  map[string]string `json:"floors,omitempty"`
-	Pending []usagex.Record   `json:"pending,omitempty"`
+	// high-water mark. LastAt is when the newest recorded call was created (unix ms), and Floors
+	// holds, per conversation folded, LastAt as it was when that one was first met. Pending is the
+	// batch being written, as usageAgentMark.Pending.
+	Calls   []string         `json:"calls,omitempty"`
+	LastAt  int64            `json:"lastAt,omitempty"`
+	Floors  map[string]int64 `json:"floors,omitempty"`
+	Pending []usagex.Record  `json:"pending,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded

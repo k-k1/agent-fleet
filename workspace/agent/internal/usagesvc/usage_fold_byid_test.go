@@ -1,8 +1,8 @@
 package usagesvc
 
 import (
-	"fmt"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -15,14 +15,12 @@ func byIDMeta(name string) session.Meta {
 
 func byIDCall(id string, cost float64, side bool, sec int) transcript.Turn {
 	tn := asstCost("big-pickle", 100, 10, 0, cost)
-	tn.AnchorID, tn.TS, tn.Sidechain = id, fmt.Sprintf("2026-10-04T00:00:%02dZ", sec), side
-	return tn
+	tn.AnchorID, tn.Sidechain = id, side
+	return atMS(tn, int64(sec)*1000)
 }
 
-// byIDPrompt is a prompt with an id, which names the conversation when it is the first.
-func byIDPrompt(id string) transcript.Turn {
-	return transcript.Turn{Role: "user", Text: "u", AnchorID: id}
-}
+// byIDEpoch is 2026-10-04T00:00:00Z in unix ms.
+const byIDEpoch = 1791072000000
 
 var (
 	byIDUser = transcript.Turn{Role: "user", Text: "u"}
@@ -186,39 +184,6 @@ func TestFoldByIDFirstPassRecordsNothing(t *testing.T) {
 	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, open, byIDUser}, 8)
 }
 
-// Switching away and back: the first conversation keeps its own floor.
-func TestFoldByIDBackToAnEarlierConversation(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc31")
-	a := byIDCall("msg_a", 1, false, 9)
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), a, byIDUser}, 1)
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_b", 4, false, 10), byIDUser}, 5)
-	x := costOnlyID("msg_x", 8, false, "2026-10-04T00:00:03Z")
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), x, byIDUser, a, byIDUser}, 13)
-}
-
-// A running call holds its whole row, so the row is written once with its final input.
-func TestFoldByIDRunningCallHoldsItsRow(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc32")
-	x := costOnlyID("msg_x", 1, true, "2026-10-04T00:00:01Z")
-	s := byIDCall("msg_s", 2, true, 2)
-	s.Open = true
-	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, false)
-	if got := len(usagex.ReadRows()); got != 0 {
-		t.Fatalf("rows while running = %d, want 0", got)
-	}
-	s.Open = false
-	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, 3)
-	in := 0
-	for _, r := range usagex.ReadRows() {
-		in += r.In
-	}
-	if in != 100 {
-		t.Fatalf("input = %d, want 100", in)
-	}
-}
-
 // A call that joins a turn of which only a cost was recorded brings the turn's input with it, and
 // no second call.
 func TestFoldByIDCallJoinsARecordedCost(t *testing.T) {
@@ -252,15 +217,6 @@ func wantCallsAndInput(t *testing.T, calls, in int) {
 	if gotCalls != calls || gotIn != in {
 		t.Fatalf("calls %d input %d, want %d and %d (rows %+v)", gotCalls, gotIn, calls, in, usagex.ReadRows())
 	}
-}
-
-// A conversation switched to within the second of the newest recorded turn keeps its usage.
-func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc38")
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), byIDCall("msg_a", 1, false, 9), byIDUser}, 1)
-	x := costOnlyID("msg_x", 4, false, "2026-10-04T00:00:09Z")
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u2"), x, byIDUser}, 5)
 }
 
 // A watermark written by position, with numbered turns or keyed rows only, stays by position: a
@@ -303,6 +259,102 @@ func TestFoldByIDInputAfterAKeyedRow(t *testing.T) {
 	wantCallsAndInput(t, 1, 100)
 }
 
+// inConv marks turns as read in the conversation conv.
+func inConv(conv string, turns ...transcript.Turn) []transcript.Turn {
+	for i := range turns {
+		turns[i].Conv = conv
+	}
+	return turns
+}
+
+// atMS sets when a turn was created, in milliseconds after the hour.
+func atMS(t transcript.Turn, ms int64) transcript.Turn {
+	t.At = byIDEpoch + ms
+	t.TS = time.UnixMilli(t.At).UTC().Format(time.RFC3339)
+	return t
+}
+
+// A call that is missing from one reading and back in the next is neither counted again nor lost.
+func TestFoldByIDCallMissingForAWhile(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc15")
+	a, sub, c := byIDCall("msg_a", 1, false, 1), byIDCall("msg_sub", 8, true, 3), byIDCall("msg_c", 4, false, 9)
+	wantLedger(t, m, inConv("ses_1", byIDUser, a, byIDUser, c, byIDUser), 5)
+	// Neither recorded call is in the reading, and the subagent call is older than both.
+	wantLedger(t, m, inConv("ses_1", byIDUser, byIDTask, sub, byIDUser), 13)
+	wantLedger(t, m, inConv("ses_1", byIDUser, a, byIDTask, sub, byIDUser, c, byIDUser), 13)
+}
+
+// Another conversation in the same session (a new one, a resumed one): what is newer than the
+// newest recorded call is taken, its older calls are not, however late they turn up.
+func TestFoldByIDAnotherConversation(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc16")
+	wantLedger(t, m, inConv("ses_1", byIDUser, byIDCall("msg_a", 1, false, 5), byIDUser), 1)
+	old := []transcript.Turn{byIDUser, byIDCall("msg_old", 2, false, 2), byIDUser}
+	wantLedger(t, m, inConv("ses_2", old...), 1)
+	old = append(old, byIDTask, byIDCall("msg_oldsub", 4, true, 3), byIDUser)
+	wantLedger(t, m, inConv("ses_2", old...), 1)
+	wantLedger(t, m, inConv("ses_2", append(old, byIDCall("msg_new", 8, false, 9), byIDUser)...), 9)
+}
+
+// Switching away and back: the first conversation keeps having no floor, whatever its prompts
+// show by then.
+func TestFoldByIDBackToAnEarlierConversation(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc31")
+	a := byIDCall("msg_a", 1, false, 9)
+	wantLedger(t, m, inConv("ses_1", byIDUser, a, byIDUser), 1)
+	wantLedger(t, m, inConv("ses_2", byIDUser, byIDCall("msg_b", 4, false, 10), byIDUser), 5)
+	x := atMS(costOnlyID("msg_x", 8, false, ""), 3000)
+	prompt := transcript.Turn{Role: "user", Text: "typed later", AnchorID: "msg_u"}
+	wantLedger(t, m, inConv("ses_1", prompt, x, byIDUser, a, byIDUser), 13)
+}
+
+// The floor is kept in milliseconds: in the second of the newest recorded call, what came after
+// it is counted and what came before is not.
+func TestFoldByIDAnotherConversationInTheSameSecond(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc38")
+	a := atMS(byIDCall("msg_a", 1, false, 9), 9500)
+	wantLedger(t, m, inConv("ses_1", byIDUser, a, byIDUser), 1)
+	before := atMS(costOnlyID("msg_before", 2, false, ""), 9100)
+	wantLedger(t, m, inConv("ses_2", byIDUser, before, byIDUser), 1)
+	after := atMS(costOnlyID("msg_after", 4, false, ""), 9900)
+	wantLedger(t, m, inConv("ses_2", byIDUser, before, byIDUser, after, byIDUser), 5)
+	same := atMS(costOnlyID("msg_same", 8, false, ""), 9500) // only strictly older is history
+	wantLedger(t, m, inConv("ses_2", byIDUser, before, byIDUser, same, byIDUser, after, byIDUser), 13)
+}
+
+// A running call's output and cost wait; what is finished in its row is recorded at once, with the
+// turn's input so far, and the call adds no second input or call when it is done.
+func TestFoldByIDRunningCallWaits(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc32")
+	x := costOnlyID("msg_x", 1, true, "2026-10-04T00:00:01Z")
+	s := byIDCall("msg_s", 2, true, 2)
+	s.Open = true
+	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, false)
+	if got := ledgerCost(); got != 1 {
+		t.Fatalf("ledger = $%v, want $1 (rows %+v)", got, usagex.ReadRows())
+	}
+	wantCallsAndInput(t, 1, 100)
+	s.Open = false
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, s, x, byIDUser}, 3)
+	wantCallsAndInput(t, 1, 100)
+}
+
+// A finished subagent call beside a running one is kept although it is gone from the next reading.
+func TestFoldByIDFinishedCallGoneBeforeItsSibling(t *testing.T) {
+	UseTempUsageDir(t)
+	m := byIDMeta("oc41")
+	a, b := byIDCall("msg_a", 4, true, 1), byIDCall("msg_b", 0, true, 2)
+	b.Open = true
+	foldOnce(t, m, []transcript.Turn{byIDUser, byIDTask, byIDTask, a, b, byIDUser}, false)
+	b.Open, b.CostUSD = false, 2
+	wantLedger(t, m, []transcript.Turn{byIDUser, byIDTask, b, byIDUser}, 6)
+}
+
 // A rollback reads Groups as the count of the one sequence, so it must not be lower than that.
 func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	UseTempUsageDir(t)
@@ -316,19 +368,6 @@ func TestFoldByIDKeepsGroupsForRollback(t *testing.T) {
 	}
 }
 
-// Another conversation in the same session (a new one, a resumed one): what is newer than the
-// newest recorded turn is taken, its older calls are not, however late they turn up.
-func TestFoldByIDAnotherConversation(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc16")
-	wantLedger(t, m, []transcript.Turn{byIDPrompt("msg_u1"), byIDCall("msg_a", 1, false, 5), byIDUser}, 1)
-	old := []transcript.Turn{byIDPrompt("msg_u2"), byIDCall("msg_old", 2, false, 2), byIDUser}
-	wantLedger(t, m, old, 1)
-	old = append(old, byIDTask, byIDCall("msg_oldsub", 4, true, 3), byIDUser)
-	wantLedger(t, m, old, 1)
-	wantLedger(t, m, append(old, byIDCall("msg_new", 8, false, 9), byIDUser), 9)
-}
-
 // A subagent's trailing call is left like any trailing turn and settles with the session.
 func TestFoldByIDTrailingCallSettles(t *testing.T) {
 	UseTempUsageDir(t)
@@ -339,19 +378,6 @@ func TestFoldByIDTrailingCallSettles(t *testing.T) {
 	if got := ledgerCost(); got != 3 {
 		t.Fatalf("settled ledger = $%v, want $3 (rows %+v)", got, usagex.ReadRows())
 	}
-}
-
-// A read that lacks the newest recorded call for a while (a revert, a page that failed) holds no
-// call it has not seen recorded.
-func TestFoldByIDCallMissingForAWhile(t *testing.T) {
-	UseTempUsageDir(t)
-	m := byIDMeta("oc19")
-	a, c, sub := byIDCall("msg_a", 1, false, 1), byIDCall("msg_c", 4, false, 9), byIDCall("msg_sub", 8, true, 3)
-	first := byIDPrompt("msg_u1")
-	wantLedger(t, m, []transcript.Turn{first, a, byIDUser, c, byIDUser}, 5)
-	// Neither recorded call is in the reading, and the subagent call is older than both.
-	wantLedger(t, m, []transcript.Turn{first, byIDTask, sub, byIDUser}, 13)
-	wantLedger(t, m, []transcript.Turn{first, a, byIDTask, sub, byIDUser, c, byIDUser}, 13)
 }
 
 // A billed call that showed nothing and turns up late is counted, whether it stands alone or falls
