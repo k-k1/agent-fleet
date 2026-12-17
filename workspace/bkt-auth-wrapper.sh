@@ -70,14 +70,17 @@ if [ -t 2 ]; then inject; exec "$real" "$@"; fi
 # connection lacks the scope, so one line after bkt's own error says what to add and who adds it.
 # Only stderr passes through the filter; stdout stays bkt's, so --json output is untouched.
 sub=""
+verb=""
 skip=""
 for a in "$@"; do
   if [ -n "$skip" ]; then skip=""; continue; fi
   case "$a" in
     # bkt's global flags that take a separate value; the value is not the subcommand.
     -c | --context | --format | --jq | --template) skip=1 ;;
-    -*) ;;
-    *) sub="$a"; break ;;
+    --json | --yaml | -h | --help | -*=* | -c?*) ;;
+    # After the subcommand, as cobra does: any other flag takes the next word as its value.
+    -*) [ -z "$sub" ] || skip=1 ;;
+    *) if [ -z "$sub" ]; then sub="$a"; else verb="$a"; break; fi ;;
   esac
 done
 case "$method:$sub" in
@@ -101,22 +104,22 @@ fi
 # none, nor do an extension, which prints errors of its own, and `auth`, `context` and `project`,
 # which take another host. The wording is watch.StatusHint("bitbucket"); a Go test compares the two.
 outage=""
-case "$sub" in
-  branch | commit | issue | pipeline | pr | repo | status | variable | webhook)
+case "$sub $verb" in
+  "pipeline logs") ;;
+  branch\ * | commit\ * | issue\ * | pipeline\ * | pr\ * | repo\ * | status\ * | variable\ * | webhook\ *)
     outage="if Bitbucket is degraded, watch source=status ref=bitbucket types=status.recovered waits for it"
     ;;
 esac
-if [ "$sub" = pipeline ]; then
-  for a in "$@"; do [ "$a" != logs ] || outage=""; done
-fi
 # What bkt 0.42.8 puts before the status of a failed call (none for most). Other text there is
-# an error of its own, e.g. of a --jq expression, and a number in it is no status.
-doing='^(resolve current Bitbucket (Cloud )?user.*|(failed to get|resolving) current user'
+# an error of its own, e.g. of a --jq expression, and a number in it is no status. A prefix has to
+# show where it ends: "failed to upload <file>" is left out, because the name can hold a status.
+doing='^(resolve current Bitbucket (Cloud user|user "[^"]*")|(failed to get|resolving) current user'
 doing+='|PR author has no identity and cannot determine current user|fetching default reviewers'
 doing+='|fetch (pipeline )?failed after [0-9]+ attempts|fetch mergeability checks'
-doing+='|declined PR but failed to delete source branch .*|merge task .* completion is unknown.*'
-doing+='|could not confirm inline comment creation.*|created inline comment [0-9]+ .*'
-doing+='|failed to list deployment environments|failed to (create|update) variable .*|failed to upload .*)$'
+doing+='|declined PR but failed to delete source branch "[^"]*"|merge task [^ ]+ for .* before retrying'
+doing+='|could not confirm inline comment creation\. No task request was sent'
+doing+='|created inline comment [0-9]+ on pull request #[0-9]+\. Could not confirm task creation'
+doing+='|failed to list deployment environments|failed to (create|update) variable "[^"]*")$'
 
 # bkt no longer replaces this process, so a signal sent to the wrapper's PID (a caller's timeout
 # or cancel) is forwarded, or bkt would outlive the caller and keep calling the API. The filter
@@ -179,7 +182,15 @@ done
 rm -rf "$d"
 if [ -n "$outage" ] && [ "$rc" -ne 0 ] && [ -z "$signalled" ] && [ "$frc" -ge 10 ] && [ "$frc" -le 109 ]; then
   # In a process of its own and for a second at most: a reader that is gone or has stalled must
-  # change neither the exit status nor, by much, when this call ends.
-  timeout 1 printf 'agent-fleet: Bitbucket answered %s (%s)\n' "$((frc + 490))" "$outage" >&2 || :
+  # change neither the exit status nor, by much, when this call ends. In the background, because
+  # the shell would act on a signal only after a foreground command.
+  timeout 1 printf 'agent-fleet: Bitbucket answered %s (%s)\n' "$((frc + 490))" "$outage" >&2 &
+  target=$!
+  # A signal from before the assignment went to the filter.
+  [ -n "$signalled" ] || wait "$target" || :
+  if [ -n "$signalled" ]; then
+    kill "$target" 2>/dev/null || :
+    wait "$target" || :
+  fi
 fi
 exit "$rc"

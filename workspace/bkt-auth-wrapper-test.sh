@@ -351,8 +351,10 @@ done <<'CASES'
 502|Error: 502 Bad Gateway: <html>\n<body>502: 404 Not Found</body>\nError: 400 Bad Request
 520|Error: 520 : x
 599|Error: 599 Custom
+503|Error: resolve current Bitbucket user "a@example.com": 503 Service Unavailable
 503|Error: fetch failed after 3 attempts: 503 Service Unavailable
 502|Error: created inline comment 404 on pull request #7. Could not confirm task creation: 502 Bad Gateway
+500|Error: failed to create variable "KEY": 500 Internal Server Error
 503|  Error fetching status (attempt 1/3): 500 Internal Server Error\nError: 503 Service Unavailable: upstream said: 404 Not Found
 CASES
 e='Error: 503 Service Unavailable'
@@ -381,6 +383,8 @@ Error: 503 Service Unavailable' \
   'Error: jq evaluation failed: error: 503 Service Unavailable' \
   'Error: jq evaluation failed: 503 Service Unavailable' \
   'Error: failed to download a.txt: 503 Service Unavailable' \
+  'Error: failed to upload /tmp/image: 503 Service Unavailable.png: 403 Forbidden' \
+  'Error: failed to create variable "a: 503 b": 403 Forbidden' \
   'Error: refusing to send credentials to https://503 x' \
   '<-- 503 Service Unavailable' \
   '  ⚠ Error fetching status (attempt 1/3): 503 Service Unavailable'; do
@@ -396,8 +400,17 @@ for c in api auth context extension mcp project skill; do
   run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- "$c" pr
   unhinted "command $c" "$e"
 done
-run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pipeline --workspace w logs 42
-unhinted 'pipeline logs' "$e"
+for a in 'pipeline logs 42' 'pipeline --workspace w logs 42' '--json pipeline --json logs 42' \
+  'pipeline -c w --repo=r logs 42'; do
+  # shellcheck disable=SC2086 # one word per argument
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
+  unhinted "$a" "$e"
+done
+for a in 'pipeline list --workspace logs --repo r' 'pipeline --workspace logs list' 'pipeline view logs'; do
+  # shellcheck disable=SC2086 # one word per argument
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- $a
+  hinted "$a" 503 "$e"
+done
 
 # 20. The user's own setup may be a Data Center host, which has no public status page.
 run BKT_HOST=https://bitbucket.example.test BKT_TOKEN=mine STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
@@ -443,6 +456,33 @@ rc=$?
 [ -e "$T/filled" ] || fail "stalled stderr: the pipe was never filled (test is void)"
 read -r -t 5 line <&9
 [ "$line" = "$e" ] || fail "stalled stderr: first line '$line'"
+dd if="$T/err.fifo" of=/dev/null iflag=nonblock bs=64k 2>/dev/null
+
+#     A signal ends the wrapper while the hint is stuck there, and the hint never comes. The stub
+#     lets the writer wait much longer than the wrapper does.
+cat >"$T/bin/timeout" <<'STUB'
+#!/bin/sh
+: >"$STUB_DIR/writing"
+shift
+exec /usr/bin/timeout 8 "$@"
+STUB
+chmod +x "$T/bin/timeout"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" STUB_RM="$fill" bash "$WRAPPER" pr list 2>"$T/err.fifo" &
+wpid=$!
+for _ in $(seq 50); do [ -e "$T/writing" ] && break; sleep 0.1; done
+[ -e "$T/writing" ] || fail "signal while writing: no hint was begun (test is void)"
+sleep 0.3
+start=$SECONDS
+kill -TERM "$wpid"
+wait "$wpid"
+rc=$?
+[ "$rc" = 7 ] || fail "signal while writing: exit status $rc, want 7"
+[ $((SECONDS - start)) -lt 5 ] || fail "signal while writing: the wrapper waited for the writer"
+dd if="$T/err.fifo" of="$T/drained" iflag=nonblock bs=64k 2>/dev/null
+if grep -aq agent-fleet "$T/drained"; then fail "signal while writing: the hint was printed"; fi
+grep -aqF "$e" "$T/drained" || fail "signal while writing: bkt's error is missing"
+/usr/bin/rm -f "$T/bin/timeout"
 exec 9>&-
 
 # 23. A signal that arrives then suppresses the hint.
