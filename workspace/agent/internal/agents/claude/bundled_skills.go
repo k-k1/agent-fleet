@@ -42,6 +42,9 @@ import (
 // past it (KillAfterRefresh). A var so the tests can shrink it.
 var bundledProbeTimeout = 20 * time.Second
 
+// bundledDrain is how long a killed probe's output is still read.
+var bundledDrain = time.Second
+
 // bundledProbeInput is the one stream-json user message that makes claude emit the init frame
 // and then answer locally without a model call.
 const bundledProbeInput = `{"type":"user","message":{"role":"user","content":"/help"}}` + "\n"
@@ -163,7 +166,7 @@ func probeBundledSkills() ([]string, bool) {
 	// what the CLI had already written.
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
-		defer time.AfterFunc(time.Second, func() { _ = out.Close() })
+		defer time.AfterFunc(bundledDrain, func() { _ = out.Close() })
 		return kill()
 	}
 	if err := cmd.Start(); err != nil {

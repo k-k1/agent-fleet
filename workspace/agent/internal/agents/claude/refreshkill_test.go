@@ -130,13 +130,14 @@ func TestLockWatch(t *testing.T) {
 	}
 }
 
-// waitKilled waits for cmd to be killed and returns how long that took. It never waits on the code
-// under test alone: a process nobody kills is reported and cleaned up here.
-func waitKilled(t *testing.T, cmd *exec.Cmd) time.Duration {
+// cancelAndWait cancels cmd's context and returns how long the process lived on. It never waits on
+// the code under test alone: a process nobody kills is reported and cleaned up here.
+func cancelAndWait(t *testing.T, cancel context.CancelFunc, cmd *exec.Cmd) time.Duration {
 	t.Helper()
-	start := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	start := time.Now()
+	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -144,6 +145,10 @@ func waitKilled(t *testing.T, cmd *exec.Cmd) time.Duration {
 		}
 	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
 		t.Fatal("the hung process was not killed")
 	}
 	return time.Since(start)
@@ -152,23 +157,16 @@ func waitKilled(t *testing.T, cmd *exec.Cmd) time.Duration {
 // The cap holds when the config dir itself does not answer, and probe after probe does not pile up
 // watchers stuck on it.
 func TestKillAfterRefreshCapHoldsWhenTheLocksCannotBeRead(t *testing.T) {
-	const limit = 200 * time.Millisecond
+	const limit, slots = 200 * time.Millisecond, 3
 	refreshEnv(t, "exec sleep 60\n")
 	setVar(t, &refreshKillCap, limit)
+	setVar(t, &refreshWatchers, make(chan struct{}, slots))
 	var watching atomic.Int32
 	stuck := make(chan struct{})
 	setVar(t, &awaitRefresh, func(<-chan struct{}, time.Duration, time.Duration) { watching.Add(1); <-stuck })
-	t.Cleanup(func() {
-		close(stuck)
-		for range cap(refreshWatchers) { // all of them have let go
-			refreshWatchers <- struct{}{}
-		}
-		for range cap(refreshWatchers) {
-			<-refreshWatchers
-		}
-	})
+	t.Cleanup(func() { close(stuck) })
 
-	for range cap(refreshWatchers) + 2 {
+	for range slots + 2 {
 		ctx, cancel := context.WithCancel(context.Background())
 		cmd := exec.CommandContext(ctx, "claude")
 		KillAfterRefresh(cmd)
@@ -176,13 +174,12 @@ func TestKillAfterRefreshCapHoldsWhenTheLocksCannotBeRead(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		cancel()
-		if took := waitKilled(t, cmd); took < limit/2 {
+		if took := cancelAndWait(t, cancel, cmd); took < limit {
 			t.Errorf("killed after %v, before the %v cap, with the locks unread", took, limit)
 		}
 	}
-	if n := int(watching.Load()); n != cap(refreshWatchers) {
-		t.Errorf("%d watchers are stuck, want %d and no more", n, cap(refreshWatchers))
+	if n := watching.Load(); n != slots {
+		t.Errorf("%d watchers are stuck, want %d and no more", n, slots)
 	}
 }
 
@@ -230,6 +227,8 @@ func TestKillAfterRefreshKillsWhenNoRefreshIsLive(t *testing.T) {
 			dir, lock := refreshEnv(t, "exec sleep 60\n")
 			setVar(t, &refreshLockStale, tc.stale)
 			setVar(t, &refreshKillCap, tc.cap)
+			slots := make(chan struct{}, 1)
+			setVar(t, &refreshWatchers, slots)
 			tc.setup(t, dir, lock)
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -238,9 +237,13 @@ func TestKillAfterRefreshKillsWhenNoRefreshIsLive(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			cancel()
-			if took := waitKilled(t, cmd); took < tc.min {
+			if took := cancelAndWait(t, cancel, cmd); took < tc.min {
 				t.Errorf("killed after %v, want at least %v", took, tc.min)
+			}
+			for deadline := time.Now().Add(10 * time.Second); len(slots) != 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the watcher kept its slot")
+				}
 			}
 		})
 	}
@@ -332,32 +335,43 @@ func TestBundledSkillsAfterAnUpdateMidProbe(t *testing.T) {
 	}
 }
 
-// A child that keeps the killed probe's stdout open must not keep the probe in flight, nor cost it
-// what the CLI had already printed.
-func TestBundledProbeEndsDespiteAChildHoldingItsPipe(t *testing.T) {
-	// Longer deadlines until the child is seen to run: a kill before that proves nothing.
-	for timeout := 500 * time.Millisecond; ; timeout *= 2 {
-		dir, _ := refreshEnv(t, `echo '{"type":"system","subtype":"init","skills":["dataviz"]}'
-sleep 60 &
-touch "$CLAUDE_CONFIG_DIR/child"
-exec sleep 60
-`)
-		setVar(t, &bundledProbeTimeout, timeout)
-		start := time.Now()
-		names, ok := probeBundledSkills()
-		took := time.Since(start)
-		if _, err := os.Stat(filepath.Join(dir, "child")); err != nil {
-			if timeout > 10*time.Second {
-				t.Fatal("the fake claude never got to start its child")
+// What reaches the pipe around the kill is still read, but a child that keeps the pipe open must
+// not keep the probe in flight.
+func TestBundledProbeDrainsItsPipeAfterTheKillButNotForever(t *testing.T) {
+	const printed = `echo '{"type":"system","subtype":"init","skills":["dataviz"]}'`
+	for _, tc := range []struct {
+		name, child string
+		drain       time.Duration
+		want        string
+	}{
+		// The child writes only once the CLI is dead, so only the drain can pick it up; it ends
+		// then, so the drain is not waited out. (A killed CLI is a zombie here, with no cmdline.)
+		{"output behind the kill", `while [ -n "$(tr -d '\000' < /proc/$$/cmdline)" ]; do sleep 0.02; done; ` + printed, time.Minute, "dataviz"},
+		{"a child that stays", "exec sleep 60", 50 * time.Millisecond, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setVar(t, &bundledDrain, tc.drain)
+			// Longer deadlines until the child is seen to run: a kill before that proves nothing.
+			for timeout := 500 * time.Millisecond; ; timeout *= 2 {
+				dir, _ := refreshEnv(t, "{ touch \"$CLAUDE_CONFIG_DIR/child\"; "+tc.child+"; } &\nexec sleep 60\n")
+				setVar(t, &bundledProbeTimeout, timeout)
+				start := time.Now()
+				names, ok := probeBundledSkills()
+				took := time.Since(start)
+				if _, err := os.Stat(filepath.Join(dir, "child")); err != nil {
+					if timeout > 10*time.Second {
+						t.Fatal("the fake claude never got to start its child")
+					}
+					continue
+				}
+				if got := strings.Join(names, ","); got != tc.want || ok != (tc.want != "") {
+					t.Errorf("skills = %q, %v, want %q", got, ok, tc.want)
+				}
+				if took > 45*time.Second {
+					t.Errorf("the probe ended after %v", took)
+				}
+				return
 			}
-			continue
-		}
-		if !ok || strings.Join(names, ",") != "dataviz" {
-			t.Errorf("skills = %v, %v, want what was printed before the kill", names, ok)
-		}
-		if took > 40*time.Second {
-			t.Errorf("the probe ended after %v, with its orphan", took)
-		}
-		return
+		})
 	}
 }

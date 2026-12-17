@@ -13,7 +13,6 @@ package claude
 // the instant between the last look and the kill, and only claude itself could close that gap.
 
 import (
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,11 +52,11 @@ func KillAfterRefresh(cmd *exec.Cmd) {
 		clear := make(chan struct{})
 		// The config dir can be a network volume that stops answering, so nothing that reads it
 		// runs here: the cap has to hold then too.
-		await, poll, stale := awaitRefresh, refreshPoll, refreshLockStale
+		await, poll, stale, slots := awaitRefresh, refreshPoll, refreshLockStale, refreshWatchers
 		select {
-		case refreshWatchers <- struct{}{}:
+		case slots <- struct{}{}:
 			go func() {
-				defer func() { <-refreshWatchers; close(clear) }()
+				defer func() { <-slots; close(clear) }()
 				await(quit, poll, stale)
 			}()
 		default: // nothing can be learned about the locks: the cap decides
@@ -83,7 +82,8 @@ func KillAfterRefresh(cmd *exec.Cmd) {
 	}
 }
 
-// awaitRefresh returns once no refresh lock is live, or quit closes. A var so a test can stand in
+// awaitRefresh returns once no refresh lock is live, or quit closes. Nothing but the locks may hold
+// it up, a log line included: while it is stuck, a released lock goes unseen. A var so a test can stand in
 // for a config dir that does not answer.
 var awaitRefresh = func(quit <-chan struct{}, poll, stale time.Duration) {
 	dir := ConfigDir()
@@ -92,7 +92,7 @@ var awaitRefresh = func(quit <-chan struct{}, poll, stale time.Duration) {
 		{path: legacyLockPath(dir), stale: stale},
 		{path: filepath.Join(dir, ".oauth_refresh.lock"), stale: stale},
 	}
-	for held := false; ; {
+	for {
 		now := time.Now()
 		live := false
 		for _, l := range locks {
@@ -100,10 +100,6 @@ var awaitRefresh = func(quit <-chan struct{}, poll, stale time.Duration) {
 		}
 		if !live {
 			return
-		}
-		if !held {
-			held = true
-			log.Print("claude probe is past its deadline during a token refresh, not killing it yet")
 		}
 		select {
 		case <-quit:
