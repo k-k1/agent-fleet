@@ -411,8 +411,11 @@ type memoQueueDTO struct {
 	NoTidyAt         string   `json:"noTidyAt"`
 	Enabled          bool     `json:"enabled"`
 	Generation       int      `json:"generation"`
-	CreatedAt        string   `json:"createdAt"`
-	UpdatedAt        string   `json:"updatedAt"`
+	// Revision names the settings as they are now (memoQueueRevision). A settings PUT sends back the
+	// one its form was opened on.
+	Revision  string `json:"revision"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 	// Waiting is set by the list only: why a queue with notes waiting starts nothing now (see
 	// memoQueueWaiting). Absent when nothing waits or a run can start.
 	Waiting *memoWaiting `json:"waiting,omitempty"`
@@ -432,7 +435,7 @@ func memoQueueToDTO(q store.MemoQueue, c store.MemoCategory) memoQueueDTO {
 		OpenCron: q.OpenCron, OpenMinutes: q.OpenMinutes, TZ: q.TZ, OpenAfter: q.OpenAfter, MaxFiresPerDay: memoQueueFiresPerDay(q),
 		Paused: q.Paused, PausedAt: q.PausedAt, PausedReason: q.PausedReason, Draining: q.Draining, NoReportAt: q.NoReportAt, NoRefsAt: q.NoRefsAt,
 		Tidy: q.Tidy, TidyDestinations: nonNilIDs(q.TidyDestinations), NoTidyAt: q.NoTidyAt,
-		Enabled: q.Enabled, Generation: q.Generation, CreatedAt: q.CreatedAt, UpdatedAt: q.UpdatedAt,
+		Enabled: q.Enabled, Generation: q.Generation, Revision: memoQueueRevision(q), CreatedAt: q.CreatedAt, UpdatedAt: q.UpdatedAt,
 		RepoCheck: memoRepoCheckOf(q, c)}
 }
 
@@ -463,6 +466,26 @@ type memoQueueIn struct {
 	// Tidy omitted means off, like AcceptOwnSessions. TidyDestinations are category ids.
 	Tidy             bool     `json:"tidy"`
 	TidyDestinations []string `json:"tidyDestinations"`
+}
+
+// memoQueuePutIn is PUT /api/memo-queues/{categoryId}: the settings, and the revision of the ones
+// the form was opened on, "" when the category had none. A revision that is not the stored one's
+// answers 409 memo_queue_settings_stale and an omitted one 400 memo_queue_revision_required, so a
+// form never overwrites settings it did not show.
+type memoQueuePutIn struct {
+	memoQueueIn
+	Revision *string `json:"revision"`
+}
+
+// memoQueueRevision names a queue's settings by their content, like memoRepoApprovalTag: updatedAt
+// has one-second steps, and a pause, a resume or a drain must not refuse an open form.
+func memoQueueRevision(q store.MemoQueue) string {
+	in := memoQueueInFrom(q)
+	// A row being saved holds nil where the same row read back holds an empty list.
+	in.TidyDestinations = nonNilIDs(in.TidyDestinations)
+	b, _ := json.Marshal(in)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 func nonNilIDs(ids []string) []string {
@@ -709,6 +732,9 @@ func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Iden
 // everything else held. A category holding a memo taken in from the inbox cannot become one.
 // Refused while the member's tenant has memo queues off (tenant_memo_queues.go): that switch
 // is what keeps queue rows away from a Control Plane binary without the queue rules.
+// The body names the revision it was made from (memoQueuePutIn), compared behind the membership's
+// lock: an approval whose answer a proxy lost may commit after the Console read the settings again,
+// and no client can tell that order.
 func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	if on, err := a.mgr.store.GetTenantMemoQueues(r.Context(), mv.TenantID); err != nil || !on {
 		if err != nil {
@@ -718,11 +744,18 @@ func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identi
 		writeAPIErr(w, &apiError{http.StatusConflict, errCodeMemoQueuesDisabled, "your tenant has not turned memo queues on"})
 		return
 	}
-	var in memoQueueIn
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var body memoQueuePutIn
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
+	if body.Revision == nil {
+		// A code of its own: a Console loaded before the field existed shows this message.
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeMemoQueueRevisionRequired,
+			"revision (the settings being edited) is required; reload the Console and edit the settings again"})
+		return
+	}
+	in := body.memoQueueIn
 	q, aerr := in.validate()
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -738,6 +771,18 @@ func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identi
 			}
 			if !ok {
 				return memoTxFail(&apiError{http.StatusNotFound, "not_found", "category not found"})
+			}
+			cur, existed, err := tx.GetQueue(c.ID)
+			if err != nil {
+				return err
+			}
+			now := ""
+			if existed {
+				now = memoQueueRevision(cur)
+			}
+			if now != *body.Revision {
+				return memoTxFail(&apiError{http.StatusConflict, errCodeMemoQueueSettingsStale,
+					"the settings changed since they were read; read them again and retry"})
 			}
 			saved, err := memoPutQueueTx(tx, c, mv.MembershipID, q, in, nil, models)
 			if err != nil {

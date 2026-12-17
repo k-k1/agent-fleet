@@ -273,7 +273,9 @@ Memos you accumulate and send to a session in one go (the tables are
 - **Queues** ([decisions/0137](../decisions/0137-message-queues.md), step 1a): a category
   with settings (`GET /api/memo-queues`, `PUT` / `DELETE /api/memo-queues/{categoryId}`)
   is a queue, and a `PUT` is refused while the tenant switch
-  (`/api/admin/tenants/{slug}/memo-queues`, off by default) is off. Turn it on only after
+  (`/api/admin/tenants/{slug}/memo-queues`, off by default) is off. A `PUT` sends the `revision`
+  (a hash of the settings, in every queue answer; `""` for none) its form was opened on, and gets
+  `409 memo_queue_settings_stale` when the settings changed since. Turn the switch on only after
   every CP runs this binary ([06](06-data.md)). A queue's memos are messages with a
   state. The face a request arrived by —
   the Console, the token face, `/mcp` — is fixed where the route is registered and decides

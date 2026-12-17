@@ -576,6 +576,8 @@ export const errors = {
   "err.memo_tidy_stale": "表示したあとに内容が変わったメモがあるため、何も反映していません。もう一度整理してください。",
   "err.memo_tidy_invalid": "整理の提案が受け付けられなかったため、何も変更していません。",
   "err.memo_tidy_busy": "別の整理が進行中です。少し待ってからもう一度お試しください。",
+  "err.memo_queue_settings_stale": "自動実行の設定は、読み込んだ後に変更されています。いまの設定を開き直してから、もう一度編集してください。",
+  "err.memo_queue_revision_required": "この Console は古い版です。再読み込みしてから、自動実行の設定を編集し直してください。",
   "err.memo_queue_no_repo": "このカテゴリはリポジトリに属していないため、リポジトリの設定ファイルはありません。",
   "err.memo_queue_repo_unreadable": "リポジトリのデフォルトブランチから設定ファイルを読めませんでした。いまの設定はそのままです。",
   "err.memo_queue_repo_stale": "差分を表示した後に、リポジトリの設定ファイルかいまの設定が変わりました。もう一度確認してから承認してください。",

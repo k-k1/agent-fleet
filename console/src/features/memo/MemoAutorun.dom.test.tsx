@@ -131,6 +131,7 @@ const aQueue = (over: Record<string, unknown> = {}) => ({
   noReportAt: "",
   enabled: true,
   generation: 1,
+  revision: "rev-1",
   createdAt: "",
   updatedAt: "",
   ...over,
@@ -669,6 +670,7 @@ describe("the settings dialog", () => {
       openAfter: 0,
       maxFiresPerDay: 20,
       enabled: true,
+      revision: "rev-1",
     });
   });
 
