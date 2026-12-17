@@ -698,20 +698,125 @@ func TestHeldInitialPromptRechecksAfterTheLastLook(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			screen := heldUntil(t, 0)
-			again, done := false, false
+			// After the pause, the send's look ahead reads the pane first and the retry's own
+			// last look second: the event comes during that second read.
+			again, looks := false, 0
 			var p *heldPane
 			p = retried(t, "held-recheck-"+c.name, func(keys string) string {
-				if again && !done {
-					done = true
-					c.then(p)
+				if again {
+					if looks++; looks == 2 {
+						c.then(p)
+					}
 				}
 				return screen(keys)
 			}, func(*heldPane) { again = true })
 			initialHeldBudget = 2 * time.Second
 			deliverInitialPrompt(p.name, heldPrompt)
-			if got := strings.Count(p.keys(), heldPrompt); got != 1 || !done {
-				t.Errorf("typed %d times (last look reached: %v), want 1", got, done)
+			if got := strings.Count(p.keys(), heldPrompt); got != 1 || looks < 2 {
+				t.Errorf("typed %d times (%d looks after the pause), want 1", got, looks)
 			}
 		})
+	}
+}
+
+// takenLate shows the accepted prompt only lag after the Enter numbered enters.
+func takenLate(t *testing.T, enters int, lag time.Duration) func(string) string {
+	screen, running := heldUntil(t, 0), startupFrame(t, "taken-after-refusal")
+	var at time.Time
+	return func(keys string) string {
+		if strings.Count(keys, keyEnter) >= enters {
+			if at.IsZero() {
+				at = time.Now()
+			}
+			if time.Since(at) >= lag {
+				return running
+			}
+		}
+		return screen(keys)
+	}
+}
+
+// A further Enter that is slow to go out, or a stop right after it, does not cut short the time
+// the pane is given to show what it did: an accepted prompt gets no erase keys.
+func TestHeldSubmitWaitsOutALateDrawAfterEnteringAgain(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		slow    time.Duration
+		stopped bool
+	}{{"slow-key", 400 * time.Millisecond, false}, {"stop", 0, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newHeldPane(t, "held-late-draw-"+c.name, takenLate(t, 2, 150*time.Millisecond))
+			submitCheckWindow, enterObserve = 500*time.Millisecond, 300*time.Millisecond
+			heldEnterEvery = 100 * time.Millisecond
+			press := pressKeys
+			pressKeys = func(pane string, d time.Duration, keys ...string) error {
+				time.Sleep(c.slow)
+				err := press(pane, d, keys...)
+				if c.stopped {
+					noteStopAsked(p.name)
+				}
+				return err
+			}
+			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); err != nil {
+				t.Errorf("err = %v, want the prompt taken", err)
+			}
+			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
+				t.Errorf("keys = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A refusal drawn before the text it refused still answers this send.
+func TestHeldSubmitRemembersARefusalSeenWithoutItsText(t *testing.T) {
+	refused := startupFrame(t, "erased-after-refusal")
+	clean := strings.Replace(refused, "! Managed account policy is still loading.", "● Ready.", 1)
+	if clean == refused {
+		t.Fatal("the frame has no refusal row")
+	}
+	p := newHeldPane(t, "held-refusal-only", func(keys string) string {
+		if strings.Contains(keys, keyEnter) {
+			return refused
+		}
+		return clean
+	})
+	submitCheckWindow, submitSettle = 300*time.Millisecond, 50*time.Millisecond
+	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("err = %v, want the prompt not reported as sent", err)
+	}
+}
+
+// The looks before the erase share its budget: a slow one does not keep the pane past it.
+func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
+	screen := heldUntil(t, 0)
+	p := newHeldPane(t, "held-slow-look", nil)
+	answer := paneScreen(p, screen)
+	submitCheckWindow, heldEnterEvery = 200*time.Millisecond, time.Hour
+	slow := false
+	var reached time.Time
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		s, err := answer(ctx, pane)
+		// The read after the watch's last one is the erase's look ahead.
+		if slow {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(10 * time.Second):
+			}
+		}
+		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyEnter) {
+			if reached.IsZero() {
+				reached = time.Now()
+			}
+			slow = time.Since(reached) >= submitCheckWindow-submitCheckEvery
+		}
+		return s, err
+	}
+	start := time.Now()
+	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("err = %v, want the text reported as left", err)
+	}
+	if took := time.Since(start); took > sendLockWait {
+		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
 	}
 }

@@ -1404,13 +1404,19 @@ func typeInitialPrompt(name, prompt string) string {
 	// retype is the last look of a further attempt: the launch may have ended, a dialog opened or
 	// somebody started typing while it waited.
 	retype := func(until time.Time) error {
-		if id, _, ok := tmuxx.PaneLaunch(tn); !ok || id != boot.launch {
+		// The lease is held: each read gets no longer than the budget has left.
+		ctx, cancel := context.WithDeadline(context.Background(), until)
+		defer cancel()
+		if id, _, ok := tmuxx.PaneLaunchContext(ctx, tn); !ok || id != boot.launch {
+			if ctx.Err() != nil {
+				return errSubmitHeld // out of time, which says nothing about the launch
+			}
 			return errLaunchGone
 		}
 		if sendBlocker(name) != "" {
 			return errSubmitHeld
 		}
-		s, ok := gatePane(pane)
+		s, ok := gatePaneWithin(pane, time.Until(until))
 		if !ok {
 			return errSubmitHeld
 		}

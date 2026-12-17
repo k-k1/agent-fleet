@@ -113,6 +113,8 @@ func TestOwnDraft(t *testing.T) {
 		{"a part that is not the end", long, long[:200], false},
 		{"other words", "reply with OK only", "reply with OK", false},
 		{"empty", "x", "", false},
+		{"a prompt reading like a paste item", "[Paste #1 - 16 lines]", "[Paste #1 - 16 lines]", true},
+		{"a prompt reading like a saved paste", "[Saved pasted content to workspace (5.0 kB) id=1]", "[Saved pasted content to workspace (5.0 kB) id=1]", true},
 		{"paste item", sixteen, "[Paste #1 - 16 lines]", true},
 		{"paste item wrapped", sixteen, "[Paste #12 - 16\n  lines]", true},
 		{"paste item of another length", sixteen, "[Paste #1 - 17 lines]", false},

@@ -58,6 +58,10 @@ func (agentImpl) OwnDraft(text, draft string) bool {
 	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
 	text = strings.TrimRight(text, "\r\n")
 	whole, shown := squash(text), squash(draft)
+	// First: a prompt may itself read like one of the paste items.
+	if shown != "" && shown == whole {
+		return true
+	}
 	lines := strings.Count(text, "\n") + 1
 	if m := pasteItem.FindStringSubmatch(shown); m != nil {
 		return lines > pasteInlineLines && m[1] == strconv.Itoa(lines)
@@ -65,8 +69,7 @@ func (agentImpl) OwnDraft(text, draft string) bool {
 	if savedPasteItem.MatchString(shown) {
 		return len(text) > savedPasteBytes
 	}
-	return shown != "" && (shown == whole ||
-		utf8.RuneCountInString(shown) >= minScrolled && strings.HasSuffix(whole, shown))
+	return utf8.RuneCountInString(shown) >= minScrolled && strings.HasSuffix(whole, shown)
 }
 
 // TurnRunning is agents.SubmitGate. A narrow pane loses the word "Working" first, so the footer

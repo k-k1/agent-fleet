@@ -41,17 +41,23 @@ var (
 	eraseEvery  = 50 * time.Millisecond
 )
 
-// enterObserve is the least of the watch's window a further Enter has to leave: the pane draws
-// what an Enter did up to half a second late, and a prompt judged held before that may have gone.
-// keyTimeout bounds one extra key press, which goes out under the terminal lock.
+// enterObserve is how long after an Enter the pane is watched before what it shows is acted on:
+// it draws what an Enter did up to half a second late. A further Enter goes only while that much
+// of the watch's window is left. keyTimeout bounds one extra key press, which goes out under the
+// terminal lock, and nudgeBudget each look of the launch nudge there.
 var (
 	enterObserve = 600 * time.Millisecond
 	keyTimeout   = time.Second
+	nudgeBudget  = time.Second
 )
 
-// pressKeys presses keys in pane; on an error whether they arrived is unknown.
-func pressKeys(pane string, keys ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), keyTimeout)
+// minKey is the least a key press is given when its caller's budget is nearly over.
+const minKey = 200 * time.Millisecond
+
+// pressKeys presses keys in pane within d; on an error whether they arrived is unknown. A test
+// seam.
+var pressKeys = func(pane string, d time.Duration, keys ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), min(keyTimeout, max(d, minKey)))
 	defer cancel()
 	return tmuxx.RunContext(ctx, append([]string{"send-keys", "-t", pane}, keys...)...)
 }
@@ -106,6 +112,7 @@ func gatePaneWithin(pane string, d time.Duration) (string, bool) {
 type submitLook struct {
 	doubtful bool // the sign-in may fail this submit
 	emptyBox bool // the composer held nothing, so what is in it afterwards is this send's
+	refused  bool // a startup refusal already stood on screen, so one seen later proves nothing
 }
 
 // lookBeforeSubmit judges the pane right before text is typed: err refuses it. An unreadable pane
@@ -120,7 +127,7 @@ func lookBeforeSubmit(g agents.SubmitGate, pane, text string) (look submitLook, 
 		return submitLook{}, gateRefusal(g)
 	}
 	draft, read := g.ComposerDraft(s)
-	return submitLook{doubtful: g.SubmitDoubtful(s), emptyBox: read && draft == ""}, nil
+	return submitLook{doubtful: g.SubmitDoubtful(s), emptyBox: read && draft == "", refused: g.Refused(s)}, nil
 }
 
 type submitResult int
@@ -143,10 +150,14 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 	start := time.Now()
 	entered := start
 	held := ""
+	refused := false
 	for {
 		time.Sleep(submitCheckEvery)
 		s, ok := gatePaneWithin(pane, submitCheckWindow-time.Since(start))
-		last := time.Since(start) >= submitCheckWindow
+		// What the latest Enter did may not be drawn yet: until then nothing is concluded from a
+		// prompt still shown as held.
+		observed := time.Since(entered) >= enterObserve
+		last := time.Since(start) >= submitCheckWindow && observed
 		now, read := "", false
 		if ok {
 			if g.TurnRunning(s) {
@@ -165,24 +176,29 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 				case now != held: // somebody is typing over it
 					return submitLeft, ""
 				case stopAsked(name, mark):
-					return submitAbandoned, held
+					if observed {
+						return submitAbandoned, held
+					}
 				case last:
 					return submitHeld, held
 				case time.Since(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
-					if pressKeys(pane, "Enter") != nil {
+					if pressKeys(pane, keyTimeout, "Enter") != nil {
 						return submitLeft, ""
 					}
 					entered = time.Now()
 				}
-			case read && now == "" && time.Since(start) >= submitSettle && (held == "" || !g.Refused(s)):
+			case read && now == "" && time.Since(start) >= submitSettle && !(g.Refused(s) && (held != "" || !look.refused)):
 				return submitWent, ""
 			}
+			// A refusal that was not there before the keys went in answers this send, whether or
+			// not its text has been seen under it.
+			refused = refused || !look.refused && g.Refused(s)
 		}
 		if last {
 			switch {
-			// Once seen held, only a composer read empty with a turn after the refusal (or the
+			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
-			case held != "" && (!read || now != "" || g.Refused(s)):
+			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):
 				return submitLeft, ""
 			case held == "" && ok && look.doubtful && g.PromptStuck(s):
 				return submitStuck, ""
@@ -197,7 +213,8 @@ func watchSubmit(g agents.SubmitGate, name, pane, text string, look submitLook, 
 // or what is left of text once lines are deleted from its end: a draft typed over it, a dialog or
 // an unreadable screen gets none. taken reports a turn running, so the prompt went after all.
 func eraseComposer(g agents.SubmitGate, pane, text, held string) (erased, taken bool) {
-	s, ok := gatePane(pane)
+	deadline := time.Now().Add(eraseBudget)
+	s, ok := gatePaneWithin(pane, eraseBudget)
 	switch {
 	case !ok:
 		return false, false
@@ -216,8 +233,8 @@ func eraseComposer(g agents.SubmitGate, pane, text, held string) (erased, taken 
 		}
 		return false
 	}
-	for deadline := time.Now().Add(eraseBudget); time.Now().Before(deadline); {
-		if pressKeys(pane, g.EraseKeys()...) != nil {
+	for time.Now().Before(deadline) {
+		if pressKeys(pane, time.Until(deadline), g.EraseKeys()...) != nil {
 			return false, false
 		}
 		time.Sleep(eraseEvery)
@@ -250,14 +267,16 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 		return
 	}
 	defer unlock()
-	if id, _, ok := tmuxx.PaneLaunch(session.TmuxName(name)); !ok || id != launch {
+	ctx, cancel := context.WithTimeout(context.Background(), nudgeBudget)
+	defer cancel()
+	if id, _, ok := tmuxx.PaneLaunchContext(ctx, session.TmuxName(name)); !ok || id != launch {
 		return
 	}
-	s, ok := gatePane(pane)
+	s, ok := gatePaneWithin(pane, nudgeBudget)
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
 		return
 	}
 	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) {
-		_ = pressKeys(pane, "Enter")
+		_ = pressKeys(pane, keyTimeout, "Enter")
 	}
 }
