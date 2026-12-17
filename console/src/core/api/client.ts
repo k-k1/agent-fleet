@@ -1450,7 +1450,7 @@ import type {
   MemoCategory,
   MemoCategoryInput,
   MemoCategoryPatch,
-  MemoQueueInput,
+  MemoQueuePutBody,
 } from "../../types/memo.ts";
 
 export const memoList = (): Promise<Memo[]> => api("api/memos");
@@ -1531,7 +1531,7 @@ export type MemoWriteResult = { error?: ApiError } & Record<string, unknown>;
 // normalises it (features/memo/queues.ts), because the CP can answer a JSON null where an array
 // is expected and nothing above the memo section would catch the throw.
 export const memoQueueList = (): Promise<unknown> => api("api/memo-queues");
-export const memoQueuePut = (categoryId: string, body: MemoQueueInput): Promise<MemoWriteResult> =>
+export const memoQueuePut = (categoryId: string, body: MemoQueuePutBody): Promise<MemoWriteResult> =>
   apiJSON(`api/memo-queues/${encodeURIComponent(categoryId)}`, "PUT", body);
 export const memoQueueDelete = (categoryId: string): Promise<Response> =>
   raw(`api/memo-queues/${encodeURIComponent(categoryId)}`, { method: "DELETE" });

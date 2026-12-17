@@ -66,6 +66,7 @@ Choose one trigger under "**When it runs**":
 
 - "**Runs per day**" counts runs created in the past 24 hours (excluding workspace starts solely for checking prerequisite PRs). "**Run now**" runs count toward the total, though "**Run now**" itself is never blocked by this limit.
 - Invalid field values display their allowed range beneath the field.
+- If the settings changed after you opened the dialog (for example, in another tab), saving is refused with `The auto-run settings changed after you opened them, so your edits were not saved. …`. Copy anything you want to keep, then close the dialog and open it again to edit the current settings.
 
 ### Remove the settings
 

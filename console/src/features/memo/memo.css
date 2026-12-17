@@ -1161,6 +1161,13 @@
 .memo-q-notice {
   color: var(--warn, var(--accent));
 }
+.memo-q-foot {
+  flex-wrap: wrap;
+}
+/* A line of its own above the buttons. */
+.memo-q-outdated {
+  flex: 1 0 100%;
+}
 /* Repository settings card (MemoRepoSettingsCard) */
 .memo-reposet {
   border-bottom: 1px solid var(--border);

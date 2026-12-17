@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +93,15 @@ func key(name string) string { return sanitizeUser(name + "@example.com") }
 // do sends one request as `who` ("" = nobody signed in). tenant goes into X-AF-Tenant.
 func (e *inboxEnv) do(who, method, path string, body any, tenant ...string) *httptest.ResponseRecorder {
 	e.t.Helper()
+	// A settings PUT whose body names no revision is sent with the current one, as a form just
+	// opened does. A body that is not a map (json.RawMessage) is sent as it is.
+	if m, ok := body.(map[string]any); ok && method == http.MethodPut && memoQueuePutPath.MatchString(path) {
+		if _, has := m["revision"]; !has {
+			m = maps.Clone(m)
+			m["revision"] = e.queueRevision(who, path[strings.LastIndex(path, "/")+1:], tenant...)
+			body = m
+		}
+	}
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -110,6 +121,21 @@ func (e *inboxEnv) do(who, method, path string, body any, tenant ...string) *htt
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
 	return rec
+}
+
+var memoQueuePutPath = regexp.MustCompile(`^/api/memo-queues/[^/]+$`)
+
+// queueRevision is the revision of a category's settings as the list answers it, "" for none.
+func (e *inboxEnv) queueRevision(who, categoryID string, tenant ...string) string {
+	e.t.Helper()
+	var list memoQueuesWire
+	_ = json.Unmarshal(e.do(who, "GET", "/api/memo-queues", nil, tenant...).Body.Bytes(), &list)
+	for _, q := range list.Queues {
+		if q.CategoryID == categoryID {
+			return q.Revision
+		}
+	}
+	return ""
 }
 
 func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {

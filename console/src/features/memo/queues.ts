@@ -146,6 +146,7 @@ export function readQueue(v: unknown): MemoQueue | null {
     noTidyAt: str(v.noTidyAt),
     enabled: v.enabled === true,
     generation: num(v.generation, 0),
+    revision: str(v.revision),
     createdAt: str(v.createdAt),
     updatedAt: str(v.updatedAt),
     waiting: readWaiting(v.waiting),

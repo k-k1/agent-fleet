@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 751
+# count: 753
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -393,6 +393,7 @@ memoQueueDTO.repoCheck.checkedAt string
 memoQueueDTO.repoCheck.commit string
 memoQueueDTO.repoCheck.diffs number
 memoQueueDTO.repoCheck.state string
+memoQueueDTO.revision string
 memoQueueDTO.route string
 memoQueueDTO.spendCapUsd number
 memoQueueDTO.tidy bool
@@ -452,6 +453,7 @@ memoQueuesWire.queues[].repoCheck.checkedAt string
 memoQueuesWire.queues[].repoCheck.commit string
 memoQueuesWire.queues[].repoCheck.diffs number
 memoQueuesWire.queues[].repoCheck.state string
+memoQueuesWire.queues[].revision string
 memoQueuesWire.queues[].route string
 memoQueuesWire.queues[].spendCapUsd number
 memoQueuesWire.queues[].tidy bool

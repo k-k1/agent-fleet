@@ -6,6 +6,8 @@
 //
 // A save replaces the whole row, so draftBody sends every setting the dialog loaded, including
 // the route it does not show. The read-only state (paused, noReportAt, ...) is never sent.
+// It names the revision of the settings the form was opened on, and the Control Plane refuses it
+// when those are no longer the current ones.
 //
 // When the category belongs to a repository, the dialog also offers the repository settings card
 // (MemoRepoSettingsCard): the difference from .agent-fleet/autorun.yaml, its approval, the export.
@@ -107,6 +109,9 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     return { ...d, tidyDestinations: d.tidyDestinations.filter((id) => destinations.some((x) => x.id === id)) };
   });
   const [draft, setDraft] = useState(initial);
+  // Of the settings the draft was made from. `queue` follows the cache while the form is open: a
+  // later row's revision would let the old draft through.
+  const [revision] = useState(() => queue?.revision ?? "");
   const [busy, setBusy] = useState(false);
   // An approval of repository settings is on its way (MemoRepoSettingsCard): nothing else in the
   // dialog writes or closes until it lands.
@@ -114,6 +119,10 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   // An approval saved (or may have saved) the settings: the draft predates it and is never sent,
   // even if the dialog is still on screen until the caller closes it.
   const [stale, setStale] = useState(false);
+  // A save was refused because the settings are no longer the ones this form was opened on (the
+  // scope it was sent in). The form stays so that what was typed can be copied out; nothing more
+  // is written from it.
+  const [outdated, setOutdated] = useState<string | null>(null);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(initial), [draft, initial]);
   // Errors show once the person has tried to save, so an untouched form is not red.
   const [tried, setTried] = useState(false);
@@ -176,13 +185,18 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const repoSettings = useQueueSettingsCache((st) => st.repoSettings) && isRepositoryBucket(repo);
 
   const save = async () => {
-    if (blocked || busy || repoBusy || stale || cannotRun) return;
+    if (blocked || busy || repoBusy || stale || outdated !== null || cannotRun) return;
     setTried(true);
     if (Object.keys(errors).length > 0) return;
     setBusy(true);
     try {
       const scope = queueScope(); // the answer is applied only if it still belongs to this scope
-      const res = await memoQueuePut(categoryId, draftBody(draft, namedRoute(draft.agentKind) ?? ""));
+      const res = await memoQueuePut(categoryId, { ...draftBody(draft, namedRoute(draft.agentKind) ?? ""), revision });
+      if (res?.error?.code === "memo_queue_settings_stale") {
+        setOutdated(scope);
+        onChanged();
+        return;
+      }
       if (res?.error) {
         toast(errText(res.error) || t("memo.q_save_failed"), { kind: "warn" });
         return;
@@ -199,6 +213,16 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     } finally {
       setBusy(false);
     }
+  };
+
+  // The read after a refused save may still be on its way or have failed: the next dialog must not
+  // open from the same old row, so it waits for a read begun now.
+  const close = () => {
+    if (outdated !== null && (queue?.revision ?? "") === revision) {
+      useQueueSettingsCache.getState().markUnsure(outdated, categoryId);
+      onChanged();
+    }
+    onClose();
   };
 
   const remove = async () => {
@@ -240,7 +264,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   return (
     <Modal
       title={tr("memo.autorun_settings_title", { name: categoryName })}
-      onClose={onClose}
+      onClose={close}
       className="memo-q-modal"
       as="form"
       onSubmit={(e) => {
@@ -262,7 +286,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             categoryName={categoryName}
             hasQueue={!!queue}
             lastCheck={queue?.repoCheck}
-            blocked={blocked || busy}
+            blocked={blocked || busy || outdated !== null}
             dirty={dirty}
             onBusy={setRepoBusy}
             onApplied={() => {
@@ -557,16 +581,22 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
         </div>
       </div>
 
-      <footer className="ui-modal-foot">
+      <footer className="ui-modal-foot memo-q-foot">
+        {/* Not in the scrolling body: Save is pressed from anywhere in a long form. */}
+        {outdated !== null && (
+          <div className="ui-field-hint ui-field-hint--warn memo-q-outdated" role="alert">
+            {tr("memo.q_outdated")}
+          </div>
+        )}
         {queue && (
-          <Button variant="ghost" type="button" disabled={busy || repoBusy} onClick={() => void remove()}>
+          <Button variant="ghost" type="button" disabled={busy || repoBusy || outdated !== null} onClick={() => void remove()}>
             {tr("memo.q_remove")}
           </Button>
         )}
-        <Button variant="ghost" onClick={onClose} type="button" disabled={repoBusy}>
+        <Button variant="ghost" onClick={close} type="button" disabled={repoBusy}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale || cannotRun}>
+        <Button variant="primary" type="submit" disabled={blocked || busy || repoBusy || stale || outdated !== null || cannotRun}>
           {tr("common.save")}
         </Button>
       </footer>

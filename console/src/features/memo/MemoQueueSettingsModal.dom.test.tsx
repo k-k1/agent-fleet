@@ -1,7 +1,7 @@
 // The memo queue's agent picker lists only the kinds the credential policy allows and the member
 // has not switched off (ADR 0138 D10a), like the schedule editor; a kind with nothing usable is out.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MemoQueue } from "../../types/memo.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
@@ -17,7 +17,7 @@ vi.mock("../../core/api/client.ts", () => ({
   errDetail: (e: { message?: string }) => e?.message ?? "",
   isTransientErr: () => false,
 }));
-const memoQueuePut = vi.fn(async (_id: string, _body: unknown) => ({}));
+const memoQueuePut = vi.fn(async (_id: string, _body: unknown): Promise<unknown> => ({}));
 let repoAnswer: unknown = {};
 let approveGate: Promise<unknown> = Promise.resolve({});
 const memoRepoApprove = vi.fn((_id: string, _body: unknown) => approveGate);
@@ -33,7 +33,8 @@ const { MemoQueueSettingsModal } = await import("./MemoQueueSettingsModal.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
-const { useQueueSettingsCache } = await import("./queueSettingsCache.ts");
+const { queueScope, useQueueSettingsCache } = await import("./queueSettingsCache.ts");
+const { readQueue } = await import("./queues.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { CATALOG_REFRESH_MS } = await import("../settings/credentials/memberCatalog.ts");
@@ -321,6 +322,155 @@ describe("MemoQueueSettingsModal accept-from-own-sessions switch", () => {
   });
 });
 
+describe("MemoQueueSettingsModal refused save of an old form", () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  };
+  const submit = async () => {
+    await act(async () => void document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await flush();
+  };
+  const type = async (id: string, v: string) => {
+    const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement;
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const cancel = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("common.cancel"))!;
+  const submitBtn = () => document.querySelector<HTMLButtonElement>('.ui-modal-foot button[type="submit"]')!;
+  const sent = () => memoQueuePut.mock.calls.at(-1)![1] as { revision: string; spendCapUsd: number; instruction: string };
+  const budget = () => document.querySelector<HTMLInputElement>("#memo-q-budget");
+  let changed = 0;
+
+  // The way the sections host it: the row follows the shared cache, and closing takes it away.
+  function Host() {
+    const q = useQueueSettingsCache((st) => st.queues.find((x) => x.categoryId === "cat1"));
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button id="reopen" onClick={() => setOpen(true)} />
+        {open && (
+          <MemoQueueSettingsModal categoryName="c" categoryId="cat1" repo="app" queue={q} tenantEnabled destinations={[]} onClose={() => setOpen(false)} onChanged={() => changed++} />
+        )}
+      </>
+    );
+  }
+  const read = async (revision: string, spendCapUsd: number) =>
+    act(async () => {
+      const queue = readQueue({ categoryId: "cat1", instruction: "x", spendCapUsd, revision })!;
+      useQueueSettingsCache.getState().publish(queueScope(), useQueueSettingsCache.getState().begin(), { tenantEnabled: true, repoSettings: true, queues: [queue] });
+    });
+  const reopen = async () => {
+    await act(async () => document.getElementById("reopen")!.click());
+    await flush();
+  };
+  const open = async () => {
+    await act(async () => root!.render(<ToastProvider><ConfirmProvider><Host /></ConfirmProvider></ToastProvider>));
+    await flush();
+  };
+
+  beforeEach(() => {
+    changed = 0;
+    liveKinds = [{ kind: "claude" }];
+    useQueueSettingsCache.getState().reset();
+    memoQueuePut.mockReset();
+    // The Control Plane holds r2, the approved settings: a save made from anything else is refused.
+    memoQueuePut.mockImplementation(async (_id, body) =>
+      (body as { revision: string }).revision === "r2"
+        ? { ...(body as object), categoryId: "cat1", revision: "r3" }
+        : { error: { code: "memo_queue_settings_stale", message: "changed" } },
+    );
+  });
+  afterEach(() => {
+    memoQueuePut.mockReset();
+    memoQueuePut.mockImplementation(async () => ({}));
+    useQueueSettingsCache.getState().reset();
+  });
+
+  it("sends nothing over an approval that a refresh overtook, and keeps what was typed", async () => {
+    // The read after the timed-out approval was served before it committed: it holds the old row.
+    useQueueSettingsCache.getState().markUnsure(queueScope(), "cat1");
+    await read("r1", 60);
+    await open();
+    await type("memo-q-instruction", "my long text");
+    await submit();
+    expect(sent().revision).toBe("r1");
+    expect(document.querySelector('.ui-modal-foot [role="alert"]')!.textContent).toBe(t("memo.q_outdated"));
+    expect((document.getElementById("memo-q-instruction") as HTMLTextAreaElement).value).toBe("my long text");
+    expect(submitBtn().disabled).toBe(true);
+    expect(changed).toBe(1);
+    // The current row arriving under the open form does not lend the old draft its revision.
+    await read("r2", 30);
+    expect(budget()!.value).toBe("60");
+    await submit();
+    expect(memoQueuePut).toHaveBeenCalledTimes(1);
+
+    await act(async () => cancel().click());
+    await reopen();
+    expect(budget()!.value).toBe("30");
+    await submit();
+    expect(sent()).toMatchObject({ revision: "r2", spendCapUsd: 30 });
+    expect(useQueueSettingsCache.getState().queues[0].revision).toBe("r3");
+  });
+
+  it("locks the approval and the removal of a refused form too", async () => {
+    repoAnswer = {
+      categoryId: "cat1",
+      commit: "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff",
+      found: true,
+      entry: true,
+      approvalTag: "t1",
+      errors: [],
+      warnings: [],
+      diffs: [{ key: "batch", field: "batch", line: 4, current: 1, file: 2, raise: false }],
+    };
+    await read("r1", 60);
+    await open();
+    await act(async () => document.querySelector<HTMLButtonElement>(".memo-reposet-head button:not(.ui-field-info)")!.click());
+    await flush();
+    const locked = () =>
+      [
+        document.querySelector<HTMLButtonElement>(".memo-reposet-card .ui-btn-primary")!,
+        document.querySelector<HTMLInputElement>(".memo-reposet-card input[type=checkbox]")!,
+        [...document.querySelectorAll<HTMLButtonElement>(".ui-modal-foot button")].find((b) => b.textContent === t("memo.q_remove"))!,
+      ].map((el) => el.disabled);
+    expect(locked()).toEqual([false, false, false]);
+    await submit(); // nothing edited: the approval is not merely held by unsaved edits
+    expect(locked()).toEqual([true, true, true]);
+  });
+
+  it("pins the revision of the row the form was opened on", async () => {
+    await read("r1", 60);
+    await open();
+    await read("r2", 30);
+    await submit();
+    expect(sent()).toMatchObject({ revision: "r1", spendCapUsd: 60 });
+  });
+
+  it("waits for a new read when it is opened again before the current settings arrived", async () => {
+    await read("r1", 60);
+    await open();
+    await submit();
+    await act(async () => cancel().click());
+    expect(changed).toBe(2);
+    await reopen();
+    expect(budget()).toBeNull();
+    expect(document.body.textContent).toContain(t("memo.q_rereading"));
+    await read("r2", 30);
+    await flush();
+    expect(budget()!.value).toBe("30");
+  });
+
+  it("sends an empty revision for a category without settings", async () => {
+    await open();
+    await submit();
+    expect(sent().revision).toBe("");
+    expect(submitBtn().disabled).toBe(true);
+  });
+});
+
 describe("MemoQueueSettingsModal repository settings card", () => {
   const flush = async () => {
     for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -407,8 +557,6 @@ describe("MemoQueueSettingsModal repository settings card", () => {
   it("marks the settings unsure after a lost answer, and opens again only from a row read after it", async () => {
     approveGate = Promise.reject(new TypeError("network"));
     approveGate.catch(() => {});
-    const { readQueue } = await import("./queues.ts");
-    const { queueScope } = await import("./queueSettingsCache.ts");
     const old = readQueue({ categoryId: "cat1", instruction: "x", spendCapUsd: 60 })!;
     useQueueSettingsCache.getState().reset();
     useQueueSettingsCache.getState().publish(queueScope(), useQueueSettingsCache.getState().begin(), { tenantEnabled: true, repoSettings: true, queues: [old] });

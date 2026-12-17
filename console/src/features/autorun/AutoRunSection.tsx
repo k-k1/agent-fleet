@@ -17,6 +17,7 @@ import { useLeftRail } from "../../core/store/leftRail.ts";
 import { useMemoStore } from "../memo/store.ts";
 import { useRunNow } from "../memo/runNow.ts";
 import { MemoQueueSettingsModal } from "../memo/MemoQueueSettingsModal.tsx";
+import { queueScope } from "../memo/queueSettingsCache.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName, resumeClock, usageLimitState } from "../../lib/sessionview.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
@@ -610,7 +611,13 @@ export const AutoRunSection = memo(function AutoRunSection() {
   }, []);
   useCloseOnOtherMenu("session", () => setMenu((m) => (m ? { ...m, open: false } : m)));
   const menuSession = menu ? (sessions.find((x) => x.name === menu.s.name) ?? menu.s) : null;
-  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  // The category is kept as it was when the dialog opened: its settings can be removed in another
+  // tab meanwhile, and the dialog then holds text its refused save asks the member to copy.
+  const [settingsFor, setSettingsFor] = useState<{ categoryId: string; category: string; repo: string; scope: string } | null>(null);
+  const openSettings = (id: string) => {
+    const q = queues.find((x) => x.categoryId === id);
+    if (q) setSettingsFor({ categoryId: id, category: q.category, repo: q.repo, scope: queueScope() });
+  };
   const [reloading, setReloading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -660,7 +667,9 @@ export const AutoRunSection = memo(function AutoRunSection() {
     await useSessionsStore.getState().refresh();
     setReloading(false);
   };
-  const settingsQueue = settingsFor ? queues.find((q) => q.categoryId === settingsFor) : undefined;
+  // Not in another tenant or account: the category is not theirs.
+  const settingsTarget = settingsFor?.scope === queueScope() ? settingsFor : null;
+  const settingsQueue = settingsTarget ? queues.find((q) => q.categoryId === settingsTarget.categoryId) : undefined;
   // Rendered whether or not a run is left: deleting a run's last sessions empties the list while
   // the dialog is still showing its outcome.
   const dialogs = (
@@ -682,16 +691,16 @@ export const AutoRunSection = memo(function AutoRunSection() {
       {dialog?.kind === "delete" && (
         <DeleteCopyModal node={dialog.node} onClose={() => setDialog(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
-      {settingsQueue && (
+      {settingsTarget && (
         <MemoQueueSettingsModal
-          key={settingsQueue.categoryId}
-          categoryId={settingsQueue.categoryId}
-          categoryName={settingsQueue.category}
-          repo={settingsQueue.repo}
+          key={settingsTarget.categoryId}
+          categoryId={settingsTarget.categoryId}
+          categoryName={settingsQueue?.category ?? settingsTarget.category}
+          repo={settingsQueue?.repo ?? settingsTarget.repo}
           queue={settingsQueue}
           tenantEnabled={tenantEnabled}
           destinations={queues
-            .filter((q) => q.categoryId !== settingsQueue.categoryId)
+            .filter((q) => q.categoryId !== settingsTarget.categoryId)
             .map((q) => ({ id: q.categoryId, label: q.repo ? q.repo + " / " + q.category : q.category }))}
           onClose={() => setSettingsFor(null)}
           // The save already wrote the shared cache; the refetches only reconcile with the server.
@@ -758,7 +767,7 @@ export const AutoRunSection = memo(function AutoRunSection() {
             now={now}
             onDialog={setDialog}
             openMenu={openMenu}
-            onSettings={setSettingsFor}
+            onSettings={openSettings}
             activeName={activeName}
           />
         ))}
