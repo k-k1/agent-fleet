@@ -15,7 +15,8 @@ const memoDelete = vi.fn(async (id: string) => {
   servedMemos = servedMemos.filter((m) => m.id !== id);
   return { ok: true };
 });
-const memoImageGC = vi.fn(async (_keep: string[]) => ({}));
+const memoImageGC = vi.fn(async (_keep: string[], _listedAt: number) => ({}));
+const memoImageGCClock = vi.fn(async (): Promise<number | null> => 1);
 const memoList = vi.fn(async () => servedMemos);
 
 vi.mock("./api.ts", () => ({
@@ -28,7 +29,8 @@ vi.mock("./api.ts", () => ({
   memoCategoryUpdate: async () => ({}),
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
-  memoImageGC: (keep: string[]) => memoImageGC(keep),
+  memoImageGC: (keep: string[], at: number) => memoImageGC(keep, at),
+  memoImageGCClock: () => memoImageGCClock(),
   memoQueueList: async () => ({
     tenantEnabled: true,
     queues: [{ categoryId: "c1", repo: "", category: "inbox-q", instruction: "x", agentKind: "claude", route: "", worktree: true, maxActive: 1, batch: 1, maxTaskHours: 12, maxFiresPerDay: 20, enabled: true }],
@@ -175,6 +177,34 @@ describe("deleting the selected memos", () => {
     const keep = memoImageGC.mock.calls[0][0];
     expect(keep).toContain("kept.png");
     expect(keep).not.toContain("gone.png");
+  });
+
+  it("dates the sweep by the agent's clock from before its list was read", async () => {
+    await render();
+    await click(q(".memo-cat-check"));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".memo-selbar .ui-btn-danger")][0]);
+    let clock: (at: number) => void = () => {};
+    memoImageGCClock.mockImplementationOnce(() => new Promise((r) => (clock = r)));
+    await click(q(".ui-confirm-actions .ui-btn-danger"));
+    // The rows refresh without waiting for the agent, and nothing is swept yet.
+    expect(document.body.textContent).not.toContain("pending one");
+    expect(memoImageGC).not.toHaveBeenCalled();
+    memoList.mockClear();
+    await act(async () => clock(1234));
+    await settle();
+    expect(memoList).toHaveBeenCalledTimes(1);
+    expect(memoImageGC).toHaveBeenCalledTimes(1);
+    expect(memoImageGC.mock.calls[0][1]).toBe(1234);
+  });
+
+  it("does not sweep when the agent gives no clock", async () => {
+    await render();
+    await click(q(".memo-cat-check"));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".memo-selbar .ui-btn-danger")][0]);
+    memoImageGCClock.mockImplementationOnce(async () => null);
+    await click(q(".ui-confirm-actions .ui-btn-danger"));
+    expect(memoDelete).toHaveBeenCalled();
+    expect(memoImageGC).not.toHaveBeenCalled();
   });
 
   it("never offers a replaced note to either Send", async () => {

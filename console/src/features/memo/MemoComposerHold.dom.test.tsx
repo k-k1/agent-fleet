@@ -17,6 +17,7 @@ vi.mock("./api.ts", () => ({
   memoPasteImage: (f: File, o?: { hold?: boolean }) => memoPasteImage(f, o),
   memoImageHold: (n: string[], t: string, r?: boolean) => memoImageHold(n, t, r),
   memoImageGC: async () => ({}),
+  memoImageGCClock: async () => 1,
   memoImageURL: (n: string) => n,
   memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
 }));

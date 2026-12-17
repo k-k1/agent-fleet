@@ -20,6 +20,7 @@ vi.mock("./api.ts", () => ({
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
+  memoImageGCClock: async () => 1,
   memoQueueList: async () => ({ tenantEnabled: false, queues: [] }),
   memoRelease: async () => ({}),
   memoQueuePut: async () => ({}),
