@@ -111,6 +111,33 @@ func PersistIf(sid, state string, wasRev string, existed bool) bool {
 	return true
 }
 
+// RevOf is the Rev of sid's record as it stands, "" when there is none.
+func RevOf(sid string) string {
+	st, _ := Read(sid)
+	return st.Rev
+}
+
+// PersistWorkingSince is PersistRev(sid, "working") for a sender that writes some time after
+// its Enter, when the CLI's hooks may already have reported on the turn: wasRev is RevOf(sid)
+// read before the keys went in. A record written since then stands, because overwriting it
+// would leave a turn that already ended "working" with nothing left to end it, or lift the
+// free-text block of a question, plan or permission dialog. A plain idle (the SessionStart
+// reset) is the exception: it reports on no turn. It returns the Rev of the working record the
+// turn now stands under, this write's or a hook's, "" when the record says something else.
+func PersistWorkingSince(sid, wasRev string) (rev string) {
+	unlock, _ := lockSid(sid) // a lock timeout still decides and writes, as persistDroppingKey does
+	defer unlock()
+	if st, ok := Read(sid); ok && st.Rev != wasRev && (st.State != "idle" || st.TurnEnd) {
+		if st.State == "working" {
+			return st.Rev
+		}
+		return ""
+	}
+	rev = persistLocked(sid, SessionStatus{State: "working"})
+	RemoveCompletionKey(sid)
+	return rev
+}
+
 // RetirePermissionIf retires a permission prompt the Agent itself answered with a deny: it
 // removes the pending-permission payload and records idle, but only while the record is still
 // the write wasRev and the payload is still the one captured at wasAt. claude fires no hook
