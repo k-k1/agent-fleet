@@ -855,7 +855,7 @@
 
 /* The server's reason for a failed read, on its own lines under the headline. */
 .wi-dlive--bad > .codicon,
-.wi-dlive--bad > .linklike {
+.wi-dlive--bad > button {
   flex: none;
 }
 
