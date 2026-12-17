@@ -38,13 +38,20 @@ func TestInitialPromptKeepsWhatTheHooksReported(t *testing.T) {
 			status.PersistOpen(sid, "working", "hook-prompt")
 		}},
 		// Controls: a boot reset reports on no turn, an end or a dialog from before the send is
-		// not this turn's, and neither is the end of a turn that was running at the send.
+		// not this turn's, and neither is the end of a turn that was running at the send, or that
+		// end saved a second time.
 		{name: "boot reset", want: "working", marked: true, report: func(sid string) {
 			status.Persist(sid, "idle")
 		}},
 		{name: "earlier turn end", want: "working", marked: true,
 			before: func(sid string) { status.PersistTurnEnd(sid, "idle") },
 			report: func(string) {}},
+		{name: "earlier turn end saved again", want: "working", marked: true,
+			before: func(sid string) { ended(sid) },
+			report: func(sid string) { status.PersistTurnEnd(sid, "idle") }},
+		{name: "new turn ended after an earlier one", want: "idle", kept: true,
+			before: func(sid string) { ended(sid) },
+			report: ended},
 		{name: "earlier dialog", want: "working", marked: true,
 			before: func(sid string) { status.Persist(sid, "permission") },
 			report: func(string) {}},
