@@ -578,7 +578,7 @@ var errScheduleEditStale = &apiError{http.StatusConflict, "schedule_changed", "s
 
 // errScheduleEditRaced refuses an edit whose write met a run of the same version of the schedule:
 // nothing was written and sending it again is safe.
-var errScheduleEditRaced = &apiError{http.StatusConflict, "schedule_run_raced", "the schedule's next run moved while the edit was being saved; nothing was changed, send the edit again"}
+var errScheduleEditRaced = &apiError{http.StatusConflict, "schedule_run_raced", "the schedule ran, or a run was requested, while the edit was being saved; nothing was changed, send the edit again"}
 
 // errScheduleGenerationRequired has a code of its own because a Console loaded before the field
 // existed shows the message of a code it does not know, and its own words for bad_request.

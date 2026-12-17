@@ -664,6 +664,27 @@ describe("retarget a handed-over target", () => {
     vi.useRealTimers();
   });
 
+  it("does not let a late answer close a form opened since", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await openMenu();
+    await act(async () => detailItem().click());
+    let answer!: (v: unknown) => void;
+    scheduleUpdate.mockReturnValue(new Promise((r) => (answer = r)));
+    await act(async () => document.querySelector<HTMLButtonElement>(".sched-detail-modal .sched-retarget-btn")!.click());
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).toHaveBeenCalledTimes(1);
+    // To another tenant and back before its list arrives: the row is still the same object.
+    scheduleList.mockReturnValue(new Promise(() => {}));
+    await act(async () => useTenantStore.setState({ tenant: "b" }));
+    expect(document.querySelector(".sched-detail-modal")).toBeNull();
+    await act(async () => useTenantStore.setState({ tenant: "" }));
+    await openMenu();
+    await act(async () => detailItem().click());
+    expect(document.querySelector(".sched-detail-modal")).not.toBeNull();
+    await act(async () => answer({ error: { code: "schedule_changed", message: "x" } }));
+    expect(document.querySelector(".sched-detail-modal")).not.toBeNull();
+  });
+
   it("sends the version the member confirmed on, not one a poll brought in under the dialog", async () => {
     vi.useFakeTimers();
     scheduleUpdate.mockResolvedValue({ error: { code: "schedule_changed", message: "x" } });

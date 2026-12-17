@@ -897,7 +897,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
               onToggleRuns={(x) => void toggleRuns(x)}
               // A form parked behind an opened session keeps the copy it was seeded from: swapped for
               // the row's newer one, its untouched fields would read as edits and undo that change.
-              onDetail={(x) => setDetail((cur) => (cur?.id === x.id ? cur : x))}
+              // A copy per opening, so that onClose below can tell two forms of one row apart.
+              onDetail={(x) => setDetail((cur) => (cur?.id === x.id ? cur : { ...x }))}
               onPause={(x) => void doToggle(x)}
               onRunNow={(x) => void doRunNow(x)}
               onDelete={(x) => void doDelete(x)}
