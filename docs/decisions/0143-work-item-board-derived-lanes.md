@@ -102,8 +102,8 @@ has to be added so that the sources say enough.
   retired, even if another, newer row is green, until a newer Agent observation supplies a fresh one,
   because the inbox row has no review decision and the Console must not recompute `ready`.
   - Update times arrive in whole seconds, cut down (GitHub sends no more; the Agent cuts the fraction
-    off the other providers'). The comparison is strict: a cut time is never later than the real one,
-    so a verdict that already saw an update is never retired by it.
+    off the other providers'). `observedAt` is when the Agent sent its read. The comparison is
+    strict: cutting never puts an update made before that send after it.
   - The update time is what shows a change the row cannot: a review that asks for changes, or a new
     head whose CI is already green when the row is read. A comment or a label moves it too, so those
     clear a still-valid verdict until the Agent's next rewrite (unchanged facts are rewritten every
