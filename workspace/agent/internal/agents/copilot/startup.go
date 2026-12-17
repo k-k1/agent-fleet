@@ -53,21 +53,26 @@ var (
 	savedPasteItem = regexp.MustCompile(`^\[Savedpastedcontenttoworkspace\(.*\)id=\d+\]$`)
 )
 
-// OwnDraft is agents.SubmitGate. Whitespace is ignored: wrapping and tab expansion change it.
-func (agentImpl) OwnDraft(text, draft string) bool {
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+// squash is s without whitespace, which wrapping and tab expansion change.
+func squash(s string) string { return strings.Join(strings.Fields(s), "") }
+
+// asPasteItem reports draft being the item copilot shows in place of a paste of text.
+func asPasteItem(text, draft string) bool {
+	shown := squash(draft)
 	text = strings.TrimRight(text, "\r\n")
-	whole, shown := squash(text), squash(draft)
-	// First: a prompt may itself read like one of the paste items.
-	if shown != "" && shown == whole {
-		return true
-	}
-	lines := strings.Count(text, "\n") + 1
 	if m := pasteItem.FindStringSubmatch(shown); m != nil {
+		lines := strings.Count(text, "\n") + 1
 		return lines > pasteInlineLines && m[1] == strconv.Itoa(lines)
 	}
-	if savedPasteItem.MatchString(shown) {
-		return len(text) > savedPasteBytes
+	return savedPasteItem.MatchString(shown) && len(text) > savedPasteBytes
+}
+
+// OwnDraft is agents.SubmitGate.
+func (agentImpl) OwnDraft(text, draft string) bool {
+	whole, shown := squash(text), squash(draft)
+	// First: a prompt may itself read like one of the paste items.
+	if shown != "" && shown == whole || asPasteItem(text, draft) {
+		return true
 	}
 	return utf8.RuneCountInString(shown) >= minScrolled && strings.HasSuffix(whole, shown)
 }
@@ -80,11 +85,11 @@ func (agentImpl) TurnRunning(pane string) bool {
 }
 
 // EraseKeys is agents.SubmitGate. ctrl+u empties the cursor's line, wrapped rows and a pasted
-// item included (measured), so it takes a prompt of one line or one shown as an item. ctrl+e
-// must not be added: on an empty composer it opens the environment dialog.
+// item included (measured), so it takes a prompt of one line or one shown as an item. Several
+// lines shown as typed have no such key, also when they read like an item. ctrl+e must not be
+// added: on an empty composer it opens the environment dialog.
 func (agentImpl) EraseKeys(text, draft string) []string {
-	shown := strings.Join(strings.Fields(draft), "")
-	if strings.ContainsAny(text, "\r\n") && !pasteItem.MatchString(shown) && !savedPasteItem.MatchString(shown) {
+	if strings.ContainsAny(text, "\r\n") && (squash(text) == squash(draft) || !asPasteItem(text, draft)) {
 		return nil
 	}
 	return []string{"C-u"}

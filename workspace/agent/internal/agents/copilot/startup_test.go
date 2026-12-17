@@ -151,7 +151,11 @@ func TestEraseKeys(t *testing.T) {
 		{"one line", "reply with OK only", "reply with OK only", true},
 		{"one long line, wrapped", "alpha beta", "alpha\n  beta", true},
 		{"a paste item", strings.Repeat("row\n", 16), "[Paste #1 - 16\n  lines]", true},
-		{"a saved paste item", "a\nb", "[Saved pasted content to workspace (5.0 kB) id=1]", true},
+		{"a saved paste item", strings.Repeat("x\n", 3000), "[Saved pasted content to workspace (5.0 kB) id=1]", true},
+		{"two lines reading like an item", "[Paste #1 - 16\nlines]", "[Paste #1 - 16\n  lines]", false},
+		{"two lines reading like a saved item", "[Saved pasted content to\nworkspace (5.0 kB) id=1]", "[Saved pasted content to\n  workspace (5.0 kB) id=1]", false},
+		{"long lines reading like a saved item", "[Saved pasted content to workspace (" + strings.Repeat("x", 5000) + "\n) id=1]", "[Saved pasted content to workspace (" + strings.Repeat("x", 5000) + "\n  ) id=1]", false},
+		{"an item that is not this text's", "one\ntwo", "[Paste #1 - 16 lines]", false},
 		{"several lines", "one\ntwo", "one\n  two", false},
 		{"several lines, carriage returns", "one\rtwo", "one\n  two", false},
 	} {

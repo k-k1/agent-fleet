@@ -922,22 +922,29 @@ func TestHeldEraseWithAHungReadLetsTheNextSendIn(t *testing.T) {
 }
 
 // A prompt of several lines is not taken out line by line: stopped half way, what is left would
-// read as the whole instruction. It stays as typed and is reported as left.
+// read as the whole instruction. It stays as typed and is reported as left, also when the lines
+// read like a pasted item.
 func TestHeldSubmitDoesNotEraseSeveralLines(t *testing.T) {
-	const prompt = "reply with OK only\nand never delete anything"
-	before, held := startupFrame(t, "erased-after-refusal"), heldAs(t, "reply with OK only\n  and never delete anything")
-	p := newHeldPane(t, "held-lines", func(keys string) string {
-		if strings.Contains(keys, keyEnter) {
-			return held
-		}
-		return before
-	})
-	submitCheckWindow = 300 * time.Millisecond
-	if err := typeLineAndSubmit(p.name, p.pane, prompt); !errors.Is(err, errSubmitLeft) {
-		t.Errorf("err = %v, want the text reported as left", err)
-	}
-	if got := p.keys(); strings.Contains(got, keyErase) || !strings.Contains(got, keyEnter+keyEnter) {
-		t.Errorf("keys = %q: want it entered again and nothing erased", got)
+	for _, c := range []struct{ name, prompt, shown string }{
+		{"plain", "reply with OK only\nand never delete anything", "reply with OK only\n  and never delete anything"},
+		{"reads-like-an-item", "[Paste #1 - 16\nlines]", "[Paste #1 - 16\n  lines]"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before, held := startupFrame(t, "erased-after-refusal"), heldAs(t, c.shown)
+			p := newHeldPane(t, "held-lines-"+c.name, func(keys string) string {
+				if strings.Contains(keys, keyEnter) {
+					return held
+				}
+				return before
+			})
+			submitCheckWindow = 300 * time.Millisecond
+			if err := typeLineAndSubmit(p.name, p.pane, c.prompt); !errors.Is(err, errSubmitLeft) {
+				t.Errorf("err = %v, want the text reported as left", err)
+			}
+			if got := p.keys(); strings.Contains(got, keyErase) || !strings.Contains(got, keyEnter+keyEnter) {
+				t.Errorf("keys = %q: want it entered again and nothing erased", got)
+			}
+		})
 	}
 }
 
