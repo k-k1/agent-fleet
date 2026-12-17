@@ -728,30 +728,78 @@ func TestFailedWorktreeAddKeepsABranchMadeMeanwhile(t *testing.T) {
 }
 
 // A file whose name is not UTF-8 cannot be named from git-lfs's list: the row says so rather
-// than nothing.
+// than nothing, also when another file has the very name the list shows instead.
 func TestLFSReportWithANameThatIsNotUTF8(t *testing.T) {
-	src := lfsRemote(t)
-	name := "x\xff.bin"
-	if err := os.WriteFile(filepath.Join(src, name), []byte("odd"), 0o644); err != nil {
-		t.Skipf("the filesystem refuses the name: %v", err)
+	for name, files := range map[string][]string{
+		"alone":                      {"x\xff.bin"},
+		"beside the name it becomes": {"x\xff.bin", "x\ufffd.bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := lfsRemote(t)
+			for _, f := range files {
+				if err := os.WriteFile(filepath.Join(src, f), []byte("odd"), 0o644); err != nil {
+					t.Skipf("the filesystem refuses the name: %v", err)
+				}
+			}
+			runIntegrationGit(t, src, "add", "-A")
+			runIntegrationGit(t, src, "commit", "-q", "-m", "odd")
+			parent := filepath.Join(ReposRoot(), "app")
+			cmd := Cmd("", "clone", "-q", "file://"+src, parent)
+			cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			loseLFSObject(t, src, "odd")
+			lfsReports.take()
+			dir, err := EnsureWorktree(parent, "main", "work", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := lfsReports.take()
+			if r, ok := got[dir]; !ok || r.Count != 0 || !strings.Contains(r.Detail, "not UTF-8") {
+				t.Errorf("reports = %+v, want one of unknown size saying a name could not be checked", got)
+			}
+		})
 	}
-	runIntegrationGit(t, src, "add", "-A")
-	runIntegrationGit(t, src, "commit", "-q", "-m", "odd")
-	parent := filepath.Join(ReposRoot(), "app")
-	cmd := Cmd("", "clone", "-q", "file://"+src, parent)
-	cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+}
+
+// A hook that commits and then fails: the commit is only on the new branch, so both stay.
+func TestFailedPostCheckoutHookKeepsItsCommit(t *testing.T) {
+	const commit = "git -c user.name=h -c user.email=h@example.invalid commit -q --allow-empty -m hook\nexit 1"
+	for name, spec := range map[string]worktreeSpec{
+		"a branch git made from a remote's": {checkout: "far"},
+		"a new branch":                      {newBranch: "far", from: "main", track: "--no-track"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, parent := lfsClone(t)
+			runIntegrationGit(t, src, "branch", "far")
+			runIntegrationGit(t, parent, "fetch", "-q")
+			failingHook(t, parent, commit)
+			_, wt, _ := WorktreeTarget(parent, "far")
+			_, err := addWorktree(parent, wt, spec)
+			if err == nil || !strings.Contains(err.Error(), "is still there") {
+				t.Fatalf("err = %v, want one saying the copy stays", err)
+			}
+			if subject, err := Run(parent, "log", "-1", "--format=%s", "refs/heads/far"); err != nil || subject != "hook" {
+				t.Errorf("the hook's commit = %q (%v), want it still on the branch", subject, err)
+			}
+		})
 	}
-	loseLFSObject(t, src, "odd")
-	lfsReports.take()
-	dir, err := EnsureWorktree(parent, "main", "work", "")
-	if err != nil {
-		t.Fatal(err)
+}
+
+// What a hook says is not git's report of the add.
+func TestFailedWorktreeAddIgnoresWhatTheHookSays(t *testing.T) {
+	src, parent := lfsClone(t)
+	runIntegrationGit(t, src, "branch", "far")
+	runIntegrationGit(t, parent, "fetch", "-q")
+	failingHook(t, parent, "git branch far\nexit 1")
+	_, wt, _ := WorktreeTarget(parent, "far")
+	_, err := addWorktree(parent, wt, worktreeSpec{checkout: "far"})
+	if err == nil || !strings.Contains(err.Error(), "a branch named 'far' already exists") {
+		t.Fatalf("err = %v, want the hook's failure", err)
 	}
-	got := lfsReports.take()
-	if r, ok := got[dir]; !ok || !strings.Contains(r.Detail, "not UTF-8") {
-		t.Errorf("reports = %+v, want one saying a name could not be checked", got)
+	if branchExists(parent, "far") {
+		t.Error("the branch was left behind")
 	}
 }
 

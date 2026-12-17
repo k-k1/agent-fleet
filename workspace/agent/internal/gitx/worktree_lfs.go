@@ -104,10 +104,12 @@ func addWorktree(parent, dir string, s worktreeSpec) (lfsOutput string, err erro
 		}
 		return "", nil
 	}
-	if madeAt == "" && !existed && addMadeBranch(out, branch) {
-		madeAt = GitBranchSHA(parent, branch)
-	}
 	left := ""
+	if madeAt == "" && !existed && addMadeBranch(out, branch) {
+		if madeAt = bornAt(parent, branch); madeAt == "" {
+			left = fmt.Sprintf(" (the branch %q made for this attempt is kept: git recorded no start for it)", branch)
+		}
+	}
 	if !existed && madeAt != "" {
 		left = dropAttempt(parent, dir, branch, madeAt, free)
 	}
@@ -146,7 +148,21 @@ func branchTaken(out, branch string) bool {
 // it does from a remote's of the same name. git's own report is the only proof: the commit and
 // the upstream of a branch somebody else makes at the same moment look the same.
 func addMadeBranch(out, branch string) bool {
-	return strings.Contains(out, "Preparing worktree (new branch '"+branch+"')") && !branchTaken(out, branch)
+	// Only what git said before a post-checkout hook could say anything: the checkout ends
+	// with this line, and a hook can print any of the others.
+	git, _, _ := strings.Cut(out, "\nHEAD is now at ")
+	return strings.Contains(git, "Preparing worktree (new branch '"+branch+"')") && !branchTaken(git, branch)
+}
+
+// bornAt is the commit branch was made at, from its reflog: by the time a failed add returns,
+// a post-checkout hook can have committed on it. "" when git kept no record.
+func bornAt(dir, branch string) string {
+	out, err := Run(dir, "log", "-g", "--format=%H", "refs/heads/"+branch, "--")
+	entries := strings.Fields(out)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	return entries[len(entries)-1]
 }
 
 // dropAttempt takes back what a failed add left of the branch this call made at madeAt: the
@@ -222,16 +238,15 @@ func reportLFSPointers(dir string, f lfsFallback) {
 	all, err := lfsPointerFiles(dir)
 	var files []string
 	unsure := false
+	// git-lfs's JSON cannot carry a name that is not UTF-8: it comes with U+FFFD in it, which
+	// finds no file, or finds another one of that very name.
+	for _, p := range all {
+		unsure = unsure || strings.ContainsRune(p, utf8.RuneError)
+	}
 	for _, p := range append(all, f.also...) {
 		// git-lfs also lists a file whose content was changed as not checked out.
-		if slices.Contains(files, p) {
-			continue
-		}
-		if isLFSPointer(dir, p) {
+		if !slices.Contains(files, p) && isLFSPointer(dir, p) {
 			files = append(files, p)
-		} else if strings.ContainsRune(p, utf8.RuneError) {
-			// git-lfs's JSON cannot carry a name that is not UTF-8, so the file is not found.
-			unsure = true
 		}
 	}
 	if err == nil && len(files) == 0 && !unsure {
@@ -245,6 +260,9 @@ func reportLFSPointers(dir string, f lfsFallback) {
 		output += "\nsome Git LFS file names are not UTF-8 and could not be checked"
 	}
 	r := &LFSIncompleteError{Files: files, Count: len(files)}
+	if unsure {
+		r.Count = 0 // how many there are is not known
+	}
 	if len(r.Files) > lfsPointerListMax {
 		r.Files = r.Files[:lfsPointerListMax]
 	}
