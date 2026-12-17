@@ -46,15 +46,27 @@ func TestRepoCacheForgetsAnAnswerReadWithAnIncludeThatAppeared(t *testing.T) {
 					return fmt.Sprintf("identity %+v", id), id.remotePath != "acme/widgets"
 				}
 			}},
+		// The include gives the parent an upstream it otherwise lacks. The other way round,
+		// targetConfirmed would refuse the answer before the way is looked at.
 		{name: "integration", lookup: "*--symbolic-full-name*",
-			include: "[branch \"main\"]\n\tremote = .\n",
+			include: "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n",
 			prepare: func(t *testing.T, f *cacheFixture) func(*repoCache) (string, bool) {
 				d := f.copyDir
 				wt := filepath.Join(filepath.Dir(d), "copy@wt")
 				mustGit(t, d, "worktree", "add", "-b", "temp/wt", wt)
+				mustGit(t, d, "config", "--remove-section", "branch.main")
 				return func(c *repoCache) (string, bool) {
 					i := c.integration(wt, d, "main", f.global)
-					return fmt.Sprintf("integration %+v", i), i.TargetUpstream && i.TargetBranch == "origin/main"
+					return fmt.Sprintf("integration %+v", i), !i.TargetUpstream && i.TargetBranch == "main"
+				}
+			}},
+		{name: "mapping", lookup: "*for-each-ref*'%(upstream)'*",
+			include: "[branch \"main\"]\n\tremote = .\n",
+			prepare: func(t *testing.T, f *cacheFixture) func(*repoCache) (string, bool) {
+				return func(c *repoCache) (string, bool) {
+					c.inspect(f.copyDir, f.global)
+					ref := c.entry(f.copyDir).mappedUpstream.val.ref
+					return fmt.Sprintf("mapped upstream %q", ref), ref == "refs/remotes/origin/main"
 				}
 			}},
 	}
@@ -83,8 +95,8 @@ func TestRepoCacheForgetsAnAnswerReadWithAnIncludeThatAppeared(t *testing.T) {
 	} {
 		for _, at := range sites {
 			// A global include is read before the repository config, which names the
-			// parent's remote itself: the include cannot change the comparison.
-			if tc.global && at.name == "integration" {
+			// branch's remote itself: the include cannot change the mapping.
+			if tc.global && at.name == "mapping" {
 				continue
 			}
 			t.Run(at.name+"/"+tc.name, func(t *testing.T) {
@@ -162,14 +174,14 @@ func relink(link, target string) string {
 
 // A gitfile or a commondir file can reach the git directory through a link. Re-pointed for
 // one Git run and back, it leaves every watched file of the fingerprinted directory alone.
-// Integration reads the parent through its own .git, so only the worktree's two answers can
-// be read from elsewhere.
 func TestRepoCacheForgetsAnAnswerReadThroughARepointedGitLink(t *testing.T) {
 	type site struct {
 		name, lookup string
 		read         func(c *repoCache, f *cacheFixture, wt string) (answer string, healthy bool)
 		// differ makes the other git directory, a copy of .git, answer differently.
 		differ []string
+		// prepare, when set, runs before that copy is made.
+		prepare func(t *testing.T, f *cacheFixture)
 	}
 	// child stands for a commit on top of HEAD, made before the copy so both directories hold it.
 	const child = "<child>"
@@ -186,6 +198,27 @@ func TestRepoCacheForgetsAnAnswerReadThroughARepointedGitLink(t *testing.T) {
 				_, id := c.inspect(wt, f.global)
 				return fmt.Sprintf("identity %+v", id), id.remotePath != "acme/widgets"
 			}},
+		// The parent is read through its own .git, which names no link; the worktree's HEAD
+		// is what comes from the other directory.
+		{name: "integration", lookup: "*rev-parse*--verify*HEAD*|*rev-list*",
+			differ: []string{"update-ref", "refs/heads/temp/wt", child},
+			read: func(c *repoCache, f *cacheFixture, wt string) (string, bool) {
+				i := c.integration(wt, f.copyDir, "main", f.global)
+				return fmt.Sprintf("integration %+v", i), i.Relation == "same"
+			}},
+		// An include, even an empty one, makes Git resolve the upstream.
+		{name: "mapping", lookup: "*for-each-ref*'%(upstream)'*",
+			differ: []string{"config", "--remove-section", "branch.temp/wt"},
+			prepare: func(t *testing.T, f *cacheFixture) {
+				empty := filepath.Join(f.copyDir, ".git", "empty.cfg")
+				writeFile(t, empty, "")
+				declareInclude(t, filepath.Join(f.copyDir, ".git", "config"), empty)
+			},
+			read: func(c *repoCache, f *cacheFixture, wt string) (string, bool) {
+				c.inspect(wt, f.global)
+				ref := c.entry(wt).mappedUpstream.val.ref
+				return fmt.Sprintf("mapped upstream %q", ref), ref == "refs/remotes/origin/main"
+			}},
 	}
 	for _, via := range []string{"gitfile", "commondir"} {
 		for _, at := range sites {
@@ -197,6 +230,9 @@ func TestRepoCacheForgetsAnAnswerReadThroughARepointedGitLink(t *testing.T) {
 				mustGit(t, d, "worktree", "add", "--track", "-b", "temp/wt", wt, "origin/main")
 				dir := t.TempDir()
 				link, main, other := filepath.Join(dir, "link"), filepath.Join(d, ".git"), filepath.Join(dir, "other")
+				if at.prepare != nil {
+					at.prepare(t, f)
+				}
 				args := append([]string{"--git-dir=" + other}, at.differ...)
 				if i := slices.Index(args, child); i >= 0 {
 					args[i] = childCommit(t, d)
