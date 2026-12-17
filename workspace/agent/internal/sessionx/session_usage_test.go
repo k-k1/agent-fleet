@@ -185,15 +185,3 @@ func TestKindGaugeWindow(t *testing.T) {
 		t.Fatalf("recorded: window %d, want the untouched 1000000", u.Context.Window)
 	}
 }
-
-// A subagent's call among the conversation's turns is summed with its own input, and does not end
-// the conversation's turn.
-func TestAggregateUsageCountsOwnCallsApart(t *testing.T) {
-	asst := func(in int, own bool) transcript.Turn {
-		return transcript.Turn{Role: "assistant", InTok: in, OutTok: 1, Sidechain: own, OwnCall: own}
-	}
-	got := AggregateUsage([]transcript.Turn{{Role: "user"}, asst(10, false), asst(100, true), asst(200, true), asst(20, false)}).Cumulative
-	if got.InTok != 320 || got.OutTok != 4 || got.Turns != 3 {
-		t.Fatalf("cumulative = %+v, want in 320 / out 4 / 3 turns", got)
-	}
-}

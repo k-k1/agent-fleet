@@ -20,24 +20,7 @@ import (
 )
 
 func SessionSpend(m session.Meta) session.Spend {
-	return spendOfRows(m, sessionSpendRows(m, sessionx.UsageTurns(m)), subagentSpendRows(m))
-}
-
-// sessionSpendRows folds the session's turns as the ledger records them: for a kind that lists its
-// subagents' calls among them, each of those apart (foldApart).
-func sessionSpendRows(m session.Meta, turns []transcript.Turn) []usageTurnRow {
-	if !recordsApart(m.Kind) {
-		return foldTurnRows(turns, true)
-	}
-	var own []transcript.Turn
-	for _, t := range turns {
-		if !t.Sidechain {
-			own = append(own, t)
-		}
-	}
-	rows := append(foldTurnRows(own, true), subagentCallRows(turns, true)...)
-	sort.SliceStable(rows, func(i, j int) bool { return rowEnd(rows[i].TS).Before(rowEnd(rows[j].TS)) })
-	return rows
+	return spendOfRows(m, foldTurnRows(sessionx.UsageTurns(m), true), subagentSpendRows(m))
 }
 
 // subagentRowsCache holds each session's subagent transcripts already folded into priced rows.

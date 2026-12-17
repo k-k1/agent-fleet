@@ -117,7 +117,7 @@ func foldOnce(t *testing.T, m session.Meta, turns []transcript.Turn, includeTrai
 }
 
 // The session ends on a billed call with nothing to display, with no assistant turn after it:
-// the settle on archive/delete still records its cost, once. A subagent call does not wait for it.
+// the settle on archive/delete still records its cost, once — main and sidechain alike.
 func TestFoldTrailingCostOnlySettles(t *testing.T) {
 	UseTempUsageDir(t)
 	m := session.Meta{Name: "oc02", Kind: session.KindOpencode, Model: "opencode/big-pickle"}
@@ -126,29 +126,29 @@ func TestFoldTrailingCostOnlySettles(t *testing.T) {
 		costOnly(0.5, false, "2026-10-04T00:00:01Z"),
 		costOnly(0.125, true, "2026-10-04T00:00:02Z"),
 	}
-	if n := foldOnce(t, m, turns, false); n != 1 {
-		t.Fatalf("open segment folded %d rows, want 1 (the subagent call)", n)
+	if n := foldOnce(t, m, turns, false); n != 0 {
+		t.Fatalf("open segment folded %d rows, want 0", n)
 	}
-	if n := foldOnce(t, m, turns, true); n != 1 {
-		t.Fatalf("settle = %d rows, want 1 (main)", n)
+	if n := foldOnce(t, m, turns, true); n != 2 {
+		t.Fatalf("settle = %d rows, want 2 (main + sidechain)", n)
 	}
 	if n := foldOnce(t, m, turns, true); n != 0 {
 		t.Fatalf("second settle added %d rows", n)
 	}
 	rows := usagex.ReadRows()
-	if len(rows) != 2 || rows[1].CostUSD != 0.5 || rows[1].Sidechain || rows[0].CostUSD != 0.125 || !rows[0].Sidechain {
+	if len(rows) != 2 || rows[0].CostUSD != 0.5 || rows[0].Sidechain || rows[1].CostUSD != 0.125 || !rows[1].Sidechain {
 		t.Fatalf("rows = %+v, want 0.5 main + 0.125 sidechain", rows)
 	}
-	// The subagent call is numbered in its own sequence and unkeyed (it may grow); the main
-	// conversation's is a keyed cost-only row.
-	if rows[0].Spend != 0 || rows[0].Agent == "" || rows[0].Key != "" || rows[0].Idx != 1 {
-		t.Fatalf("subagent row = %+v", rows[0])
-	}
-	if rows[1].Spend != 0 || rows[1].Agent != "" || rows[1].Key == "" || rows[1].Idx != 0 {
-		t.Fatalf("cost-only row = %+v, want idx 0, keyed and no tokens", rows[1])
+	for _, r := range rows {
+		if r.Idx != 0 || r.Spend != 0 {
+			t.Fatalf("cost-only row = %+v, want idx 0 and no tokens", r)
+		}
 	}
 	if mark := readUsageFoldState().Sessions[m.Name]; mark.Groups != 0 || len(mark.OrphanKeys) != 2 {
 		t.Fatalf("watermark = %+v, want groups 0 / two orphan keys", mark)
+	}
+	if rows[0].Key == "" || rows[0].Key == rows[1].Key {
+		t.Fatalf("keys = %q / %q, want two distinct ledger keys", rows[0].Key, rows[1].Key)
 	}
 }
 
@@ -476,11 +476,11 @@ func TestFoldRecordedTurnStaysRecordedWhenRestoredTurnsRenumberIt(t *testing.T) 
 	}
 }
 
-// earlierFold records turns the way an earlier Agent left them: by one position, and its state
-// file has no keyedReconciled field.
+// earlierFold records turns the way an earlier Agent left them: its state file has no
+// keyedReconciled field.
 func earlierFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
 	t.Helper()
-	positionalFold(t, m, turns)
+	foldOnce(t, m, turns, false)
 	var st map[string]map[string]map[string]any
 	b, err := os.ReadFile(usageStatePath())
 	if err != nil {
@@ -580,20 +580,5 @@ func TestFoldKeyedRenumberingIsSavedWithoutRows(t *testing.T) {
 	}
 	if st["sessions"][m.Name]["keyedReconciled"] != true {
 		t.Fatalf("state = %s", b)
-	}
-}
-
-// positionalFold records the whole reading by one position, as a session recorded before subagent
-// calls were recorded apart is.
-func positionalFold(t *testing.T, m session.Meta, turns []transcript.Turn) {
-	t.Helper()
-	usageFoldMu.Lock()
-	defer usageFoldMu.Unlock()
-	st := readUsageFoldState()
-	if _, err := foldByPosition(m, &st, turns, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeUsageFoldState(st); err != nil {
-		t.Fatal(err)
 	}
 }

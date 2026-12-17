@@ -136,11 +136,3 @@ type FullTranscriptReader interface {
 type KeyedCostRecorder interface {
 	KeyedCostRecorder()
 }
-
-// InterleavedSubagentRecorder: the kind's conversation carries its subagents' turns among its own,
-// ordered by time, so one can turn up ahead of turns the usage fold already recorded. The fold then
-// records the conversation without them and each subagent call by its id, for a watermark that
-// started that way. Default: recorded by position, all together.
-type InterleavedSubagentRecorder interface {
-	InterleavedSubagentRecorder()
-}

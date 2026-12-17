@@ -75,9 +75,6 @@ type usageFoldMark struct {
 	// call for renumbering (rebaseKeyedMark), either because it was done or because there were
 	// none. It is about the ledger, so nothing that happens to the transcript clears it.
 	KeyedReconciled bool `json:"keyedReconciled,omitempty"`
-	// Apart is the conversation's own position when its subagents' calls are recorded separately
-	// (foldApart). The fields above then hold the position over the whole reading.
-	Apart *usageFoldMark `json:"apart,omitempty"`
 	// Stamp is the digest sessionx.UsageSourceOf gives for the transcript source as it stood BEFORE the last fold
 	// that fully succeeded (taken before the parse, so growth during it shows as a change next
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
@@ -1023,16 +1020,9 @@ func recordsKeyedCosts(kind string) bool {
 
 // foldSessionUsageWithTurns is the body with the transcript load split off, so idempotency
 // can be verified without a real transcript. The returned int is the number of rows
-// appended to the ledger; 0 means the caller need not rewrite the watermark.
+// appended to the ledger; 0 means st was not modified, so the caller need not rewrite the
+// watermark.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
-	if mark := st.Sessions[m.Name]; foldsApart(m.Kind, mark) {
-		return foldApart(m, st, mark, turns, includeTrailing)
-	}
-	return foldByPosition(m, st, turns, includeTrailing)
-}
-
-// foldByPosition records the turns past the watermark's position.
-func foldByPosition(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
 	keyed := recordsKeyedCosts(m.Kind)
@@ -1052,6 +1042,13 @@ func foldByPosition(m session.Meta, st *usageFoldState, turns []transcript.Turn,
 		case len(mark.OrphanKeys) == 0:
 			mark.KeyedReconciled = true // saved only along with rows; the same answer until then
 		}
+	}
+	// Nothing from the first turn that can still grow on is recorded (transcript.Turn.Open: a
+	// running opencode subagent's newest). What that subagent adds later sorts at or after it, so
+	// the rows ahead of it keep their numbers; a row recorded past it would be moved along and
+	// appended again, and the late turn skipped. A settle takes everything.
+	if open := slices.IndexFunc(turns, func(t transcript.Turn) bool { return t.Open }); open >= 0 && !includeTrailing {
+		rows = foldCoveredTurnRows(turns[:open], false, covered)
 	}
 	fresh := unfoldedTurnRows(rows, mark)
 	if len(fresh) == 0 {
