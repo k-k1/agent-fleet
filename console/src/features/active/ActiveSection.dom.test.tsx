@@ -41,6 +41,7 @@ const { readMemoQueues } = await import("../memo/queues.ts");
 const { useSchedulesStore } = await import("../schedules/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
+const { ViewShownContext } = await import("../../lib/viewShown.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLaunchTarget, useReposStore } = await import("../repos/store.ts");
@@ -55,16 +56,19 @@ const flush = () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-// `owner` defaults to the scope now, as a list that has just been fetched for it.
-async function render(sessions: Session[], owner: string | null = foldScopeKey()): Promise<void> {
+// `owner` defaults to the scope now, as a list that has just been fetched for it. `shown` is what
+// the rail tells a view it keeps mounted behind another one.
+async function render(sessions: Session[], owner: string | null = foldScopeKey(), shown = true): Promise<void> {
   useSessionsStore.setState({ sessions, owner });
   await act(async () => {
     root!.render(
-      <ToastProvider>
-        <ConfirmProvider>
-          <ActiveSection />
-        </ConfirmProvider>
-      </ToastProvider>,
+      <ViewShownContext.Provider value={shown}>
+        <ToastProvider>
+          <ConfirmProvider>
+            <ActiveSection />
+          </ConfirmProvider>
+        </ToastProvider>
+      </ViewShownContext.Provider>,
     );
   });
   await flush();
@@ -835,7 +839,9 @@ describe("ActiveSection", () => {
         await render(runs.slice(0, 2));
         await press("u:autorun:a");
         await press("u:autorun:a");
-        expect(storedFoldedKeys()).toEqual(["u:autorun:a"]);
+        expect(opened()).toEqual(["-u:autorun:a"]);
+        // The ordinary groups' list, which has its own cap, is not used.
+        expect(storedFoldedKeys()).toEqual([]);
         // The settings go: both runs are under "Other runs", which the member opens.
         await publish();
         await press("u:autorun");
@@ -846,7 +852,8 @@ describe("ActiveSection", () => {
         expect(cards()).toEqual(["run-b"]);
         // Opening it again forgets the fold.
         await press("u:autorun:a");
-        expect(storedFoldedKeys()).toEqual([]);
+        expect(opened()).not.toContain("-u:autorun:a");
+        expect(opened()).toContain("u:autorun:a");
         expect(cards()).toEqual(["run-a", "run-b"]);
       });
 
@@ -889,6 +896,60 @@ describe("ActiveSection", () => {
         });
         expect(expanded("u:autorun:a")).toBe("false");
         expect(opened()).toEqual(["u:autorun"]);
+      });
+
+      it("does not carry a run across a switch whose new list arrives in the same commit", async () => {
+        await render(runs.slice(0, 1));
+        await press("u:autorun");
+        await act(async () => {
+          setFoldScope({ tenant: "t2" });
+          useSessionsStore.setState({ sessions: [...runs.slice(0, 1)], owner: foldScopeKey() });
+          const cache = useQueueSettingsCache.getState();
+          cache.publish(queueScope(), cache.begin(), readMemoQueues({ queues: [{ categoryId: "a", category: "Queue a", repo: "app" }] })!);
+        });
+        expect(heads()).toEqual(["app / Queue a"]);
+        expect(opened()).toEqual([]);
+      });
+
+      it("opens nothing while the view is behind another, and compares with what it last showed", async () => {
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun"]));
+        // Never shown: the rail mounts it behind the view on screen.
+        await render(runs.slice(0, 1), foldScopeKey(), false);
+        await publish("a");
+        await render(runs.slice(0, 1));
+        expect(opened()).toEqual(["u:autorun"]);
+        // Shown, then left: the move waits until the member is back.
+        await publish();
+        expect(cards()).toEqual(["run-a"]);
+        await render(runs.slice(0, 1), foldScopeKey(), false);
+        await publish("a");
+        expect(opened()).toEqual(["u:autorun"]);
+        await render(runs.slice(0, 1));
+        expect(cards()).toEqual(["run-a"]);
+        expect(opened()).toEqual(["u:autorun", "u:autorun:a"]);
+      });
+
+      it("honors a fold another tab of this browser stored since the list was read", async () => {
+        await render(runs.slice(0, 2));
+        await press("u:autorun");
+        // Written past this tree's state, as another tab's write is.
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun", "-u:autorun:a"]));
+        await publish("a", "b");
+        expect(expanded("u:autorun:a")).toBe("false");
+        expect(expanded("u:autorun:b")).toBe("true");
+        expect(opened()).toEqual(["u:autorun", "-u:autorun:a", "u:autorun:b"]);
+      });
+
+      it("keeps the headings on screen when the stored list is full", async () => {
+        const gone = Array.from({ length: 198 }, (_, i) => "u:autorun:gone" + i);
+        writeFoldValue(ACTIVE_GROUPS_OPENED_KEY, JSON.stringify(["u:autorun:b", ...gone, "u:autorun"]));
+        await publish("b");
+        await render(runs.slice(0, 2));
+        expect(cards()).toEqual(["run-b", "run-a"]);
+        await publish("a", "b");
+        expect(cards()).toEqual(["run-a", "run-b"]);
+        expect(opened()).toHaveLength(200);
+        expect(opened()).not.toContain("u:autorun:gone0");
       });
 
       it("writes nothing while the rows on screen are still the previous tenant's", async () => {

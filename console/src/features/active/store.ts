@@ -3,6 +3,7 @@
 // name means nothing in another workspace.
 import { useMemo } from "react";
 import { useFoldValue } from "../../lib/useFold.ts";
+import { readFoldValue } from "../../lib/foldStore.ts";
 
 export const ACTIVE_EXPANDED_KEY = "af-active-expanded";
 
@@ -22,32 +23,49 @@ const parse = (raw: string | null): string[] => {
 export const ACTIVE_EXPANDED_MAX = 200;
 
 /** The groups the member folded. Stored as FOLDED (the rule of every other view, ADR 0096),
- *  so a group that appears for the first time starts open. An unattended group the member folded
- *  is listed here too: ACTIVE_GROUPS_OPENED_KEY alone cannot tell it from one never touched. */
+ *  so a group that appears for the first time starts open. */
 export const ACTIVE_GROUPS_FOLDED_KEY = "af-active-groups-folded";
 
 /** Bound on the stored list: keys of groups that no longer exist are never pruned (the list on
  *  screen can be the previous tenant's for a moment), so the cap alone bounds it. */
 export const ACTIVE_GROUPS_FOLDED_MAX = 200;
 
-/** The unattended groups the member OPENED. They start folded, so the
- *  stored value is the opposite of ACTIVE_GROUPS_FOLDED_KEY's: a group nobody touched is
- *  folded without anything recorded. */
+/** The member's choices for the unattended groups: an opened one by its key, one folded by hand
+ *  by its key after FOLDED_MARK. They start folded, so a group nobody touched is folded without
+ *  anything recorded; the mark tells the two apart when a re-filed run would open a heading. One
+ *  value holds both, so they are written together and cannot disagree. */
 export const ACTIVE_GROUPS_OPENED_KEY = "af-active-groups-opened";
+const FOLDED_MARK = "-";
+const groupOf = (entry: string) => (entry.startsWith(FOLDED_MARK) ? entry.slice(FOLDED_MARK.length) : entry);
 
-/** The opened unattended headings, the toggle, and opening several at once (one call each
- *  would write over the other). Bound the list as queue categories come and go. */
-export function useActiveOpenedGroups(): [string[], (key: string) => void, (keys: string[]) => void] {
+/** The unattended headings. `opened` also carries the marked entries, which match no group key.
+ *  `onScreen` is the keys of the headings listed now: past the cap the oldest entries go first,
+ *  but never one of these, or a heading the member is looking at would close by itself. */
+export function useActiveOpenedGroups(): {
+  opened: string[];
+  toggle: (key: string, onScreen: ReadonlySet<string>) => void;
+  openMoved: (keys: string[], onScreen: ReadonlySet<string>) => void;
+} {
   const [raw, setRaw] = useFoldValue(ACTIVE_GROUPS_OPENED_KEY);
   const opened = useMemo(() => parse(raw), [raw]);
-  const write = (next: string[]) => setRaw(JSON.stringify(next.slice(-ACTIVE_GROUPS_FOLDED_MAX)));
-  const toggle = (key: string) => write(opened.includes(key) ? opened.filter((k) => k !== key) : [...opened, key]);
-  const open = (keys: string[]) => write([...opened.filter((k) => !keys.includes(k)), ...keys]);
-  return [opened, toggle, open];
+  const write = (next: string[], onScreen: ReadonlySet<string>) => {
+    let over = next.length - ACTIVE_GROUPS_FOLDED_MAX;
+    setRaw(JSON.stringify(next.filter((e) => onScreen.has(groupOf(e)) || over-- <= 0)));
+  };
+  const toggle = (key: string, onScreen: ReadonlySet<string>) =>
+    write([...opened.filter((e) => groupOf(e) !== key), opened.includes(key) ? FOLDED_MARK + key : key], onScreen);
+  // Opening for a moved run is no choice of the member's, so it must not overrule one: another tab
+  // of this browser may have folded the heading since this one last read the list.
+  const openMoved = (keys: string[], onScreen: ReadonlySet<string>) => {
+    const latest = parse(readFoldValue(ACTIVE_GROUPS_OPENED_KEY) ?? raw);
+    const chosen = new Set(latest.map(groupOf));
+    write([...latest, ...keys.filter((k) => !chosen.has(k))], onScreen);
+  };
+  return { opened, toggle, openMoved };
 }
 
-/** The folded group headings, and the toggle. A group key is a remote, a space folder, "o:" or a
- *  queue category, never a session name, so the list is bounded by the groups a member has and a
+/** The folded group headings, and the toggle. A group key is a remote, a space folder or
+ *  "o:", never a session name, so the list is bounded by the groups a member has and a
  *  stale key opens nothing. */
 export function useActiveFoldedGroups(): [string[], (key: string) => void] {
   const [raw, setRaw] = useFoldValue(ACTIVE_GROUPS_FOLDED_KEY);
