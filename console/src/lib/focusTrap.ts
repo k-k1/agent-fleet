@@ -49,13 +49,13 @@ function focusable(root: HTMLElement): HTMLElement[] {
   );
 }
 
-// Focus the remembered control, else a `[data-autofocus]` one (e.g. a confirm dialog's primary
+// Focus the remembered control, else the first usable `[data-autofocus]` one (e.g. a confirm dialog's primary
 // action, so Space/Enter can fire it without Tabbing), else the first, else the container. A
 // hidden control passes every attribute check and silently ignores focus(), so see that it landed.
 function focusInside(trap: Trap, options?: FocusOptions): void {
   const { container, last } = trap;
-  const marked = container.querySelector<HTMLElement>("[data-autofocus]");
-  for (const el of [last, marked, ...focusable(container)]) {
+  const marked = container.querySelectorAll<HTMLElement>("[data-autofocus]");
+  for (const el of [last, ...marked, ...focusable(container)]) {
     if (!el || !container.contains(el) || !usable(el)) continue;
     el.focus(options);
     if (document.activeElement === el) return;
@@ -88,15 +88,25 @@ function onKeyBehind(e: KeyboardEvent): void {
   if (e.key !== "Tab" && e.key !== "Enter" && e.key !== " ") return;
   const top = topTrap();
   const el = e.target instanceof Element ? e.target : null;
-  // A locked dialog's own container takes these too: a portal's keys bubble through React to
-  // the element that rendered it, which may be the dialog underneath.
-  if (!top || !((top.locked && el === top.container) || isBehind(el, top))) return;
+  // A locked dialog keeps these wherever they land inside it: a portal's keys bubble through React
+  // to the element that rendered it (maybe the dialog underneath), and a link in the text is
+  // not something a disabled fieldset disables.
+  if (!top || !((top.locked && !!el && top.container.contains(el)) || isBehind(el, top))) return;
   // Enter / Space on <body> activate nothing; other listeners may still want them.
   if (e.key !== "Tab" && (!el || el === document.body)) return;
   e.preventDefault();
   e.stopPropagation();
-  const items = e.key === "Tab" ? focusable(top.container) : [];
+  const items = e.key === "Tab" && !top.locked ? focusable(top.container) : [];
   (items[e.shiftKey ? items.length - 1 : 0] ?? top.container).focus();
+}
+
+// A dialog underneath can focus itself late (a deferred autofocus); that goes back to the top one.
+// Not on touch, where a focus() of ours could pop the soft keyboard.
+function onFocusBehind(e: FocusEvent): void {
+  const top = topTrap();
+  const el = e.target as Node;
+  if (!top || coarsePointer() || top.container.contains(el)) return;
+  if (traps.some((t) => t.container.contains(el))) focusInside(top);
 }
 
 /** `locked` = a request is in flight and the dialog's controls are disabled: focus waits on the
@@ -116,7 +126,10 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       restorePending: false,
     };
     trapRef.current = trap;
-    if (traps.push(trap) === 1) document.addEventListener("keydown", onKeyBehind, true);
+    if (traps.push(trap) === 1) {
+      document.addEventListener("keydown", onKeyBehind, true);
+      document.addEventListener("focusin", onFocusBehind);
+    }
 
     const onFocus = (e: FocusEvent) => {
       if (e.target !== container) trap.last = e.target as HTMLElement;
@@ -164,7 +177,10 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       container.removeEventListener("keydown", onKey);
       const wasTop = topTrap() === trap;
       traps.splice(traps.indexOf(trap), 1);
-      if (traps.length === 0) document.removeEventListener("keydown", onKeyBehind, true);
+      if (traps.length === 0) {
+        document.removeEventListener("keydown", onKeyBehind, true);
+        document.removeEventListener("focusin", onFocusBehind);
+      }
       trapRef.current = null;
       // A dialog opened from this one must not lose its way back when this one goes first.
       for (const t of traps) if (t.opener && container.contains(t.opener)) t.opener = trap.opener;
@@ -180,7 +196,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       if (trap.opener && document.contains(trap.opener)) trap.opener.focus?.();
       if (!next) return;
       // The opener can be gone or disabled by now; keep the keyboard in the dialog underneath.
-      if (!next.container.contains(document.activeElement)) next.container.focus();
+      // An opener above it (a toast's button) keeps the focus it just got back.
+      if (isBehind(document.activeElement, next)) next.container.focus();
       settle(next);
     };
   }, [active, ref]);

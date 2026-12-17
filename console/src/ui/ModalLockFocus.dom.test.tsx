@@ -164,14 +164,13 @@ describe("a locked Modal keeps the keyboard", () => {
     expect(press("Escape", panelOf("a"))).toBe(false);
   });
 
-  it("wraps from the last enabled control when a disabled fieldset follows it", async () => {
+  it.each(["a disabled fieldset", "an inert block"])("wraps from the last reachable control when %s follows it", async (kind) => {
+    const off = <button id="off">off</button>;
     await render(
       <Modal title="t" backClose={false}>
         <div className="ui-modal-body">
           <input id="a" />
-          <fieldset disabled>
-            <button id="off">off</button>
-          </fieldset>
+          {kind === "an inert block" ? <div inert>{off}</div> : <fieldset disabled>{off}</fieldset>}
         </div>
       </Modal>,
     );
@@ -215,9 +214,9 @@ describe("a locked dialog stacked on another", () => {
     await openStack();
     const seen = vi.fn();
     byId("under").addEventListener("keydown", seen);
+    // Aimed straight at it: focusing it first would already be sent back up.
     for (const key of ["Tab", "Enter", " "]) {
-      await focus(byId("under"));
-      expect(press(key)).toBe(true);
+      expect(press(key, byId("under"))).toBe(true);
       expect(document.activeElement).toBe(panelOf("over"));
     }
     expect(seen).not.toHaveBeenCalled();
@@ -237,6 +236,14 @@ describe("a locked dialog stacked on another", () => {
     await focus(byId("over"));
     await render(<Stack lower={false} upper locked={false} />);
     expect(document.activeElement).toBe(byId("over"));
+  });
+
+  it("takes focus back when the dialog underneath closes after losing it to <body>", async () => {
+    await openStack();
+    await render(<Stack lower upper locked={false} />);
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await render(<Stack lower={false} upper locked={false} />);
+    expect(panelOf("over").contains(document.activeElement)).toBe(true);
   });
 
   it("returns to the page when both close in one commit", async () => {
@@ -298,15 +305,11 @@ describe("a locked dialog stacked on another", () => {
     await focus(byId("in-confirm"));
     await render(<Both modal />);
     expect(document.activeElement).toBe(byId("in-confirm"));
-    await focus(byId("late"));
-    expect(press("Enter")).toBe(true);
-    expect(document.activeElement).toBe(panelOf("in-confirm"));
-    await focus(byId("in-confirm"));
     await render(<Both modal={false} />);
     expect(document.activeElement).toBe(byId("in-confirm"));
   });
 
-  it("gives focus to the confirm when the dialog behind it closes holding it", async () => {
+  it("takes focus back from a dialog underneath that focuses itself late", async () => {
     function Both({ modal }: { modal: boolean }) {
       return (
         <>
@@ -316,7 +319,7 @@ describe("a locked dialog stacked on another", () => {
           {modal && (
             <Modal title="late" backClose={false}>
               <div className="ui-modal-body">
-                <button id="late">late</button>
+                <input id="late" />
               </div>
             </Modal>
           )}
@@ -326,9 +329,16 @@ describe("a locked dialog stacked on another", () => {
     await render(<Both modal={false} />);
     await focus(byId("in-confirm"));
     await render(<Both modal />);
-    await focus(byId("late"));
-    await render(<Both modal={false} />);
+    await focus(byId("late")); // e.g. a queueMicrotask focus in the dialog's own content
     expect(document.activeElement).toBe(byId("in-confirm"));
+  });
+
+  it("gives a toast's button its focus back when the dialog it opened closes", async () => {
+    await render(<Stack lower upper={false} locked={false} />);
+    await focus(byId("toast"));
+    await render(<Stack lower upper locked={false} />);
+    await render(<Stack lower upper={false} locked={false} />);
+    expect(document.activeElement).toBe(byId("toast"));
   });
 
   it.each([false, true])("goes back to the control once the confirm over it closes (lock lifted first: %s)", async (first) => {
@@ -357,6 +367,31 @@ describe("a locked dialog stacked on another", () => {
 });
 
 describe("a busy ConfirmDialog", () => {
+  it("keeps Tab and Enter off a link in its text", async () => {
+    await render(
+      <ConfirmDialog title="c" busy>
+        <a href="https://example.com/" id="more">
+          more
+        </a>
+      </ConfirmDialog>,
+    );
+    const box = panelOf("more");
+    expect(press("Tab", box)).toBe(true);
+    expect(document.activeElement).toBe(box);
+    await focus(byId("more"));
+    expect(press("Enter")).toBe(true);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("skips a disabled data-autofocus field and starts on the next marked control", async () => {
+    await render(
+      <ConfirmDialog title="c">
+        <input data-autofocus disabled />
+      </ConfirmDialog>,
+    );
+    expect(document.activeElement).toBe(document.querySelector("button[data-autofocus]"));
+  });
+
   it("holds focus on the box and gives it back when the request fails", async () => {
     const ui = (busy: boolean) => (
       <ConfirmDialog title="c" busy={busy}>
