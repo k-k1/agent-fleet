@@ -183,8 +183,14 @@ func svnLocked(out string) bool {
 // svnCleanup runs `svn cleanup <dir>` — purely local, no auth needed, so it always
 // works even when no credential is stored.
 func svnCleanup(dir string) (string, error) {
-	return runSvn(dir, "cleanup", dir)
+	return runSvn(dir, "cleanup", svnWCPath(dir))
 }
+
+// svnWCPath is how a working copy directory is passed to svn as a target. svn reads an "@"
+// in a target as a peg revision, and a folder name may contain one (gitx.ResolveRepoDir
+// allows it), so every such target needs the trailing "@" that ends the parsing. A checkout
+// destination is not a target: svn takes it literally, so it must not get one.
+func svnWCPath(dir string) string { return dir + "@" }
 
 // runSvnAuthedHealing runs a network op and, if it fails on a working-copy lock,
 // runs `svn cleanup <dir>` once and retries — so a killed checkout/update self-heals
@@ -209,9 +215,7 @@ func runSvnAuthedHealingSink(ctx context.Context, sink gitx.RepoJobSink, dir str
 // svnInfoItem returns a single `svn info --show-item <item>` value for a working
 // copy (local, no network/auth). "" on failure.
 func svnInfoItem(dir, item string) string {
-	// Trailing "@": a folder name may contain "@" (gitx.ResolveRepoDir allows it), which svn
-	// would otherwise read as a peg revision and answer "not a working copy".
-	out, err := runSvn(dir, "info", "--show-item", item, dir+"@")
+	out, err := runSvn(dir, "info", "--show-item", item, svnWCPath(dir))
 	if err != nil {
 		return ""
 	}
@@ -278,8 +282,7 @@ func svnDirty(dir string) (dirty, ok bool) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), svnDirtyTimeout)
 	defer cancel()
-	// Trailing "@" as in svnInfoItem: without it svn refuses every folder name with an "@".
-	out, err := runSvnCtx(ctx, "status", dir+"@")
+	out, err := runSvnCtx(ctx, "status", svnWCPath(dir))
 	ok = err == nil
 	dirty = ok && out != ""
 	if err != nil && ctx.Err() != nil && seen {
@@ -570,7 +573,7 @@ func HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	creds := svnCredsFor(url)
 	ctx, cancel := context.WithTimeout(context.Background(), svnNetTimeout)
 	defer cancel()
-	out, err := runSvnAuthedHealing(ctx, dir, creds, "update", dir)
+	out, err := runSvnAuthedHealing(ctx, dir, creds, "update", svnWCPath(dir))
 	if err != nil {
 		// Separate "the server refused the credential" from every other failure, so the
 		// Console can offer re-authentication instead of a dead-end toast. The classifier

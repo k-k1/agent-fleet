@@ -2,12 +2,16 @@ package svnx
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
 // stubSvn puts an `svn` whose `status` runs the given shell lines first on PATH, so these
@@ -157,4 +161,41 @@ func TestSvnDirtyFolderNameWithAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEntry(t, "unversioned file", wc, true, true)
+}
+
+// Update and Cleanup pass the working copy to svn as a target, where an unterminated "@" in
+// the folder name is a peg revision ("a peg revision is not allowed here").
+func TestUpdateAndCleanupFolderNameWithAt(t *testing.T) {
+	if !svnAvailable() {
+		t.Skip("svn not installed")
+	}
+	if _, err := exec.LookPath("svnadmin"); err != nil {
+		t.Skip("svnadmin not installed")
+	}
+	t.Setenv("HOME", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "srv")
+	if out, err := exec.Command("svnadmin", "create", repo).CombinedOutput(); err != nil {
+		t.Fatalf("svnadmin create: %v: %s", err, out)
+	}
+	// "a@" and "r@12" are the shapes where svn would take the tail for a revision.
+	for _, name := range []string{"docs@main", "a@", "r@12"} {
+		t.Run(name, func(t *testing.T) {
+			wc := filepath.Join(gitx.ReposRoot(), name)
+			if out, err := runSvnAuthed(t.Context(), nil, "checkout", "file://"+repo, wc); err != nil {
+				t.Fatalf("checkout: %v: %s", err, out)
+			}
+			for _, h := range []struct {
+				action string
+				handle http.HandlerFunc
+			}{{"svn-update", HandleUpdate}, {"svn-cleanup", HandleCleanup}} {
+				req := httptest.NewRequest(http.MethodPost, "/repos/x/"+h.action, nil)
+				req.SetPathValue("name", name)
+				w := httptest.NewRecorder()
+				h.handle(w, req)
+				if w.Code != http.StatusOK {
+					t.Errorf("%s: %d %s", h.action, w.Code, w.Body)
+				}
+			}
+		})
+	}
 }
