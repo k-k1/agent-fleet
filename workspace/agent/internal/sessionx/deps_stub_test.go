@@ -133,6 +133,7 @@ func gitxStubDeps() gitx.Deps {
 	// Like main's scratch.go, do nothing when AF_WS_SCRATCH is unset (a plain no-op would
 	// diverge from the real thing exactly in environments where that variable is set).
 	d.ScratchAutoRelocate = func(dir string) {}
+	d.ReportLFSPointers = func(string, *gitx.LFSIncompleteError) {}
 
 	// No internal git provider in tests: reading an origin's repository (cachedOriginRepo →
 	// gitx.GitHubRepoOf) asks for its host first.

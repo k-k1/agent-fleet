@@ -58,6 +58,10 @@ const (
 	repoJobIncomplete  = "incomplete"  // the working copy is usable, but Git LFS files are still pointers
 )
 
+// repoJobOpWorktree marks a row for a worktree made with pointers. No job ran: the row is
+// added settled, and is dropped once its folder is gone.
+const repoJobOpWorktree = "worktree"
+
 // repoJobDoneTTL is how long a successful job stays in the list. Success is announced by a
 // Console toast as well, so it can be short. Failed, interrupted and incomplete jobs have no
 // TTL — they stay until the user dismisses them.
@@ -85,6 +89,7 @@ type RepoJob struct {
 	Path  string `json:"path"`  //
 	URL   string `json:"url"`   // for display; never carries credentials
 	State string `json:"state"` //
+	Op    string `json:"op,omitempty"`
 
 	// Progress is the last output line seen, Items the number of files fetched (svn's
 	// "A path" / git's checkout lines). Both are approximations that exist only to show
@@ -358,6 +363,12 @@ func listRepoJobs() []RepoJob {
 				continue
 			}
 		}
+		if e.job.Op == repoJobOpWorktree {
+			if _, err := os.Stat(e.job.Path); errors.Is(err, os.ErrNotExist) {
+				delete(repoJobs.m, id)
+				continue
+			}
+		}
 		j := e.job
 		if e.sink != nil {
 			j.Items, j.Progress = e.sink.snapshot()
@@ -366,6 +377,30 @@ func listRepoJobs() []RepoJob {
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].StartedAt > out[k].StartedAt })
 	return out
+}
+
+// reportWorktreeLFSPointers puts the row naming the files the worktree at dir holds as
+// pointers in place of an earlier one for the same folder; nil only takes that one away.
+func reportWorktreeLFSPointers(dir string, r *gitx.LFSIncompleteError) {
+	name := filepath.Base(dir)
+	now := time.Now()
+	repoJobs.mu.Lock()
+	defer repoJobs.mu.Unlock()
+	for id, e := range repoJobs.m {
+		if e.job.Op == repoJobOpWorktree && e.job.Name == name {
+			delete(repoJobs.m, id)
+		}
+	}
+	if r == nil {
+		return
+	}
+	repoJobs.seq++
+	id := fmt.Sprintf("rj%d-%d", now.UnixNano(), repoJobs.seq)
+	repoJobs.m[id] = &repoJobEntry{job: RepoJob{
+		ID: id, Kind: "git", Name: name, Path: dir, State: repoJobIncomplete, Op: repoJobOpWorktree,
+		Error: r.Detail, Pointers: r.Files, PointerCount: r.Count,
+		StartedAt: now.Format(time.RFC3339), EndedAt: now.Format(time.RFC3339),
+	}}
 }
 
 // startRepoJob starts a validated import in the background. run is the network work itself:

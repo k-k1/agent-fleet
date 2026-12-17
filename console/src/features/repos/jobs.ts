@@ -32,12 +32,14 @@ export interface RepoJob {
   error?: string;
   /** Failed, but the working copy survives (for svn, refresh resumes from where it stopped). */
   kept?: boolean;
-  /** Git LFS files an "incomplete" clone left as pointers (capped by the Agent). */
+  /** Git LFS files an "incomplete" clone or worktree left as pointers (capped by the Agent). */
   pointers?: string[];
   /** How many there are; absent when they could not be listed. */
   pointerCount?: number;
   startedAt: string;
   endedAt?: string;
+  /** "worktree": no import ran; a new worktree was made with LFS pointers. */
+  op?: "worktree";
 }
 
 export const isRepoJobRunning = (j: RepoJob) => j.state === "running";

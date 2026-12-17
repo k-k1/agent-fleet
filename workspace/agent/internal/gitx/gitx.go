@@ -92,6 +92,14 @@ func Combined(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// combinedEnv is Combined with env appended to git's environment.
+func combinedEnv(dir string, env []string, args ...string) (string, error) {
+	cmd := Cmd(dir, args...)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 // Stream runs git bound to ctx with stdout+stderr going to w as they are produced,
 // instead of being accumulated. For the long network ops whose output IS the progress
 // (clone), where buffering it all would both hide the progress and hold a large

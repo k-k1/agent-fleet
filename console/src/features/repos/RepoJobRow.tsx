@@ -18,6 +18,7 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
   const askConfirm = useConfirm();
   const running = isRepoJobRunning(job);
   const svn = job.kind === "svn";
+  const worktree = job.op === "worktree";
 
   const title = running
     ? tr(svn ? "pj.checking_out" : "pj.cloning", { name: job.name })
@@ -36,7 +37,7 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
   // both the same thing would give the wrong instruction.
   const kept = !running && job.state !== "done" && job.kept;
 
-  // The clone is usable but not whole, so the row says which files before anyone starts on it.
+  // The working copy is usable but not whole, so the row says which files.
   const pointers = job.pointers ?? [];
   const morePointers = (job.pointerCount ?? 0) - pointers.length;
 
@@ -86,8 +87,8 @@ export function RepoJobRow({ job }: { job: RepoJob }) {
         <>
           <div className="repo-job-hint">
             {job.pointerCount
-              ? tr("pj.job_pointers", { n: String(job.pointerCount) })
-              : tr("pj.job_pointers_unknown")}
+              ? tr(worktree ? "pj.job_pointers_worktree" : "pj.job_pointers", { n: String(job.pointerCount) })
+              : tr(worktree ? "pj.job_pointers_worktree_unknown" : "pj.job_pointers_unknown")}
           </div>
           {pointers.length > 0 && (
             <ul className="repo-job-pointers">

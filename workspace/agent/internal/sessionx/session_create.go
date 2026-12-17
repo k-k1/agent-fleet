@@ -597,12 +597,13 @@ func (c *createRun) checkNewWorktree(dir string) (left string, err error) {
 }
 
 // bringForward moves a new worktree to tip, origin's commit, when it can. The member's unpushed or
-// diverged commits are the start they asked for, as in gitx.FastForwardWorktree.
-func bringForward(dir, tip string) {
+// diverged commits are the start they asked for, as in gitx.FastForwardWorktree. fresh says this
+// create made dir.
+func bringForward(dir, tip string, fresh bool) {
 	if tip == "" {
 		return
 	}
-	if err := gitx.FastForwardToCommit(dir, tip); err != nil {
+	if err := gitx.FastForwardToCommit(dir, tip, fresh); err != nil {
 		log.Printf("worktree %s: fast-forward to origin skipped: %v", filepath.Base(dir), err)
 	}
 }
@@ -787,7 +788,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 					// Start at the branch's current tip, not a stale one. A review must hold origin's
 					// commit, and its branch's upstream can be another remote.
 					if c.req.BranchFromOrigin {
-						err = gitx.FastForwardToCommit(dir, tip)
+						err = gitx.FastForwardToCommit(dir, tip, c.createdWorktree != "")
 					} else if remote, ref := gitx.UpstreamBranch(dir, base); forge && remote == "origin" {
 						// Like the origin, the upstream can be another one here than in the parent.
 						if ref != tipOf {
@@ -797,10 +798,10 @@ func (c *createRun) resolveWorkingCopy() bool {
 							}
 						}
 						if err == nil {
-							bringForward(dir, tip)
+							bringForward(dir, tip, c.createdWorktree != "")
 						}
 					} else {
-						gitx.FastForwardWorktree(dir)
+						gitx.FastForwardWorktree(dir, c.createdWorktree != "")
 						err = checkOrigin(dir, c.req.WorkItem) // the pull took its time
 					}
 					if err != nil {
@@ -897,9 +898,9 @@ func (c *createRun) resolveWorkingCopy() bool {
 			switch {
 			case err != nil || reviewHead: // a review's head was fetched just now
 			case forge:
-				bringForward(dir, tip)
+				bringForward(dir, tip, c.createdWorktree != "")
 			default:
-				gitx.FastForwardNewWorktreeToOrigin(dir, pullBase)
+				gitx.FastForwardNewWorktreeToOrigin(dir, pullBase, c.createdWorktree != "")
 			}
 		}
 		if errors.Is(err, errWorktreeTaken) {
