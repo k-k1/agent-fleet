@@ -168,28 +168,6 @@ type stream struct {
 	cancel context.CancelFunc
 }
 
-// child owns one sshd's process group. The group id is only sure to be ours until the leader is
-// reaped, so signalling and reaping go through one lock.
-type child struct {
-	cmd    *exec.Cmd
-	mu     sync.Mutex
-	reaped bool
-	// leaderOnly: waitid failed, so nothing vouches for the group id any more.
-	leaderOnly bool
-}
-
-func (c *child) kill() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	switch {
-	case c.reaped:
-	case c.leaderOnly:
-		_ = c.cmd.Process.Kill() // the handle knows whether it has been waited for
-	default:
-		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
-	}
-}
-
 // waitExited blocks until pid has exited and leaves it unreaped. A variable so that tests can
 // have waitid refused, as a sandbox may.
 var waitExited = func(pid int) error {
@@ -201,25 +179,18 @@ var waitExited = func(pid int) error {
 	}
 }
 
-// reap waits for sshd to exit, kills what is left of its group while the unreaped leader still
-// holds the id, and only then reaps it. Without waitid only the leader is ever signalled.
-func (c *child) reap() {
-	if err := waitExited(c.cmd.Process.Pid); err != nil {
-		log.Printf("sshx: waitid: %v; only sshd itself will be killed", err)
-		c.mu.Lock()
-		c.leaderOnly = true
-		c.mu.Unlock()
-		_ = c.cmd.Wait()
-		c.mu.Lock()
-		c.reaped = true
-		c.mu.Unlock()
-		return
+// reap is the only place that signals sshd's process group or reaps sshd, in that order: the
+// group id is sure to be ours only while the leader is unreaped. Ending a stream therefore kills
+// sshd alone and lets this sweep the group. Without waitid the group is left alone.
+func reap(cmd *exec.Cmd) {
+	err := waitExited(cmd.Process.Pid)
+	if err == nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
-	_ = c.cmd.Wait()
-	c.reaped = true
+	_ = cmd.Wait()
+	if err != nil {
+		log.Printf("sshx: waitid: %v; sshd's process group was not swept", err)
+	}
 }
 
 // pipes are the three pipes of one sshd. They are ours rather than exec's: Wait closes its own
@@ -378,17 +349,18 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		defer close(logged)
 		_, _ = io.Copy(&logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}, p.stderr)
 	}()
-	sshd := &child{cmd: cmd}
+	// Safe beside reap's Wait: the handle knows whether the process has been waited for.
+	kill := func() { _ = cmd.Process.Kill() }
 	waited := make(chan struct{})
 	go func() {
-		sshd.reap()
+		reap(cmd)
 		// A process that left sshd's group may still hold a pipe, so EOF is not waited for forever.
 		_ = p.stdout.SetReadDeadline(time.Now().Add(drainWait))
 		_ = p.stderr.SetReadDeadline(time.Now().Add(drainWait))
 		close(waited)
 	}()
 	defer func() {
-		sshd.kill()
+		kill()
 		<-waited
 		// Bounded: a stalled log must not hold the stream's slot and key file.
 		select {
@@ -431,7 +403,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = conn.Close()
-		sshd.kill()
+		kill()
 		if silent {
 			log.Printf("sshx: stream %d: no response from the peer", id)
 		}

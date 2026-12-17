@@ -250,29 +250,55 @@ func TestSSHDExitWithItsPipesHeldOpen(t *testing.T) {
 	eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
 }
 
-// With waitid refused the running sshd must be left alone, and still killed when the stream ends.
-func TestWithoutWaitidOnlySSHDIsSignalled(t *testing.T) {
-	old := waitExited
-	waitExited = func(int) error { return syscall.ENOSYS }
-	t.Cleanup(func() { waitExited = old })
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo $$ > "+pidFile+"\nexec cat")})
-	conn, _, err := dial(t, ts, cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("still here")); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, got, err := conn.ReadMessage(); err != nil || string(got) != "still here" {
-		t.Fatalf("got %q, %v: sshd was killed while running", got, err)
-	}
-	b, _ := os.ReadFile(pidFile)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	_ = conn.Close()
-	eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
-	if pid <= 0 || syscall.Kill(pid, 0) == nil {
-		t.Fatalf("sshd %d survived", pid)
+// The group is signalled only when waitid vouches for its id. A second process in sshd's group
+// tells that apart from signalling sshd alone.
+func TestEndingAStreamSweepsTheGroupOnlyWithWaitid(t *testing.T) {
+	for name, waitidErr := range map[string]error{"waitid works": nil, "waitid refused": syscall.ENOSYS} {
+		t.Run(name, func(t *testing.T) {
+			if waitidErr != nil {
+				old := waitExited
+				waitExited = func(int) error { return waitidErr }
+				t.Cleanup(func() { waitExited = old })
+			}
+			dir := t.TempDir()
+			script := "sleep 9 </dev/null >/dev/null 2>&1 &\necho $! > " + dir + "/member\necho $$ > " + dir + "/leader\nexec cat"
+			s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, script)})
+			conn, _, err := dial(t, ts, cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.WriteMessage(websocket.BinaryMessage, []byte("still here")); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, got, err := conn.ReadMessage(); err != nil || string(got) != "still here" {
+				t.Fatalf("got %q, %v: sshd was killed while running", got, err)
+			}
+			pid := func(file string) int {
+				b, _ := os.ReadFile(filepath.Join(dir, file))
+				n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+				if n <= 0 {
+					t.Fatalf("no pid in %s: %q", file, b)
+				}
+				return n
+			}
+			leader, member := pid("leader"), pid("member")
+			t.Cleanup(func() { _ = syscall.Kill(member, syscall.SIGKILL) })
+			// A killed orphan may linger as a zombie until init reaps it.
+			alive := func(n int) bool {
+				b, err := os.ReadFile("/proc/" + strconv.Itoa(n) + "/stat")
+				return err == nil && !strings.Contains(string(b), ") Z ")
+			}
+			_ = conn.Close()
+			eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
+			if alive(leader) {
+				t.Fatal("sshd survived")
+			}
+			if waitidErr == nil {
+				eventually(t, "the group member to die", func() bool { return !alive(member) })
+			} else if !alive(member) {
+				t.Fatal("the group was signalled without waitid vouching for it")
+			}
+		})
 	}
 }
