@@ -37,8 +37,10 @@ import (
 
 // bundledProbeTimeout bounds one probe. The CLI starts in well under a second on a local disk;
 // on network-backed home volumes (ECS) the first start is slower, so this stays loose — the
-// picker's fetch is the only caller and it tolerates a one-off wait (the result is cached).
-const bundledProbeTimeout = 20 * time.Second
+// picker's fetch is the only caller and it tolerates a one-off wait (the result is cached). It is
+// both the process's deadline and how long a caller waits: a token refresh can keep the process
+// past it (KillAfterRefresh). A var so the tests can shrink it.
+var bundledProbeTimeout = 20 * time.Second
 
 // bundledProbeInput is the one stream-json user message that makes claude emit the init frame
 // and then answer locally without a model call.
@@ -47,6 +49,13 @@ const bundledProbeInput = `{"type":"user","message":{"role":"user","content":"/h
 type bundledCache struct {
 	mu    sync.Mutex
 	key   string // binary identity the cached names belong to ("" = nothing cached)
+	names []string
+	out   *bundledRun // the probe in flight, nil when there is none
+}
+
+// bundledRun is one probe. names is set before done closes: nil for a failed probe.
+type bundledRun struct {
+	done  chan struct{}
 	names []string
 }
 
@@ -73,23 +82,40 @@ func binaryIdentity() string {
 // BundledSkills returns the skill names the installed claude CLI advertises (the init frame's
 // `skills`, which includes any user/project skills visible from the probe's empty cwd — i.e.
 // the user-level ones; callers dedupe against their own scan). nil when claude is not
-// installed or the probe fails; a failure is not cached, so the next open retries.
+// installed or the probe fails or overruns; a failure is not cached, so the next open retries.
 func BundledSkills() []string {
 	key := binaryIdentity()
 	if key == "" {
 		return nil
 	}
 	bundled.mu.Lock()
-	defer bundled.mu.Unlock() // also serialises concurrent probes (one process at a time)
 	if bundled.key == key {
+		defer bundled.mu.Unlock()
 		return bundled.names
 	}
-	names, ok := probeBundledSkills()
-	if !ok {
+	run := bundled.out
+	if run == nil { // one process at a time; later callers share it
+		run = &bundledRun{done: make(chan struct{})}
+		bundled.out = run
+		go func() {
+			names, ok := probeBundledSkills()
+			bundled.mu.Lock()
+			if ok { // an overrun probe still lands here and serves the next open
+				bundled.key, bundled.names = key, names
+				run.names = names
+			}
+			bundled.out = nil
+			bundled.mu.Unlock()
+			close(run.done)
+		}()
+	}
+	bundled.mu.Unlock()
+	select {
+	case <-run.done:
+		return run.names
+	case <-time.After(bundledProbeTimeout):
 		return nil
 	}
-	bundled.key, bundled.names = key, names
-	return names
 }
 
 // probeBundledSkills runs the /help probe and returns the init frame's `skills`.
@@ -108,6 +134,7 @@ func probeBundledSkills() ([]string, bool) {
 	cmd := exec.CommandContext(ctx, "claude", "-p",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--no-session-persistence", "--max-turns", "1", "--settings", nativePeerSettings)
+	KillAfterRefresh(cmd)
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewBufferString(bundledProbeInput)
 	out, err := cmd.StdoutPipe()
@@ -119,7 +146,7 @@ func probeBundledSkills() ([]string, bool) {
 	}
 	names, found := parseInitSkills(out)
 	// The local /help answer follows within milliseconds; let the process exit on its own
-	// (a kill would leave its messaging socket file behind) but never wait past the deadline.
+	// (a kill would leave its messaging socket file behind); the deadline ends it otherwise.
 	_, _ = io.Copy(io.Discard, out)
 	_ = cmd.Wait()
 	return names, found

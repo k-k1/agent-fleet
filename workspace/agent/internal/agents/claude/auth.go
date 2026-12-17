@@ -279,9 +279,9 @@ var (
 	statusColdBudget = 25 * time.Second
 )
 
-// A safety net on the abandoned probe itself, so a CLI that never returns cannot pile up
-// one stranded process per poll for the life of the agent.
-const statusExecCeiling = 60 * time.Second
+// A safety net on the abandoned probe itself, so a CLI that never returns cannot hold the one
+// probe slot for the life of the agent. A var so the tests can shrink it.
+var statusExecCeiling = 60 * time.Second
 
 var (
 	stMu      sync.Mutex
@@ -322,19 +322,28 @@ func Status() map[string]any {
 	}
 	select {
 	case m := <-done:
+		if m == nil {
+			return last
+		}
 		return m
 	case <-time.After(budget):
 		return last // nil on a cold miss: unknown, which the card reads as not-connected
 	}
 }
 
-// probeStatus is Status's actual work: the CLI call and the shape the card reads. A var so a
-// test can stand in for the CLI — the bounding above is the behaviour under test, and it can
-// only be exercised by a probe whose duration the test controls.
+// probeStatus is Status's actual work: the CLI call and the shape the card reads, nil when the
+// CLI was killed before it answered. A var so a test can stand in for the CLI — the bounding
+// above is the behaviour under test, and it can only be exercised by a probe whose duration the
+// test controls.
 var probeStatus = func() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), statusExecCeiling)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "claude", "auth", "status").Output()
+	cmd := exec.CommandContext(ctx, "claude", "auth", "status")
+	KillAfterRefresh(cmd)
+	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return nil // killed: not evidence of being signed out, least of all right after a refresh
+	}
 	if err != nil {
 		return map[string]any{"connected": false}
 	}
