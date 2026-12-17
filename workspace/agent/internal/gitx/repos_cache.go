@@ -858,6 +858,9 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 			held = statusFP.hold(false)
 		}
 		st, err := gitStatusEnv(dir, global.statusEnv)
+		// Set from the status read alone: a failed pushed lookup below leaves dirty and
+		// ahead as good as they were.
+		st.Unread = err != nil
 		if err == nil && e.ident.val.worktree && !st.Unborn {
 			st.OnRemote, err = headOnRemoteEnv(dir, global.statusEnv)
 		}
@@ -1065,6 +1068,8 @@ func fillGitFacts(c *repoCache, repos []Repo, idx []int, global gitGlobals) {
 		st, id := c.inspect(dir, global)
 		repos[i].WorkingCopyID = WorkingCopyID(dir)
 		repos[i].Branch, repos[i].Dirty, repos[i].Ahead, repos[i].Behind, repos[i].Unborn = st.Branch, st.Dirty, st.Ahead, st.Behind, st.Unborn
+		statusOK := !st.Unread
+		repos[i].StatusOK = &statusOK
 		repos[i].Pushed = id.worktree && st.OnRemote
 		repos[i].Provider, repos[i].Remote, repos[i].RemotePath = id.provider, id.host, id.remotePath
 		repos[i].Forge = repoForgeOf(id.forgeOrigin)

@@ -83,6 +83,9 @@ type Graded = Pick<CopyPlan, "grade" | "whyKey" | "whyCount">;
  *  for review, and a hundred of them is a hundred ticks nobody gives. A merged PR alone is no
  *  evidence: the branch can have moved past the PR's head. */
 function gradeWork(r: Repo): Graded {
+  // Before everything below: a failed read leaves dirty and ahead at zero, which reads as clean,
+  // and a base clone's delete has no uncommitted-work check of its own behind this grade.
+  if (r.statusOk === false) return { grade: "review", whyKey: "rp.del.why_status_unread", whyCount: 0 };
   if (r.dirty) return { grade: "review", whyKey: "rp.del.why_dirty", whyCount: 0 };
   const rel = r.integration?.relation;
   const ahead = r.ahead || 0;
