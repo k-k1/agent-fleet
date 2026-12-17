@@ -27,8 +27,8 @@ export interface BoardPR {
   conflict: boolean;
   conflictAt: number;
   changesRequested: boolean;
-  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row observed failing or
-   * pending CI, or a conflict, after it. */
+  /** The Agent's verdict on an open, non-draft PR, dropped once an inbox row reports a tracker
+   * update after it, or observed failing or pending CI, or a conflict, after it. */
   ready: boolean;
   /** When the Agent's facts (changesRequested, ready) were read. */
   factsAt: number;
@@ -53,7 +53,7 @@ export interface BoardCard {
   /** The newest inbox row of the card's own item; null when the inbox does not list it. */
   item: WorkItem | null;
   /** The latest tracker update any inbox row of the item or of `prs` reports, 0 when none does.
-   * Orders the cards and moves no lane. */
+   * Orders the cards. Only a PR's own `updatedAt` bears on a lane (mergePR, `ready`). */
   updatedAt: number;
   /** The sessions that drive the card. */
   sessions: Session[];
@@ -213,18 +213,22 @@ function mergePR(e: Entry): BoardPR {
   const ci = freshest(checks);
   const conflict = freshest(conflicts);
   const verdict = freshest(agent);
-  // Retired only by a later row observation that disagrees with it: CI that is not success, or a
-  // conflict. A green or "unknown" row keeps it, because the inbox is re-read more often than the
-  // Agent rewrites unchanged facts and retiring on agreement moves a ready card back and forth
-  // (decision 1). The row has no review decision, so it can only take ready away, never give it.
-  // Nothing is stored: once the inbox replaces the disagreeing row, it no longer retires ready.
+  // Retired by what the inbox knows that is later than the verdict: a tracker update (a new
+  // commit, a review, also a comment or label), or a row observing CI that is not success or a
+  // conflict, which need not move the update time. A row that merely agrees keeps it, because the
+  // inbox is re-read more often than the Agent rewrites unchanged facts and retiring on every
+  // re-read moves a ready card back and forth (decision 1). Retiring only takes ready away; it
+  // comes back with a newer Agent verdict. Nothing is stored: a disagreement stops counting once
+  // the inbox replaces that row, and an update time counts for as long as a row reports it.
+  const updatedAt = lastUpdate(e.rows);
   const retired =
     !!verdict &&
-    e.rows.some(
-      (r) =>
-        (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
-        (r.mergeable === "conflict" && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
-    );
+    (updatedAt > verdict.at ||
+      e.rows.some(
+        (r) =>
+          (["failure", "pending"].includes(ciState(r.checks.state)) && ms(r.checksAt || r.fetchedAt) > verdict.at) ||
+          (r.mergeable === "conflict" && ms(r.mergeableAt || r.fetchedAt) > verdict.at),
+      ));
 
   return {
     provider,
@@ -240,7 +244,7 @@ function mergePR(e: Entry): BoardPR {
     changesRequested: !!verdict?.facts.changesRequested,
     ready: state?.state === "open" && !!verdict?.facts.ready && !retired,
     factsAt: verdict?.at ?? 0,
-    updatedAt: lastUpdate(e.rows),
+    updatedAt,
   };
 }
 

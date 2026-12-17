@@ -7,8 +7,9 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   measured for it, every `file:line` was read at `e13c56ec5` before the build, no tracker or live
   fleet was queried, and the cost figures in decision 5 are bounds read from code. Decision 1 was
   changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
-  only when it disagrees.
-- Follow-ups: #5062 (link kind), #6078 (a change the inbox row does not show).
+  only when it disagrees. It was changed again on 2026-12-17 (#6078, the owner's decision): a tracker
+  update later than the verdict retires `ready` too.
+- Follow-ups: #5062 (link kind).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -93,17 +94,26 @@ has to be added so that the sources say enough.
   freshest observation (`observedAt`, or the row's fetch time), `merged` is final and wins over any
   older `open`, and a fact only one source has (checks from the cache, the review decision from the
   Agent) is taken from that source, never defaulted. The same PR is never counted as two open PRs.
-  A derived verdict does not outlive the facts it was built from: a link's `ready` is retired by a
-  newer inbox observation that disagrees with it, that is CI `failure` or `pending`, or a `conflict`.
-  It stays retired while the inbox holds that row, even if another, newer row is green, until a newer
-  Agent observation supplies a fresh verdict, because the inbox row has no review decision and the
-  Console must not recompute `ready`. The board stores nothing (decision 3), so once the next read of
-  the same query replaces the disagreeing row with an agreeing one, the old verdict counts again. A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks,
-  mergeable `unknown`) keeps it: the inbox is re-read every 5 minutes (`workItemsRefreshEvery`) and
-  the Agent rewrites unchanged facts only every 10 (`PRFactsRefresh`), so retiring on agreement would
-  move a ready card out of Ready to merge and back with nothing changed. A row can only take `ready`
-  away, never give it. Without a valid verdict the PR does not meet the Ready to merge condition, and
-  the card is judged from the top of the table on its other facts.
+  A derived verdict does not outlive the facts it was built from. A link's `ready` is retired by
+  what the inbox knows that is later than the verdict: a tracker update time (the row's `updatedAt`,
+  the latest over every row of the PR) newer than the verdict's `observedAt`, or a newer observation of
+  CI `failure` or `pending`, or of a `conflict`. While the inbox holds such a row the verdict stays
+  retired, even if another, newer row is green, until a newer Agent observation supplies a fresh one,
+  because the inbox row has no review decision and the Console must not recompute `ready`.
+  - The update time is what shows a change the row cannot: a review that asks for changes, or a new
+    head whose CI is already green when the row is read. A comment or a label moves it too, so those
+    clear a still-valid verdict until the Agent's next rewrite (unchanged facts are rewritten every
+    10 minutes, `PRFactsRefresh`). The owner accepted that cost (#6078).
+  - The disagreement rule is still needed: a CI run need not move the update time (seen on an open PR
+    of this repository, whose last check completed after its `updatedAt`).
+  - A newer row that agrees (CI `success`, mergeable `clean`) or says nothing (no checks, mergeable
+    `unknown`), with no later update time, keeps the verdict: the inbox is re-read every 5 minutes
+    (`workItemsRefreshEvery`) and the Agent rewrites unchanged facts only every 10, so retiring on
+    every newer row would move a ready card out of Ready to merge and back with nothing changed.
+  - The board stores nothing (decision 3). Once the next read of the same query replaces a
+    disagreeing row with an agreeing one that reports no later update, the old verdict counts again.
+  - A row can only take `ready` away, never give it. Without a valid verdict the PR does not meet the
+    Ready to merge condition, and the card is judged from the top of the table on its other facts.
 
 ### 2. A lane is a pure function of a card's facts. First match wins.
 
@@ -222,7 +232,8 @@ The mirror gives links, link state and `carried`; the facts of decision 4 give P
   a card with a failing CI the cache or the link recorded before the stop is still in Needs you, and
   says as of when.
 - **The age of an observation never orders cards or moves a lane.** It is shown, not used. (Cards are
-  ordered by when the work item itself last changed: decision 8.)
+  ordered by when the work item itself last changed: decision 8.) Comparing two times to see which
+  knowledge is later (decision 1's retirement of `ready`) is not an age: no threshold ever applies.
 
 ### 7. Actions reuse what exists. The board adds no write.
 
@@ -322,12 +333,18 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
   still treated as the item it names until its state is read on the PR's branch: a session launched
   before #5062, and a launch that does not come from a tracker row (a queue delivery,
   `create_session` with a work item).
-- **Ready to merge can outlast a change the inbox row cannot see.** A row has no review decision and
-  no head commit, so a review that asks for changes, or a new head whose CI is already green when the
-  row is read, keeps the old verdict until the Agent next reads the PR (decision 1). So does a failing
-  or pending row that the next read of the same query replaces with a green one before the Agent reads
-  the PR. Retiring on every newer row instead dropped a ready card out of the lane with nothing
-  changed (#6058).
+- **Ready to merge can still outlast some changes.** One that moves no tracker update time (a CI run
+  again on the same head, a conflict that appears because the base moved) is retired only while a
+  row reports it: once the next read of the same query replaces that row with a green one before the
+  Agent reads the PR, the old verdict counts again. A pull request that leaves the inbox takes its
+  update time with it, with the same result. Before the inbox is read again, the board knows of
+  neither.
+- **A verdict the Agent cannot renew stays retired.** A held link is re-read by number on GitHub and
+  Bitbucket only; on GitLab and Gitea / Forgejo a session reads the pull request of its current
+  branch, so after any tracker update a PR no session is on stays out of Ready to merge.
+- **Two clocks.** The update time is the tracker's and the verdict time the workspace's. A tracker
+  running ahead keeps `ready` retired that much longer; one running behind can hide a change made
+  just after a read.
 - **Not measured.** Every claim about cost and staleness above is read from code.
 
 ## Alternatives set aside

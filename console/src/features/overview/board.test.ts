@@ -382,7 +382,7 @@ describe("boardCards: one PR, one entry", () => {
     const rows = [prRow(PR, { checks: ci("failure") }, 11), prRow(PR, { checks: ci("success") }, 12)];
     expect(only([s], rows).ready).toBe(false);
   });
-  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one", () => {
+  it("brings ready back once the inbox replaces the disagreeing row with an agreeing one not updated since", () => {
     // The cache replaces a query's rows on every read, and the board stores nothing (decision 3).
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     expect(only([s], [prRow(PR, { checks: ci("failure") }, 11)]).ready).toBe(false);
@@ -411,6 +411,33 @@ describe("boardCards: one PR, one entry", () => {
   it("does not retire ready for a later row that observed neither", () => {
     const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
     expect(only([s], [prRow(PR, {}, 11)]).ready).toBe(true);
+  });
+  it.each([
+    ["says nothing else", {}],
+    ["agrees", { checks: ci("success"), mergeable: "clean" }],
+  ])("retires ready once the tracker updated the PR after the verdict, though the row %s", (_, over) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    const c = card(boardCards([s], [prRow(PR, { ...over, updatedAt: at(11) }, 12)]), `github:${TICKET}`);
+    expect(c.prs[0].ready).toBe(false);
+    expect(laneOf(c).lane).toBe("in_review");
+    // A newer Agent verdict brings it back while the row still reports that update.
+    const again = sess("s2", [link(TICKET), prLink(PR, {}, { ready: true }, 12)]);
+    expect(laneOf(card(boardCards([s, again], [prRow(PR, { ...over, updatedAt: at(11) }, 12)]), `github:${TICKET}`)).lane).toBe("ready");
+  });
+  it.each([
+    ["older than the verdict", at(9)],
+    ["the verdict's own instant", at(10)],
+    ["missing", ""],
+  ])("keeps ready while the row's tracker update is %s", (_, updatedAt) => {
+    const s = sess("s1", [link(TICKET), prLink(PR, {}, { ready: true }, 10)]);
+    // The row itself was read after the verdict: only the tracker's update time counts.
+    expect(laneIn([s], [prRow(PR, { updatedAt }, 11)])).toBe("ready");
+  });
+  it("retires ready on the latest update any row reports, whichever row was read last", () => {
+    const s = sess("s1", [prLink(PR, {}, { ready: true }, 10)]);
+    const rows = [prRow(PR, { updatedAt: at(11) }, 11), prRow(PR, { queryId: "q2", updatedAt: at(9) }, 12)];
+    expect(only([s], rows).ready).toBe(false);
+    expect(only([s], rows.reverse()).ready).toBe(false);
   });
 });
 

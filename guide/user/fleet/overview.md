@@ -87,7 +87,8 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 - You cannot drag a card, and nothing on the board writes to the tracker.
 - **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
 - While the workspace is stopped, the board shows what was last recorded.
-- A **Ready to merge** card leaves the lane when, after the session last found its pull request ready, the issue list shows CI waiting, running or failing, or a conflict, on it. It can come back when the session reads the pull request again and finds it ready, or when the issue list no longer holds such a result. A review that asks for changes shows once the session reads the pull request.
+- A **Ready to merge** card leaves the lane when, after the session last found its pull request ready, the issue list shows that the pull request was updated on its host, or shows CI waiting, running or failing, or a conflict, on it. An update is a new commit or a review, and also a comment or a label.
+- The card comes back when a session reads the pull request again and finds it ready, which can take about 10 minutes. It can also come back when the issue list no longer holds a failing or conflicting result and shows no update since that reading. On GitLab and Gitea / Forgejo a session reads only the pull request of the branch it is on. A review that asks for changes shows once a session reads the pull request.
 
 | Goal | Action |
 |---|---|
