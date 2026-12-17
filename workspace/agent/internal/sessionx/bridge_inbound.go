@@ -130,7 +130,23 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 	ctx := context.Background()
 	gated := gatesOnBoot(meta.Kind)
 	boot := &bootWatch{name: name, pane: pane, kind: meta.Kind}
+	// The launch can end during a wait, and a new tmux server hands its pane id out again: the
+	// keys go only into the launch this send started with.
+	sameLaunch := func() error { return nil }
 	if gated {
+		launch, _, ok := tmuxx.PaneLaunch(tn)
+		if !ok {
+			return errInjectNotRunning
+		}
+		sameLaunch = func() error {
+			switch now, _, ok := tmuxx.PaneLaunch(tn); {
+			case !ok:
+				return errInjectNotRunning
+			case now != launch:
+				return errStillBooting
+			}
+			return nil
+		}
 		boot.wait(ctx)
 		if err := boot.refusal(ctx, stops); err != nil {
 			return injectBootRefusal(err)
@@ -138,14 +154,8 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 		if err := lease.Check(name); err != nil {
 			return err
 		}
-		// The launch can end during the wait, and a new tmux server hands its pane id out again:
-		// the keys go only to the pane the session still has.
-		switch tmuxx.SessionPaneID(tn) {
-		case pane:
-		case "":
-			return errInjectNotRunning
-		default:
-			return errStillBooting
+		if err := sameLaunch(); err != nil {
+			return err
 		}
 	}
 	// Only the lock here: the box is read once, in the guard right before the text. A first read
@@ -178,6 +188,10 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 			if err := blockedRefusal(promptBlocker(name)); err != nil {
 				return err
 			}
+		}
+		// The terminal lock and the paste buffer are waits too.
+		if err := sameLaunch(); err != nil {
+			return err
 		}
 		// A boot that outlasted the wait, or a launch still installing the CLI: the text would be
 		// lost and counted as sent.
@@ -227,7 +241,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) erro
 // caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
 // failure is returned as it is.
 func unwrapRefusal(err error) error {
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning} {
 		if errors.Is(err, r) {
 			return r
 		}
