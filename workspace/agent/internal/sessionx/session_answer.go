@@ -213,10 +213,9 @@ var planRespondMu sync.Map // session name -> *sync.Mutex
 // just started.
 var planDecided sync.Map // session name -> status.PendingPlanID
 
-// planClicked remembers, per session, the presentation a chat button has sent its key for. The
-// pending plan outlives the key until a hook or the transcript retires it, so without this a
-// repeated click would type a second key into the composer or the running turn. Read and written
-// under planRespondLock.
+// planClicked remembers, per session, the presentation a chat button has sent its key for. After a
+// Reject the state stays "plan" until something retires it, so without this a repeated click would
+// type a second key into the composer. Read and written under planRespondLock.
 var planClicked sync.Map // session name -> status.PendingPlanID
 
 // planGuardKey carries an in-process precondition (planAutoLive for the automatic reject) that

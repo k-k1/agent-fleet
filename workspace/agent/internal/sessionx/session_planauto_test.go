@@ -585,52 +585,22 @@ func TestPlanRespondWithExpectPlanChecksPresentationAndDialog(t *testing.T) {
 // fakeTmuxLogging answers like a live pane and appends every send-keys call to a log.
 func fakeTmuxLogging(t *testing.T) (keysSent func() int) {
 	t.Helper()
-	log := fakeTmuxKeyLog(t, "")
+	log := fakeTmuxKeyLog(t)
 	return func() int { return len(log()) }
 }
 
-// fakeTmuxKeyLog is fakeTmuxLogging that returns the send-keys calls themselves, one per entry, and
-// shows screen as the content of the pane session "planner" was launched in. The first key closes
-// what is on it.
-func fakeTmuxKeyLog(t *testing.T, screen string) (calls func() []string) {
-	t.Helper()
-	return fakeTmuxPane(t, "4242", screen, "❯ \n")
-}
-
-// fakeTmuxPane is the general form: active is the pid in the active pane (4242 is the launched
-// one), and the screen turns from before into after with the first key. An after that starts with
-// "!" is the shell command capture-pane runs from then on instead.
-func fakeTmuxPane(t *testing.T, active, before, after string) (calls func() []string) {
+// fakeTmuxKeyLog is fakeTmuxLogging that returns the send-keys calls themselves, one per entry.
+func fakeTmuxKeyLog(t *testing.T) (calls func() []string) {
 	t.Helper()
 	bin := t.TempDir()
-	broken, isCmd := strings.CutPrefix(after, "!")
-	if !isCmd {
-		broken = ""
-	}
-	for name, body := range map[string]string{
-		"pane": before, "after": after, "broken": broken, "launch": "4242 0 claude; " + session.ExitRecorder("planner") + "\n",
-	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	script := `#!/bin/sh
-cd ` + bin + ` || exit 1
-case "$*" in *pane_start_command*) cat launch; exit ;; esac
-case "$1" in
-  has-session) exit 0 ;;
-  list-panes) printf '1 %%3\n' ;;
-  display-message) echo ` + active + ` ;;
-  capture-pane) [ -e keys.log ] && . ./broken; cat pane ;;
-  send-keys) echo "$@" >> keys.log; cp after pane ;;
-esac
-`
+	log := filepath.Join(t.TempDir(), "keys.log")
+	script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n  send-keys) echo \"$@\" >> " + log + " ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return func() []string {
-		b, _ := os.ReadFile(filepath.Join(bin, "keys.log"))
+		b, _ := os.ReadFile(log)
 		return strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' })
 	}
 }

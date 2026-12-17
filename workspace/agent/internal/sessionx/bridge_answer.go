@@ -19,13 +19,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strconv"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
@@ -256,32 +252,19 @@ func planButtonToken(id string) string {
 // its plan was handled elsewhere, and by then the session can be waiting on another plan.
 //
 // It takes the lock and honours the planDecided record of HandleSessionPlanRespond, so a plan the
-// Console answered takes no second decision here. It adds to that record only for a key typed into a
-// dialog on screen that did not stay open: the state "plan" is set before claude draws the dialog,
-// so a quick click can type into nothing, and claude has been seen to miss an Enter
-// (claude_plan_contract_test.go). The Console, and the automatic plan review, must then still be
-// able to answer.
-//
-// The dialog's own permission prompt, or a background subagent's tool, overwrites the state "plan"
-// while the dialog is up. The pending plan alone does not prove that: a plan rejected in the
-// terminal leaves it behind, and then the key would interrupt the turn that went on or answer
-// another tool's permission prompt. So in those states the dialog must be on screen.
+// Console answered takes no second decision here. It does not add to that record: the state "plan"
+// is set before claude draws the dialog, so a quick click can type into nothing, and the Console
+// must then still be able to answer. planClicked refuses a second chat click instead.
 func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (string, error) {
 	defer planRespondLock(meta.Name)()
-	// Resolved before the checks, so that nothing slow stands between them and the keys. The screen
-	// also has to be read before the pending plan: the hook that records a plan runs before its
-	// dialog is drawn, so the plan read next is the one on that screen.
+	// Resolved before the checks, so that nothing slow stands between them and the keys.
 	pane, paneErr := claudePane(meta.Name)
-	var onScreen, enterApproves bool
-	if paneErr == nil {
-		onScreen, enterApproves = planDialogOnScreen(meta.Name, pane)
-	}
 	sid := session.UUID(meta.Dir, meta.Name)
 	st, _ := status.Read(sid)
 	id := status.PendingPlanID(sid)
 	done, _ := planDecided.Load(meta.Name)
 	clicked, _ := planClicked.Load(meta.Name)
-	if effectiveModal(sid, st.State) != "plan" || id == "" || done == id || clicked == id {
+	if st.State != "plan" || id == "" || done == id || clicked == id {
 		return Fb(en, "この確認はもう完了しています", "This prompt is no longer active"), nil
 	}
 	if pi.Token != planButtonToken(id) {
@@ -291,95 +274,11 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	if paneErr != nil {
 		return "", paneErr
 	}
-	if st.State != "plan" && !onScreen {
-		return Fb(en, "計画の承認画面を確認できなかったため、何も送信していません。Console で計画を確認してください",
-			"Nothing was sent: the plan approval is not on the session's screen. Review the plan in the Console."), nil
-	}
-	if onScreen && pi.Choice == "approve" && !enterApproves {
-		return Fb(en, "端末で承認以外の選択肢が選ばれているため、何も送信していません。Console で計画を確認してください",
-			"Nothing was sent: another option is selected in the terminal. Review the plan in the Console."), nil
-	}
-	if !onScreen {
-		if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
-			return "", err
-		}
-		planClicked.Store(meta.Name, id)
-		return decisionFeedback(pi.Choice, en), nil
-	}
-	if err := sendNamedKeys(pane, []string{planDecisionKey(pi.Choice)}); err != nil {
+	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
 		return "", err
 	}
-	after := planDialogAfterKey(pane)
-	if after == planDialogOpen {
-		return Fb(en, "キーを送信しましたが、計画の承認画面が閉じていません。Console で計画を確認してください",
-			"The key was sent, but the plan approval is still open. Review the plan in the Console."), nil
-	}
-	planDecided.Store(meta.Name, id)
-	if pi.Choice == "approve" {
-		// Only over the state the click was judged by: a hook may have reported since.
-		status.PersistIf(sid, "working", st.Rev, true)
-	}
-	if after == planDialogUnknown {
-		return Fb(en, "キーを送信しましたが、結果を確認できませんでした。Console のターミナルで確認してください",
-			"The key was sent, but its result could not be confirmed. Check the terminal in the Console."), nil
-	}
+	planClicked.Store(meta.Name, id)
 	return decisionFeedback(pi.Choice, en), nil
-}
-
-// planDialogOnScreen is claude.PlanDialog for the pane the keys would go to, false when that is not
-// the pane the session was launched in: a member can split the window, and a claude of their own in
-// the active pane can show a plan of its own.
-func planDialogOnScreen(name, pane string) (up, enterApproves bool) {
-	launched, ok := tmuxx.LaunchPanePID(name)
-	if !ok {
-		return false, false
-	}
-	out, err := tmuxx.Output("display-message", "-p", "-t", pane, "#{pane_pid}")
-	if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(launched) {
-		return false, false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), planScreenWait)
-	defer cancel()
-	screen, err := tmuxx.CapturePaneIDContext(ctx, pane)
-	if err != nil {
-		return false, false
-	}
-	return claude.PlanDialog(screen)
-}
-
-// planScreenWait bounds each look at the dialog, the wait for it to close included: the click holds
-// planRespondLock meanwhile, and a decision from the Console waits for it.
-const planScreenWait = 3 * time.Second
-
-type planDialogState int
-
-const (
-	planDialogUnknown planDialogState = iota // the pane could not be read
-	planDialogOpen                           // claude missed the key
-	planDialogClosed
-)
-
-// planDialogAfterKey waits for the dialog to leave the pane after its key. Unknown is kept apart from
-// open: an unread pane most likely took the key, and inviting a second one would send it to whatever
-// the dialog gave way to.
-func planDialogAfterKey(pane string) planDialogState {
-	ctx, cancel := context.WithTimeout(context.Background(), planScreenWait)
-	defer cancel()
-	state := planDialogUnknown
-	// The margin keeps the deadline from cutting off a capture of an open dialog.
-	for end := time.Now().Add(planScreenWait - 500*time.Millisecond); time.Now().Before(end); {
-		time.Sleep(100 * time.Millisecond)
-		screen, err := tmuxx.CapturePaneIDContext(ctx, pane)
-		if err != nil || strings.TrimSpace(screen) == "" {
-			state = planDialogUnknown
-			continue
-		}
-		if up, _ := claude.PlanDialog(screen); !up {
-			return planDialogClosed
-		}
-		state = planDialogOpen
-	}
-	return state
 }
 
 // buildClaudeSingleSelectKeys reproduces console questionKeys.ts buildClaudeSeq for
