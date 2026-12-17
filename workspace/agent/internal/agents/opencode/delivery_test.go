@@ -39,7 +39,16 @@ func deliveryFixture(t *testing.T) (session.Meta, *sql.DB) {
 	t.Cleanup(func() { sids.Remove(session.UUID(m.Dir, m.Name)) })
 	pane := idlePane
 	setPane(t, &pane)
+	setPaneEnviron(t, []string{"HOME=" + paths.HomeDir()})
 	return m, db
+}
+
+// setPaneEnviron is the launch environment the fixture's pane answers with; nil is unreadable.
+func setPaneEnviron(t *testing.T, environ []string) {
+	t.Helper()
+	prev := paneEnviron
+	paneEnviron = func(string) ([]string, bool) { return environ, environ != nil }
+	t.Cleanup(func() { paneEnviron = prev })
 }
 
 func setPane(t *testing.T, pane *string) {
@@ -51,7 +60,12 @@ func setPane(t *testing.T, pane *string) {
 
 func storedMsg(t *testing.T, db *sql.DB, ses, id string, created int64) {
 	t.Helper()
-	data, _ := json.Marshal(map[string]any{"text": "hi"})
+	storedPrompt(t, db, ses, id, created, "hi")
+}
+
+func storedPrompt(t *testing.T, db *sql.DB, ses, id string, created int64, text string) {
+	t.Helper()
+	data, _ := json.Marshal(map[string]any{"text": text})
 	if _, err := db.Exec(`INSERT INTO session_message VALUES (?, ?, 'user', 1, ?, ?, ?)`, id, ses, created, created, string(data)); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +235,137 @@ func TestInputSeenWithTheDataMoved(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(paths.HomeDir(), ".local", "share")+"/")
 	if _, known := InputSeen(m, "5000"); !known {
 		t.Error("the default place spelled out is the same store")
+	}
+}
+
+func TestPromptSeen(t *testing.T) {
+	const prompt = "please run the release checks"
+	const (
+		seen = iota
+		missing
+		unknown
+	)
+	since := time.UnixMilli(5000)
+	own := func(text string) func(*testing.T, *sql.DB) {
+		return func(t *testing.T, db *sql.DB) { storedPrompt(t, db, "ses_own", "m", 6000, text) }
+	}
+	other := func(t *testing.T, db *sql.DB, ses, dir, text string) {
+		addStoreSession(t, db, ses, "", 1400, 6000)
+		execStore(t, db, `UPDATE session_v2 SET directory = '`+dir+`' WHERE id = '`+ses+`'`)
+		storedPrompt(t, db, ses, "m_"+ses, 6000, text)
+	}
+	cases := []struct {
+		name   string
+		prompt string
+		add    func(t *testing.T, db *sql.DB)
+		want   int
+	}{
+		{"nothing arrived", prompt, func(*testing.T, *sql.DB) {}, missing},
+		{"the prompt", prompt, own(prompt), seen},
+		{"the prompt before the send", prompt, func(t *testing.T, db *sql.DB) { storedPrompt(t, db, "ses_own", "m", 4999, prompt) }, missing},
+		{"another prompt", prompt, own("something typed by hand"), missing},
+		{"queued behind a turn", prompt, func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_inbox VALUES ('i', 'ses_own', 'user', '{"text":"`+prompt+`"}', 6000)`)
+		}, seen},
+		{"a shell command typed by hand", prompt, func(t *testing.T, db *sql.DB) {
+			execStore(t, db, `INSERT INTO session_message VALUES ('s', 'ses_own', 'shell', 2, 6000, 6000, '{}')`)
+		}, missing},
+		{"after a draft left in the composer", prompt, own("half a sentence " + prompt), seen},
+		{"a short prompt inside another one", "ok", own("looks ok to me"), missing},
+		{"a short prompt alone", "ok", own("ok"), seen},
+		// What a paste does to the text on the way in (2.5.1).
+		{"CR LF, ANSI and a folded paste's trailing space", "  one line\r\n\x1b[31mtwo\x1b[0m\x7f lines  \n", own("one line\n\ntwo lines "), seen},
+		{"a pasted image path", "/tmp/shot.PNG", own("[Image 1] "), unknown},
+		{"a lost image path", "/tmp/shot.png", func(*testing.T, *sql.DB) {}, missing},
+		{"an image path kept as text", "look at /tmp/shot.png", own("look at /tmp/shot.png"), seen},
+		{"another slot's conversation took another prompt", prompt, func(t *testing.T, db *sql.DB) {
+			other(t, db, "ses_b", "/work", "their own work")
+			otherSlot(t, "ses_b")
+		}, missing},
+		{"another slot's conversation took this text", prompt, func(t *testing.T, db *sql.DB) {
+			other(t, db, "ses_b", "/work", prompt)
+			otherSlot(t, "ses_b")
+		}, unknown},
+		{"an older conversation nobody holds", prompt, func(t *testing.T, db *sql.DB) { other(t, db, "ses_old", "/work", prompt) }, seen},
+		{"a conversation of another directory", prompt, func(t *testing.T, db *sql.DB) { other(t, db, "ses_far", "/elsewhere", prompt) }, unknown},
+		{"a subagent's conversation", prompt, func(t *testing.T, db *sql.DB) {
+			addStoreSession(t, db, "ses_kid", "ses_own", 5500, 5500)
+			storedPrompt(t, db, "ses_kid", "m", 5600, prompt)
+		}, missing},
+		{"no inbox table", prompt, func(t *testing.T, db *sql.DB) { execStore(t, db, `DROP TABLE session_inbox`) }, unknown},
+		{"a blank prompt", " \n", own(prompt), unknown},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, db := deliveryFixture(t)
+			c.add(t, db)
+			gotSeen, known := PromptSeen(m, since, c.prompt)
+			got := unknown
+			switch {
+			case gotSeen && known:
+				got = seen
+			case known:
+				got = missing
+			}
+			if got != c.want {
+				t.Fatalf("seen=%v known=%v, want case %d", gotSeen, known, c.want)
+			}
+		})
+	}
+}
+
+// A running turn hides a lost prompt only while the conversation took nothing else.
+func TestPromptSeenWhileATurnRuns(t *testing.T) {
+	m, db := deliveryFixture(t)
+	pane := runningPane
+	setPane(t, &pane)
+	if _, known := PromptSeen(m, time.UnixMilli(5000), "reply OK"); known {
+		t.Error("nothing arrived under a running turn: want unknown")
+	}
+	storedPrompt(t, db, "ses_own", "m", 6000, "typed by hand")
+	if seen, known := PromptSeen(m, time.UnixMilli(5000), "reply OK"); seen || !known {
+		t.Errorf("seen=%v known=%v: an accepted prompt would be in the store by now", seen, known)
+	}
+}
+
+// A positive row stands whatever opencode's environment says; a negative needs the Agent and the
+// pane to agree with the store that is read.
+func TestDeliveryWithAnotherDataRoot(t *testing.T) {
+	home := func(extra ...string) func() []string {
+		return func() []string { return append([]string{"HOME=" + paths.HomeDir()}, extra...) }
+	}
+	cases := []struct {
+		name  string
+		pane  func() []string
+		known bool
+	}{
+		{"default", home(), true},
+		{"the default spelled out", func() []string {
+			return home("XDG_DATA_HOME=" + filepath.Join(paths.HomeDir(), ".local", "share") + "/")()
+		}, true},
+		{"XDG_DATA_HOME in the pane only", home("XDG_DATA_HOME=/srv/data"), false},
+		{"OPENCODE_DB in the pane", home("OPENCODE_DB=/srv/other.db"), false},
+		{"another HOME", func() []string { return []string{"HOME=/srv/home"} }, false},
+		{"unreadable", func() []string { return nil }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, db := deliveryFixture(t)
+			setPaneEnviron(t, c.pane())
+			if _, known := InputSeen(m, "5000"); known != c.known {
+				t.Errorf("InputSeen known = %v, want %v", known, c.known)
+			}
+			if _, known := PromptSeen(m, time.UnixMilli(5000), "reply OK"); known != c.known {
+				t.Errorf("PromptSeen known = %v, want %v", known, c.known)
+			}
+			storedPrompt(t, db, "ses_own", "m", 6000, "reply OK")
+			if seen, known := InputSeen(m, "5000"); !seen || !known {
+				t.Errorf("InputSeen with a row: seen=%v known=%v", seen, known)
+			}
+			if seen, known := PromptSeen(m, time.UnixMilli(5000), "reply OK"); !seen || !known {
+				t.Errorf("PromptSeen with a row: seen=%v known=%v", seen, known)
+			}
+		})
 	}
 }
 

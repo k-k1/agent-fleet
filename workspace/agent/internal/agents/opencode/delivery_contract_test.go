@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -28,6 +29,7 @@ func TestContractV2InputSeen(t *testing.T) {
 	pane := idlePane // no TUI here: the serve is what says a turn runs
 	setPane(t, &pane)
 	t.Setenv("XDG_DATA_HOME", "")
+	setPaneEnviron(t, []string{"HOME=" + paths.HomeDir()})
 
 	send := func(prompt string) {
 		t.Helper()
@@ -71,6 +73,7 @@ func TestContractV2InputSeen(t *testing.T) {
 	if seen, known := InputSeen(m, first); seen || !known {
 		t.Fatalf("before any prompt: seen=%v known=%v", seen, known)
 	}
+	firstAt := time.Now()
 	send("HOLD first")
 	waitSeen(first, "the first prompt")
 	// Its turn has to be under way (the prompt promoted to a message) for the next one to queue.
@@ -79,11 +82,20 @@ func TestContractV2InputSeen(t *testing.T) {
 			t.Fatalf("the first turn never started (stub log %q)", stub.log)
 		}
 	}
-	queued := mark()
+	queued, queuedAt := mark(), time.Now()
 	send("second while running")
 	waitSeen(queued, "the queued prompt")
 	if n := count(`SELECT COUNT(*) FROM session_inbox WHERE session_id = ? AND time_created >= ?`, ses, queued); n != 1 {
 		t.Fatalf("inbox rows = %d: opencode no longer queues input where InputSeen looks", n)
+	}
+	// The text is what tells the two apart, in the message table and in the inbox.
+	for prompt, since := range map[string]time.Time{"HOLD first": firstAt, "second while running": queuedAt} {
+		if seen, known := PromptSeen(m, since, prompt); !seen || !known {
+			t.Errorf("PromptSeen(%q) = %v %v: opencode no longer keeps the text where it is read", prompt, seen, known)
+		}
+	}
+	if seen, _ := PromptSeen(m, firstAt, "a prompt nobody sent"); seen {
+		t.Error("PromptSeen found a prompt nobody sent")
 	}
 	close(stub.hold)
 

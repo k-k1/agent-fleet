@@ -427,33 +427,33 @@ func squashSpace(s string) string {
 // wait as claudeSubmitWindow, which the callers' timeouts already allow for.
 var sourceConfirmWindow = 8 * time.Second
 
-// confirmSourceSubmit verifies a confirm send for a kind that judges delivery from its own source
-// and reports turns through a hook (agents.LiveStateTraits.InputSeen without PolledTurnEnd:
-// opencode Terminal). Only the source seeing the input, from the mark taken for this send, counts:
-// a rewritten status record can be another send's write or the previous turn's late idle. It
-// returns nil when the input is seen and whenever the source cannot say. The error means
+// confirmSourceSubmit verifies a confirm send for a kind that can look for this prompt in its own
+// source (agents.LiveStateTraits.PromptSeen: opencode Terminal). confirmed is true when the source
+// holds the prompt, and when there is nothing to check: a kind without it, or a send that left no
+// prompt to look for (a slash command, claude's observed submit). confirmed=false with a nil error
+// means the source cannot say: not a lost delivery, and not a confirmed one either. The error means
 // "not seen yet", no more: it writes no state, since the input may still land, and the list poll
 // flags the record after InputWindow (reconcileInputDelivery). Nothing is retyped.
-func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) error {
-	t := liveStateTraits(m.Kind)
-	if sent.workingRev == "" || !sent.turn.ok || t.PolledTurnEnd || t.InputSeen == nil {
-		return nil
+func confirmSourceSubmit(ctx context.Context, m session.Meta, sent typedSend) (confirmed bool, err error) {
+	seenBy := liveStateTraits(m.Kind).PromptSeen
+	if seenBy == nil || sent.prompt == "" {
+		return true, nil
 	}
 	deadline := time.Now().Add(sourceConfirmWindow)
 	for {
-		seen, known := t.InputSeen(m, sent.turn.mark)
+		seen, known := seenBy(m, sent.at, sent.prompt)
 		if seen {
-			return nil
+			return true, nil
 		}
 		if !time.Now().Before(deadline) {
 			if !known {
-				return nil
+				return false, nil
 			}
-			return fmt.Errorf("the prompt has not reached the conversation after %s; check the terminal before sending again", sourceConfirmWindow)
+			return false, fmt.Errorf("the prompt has not reached the conversation after %s; check the terminal before sending again", sourceConfirmWindow)
 		}
 		select {
 		case <-ctx.Done():
-			return nil // the caller gave up; the list poll still judges it
+			return false, nil // the caller gave up; the list poll still judges it
 		case <-time.After(deliveryPoll):
 		}
 	}
