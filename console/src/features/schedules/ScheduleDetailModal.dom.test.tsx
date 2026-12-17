@@ -618,13 +618,23 @@ describe("ScheduleDetailModal under the credential policy", () => {
     await render("claude");
     expect(agentOptions()).toEqual(["claude", "agy"]);
     expect(hint()).toContain("Claude Code");
-    // An assistant or wake fire never reads the agent, so there is nothing to say.
-    for (const session_mode of ["assistant", "wake"]) {
+    // Whether a fire reads the agent: only then is there something to say.
+    const pinned = { session_mode: "reuse", reuse_target: "s123" };
+    const cases: [Record<string, unknown>, boolean][] = [
+      [{ session_mode: "assistant" }, false],
+      [{ session_mode: "wake" }, false],
+      [{ ...pinned, missing_target_policy: "fail" }, false],
+      [{ ...pinned, missing_target_policy: "fail", route: "bedrock-deployment" }, true],
+      [{ ...pinned, missing_target_policy: "recreate" }, true],
+      [pinned, true],
+      [{ session_mode: "reuse", missing_target_policy: "fail" }, true],
+    ];
+    for (const [extra, says] of cases) {
       act(() => root?.unmount());
       root = createRoot(host);
-      await render("agy", { session_mode });
+      await render("agy", extra);
       expect(agentOptions()).toEqual(["agy"]);
-      expect(hint()).toBeNull();
+      expect(hint() !== null, JSON.stringify(extra)).toBe(says);
     }
   });
 
