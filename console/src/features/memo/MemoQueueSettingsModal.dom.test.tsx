@@ -229,6 +229,14 @@ describe("MemoQueueSettingsModal route and agent on save", () => {
     expect(memoQueuePut).not.toHaveBeenCalled();
   });
 
+  it("refuses nothing while there is no catalogue to judge by", async () => {
+    useWorkspaceStore.setState({ state: "stopped" } as never);
+    await render();
+    await enable();
+    expect(refusal()).toBe(false);
+    expect(saveButton().disabled).toBe(false);
+  });
+
   it("turns on a new queue whose agent only waits for its budget", async () => {
     restricted = true;
     saveDefaultRoute("bedrock-deployment");

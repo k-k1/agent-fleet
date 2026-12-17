@@ -167,7 +167,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.recipe_label": "Runs with",
   "memo.recipe_default": "Category setting",
   "memo.recipe_default_with": "Category setting ({value})",
-  "memo.q_err_no_agent": "{kind} cannot run a queue now, so this one cannot be turned on. Save it turned off, or choose an agent that can run.",
+  "memo.q_err_no_agent": "Auto-run cannot use {kind} now, so it cannot be turned on. Save it turned off, or choose an agent that can run.",
   "memo.recipe_model_ph": "Empty: the category setting",
   "memo.recipe_effort_ph": "Empty: the category setting",
   "memo.recipe_hint": "Leave a field empty to use the category's auto-run setting. A memo that names another agent does not take the category's model or effort. Memos with different settings run in separate sessions.",

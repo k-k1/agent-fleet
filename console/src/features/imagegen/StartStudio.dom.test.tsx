@@ -357,6 +357,25 @@ describe("attach an agent with a used-up provided route", () => {
     expect(go().disabled).toBe(true);
   });
 
+  it("keeps a picked agent the catalogue leaves with nothing usable", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    launchKinds = ["claude", "codex"];
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"] }],
+      ["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"] }],
+    ]);
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('[data-kind="claude"]')!);
+    launchKinds = ["codex"];
+    liveKinds.set("claude", { kind: "claude", routes: [], usableRoutes: [] });
+    const { AttachAgentModal } = await import("./parts/AttachAgentModal.tsx");
+    await act(async () => root.render(<AttachAgentModal onClose={() => {}} onAttach={async () => true} />));
+    await settle();
+    expect(document.querySelector('[data-kind="codex"]')!.className).not.toContain("seg-btn--active");
+    expect(document.querySelector(".igen-pick-gone")?.textContent).toContain("Claude Code");
+  });
+
   it("offers an agent with only a route to be chosen just with a default saved for it", async () => {
     restricted = true;
     launchKinds = ["claude", "codex"];

@@ -115,9 +115,10 @@ export function AttachAgentModal({
   // A kind the user picked that the route policy has since turned against is kept and blocks Start,
   // rather than being swapped for another one under them.
   const picked = useRef("");
-  // A row the policy removed altogether is out of launchKinds too, so it is judged on the catalogue.
-  const rowGone = !!ctx.access.kinds && !ctx.access.kinds.has(kind);
-  const heldPick = !!kind && picked.current === kind && (rowGone || (ctx.launchKinds.includes(kind) && !launchable.includes(kind)));
+  // Judged on the catalogue alone: a row the policy removed, or left with nothing usable, is out of
+  // launchKinds too.
+  const heldPick =
+    !!kind && picked.current === kind && !!ctx.access.kinds && !routelessCreateOk(kind, ctx.access.kinds, savedRoute(kind), restricted);
   const [model, setModel] = useState(last?.model || "");
   const [effort, setEffort] = useState(last?.effort || "");
   const [skipPerm, setSkipPerm] = useState<boolean | undefined>(last?.skipPermissions);
