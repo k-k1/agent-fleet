@@ -324,6 +324,7 @@ export const repos = {
   "rp.checkout_failed": "ブランチ切替に失敗: {err}",
   "rp.branch_switch_title": "ブランチ切替 — {repo}",
   "rp.branch_in_use_chip": "{folder} で使用中",
+  "rp.branch_unfetched": "このクローンには未取得",
   "rp.branch_in_use_title": "このブランチはワークツリー {folder} が使用中です（git は同じブランチを 2 つのワークツリーに置けません）。開くにはクリックしてください。",
   "rp.branch_start_work": "{name} で作業を始める（専用のワークツリー）",
   "rp.branch_switch_worktree_note":

@@ -853,6 +853,12 @@
   color: var(--warn);
 }
 
+/* The server's reason for a failed read, on its own lines under the headline. */
+.wi-dlive-why {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 /* Merge row: the spinner while GitHub is still computing, and the manual re-check once the
    automatic budget is spent. */
 .wi-dmerge {

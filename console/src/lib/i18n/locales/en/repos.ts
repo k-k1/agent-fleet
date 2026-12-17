@@ -326,6 +326,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.checkout_failed": "Branch switch failed: {err}",
   "rp.branch_switch_title": "Switch branch — {repo}",
   "rp.branch_in_use_chip": "in use by {folder}",
+  "rp.branch_unfetched": "not in this clone yet",
   "rp.branch_in_use_title": "This branch is checked out in working copy {folder} (git allows one working copy per branch). Click to open it.",
   "rp.branch_start_work": "Start work on {name} (its own working copy)",
   "rp.branch_switch_worktree_note":

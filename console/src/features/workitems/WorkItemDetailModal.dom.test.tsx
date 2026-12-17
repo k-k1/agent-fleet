@@ -62,6 +62,7 @@ const render = async (
   onUnlink?: (name: string) => Promise<string>,
   row: WorkItem = item,
   reference = false,
+  repos: import("../repos/store.ts").Repo[] = [],
 ) => {
   await act(async () => {
     root!.render(
@@ -69,7 +70,7 @@ const render = async (
         key={row.id}
         item={row}
         reference={reference}
-        repos={[]}
+        repos={repos}
         defaultRepo=""
         started={started}
         onClose={() => {}}
@@ -348,7 +349,40 @@ describe("WorkItemDetailModal for a forge item", () => {
     expect(document.querySelector(".wi-dtitle")?.textContent).toBe("gitea.example/o/r#5");
     // The link made earlier can still be removed.
     expect(removeOf(rows()[0])).not.toBeNull();
-    expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
+    expect(document.querySelector(".wi-dlive-why")?.textContent).toBe(t("wi.detail_forge_moved", { name: "Gitea / Forgejo" }));
+  });
+
+  it("shows in the panel why a listed item could not be read, not only in a tooltip", async () => {
+    const reason = "the Gitea / Forgejo token cannot read issues: give it the read:issue scope and re-connect it";
+    workItemDetail.mockReset();
+    workItemDetail.mockResolvedValue({ error: { message: reason } });
+    await render([], undefined, { ...forgeRef, provider: "gitea", key: "gitea.example/o/r#5", url: "https://gitea.example/o/r/issues/5" });
+    const line = document.querySelector(".wi-dlive--bad")!;
+    expect(line.textContent).toContain(t("wi.detail_live_failed"));
+    expect(line.querySelector(".wi-dlive-why")?.textContent).toBe(reason);
+    expect(line.getAttribute("title")).toBeNull();
+  });
+
+  it("calls the review a merge request on GitLab and a pull request elsewhere", async () => {
+    for (const [provider, key, url, head, hint] of [
+      ["gitlab", "git.example/grp/proj!12", "https://git.example/grp/proj/-/merge_requests/12", "wi.detail_start_head_mr", "wi.start_new_worktree_hint_mr"],
+      ["gitea", "git.example/grp/proj#12", "https://git.example/grp/proj/pulls/12", "wi.detail_start_head_pr", "wi.start_new_worktree_hint_pr"],
+    ] as const) {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValue({ provider, key, kind: "pr", title: "Fix", state: "open", url, headBranch: "topic", baseBranch: "main" });
+      await render([], undefined, { ...forgeRef, id: provider, provider, key, kind: "pr", url }, false, [
+        { name: "proj", path: "/home/dev/repos/proj", forge: { kind: provider, base: "https://git.example", repo: "grp/proj" } },
+      ]);
+      // Nothing is pre-selected without a caller's default; the panel's own choice brings the hint.
+      const select = document.querySelector<HTMLSelectElement>(".wi-dstart select")!;
+      await act(async () => {
+        select.value = "proj";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const section = document.querySelector(".wi-dstart")!.textContent;
+      expect(section, provider).toContain(t(head));
+      expect(section, provider).toContain(t(hint));
+    }
   });
 
   const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -432,7 +466,7 @@ describe("WorkItemDetailModal for a forge item", () => {
       await act(async () => vi.advanceTimersByTimeAsync(60_000));
       expect(workItemDetail).toHaveBeenCalledTimes(2);
       expect(document.body.textContent).not.toContain("Not this one");
-      expect(document.querySelector(".wi-dlive--bad")?.getAttribute("title")).toBe(t("wi.detail_forge_moved", { name: "GitLab" }));
+      expect(document.querySelector(".wi-dlive-why")?.textContent).toBe(t("wi.detail_forge_moved", { name: "GitLab" }));
       expect(mergeButton()?.disabled ?? true).toBe(true);
     } finally {
       vi.useRealTimers();

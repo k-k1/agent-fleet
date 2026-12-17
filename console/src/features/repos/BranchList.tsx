@@ -26,6 +26,9 @@ export interface Branch {
    * two remotes tracks the one shown here. */
   remote_name?: string;
   current?: boolean;
+  /** A branch the launch already names that the clone's list does not hold (a review's source
+   * branch, not fetched yet). Added by the caller, never by the Agent; listed first. */
+  unfetched?: boolean;
   /** Another working copy that already has this branch checked out. git allows a
    * branch in one worktree at a time, so such a row is not a valid target for a
    * checkout OR a new worktree — it renders as its holder instead. */
@@ -59,7 +62,7 @@ export function BranchList({ branches, selected, onPick, busy, disableActive, au
   const [filter, setFilter] = useState("");
 
   const shown = useMemo(() => {
-    const list = [...(branches || [])].sort((a, b) => (b.unix || 0) - (a.unix || 0));
+    const list = [...(branches || [])].sort((a, b) => Number(!!b.unfetched) - Number(!!a.unfetched) || (b.unix || 0) - (a.unix || 0));
     const q = filter.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -101,6 +104,7 @@ export function BranchList({ branches, selected, onPick, busy, disableActive, au
                     </span>
                     {b.default && <span className="bi-remote">default</span>}
                     {b.remote && <span className="bi-remote">remote</span>}
+                    {b.unfetched && <span className="bi-remote">{tr("rp.branch_unfetched")}</span>}
                     {holder && (
                       <span className="bi-remote bi-wt">
                         {tr("rp.branch_in_use_chip", { folder: holder })}
