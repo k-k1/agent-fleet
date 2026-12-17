@@ -27,17 +27,19 @@ vi.mock("./api.ts", () => ({
 }));
 let liveKinds: Record<string, unknown>[] = [];
 let restricted = false;
+let connectionsAnswer: unknown = {};
 let memoQueues: Record<string, unknown>[] = [];
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
-  api: async (url: string) => (url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : {}),
+  api: async (url: string) =>
+    url.includes("agents/kinds") ? { kinds: liveKinds, access: { policyConfirmed: true, restricted } } : url === "api/connections" ? connectionsAnswer : {},
 }));
 vi.mock("./share.ts", () => ({ consumeShare: async () => null, registerShareSW: () => {} }));
 
 const { MemoQueueSection } = await import("./MemoQueueSection.tsx");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
 
-const saveDefaultRoute = (route?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
+const saveDefaultRoute = (route?: string, connection?: string) => setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
 const { MemoReleaseCard } = await import("./MemoReleaseCard.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -216,6 +218,19 @@ describe("a note with its own run recipe", () => {
     expect(hint()).toContain("Claude Code");
     await typeInto(editRow().querySelector<HTMLInputElement>(".memo-edit-cat")!, "plain");
     expect(hint()).toBeNull();
+  });
+
+  it("leaves out an agent whose saved llama.cpp binding was replaced, and says why", async () => {
+    restricted = true;
+    saveDefaultRoute("member-llamacpp", "old");
+    connectionsAnswer = { lcpp: { connected: true, binding: "new" } };
+    liveKinds = [{ kind: "claude", fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"] }, { kind: "agy" }];
+    servedMemos = [aMemo({ id: "a", body: "own job", state: "pending" })];
+    await renderSection();
+    await openEditor("own job");
+    const options = [...editRow().querySelectorAll("option")].map((o) => o.value);
+    expect(options).not.toContain("claude");
+    expect(editRow().querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
   });
 
   it("keeps an agent whose run carries the category's own route", async () => {

@@ -163,6 +163,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.q_instruction_hint": "The memos follow the instruction as data. Up to {max} KB.",
   "memo.q_agent": "Agent",
   "memo.q_model": "Model",
+  "memo.q_model_saved_default": "{agent}: its saved default route takes only its own models. Enter a model id of that route in Model.",
   "memo.q_model_ph": "Empty: the agent's default",
   "memo.recipe_label": "Runs with",
   "memo.recipe_default": "Category setting",

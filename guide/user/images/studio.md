@@ -48,6 +48,7 @@ Configure the session options in the dialog as you would for a regular session:
 | "**Open in a worktree**" | Default depends on the directory type (see below). |
 
 - **Model routes**: The dialog names no model route. While the organization restricts routes, an agent that needs a route named (such as Claude Code) is offered only when you saved a usable default route for it in **⚙ Settings → Agents**.
+- **Saved defaults**: If the AWS profile or llama.cpp endpoint that default names is gone, the dialog says so. With a Bedrock default, the dialog asks for the model the route runs on: a Bedrock model ID for Claude Code on your AWS profile, one of the listed models on the organization-provided route, or an `amazon-bedrock/` model for OpenCode.
 - **No initial prompt box**: The studio sends the initial role prompt automatically. Until delivery completes, the pane displays "Sending the agent its role…"; "**Resend**" appears only if delivery fails.
 - **Same as last time**: Previous selections fold into one "**Same as last time**" entry for quick launch.
 - Opening the pane alone does not create a session. If session startup fails, the studio and draft remain intact.

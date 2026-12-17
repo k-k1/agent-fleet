@@ -1,0 +1,79 @@
+// What a saved default route (Settings > Agents) asks of a caller that names no route: the image
+// studio's attach and the memo queue. Under a restriction the Agent fills that default in, so the
+// connection it names must still be held, and a Bedrock one needs a model that runs on it.
+import { useEffect, useState } from "react";
+import { api } from "../../core/api/client.ts";
+import { agentOf } from "../../agents/registry.ts";
+import { unaffordableMin, type HeldBindings, type LiveKindAccess, type ProvidedRouteAccess, type RouteSel } from "../../agents/launchAccess.ts";
+import { bedrockModelOk, markedProfiles, routeModelFilter } from "./bedrockProfiles.ts";
+
+const UNKNOWN: HeldBindings = { profileIds: null, lcppBinding: null };
+
+/** The connections saved defaults can name, read only for the routes in `routes`. Unlike the
+ *  launch dialog's profile list, a failed read stays unknown: it must not take an agent away. */
+export function useHeldBindings(routes: readonly (string | undefined)[], identity: string): HeldBindings {
+  const wantProfiles = routes.includes("bedrock");
+  const wantLcpp = routes.includes("member-llamacpp");
+  const [answer, setAnswer] = useState<{ owner: string } & HeldBindings>({ owner: "", ...UNKNOWN });
+  useEffect(() => {
+    if (!wantProfiles && !wantLcpp) return;
+    let live = true;
+    const set = (patch: Partial<HeldBindings>) =>
+      live && setAnswer((a) => ({ ...(a.owner === identity ? a : UNKNOWN), owner: identity, ...patch }));
+    if (wantProfiles)
+      api("api/ssm/profiles")
+        .then((d) => Array.isArray(d) && set({ profileIds: markedProfiles(d).map((p) => p.id) }))
+        .catch(() => undefined);
+    if (wantLcpp)
+      api("api/connections")
+        .then((d) => {
+          const c = d?.lcpp;
+          // Connected with no binding is a record written before bindings: unknown, not gone.
+          if (c) set({ lcppBinding: c.connected ? c.binding || null : "" });
+        })
+        .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [wantProfiles, wantLcpp, identity]);
+  return answer.owner === identity ? answer : UNKNOWN;
+}
+
+/** The models a saved Bedrock default can run, for a create that names no route. */
+export type SavedModelRule =
+  /** One Bedrock model id, typed (claude on the member's profile). */
+  | { type: "bedrock-id"; profileId: string }
+  /** One of the deployment route's listed models. */
+  | { type: "provided"; provided: ProvidedRouteAccess }
+  /** The kind's own picker, narrowed to the route's models (opencode: amazon-bedrock/…). */
+  | { type: "filter"; fits: (id: string) => boolean };
+
+/** null when the saved default asks nothing of the model: no restriction (the Agent fills nothing
+ *  in), or a route that runs the kind's ordinary models. */
+export function savedModelRule(
+  kind: string,
+  k: LiveKindAccess | undefined,
+  saved: RouteSel | undefined,
+  restricted: boolean,
+): SavedModelRule | null {
+  if (!restricted || !saved || !k?.routes?.includes(saved.route)) return null;
+  if (saved.route !== "bedrock" && saved.route !== "bedrock-deployment") return null;
+  if (agentOf(kind).routeModelPrefix?.[saved.route]) {
+    const fits = routeModelFilter(kind, saved.route);
+    return fits ? { type: "filter", fits } : null;
+  }
+  if (saved.route === "bedrock") {
+    const conn = saved.connection ?? "";
+    const at = conn.lastIndexOf("@");
+    return { type: "bedrock-id", profileId: at < 0 ? conn : conn.slice(0, at) };
+  }
+  const provided = k.providedRoutes?.find((p) => p.route === saved.route && !p.exhausted);
+  return provided ? { type: "provided", provided } : null;
+}
+
+export function savedModelFits(rule: SavedModelRule | null, model: string): boolean {
+  if (!rule) return true;
+  if (rule.type === "bedrock-id") return bedrockModelOk(model.trim());
+  if (rule.type === "filter") return rule.fits(model);
+  return rule.provided.models.includes(model) && unaffordableMin(rule.provided, model) === undefined;
+}

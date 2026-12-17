@@ -161,6 +161,7 @@ export const memo = {
   "memo.q_instruction_hint": "メモはデータとして指示のあとに渡されます。{max} KB まで書けます。",
   "memo.q_agent": "エージェント",
   "memo.q_model": "モデル",
+  "memo.q_model_saved_default": "{agent} の保存した既定の経路は使えるモデルが限られます。「モデル」にその経路のモデル ID を入れてください。",
   "memo.q_model_ph": "空欄: エージェントのデフォルト",
   "memo.recipe_label": "実行する設定",
   "memo.recipe_default": "カテゴリの設定",

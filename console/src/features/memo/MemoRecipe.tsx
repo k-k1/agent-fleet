@@ -8,6 +8,9 @@ import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/la
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { useHeldBindings } from "../repos/savedDefault.ts";
+import { SavedDefaultHints } from "../repos/SavedDefaultHints.tsx";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { Memo } from "../../types/memo.ts";
 import { hasRecipe, recipeParts } from "./queues.ts";
@@ -73,9 +76,13 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
   const settings = useSettings();
   const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
   const restricted = !!catalog.restricted;
+  const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
+  const held = useHeldBindings(restricted ? scheduledKinds.map((k) => savedRoute(k)?.route) : [], identity);
+  const offered = (k: string) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, routeFor(k), savedRoute(k), restricted);
   const allowed: string[] = scheduledKinds.filter(
-    (k) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, routeFor(k), savedRoute(k), restricted),
+    (k) => offered(k) && runCreateOk(k, catalog.kinds, routeFor(k), savedRoute(k), restricted, held),
   );
+  const staleDefaults = dropped ? [] : scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
   const kinds = value.agentKind && !allowed.includes(value.agentKind) ? [value.agentKind, ...allowed] : allowed;
   // Nothing to say of an agent whose setting is being dropped anyway.
   const goneUsedUp = dropped
@@ -117,6 +124,7 @@ export function MemoRecipeFields({ value, onChange, categoryAgent, dropped, rout
         </datalist>
       </div>
       <UsedUpKindHints usedUp={goneUsedUp} />
+      <SavedDefaultHints kinds={staleDefaults} />
       <div className="memo-edit-hint">{tr(dropped ? "memo.recipe_dropped" : "memo.recipe_hint")}</div>
     </fieldset>
   );

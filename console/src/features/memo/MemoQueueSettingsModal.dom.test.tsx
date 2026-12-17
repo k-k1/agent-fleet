@@ -248,6 +248,22 @@ describe("MemoQueueSettingsModal route and agent on save", () => {
     expect(saveButton().disabled).toBe(false);
   });
 
+  it("does not turn on a new queue whose model the saved Bedrock default cannot run", async () => {
+    restricted = true;
+    saveDefaultRoute("bedrock-deployment");
+    liveKinds = [{ ...providedOnly(false), providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a"], remainingMicro: 100, reset: "2027-01-01T00:00:00Z" }] }];
+    await render();
+    await enable();
+    expect(saveButton().disabled).toBe(true);
+    expect(document.body.textContent).toContain(t("memo.q_model_saved_default", { agent: "claude" }));
+    const model = document.querySelector<HTMLInputElement>("#memo-q-model")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model, "anthropic.a");
+      model.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(saveButton().disabled).toBe(false);
+  });
+
   it("leaves an existing queue editable", async () => {
     restricted = true;
     liveKinds = [providedOnly(false)];
