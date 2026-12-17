@@ -21,6 +21,9 @@ interface Options {
   name: string;
   setName: (v: string) => void;
   setBase: (v: string) => void;
+  /** A name the Console made itself that no resolver will replace (a review's mr-N / pr-N). While
+   * the field still holds it, the prefix advisory is not shown: the member chose nothing to fix. */
+  proposed?: string;
 }
 
 export interface LaunchBranchName {
@@ -45,7 +48,7 @@ export interface LaunchBranchName {
   baseSource: string;
 }
 
-export function useLaunchBranchName({ repo, item, name, setName, setBase }: Options): LaunchBranchName {
+export function useLaunchBranchName({ repo, item, name, setName, setBase, proposed }: Options): LaunchBranchName {
   const [resolved, setResolved] = useState<BranchName | null>(null);
   const [rereading, setRereading] = useState(false);
   const nameTouched = useRef(false);
@@ -137,7 +140,7 @@ export function useLaunchBranchName({ repo, item, name, setName, setBase }: Opti
   // base the rules picked, which a typed base replaces.
   const warnings = mergeWarnings(
     resolved?.warnings.filter((w) => w.code !== "bad_ref" && !(baseEdited && w.code === "base_missing")),
-    checked,
+    proposed && name.trim() === proposed ? checked.filter((w) => w.code !== "prefix_mismatch") : checked,
   );
 
   return {
