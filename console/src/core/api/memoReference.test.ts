@@ -59,3 +59,14 @@ describe("memoCreate reference", () => {
     expect("reference" in sent().body).toBe(false);
   });
 });
+
+describe("memoPasteImage tenant", () => {
+  it("sends the named tenant, not the selected one: a draft's batch outlives a switch", async () => {
+    client.setTenant("t2");
+    await client.memoPasteImage(new File(["x"], "a.png", { type: "image/png" }), { hold: true, tenant: "t1" });
+    client.setTenant("");
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("api/memos/paste-image?hold=1");
+    expect(new Headers(init.headers).get("X-AF-Tenant")).toBe("t1");
+  });
+});
