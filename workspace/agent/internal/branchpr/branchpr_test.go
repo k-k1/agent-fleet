@@ -1122,3 +1122,13 @@ func TestFetchSinceLeavesAKeyWaitingOutItsOwnBackoffOutOfTheCall(t *testing.T) {
 		t.Errorf("the waiting key is in the result: %v", got[bad])
 	}
 }
+
+func TestFetchSinceReportsTheHTTPStatus(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestCache(server(t, &calls, http.StatusServiceUnavailable, nil).URL, "tok")
+	_, err := c.FetchSince(context.Background(), []Key{{Repo: "o/r", Number: 1}}, time.Time{})
+	var st *StatusError
+	if !errors.As(err, &st) || st.HTTPStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want a 503 StatusError", err)
+	}
+}

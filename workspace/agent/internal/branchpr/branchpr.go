@@ -883,6 +883,13 @@ func query(keys []Key) (string, map[string]any) {
 	return "query(" + strings.TrimSuffix(decl.String(), ",") + "){" + body.String() + "}", vars
 }
 
+// StatusError is an HTTP answer of GitHub's that carries no result; callers read the status to
+// tell an outage (5xx) from the rest.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string   { return fmt.Sprintf("github %d", e.Code) }
+func (e *StatusError) HTTPStatus() int { return e.Code }
+
 // fetchGitHub runs one batch. failed are the keys GitHub could not answer this time (their alias
 // carried an error other than NOT_FOUND). wait is how long to hold off after an error.
 func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error) {
@@ -910,7 +917,7 @@ func (c *Cache) fetchGitHub(ctx context.Context, token string, keys []Key) (map[
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, nil, failBackoff, fmt.Errorf("github %d: %w", resp.StatusCode, errUnauthorized)
 		}
-		return nil, nil, failBackoff, fmt.Errorf("github %d", resp.StatusCode)
+		return nil, nil, failBackoff, &StatusError{resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

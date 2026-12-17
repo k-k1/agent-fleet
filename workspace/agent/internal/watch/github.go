@@ -428,6 +428,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			cur.ThreadFails++
 			unserved = !PokedSince(ctx).IsZero()
 			if cur.ThreadFails >= ghThreadFailLimit {
+				var st interface{ HTTPStatus() int }
+				if errors.As(err, &st) && st.HTTPStatus() >= 500 {
+					return nil, raw, Hint{}, fmt.Errorf("%s for the unresolved review threads, %d times: %w", ghAnswered(st.HTTPStatus()), cur.ThreadFails, err)
+				}
 				return nil, raw, Hint{}, fmt.Errorf("unresolved review threads could not be read %d times: %w", cur.ThreadFails, err)
 			}
 			if cur.ThreadFails == 1 {
@@ -614,7 +618,7 @@ func changesRequested(reviews []ghReview) (int64, []string) {
 
 // ghAnswered words an answer GitHub gave that a read cannot use. An upstream 5xx also names
 // the status watch that waits for recovery; nothing creates one by itself. The hint comes
-// before any path so that the bounded last_error of list_watches cuts the path, not the hint.
+// before any path so that the Console's bounded error text cuts the path, not the hint.
 func ghAnswered(status int) string {
 	msg := fmt.Sprintf("GitHub answered %d", status)
 	if status >= 500 && status <= 599 {

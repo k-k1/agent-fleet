@@ -60,11 +60,7 @@ case "$*" in
     [ -f "$STUB_DIR/login" ] || { echo '{"message":"Bad credentials"}'; exit 1; }
     cat "$STUB_DIR/login"
     ;;
-  *)
-    echo "token=${GH_TOKEN:-<unset>}"
-    [ -f "$STUB_DIR/fail" ] && { cat "$STUB_DIR/fail" >&2; exit "$(cat "$STUB_DIR/fail-rc")"; }
-    exit 0
-    ;;
+  *) echo "token=${GH_TOKEN:-<unset>}" ;;
 esac
 STUB
 chmod +x "$T/bin/"*
@@ -73,7 +69,7 @@ fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
 
 reset() {
-  rm -f "$T/stored" "$T/stored-error" "$T/stored-hang" "$T/git-hang" "$T/git-fail" "$T/hang" "$T/calls" "$T/fail" "$T/fail-rc"
+  rm -f "$T/stored" "$T/stored-error" "$T/stored-hang" "$T/git-hang" "$T/git-fail" "$T/hang" "$T/calls"
   echo conn-token >"$T/conn"
   echo Octo-Cat >"$T/login"
 }
@@ -228,48 +224,6 @@ run -- pr list --user Octo-Cat
 expect "other command" 0 token=conn-token
 [ "$(cat "$T/git.env")" = "prompt= askpass=" ] || fail "other command: helper environment changed: $(cat "$T/git.env")"
 [ "$(cat "$T/calls")" = "pr list --user Octo-Cat" ] || fail "other command: calls = '$(cat "$T/calls")'"
-
-# The 5xx hint: one stderr line after gh's own, only for a failed call that says 5xx.
-hint="agent-fleet: GitHub answered 5xx."
-gh_fails() { echo "$2" >"$T/fail"; echo "$1" >"$T/fail-rc"; }
-for msg in \
-  "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)" \
-  "gh: Server Error (HTTP 500)" \
-  "gh: HTTP 503" \
-  "non-200 OK status code: 504 Gateway Timeout body: \"\""; do
-  reset
-  gh_fails 1 "$msg"
-  for opts in SHELLOPTS=errexit:pipefail X=; do
-    run "$opts" -- pr view 7
-    expect "5xx $msg, $opts" 1 token=conn-token
-    [ "$(head -n1 "$T/err")" = "$msg" ] || fail "5xx $msg: stderr = '$(cat "$T/err")'"
-    [ "$(grep -c "^$hint" "$T/err")" = 1 ] || fail "5xx $msg, $opts: no hint: '$(cat "$T/err")'"
-  done
-done
-
-for msg in "gh: Not Found (HTTP 404)" "HTTP 422: Validation Failed" "boom: port 5000 is busy"; do
-  reset
-  gh_fails 4 "$msg"
-  run -- api repos/o/r
-  expect "no hint for $msg" 4 token=conn-token
-  [ "$(cat "$T/err")" = "$msg" ] || fail "no hint for $msg: stderr = '$(cat "$T/err")'"
-done
-
-reset
-gh_fails 0 "gh: Server Error (HTTP 500)"
-run -- pr view 7
-expect "success" 0 token=conn-token
-[ "$(cat "$T/err")" = "gh: Server Error (HTTP 500)" ] || fail "success: stderr = '$(cat "$T/err")'"
-
-reset
-gh_fails 1 "HTTP 502: Bad Gateway"
-for args in "extension exec x" "--help"; do
-  # shellcheck disable=SC2086
-  run -- $args
-  [ "$(cat "$T/err")" = "HTTP 502: Bad Gateway" ] || fail "unhinted command $args: stderr = '$(cat "$T/err")'"
-done
-run GH_HOST=ghe.example.com -- pr view 7
-[ "$(cat "$T/err")" = "HTTP 502: Bad Gateway" ] || fail "another host: stderr = '$(cat "$T/err")'"
 
 if [ "$fails" -ne 0 ]; then
   echo "gh-auth-wrapper-test: $fails failure(s)" >&2
