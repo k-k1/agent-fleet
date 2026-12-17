@@ -1218,6 +1218,10 @@ func typePromptText(name, pane, text string, guard func() error) error {
 	return nil
 }
 
+// initialNudgePause is the wait between typeInitialPrompt's Enter and its nudge. A var so a test
+// can have a hook report inside it.
+var initialNudgePause = func() { time.Sleep(900 * time.Millisecond) }
+
 // initialPaneTries is how many half-second polls typeInitialPrompt gives the pane to appear. A
 // var for the tests.
 var initialPaneTries = 60
@@ -1351,6 +1355,14 @@ func typeInitialPrompt(name, prompt string) string {
 		defer cancel()
 		return boot.screenRefusal(look)
 	}
+	// Read before the keys go in: what follows the Enter comes long enough after it for the
+	// CLI's hooks to have reported a dialog, or the turn's end.
+	var sid string
+	var before status.SendBaseline
+	if metaOK {
+		sid = session.UUID(meta.Dir, name)
+		before = status.ReadSendBaseline(sid)
+	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		return session.InitialPromptFailed
@@ -1358,10 +1370,14 @@ func typeInitialPrompt(name, prompt string) string {
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
-	time.Sleep(900 * time.Millisecond)
-	_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
-	// A real task starts a turn — mark working so the chip reacts before the agent's hook.
-	markSessionWorkingFrom(name, pre)
+	initialNudgePause()
+	// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
+	if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
+		_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+	}
+	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
+	// unless a hook has already said more than that.
+	markSessionWorkingSince(name, before, pre)
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence
 	// that a turn actually started and run one self-heal pass if there is none. This path
 	// is a goroutine detached from the create response, so failure cannot be returned over
@@ -1617,6 +1633,21 @@ func markSessionWorkingFrom(name string, pre turnMarkBaseline) (rev string) {
 		status.RecordTurnMark(sid, rev, pre.mark)
 	}
 	return rev
+}
+
+// markSessionWorkingSince is markSessionWorkingFrom for typeInitialPrompt, which writes only
+// after its Enter nudge: before was read before the keys went in, so a turn end or a dialog the
+// CLI's hooks recorded meanwhile is kept (status.PersistWorkingSince).
+func markSessionWorkingSince(name string, before status.SendBaseline, pre turnMarkBaseline) {
+	meta, ok := session.ReadMeta(name)
+	if !ok {
+		return
+	}
+	sid := session.UUID(meta.Dir, name)
+	rev := status.PersistWorkingSince(sid, before)
+	if pre.ok {
+		status.RecordTurnMark(sid, rev, pre.mark)
+	}
 }
 
 // viewNavKeys are the keys claude's TUI reads as VIEW navigation when no dialog is up:
