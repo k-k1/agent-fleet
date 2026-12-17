@@ -278,3 +278,15 @@ func TestLaterObservedFailureDoesNotChangeFirstTurn(t *testing.T) {
 		})
 	}
 }
+
+// A prompt that turned out not to have been submitted: the turn that starts next is not its turn.
+func TestFirstTurnUnmarkedDeliveryIsVoidedByTheNextStart(t *testing.T) {
+	const sid = "unmarked"
+	armed(t, sid, false)
+	MarkFirstTurnDelivering(sid, "")
+	UnmarkFirstTurnDelivering(sid)
+	PersistOpen(sid, "working", "p1")
+	if got, ok := firstTurns.Read(sid); !ok || !got.Void {
+		t.Errorf("ledger = %+v, want void", got)
+	}
+}

@@ -162,7 +162,8 @@ export interface Session {
   // resend on failed / unknown, and never while it is pending.
   initialPromptState?: "pending" | "delivered" | "failed" | "unknown";
   // Why a failed initial prompt failed, when known: "auth_expired" = the Claude login has expired,
-  // "copilot_sign_in" = Copilot could not sign in or load its models.
+  // "copilot_sign_in" = Copilot could not sign in or load its models, "prompt_left_in_box" =
+  // the CLI did not take it and it may still be in the terminal's input box.
   initialPromptReason?: string;
   // A move to another agent kind (ADR 0115 decision 11): `moving` names the target while the
   // move runs or waits for retry / cancel, `movedTo` once the target exists. Either closes the

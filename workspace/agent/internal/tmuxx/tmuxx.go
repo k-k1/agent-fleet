@@ -170,6 +170,11 @@ func Run(args ...string) error {
 	return timedOut(ctx, args, c.Run())
 }
 
+// RunContext is Run under the caller's deadline.
+func RunContext(ctx context.Context, args ...string) error {
+	return timedOut(ctx, args, commandContext(ctx, args...).Run())
+}
+
 // spinnerRe matches claude's live working-spinner header — the "<glyph> <Gerund>…
 // (<elapsed> · …)" line that ticks while a turn is in flight, e.g.
 //
@@ -353,7 +358,14 @@ func CLIStartedAfter(tn string) (time.Time, bool) {
 // it. Compare launches by id, never by at: where /proc has the start, at is recomputed against
 // the clock on every read and moves by milliseconds between two reads of one launch.
 func PaneLaunch(tn string) (id string, at time.Time, ok bool) {
-	out, err := Output("list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid} #{pane_id}")
+	ctx, cancel := context.WithTimeout(context.Background(), OneShotTimeout)
+	defer cancel()
+	return PaneLaunchContext(ctx, tn)
+}
+
+// PaneLaunchContext is PaneLaunch under the caller's deadline.
+func PaneLaunchContext(ctx context.Context, tn string) (id string, at time.Time, ok bool) {
+	out, err := commandContext(ctx, "list-panes", "-t", session.ExactTarget(tn), "-F", "#{session_created} #{pane_pid} #{pane_id}").Output()
 	if err != nil {
 		return "", time.Time{}, false
 	}

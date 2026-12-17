@@ -27,6 +27,7 @@ const REASON_NO_PANE = "no_pane";
 const REASON_TEXT = {
   [REASON_NO_PANE]: "start.initial_prompt_no_pane",
   copilot_sign_in: "start.initial_prompt_copilot_sign_in",
+  prompt_left_in_box: "start.initial_prompt_left_in_box",
 } as const;
 
 const scopeNow = () => `${getUser()}\u0000${getTenant()}`;

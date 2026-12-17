@@ -45,9 +45,9 @@ type PaneInstaller interface {
 }
 
 // SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer
-// without a working sign-in and then takes a typed prompt that no turn ever runs. Such a failure
-// reaches neither a hook nor the transcript, so all of it is read off the captured pane. Every
-// Terminal send asks it, and what it refuses is answered to the sender.
+// while it cannot run what is typed there: without a working sign-in, or still starting up. Such a
+// failure reaches neither a hook nor the transcript, so all of it is read off the captured pane.
+// Every Terminal send asks it, and what it refuses is answered to the sender.
 type SubmitGate interface {
 	// SignedOut reports the CLI saying it has no sign-in: a prompt typed now is thrown away.
 	// Slash commands still go through (/login is the way out).
@@ -60,6 +60,21 @@ type SubmitGate interface {
 	SubmitDoubtful(pane string) bool
 	// ComposerDraft is the text in the composer; ok is false when no composer can be read.
 	ComposerDraft(pane string) (draft string, ok bool)
-	// SubmitRefusal is the wire code and message of a send refused on any of the above.
+	// SubmitHeld reports a prompt the CLI refused because it is still starting up and kept in the
+	// composer: a later Enter submits it.
+	SubmitHeld(pane string) bool
+	// Refused reports that refusal still on screen with no turn after it, whatever the composer
+	// holds: an empty composer under it means the prompt did not go.
+	Refused(pane string) bool
+	// OwnDraft reports a composer draft that is text, typed by a send, as this CLI shows it.
+	// When in doubt, false: it licenses keys pressed on that draft.
+	OwnDraft(text, draft string) bool
+	// TurnRunning reports a turn in progress on screen: what was just submitted was taken.
+	TurnRunning(pane string) bool
+	// EraseKeys are the keys that delete, in one press with the cursor at its end, all of draft,
+	// this CLI's showing of text; nil when one press cannot. More than one press is never used:
+	// stopped in between, it would leave part of a prompt behind.
+	EraseKeys(text, draft string) []string
+	// SubmitRefusal is the wire code and message of a send refused for a missing sign-in.
 	SubmitRefusal() (code, message string)
 }
