@@ -6,7 +6,7 @@
 // every member. The one piece of state it owns is the parents the member opened (store.ts). The grouping, the scope and the fold are active.ts;
 // the card is the sessions overview's, in its rail form, so a state or a gauge never reads
 // differently here than in the overview pane.
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -32,7 +32,9 @@ import { useShownSchedules } from "../schedules/store.ts";
 import { spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { SessionCard } from "../overview/SessionCard.tsx";
 import { queueLabel } from "../memo/queueLabel.ts";
-import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind } from "./active.ts";
+import { useViewShown } from "../../lib/viewShown.ts";
+import { foldScopeKey } from "../../lib/foldStore.ts";
+import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind, runsMovedInto, visibleRuns } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
 import { ActiveRepoLaunch } from "./ActiveRepoLaunch.tsx";
 import { useActiveHeadingMenu } from "./ActiveHeadingMenu.tsx";
@@ -93,7 +95,7 @@ export const ActiveSection = memo(function ActiveSection() {
   const actions = useSessionActions();
   const [expanded, toggleStored] = useActiveExpanded();
   const [foldedGroups, toggleGroupStored] = useActiveFoldedGroups();
-  const [openedGroups, toggleOpenedStored] = useActiveOpenedGroups();
+  const { opened: openedGroups, toggle: toggleOpenedStored, openMoved } = useActiveOpenedGroups();
   // Right after a tenant or member switch the rows are still the previous scope's, and the
   // stores above already read the new one: a fold pressed on such a row would write its name
   // into the new scope (and, at the cap, push out that scope's oldest opened parent). The
@@ -101,9 +103,9 @@ export const ActiveSection = memo(function ActiveSection() {
   const listCurrent = useSessionListIsCurrent();
   const toggle = (name: string) => listCurrent && toggleStored(name);
   const toggleGroup = (key: string) => listCurrent && toggleGroupStored(key);
-  const toggleOpened = (key: string) => listCurrent && toggleOpenedStored(key);
   const foldedSet = useMemo(() => new Set(foldedGroups), [foldedGroups]);
   const openedSet = useMemo(() => new Set(openedGroups), [openedGroups]);
+  const toggleOpened = (key: string) => listCurrent && toggleOpenedStored(key);
   // Ordinary groups start open and store the folded ones; unattended groups start folded and store the opened ones.
   const isFolded = (g: ActiveGroup) => (isUnattendedKind(g.kind) ? !openedSet.has(g.key) : foldedSet.has(g.key));
   const groupName = (g: ActiveGroup) => {
@@ -124,6 +126,24 @@ export const ActiveSection = memo(function ActiveSection() {
     // `locale` is not named in the body: compareText reads it.
     [sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues, locale],
   );
+  // A queue list that loads or changes re-files runs between "Other runs" and their queue's own
+  // heading, and the two fold separately: open the heading a run on screen moved into, unless the
+  // member folded it. The rail keeps this view mounted behind the others, where nothing is on
+  // screen: what it last showed is compared when it comes back.
+  const shown = useViewShown();
+  const seenRuns = useRef({ scope: "", at: new Map<string, string>() });
+  // A layout effect: the run must not be painted as gone for a frame.
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const scope = foldScopeKey();
+    const before = seenRuns.current;
+    // Rows of another tenant or member are neither compared nor kept, and the new one's list can
+    // arrive in the very commit that switches.
+    seenRuns.current = { scope, at: listCurrent ? visibleRuns(groups, openedSet) : new Map() };
+    if (!listCurrent || before.scope !== scope) return;
+    const keys = runsMovedInto(before.at, groups).filter((k) => !openedSet.has(k));
+    if (keys.length > 0) openMoved(keys);
+  }, [groups, openedSet, listCurrent, shown]);
   // The unattended groups are left out of the section's count: it says how many sessions of
   // the member's own are running, and a queue's runs would bury it.
   const alive = groups.reduce((n, g) => n + (isUnattendedKind(g.kind) ? 0 : g.alive), 0);

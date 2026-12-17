@@ -382,3 +382,21 @@ export function activeGroups(
     compareText(a.label, b.label) || compareText(a.key, b.key));
   return out;
 }
+
+/** Which auto-run heading each card on screen sits under (`opened` = the unattended headings
+ *  that show their cards): what a later re-filing of the runs is compared with. */
+export function visibleRuns(groups: ActiveGroup[], opened: ReadonlySet<string>): Map<string, string> {
+  const at = new Map<string, string>();
+  for (const g of groups) {
+    if (g.kind !== "autorun" || !opened.has(g.key)) continue;
+    for (const s of g.sessions) at.set(s.name, g.key);
+  }
+  return at;
+}
+
+/** The auto-run headings that now list a run which `seen` had under another one. */
+export function runsMovedInto(seen: ReadonlyMap<string, string>, groups: ActiveGroup[]): string[] {
+  return groups
+    .filter((g) => g.kind === "autorun" && g.sessions.some((s) => (seen.get(s.name) ?? g.key) !== g.key))
+    .map((g) => g.key);
+}
