@@ -1492,8 +1492,17 @@ export const memoImageURL = (name: string): string =>
 // still referenced by a memo; it unlinks every other image stored more than a grace
 // period ago, except those a composer holds (memoImageHold). Fire-and-forget —
 // a failure (container stopped, network) just leaves stale files for the next sweep.
-export const memoImageGC = (keep: string[]): Promise<Response> =>
-  rawJSON("api/memos/images/gc", "POST", { keep });
+// `listedAt` is memoImageGCClock's answer from before the memo list was read: the agent refuses a
+// list older than the grace period, which a tab frozen before this call would send.
+export const memoImageGC = (keep: string[], listedAt: number): Promise<Response> =>
+  rawJSON("api/memos/images/gc", "POST", { keep, listedAt });
+
+// The agent's clock, in Unix milliseconds; null when it has none to give (container stopped, or
+// an agent from before the route existed).
+export const memoImageGCClock = async (): Promise<number | null> => {
+  const res = (await api("api/memos/images/gc")) as { now?: unknown } | null;
+  return typeof res?.now === "number" ? res.now : null;
+};
 
 // Renew, or with `release` drop, the holds an unsent draft has on its uploaded images. A held
 // image survives a sweep asked for by any tab or device until it is released or the hold

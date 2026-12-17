@@ -7,6 +7,7 @@ package main
 var memoRelays = []agentRelay{
 	{route: "POST /api/memos/paste-image"},
 	{route: "GET /api/memos/images/{file}"},
+	{route: "GET /api/memos/images/gc"},
 	{route: "POST /api/memos/images/gc"},
 	{route: "POST /api/memos/images/hold"},
 }

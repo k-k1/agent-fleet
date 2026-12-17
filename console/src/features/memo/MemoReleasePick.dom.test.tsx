@@ -18,6 +18,7 @@ vi.mock("./api.ts", () => ({
   memoCategoryDelete: async () => ({ ok: true }),
   memoPasteImage: async () => ({ status: 500 }),
   memoImageGC: async () => ({}),
+  memoImageGCClock: async () => 1,
   memoQueueList: async () => ({ tenantEnabled: true, queues: [{ categoryId: "c1", agentKind: "claude", enabled: true }] }),
   memoRelease: (items: { id: string; contentHash: string }[]) => memoRelease(items),
   memoQueueResume: async () => ({}),

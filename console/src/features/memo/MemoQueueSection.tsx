@@ -33,6 +33,7 @@ import {
   memoCategoryDelete,
   memoPasteImage,
   memoImageGC,
+  memoImageGCClock,
   memoQueueList,
   memoQueueDeliveries,
   memoRelease,
@@ -676,22 +677,26 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   // plus the composer's uploads (not yet committed to a memo). What this tab cannot name, an
   // upload whose response has not arrived or a draft open in another tab or device, the agent
   // spares by its hold (composerHold.ts). Fire-and-forget.
-  const runImageGC = (memoList: Memo[], pending: MemoAttachment[]) => {
+  const runImageGC = (memoList: Memo[], pending: MemoAttachment[], listedAt: number) => {
     const keep = new Set<string>();
     for (const m of memoList) for (const a of m.attachments || []) keep.add(a.name);
     for (const a of pending) keep.add(a.name);
     for (const n of pendingMemoUploads()) keep.add(n);
-    void memoImageGC([...keep]).catch(() => {});
+    void memoImageGC([...keep], listedAt).catch(() => {});
   };
 
   // The sweep after a delete, from a fresh list: the one on screen can predate a memo another
   // surface just created (a Start working stash, another device), whose files it would not know to
   // keep. No list, no sweep — the sweep is only hygiene. Nor after a tenant switch: this list's
-  // names, sent to another workspace, would not keep that workspace's memo images.
+  // names, sent to another workspace, would not keep that workspace's memo images. The agent's
+  // clock is read before the list, never after: a tab frozen in between would pass an old list as
+  // a fresh one. Callers do not wait for it, so a slow agent cannot hold up the list on screen.
   const sweepImages = async () => {
     const listed = getTenant();
+    const listedAt = await memoImageGCClock().catch(() => null);
+    if (listedAt === null || getTenant() !== listed) return;
     const fresh = await memoList().catch(() => null);
-    if (Array.isArray(fresh) && getTenant() === listed) runImageGC(fresh, draftImagesRef.current);
+    if (Array.isArray(fresh) && getTenant() === listed) runImageGC(fresh, draftImagesRef.current, listedAt);
   };
 
   const addMemo = async () => {
@@ -794,7 +799,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         return n;
       });
       // Prune the deleted memo's images (keep every other memo's + composer's in-flight).
-      await sweepImages();
+      void sweepImages();
       bumpMemos();
     } catch {
       toast(t("common.delete_failed"));
@@ -842,7 +847,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         for (const id of gone) delete n[id];
         return n;
       });
-      await sweepImages();
+      void sweepImages();
       bumpMemos();
     }
     if (left > 0) toast(t("memo.delete_selected_left", { deleted, count: left }), { kind: "warn" });
