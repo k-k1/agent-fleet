@@ -1,0 +1,188 @@
+package sessionx
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
+)
+
+// gatePaneFake is a copilot session whose real pane records the first line it is sent, while the
+// screens the Agent reads are captured copilot frames: before until a line arrives, then after.
+type gatePaneFake struct {
+	t             *testing.T
+	name, got     string
+	pane          string
+	before, after string
+}
+
+func copilotFrame(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("../agents/copilot/testdata/signin/" + name + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("needs tmux")
+	}
+	testguard.IsolateTmux(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COPILOT_HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	p := &gatePaneFake{t: t, name: name, got: filepath.Join(t.TempDir(), "got"),
+		before: copilotFrame(t, before), after: copilotFrame(t, after)}
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCopilot, Driver: session.DriverTUI,
+		InitialPromptState: session.InitialPromptPending})
+	tn := session.TmuxName(name)
+	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-e", "GOT="+p.got,
+		"bash --norc -c "+session.ShellQuote(`echo up; read -r line; echo "$line" >"$GOT"; sleep 60`)+" # "+session.ExitRecorder(name))
+	if err != nil {
+		t.Fatalf("tmux new-session: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = tmuxx.Run("kill-session", "-t", session.ExactTarget(tn)) })
+	for deadline := time.Now().Add(time.Minute); !strings.Contains(tmuxx.CapturePane(tn), "up"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the pane never started")
+		}
+	}
+	p.pane = tmuxx.SessionPaneID(tn)
+
+	prevCapture, prevWindow, prevEvery := captureBootPane, submitCheckWindow, submitCheckEvery
+	t.Cleanup(func() { captureBootPane, submitCheckWindow, submitCheckEvery = prevCapture, prevWindow, prevEvery })
+	captureBootPane = func(context.Context, string) (string, error) {
+		if b, _ := os.ReadFile(p.got); len(b) > 0 {
+			return p.after, nil
+		}
+		return p.before, nil
+	}
+	submitCheckWindow, submitCheckEvery = 2*time.Second, 10*time.Millisecond
+	return p
+}
+
+func (p *gatePaneFake) input(prompt string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/sessions/"+p.name+"/input", strings.NewReader(`{"prompt":"`+prompt+`"}`))
+	req.SetPathValue("name", p.name)
+	w := httptest.NewRecorder()
+	HandleSessionInput(w, req)
+	return w
+}
+
+// read is the first line the pane read; a sentinel sent now is that line when nothing was typed.
+func (p *gatePaneFake) read() string {
+	p.t.Helper()
+	if b, _ := os.ReadFile(p.got); len(b) == 0 {
+		if err := tmuxx.Run("send-keys", "-t", p.pane, "SENTINEL", "Enter"); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		b, _ := os.ReadFile(p.got)
+		if strings.HasSuffix(string(b), "\n") {
+			return strings.TrimSpace(string(b))
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatal("the pane read no line")
+		}
+	}
+}
+
+func (p *gatePaneFake) want(w *httptest.ResponseRecorder, status int, typed string) {
+	p.t.Helper()
+	if w.Code != status {
+		p.t.Errorf("/input = %d %s, want %d", w.Code, w.Body.String(), status)
+	}
+	if status != http.StatusOK && !strings.Contains(w.Body.String(), "copilot_sign_in") {
+		p.t.Errorf("/input = %s, want code copilot_sign_in", w.Body.String())
+	}
+	if got := p.read(); got != typed {
+		p.t.Errorf("the pane read %q, want %q", got, typed)
+	}
+}
+
+func TestSubmitGateOnInput(t *testing.T) {
+	cases := []struct {
+		name, before, after, prompt string
+		status                      int
+		typed                       string
+	}{
+		{"signed out", "signed-out", "signed-out", "reply OK", http.StatusConflict, "SENTINEL"},
+		{"rejected token", "rejected-token", "rejected-token", "reply OK", http.StatusConflict, "SENTINEL"},
+		{"signed out takes /login", "signed-out", "signed-out", "/login", http.StatusOK, "/login"},
+		{"stuck prompt", "load-failed", "load-failed", "reply OK", http.StatusConflict, "SENTINEL"},
+		{"stuck prompt takes no command", "load-failed", "load-failed", "/login", http.StatusConflict, "SENTINEL"},
+		{"doubtful submit that stays", "list-failed", "load-failed", "reply OK", http.StatusConflict, "reply OK"},
+		{"doubtful submit that leaves", "list-failed", "list-failed", "reply OK", http.StatusOK, "reply OK"},
+		{"healthy", "healthy-wide", "load-failed", "reply OK", http.StatusOK, "reply OK"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := newGatePane(t, "gate"+string(rune('a'+i)), c.before, c.after)
+			p.want(p.input(c.prompt), c.status, c.typed)
+		})
+	}
+}
+
+// Text still in the composer with no failure on screen is not called lost.
+func TestSubmitGateKeepsQuietAboutHeldText(t *testing.T) {
+	p := newGatePane(t, "gateheld", "list-failed", "list-failed")
+	p.after = strings.Replace(p.after, "\n❯", "\n❯ reply OK", 1)
+	submitCheckWindow = 100 * time.Millisecond
+	p.want(p.input("reply OK"), http.StatusOK, "reply OK")
+}
+
+// A submit that leaves the composer is answered at once, not after the window.
+func TestSubmitGateStopsWhenTheComposerEmpties(t *testing.T) {
+	p := newGatePane(t, "gatequick", "list-failed", "list-failed")
+	submitCheckWindow = time.Hour
+	p.want(p.input("reply OK"), http.StatusOK, "reply OK")
+}
+
+// Server-side injections (chat replies, notices) get the same refusal, before and after the keys.
+func TestSubmitGateOnInjection(t *testing.T) {
+	for _, c := range []struct{ name, before, after, typed string }{
+		{"injsignedout", "signed-out", "signed-out", "SENTINEL"},
+		{"injstays", "list-failed", "load-failed", "reply OK"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newGatePane(t, c.name, c.before, c.after)
+			err := injectSessionPrompt(p.name, "reply OK", agents.Origin{})
+			if !isGateRefusal(err) {
+				t.Fatalf("inject = %v, want the sign-in refusal", err)
+			}
+			if !strings.Contains(injectFailureReason(err), "not signed in") &&
+				!strings.Contains(injectFailureReason(err), "サインイン") {
+				t.Errorf("chat reason = %q", injectFailureReason(err))
+			}
+			if got := p.read(); got != c.typed {
+				t.Errorf("the pane read %q, want %q", got, c.typed)
+			}
+		})
+	}
+}
+
+func TestSubmitGateOnInitialPrompt(t *testing.T) {
+	p := newGatePane(t, "gateinitial", "signed-out", "signed-out")
+	deliverInitialPrompt(p.name, "reply OK")
+	m, ok := session.ReadMeta(p.name)
+	if !ok || m.InitialPromptState != session.InitialPromptFailed || m.InitialPromptReason != "copilot_sign_in" {
+		t.Errorf("initial prompt = %q / %q, want failed / copilot_sign_in", m.InitialPromptState, m.InitialPromptReason)
+	}
+	if got := p.read(); got != "SENTINEL" {
+		t.Errorf("the refused initial prompt typed %q", got)
+	}
+}

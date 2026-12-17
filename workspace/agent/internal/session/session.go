@@ -980,7 +980,8 @@ type Meta struct {
 	// never finish — RecoverPendingInitialPrompts turns it into unknown at start.
 	InitialPromptState string `json:"initialPromptState,omitempty"`
 	// InitialPromptReason names why the state is failed, when it is known: one of
-	// InitialPromptReasonAuthExpired and InitialPromptReasonNoPane. Empty for every other failure and for any other state;
+	// InitialPromptReasonAuthExpired and InitialPromptReasonNoPane, or the code of a kind's
+	// agents.SubmitGate. Empty for every other failure and for any other state;
 	// it is written just before the state settles to failed and cleared whenever a delivery
 	// starts again, so a stale reason never outlives its failure.
 	InitialPromptReason string `json:"initialPromptReason,omitempty"`

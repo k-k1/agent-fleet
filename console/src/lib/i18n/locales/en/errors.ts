@@ -125,6 +125,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
   "err.send_cancelled": "The request ended before the prompt was sent.",
   "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
+  "err.copilot_sign_in": "Copilot is not signed in or cannot load its models, so the prompt was not submitted. Check the GitHub connection and your Copilot plan, then stop and resume the session (or run /login in the terminal).",
   "err.send_stopped": "The session was stopped while the message was waiting, so it was not sent.",
   "err.terminal_busy": "A message is still being typed into this session. Stop again in a moment.",
   "err.member_origin_required": "Only the Console can do this. It was not sent from your signed-in session.",

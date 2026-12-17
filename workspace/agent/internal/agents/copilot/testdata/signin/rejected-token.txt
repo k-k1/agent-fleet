@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+  ╭─╮╭─╮
+  ╰─╯╰─╯  Copilot v1.0.128 uses AI.
+  █ ▘▝ █  Check for mistakes.
+   ▔▔▔▔
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Authentication token found but could not be validated.
+GitHub returned: Bad credentials
+Check your network connection and credentials, then restart
+Copilot. Use /login to re-authenticate.
+ /.../work  Run on: This computer ctrl+e change environment
+────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────
+ Interactive · Allow All · / commands · tab next tab

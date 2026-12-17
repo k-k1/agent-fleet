@@ -1061,8 +1061,23 @@ func typeLineAndSubmit(name, pane, text string) error {
 }
 
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
-// the text goes out, after every wait on the way there.
+// the text goes out, after every wait on the way there. A kind with an agents.SubmitGate is asked
+// here too, and a prompt its CLI kept in the composer comes back as errPromptNotTyped: nothing was
+// submitted, and a retry cannot duplicate the text, which the next look refuses on.
 func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+	gate, gated := submitGate(promptKind(name))
+	doubtful := false
+	if gated {
+		inner := guard
+		guard = func() error {
+			// Ahead of the caller's guard, whose own checks have to stay the last ones.
+			var err error
+			if doubtful, err = lookBeforeSubmit(gate, pane, text); err != nil || inner == nil {
+				return err
+			}
+			return inner()
+		}
+	}
 	if err := typePromptText(name, pane, text, guard); err != nil {
 		return err
 	}
@@ -1091,6 +1106,9 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error
 			forgetSubmitted(name, *mine)
 		}
 		return enterErr(err, out)
+	}
+	if doubtful && submitFailed(gate, pane) {
+		return fmt.Errorf("%w: %w", errPromptNotTyped, gateRefusal(gate))
 	}
 	return nil
 }
@@ -1353,6 +1371,10 @@ func typeInitialPrompt(name, prompt string) string {
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
+		var refused *sendRefused
+		if errors.As(err, &refused) && refused.gate {
+			noteInitialPromptReason(name, refused.code)
+		}
 		return session.InitialPromptFailed
 	}
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives

@@ -79,6 +79,12 @@ Claude で特定のリリース（`claude-opus-4-8` のような完全な ID）�
 
 この「Model … is not available」などのプロバイダーエラーは会話内にエラーテキストとして表示され、`get_session_output` でも同じ文面を取得できます。ターンは失敗として終了するため、親セッションの `fleet.session.idle` ウォッチと状態理由にもターン失敗（`turn-failed`）として通知されます。
 
+## GitHub Copilot のセッションに「サインインできていない…送信していません」と出る
+
+ターミナル（CLI）の Copilot セッションがサインインできていない、またはモデル一覧を読み込めていません。端末には `Please use /login to sign in to use Copilot`、`Authentication token found but could not be validated.`、`Failed to load models` のいずれかが表示されます。この状態の Copilot にプロンプトを打ってもターンは始まらないため、Agent Fleet は送信を拒否します。
+
+GitHub 接続（[GitHub Copilot を接続する](../agents/copilot.ja.md)）と、アカウントの Copilot プランを確認してから、セッションを停止して再開してください。接続を直しても、起動中のセッションは回復しません。端末で `/login` を実行する方法もあります。`Failed to load models` の場合は、直前のプロンプトが端末の入力欄に残ることがあります。
+
 ## opencode のセッションが「作業中」のまま何も返ってこない
 
 会話の上に「**プロバイダがエラーを返し、エージェントが再試行しています（N 回目）: …**」という通知バーが出ていないか確認してください。opencode がプロバイダーエラーの再試行を行っています。原因と対処方法は[OpenCode を接続する](../agents/opencode.ja.md#プロバイダがエラーを返しエージェントが再試行していますと出る)を参照してください。

@@ -1,0 +1,30 @@
+ [Current]  Sessions  →
+
+  ╭─╮╭─╮
+  ╰─╯╰─╯  Copilot v1.0.128 uses
+  █ ▘▝ █  Check for mistakes.
+   ▔▔▔▔
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Please use /login to sign in to
+use Copilot
+ /home/dev/.../work
+  Run on: This computer ctrl+e c…
+──────────────────────────────────
+❯
+──────────────────────────────────
+ Interactive · Allow All · / co…
