@@ -81,17 +81,63 @@ func TestFoldLateSubagentTurn(t *testing.T) {
 	wantApart(t, m, turns, 63, 6, 600)
 }
 
-// A subagent call that grows is written as it stands and then by what it grew, as one call. Its
-// input is the last step's figure, which can be smaller than the one before.
+// A subagent call that changed has its row taken back and written anew, as one call. Its input is
+// the last step's figure, which can be smaller than before, and its model can change.
 func TestFoldGrowingSubagentCall(t *testing.T) {
 	UseTempUsageDir(t)
 	m := apartMeta("oc11")
 	sub := apartCall("msg_s", 2, true, 3)
+	sub.Model = "model-a"
 	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 2, 1, 100)
-	sub.CostUSD, sub.InTok, sub.CacheRead = 5, 40, 90
+	sub.CostUSD, sub.InTok, sub.CacheRead, sub.Model = 5, 40, 90, "model-b"
 	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 5, 1, 40)
+	rows := usagex.ReadRows()
+	in := map[string]int{}
+	for _, r := range rows {
+		in[r.ModelRaw] += r.In
+	}
+	if in["model-a"] != 0 || in["model-b"] != 40 {
+		t.Fatalf("input per model = %v (rows %+v)", in, rows)
+	}
+	if first, back := rows[0], rows[1]; back.In != -first.In || back.Out != -first.Out || back.Spend != -first.Spend ||
+		back.CostUSD != -first.CostUSD || back.Ctx != first.Ctx || first.Ctx != 100 || rows[2].Ctx != 130 {
+		t.Fatalf("rows = %+v", rows)
+	}
 	// A read without it takes nothing back.
 	wantApart(t, m, []transcript.Turn{apartUser, apartTask}, 5, 1, 40)
+}
+
+// A call whose figures go to zero for a while, as a free model's next step does, is not counted
+// again when they come back.
+func TestFoldSubagentCallBackFromZero(t *testing.T) {
+	UseTempUsageDir(t)
+	m := apartMeta("oc19")
+	sub := apartCall("msg_s", 0, true, 3)
+	zero := sub
+	zero.InTok, zero.OutTok = 0, 0
+	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 0, 1, 100)
+	wantApart(t, m, []transcript.Turn{apartUser, apartTask, zero}, 0, 1, 0)
+	wantApart(t, m, []transcript.Turn{apartUser, apartTask, sub}, 0, 1, 100)
+}
+
+// The session's budget folds the calls as the ledger does: each subagent's input is its own.
+func TestSessionSpendRowsCountEachSubagentCall(t *testing.T) {
+	a, b := apartCall("msg_a", 0, false, 1), apartCall("msg_b", 0, false, 4)
+	turns := []transcript.Turn{apartUser, a, apartTask, apartCall("msg_s", 0, true, 2), apartTask,
+		apartCall("msg_t", 0, true, 3), b}
+	in := 0
+	rows := sessionSpendRows(apartMeta("oc20"), turns)
+	for _, r := range rows {
+		in += r.Tokens.In
+	}
+	// One row for the conversation (the last step's input), one per subagent call.
+	if in != 300 || len(rows) != 3 {
+		t.Fatalf("input = %d over %d rows, want 300 over 3", in, len(rows))
+	}
+	claude := session.Meta{Name: "cl", Kind: session.KindClaude}
+	if got, want := len(sessionSpendRows(claude, turns)), len(foldTurnRows(turns, true)); got != want {
+		t.Fatalf("another kind: %d rows, want %d", got, want)
+	}
 }
 
 // A subagent call with nothing billed yet is counted by the first row it has.
@@ -143,6 +189,28 @@ func TestFoldSubagentCallsReplayPending(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 	checkApart(t, 2, 1, 100)
+}
+
+// A subagent call at the end of an open turn is already recorded, so an earlier Agent, rolled back
+// to and settling the session, does not record it.
+func TestFoldApartRollbackWithAnOpenTurn(t *testing.T) {
+	for name, sub := range map[string]transcript.Turn{
+		"answer":    apartCall("msg_s", 4, true, 2),
+		"cost only": costOnlyID("msg_s", 4, true, "2026-10-04T00:00:02Z"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := apartMeta("oc21")
+			turns := []transcript.Turn{apartUser, apartTask, sub}
+			foldOnce(t, m, turns, false)
+			usageFoldMu.Lock()
+			defer usageFoldMu.Unlock()
+			st := readUsageFoldState()
+			if n, err := foldByPosition(m, &st, turns, true); err != nil || n != 0 {
+				t.Fatalf("an earlier Agent would record %d more rows (err %v)", n, err)
+			}
+		})
+	}
 }
 
 // An Agent that records by one position, rolled back to, finds nothing to record a second time.

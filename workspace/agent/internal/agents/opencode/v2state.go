@@ -666,6 +666,9 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		if k.Running && len(kid) > 0 {
 			kid[len(kid)-1].turn.Open = true
 		}
+		for i := range kid {
+			kid[i].turn.OwnCall = true
+		}
 		all = append(all, kid...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].created < all[j].created })

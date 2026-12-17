@@ -7,6 +7,7 @@ package opencode
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -634,5 +635,75 @@ func TestV2StoreFailedPartReadIsNotAccounted(t *testing.T) {
 				t.Fatalf("usage source = %d turns, ok=%v; want 1 turn, ok=%v", len(turns), ok, c.whole)
 			}
 		})
+	}
+}
+
+// A read that fails with the daemon answering leaves the conversation partial: it can be shown and
+// is not accounted. A subagent that is gone is not a failure.
+func TestV2FailedReadIsNotAccounted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, m, _, child := subagentConversation(t, []string{`{"id":"msg_c1","type":"user","text":"go","time":{"created":1791931541500}}`})
+	var path string
+	var status int
+	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			http.Error(w, "boom", status)
+			return
+		}
+		d.serve(w, r)
+	})
+	src, _ := (agentImpl{}).UsageSource(m)
+	for _, tc := range []struct {
+		name, path string
+		status     int
+		accounted  bool
+	}{
+		{"whole", "", 0, true},
+		{"the conversation's messages fail", "/api/session/ses_a/message", http.StatusInternalServerError, false},
+		{"a subagent's record fails", "/api/session/" + child, http.StatusInternalServerError, false},
+		{"a subagent's messages fail", "/api/session/" + child + "/message", http.StatusInternalServerError, false},
+		{"a subagent is gone", "/api/session/" + child + "/message", http.StatusNotFound, true},
+		{"the running list fails", "/api/session/active", http.StatusInternalServerError, false},
+		{"the running list is not found", "/api/session/active", http.StatusNotFound, false},
+	} {
+		path, status = tc.path, tc.status
+		turns, ok := src.Turns()
+		if ok != tc.accounted {
+			t.Errorf("%s: accounted = %v, want %v", tc.name, ok, tc.accounted)
+		}
+		sub := 0
+		for _, tn := range turns {
+			if tn.Sidechain {
+				sub++
+			}
+			if tn.OwnCall != tn.Sidechain {
+				t.Errorf("%s: a subagent's turns, and only those, are calls of their own: %+v", tc.name, tn)
+			}
+		}
+		if tc.name == "whole" && sub == 0 {
+			t.Error("no subagent turn in the reading")
+		}
+	}
+}
+
+// A subagent that goes away between two pages of its messages was not read whole.
+func TestV2SubagentGonePartWayIsNotAccounted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	msg := `{"id":"msg_%d","type":"user","text":"x","time":{"created":1791931541500}}`
+	var msgs []string
+	for i := range v2PageSize + 1 {
+		msgs = append(msgs, fmt.Sprintf(msg, i))
+	}
+	d, m, _, child := subagentConversation(t, msgs)
+	d.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/session/"+child+"/message" && r.URL.Query().Get("cursor") != "" {
+			http.Error(w, "gone", http.StatusNotFound)
+			return
+		}
+		d.serve(w, r)
+	})
+	src, _ := (agentImpl{}).UsageSource(m)
+	if _, ok := src.Turns(); ok {
+		t.Error("a half-read subagent was accounted")
 	}
 }

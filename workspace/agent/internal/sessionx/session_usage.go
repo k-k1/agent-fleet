@@ -370,6 +370,18 @@ func AggregateUsage(turns []transcript.Turn) sessionUsage {
 		if claude.IsCLIWarning(t) {
 			continue // no model response and no prompt either, so it neither counts nor splits a turn
 		}
+		if t.OwnCall {
+			// One subagent's call: its input is its own, and the ledger counts it apart too.
+			if in := t.InTok + t.CacheRead + t.CacheCreate; in+t.OutTok > 0 {
+				u.Cumulative.Turns++
+				u.Cumulative.InTok += t.InTok
+				u.Cumulative.OutTok += t.OutTok
+				u.Cumulative.CacheRead += t.CacheRead
+				u.Cumulative.CacheCreate += t.CacheCreate
+				u.Cumulative.Spend += t.InTok + t.CacheCreate + t.OutTok
+			}
+			continue
+		}
 		if t.Role != "assistant" {
 			fold()
 			continue

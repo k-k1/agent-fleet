@@ -110,6 +110,9 @@ type usageAgentMark struct {
 	// later change is folded as the difference between the transcript's sum and Total: exact in
 	// token and cost sums, but written as one row stamped with the newest turn.
 	Total *usageAgentTurn `json:"total,omitempty"`
+	// Wrote is, for the mark of a session's subagent calls (foldSubagentCalls), the row that
+	// stands for each call, keyed by the hash of its id.
+	Wrote map[string]usagex.Record `json:"wrote,omitempty"`
 	// Pending is the batch being written: it is saved before the append, so a crash or a failed
 	// save in between replays the identical rows (same Idx, same time), which the ledger's
 	// dedup drops when they had already landed. Recomputing the difference instead would pick
@@ -326,9 +329,6 @@ type usageTurnRow struct {
 	// connMixed: the calls agree on route and billing and differ only in their connection (one
 	// proven, one not, or two keys). The route is still proven, so only the connection is dropped.
 	connMixed bool
-	// perCall marks a row that is one subagent call: what it grows by later is not another call.
-	// tokensOnly marks a row of such growth.
-	perCall, tokensOnly bool
 	// segs are the row's contributions in order, adjacent ones with the same evidence merged. A
 	// mixed row keeps them (settleRoute) only when every contribution proves its billing, which
 	// is what makes the boundary between two of them provable; usageRecordsOf then writes one
@@ -929,11 +929,6 @@ func foldRetiredAgent(m session.Meta, mark usageAgentMark, src sessionx.Subagent
 
 // foldAgentTurns is the per-turn difference of an agent whose mark still holds its event ids.
 func foldAgentTurns(m session.Meta, mark usageAgentMark, src sessionx.SubagentSource, turns []transcript.Turn) (usageAgentMark, []usagex.Record) {
-	return foldAgentRows(m, mark, src, foldTurnRows(turns, true))
-}
-
-// foldAgentRows writes what each row has over what the mark holds for it.
-func foldAgentRows(m session.Meta, mark usageAgentMark, src sessionx.SubagentSource, rows []usageTurnRow) (usageAgentMark, []usagex.Record) {
 	next := usageAgentMark{Seq: mark.Seq, Turns: slices.Clone(mark.Turns), Stamp: src.Stamp}
 	at := map[string]int{} // event id hash -> index in next.Turns
 	for i, t := range next.Turns {
@@ -943,7 +938,7 @@ func foldAgentRows(m session.Meta, mark usageAgentMark, src sessionx.SubagentSou
 	}
 	agent := usageAgentID(src.ID)
 	var out []usagex.Record
-	for _, r := range rows {
+	for _, r := range foldTurnRows(turns, true) {
 		if r.Orphan {
 			continue
 		}
@@ -965,8 +960,6 @@ func foldAgentRows(m session.Meta, mark usageAgentMark, src sessionx.SubagentSou
 		delta.Tokens.CacheRead -= was.CacheRead
 		delta.Tokens.CacheCreate -= was.CacheCreate
 		delta.CostUSD -= was.CostUSD
-		// A call that had nothing yet wrote no row, so its first one still counts it.
-		delta.tokensOnly = r.perCall && (was.In != 0 || was.Out != 0 || was.CacheRead != 0 || was.CacheCreate != 0 || was.CostUSD != 0)
 		if delta.Tokens != (usagex.Tokens{}) || delta.CostUSD != 0 {
 			next.Seq++
 			delta.Idx = next.Seq
@@ -1191,7 +1184,6 @@ func usageRecordOf(m session.Meta, r usageTurnRow, agent string) usagex.Record {
 		OK:       true,
 		Measured: MeasuredForKind(m.Kind),
 	}
-	rec.TokensOnly = r.tokensOnly
 	if agent == "" && !r.Orphan {
 		// The row's input is one call's snapshot (replace, not sum; see foldTurnRows), so it
 		// is that call's input size. A subagent row is a delta against what was written before,
