@@ -313,7 +313,8 @@ jobs:
           mkdir -p "$HOME/ssh-test-tmp"
           TMPDIR="$HOME/ssh-test-tmp" AF_TEST_REAL_SSHD=/ go test -count=1 -v -run Real ./internal/sshx/ > real.log 2>&1 || { cat real.log; exit 1; }
           grep -E '^(--- |ok)' real.log
-          ! grep -q -- '--- SKIP' real.log
+          # An `if`, because `bash -e` ignores the status of a `!` command.
+          if grep -q -- '--- SKIP' real.log; then cat real.log; exit 1; fi
           grep -q -- '--- PASS: TestRealSSHDExecAndEnvironment' real.log
       - name: memoryx shard runner smoke
         run: make memoryx-smoke

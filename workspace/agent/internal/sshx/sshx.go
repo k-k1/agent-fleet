@@ -174,21 +174,46 @@ type child struct {
 	cmd    *exec.Cmd
 	mu     sync.Mutex
 	reaped bool
+	// leaderOnly: waitid failed, so nothing vouches for the group id any more.
+	leaderOnly bool
 }
 
 func (c *child) kill() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.reaped {
+	switch {
+	case c.reaped:
+	case c.leaderOnly:
+		_ = c.cmd.Process.Kill() // the handle knows whether it has been waited for
+	default:
 		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
 
-// reap waits for sshd to exit, kills what is left of its group while the unreaped leader still
-// holds the id, and only then reaps it.
-func (c *child) reap() {
+// waitExited blocks until pid has exited and leaves it unreaped. A variable so that tests can
+// have waitid refused, as a sandbox may.
+var waitExited = func(pid int) error {
 	var info unix.Siginfo
-	for unix.Waitid(unix.P_PID, c.cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+	for {
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != unix.EINTR {
+			return err
+		}
+	}
+}
+
+// reap waits for sshd to exit, kills what is left of its group while the unreaped leader still
+// holds the id, and only then reaps it. Without waitid only the leader is ever signalled.
+func (c *child) reap() {
+	if err := waitExited(c.cmd.Process.Pid); err != nil {
+		log.Printf("sshx: waitid: %v; only sshd itself will be killed", err)
+		c.mu.Lock()
+		c.leaderOnly = true
+		c.mu.Unlock()
+		_ = c.cmd.Wait()
+		c.mu.Lock()
+		c.reaped = true
+		c.mu.Unlock()
+		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

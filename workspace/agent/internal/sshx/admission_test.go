@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -247,4 +248,31 @@ func TestSSHDExitWithItsPipesHeldOpen(t *testing.T) {
 		t.Fatalf("received %d bytes, want 4000000", total)
 	}
 	eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
+}
+
+// With waitid refused the running sshd must be left alone, and still killed when the stream ends.
+func TestWithoutWaitidOnlySSHDIsSignalled(t *testing.T) {
+	old := waitExited
+	waitExited = func(int) error { return syscall.ENOSYS }
+	t.Cleanup(func() { waitExited = old })
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "echo $$ > "+pidFile+"\nexec cat")})
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("still here")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, got, err := conn.ReadMessage(); err != nil || string(got) != "still here" {
+		t.Fatalf("got %q, %v: sshd was killed while running", got, err)
+	}
+	b, _ := os.ReadFile(pidFile)
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	_ = conn.Close()
+	eventually(t, "the stream to be forgotten", func() bool { return s.Active() == 0 })
+	if pid <= 0 || syscall.Kill(pid, 0) == nil {
+		t.Fatalf("sshd %d survived", pid)
+	}
 }
