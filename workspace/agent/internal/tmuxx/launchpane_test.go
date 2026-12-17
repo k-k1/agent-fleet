@@ -3,9 +3,12 @@ package tmuxx
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -65,7 +68,7 @@ func TestLaunchPanePIDAsksForPaneDead(t *testing.T) {
 
 // The pane to type into is the launched one, whichever pane is active, and none while tmux itself
 // would take the keys or the launch pane cannot be told.
-func TestLaunchPaneID(t *testing.T) {
+func TestFindLaunchPane(t *testing.T) {
 	launch := `"claude; __af_ec=$?; ` + session.ExitRecorder("s1") + ` \"$__af_ec\""`
 	for name, c := range map[string]struct{ out, want string }{
 		"launched pane beside a split": {"%7 0 200 0 bash\n%3 0 100 0 " + launch + "\n", "%3"},
@@ -85,8 +88,61 @@ func TestLaunchPaneID(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin+":/usr/bin:/bin")
-		if got, ok := LaunchPaneID(context.Background(), "s1"); got != c.want || ok != (c.want != "") {
-			t.Errorf("%s: %q, %v, want %q", name, got, ok, c.want)
+		if got, ok := FindLaunchPane(context.Background(), "s1"); got.ID != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q, %v, want %q", name, got.ID, ok, c.want)
 		}
+	}
+}
+
+// SendKey against a real tmux: the key reaches the process the pane was found with and nothing else.
+func TestLaunchPaneSendKey(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	t.Setenv("AF_TMUX_SOCKET", "af-sendkey-"+strconv.Itoa(os.Getpid()))
+	t.Setenv("TMUX", "")
+	got := filepath.Join(t.TempDir(), "got")
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := CombinedOutput(args...); err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+	}
+	defer func() { _ = Run("kill-server") }()
+	run("new-session", "-d", "-s", session.TmuxName("s1"), "cat > "+got+"; "+session.ExitRecorder("s1"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	p, ok := FindLaunchPane(ctx, "s1")
+	if !ok {
+		t.Fatal("the launched pane was not found")
+	}
+	lines := func() int { b, _ := os.ReadFile(got); return strings.Count(string(b), "\n") }
+	if r := p.SendKey(ctx, "Enter"); r != KeySent {
+		t.Fatalf("SendKey: %v", r)
+	}
+	for i := 0; lines() != 1; i++ {
+		if i > 200 {
+			t.Fatalf("%d lines arrived, want 1", lines())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	run("copy-mode", "-t", p.ID)
+	if r := p.SendKey(ctx, "Enter"); r != KeyNotSent {
+		t.Errorf("in copy mode: %v", r)
+	}
+	run("respawn-pane", "-k", "-t", p.ID, "cat >> "+got)
+	if r := p.SendKey(ctx, "Enter"); r != KeyNotSent {
+		t.Errorf("into a respawned pane: %v", r)
+	}
+	run("kill-server")
+	if r := p.SendKey(ctx, "Enter"); r != KeyUnknown {
+		t.Errorf("without a server: %v", r)
+	}
+	cancel()
+	if r := p.SendKey(ctx, "Enter"); r != KeyNotSent {
+		t.Errorf("past the deadline: %v", r)
+	}
+	if n := lines(); n > 1 {
+		t.Errorf("%d lines arrived, want 1", n)
 	}
 }

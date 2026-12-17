@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -31,21 +33,27 @@ func livePlanDialog(t *testing.T) string {
 	return string(b)
 }
 
-// tmuxScreen is a fake tmux whose launched pane is %3 and whose active pane is %9. Each field is a
-// shell command run for that call; the zero value of capture and panes answers normally.
+// tmuxScreen is a fake tmux. The session was launched in %3, which is active unless split is set, and
+// then %9 is. Each other field is a shell command run in place of the normal answer.
 type tmuxScreen struct {
-	screen  string
-	panes   string
+	screen  string // what %3 shows
+	split   bool
+	panes   string // the lookup of the launched pane
 	capture string
-	send    string
+	check   string // the server's check of the pane before a chat key, "exit 1" for a pane that changed
+	send    string // runs before a key is logged; $key is the key, $pane its pane
 }
 
-// install puts the fake first on PATH and returns the send-keys calls so far.
+// install puts the fake first on PATH and returns the keys typed so far, as "pane key".
 func (f tmuxScreen) install(t *testing.T) (sent func() []string) {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "keys.log")
 	launched := "%3 0 4242 0 claude; " + session.ExitRecorder("planner") + "\n%9 0 4300 0 bash\n"
+	active := "1 %%3\\n0 %%9"
+	if f.split {
+		active = "0 %%3\\n1 %%9"
+	}
 	for name, body := range map[string]string{"screen": f.screen, "launched": launched} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -59,11 +67,15 @@ func (f tmuxScreen) install(t *testing.T) (sent func() []string) {
 	}
 	script := `#!/bin/sh
 cd ` + bin + `
+key() { pane=$1; key=$2; ` + or(f.send, ":") + `; echo "$pane $key" >> keys.log; }
 case "$1" in
   has-session) exit 0 ;;
-  list-panes) case "$*" in *pane_start_command*) ` + or(f.panes, "cat launched") + ` ;; *) printf '0 %%3\n1 %%9\n' ;; esac ;;
-  capture-pane) ` + or(f.capture, `[ "$4" = %3 ] && cat screen`) + ` ;;
-  send-keys) ` + or(f.send, `echo "$@" >> `+log) + ` ;;
+  list-panes) case "$*" in *pane_start_command*) ` + or(f.panes, "cat launched") + ` ;; *) printf '` + active + `\n' ;; esac ;;
+  capture-pane) ` + or(f.capture, `[ "$4" != %3 ] || cat screen`) + ` ;;
+  send-keys) if [ "$4" = -l ]; then key "$3" "$6"; else key "$3" "$4"; fi ;;
+  if-shell) if (case "$5" in *'#{pane_pid},4242'*'#{pane_in_mode},0'*) ;; *) exit 1 ;; esac; ` + or(f.check, ":") + `); then
+      set -- $6; key "$3" "$4"; echo sent
+    else echo refused; fi ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
@@ -76,12 +88,16 @@ esac
 	}
 }
 
+// livePlan is the plan on the captured dialog, escaped for a hook's JSON.
+const livePlan = "Context: You asked for a new file, `notes.txt`, whose single line is the word tmux.\\n\\n" +
+	"- Create /tmp/TestClaudePlanApprovalContractLive2467513870/001/notes.txt containing the single line tmux.\\n- Verify by reading the file back: exactly one line, tmux."
+
 // overwrittenPlan is a waiting plan whose state another hook has overwritten. It returns the prefix
 // and the token of its button ids.
 func overwrittenPlan(t *testing.T, state string) (sid, button, tok string) {
 	t.Helper()
 	m, sid := planFileEnv(t, "")
-	tok = raisePlan(t, sid, "# Plan", "toolu_1")
+	tok = raisePlan(t, sid, livePlan, "toolu_1")
 	overwritePlanState(t, sid, state)
 	return sid, "af|pl|%|" + m.Name + "|", tok
 }
@@ -99,8 +115,7 @@ func planButton(prefix, choice, tok string) string {
 	return strings.Replace(prefix, "%", choice, 1) + tok
 }
 
-// With the dialog on screen a button types its one key into the launched pane, whichever pane is
-// active. The result is unknown, so from then on the chat, the Console and the automatic review type
+// With the dialog on screen a button types its one key into it. The result is unknown, so from then on the chat, the Console and the automatic review type
 // no second key for that plan, while a stop and the next plan still go through.
 func TestPlanButtonDecidesTheDialogOnScreen(t *testing.T) {
 	for _, state := range []string{"permission", "working"} {
@@ -111,7 +126,7 @@ func TestPlanButtonDecidesTheDialogOnScreen(t *testing.T) {
 				if out := clickPlan(t, planButton(button, choice, tok)); out != planSent[choice] {
 					t.Fatalf("outcome %q", out)
 				}
-				if got := sent(); len(got) != 1 || got[0] != "send-keys -t %3 "+key {
+				if got := sent(); len(got) != 1 || got[0] != "%3 "+key {
 					t.Fatalf("keys sent: %q", got)
 				}
 				if st, _ := status.Read(sid); st.State != state || status.PendingPlanID(sid) == "" {
@@ -138,11 +153,11 @@ func TestPlanButtonDecidesTheDialogOnScreen(t *testing.T) {
 				if got := sent(); len(got) != 1 {
 					t.Fatalf("a second key was typed: %q", got)
 				}
-				if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 2 {
+				if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 2 || sent()[1] != "%3 Escape" {
 					t.Errorf("a stop was refused: %d %s, keys %q", rec.Code, rec.Body, sent())
 				}
 
-				next := raisePlan(t, sid, "# Plan", "toolu_2")
+				next := raisePlan(t, sid, livePlan, "toolu_2")
 				overwritePlanState(t, sid, state)
 				if out := clickPlan(t, planButton(button, "approve", next)); out != planSent["approve"] || len(sent()) != 3 {
 					t.Errorf("the next plan's button: %q, keys %q", out, sent())
@@ -162,6 +177,7 @@ func TestPlanButtonWithoutTheDialogOnScreen(t *testing.T) {
 		"capture fails":         {screen: dialog, capture: "exit 1"},
 		"launched pane unknown": {screen: dialog, panes: "printf '%%9 0 4300 0 bash\n'"},
 		"copy mode":             {screen: dialog, panes: "sed 's/^%3 0/%3 1/' launched"},
+		"pane changed since":    {screen: dialog, check: "exit 1"},
 	} {
 		for _, choice := range []string{"approve", "reject"} {
 			t.Run(name+" "+choice, func(t *testing.T) {
@@ -217,32 +233,177 @@ func TestPlanButtonAfterAConsoleKey(t *testing.T) {
 	}
 }
 
-// A key tmux refused never went out, and the plan stays open to everyone. One whose tmux call hung
-// may have gone out, and counts as sent.
-func TestPlanButtonWhenTheKeyFails(t *testing.T) {
+// A tmux client that died or hung may have handed its key over, so it counts as sent: the server got
+// the key in both cases here.
+func TestPlanButtonWhenTheResultOfTheKeyIsLost(t *testing.T) {
 	old := planKeyTimeout
 	t.Cleanup(func() { planKeyTimeout = old })
 	planKeyTimeout = time.Second
+	for name, end := range map[string]string{"killed": "kill -9 $$", "hung": "exec sleep 20"} {
+		t.Run(name, func(t *testing.T) {
+			_, button, tok := overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t), send: `echo "$pane $key" >> keys.log; ` + end}.install(t)
+			if out := clickPlan(t, planButton(button, "approve", tok)); !strings.Contains(out, "確認できませんでした") || len(sent()) != 1 {
+				t.Fatalf("outcome %q, keys %q", out, sent())
+			}
+			sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if out := clickPlan(t, planButton(button, "approve", tok)); out != planChatSent {
+				t.Errorf("a second click: %q", out)
+			}
+			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 409 || len(sent()) != 0 {
+				t.Errorf("the Console typed over a key that may have gone out: %d, %q", rec.Code, sent())
+			}
+		})
+	}
+}
 
+// A /plan-respond whose tmux call failed may have typed its key as well.
+func TestPlanButtonAfterAFailedPlanRespond(t *testing.T) {
 	_, button, tok := overwrittenPlan(t, "permission")
-	tmuxScreen{screen: livePlanDialog(t), send: "exit 1"}.install(t)
-	if out := clickPlan(t, planButton(button, "approve", tok)); out != planNothingSent {
-		t.Fatalf("refused key: %q", out)
+	tmuxScreen{screen: livePlanDialog(t), send: "kill -9 $$"}.install(t)
+	if code, body := postPlanRespond(t, "planner", `{"decision":"approve"}`, nil); code != 500 {
+		t.Fatalf("/plan-respond: %d %s", code, body)
 	}
 	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
-	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 {
-		t.Fatalf("after a refused key: %q, keys %q", out, sent())
+	if out := clickPlan(t, planButton(button, "reject", tok)); out != planNothingSent || len(sent()) != 0 {
+		t.Fatalf("%q, keys %q", out, sent())
+	}
+}
+
+// A restarted Agent has only the files, and still types no second key.
+func TestPlanKeysSurviveAnAgentRestart(t *testing.T) {
+	restart := func() {
+		planKeysMu.Lock()
+		defer planKeysMu.Unlock()
+		clear(planKeys)
+	}
+	_, button, tok := overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] {
+		t.Fatalf("outcome %q", out)
+	}
+	restart()
+	if out := clickPlan(t, planButton(button, "reject", tok)); out != planChatSent {
+		t.Errorf("a second click: %q", out)
+	}
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 409 {
+		t.Errorf("the Console: %d %s", rec.Code, rec.Body)
+	}
+	if code, _ := postPlanRespond(t, "planner", `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 1 {
+		t.Errorf("/plan-respond: %d, keys %q", code, sent())
 	}
 
 	_, button, tok = overwrittenPlan(t, "permission")
-	tmuxScreen{screen: livePlanDialog(t), send: "exec sleep 20"}.install(t)
-	if out := clickPlan(t, planButton(button, "approve", tok)); !strings.Contains(out, "確認できませんでした") {
-		t.Fatalf("hung key: %q", out)
-	}
 	sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
-	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 409 || len(sent()) != 0 {
-		t.Fatalf("the Console typed over a key that may have gone out: %d, %q", rec.Code, sent())
+	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 {
+		t.Fatalf("the Console: %d %s", rec.Code, rec.Body)
 	}
+	restart()
+	if out := clickPlan(t, planButton(button, "reject", tok)); out != planNothingSent || len(sent()) != 1 {
+		t.Errorf("after a Console key: %q, keys %q", out, sent())
+	}
+}
+
+// A key that cannot be recorded first is not typed.
+func TestPlanButtonWhenTheKeyCannotBeRecorded(t *testing.T) {
+	_, button, tok := overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	staging := filepath.Join(paths.AgentStateDir(), "pending-plan", fstore.StagingSubdir)
+	if err := os.Remove(staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staging, nil, 0o600); err != nil { // fails every write, for root too
+		t.Fatal(err)
+	}
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planNothingSent || len(sent()) != 0 {
+		t.Fatalf("%q, keys %q", out, sent())
+	}
+}
+
+// When the next plan could not be stored, the old plan's id is still the pending one, but the dialog
+// on screen shows another plan.
+func TestPlanButtonWithAnotherPlanOnScreen(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	tok := raisePlan(t, sid, "# Old\\n\\n- Delete the file.", "toolu_0")
+	overwritePlanState(t, sid, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	for _, choice := range []string{"approve", "reject"} {
+		if out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok); out != planNothingSent || len(sent()) != 0 {
+			t.Fatalf("%s: %q, keys %q", choice, out, sent())
+		}
+	}
+}
+
+// Nothing from the Console is typed between a click's look at the dialog and its key, and a click
+// waits for a key of the Console that is on its way and then types nothing.
+func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
+	console := map[string]func(t *testing.T) int{
+		"Escape": func(t *testing.T) int { return postTurn(t, "planner", `{"op":"interrupt"}`).Code },
+		"Down":   func(t *testing.T) int { return postInput(t, "planner", `{"keys":["Down"]}`).Code },
+	}
+	waitKeys := func(sent func() []string, n int) {
+		t.Helper()
+		for i := 0; len(sent()) < n; i++ {
+			if i > 400 {
+				t.Fatalf("keys %q, want %d", sent(), n)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	for key, press := range console {
+		t.Run("click first, "+key, func(t *testing.T) {
+			_, button, tok := overwrittenPlan(t, "permission")
+			// The chat's key is held back just before it is typed.
+			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != Enter ] || { touch held; while [ -e held ] && [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
+			bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
+			out, code := make(chan string, 1), make(chan int, 1)
+			go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+			for i := 0; ; i++ {
+				if _, err := os.Stat(filepath.Join(bin, "held")); err == nil {
+					break
+				} else if i > 400 {
+					t.Fatal("the click never reached its key")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			go func() { code <- press(t) }()
+			time.Sleep(200 * time.Millisecond)
+			if got := sent(); len(got) != 0 {
+				t.Fatalf("typed before the click's key: %q", got)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if o, c := <-out, <-code; o != planSent["approve"] || c != 200 {
+				t.Errorf("click %q, Console %d", o, c)
+			}
+			if got := sent(); len(got) != 2 || got[0] != "%3 Enter" || got[1] != "%3 "+key {
+				t.Errorf("keys %q", got)
+			}
+		})
+		t.Run(key+" first", func(t *testing.T) {
+			_, button, tok := overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != ` + key + ` ] || sleep 0.3`}.install(t)
+			code := make(chan int, 1)
+			go func() { code <- press(t) }()
+			time.Sleep(100 * time.Millisecond)
+			out := clickPlan(t, planButton(button, "approve", tok))
+			if c := <-code; c != 200 || out != planNothingSent {
+				t.Errorf("Console %d, click %q", c, out)
+			}
+			waitKeys(sent, 1)
+			if got := sent(); len(got) != 1 || got[0] != "%3 "+key {
+				t.Errorf("keys %q", got)
+			}
+		})
+	}
+}
+
+// clickPlanAsync is clickPlan for a goroutine of a test.
+func clickPlanAsync(id string) string {
+	pi, _ := bridge.ParseCustomID(id)
+	out, _ := answerInteraction(pi)
+	return out
 }
 
 // All the tmux calls of a click share one deadline, because it holds the session's plan lock.
@@ -266,37 +427,46 @@ func TestPlanButtonSharesOneDeadline(t *testing.T) {
 	}
 }
 
-// Of a chat click and a Console key at the same moment exactly one goes out.
-func TestPlanKeyClaimsExclude(t *testing.T) {
-	_, sid := planFileEnv(t, "# Plan")
-	status.Persist(sid, "permission")
-	id := status.PendingPlanID(sid)
-	for i := 0; i < 200; i++ {
-		planKeysMu.Lock()
-		delete(planKeys, "planner")
-		planKeysMu.Unlock()
-		var wg sync.WaitGroup
-		var chat, console bool
-		wg.Add(2)
-		go func() { defer wg.Done(); chat, _ = claimChatPlanKey("planner", id) }()
-		go func() { defer wg.Done(); console = noteConsolePlanKey("planner") }()
-		wg.Wait()
-		if chat == console {
-			t.Fatalf("round %d: chat %v, console %v, want exactly one", i, chat, console)
-		}
+// After a chat key, the Console's keys are refused only while the dialog is on the screen they go to.
+// A plan left over from a rejection stays pending while the session goes on, with the state of
+// whatever came next, and then they are for something else.
+func TestConsoleKeysPastALeftoverPlan(t *testing.T) {
+	dialog, composer := livePlanDialog(t), "────────\n❯ \n────────\n"
+	for name, c := range map[string]struct {
+		after   tmuxScreen
+		state   string
+		refused bool
+	}{
+		"dialog closed, permission": {tmuxScreen{screen: composer}, "permission", false},
+		"dialog closed, working":    {tmuxScreen{screen: composer}, "working", false},
+		"split, another pane":       {tmuxScreen{screen: dialog, split: true, capture: `[ "$4" = %3 ] && cat screen || echo '$ '`}, "permission", false},
+		"idle":                      {tmuxScreen{screen: dialog}, "idle", false},
+		"dialog still up":           {tmuxScreen{screen: dialog}, "permission", true},
+		"screen unreadable":         {tmuxScreen{screen: dialog, capture: "exit 1"}, "permission", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sid, button, tok := overwrittenPlan(t, "permission")
+			tmuxScreen{screen: dialog}.install(t)
+			if out := clickPlan(t, planButton(button, "reject", tok)); out != planSent["reject"] {
+				t.Fatalf("outcome %q", out)
+			}
+			for _, body := range []string{`{"keys":["Enter"]}`, `{"seq":[{"t":"1"}]}`} {
+				status.Persist(sid, c.state) // an Enter before this one marked the session working
+				sent := c.after.install(t)
+				rec := postInput(t, "planner", body)
+				if refused := rec.Code == 409; refused != c.refused || refused != (len(sent()) == 0) {
+					t.Errorf("%s: %d %s, keys %q", body, rec.Code, rec.Body, sent())
+				}
+			}
+		})
 	}
 }
 
-// A plan left over from a rejection in the terminal is not what the Console's keys go to once the
-// session is idle or asks a question, so they neither count against it nor are refused for it.
-func TestConsoleKeysPastALeftoverPlan(t *testing.T) {
-	sid, button, tok := overwrittenPlan(t, "permission")
-	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
-	if out := clickPlan(t, planButton(button, "reject", tok)); out != planSent["reject"] {
-		t.Fatalf("outcome %q", out)
-	}
-	status.Persist(sid, "idle")
-	if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 2 {
-		t.Fatalf("%d %s, keys %q", rec.Code, rec.Body, sent())
+// The key goes to the pane the session was launched in, whichever pane is active.
+func TestPlanButtonInASplitWindow(t *testing.T) {
+	_, button, tok := overwrittenPlan(t, "permission")
+	sent := tmuxScreen{screen: livePlanDialog(t), split: true}.install(t)
+	if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 || sent()[0] != "%3 Enter" {
+		t.Fatalf("%q, keys %q", out, sent())
 	}
 }

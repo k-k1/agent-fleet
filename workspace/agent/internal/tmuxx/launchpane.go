@@ -2,6 +2,7 @@ package tmuxx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -32,14 +33,19 @@ func LaunchPanePID(name string) (int, bool) {
 	return LaunchPaneIn(string(out), name)
 }
 
-// LaunchPaneID is LaunchPanePID for a caller that types into that pane: it returns the pane's id,
-// under the caller's deadline. A pane in a tmux mode (copy mode) is no answer, because tmux itself
-// would take the keys.
-func LaunchPaneID(ctx context.Context, name string) (pane string, ok bool) {
+// LaunchPane is the pane a session was launched in, for a caller that types into it.
+type LaunchPane struct {
+	ID  string
+	pid int
+}
+
+// FindLaunchPane is LaunchPanePID for such a caller, under its deadline. A pane in a tmux mode (copy
+// mode) is no answer, because tmux itself would take the keys.
+func FindLaunchPane(ctx context.Context, name string) (p LaunchPane, ok bool) {
 	out, err := commandContext(ctx, "list-panes", "-s", "-t", session.ExactTarget(session.TmuxName(name)),
 		"-F", "#{pane_id} #{pane_in_mode} #{pane_pid} #{pane_dead} #{pane_start_command}").Output()
 	if err != nil {
-		return "", false
+		return LaunchPane{}, false
 	}
 	var rest strings.Builder
 	ids := map[string]string{} // pid -> id, "" in a mode
@@ -54,8 +60,34 @@ func LaunchPaneID(ctx context.Context, name string) (pane string, ok bool) {
 		}
 	}
 	pid, ok := LaunchPaneIn(rest.String(), name)
-	pane = ids[strconv.Itoa(pid)]
-	return pane, ok && pane != ""
+	p = LaunchPane{ID: ids[strconv.Itoa(pid)], pid: pid}
+	return p, ok && p.ID != ""
+}
+
+// KeyResult is what is known of a key after SendKey.
+type KeyResult int
+
+const (
+	KeyUnknown KeyResult = iota // the tmux client died or hung: the server may have the key
+	KeySent
+	KeyNotSent // proven
+)
+
+// SendKey types one named key into the pane if it still runs the process it ran when it was found
+// and is in no tmux mode. The server checks and types in one request, so a pane id handed out again,
+// or a pane respawned since, never gets the key.
+func (p LaunchPane) SendKey(ctx context.Context, key string) KeyResult {
+	c := commandContext(ctx, "if-shell", "-F", "-t", p.ID,
+		"#{&&:#{==:#{pane_pid},"+strconv.Itoa(p.pid)+"},#{==:#{pane_in_mode},0}}",
+		"send-keys -t "+p.ID+" "+key+" ; display-message -p sent", "display-message -p refused")
+	out, err := combined(c, ctx, c.Args[1:])
+	switch answer := strings.TrimSpace(string(out)); {
+	case errors.Is(err, ErrNotStarted), err == nil && answer == "refused":
+		return KeyNotSent
+	case err == nil && answer == "sent":
+		return KeySent
+	}
+	return KeyUnknown
 }
 
 // LaunchPaneIn picks the launch pane's pid out of list-panes output ("<pid> <dead> <command>"

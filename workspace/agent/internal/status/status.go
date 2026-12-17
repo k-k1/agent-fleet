@@ -117,9 +117,11 @@ var (
 	exitFiles        = fstore.JSON[ExitInfo](paths.AgentStateDir, "session-exit", ".json")
 	pendingQuestions = fstore.Raw(paths.AgentStateDir, "pending-question", ".json")
 	pendingPlans     = fstore.Strings(paths.AgentStateDir, "pending-plan", ".md")
-	planFiles        = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
-	pendingPerms     = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
-	lastTools        = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
+	// Beside the plan it is about: where the one cannot be written, neither can the other.
+	planKeyFiles = fstore.JSON[PlanKeys](paths.AgentStateDir, "pending-plan", ".keys")
+	planFiles    = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
+	pendingPerms = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
+	lastTools    = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
 	// publishedTools is the last-tool record a permission prompt last published (PublishPermissionPrompt).
 	publishedTools = fstore.Strings(paths.AgentStateDir, "pending-perm", ".published")
 	// callLogs is the calls log (NoteCallStart).
@@ -556,6 +558,7 @@ func Remove(sid string) {
 	turnMarks.Remove(sid)
 	RemovePendingQuestion(sid)
 	RemovePendingPlan(sid)
+	planKeyFiles.Remove(sid)
 	RemovePendingPermission(sid)
 	lastTools.Remove(sid)
 	publishedTools.Remove(sid)
@@ -927,7 +930,7 @@ func WritePendingPlan(sid, plan string) { WritePendingPlanCall(sid, plan, "") }
 func ReadPendingPlan(sid string) (string, bool) {
 	v, ok := pendingPlans.Read(sid)
 	plan, _ := splitPlan(v)
-	return plan, ok && v != "" // emptied by WritePendingPlanCall
+	return plan, ok
 }
 func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 
@@ -943,30 +946,7 @@ func WritePendingPlanCall(sid, plan, toolUseID string) {
 		id = "rev:" + newRev()
 	}
 	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
-		dropPendingPlanFile(pendingPlans.Path(sid))
-	}
-}
-
-// removeFile is a seam for tests.
-var removeFile = os.Remove
-
-// dropPendingPlanFile removes the record at path. In a directory that takes no changes it cannot be
-// removed, so it is emptied in place, through a file opened before the attempt: a record another
-// hook renames over path once the removal was tried is another file and stays.
-func dropPendingPlanFile(path string) {
-	old, openErr := os.OpenFile(path, os.O_WRONLY, 0)
-	if openErr == nil {
-		defer old.Close()
-	}
-	err := removeFile(path)
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	if openErr == nil {
-		openErr = old.Truncate(0)
-	}
-	if openErr != nil {
-		log.Printf("pending plan: %s still holds an earlier plan: %v; %v", path, err, openErr)
+		RemovePendingPlan(sid)
 	}
 }
 
@@ -987,7 +967,7 @@ func splitPlan(v string) (plan, id string) {
 // one call keeps it.
 func PendingPlanID(sid string) string {
 	v, ok := pendingPlans.Read(sid)
-	if !ok || v == "" {
+	if !ok {
 		return ""
 	}
 	if _, id := splitPlan(v); id != "" {
@@ -998,6 +978,22 @@ func PendingPlanID(sid string) string {
 		return ""
 	}
 	return "at:" + strconv.FormatInt(at.UnixNano(), 36)
+}
+
+// PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, and the
+// one by the Console (sessionx's planKeys).
+type PlanKeys struct {
+	Chat    string `json:"chat,omitempty"`
+	Console string `json:"console,omitempty"`
+}
+
+func WritePlanKeys(sid string, k PlanKeys) error { return planKeyFiles.Write(sid, k) }
+
+// LoadPlanKeys returns the zero value for a session without a record, and an error for a record that
+// cannot be read.
+func LoadPlanKeys(sid string) (PlanKeys, error) {
+	k, _, err := planKeyFiles.Load(sid)
+	return k, err
 }
 
 // PendingPayloadPresent reports whether a pending question, plan or permission file may exist for

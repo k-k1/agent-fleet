@@ -3,6 +3,7 @@ package claude
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -21,14 +22,20 @@ const (
 	planMenuLines  = 24
 )
 
-// PlanDialog reports whether the plan approval dialog is at the bottom of a claude pane, and
-// whether an Enter would approve: the cursor can have been moved to a row that does not. It
-// decides whether a key may be typed, so when in doubt it answers false.
+// PlanScreen is what a claude pane shows of the plan approval dialog. The zero value is no dialog.
+type PlanScreen struct {
+	Up       bool
+	Approves bool // Enter takes a "Yes" row: the cursor can have been moved to one that does not
+	tail     string
+}
+
+// ReadPlanDialog looks for the plan approval dialog at the bottom of a claude pane. It decides
+// whether a key may be typed, so when in doubt it answers that there is none.
 //
 // Like ParsePermissionMenu it is anchored on the bottom, which keeps a dialog quoted in the
 // conversation above from being read as the live one. The number of rows and the labels after
 // the first differ by CLI version and are not checked.
-func PlanDialog(pane string) (up, enterApproves bool) {
+func ReadPlanDialog(pane string) PlanScreen {
 	var lines []string
 	for _, ln := range strings.Split(strings.ReplaceAll(pane, "\r", ""), "\n") {
 		if strings.TrimSpace(ln) != "" {
@@ -41,20 +48,69 @@ func PlanDialog(pane string) (up, enterApproves bool) {
 	foot := len(lines) - 1
 	for ; foot >= 0 && !planFooterRe.MatchString(lines[foot]); foot-- {
 		if len(lines)-1-foot >= planFooterWrap || strings.ContainsAny(lines[foot], "❯─") {
-			return false, false
+			return PlanScreen{}
 		}
 	}
+	var d PlanScreen
 	cursor := false
 	for i := foot - 1; i > 0 && i >= foot-planMenuLines; i-- {
 		if m := planCursorRow.FindStringSubmatch(lines[i]); m != nil && !cursor {
-			cursor, enterApproves = true, m[1] != ""
+			cursor, d.Approves = true, m[1] != ""
 		}
 		if planFirstRow.MatchString(lines[i]) {
 			// The question wraps in a narrow pane.
 			above := strings.Join(strings.Fields(strings.Join(lines[max(0, i-4):i], " ")), " ")
-			up = cursor && strings.HasSuffix(above, planQuestion)
-			return up, up && enterApproves
+			if !cursor || !strings.HasSuffix(above, planQuestion) {
+				return PlanScreen{}
+			}
+			d.Up, d.tail = true, planTail(lines[:i])
+			return d
 		}
 	}
-	return false, false
+	return PlanScreen{}
+}
+
+// planTailLines is how many lines of the plan above the question are compared. Enough to tell plans
+// apart, few enough that a table or another block drawn unlike its source rarely falls into them.
+const planTailLines = 3
+
+// planTail is the last lines of the plan the dialog shows: those above the rule over the question.
+func planTail(lines []string) string {
+	rule := func(ln string) bool { return strings.Trim(ln, " ─╌▔") == "" }
+	i := len(lines) - 1
+	for ; i >= 0 && !rule(lines[i]); i-- {
+	}
+	for ; i >= 0 && rule(lines[i]); i-- {
+	}
+	end := i + 1
+	for ; i >= 0 && !rule(lines[i]) && end-i <= planTailLines; i-- {
+	}
+	return letters(strings.Join(lines[i+1:end], "\n"))
+}
+
+var (
+	planFenceRe = regexp.MustCompile("(?m)^\\s*(```|~~~).*$")
+	planLinkRe  = regexp.MustCompile(`\]\([^)\s]*\)`)
+)
+
+// letters drops everything the terminal may draw differently from the Markdown source: spacing and
+// wrapping, list markers, emphasis, borders.
+func letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// Shows reports whether the dialog is the one for plan (its Markdown): the end of the plan on screen
+// is part of it. An older version scrolls a long plan, so the end on screen is not always the end of
+// the plan. A block drawn unlike its source reads as another plan.
+func (d PlanScreen) Shows(plan string) bool {
+	if !d.Up || d.tail == "" {
+		return false
+	}
+	plan = planFenceRe.ReplaceAllString(plan, "")
+	return strings.Contains(letters(plan), d.tail) || strings.Contains(letters(planLinkRe.ReplaceAllString(plan, "]")), d.tail)
 }

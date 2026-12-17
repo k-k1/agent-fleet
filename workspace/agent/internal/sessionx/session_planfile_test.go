@@ -22,7 +22,7 @@ func planFileEnv(t *testing.T, plan string) (session.Meta, string) {
 	planDecided.Delete(m.Name) // process-wide; the tests share the name
 	planClicked.Delete(m.Name)
 	planKeysMu.Lock()
-	delete(planKeys, m.Name)
+	clear(planKeys)
 	planKeysMu.Unlock()
 	sid := session.UUID(m.Dir, m.Name)
 	if plan != "" {
