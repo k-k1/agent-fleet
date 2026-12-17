@@ -64,7 +64,7 @@ func walkGitConfig(fp *fingerprint, path string, optional bool, depth int, remai
 	info, err := os.Stat(path)
 	if err != nil {
 		if optional && errors.Is(err, fs.ErrNotExist) {
-			fp.record(path, fileSig{})
+			fp.record(path, fileSig{include: depth > 0})
 			return "", false, true
 		}
 		return "", false, false
