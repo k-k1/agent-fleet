@@ -486,8 +486,8 @@ those variables in for one `exec`:
   For jira-cli only the read-only commands (`readonly_cmd`) get it, from the stderr the wrapper
   captures for their re-runs (the last attempt), when stdout and stderr are not a terminal. Other
   jira-cli runs get none, including a create whose stderr the description path holds and replays. Only jira-cli
-  1.7.0's `ExitIfError` form counts (the output starts with Jira's error body and ends with
-  "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
+  1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the
+  status line, and at the end "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
   in an error of jira-cli's own. The Agent's `jira-comment`, `jira-attachment` and
   `jira-description` add the line themselves.
 

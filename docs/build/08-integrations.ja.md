@@ -439,8 +439,8 @@ Jira は git でなく作業項目インボックス
   5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli では
   読み取り専用のコマンド（`readonly_cmd`）だけで、標準出力と標準エラーが端末でないときに、ラッパーが
   再実行のために捕まえる stderr（最後の試行）を見る。ほかの jira-cli の実行には、説明文の経路が stderr を
-  溜めて再生する create も含めて付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（出力が Jira の
-  エラー本文で始まり、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の
+  溜めて再生する create も含めて付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（空行の後に Jira の
+  エラー本文か、本文が無ければステータス行が来て、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の
   メッセージや jira-cli 自身のエラーに含まれるステータスは数えない。Agent の `jira-comment`・
   `jira-attachment`・`jira-description` は自分でこの行を足す。
 
