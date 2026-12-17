@@ -78,6 +78,7 @@ import {
   canComment,
   canReadLive,
   checksText,
+  keepSeenFailure,
   detailStateLabel,
   checksTone,
   fullLocal,
@@ -276,7 +277,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             setErr(other);
             return;
           }
-          if (detail) setDetail(detail);
+          if (detail) setDetail((prev) => keepSeenFailure(prev, detail));
           if (detail) syncRail(detail);
         };
         void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(

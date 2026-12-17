@@ -317,6 +317,8 @@ export interface WorkItemDetail {
   comments: number;
   reviews: WorkItemReview[];
   checks: WorkItemChecks;
+  /** Set to false when the Agent says it could not read every source of `checks`. */
+  checksRead?: false;
   /** The head commit this read was drawn from — what a merge sends back so that a pull request
    * that moved since is refused. "" outside a GitHub pull request or from an older Agent. */
   headSha: string;
@@ -379,6 +381,7 @@ export function readWorkItemDetail(res: unknown): { detail: WorkItemDetail | nul
             .filter((r) => r.name)
         : [],
       checks: readChecks(d.checks),
+      ...(d.checksRead === false ? { checksRead: false as const } : {}),
       headSha: str(d.headSha),
       mergeableState: str(d.mergeableState),
       mergeBlockers: d.provider === "bitbucket" ? readBitbucketMergeBlockers(d.mergeBlockers) : [],
@@ -531,6 +534,15 @@ export function checksPending(d: WorkItemDetail | null): boolean {
   if (d.merged || d.state === "done") return false;
   // The count, not the state: the state is "failure" from the first red check while others still run.
   return d.checks.pending > 0;
+}
+
+/** What an automatic re-read puts on the panel: a partial answer must not take a red off the CI
+ * line of the same head. The Agent counts a read with any failure as read, so a `checksRead`
+ * false answer carries none: the source that reported it may simply not have answered. */
+export function keepSeenFailure(prev: WorkItemDetail | null, next: WorkItemDetail): WorkItemDetail {
+  if (!prev || next.checksRead !== false || prev.checks.failed === 0) return next;
+  if (!next.headSha || next.headSha !== prev.headSha || next.merged || next.state === "done") return next;
+  return { ...next, checks: prev.checks };
 }
 
 /** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.

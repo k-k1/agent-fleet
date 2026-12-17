@@ -527,3 +527,36 @@ describe("WorkItemDetailModal for a forge item", () => {
     expect(document.querySelector<HTMLAnchorElement>(".ui-modal-foot a.wi-dopen")?.href).toBe("https://gitea.example/o/r/pulls/6");
   });
 });
+
+// #6460: workflows held for approval keep the panel re-reading a pull request that is already red,
+// and one of those re-reads may miss the source that reported the failure.
+describe("WorkItemDetailModal CI row over a partial re-read", () => {
+  it("keeps the red until a whole answer says otherwise", async () => {
+    const pr: WorkItem = { ...item, id: "pr-held", provider: "github", kind: "pr", key: "acme/web#3", url: "https://github.com/acme/web/pull/3" };
+    const answer = (checks: Record<string, unknown>, checksRead: boolean) => ({
+      provider: "github", key: pr.key, kind: "pr", title: "Login", state: "open", url: pr.url, headSha: "a",
+      mergeable: "clean", mergeableState: "blocked", checks, checksRead,
+    });
+    const red = { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 };
+    const wait = { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 };
+    const row = () => [...document.querySelectorAll(".wi-dfacts dd")].map((d) => d.textContent ?? "");
+    const redText = t("wi.detail_checks_failed_approval", { failed: 1, total: 2, awaiting: 1 });
+    vi.useFakeTimers();
+    try {
+      workItemDetail.mockReset();
+      workItemDetail.mockResolvedValueOnce(answer(red, true));
+      workItemDetail.mockResolvedValueOnce(answer(wait, false));
+      workItemDetail.mockResolvedValue(answer(wait, true));
+      await render([], undefined, pr);
+      expect(row()).toContain(redText);
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+      expect(row()).toContain(redText);
+      await act(async () => vi.advanceTimersByTimeAsync(20_000));
+      expect(workItemDetail).toHaveBeenCalledTimes(3);
+      expect(row()).toContain(t("wi.detail_checks_approval", { awaiting: 1, total: 1 }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

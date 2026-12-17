@@ -6,6 +6,7 @@ import { t } from "../../lib/i18n/index.ts";
 import {
   branchForItem,
   checksText,
+  keepSeenFailure,
   canComment,
   querySaveOutcome,
   reportSessions,
@@ -127,6 +128,26 @@ describe("checksText", () => {
     expect(read(3).awaitingApproval).toBe(3);
     expect(read(0)).not.toHaveProperty("awaitingApproval");
     expect(read("3")).not.toHaveProperty("awaitingApproval");
+  });
+});
+
+// #6460: a re-read with one source missing must not turn a red line into a wait.
+describe("keepSeenFailure", () => {
+  const detail = (over: Record<string, unknown>) =>
+    readWorkItemDetail({ key: "acme/web#3", provider: "github", kind: "pr", state: "open", headSha: "a", ...over }).detail!;
+  const red = detail({ checks: { state: "failure", total: 2, failed: 1, pending: 1, awaitingApproval: 1 } });
+  const wait = { state: "pending", total: 1, failed: 0, pending: 1, awaitingApproval: 1 };
+
+  it("keeps the red of the same head over a partial answer, and takes the rest of it", () => {
+    const got = keepSeenFailure(red, detail({ checks: wait, checksRead: false, title: "renamed" }));
+    expect(got.checks).toEqual(red.checks);
+    expect(got.title).toBe("renamed");
+  });
+
+  it("takes a whole answer, a new head, a finished pull request and an older Agent's as they are", () => {
+    for (const over of [{ checksRead: true }, {}, { checksRead: false, headSha: "b" }, { checksRead: false, state: "done" }, { checksRead: false, merged: true }]) {
+      expect(keepSeenFailure(red, detail({ checks: wait, ...over })).checks, JSON.stringify(over)).toEqual(wait);
+    }
   });
 });
 

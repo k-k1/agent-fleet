@@ -151,7 +151,10 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 		routes map[string]string
 		want   bool
 	}{
-		"every source read in full":                     {with(nil), true},
+		"every source read in full": {with(nil), true},
+		"workflows awaiting approval": {with(map[string]string{
+			runs: `{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"action_required","check_suite_id":9}]}`,
+		}), true},
 		"no CI at all, as empty arrays":                 {with(map[string]string{checkRuns: `{"total_count":0,"check_runs":[]}`}), true},
 		"workflow runs not read (Actions-only failure)": {ciRoutes(map[string]string{status: whole[status]}), false},
 		"statuses not read":                             {ciRoutes(map[string]string{runs: whole[runs]}), false},
