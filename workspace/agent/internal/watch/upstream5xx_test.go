@@ -272,9 +272,9 @@ func TestJiraHintsStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
 	}
 }
 
-// The bkt and jira wrappers are shell scripts and carry their own copies of the hint.
+// The bkt, jira and confluence wrappers are shell scripts and carry their own copies of the hint.
 func TestShellWrappersCarryStatusHint(t *testing.T) {
-	for file, service := range map[string]string{"bkt-auth-wrapper.sh": "bitbucket", "jira-auth-wrapper.sh": "jira"} {
+	for file, service := range map[string]string{"bkt-auth-wrapper.sh": "bitbucket", "jira-auth-wrapper.sh": "jira", "confluence-auth-wrapper.sh": "confluence"} {
 		b, err := os.ReadFile("../../../" + file)
 		if err != nil {
 			t.Fatal(err)

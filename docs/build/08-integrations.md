@@ -603,6 +603,18 @@ them in for one `exec`:
   never a file, never printed (`workspace/confluence-auth-wrapper-test.sh`, run by CI, checks
   each of these against stubs). `CONFLUENCE_CLI_ANALYTICS=false` stops the CLI writing a usage
   counter into its config directory.
+- **5xx hint**: when Confluence Cloud answered a call with a 5xx, one line after the error names
+  the `status` watch (ADR 0133). Cloud means the connection's site under `atlassian.net` (the rule
+  of `watch.JiraCloudHost`) and an API host that is that site or `api.atlassian.com`. Only the runs
+  whose stderr the wrapper already holds get it: a read-only command (`readonly_cmd`, the last
+  attempt) when stdout and stderr are not a terminal, and a page write (`create`, `create-child`,
+  `update`, `move`), with or without a terminal. Only confluence-cli 2.31's own error handler counts:
+  stderr that starts with `Error: Request failed with status code 5xx` (axios's message), alone or
+  followed by `API response:`, or with `--json` the object whose first members are that message,
+  `API_ERROR` and the same status. A status in Confluence's response body, an error wrapped in a
+  command's own message, or a line before it gives no hint, and neither does `confluence api`
+  (it prints the bare body). axios follows a redirect to another host without naming it;
+  Confluence Cloud's REST API answers in place, so the status is taken as the site's.
 - **Pin**: `CONFLUENCE_CLI_VERSION` in the Dockerfile. The package ships an
   `npm-shrinkwrap.json`, so its dependency tree is pinned with it. The Dockerfile checks that
   `--version` prints the pin.

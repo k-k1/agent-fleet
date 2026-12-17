@@ -551,6 +551,148 @@ env -i PATH="$T/slowbin:$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_
 grep -q "may or may not have been written" "$T/out" || fail "slow tee: no may-or-may-not line: $(cat "$T/out")"
 grep -q "No such file" "$T/out" && fail "slow tee: the copy was removed under tee"
 
+# 30. A 5xx that Confluence Cloud answered gets one line naming the status watch, after the CLI's own
+# error, on the runs whose stderr the wrapper holds: a read-only command off a terminal (last attempt
+# only) and a page write. stdout and the exit status are the CLI's.
+HINT='agent-fleet: Confluence answered 503 (if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it)'
+hints() { grep -c '^agent-fleet: Confluence answered' "$1" 2>/dev/null; }
+api_answer() { # api_answer <site> <domain>: an API-token connection
+  printf 'site=%s\ndomain=%s\napipath=/wiki/rest/api\nauth=basic\nlogin=me@example.com\ntoken=fake-api-tok\n' "$1" "$2" >"$T/agent.out"
+}
+e503="$(printf 'Error: Request failed with status code 503\nAPI response: {"message": "Service Unavailable"}')"
+j503="$(printf '{\n  "error": "Request failed with status code 503",\n  "code": "API_ERROR",\n  "status": 503,\n  "details": "upstream"\n}')"
+for cmdline in "search q" "read 1" "children 1" "attachments 1" "create T SP -c x" "update 1 -c x" "move 1 2"; do
+  reset; oauth_answer
+  # shellcheck disable=SC2086
+  run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- $cmdline
+  [ "$rc" = 1 ] || fail "5xx hint [$cmdline]: exit status $rc, want 1"
+  [ "$(tail -n 1 "$T/err")" = "$HINT" ] || fail "5xx hint [$cmdline]: last stderr line '$(tail -n 1 "$T/err")'"
+  [ "$(hints "$T/err")" = 1 ] || fail "5xx hint [$cmdline]: $(hints "$T/err") hint lines"
+  [ "$(head -n 2 "$T/err")" = "$e503" ] || fail "5xx hint [$cmdline]: the CLI's error was not relayed first"
+  [ "$(cat "$T/out")" = PARTIAL ] || fail "5xx hint [$cmdline]: stdout '$(cat "$T/out")'"
+  grep -q "may or may not" "$T/err" && fail "5xx hint [$cmdline]: unknown-outcome line on an answered error"
+done
+# Every 5xx, alone or with a body, coloured, and the --json object.
+for msg in "Error: Request failed with status code 500" "Error: Request failed with status code 502" \
+  "$(printf 'Error: Request failed with status code 504\nAPI response: <html>\n<p>Gateway timeout</p>')" \
+  "$(printf '%s[31mError:%s[39m Request failed with status code 503' "$esc" "$esc")" "$j503"; do
+  reset; oauth_answer
+  run STUB_CF_FAILS=9 "STUB_CF_ERR=$msg" -- search q
+  [ "$(hints "$T/err")" = 1 ] || fail "5xx form [$msg]: $(hints "$T/err") hint lines"
+done
+# The status is the one Confluence sent.
+reset; oauth_answer
+run STUB_CF_FAILS=9 "STUB_CF_ERR=Error: Request failed with status code 502" -- search q
+grep -q '^agent-fleet: Confluence answered 502 (' "$T/err" || fail "5xx status: $(cat "$T/err")"
+# The API-token route, against the site's own host (also with :443).
+for dom in acme.atlassian.net acme.atlassian.net:443; do
+  reset; api_answer https://acme.atlassian.net "$dom"
+  run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+  [ "$(hints "$T/err")" = 1 ] || fail "5xx api token [$dom]: $(hints "$T/err") hint lines"
+done
+reset; api_answer https://ACME.Atlassian.NET:443/ ACME.atlassian.net
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+[ "$(hints "$T/err")" = 1 ] || fail "5xx api token, upper case site: $(hints "$T/err") hint lines"
+# No hint: a 4xx, success, a transport failure, a timeout, a self-hosted or look-alike site, a
+# status in Confluence's text or wrapped in a command's own message, another line first.
+for msg in "Error: Request failed with status code 404" "Error: Request failed with status code 429" \
+  "$(printf 'Error: Request failed with status code 400\nAPI response: upstream answered 503 Service Unavailable')" \
+  "$(printf 'Error: Request failed with status code 400\nError: Request failed with status code 503')" \
+  "Error: Failed to export root page: Request failed with status code 503" \
+  "$(printf 'Error resolving children macro: x\nError: Request failed with status code 503')" \
+  "$(printf 'Warning: "--format json" is deprecated\n%s' "$j503")" \
+  "$(printf 'Error: Request failed with status code 503\nsomething else')" \
+  "Error: Request failed with status code 5030" "Error: Request failed with status code 503 " \
+  "Error: read ECONNRESET" "{\"message\": \"Request failed with status code 503\"}" \
+  "$(printf '{\n  "error": "Request failed with status code 503",\n  "code": "API_ERROR",\n  "status": 502,\n  "details": null\n}')" \
+  "$(printf '{\n  "error": "Request failed with status code 503",\n  "code": "VALIDATION",\n  "status": 503,\n  "details": null\n}')" \
+  "$(printf '{\n  "error": "Request failed with status code 503",\n  "code": "API_ERROR",\n  "status": 503\n}')" \
+  "$(printf '{\n  "error": "Request failed with status code 503",\n  "code": "API_ERROR",\n  "status": 503,\n  "error": "x"\n}')"; do
+  reset; oauth_answer
+  run STUB_CF_FAILS=9 "STUB_CF_ERR=$msg" -- search q
+  [ "$(hints "$T/err")" = 0 ] || fail "no 5xx hint [$msg]: hinted"
+done
+reset; oauth_answer
+run "STUB_CF_ERR=$e503" -- search q
+[ "$rc" = 0 ] && [ "$(hints "$T/err")" = 0 ] || fail "success: rc=$rc, $(hints "$T/err") hint lines"
+reset; oauth_answer
+run STUB_CF_EXIT=0 STUB_CF_FAILS=0 -- search q
+[ "$(hints "$T/err")" = 0 ] || fail "exit 0: hinted"
+reset; oauth_answer
+run AF_CONFLUENCE_TIMEOUT=1 STUB_CF_HANG=1 -- search q
+[ "$(hints "$T/err")" = 0 ] || fail "timeout: hinted"
+for pair in "https://wiki.example.com wiki.example.com" "https://acme.atlassian.net.example.com acme.atlassian.net.example.com" \
+  "https://atlassian.net atlassian.net" "https://acme.atlassian.net:8443 acme.atlassian.net:8443" \
+  "https://acme.atlassian.net wiki.example.com" "wiki.example.com wiki.example.com" "https://evilatlassian.net evilatlassian.net"; do
+  reset
+  # shellcheck disable=SC2086
+  api_answer $pair
+  run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+  [ "$(hints "$T/err")" = 0 ] || fail "self-hosted [$pair]: hinted"
+  grep -q '503' "$T/err" || fail "self-hosted [$pair]: the CLI's error was lost"
+done
+# Only the last attempt counts: a re-run that ends in a transport failure, or in success, is not
+# hinted, and a 5xx is not re-run.
+reset; oauth_answer
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+[ "$(attempts)" = 1 ] || fail "5xx re-run: attempts=$(attempts), want 1"
+cat >"$T/bin/confluence-seq" <<'STUB'
+#!/bin/sh
+echo x >>"$STUB_DIR/cf.count"
+n=$(wc -l <"$STUB_DIR/cf.count")
+eval "msg=\${STUB_SEQ_$n-}"
+[ -n "$msg" ] || { echo GOOD; exit 0; }
+printf '%s\n' "$msg" >&2
+exit "${STUB_SEQ_RC:-1}"
+STUB
+chmod +x "$T/bin/confluence-seq"
+reset; oauth_answer
+run AF_CONFLUENCE_REAL="$T/bin/confluence-seq" "STUB_SEQ_1=Error: read ECONNRESET" "STUB_SEQ_2=Error: read ECONNRESET" "STUB_SEQ_3=$e503" -- search q
+[ "$rc" = 1 ] && [ "$(attempts)" = 3 ] && [ "$(hints "$T/err")" = 1 ] || fail "last attempt 503: rc=$rc attempts=$(attempts) hints=$(hints "$T/err")"
+reset; oauth_answer
+run AF_CONFLUENCE_REAL="$T/bin/confluence-seq" "STUB_SEQ_1=Error: read ECONNRESET" -- search q
+[ "$rc" = 0 ] && [ "$(hints "$T/err")" = 0 ] || fail "transport then success: rc=$rc hints=$(hints "$T/err")"
+reset; oauth_answer
+run AF_CONFLUENCE_REAL="$T/bin/confluence-seq" "STUB_SEQ_1=$e503" STUB_SEQ_RC=0 -- search q
+[ "$rc" = 0 ] && [ "$(hints "$T/err")" = 0 ] || fail "5xx text with exit 0: rc=$rc hints=$(hints "$T/err")"
+# No hint where the wrapper does not hold stderr: a read-only command with a terminal, an unknown
+# word, the user's own setup, no connection.
+reset; oauth_answer
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" \
+  AF_CONFLUENCE_REAL="$T/bin/confluence-real" script -qec "bash '$WRAPPER' search q" /dev/null >"$T/out" 2>&1
+grep -q 'status code 503' "$T/out" && [ "$(hints "$T/out")" = 0 ] || fail "tty read: $(cat "$T/out")"
+reset; oauth_answer
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- delete 1
+[ "$(hints "$T/err")" = 0 ] || fail "delete (not held): hinted"
+reset; oauth_answer
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" CONFLUENCE_API_TOKEN=mine CONFLUENCE_DOMAIN=acme.atlassian.net -- search q
+[ "$(hints "$T/err")" = 0 ] || fail "own setup: hinted"
+reset
+run STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- search q
+[ "$(hints "$T/err")" = 0 ] || fail "no connection: hinted"
+# A page write with a terminal attached (stderr shown as it comes, a copy kept) gets the hint too.
+reset; oauth_answer
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" \
+  AF_CONFLUENCE_REAL="$T/bin/confluence-real" script -qec "bash '$WRAPPER' update 1 -c x" /dev/null >"$T/out" 2>&1
+[ "$(hints "$T/out")" = 1 ] || fail "tty write 503: $(cat "$T/out")"
+grep -q "may or may not" "$T/out" && fail "tty write 503: unknown-outcome line"
+# An inherited nounset does not stop the wrapper on any of these paths.
+for site in cloud self-hosted; do
+  for cmdline in "search q" "update 1 -c x" "delete 1"; do
+    reset
+    if [ "$site" = cloud ]; then oauth_answer; else api_answer https://wiki.example.com wiki.example.com; fi
+    # shellcheck disable=SC2086
+    run SHELLOPTS=nounset STUB_CF_FAILS=9 "STUB_CF_ERR=$e503" -- $cmdline
+    [ "$rc" = 1 ] && [ -f "$T/cf.seen" ] && ! grep -q 'unbound variable' "$T/err" || fail "nounset $site [$cmdline]: rc=$rc $(cat "$T/err")"
+  done
+done
+reset; oauth_answer
+run SHELLOPTS=nounset CONFLUENCE_API_TOKEN=mine -- search q
+[ "$rc" = 0 ] && ! grep -q 'unbound variable' "$T/err" || fail "nounset own setup: rc=$rc $(cat "$T/err")"
+reset
+run SHELLOPTS=nounset -- search q
+[ "$rc" = 0 ] && ! grep -q 'unbound variable' "$T/err" || fail "nounset no connection: rc=$rc $(cat "$T/err")"
+
 if [ "$fails" != 0 ]; then
   echo "confluence-auth-wrapper-test: $fails failure(s)" >&2
   exit 1

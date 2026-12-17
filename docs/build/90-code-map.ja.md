@@ -137,7 +137,7 @@ source_of_truth: "コード"
 | `workspace-notes.md` | 全コンテナが受け取る運用ポリシーの、常時読み込まれる短い部分（禁止事項と罠）|
 | `notes/` | そのトピックファイル（イメージでは `/usr/local/share/agent-fleet/notes/`）。ポリシーの索引が指す手順 |
 | `af-db.sh`・`af-aws-exec.sh`・`af-scratch.sh`・`af-arch-repair.sh` | `PATH` 上の `af-*` コマンド。最初の 2 つは `workspace-agent` を exec するだけ |
-| `gh-auth-wrapper.sh`・`bkt-auth-wrapper.sh`・`glab-auth-wrapper.sh`・`tea-auth-wrapper.sh`・`jira-auth-wrapper.sh`・`confluence-auth-wrapper.sh`・`svn-auth-wrapper.sh` | 本物より前に `gh`・`bkt`・`glab`・`tea`・`jira`・`confluence`・`svn` として置かれ、いずれも Console で保存した資格情報を使えるようにする（`gh-auth-wrapper-test.sh`・`bkt-auth-wrapper-test.sh`・`forge-cli-wrappers-test.sh`・`jira-auth-wrapper-test.sh`・`confluence-auth-wrapper-test.sh` がそれぞれのラッパーを固定する）。`gh` の API コマンドは `workspace-agent gh-run`（`internal/ghrun`）の下で動き、5xx の後に status ウォッチのヒントを足す。`bkt` と `jira` のラッパーは自分で足す |
+| `gh-auth-wrapper.sh`・`bkt-auth-wrapper.sh`・`glab-auth-wrapper.sh`・`tea-auth-wrapper.sh`・`jira-auth-wrapper.sh`・`confluence-auth-wrapper.sh`・`svn-auth-wrapper.sh` | 本物より前に `gh`・`bkt`・`glab`・`tea`・`jira`・`confluence`・`svn` として置かれ、いずれも Console で保存した資格情報を使えるようにする（`gh-auth-wrapper-test.sh`・`bkt-auth-wrapper-test.sh`・`forge-cli-wrappers-test.sh`・`jira-auth-wrapper-test.sh`・`confluence-auth-wrapper-test.sh` がそれぞれのラッパーを固定する）。`gh` の API コマンドは `workspace-agent gh-run`（`internal/ghrun`）の下で動き、5xx の後に status ウォッチのヒントを足す。`bkt`・`jira`・`confluence` のラッパーは自分で足す |
 | `entrypoint-boot-install-test.sh` | `entrypoint.sh` の lean boot-install 節をスタブ相手に実行し、rtk／agy／cursor の導入が途中で失敗したら WARN を出し、マーカーを書かず、次回起動で再導入されることを固定する |
 | `entrypoint-boot-status-test.sh` | 同じ節を実行し、Agent が返す CLI ごとのステータスファイルとその理由の分類、空き容量不足時のスキップ、インストール前に走る prune を固定する |
 | `jvm.Dockerfile` | 共有 JDK ディレクトリを作る（`deploy/local/provision-jvm.sh`）|
