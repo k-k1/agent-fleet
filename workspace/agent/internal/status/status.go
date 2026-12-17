@@ -938,28 +938,23 @@ func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 // A write that fails drops an earlier presentation's record: its plan is no longer the one on
 // screen, and a chat button posted for it would decide the new one.
 func WritePendingPlanCall(sid, plan, toolUseID string) {
-	id := planCallPrefix + toolUseID
+	id := "call:" + toolUseID
 	if toolUseID == "" {
-		id = planRevPrefix + newRev()
+		id = "rev:" + newRev()
 	}
-	if pendingPlans.Write(sid, plan+recordSep+id) != nil && PendingPlanID(sid) != id {
+	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
 		RemovePendingPlan(sid)
 	}
 }
 
-const (
-	planCallPrefix = "call:" // a tool_use id follows
-	planRevPrefix  = "rev:"  // made up by the write
-)
+// planIDMark joins the plan and its id. A record an older Agent wrote is the plan alone, which may
+// hold any bytes a hook can send, so the mark is one no plan text runs into by accident.
+const planIDMark = "\x00agent-fleet-plan-id\x00"
 
-// splitPlan undoes WritePendingPlanCall's join. A record an older Agent wrote is the plan alone,
-// which may hold a separator of its own: only what starts with a known prefix is an id.
+// splitPlan undoes WritePendingPlanCall's join; id is "" for an older Agent's record.
 func splitPlan(v string) (plan, id string) {
-	if i := strings.LastIndex(v, recordSep); i >= 0 {
-		id = v[i+len(recordSep):]
-		if strings.HasPrefix(id, planCallPrefix) || strings.HasPrefix(id, planRevPrefix) {
-			return v[:i], id
-		}
+	if i := strings.LastIndex(v, planIDMark); i >= 0 {
+		return v[:i], v[i+len(planIDMark):]
 	}
 	return v, ""
 }

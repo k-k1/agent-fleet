@@ -19,6 +19,16 @@ import (
 func raisePlan(t *testing.T, sid, plan, call string) string {
 	t.Helper()
 	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"`+call+`","tool_input":{"plan":"`+plan+`"}}`)
+	m := queuedPlan(t)
+	if m.PlanToken == "" {
+		t.Fatalf("the queued notification carries no plan token: %+v", m)
+	}
+	return m.PlanToken
+}
+
+// queuedPlan takes the one plan notification off the chat bridge's queue.
+func queuedPlan(t *testing.T) bridge.Message {
+	t.Helper()
 	files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "bridge-queue", "*.json"))
 	if len(files) != 1 {
 		t.Fatalf("%d queued notifications, want 1", len(files))
@@ -29,10 +39,10 @@ func raisePlan(t *testing.T, sid, plan, call string) string {
 	}
 	_ = os.Remove(files[0])
 	var m bridge.Message
-	if err := json.Unmarshal(b, &m); err != nil || m.Kind != "plan-approval" || m.PlanToken == "" {
-		t.Fatalf("queued notification carries no plan token: %s (%v)", b, err)
+	if err := json.Unmarshal(b, &m); err != nil || m.Kind != "plan-approval" {
+		t.Fatalf("queued notification: %s (%v)", b, err)
 	}
-	return m.PlanToken
+	return m
 }
 
 func clickPlan(t *testing.T, id string) string {
@@ -110,13 +120,18 @@ func TestPlanButtonWhenTheNextPlanCannotBeStored(t *testing.T) {
 	tok := raisePlan(t, sid, "# Plan A", "toolu_1")
 	feedStatusHook(t, "working", `{"session_id":"`+sid+`","tool_name":"Write"}`)
 	staging := filepath.Join(paths.AgentStateDir(), "pending-plan", fstore.StagingSubdir)
-	if err := os.Chmod(staging, 0o500); err != nil {
+	if err := os.Remove(staging); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(staging, 0o700) })
+	if err := os.WriteFile(staging, nil, 0o600); err != nil { // fails every write, for root too
+		t.Fatal(err)
+	}
 	feedStatusHook(t, "plan", `{"session_id":"`+sid+`","tool_name":"ExitPlanMode","tool_use_id":"toolu_2","tool_input":{"plan":"# Plan B"}}`)
 	if st, _ := status.Read(sid); st.State != "plan" {
 		t.Fatalf("state %q, want plan", st.State)
+	}
+	if m := queuedPlan(t); m.PlanToken != "" {
+		t.Errorf("the notification carries token %q for a plan that was not stored", m.PlanToken)
 	}
 	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out != "この確認はもう完了しています" || keys() != 0 {
 		t.Fatalf("%q, %d keys sent", out, keys())

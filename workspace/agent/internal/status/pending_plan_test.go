@@ -38,7 +38,7 @@ func TestPendingPlanRecord(t *testing.T) {
 	}
 
 	// A record an older Agent wrote: the plan alone, whatever it holds.
-	for _, old := range []string{"# Old", "# Old\nnote\x00\n- next step"} {
+	for _, old := range []string{"# Old", "# Old\nnote\x00\n- next step", "# Old\nnote\x00call: the service\n- next step"} {
 		_ = pendingPlans.Write(sid, old)
 		got, _ := ReadPendingPlan(sid)
 		if id := PendingPlanID(sid); got != old || id == "" {
@@ -57,11 +57,14 @@ func TestPendingPlanFailedWrite(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "sid-plan"
 	WritePendingPlanCall(sid, "# A", "toolu_1")
+	// A file in the staging directory's place fails every write, for root too.
 	staging := filepath.Join(pendingPlans.Dir(), fstore.StagingSubdir)
-	if err := os.Chmod(staging, 0o500); err != nil {
+	if err := os.Remove(staging); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(staging, 0o700) })
+	if err := os.WriteFile(staging, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	WritePendingPlanCall(sid, "# A", "toolu_1")
 	if plan, ok := ReadPendingPlan(sid); !ok || plan != "# A" {
