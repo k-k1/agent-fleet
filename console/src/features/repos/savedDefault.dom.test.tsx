@@ -6,6 +6,7 @@ import { savedModelFits, savedModelRule, useHeldBindings } from "./savedDefault.
 
 let answers: Record<string, unknown> = {};
 vi.mock("../../core/api/client.ts", () => ({
+  apiJSON: async () => ({}),
   api: async (path: string) => {
     if (answers[path] instanceof Error) throw answers[path];
     return answers[path];
