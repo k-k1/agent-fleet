@@ -44,9 +44,10 @@ export function ConfirmDialog({
   useBackClose(onCancel, !busy);
   // Trap Tab within the confirm; focus lands on the confirm button (data-autofocus
   // below) so Space/Enter fires it immediately — Esc is the escape hatch for
-  // changing your mind. Returns focus to the opener on close.
+  // changing your mind. Returns focus to the opener on close. While busy the
+  // controls are disabled and focus waits on the box itself.
   const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(ref, true);
+  useFocusTrap(ref, true, busy);
   const titleId = useId();
   const backdrop = useBackdropClose(onCancel, !busy);
 
@@ -55,9 +56,15 @@ export function ConfirmDialog({
   // z-index could paint behind the dialog it should cover.
   return createPortal(
     <div className="ui-modal-backdrop ui-confirm-backdrop" {...backdrop}>
-      <div className="confirm" ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e: MouseEvent) => e.stopPropagation()}>
+      <div className="confirm" ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onClick={(e: MouseEvent) => e.stopPropagation()}>
         <h3 className="confirm-title" id={titleId}>{title}</h3>
-        <div className="confirm-body">{children}</div>
+        <div className="confirm-body">
+          {/* A disabled fieldset, not `inert`: inert would also take the text a screen reader is
+              reading (what is about to happen, to which things) out of the accessibility tree. */}
+          <fieldset className="confirm-lock" disabled={busy}>
+            {children}
+          </fieldset>
+        </div>
         <div className="confirm-actions">
           <Button variant="ghost" onClick={onCancel} disabled={busy}>
             {tr("ui.cancel")}

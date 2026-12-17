@@ -563,7 +563,7 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       expect(lastBox().value).toBe("本文B"); // a form of its own, not the older one carried over
       await act(async () => answerA({ name: "space-A" }));
       await settle();
-      expect(document.querySelector(".ui-modal[inert]")).toBeNull();
+      expect(document.querySelector(".ui-modal-lock[inert]")).toBeNull();
       await act(async () => {
         lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
       });

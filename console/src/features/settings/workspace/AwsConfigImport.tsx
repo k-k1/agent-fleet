@@ -177,7 +177,7 @@ export function AwsConfigImport({ onClose, onImported }: { onClose: () => void; 
   };
 
   return (
-    // No lockClose: it makes the whole panel inert, Stop included. close() cancels instead
+    // No lockClose: it disables every control in the dialog, Stop included. close() cancels instead
     // while a run is in flight.
     <Modal title={tr("ssm.imp_title")} onClose={close} className="aws-import">
       <div className="ui-modal-body">

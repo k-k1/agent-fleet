@@ -1,6 +1,7 @@
 // Modal — the shared dialog shell: backdrop, centered panel, header with title +
 // close. Backdrop click / Escape close unless `lockClose` (an operation in
-// flight — the panel goes inert and the close button becomes a spinner). Pass
+// flight — the contents go inert, the panel keeps the focus and the close button
+// becomes a spinner). Pass
 // `as="form"` + onSubmit for form dialogs. Port of the old components/Modal.
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -71,9 +72,9 @@ export function Modal({
   }, []);
   // Trap Tab inside the dialog (keyboard-only users can't fall out behind it) and
   // restore focus to the opener on close. Active for the whole mount (not tied to
-  // lockClose) so a mid-operation lock doesn't yank focus out. Desktop-only initial
-  // focus (see the hook).
-  useFocusTrap(panelRef, true);
+  // lockClose): a locked dialog keeps the trap, with focus on the panel itself.
+  // Desktop-only initial focus (see the hook).
+  useFocusTrap(panelRef, true, lockClose);
   const titleId = useId();
   const backdrop = useBackdropClose(onClose, !lockClose);
 
@@ -84,13 +85,12 @@ export function Modal({
     onClick: (e: MouseEvent) => e.stopPropagation(),
     role: "dialog",
     "aria-modal": true,
-    // Programmatic-focus fallback for the trap when the dialog has no focusable child.
+    // Programmatic-focus fallback for the trap when the dialog has no focusable child,
+    // and where focus waits while the dialog is locked.
     tabIndex: -1,
   };
   if (title) panelProps["aria-labelledby"] = titleId;
   if (as === "form") panelProps.onSubmit = onSubmit;
-  // React 19 treats `inert` as a boolean prop.
-  if (lockClose) panelProps.inert = true;
   // Portal to <body>: many modals are mounted deep inside the left rail sections,
   // and on mobile the rail is an off-canvas drawer with `transform: translateX()`.
   // A transformed ancestor becomes the containing block for position:fixed, which
@@ -114,7 +114,12 @@ export function Modal({
             <IconButton icon="close" label={tr("ui.close")} onClick={onClose} />
           )}
         </header>
-        {children}
+        {/* The contents are disabled, not the panel: an inert panel cannot hold focus, and Tab
+            then walks into whatever is behind the dialog. React 19: `inert` is a boolean prop.
+            display:contents (ui.css) leaves the head / body / foot layout to the panel. */}
+        <div className="ui-modal-lock" inert={lockClose}>
+          {children}
+        </div>
       </Panel>
     </div>,
     document.body,

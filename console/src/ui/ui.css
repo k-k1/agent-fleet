@@ -222,6 +222,10 @@
   color: var(--dialog-muted);
   opacity: 1;
 }
+.ui-modal-lock,
+.confirm-lock {
+  display: contents;
+}
 .ui-modal-head {
   display: flex;
   align-items: center;
