@@ -147,3 +147,21 @@ Claude Code Desktop used `session` channels with `exec` and the `sftp` subsystem
 In the Claude Code Desktop run most connections ended after key exchange without authenticating. The logs that could explain it were deleted before they were read. A saved connection to the previous host, whose host key had changed, is a likely but unconfirmed cause; the Codex run had none.
 
 A command passed to `ssh` runs in a non-login shell, so tools under `~/.local/bin` were not on `PATH` (`codex login` needed `bash -lc`). What environment an SSH session gets inside a real Workspace is still to be decided.
+
+## Addendum (2026-12-18) — sign-in, devices and revocation
+
+Proposed design for the Control Plane relay. Nothing in this section is built.
+
+**Sign-in.** `af-ssh-helper login <AF URL>` runs the authorization code flow with PKCE and a loopback redirect against the authorization server that already serves `/mcp`. SSH becomes a third protected resource with its own scope: an MCP token cannot open SSH and an SSH token cannot call MCP. The consent page states that the device gets a shell in the member's Workspace. Token lifetimes are the existing ones (access 1 hour, refresh 30 days idle and 90 days absolute). Today the server is served only when `AF_MCP_ENABLED=true`, `AF_MCP_OAUTH=1` and the public URL is HTTPS, so SSH needs a deployment switch of its own that serves it without opening `/mcp`. The tenant opt-in is off by default.
+
+**Device.** One device is one OAuth grant plus one SSH public key. A member can have several. The record holds a name (the host name at first, editable), OS, helper version, public key, creation time, last use and the last source address. Name, OS and version are what the helper reports and only label the device; the address is what the Control Plane observes.
+
+**Key.** The helper generates an ed25519 key on the device and registers the public half with its token. The private key stays on the device, readable by its user only. It has no passphrase by default, because the desktop apps would then need `ssh-agent`.
+
+**Relay.** The Control Plane takes the membership from the token, requires an existing running Workspace and never starts one. It passes the device's public key to the Agent when it opens the stream, and the Agent's `sshd` for that connection accepts that key only. This replaces the shared `authorized_keys` of the current Agent endpoint: nothing has to be synchronised to a Workspace when a device is added or revoked, and a stream cannot authenticate with another device's key.
+
+**Revocation.** `af-ssh-helper logout` revokes its own grant and deletes the local key. The Console lists devices and revokes any of them, which is the path for a lost machine. Revocation, member removal, tenant opt-out and Workspace stop refuse new streams and close open ones. The replica that holds a stream closes it at once; other replicas re-read the grant at least every 60 seconds and close the stream if they cannot.
+
+**Audit.** Open, deny, close and revoke, with member, device, Workspace and outcome. No credentials and no stream payload.
+
+**Open: processes left behind.** Closing a stream does not end the processes the desktop apps detach. One candidate is to set a per-device variable in that connection's `sshd` (`SetEnv`) and, on revocation, end the processes that inherited it. This has not been tried: a process can clear its environment, and an app may reuse one server process across two devices.
