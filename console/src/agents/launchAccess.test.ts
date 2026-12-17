@@ -118,9 +118,11 @@ describe("defaultRouteUsable", () => {
     const k = claude(["anthropic-api", "bedrock"], ["bedrock"]);
     expect(defaultRouteUsable(k, { route: "anthropic-api" })).toBe(false);
     expect(defaultRouteUsable(k, { route: "anthropic-subscription" })).toBe(false);
-    expect(defaultRouteUsable(k, { route: "bedrock", connection: "p@eu-west-1" }, null)).toBe(true);
-    expect(defaultRouteUsable(k, { route: "bedrock", connection: "p@eu-west-1" }, ["q@us-east-1"])).toBe(false);
-    expect(defaultRouteUsable(k, { route: "bedrock", connection: "p@eu-west-1" }, ["p@eu-west-1"])).toBe(true);
+    const bed = { route: "bedrock", connection: "p@eu-west-1" };
+    expect(defaultRouteUsable(k, bed, { profileIds: null, lcppBinding: null })).toBe(true);
+    expect(defaultRouteUsable(k, bed, { profileIds: ["q"], lcppBinding: null })).toBe(false);
+    // The saved region is the Agent's to take: only the profile id is judged.
+    expect(defaultRouteUsable(k, { route: "bedrock", connection: "p@us-east-1" }, { profileIds: ["p"], lcppBinding: null })).toBe(true);
   });
 });
 
