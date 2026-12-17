@@ -176,7 +176,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 	endRouteTokens(name)
 	if tn := session.TmuxName(name); tmuxx.HasSession(tn) {
 		disconnectRemoteControl(name, m)
-		if out, err := tmuxx.Cmd("kill-session", "-t", session.ExactTarget(tn)).CombinedOutput(); err != nil {
+		if out, err := EndPane(tn, paneRefreshCap); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", string(out))
 			return
 		}
@@ -238,7 +238,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		if target == session.DriverManaged {
 			dropManagedRuntime(m)
 		} else {
-			_ = tmuxx.Cmd("kill-session", "-t", session.ExactTarget(session.TmuxName(name))).Run()
+			_, _ = EndPane(session.TmuxName(name), paneRefreshCap)
 		}
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return

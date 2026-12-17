@@ -84,7 +84,7 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 			err = plan.OnStarted() // one retry for a transient fault
 		}
 		if err != nil {
-			if kerr := tmuxx.Cmd("kill-session", "-t", session.TmuxName(m.Name)).Run(); kerr != nil {
+			if _, kerr := EndPane(session.TmuxName(m.Name), paneRefreshCap); kerr != nil {
 				return fmt.Errorf("could not finish the launch bookkeeping and could not stop the pane (%v): %w", kerr, err)
 			}
 			return fmt.Errorf("could not finish the launch bookkeeping, pane stopped: %w", err)

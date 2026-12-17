@@ -238,7 +238,19 @@ func runClaudeDenyAll(ctx context.Context, persona, prompt, selected string) (_ 
 	cmd := claudeOneShotCmd(ctx, claudeOneShotArgsFormat(persona, selected, true))
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = time.Second // a child that outlives the killed CLI must not keep the call (and the caller's slot) open
-	out, runErr := cmd.Output()
+	// A process that outlives this call keeps the slot, so that the next call's probe does not
+	// start a second CLI beside it.
+	out, runErr := claudeOutput(cmd, func() (ended func()) {
+		select {
+		case denyAllProbeSlot <- struct{}{}:
+			return func() { <-denyAllProbeSlot }
+		default:
+			return nil
+		}
+	})
+	if errors.Is(runErr, errClaudeStopped) {
+		return "", errors.New("claude execution failed (stopped)")
+	}
 	ev := parseClaudeStream(out)
 	r := ev.result
 	call.Models, call.CostUSD = UsageModelRows(r.ModelUsage), r.TotalCostUSD
