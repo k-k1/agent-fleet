@@ -57,7 +57,7 @@ import type { PromptTemplateGroup } from "./api.ts";
 import { api } from "../../core/api/client.ts";
 import { BranchList } from "./BranchList.tsx";
 import { SubdirPicker } from "./SubdirPicker.tsx";
-import type { Branch } from "./BranchList.tsx";
+import type { Branch, ListedBranch } from "./BranchList.tsx";
 import { sanitizeSeg } from "./reponame.ts";
 import { SESSION_TITLE_MAX, clampSessionTitle } from "../../lib/sessionTitle.ts";
 import { coarsePointer } from "../../lib/device.ts";
@@ -638,7 +638,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // on one of the listed branches. It stays listed after another row is picked, so it can be re-picked.
   // An empty list is a failed read (a repository has its own branch at least), which says nothing
   // about what the clone holds.
-  const listedBranches = useMemo<Branch[] | null>(
+  const listedBranches = useMemo<ListedBranch[] | null>(
     () =>
       !branches?.length || !initialExistingBranch || branches.some((b) => b.name === initialExistingBranch)
         ? branches

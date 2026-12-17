@@ -26,9 +26,6 @@ export interface Branch {
    * two remotes tracks the one shown here. */
   remote_name?: string;
   current?: boolean;
-  /** A branch the launch already names that the clone's list does not hold (a review's source
-   * branch, not fetched yet). Added by the caller, never by the Agent; listed first. */
-  unfetched?: boolean;
   /** Another working copy that already has this branch checked out. git allows a
    * branch in one worktree at a time, so such a row is not a valid target for a
    * checkout OR a new worktree — it renders as its holder instead. */
@@ -39,8 +36,15 @@ export interface Branch {
  * everywhere else in the Console (~/repos/<folder>). */
 export const wtFolder = (p: string | undefined): string => (p || "").split("/").filter(Boolean).pop() || "";
 
+/** A row the caller may add to the Agent's list. Kept off Branch, which mirrors the wire. */
+export type ListedBranch = Branch & {
+  /** A branch the launch already names that the clone's list does not hold (a review's source
+   * branch, not fetched yet); listed first. */
+  unfetched?: boolean;
+};
+
 interface BranchListProps {
-  branches: Branch[] | null;
+  branches: ListedBranch[] | null;
   selected?: string;
   onPick: (name: string, branch: Branch) => void;
   busy?: string | boolean;
