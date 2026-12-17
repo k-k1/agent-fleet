@@ -936,20 +936,37 @@ func RemovePendingPlan(sid string) { pendingPlans.Remove(sid) }
 // are one record and one atomic write, so neither can be read with another presentation's half.
 //
 // A write that fails drops an earlier presentation's record: its plan is no longer the one on
-// screen, and a chat button posted for it would decide the new one. In a directory that takes no
-// changes the record can be neither replaced nor removed, so it is emptied in place instead.
+// screen, and a chat button posted for it would decide the new one.
 func WritePendingPlanCall(sid, plan, toolUseID string) {
 	id := "call:" + toolUseID
 	if toolUseID == "" {
 		id = "rev:" + newRev()
 	}
 	if pendingPlans.Write(sid, plan+planIDMark+id) != nil && PendingPlanID(sid) != id {
-		RemovePendingPlan(sid)
-		if PendingPlanID(sid) != "" {
-			if err := os.Truncate(pendingPlans.Path(sid), 0); err != nil {
-				log.Printf("pending plan: %s still holds an earlier plan: %v", pendingPlans.Path(sid), err)
-			}
-		}
+		dropPendingPlanFile(pendingPlans.Path(sid))
+	}
+}
+
+// removeFile is a seam for tests.
+var removeFile = os.Remove
+
+// dropPendingPlanFile removes the record at path. In a directory that takes no changes it cannot be
+// removed, so it is emptied in place, through a file opened before the attempt: a record another
+// hook renames over path meanwhile is another file and stays.
+func dropPendingPlanFile(path string) {
+	old, openErr := os.OpenFile(path, os.O_WRONLY, 0)
+	if openErr == nil {
+		defer old.Close()
+	}
+	err := removeFile(path)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if openErr == nil {
+		openErr = old.Truncate(0)
+	}
+	if openErr != nil {
+		log.Printf("pending plan: %s still holds an earlier plan: %v; %v", path, err, openErr)
 	}
 }
 

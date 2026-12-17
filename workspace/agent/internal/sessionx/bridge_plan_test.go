@@ -187,6 +187,20 @@ func TestPlanClickBeforeTheDialogLeavesTheConsoleAble(t *testing.T) {
 	}
 }
 
+// After a Reject the state stays "plan" until something retires it. The same click delivered again must
+// not type a second Escape, which would act on the composer.
+func TestPlanRejectClickedTwiceWithoutADialogOnScreen(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	keys := fakeTmuxLogging(t)
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	for i := 0; i < 2; i++ {
+		clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok)
+		if keys() != 1 {
+			t.Fatalf("click %d: %d keys sent, want 1", i+1, keys())
+		}
+	}
+}
+
 // A chat click that arrives while the Console's decision is still typing its key waits for it and
 // then sends nothing.
 func TestPlanButtonWaitsForTheConsoleDecision(t *testing.T) {
@@ -344,6 +358,41 @@ func TestPlanButtonDecidesForTheConsoleToo(t *testing.T) {
 			if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 1 {
 				t.Errorf("prompt=%v, %s: the Console decided again: %d %s, keys %q", prompt, choice, code, body, sent())
 			}
+		}
+	}
+}
+
+// claude can miss a key. While the dialog stays open the click has decided nothing: the message does
+// not claim it, and the Console can still answer.
+func TestPlanButtonWhenTheKeyIsMissed(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	for _, state := range []string{"plan", "permission"} {
+		m, sid := planFileEnv(t, "")
+		sent := fakeTmuxPane(t, "4242", screen, screen)
+		tok := raisePlan(t, sid, "# Plan", "toolu_1")
+		if state == "permission" {
+			feedStatusHook(t, state, `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+		}
+		if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); out == decisionFeedback("approve", false) || len(sent()) != 1 {
+			t.Errorf("%s: %q, keys %q", state, out, sent())
+		}
+		if code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != 200 || len(sent()) != 2 {
+			t.Errorf("%s: the Console could not answer the open dialog: %d %s, keys %q", state, code, body, sent())
+		}
+	}
+}
+
+// The active pane shows the plan of another claude, one the member started in a split.
+func TestPlanButtonWhenAnotherPaneIsActive(t *testing.T) {
+	screen := readTestFile(t, "../agents/claude/testdata/planmenu/2_1_351_width80.txt")
+	for _, choice := range []string{"approve", "reject"} {
+		m, sid := planFileEnv(t, "")
+		sent := fakeTmuxPane(t, "777", screen, "❯ \n")
+		tok := raisePlan(t, sid, "# Plan", "toolu_1")
+		feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+		out := clickPlan(t, "af|pl|"+choice+"|"+m.Name+"|"+tok)
+		if _, decided := planDecided.Load(m.Name); decided || out == decisionFeedback(choice, false) || len(sent()) != 0 {
+			t.Errorf("%s: %q, keys %q, decided %v", choice, out, sent(), decided)
 		}
 	}
 }

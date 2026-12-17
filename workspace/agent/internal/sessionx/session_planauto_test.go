@@ -589,23 +589,43 @@ func fakeTmuxLogging(t *testing.T) (keysSent func() int) {
 	return func() int { return len(log()) }
 }
 
-// fakeTmuxKeyLog is fakeTmuxLogging that returns the send-keys calls themselves, one per entry,
-// and shows screen as the pane's content.
+// fakeTmuxKeyLog is fakeTmuxLogging that returns the send-keys calls themselves, one per entry, and
+// shows screen as the content of the pane session "planner" was launched in. The first key closes
+// what is on it.
 func fakeTmuxKeyLog(t *testing.T, screen string) (calls func() []string) {
 	t.Helper()
+	return fakeTmuxPane(t, "4242", screen, "❯ \n")
+}
+
+// fakeTmuxPane is the general form: active is the pid in the active pane (4242 is the launched
+// one), and the screen turns from before into after with the first key.
+func fakeTmuxPane(t *testing.T, active, before, after string) (calls func() []string) {
+	t.Helper()
 	bin := t.TempDir()
-	log := filepath.Join(t.TempDir(), "keys.log")
-	pane := filepath.Join(bin, "pane.txt")
-	if err := os.WriteFile(pane, []byte(screen), 0o600); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{
+		"pane": before, "after": after, "launch": "4242 0 claude; " + session.ExitRecorder("planner") + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	script := "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  list-panes) printf '1 %%3\\n' ;;\n  capture-pane) cat " + pane + " ;;\n  send-keys) echo \"$@\" >> " + log + " ;;\nesac\n"
+	script := `#!/bin/sh
+cd ` + bin + ` || exit 1
+case "$*" in *pane_start_command*) cat launch; exit ;; esac
+case "$1" in
+  has-session) exit 0 ;;
+  list-panes) printf '1 %%3\n' ;;
+  display-message) echo ` + active + ` ;;
+  capture-pane) cat pane ;;
+  send-keys) echo "$@" >> keys.log; cp after pane ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return func() []string {
-		b, _ := os.ReadFile(log)
+		b, _ := os.ReadFile(filepath.Join(bin, "keys.log"))
 		return strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' })
 	}
 }

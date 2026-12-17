@@ -71,6 +71,32 @@ func TestPendingPlanFailedWriteInAReadOnlyDirectory(t *testing.T) {
 	}
 }
 
+// A record another hook stores while the old one is being dropped stays, whether the removal
+// worked or not.
+func TestDropPendingPlanKeepsANewerRecord(t *testing.T) {
+	for name, fail := range map[string]bool{"removed": false, "not removed": true} {
+		t.Setenv("HOME", t.TempDir())
+		const sid = "sid-plan"
+		WritePendingPlanCall(sid, "# A", "toolu_1")
+		removeFile = func(path string) error {
+			var err error
+			if fail {
+				err = os.ErrPermission
+			} else if rmErr := os.Remove(path); rmErr != nil {
+				t.Fatal(rmErr)
+			}
+			WritePendingPlanCall(sid, "# C", "toolu_3")
+			return err
+		}
+		t.Cleanup(func() { removeFile = os.Remove })
+		dropPendingPlanFile(pendingPlans.Path(sid))
+		removeFile = os.Remove
+		if plan, ok := ReadPendingPlan(sid); !ok || plan != "# C" || PendingPlanID(sid) != "call:toolu_3" {
+			t.Errorf("%s: plan %q (%v), id %q, want the newer one", name, plan, ok, PendingPlanID(sid))
+		}
+	}
+}
+
 // A plan that cannot be stored must not leave the previous one readable in its place. A second
 // write of the stored presentation may fail without losing it.
 func TestPendingPlanFailedWrite(t *testing.T) {
