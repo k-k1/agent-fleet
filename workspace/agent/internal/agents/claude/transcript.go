@@ -1289,6 +1289,55 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 	return time.Time{}, time.Time{}, false
 }
 
+// LatestPlanCall is the id of the last ExitPlanMode call in the conversation, "" without one.
+func LatestPlanCall(lines [][]byte) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !bytes.Contains(lines[i], []byte(`"ExitPlanMode"`)) {
+			continue
+		}
+		var ev struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content []struct {
+					Type string `json:"type"`
+					Name string `json:"name"`
+					ID   string `json:"id"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lines[i], &ev) != nil || ev.Type != "assistant" {
+			continue
+		}
+		for j := len(ev.Message.Content) - 1; j >= 0; j-- {
+			if b := ev.Message.Content[j]; b.Type == "tool_use" && b.Name == "ExitPlanMode" {
+				return b.ID
+			}
+		}
+	}
+	return ""
+}
+
+// PlanCallState reads what the transcript proves of the ExitPlanMode call id: answered, when any of
+// the session's files holds its result; open, when none does, all of them were read whole, and it is
+// the last such call of the live conversation. Both false: nothing is proven.
+func PlanCallState(sid, id string) (open, answered bool) {
+	whole, live, latest := true, false, ""
+	for _, p := range jsonlByMtime(sid) {
+		lines, err := readJSONLLinesErr(p, true)
+		if err != nil {
+			whole = false
+			lines = readJSONLLines(p) // a result in it still counts
+		}
+		if _, _, found := ToolResultWindow(lines, id); found {
+			return false, true
+		}
+		if !live && HasConversation(lines) {
+			live, latest = true, LatestPlanCall(lines)
+		}
+	}
+	return whole && id != "" && latest == id, false
+}
+
 // CollectFileEdits extracts every edit-family tool call from lines[from:] — the raw
 // material for the session's changed-files list (docs/log/68). `from` lets the caller fold
 // only the lines it hasn't seen: the jsonl is append-only, so the answer for a prefix

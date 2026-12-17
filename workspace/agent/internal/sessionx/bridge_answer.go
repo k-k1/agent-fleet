@@ -308,8 +308,9 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	return decisionFeedback(pi.Choice, en), nil
 }
 
-// planKeyTimeout bounds all the tmux calls of a click outside the state "plan" together: it holds
-// planRespondLock and the terminal lock meanwhile, and a decision or a stop from elsewhere waits.
+// planKeyTimeout bounds the tmux calls and the transcript read of a click outside the state "plan"
+// together: it holds planRespondLock and the terminal lock meanwhile, and a decision or a stop from
+// elsewhere waits.
 var planKeyTimeout = 3 * time.Second
 
 // planLockWait bounds the wait for a stop or a send that has the terminal.
@@ -326,7 +327,7 @@ type planDialog struct {
 // claude of their own there can show a plan of its own.
 func readPlanDialog(ctx context.Context, name string) planDialog {
 	pane, ok := tmuxx.FindLaunchPane(ctx, name)
-	if !ok {
+	if !ok || pane.InMode {
 		return planDialog{}
 	}
 	screen, err := tmuxx.CapturePaneIDContext(ctx, pane.ID)
@@ -337,7 +338,7 @@ func readPlanDialog(ctx context.Context, name string) planDialog {
 }
 
 // typePlanKey types the decision for the presentation id into the dialog on screen, once the
-// transcript, read after the screen, shows that this plan is still the open one (planAnswered).
+// transcript, read after the screen, shows that this plan is still the open one (planCallState).
 // Whether claude took the key is not known when it returns (planKeys), so the message claims no more
 // than the sending, and the session is not marked working: the hook of an approval that took effect
 // does that.
@@ -347,7 +348,7 @@ func typePlanKey(ctx context.Context, sid, id, choice string, dialog planDialog,
 	if !dialog.Up {
 		return nothing
 	}
-	if answered, known := planAnswered(sid, id); answered || !known || ctx.Err() != nil {
+	if open, _ := planCallState(ctx, sid, id); !open || ctx.Err() != nil {
 		return nothing
 	}
 	if choice == "approve" && !dialog.Approves {

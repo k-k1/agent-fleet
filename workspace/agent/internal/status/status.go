@@ -531,6 +531,9 @@ func write(sid string, s SessionStatus) {
 
 func Read(sid string) (SessionStatus, bool) { return statusFiles.Read(sid) }
 
+// Load is Read for a caller that must tell "no state" from a state that cannot be read.
+func Load(sid string) (SessionStatus, bool, error) { return statusFiles.Load(sid) }
+
 // StateAt is when that state was written (the mtime, as for a payload's capture time).
 // The pending sweep (sessionx's sweepSettledPending) uses it to spot a modal state
 // written before the settlement: deleting only the payload and leaving the state behind
@@ -971,18 +974,25 @@ func splitPlan(v string) (plan, id string) {
 // be read. Another presentation has another id, whatever its text and time; a hook run twice for
 // one call keeps it.
 func PendingPlanID(sid string) string {
-	v, ok := pendingPlans.Read(sid)
+	id, _ := LoadPendingPlanID(sid)
+	return id
+}
+
+// LoadPendingPlanID is PendingPlanID for a caller that must tell "none pending" (no error) from a
+// record that cannot be read.
+func LoadPendingPlanID(sid string) (string, error) {
+	v, ok, err := pendingPlans.Load(sid)
 	if !ok {
-		return ""
+		return "", err
 	}
 	if _, id := splitPlan(v); id != "" {
-		return id
+		return id, nil
 	}
 	at, ok := pendingPlans.ModTime(sid)
 	if !ok {
-		return ""
+		return "", errors.New("the pending plan has no readable time")
 	}
-	return "at:" + strconv.FormatInt(at.UnixNano(), 36)
+	return "at:" + strconv.FormatInt(at.UnixNano(), 36), nil
 }
 
 // PlanKeys names the presentation (PendingPlanID) a key was last typed for by a chat button, and the

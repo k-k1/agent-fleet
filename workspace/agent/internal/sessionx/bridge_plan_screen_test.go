@@ -1,9 +1,11 @@
 package sessionx
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -88,21 +90,26 @@ esac
 	}
 }
 
-// writePlanTranscript writes a conversation that holds an answer to each of the given calls.
-func writePlanTranscript(t *testing.T, sid string, answered ...string) {
+// planCall and planResult are the transcript's records of a plan's call and of its answer.
+func planCall(id string) string {
+	return `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + id + `","name":"ExitPlanMode","input":{}}]}}` + "\n"
+}
+
+func planResult(id string) string {
+	return `{"type":"user","timestamp":"2026-12-18T00:00:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"rejected"}]}}` + "\n"
+}
+
+func writePlanTranscript(t *testing.T, sid string, records ...string) (path string) {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	path = filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p", sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"type":"user","message":{"role":"user","content":"plan it"}}` + "\n"
-	for _, id := range answered {
-		body += `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + id + `","name":"ExitPlanMode","input":{}}]}}` + "\n" +
-			`{"type":"user","timestamp":"2026-12-18T00:00:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"rejected"}]}}` + "\n"
-	}
-	if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(body), 0o600); err != nil {
+	body := `{"type":"user","message":{"role":"user","content":"plan it"}}` + "\n" + strings.Join(records, "")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return path
 }
 
 // overwrittenPlan is a waiting plan whose state another hook has overwritten. It returns the prefix
@@ -110,7 +117,7 @@ func writePlanTranscript(t *testing.T, sid string, answered ...string) {
 func overwrittenPlan(t *testing.T, state string) (sid, button, tok string) {
 	t.Helper()
 	m, sid := planFileEnv(t, "")
-	writePlanTranscript(t, sid)
+	writePlanTranscript(t, sid, planCall("toolu_1"))
 	tok = raisePlan(t, sid, "# Plan", "toolu_1")
 	overwritePlanState(t, sid, state)
 	return sid, "af|pl|%|" + m.Name + "|", tok
@@ -172,6 +179,7 @@ func TestPlanButtonDecidesTheDialogOnScreen(t *testing.T) {
 					t.Errorf("a stop was refused: %d %s, keys %q", rec.Code, rec.Body, sent())
 				}
 
+				writePlanTranscript(t, sid, planCall("toolu_1"), planResult("toolu_1"), planCall("toolu_2"))
 				next := raisePlan(t, sid, "# Plan", "toolu_2")
 				overwritePlanState(t, sid, state)
 				if out := clickPlan(t, planButton(button, "approve", next)); out != planSent["approve"] || len(sent()) != 3 {
@@ -370,6 +378,7 @@ func TestPlanKeysUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart()
+	writePlanTranscript(t, sid, planCall("toolu_1"), planResult("toolu_1"), planCall("toolu_2"))
 	next := raisePlan(t, sid, "# Plan", "toolu_2")
 	overwritePlanState(t, sid, "permission")
 	if out := clickPlan(t, planButton(button, "approve", next)); out != planSent["approve"] || len(sent()) != 3 {
@@ -394,30 +403,18 @@ func TestPlanButtonWhenTheKeyCannotBeRecorded(t *testing.T) {
 }
 
 // When the hook of the next plan failed, the old plan is still the pending one, but the dialog on
-// screen is not its own. Without a transcript that tells, nothing is typed either.
-func TestPlanButtonOfAnAnsweredPlan(t *testing.T) {
-	for name, transcript := range map[string]func(t *testing.T, sid string){
-		"answered": func(t *testing.T, sid string) { writePlanTranscript(t, sid, "toolu_1") },
-		"missing": func(t *testing.T, sid string) {
-			if err := os.RemoveAll(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects")); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"unfinished line": func(t *testing.T, sid string) {
-			f, err := os.OpenFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p", sid+".jsonl"), os.O_APPEND|os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			if _, err := f.WriteString(`{"type":"user","mess`); err != nil {
-				t.Fatal(err)
-			}
-		},
+// screen is not its own. Unless the transcript proves that it is, nothing is typed. What proves it is
+// TestPlanCallState's.
+func TestPlanButtonOfAPlanNoLongerOpen(t *testing.T) {
+	for name, records := range map[string][]string{
+		"answered":         {planCall("toolu_1"), planResult("toolu_1")},
+		"call not on file": nil,
+		"a later plan":     {planCall("toolu_1"), planCall("toolu_2")},
 	} {
 		for _, choice := range []string{"approve", "reject"} {
 			t.Run(name+" "+choice, func(t *testing.T) {
 				sid, button, tok := overwrittenPlan(t, "permission")
-				transcript(t, sid)
+				writePlanTranscript(t, sid, records...)
 				sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
 				if out := clickPlan(t, planButton(button, choice, tok)); out != planNothingSent || len(sent()) != 0 {
 					t.Fatalf("%q, keys %q", out, sent())
@@ -425,14 +422,45 @@ func TestPlanButtonOfAnAnsweredPlan(t *testing.T) {
 			})
 		}
 	}
-	t.Run("another plan answered", func(t *testing.T) {
-		sid, button, tok := overwrittenPlan(t, "permission")
-		writePlanTranscript(t, sid, "toolu_0")
-		sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
-		if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] || len(sent()) != 1 {
-			t.Fatalf("%q, keys %q", out, sent())
+}
+
+// A transcript that takes forever to read costs the click its key, not the stop.
+func TestPlanButtonWithAHangingTranscript(t *testing.T) {
+	old := planKeyTimeout
+	t.Cleanup(func() { planKeyTimeout = old })
+	planKeyTimeout = time.Second
+	sid, button, tok := overwrittenPlan(t, "permission")
+	path := writePlanTranscript(t, sid)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil { // a read waits for a writer
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // let the readers go
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
 		}
 	})
+	defer func() {
+		for i := 0; i < 20; i++ {
+			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	out := make(chan string, 1)
+	go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+	time.Sleep(300 * time.Millisecond) // the click has the terminal
+	start := time.Now()
+	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 || sent()[0] != "%3 Escape" || time.Since(start) > 5*time.Second {
+		t.Errorf("a stop: %d %s after %v, keys %q", rec.Code, rec.Body, time.Since(start), sent())
+	}
+	if o := <-out; o != planNothingSent || len(sent()) != 1 {
+		t.Errorf("the click: %q, keys %q", o, sent())
+	}
 }
 
 // Nothing from the Console is typed between a click's look at the dialog and its key, and a click
@@ -506,7 +534,7 @@ func TestConsoleKeysStartedBeforeThePlan(t *testing.T) {
 	for name, body := range map[string]string{"keys": `{"keys":["Down"]}`, "seq": `{"seq":[{"k":"Down"}]}`} {
 		t.Run(name, func(t *testing.T) {
 			m, sid := planFileEnv(t, "")
-			writePlanTranscript(t, sid)
+			writePlanTranscript(t, sid, planCall("toolu_1"))
 			status.Persist(sid, "working")
 			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != Down ] || { touch held; while [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
 			bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
@@ -537,6 +565,167 @@ func TestConsoleKeysStartedBeforeThePlan(t *testing.T) {
 				t.Errorf("the Console: %d", c)
 			}
 		})
+	}
+}
+
+// A plan that came while the Console's keys were on their way may have got them, so once they are out
+// the chat types nothing for it either.
+func TestPlanButtonAfterKeysStartedBeforeThePlan(t *testing.T) {
+	for name, body := range map[string]string{"keys": `{"keys":["Enter"]}`, "seq": `{"seq":[{"k":"Down"},{"k":"Enter"}]}`, "stop": `{"op":"interrupt"}`} {
+		t.Run(name, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			writePlanTranscript(t, sid, planCall("toolu_1"))
+			status.Persist(sid, "working")
+			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" = Down ] || { touch held; while [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
+			bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
+			code := make(chan int, 1)
+			go func() {
+				if name == "stop" {
+					code <- postTurn(t, "planner", body).Code
+				} else {
+					code <- postInput(t, "planner", body).Code
+				}
+			}()
+			for i := 0; ; i++ {
+				if _, err := os.Stat(filepath.Join(bin, "held")); err == nil {
+					break
+				} else if i > 400 {
+					t.Fatal("the key never reached tmux")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			tok := raisePlan(t, sid, "# Plan", "toolu_1")
+			overwritePlanState(t, sid, "permission")
+			if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c := <-code; c != 200 {
+				t.Fatalf("the Console: %d", c)
+			}
+			before := len(sent())
+			if out := clickPlan(t, "af|pl|reject|"+m.Name+"|"+tok); out != planNothingSent || len(sent()) != before {
+				t.Errorf("a click: %q, keys %q", out, sent())
+			}
+		})
+	}
+}
+
+// One record that cannot be read does not pass for "no plan waits" or "no key was sent": a deciding
+// key after a chat key is still refused, a stop goes out, and a Console key noted meanwhile keeps the
+// chat from typing.
+func TestPlanKeysWithAnUnreadableRecord(t *testing.T) {
+	for name, path := range map[string]func(sid string) string{
+		"pending plan": func(sid string) string { return filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md") },
+		"state":        func(sid string) string { return filepath.Join(paths.AgentStateDir(), "session-status", sid+".json") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// breakRecord makes the file unreadable, for root too, until mend.
+			breakRecord := func(sid string) (mend func()) {
+				p := path(sid)
+				if err := os.Rename(p, p+".kept"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(p, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if err := os.RemoveAll(p); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(p+".kept", p); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			sid, button, tok := overwrittenPlan(t, "permission")
+			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			if out := clickPlan(t, planButton(button, "approve", tok)); out != planSent["approve"] {
+				t.Fatalf("outcome %q", out)
+			}
+			mend := breakRecord(sid)
+			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 409 || len(sent()) != 1 {
+				t.Errorf("the Console: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			if code, body := postPlanRespond(t, "planner", `{"decision":"reject"}`, nil); code != 409 || len(sent()) != 1 {
+				t.Errorf("/plan-respond: %d %s, keys %q", code, body, sent())
+			}
+			if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 2 {
+				t.Errorf("a stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			mend()
+			if out := clickPlan(t, planButton(button, "reject", tok)); out != planChatSent || len(sent()) != 2 {
+				t.Errorf("a second click: %q, keys %q", out, sent())
+			}
+
+			sid, button, tok = overwrittenPlan(t, "permission")
+			sent = tmuxScreen{screen: livePlanDialog(t)}.install(t)
+			mend = breakRecord(sid)
+			if rec := postInput(t, "planner", `{"keys":["Enter"]}`); rec.Code != 200 || len(sent()) != 1 {
+				t.Fatalf("the Console without a chat key: %d %s, keys %q", rec.Code, rec.Body, sent())
+			}
+			mend()
+			overwritePlanState(t, sid, "permission")
+			if out := clickPlan(t, planButton(button, "reject", tok)); out != planNothingSent || len(sent()) != 1 {
+				t.Errorf("a click after a Console key: %q, keys %q", out, sent())
+			}
+		})
+	}
+}
+
+// Without the session's meta it cannot be told whether a plan waits. The session gate refuses such a
+// request first; this is for a read that fails after it.
+func TestHoldForPlanKeysWithAnUnreadableMeta(t *testing.T) {
+	planFileEnv(t, "")
+	if err := os.WriteFile(session.MetaPath("planner"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	if _, ok := holdForPlanKeys(rec, "planner", "%3", true); ok || rec.Code != 503 {
+		t.Errorf("a deciding key: %v, %d", ok, rec.Code)
+	}
+	release, ok := holdForPlanKeys(httptest.NewRecorder(), "planner", "%3", false)
+	if !ok {
+		t.Fatal("another key was refused")
+	}
+	release()
+	if !planKeyGate("planner").TryLock() {
+		t.Fatal("the gate is still held")
+	}
+	planKeyGate("planner").Unlock()
+}
+
+// /plan-respond checks the state with one read of the plan and names it with another: the second
+// failing alone must not hide the chat's key.
+func TestPendingPlanUnreadable(t *testing.T) {
+	_, sid := planFileEnv(t, "")
+	if id := pendingPlan(sid); id != "" {
+		t.Errorf("no record: %q", id)
+	}
+	if err := os.MkdirAll(filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if id := pendingPlan(sid); id != unknownPlan {
+		t.Errorf("an unreadable record: %q", id)
+	}
+	if ok, _ := claimChatPlanKey(sid, "call:a"); !ok {
+		t.Fatal("no claim")
+	}
+	if _, sent := chatPlanKeyFor(sid, unknownPlan); !sent {
+		t.Error("the chat's key is not seen for an unreadable plan")
+	}
+	if _, sent := chatPlanKeyFor(sid, "call:b"); sent {
+		t.Error("the chat's key counts for another plan")
+	}
+
+	// It is then the plan of the chat's key that has to be answered.
+	tmuxScreen{}.install(t)
+	writePlanTranscript(t, sid, planCall("a"))
+	if !chatKeyStillOut(sid, unknownPlan, "planner", "%3") {
+		t.Error("the Console may type over the chat's key")
+	}
+	writePlanTranscript(t, sid, planCall("a"), planResult("a"))
+	if chatKeyStillOut(sid, unknownPlan, "planner", "%3") {
+		t.Error("an answered plan still holds the Console's keys")
 	}
 }
 
@@ -580,13 +769,14 @@ func TestConsoleKeysPastALeftoverPlan(t *testing.T) {
 		answered bool
 		refused  bool
 	}{
-		"answered, permission":            {tmuxScreen{screen: composer}, "permission", true, false},
-		"answered, working":               {tmuxScreen{screen: composer}, "working", true, false},
-		"another pane with its own plan":  {tmuxScreen{screen: dialog, split: true, capture: "cat screen"}, "permission", false, false},
-		"idle":                            {tmuxScreen{screen: dialog}, "idle", false, false},
-		"not answered":                    {tmuxScreen{screen: dialog}, "permission", false, true},
-		"not answered, dialog cut off":    {tmuxScreen{screen: "  3. Tell Claude what to change\n"}, "permission", false, true},
-		"not answered, pane not resolved": {tmuxScreen{screen: dialog, panes: "exit 1"}, "permission", false, true},
+		"answered, permission":                    {tmuxScreen{screen: composer}, "permission", true, false},
+		"answered, working":                       {tmuxScreen{screen: composer}, "working", true, false},
+		"another pane, copy mode in the launched": {tmuxScreen{screen: dialog, split: true, panes: "sed 's/^%3 0/%3 1/' launched"}, "permission", false, false},
+		"another pane with its own plan":          {tmuxScreen{screen: dialog, split: true, capture: "cat screen"}, "permission", false, false},
+		"idle":                                    {tmuxScreen{screen: dialog}, "idle", false, false},
+		"not answered":                            {tmuxScreen{screen: dialog}, "permission", false, true},
+		"not answered, dialog cut off":            {tmuxScreen{screen: "  3. Tell Claude what to change\n"}, "permission", false, true},
+		"not answered, pane not resolved":         {tmuxScreen{screen: dialog, panes: "exit 1"}, "permission", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sid, button, tok := overwrittenPlan(t, "permission")
@@ -595,7 +785,7 @@ func TestConsoleKeysPastALeftoverPlan(t *testing.T) {
 				t.Fatalf("outcome %q", out)
 			}
 			if c.answered {
-				writePlanTranscript(t, sid, "toolu_1")
+				writePlanTranscript(t, sid, planCall("toolu_1"), planResult("toolu_1"))
 			}
 			for _, body := range []string{`{"keys":["Enter"]}`, `{"seq":[{"t":"1"}]}`} {
 				status.Persist(sid, c.state) // an Enter before this one marked the session working

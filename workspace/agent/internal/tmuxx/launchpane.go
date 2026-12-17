@@ -35,12 +35,12 @@ func LaunchPanePID(name string) (int, bool) {
 
 // LaunchPane is the pane a session was launched in, for a caller that types into it.
 type LaunchPane struct {
-	ID  string
-	pid int
+	ID     string
+	InMode bool // a tmux mode (copy mode) is on, and tmux itself would take the keys
+	pid    int
 }
 
-// FindLaunchPane is LaunchPanePID for such a caller, under its deadline. A pane in a tmux mode (copy
-// mode) is no answer, because tmux itself would take the keys.
+// FindLaunchPane is LaunchPanePID for such a caller, under its deadline.
 func FindLaunchPane(ctx context.Context, name string) (p LaunchPane, ok bool) {
 	out, err := commandContext(ctx, "list-panes", "-s", "-t", session.ExactTarget(session.TmuxName(name)),
 		"-F", "#{pane_id} #{pane_in_mode} #{pane_pid} #{pane_dead} #{pane_start_command}").Output()
@@ -48,19 +48,18 @@ func FindLaunchPane(ctx context.Context, name string) (p LaunchPane, ok bool) {
 		return LaunchPane{}, false
 	}
 	var rest strings.Builder
-	ids := map[string]string{} // pid -> id, "" in a mode
+	panes := map[string]LaunchPane{} // by pid
 	for _, ln := range strings.Split(string(out), "\n") {
 		f := strings.SplitN(ln, " ", 4)
 		if len(f) != 4 {
 			continue
 		}
 		rest.WriteString(f[2] + " " + f[3] + "\n")
-		if ids[f[2]] = f[0]; f[1] != "0" {
-			ids[f[2]] = ""
-		}
+		panes[f[2]] = LaunchPane{ID: f[0], InMode: f[1] != "0"}
 	}
 	pid, ok := LaunchPaneIn(rest.String(), name)
-	p = LaunchPane{ID: ids[strconv.Itoa(pid)], pid: pid}
+	p = panes[strconv.Itoa(pid)]
+	p.pid = pid
 	return p, ok && p.ID != ""
 }
 

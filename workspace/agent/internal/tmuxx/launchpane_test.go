@@ -72,7 +72,7 @@ func TestFindLaunchPane(t *testing.T) {
 	launch := `"claude; __af_ec=$?; ` + session.ExitRecorder("s1") + ` \"$__af_ec\""`
 	for name, c := range map[string]struct{ out, want string }{
 		"launched pane beside a split": {"%7 0 200 0 bash\n%3 0 100 0 " + launch + "\n", "%3"},
-		"copy mode":                    {"%3 1 100 0 " + launch + "\n", ""},
+		"copy mode":                    {"%3 1 100 0 " + launch + "\n", "%3"},
 		"dead":                         {"%3 0 100 1 " + launch + "\n", ""},
 		"two launch panes":             {"%3 0 100 0 " + launch + "\n%4 0 101 0 " + launch + "\n", ""},
 		"not launched here":            {"%7 0 200 0 bash\n", ""},
@@ -88,8 +88,8 @@ func TestFindLaunchPane(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin+":/usr/bin:/bin")
-		if got, ok := FindLaunchPane(context.Background(), "s1"); got.ID != c.want || ok != (c.want != "") {
-			t.Errorf("%s: %q, %v, want %q", name, got.ID, ok, c.want)
+		if got, ok := FindLaunchPane(context.Background(), "s1"); got.ID != c.want || ok != (c.want != "") || got.InMode != (name == "copy mode") {
+			t.Errorf("%s: %+v, %v, want %q", name, got, ok, c.want)
 		}
 	}
 }

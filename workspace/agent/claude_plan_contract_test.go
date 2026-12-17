@@ -140,12 +140,66 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Errorf("mode chip = %q, want Plan - the plan-mode launch flags may have changed", mode)
 	}
 
-	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "-l", planContractPrompt).CombinedOutput(); err != nil {
-		t.Fatalf("send prompt: %v: %s", err, out)
+	prompt := func(text string) {
+		t.Helper()
+		if out, err := tmuxx.Cmd("send-keys", "-t", tn, "-l", text).CombinedOutput(); err != nil {
+			t.Fatalf("send prompt: %v: %s", err, out)
+		}
+		time.Sleep(time.Second)
+		if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Enter").CombinedOutput(); err != nil {
+			t.Fatalf("submit prompt: %v: %s", err, out)
+		}
 	}
-	time.Sleep(time.Second)
-	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Enter").CombinedOutput(); err != nil {
-		t.Fatalf("submit prompt: %v: %s", err, out)
+	prompt(planContractPrompt)
+	sid := session.UUID(meta.Dir, meta.Name)
+
+	// --- Before A: a rejected plan, for the chat's plan buttons --------------------
+	// They rely on the transcript (claude.PlanCallState): the call is in it while its dialog is
+	// up, and the answer is in it before the next plan's dialog is.
+	openCall := func(which string) (id string) {
+		t.Helper()
+		for end := time.Now().Add(planModalWait); ; time.Sleep(200 * time.Millisecond) {
+			if claude.ReadPlanDialog(tmuxx.CapturePane(tn)).Up {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the %s plan's dialog never came up\npane:\n%s", which, tmuxx.CapturePane(tn))
+			}
+		}
+		up := time.Now()
+		for ; time.Since(up) < 10*time.Second; time.Sleep(100 * time.Millisecond) {
+			if id = claude.LatestPlanCall(claude.TranscriptLines(sid)); id != "" {
+				if open, _ := claude.PlanCallState(sid, id); open {
+					t.Logf("the %s plan's call %s reads as open %s after its dialog was seen", which, id, time.Since(up))
+					return id
+				}
+			}
+		}
+		t.Fatalf("the %s plan's call (%q) does not read as open while its dialog is up: the chat's plan buttons "+
+			"type nothing once the permission prompt is recorded", which, id)
+		return ""
+	}
+	first := openCall("first")
+	if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Escape").CombinedOutput(); err != nil {
+		t.Fatalf("reject: %v: %s", err, out)
+	}
+	if !waitPlanMenuGone(tn, planApproveWait) {
+		t.Fatalf("Escape did not close the dialog\npane:\n%s", tmuxx.CapturePane(tn))
+	}
+	closed := time.Now()
+	for {
+		if _, answered := claude.PlanCallState(sid, first); answered {
+			t.Logf("the rejection was on file %s after the dialog closed", time.Since(closed))
+			break
+		}
+		if time.Since(closed) > 10*time.Second {
+			t.Fatalf("the rejected plan's call %s has no answer in the transcript", first)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	prompt("Present the same plan for approval again now, unchanged.")
+	if second := openCall("second"); second == first {
+		t.Errorf("the second plan has the first one's call id %s", first)
 	}
 
 	// --- A: confirm on the live menu that the default is always Yes ----------------
@@ -234,7 +288,6 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 	// outcome map over the whole transcript), as the Console does. claude has no generic
 	// Agent.Transcript - package main's /messages calls these two directly - so calling the
 	// same two here is the production path.
-	sid := session.UUID(meta.Dir, meta.Name)
 	var part *transcript.Part
 	var lines [][]byte
 	outcome := ""
@@ -246,7 +299,7 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		for i := range turns {
 			for pi := range turns[i].Parts {
 				p := &turns[i].Parts[pi]
-				if p.Kind != "plan" {
+				if p.Kind != "plan" || p.QID == first {
 					continue
 				}
 				part = p
@@ -268,8 +321,8 @@ func TestClaudePlanApprovalContractLive(t *testing.T) {
 		t.Fatalf("the plan's outcome never appeared in the transcript within %s (approval went "+
 			"through, yet the tool_result is not being read = the card stays undecided)\nsid=%s\npane:\n%s", planOutcomeWait, sid, tmuxx.CapturePane(tn))
 	}
-	// A chat button types nothing for a plan this call reads as answered (planAnswered).
-	if _, _, found := claude.ToolResultWindow(lines, part.QID); !found {
+	// A chat button types nothing for a plan this call reads as answered (planCallState).
+	if _, answered := claude.PlanCallState(sid, part.QID); !answered {
 		t.Errorf("the plan was decided, yet its call %q reads as open: a chat button posted for it could decide the next plan", part.QID)
 	}
 	t.Logf("ExitPlanMode outcome (after planAnswerHead): %q", outcome)
