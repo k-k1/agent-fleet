@@ -169,6 +169,62 @@ func TestPlanButtonSurvivesChangesUnderAWaitingPlan(t *testing.T) {
 	}
 }
 
+// Once the dialog's own permission prompt, or a background subagent's tool, has overwritten the state
+// "plan", a click sends nothing and says the plan may still wait. It leaves the state and the plan
+// alone, and the Console can still answer. A plan the Console has answered reads as completed.
+func TestPlanButtonAfterTheStateWasOverwritten(t *testing.T) {
+	const (
+		waiting = "何も送信していません。計画はまだ承認待ちの可能性があります。Console で計画を確認してください"
+		other   = "このボタンは、いま承認待ちの計画のものではありません。Console で計画を確認してください"
+		closed  = "この確認はもう完了しています"
+	)
+	for state, hook := range map[string]string{
+		"permission": `,"notification_type":"permission_prompt","message":"plan"}`,
+		"working":    `,"tool_name":"Bash"}`,
+	} {
+		for _, choice := range []string{"approve", "reject"} {
+			t.Run(state+" "+choice, func(t *testing.T) {
+				m, sid := planFileEnv(t, "")
+				keys := fakeTmuxLogging(t)
+				tok := raisePlan(t, sid, "# Plan", "toolu_1")
+				feedStatusHook(t, state, `{"session_id":"`+sid+`"`+hook)
+				id := "af|pl|" + choice + "|" + m.Name
+
+				for _, c := range []struct{ id, want string }{{id + "|" + tok, waiting}, {id + "|" + tok, waiting}, {id + "|0123456789ab", other}} {
+					if out := clickPlan(t, c.id); out != c.want || keys() != 0 {
+						t.Fatalf("%s: %q, %d keys sent, want %q and none", c.id, out, keys(), c.want)
+					}
+				}
+				if st, _ := status.Read(sid); st.State != state || status.PendingPlanID(sid) == "" {
+					t.Fatalf("the click changed the session: state %q, plan %q", st.State, status.PendingPlanID(sid))
+				}
+				if code, body := postPlanRespond(t, m.Name, `{"decision":"reject"}`, nil); code != 200 || keys() == 0 {
+					t.Fatalf("the Console could not answer the plan: %d %s", code, body)
+				}
+				sent := keys()
+				if out := clickPlan(t, id+"|"+tok); out != closed || keys() != sent {
+					t.Fatalf("after the Console's decision: %q, keys %d -> %d", out, sent, keys())
+				}
+			})
+		}
+	}
+}
+
+// The same answer when the session is not running: an error would leave the chat message unchanged.
+func TestPlanButtonAfterTheStateWasOverwrittenInAStoppedSession(t *testing.T) {
+	m, sid := planFileEnv(t, "")
+	tok := raisePlan(t, sid, "# Plan", "toolu_1")
+	feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"plan"}`)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok); !strings.Contains(out, "何も送信していません") {
+		t.Fatalf("outcome %q", out)
+	}
+}
+
 // A click typed before claude drew the dialog went into nothing, and its buttons are gone from the
 // chat. The Console can still answer the plan.
 func TestPlanClickBeforeTheDialogLeavesTheConsoleAble(t *testing.T) {
