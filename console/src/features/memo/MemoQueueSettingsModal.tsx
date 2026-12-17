@@ -26,6 +26,9 @@ import { scheduledKinds } from "../../agents/registry.ts";
 import { kindOfferedForRuns, runCreateOk, usedUpRunKinds } from "../../agents/launchAccess.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { UsedUpKindHints } from "../repos/UsedUpKindHints.tsx";
+import { savedModelFits, savedModelRule, useHeldBindings } from "../repos/savedDefault.ts";
+import { SavedDefaultHints } from "../repos/SavedDefaultHints.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useMemberCatalog } from "../settings/credentials/memberCatalog.ts";
 import type { MemoQueue } from "../../types/memo.ts";
@@ -139,9 +142,21 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
   const savedRoute = (k: string) => settings.agentLaunchDefaults[k]?.route;
   const namedRoute = (k: string) => (queue?.route && k === (queue.agentKind || "claude") ? queue.route : undefined);
   const restricted = !!catalog.restricted;
+  const identity = useTenantStore((st) => `${st.tenant}|${st.identityRev}`);
+  const held = useHeldBindings(restricted ? scheduledKinds.map((k) => savedRoute(k)?.route) : [], identity);
+  const offered = (k: string) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted);
   const allowed: string[] = scheduledKinds.filter(
-    (k) => kindOfferedForRuns(k, catalog.kinds) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted),
+    (k) => offered(k) && runCreateOk(k, catalog.kinds, namedRoute(k), savedRoute(k), restricted, held),
   );
+  const staleDefaults = scheduledKinds.filter((k) => offered(k) && !allowed.includes(k));
+  // A run with no route of its own runs on the saved default, and a Bedrock one takes only its own
+  // models: an empty or ordinary model in this field would refuse every run.
+  // A default whose connection is gone takes no model at all: its own hint says so.
+  const goneDefault = (staleDefaults as string[]).includes(draft.agentKind);
+  const modelRule = namedRoute(draft.agentKind) || goneDefault
+    ? null
+    : savedModelRule(draft.agentKind, catalog.kinds?.get(draft.agentKind), savedRoute(draft.agentKind), restricted);
+  const modelMisfit = !savedModelFits(modelRule, draft.model.trim());
   const kinds = allowed.includes(draft.agentKind) ? allowed : [draft.agentKind, ...allowed];
   // A new queue starts on an agent nobody chose. Once, on the first answer and only while the form
   // is untouched, it is moved off one this member cannot run; never after, so a choice stays.
@@ -155,14 +170,20 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
     setInitial((d) => ({ ...d, agentKind: replacement }));
     setDraft((d) => ({ ...d, agentKind: replacement }));
   }, [answered, replacement, queue, dirty]);
+  // The connections are read after the catalogue, so this can turn up once the start is settled.
+  useEffect(() => {
+    if (queue || dirty || !goneDefault || !replacement) return;
+    setInitial((d) => ({ ...d, agentKind: replacement }));
+    setDraft((d) => ({ ...d, agentKind: replacement }));
+  }, [goneDefault, replacement, queue, dirty]);
   // Named even while the queue's own kind keeps it listed: every run is refused until the reset.
   const goneUsedUp = usedUpRunKinds(catalog.kinds, restricted, namedRoute, (k) => savedRoute(k)?.route).filter((u) =>
     (scheduledKinds as string[]).includes(u.kind),
   );
   // Every run of a new queue turned on for an agent no run can start would be refused. A used-up
   // one comes back at its reset. An existing queue stays editable whatever its agent can do now.
-  const cannotRun =
-    !queue && draft.enabled && answered && !allowed.includes(draft.agentKind) && !goneUsedUp.some((u) => u.kind === draft.agentKind);
+  const noKind = !allowed.includes(draft.agentKind) && !goneUsedUp.some((u) => u.kind === draft.agentKind);
+  const cannotRun = !queue && draft.enabled && answered && (noKind || modelMisfit);
   // {max} is the limit of the field the message is about; messages without it ignore it.
   const maxOf: Record<keyof typeof errors, number> = {
     instruction: QUEUE_INSTRUCTION_MAX_BYTES >> 10,
@@ -339,6 +360,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
               onChange={(e) => set("model", e.target.value)}
               spellCheck={false}
             />
+            {modelMisfit && answered && <span className="ui-field-hint ui-field-hint--warn">{tr("memo.q_model_saved_default", { agent: draft.agentKind })}</span>}
           </div>
           <div className="ui-field memo-q-narrow">
             <label className="ui-field-label" htmlFor="memo-q-effort">
@@ -362,6 +384,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
           </div>
         </div>
         <UsedUpKindHints usedUp={goneUsedUp} />
+        <SavedDefaultHints kinds={staleDefaults} />
 
         <div className="ui-field-row">
           <div className="ui-field memo-q-narrow">
@@ -573,7 +596,7 @@ function QueueSettingsForm({ categoryName, categoryId, repo, queue, tenantEnable
             <input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={(e) => set("enabled", e.target.checked)} />
             <span>{tr("memo.q_enabled")}</span>
           </FieldLabel>
-          {cannotRun && (
+          {cannotRun && noKind && (
             <div className="ui-field-hint ui-field-hint--warn" role="alert">
               {tr("memo.q_err_no_agent", { kind: draft.agentKind })}
             </div>

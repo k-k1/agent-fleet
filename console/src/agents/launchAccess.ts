@@ -165,16 +165,48 @@ export function routelessOk(kind: string, live: LiveKinds | null | undefined): b
   return !!k && emptyRouteOk(kind, k);
 }
 
+/** The per-connection credentials the Workspace holds, as far as the caller has read them. null
+ *  means not known yet, and nothing is called gone on an unknown. */
+export interface HeldBindings {
+  /** Ids of the AWS profiles marked as model routes. */
+  profileIds: string[] | null;
+  /** The member's llama.cpp connection binding; "" when none is connected. */
+  lcppBinding: string | null;
+}
+
+/** The profile id of a `<profile id>@<region>` connection; "" for any other shape, which the
+ *  Agent refuses (routes.ParseAWSConnection). */
+export function awsProfileId(connection = ""): string {
+  const at = connection.indexOf("@");
+  return at > 0 ? connection.slice(0, at) : "";
+}
+
+/**
+ * savedBindingGone: the connection a saved default names is certainly not the one held now, so the
+ * Agent refuses the create. A Bedrock default is judged on its profile id alone, since the Agent
+ * takes the saved region as it is. A llama.cpp default without a connection is refused too
+ * (sessionx applyDefaultRoute cannot hold the launch to it).
+ */
+export function savedBindingGone(saved: RouteSel | undefined, held: HeldBindings | undefined): boolean {
+  if (!saved || !held) return false;
+  if (saved.route === "bedrock") {
+    const id = awsProfileId(saved.connection);
+    return !id || (!!held.profileIds && !held.profileIds.includes(id));
+  }
+  if (saved.route === "member-llamacpp") {
+    return !saved.connection || (held.lcppBinding !== null && held.lcppBinding !== saved.connection);
+  }
+  return false;
+}
+
 /**
  * defaultRouteUsable: the saved default route can be launched on now, as far as the catalogue
  * shows: the policy allows it for the kind and its credential is held. A per-connection default
- * (a Bedrock profile) is also checked against the connections the caller lists, when it has
- * them; null means not known yet.
+ * is also checked against the connections the caller has read, when it passes them.
  */
-export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSel, connections?: string[] | null): boolean {
+export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSel, held?: HeldBindings): boolean {
   if (!k || !allowedOf(k).includes(saved.route) || !routeUsable(k, saved.route)) return false;
-  if (saved.connection && connections) return connections.includes(saved.connection);
-  return true;
+  return !savedBindingGone(saved, held);
 }
 
 /**
@@ -184,11 +216,17 @@ export function defaultRouteUsable(k: LiveKindAccess | undefined, saved: RouteSe
  * to say it restricts counts as none). Under one the Agent fills the saved default in and refuses
  * the create when it cannot be used (sessionx applyDefaultRoute), so a saved default decides.
  */
-export function routelessCreateOk(kind: string, live: LiveKinds | null, saved: RouteSel | undefined, restricted: boolean): boolean {
+export function routelessCreateOk(
+  kind: string,
+  live: LiveKinds | null,
+  saved: RouteSel | undefined,
+  restricted: boolean,
+  held?: HeldBindings,
+): boolean {
   const k = live?.get(kind);
   if (!live || !k) return false;
   if (!restricted) return true;
-  return saved ? defaultRouteUsable(k, saved) : routelessAllowed(kind, live, true);
+  return saved ? defaultRouteUsable(k, saved, held) : routelessAllowed(kind, live, true);
 }
 
 /**
@@ -203,8 +241,9 @@ export function runCreateOk(
   carried: string | undefined,
   saved: RouteSel | undefined,
   restricted: boolean,
+  held?: HeldBindings,
 ): boolean {
-  if (!carried) return routelessCreateOk(kind, live, saved, restricted);
+  if (!carried) return routelessCreateOk(kind, live, saved, restricted, held);
   const k = live?.get(kind);
   return !!k && (!restricted || !!k.routes?.includes(carried) || exhaustedRoutes(k).some((p) => p.route === carried));
 }

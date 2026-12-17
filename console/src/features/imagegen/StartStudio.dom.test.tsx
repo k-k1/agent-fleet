@@ -18,6 +18,8 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<typeof import("../../core/api/client.ts")>()),
   getTenant: () => "t1",
   api: async (path: string) => {
+    if (path === "api/ssm/profiles") return profilesAnswer;
+    if (path === "api/connections") return connectionsAnswer;
     if (path === "api/spaces") {
       spacesCalls++;
       return spacesAnswer;
@@ -45,11 +47,15 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 let launchKinds = ["claude", "codex"];
 let liveKinds: Map<string, unknown> | null = null;
 let restricted = false;
+let profilesAnswer: unknown = {};
+let connectionsAnswer: unknown = {};
 vi.mock("../repos/useRepoRail.ts", () => ({
   useRepoRailContext: () => ({ launchKinds, connsSettling: false, access: { kinds: liveKinds, restricted } }),
 }));
 vi.mock("../../ui/ModelPicker.tsx", () => ({
-  ModelPicker: () => <span className="model-picker-stub" />,
+  ModelPicker: ({ model, filter, onChange }: { model: string; filter?: (id: string) => boolean; onChange: (m: string) => void }) => (
+    <button type="button" className="model-picker-stub" data-model={model} data-filtered={filter ? "yes" : "no"} onClick={() => onChange("amazon-bedrock/x")} />
+  ),
   EffortPicker: () => <span className="effort-picker-stub" />,
 }));
 vi.mock("../repos/SubdirPicker.tsx", () => ({ SubdirPicker: () => <span /> }));
@@ -66,8 +72,8 @@ const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
-const saveDefaultRoute = (route?: string) => {
-  setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route } : undefined } } });
+const saveDefaultRoute = (route?: string, connection?: string) => {
+  setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
   setLocale("ja");
 };
 import { setLocale } from "../../lib/i18n/index.ts";
@@ -131,6 +137,8 @@ beforeEach(() => {
   launchKinds = ["claude", "codex"];
   liveKinds = null;
   restricted = false;
+  profilesAnswer = {};
+  connectionsAnswer = {};
   sessionRows = [];
   sessionReply = null;
   spacesCalls = 0;
@@ -657,5 +665,93 @@ describe("start a studio in a space", () => {
     await click(byText("もう一度確かめる"));
     await settle();
     expect([...placeSelect().options].some((o) => o.text === "新しいスペース")).toBe(true);
+  });
+});
+
+// A saved Bedrock default is what the Agent fills in under a restriction: its connection has to be
+// held, and claude needs a Bedrock model id there, which no alias in the model picker is.
+describe("start a studio on a saved Bedrock default", () => {
+  const bedrockLive = () => new Map<string, unknown>([["claude", { kind: "claude", routes: ["bedrock"], usableRoutes: ["bedrock"] }]]);
+  const idField = () => document.querySelector<HTMLInputElement>('input[aria-label="Bedrock のモデル ID"]');
+  const type = async (el: HTMLInputElement, v: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  beforeEach(() => {
+    restricted = true;
+    launchKinds = ["claude"];
+    liveKinds = bedrockLive();
+    profilesAnswer = [{ id: "p1", label: "P1", region: "us-east-1", modelRoute: true }];
+    saveDefaultRoute("bedrock", "p1@us-east-1");
+  });
+
+  it("asks for the model id, waits for a valid one, sends it and remembers it", async () => {
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    expect(idField()).not.toBeNull();
+    expect(startBtn().disabled).toBe(true);
+    await type(idField()!, "opus");
+    expect(startBtn().disabled).toBe(true);
+    await type(idField()!, "us.anthropic.claude-opus-4-6-v1"); // model-id-lint:allow a fixture id
+    expect(startBtn().disabled).toBe(false);
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ kind: "claude", model: "us.anthropic.claude-opus-4-6-v1" }); // model-id-lint:allow a fixture id
+    expect(sessionPost()!.route).toBeUndefined();
+    expect(localStorage.getItem("af.bedrock-model.p1")).toBe("us.anthropic.claude-opus-4-6-v1"); // model-id-lint:allow a fixture id
+    expect(JSON.parse(localStorage.getItem(attachLastKey("t1"))!).model).not.toContain("anthropic.");
+  });
+
+  it("offers the deployment route's listed models", async () => {
+    liveKinds = new Map<string, unknown>([
+      ["claude", { kind: "claude", routes: ["bedrock-deployment"], usableRoutes: ["bedrock-deployment"], providedRoutes: [{ route: "bedrock-deployment", models: ["anthropic.a", "anthropic.b"], remainingMicro: 100, reset: "2027-01-01T00:00:00Z", reservations: [{ model: "anthropic.a", minMicro: 500 }] }] }],
+    ]);
+    saveDefaultRoute("bedrock-deployment");
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ model: "anthropic.b" });
+  });
+
+  it("leaves out an agent whose saved profile is no longer marked, and says why", async () => {
+    profilesAnswer = [{ id: "other", label: "O", region: "us-east-1", modelRoute: true }];
+    await render(BASE);
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).toBeNull();
+    expect(document.querySelector(".launch-saved-default-gone")?.textContent).toContain("Claude Code");
+  });
+
+  it("keeps the agent while the profiles cannot be read", async () => {
+    profilesAnswer = { error: { code: "http_502" } };
+    await render(BASE);
+    await settle();
+    expect(document.querySelector('[data-kind="claude"]')).not.toBeNull();
+    expect(document.querySelector(".launch-saved-default-gone")).toBeNull();
+  });
+});
+
+describe("start a studio with opencode on a saved Bedrock default", () => {
+  it("narrows the picker, sends its pick and keeps it out of the remembered model", async () => {
+    restricted = true;
+    launchKinds = ["opencode"];
+    liveKinds = new Map<string, unknown>([["opencode", { kind: "opencode", routes: ["bedrock"], usableRoutes: ["bedrock"] }]]);
+    profilesAnswer = [{ id: "p1", label: "P1", region: "us-east-1", modelRoute: true }];
+    setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, opencode: { ...getSettings().agentLaunchDefaults.opencode, model: "", route: { route: "bedrock", connection: "p1@us-east-1" } } } });
+    setLocale("ja");
+    await render(BASE);
+    await settle();
+    await pickImage("sdxl");
+    const picker = () => document.querySelector<HTMLButtonElement>(".model-picker-stub")!;
+    expect(picker().dataset.filtered).toBe("yes");
+    expect(startBtn().disabled).toBe(true);
+    await click(picker());
+    await click(startBtn());
+    await settle();
+    expect(sessionPost()).toMatchObject({ kind: "opencode", model: "amazon-bedrock/x" });
+    expect(JSON.parse(localStorage.getItem(attachLastKey("t1"))!).model).not.toContain("amazon-bedrock");
   });
 });
