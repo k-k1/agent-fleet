@@ -11,8 +11,8 @@
 #   `bkt context create`, e.g. a Data Center host), is the user's own setup: exec unchanged.
 #   Injecting BKT_HOST here would override their contexts.
 # - Fails closed: any helper error leaves bkt running with no injected auth.
-# - Off a terminal, bkt's stderr runs through a filter that adds the missing-scope line below;
-#   the exit status stays bkt's.
+# - Off a terminal, bkt's stderr runs through a filter for the two lines added below (missing
+#   scope, status watch after a 5xx); the exit status stays bkt's.
 # - The token only ever lives in this shell's variables and, at the very end, in the exec'd
 #   bkt's environment: never argv, never a file, never printed. xtrace is switched off first
 #   because an inherited SHELLOPTS=xtrace would echo every assignment below.
@@ -94,6 +94,18 @@ else
   hint="bkt: the Bitbucket API token saved in Settings lacks a scope for this command. Create a new API token with $need and paste it in Settings > Connections. Retrying with another credential will not help."
 fi
 
+# A 5xx from Bitbucket Cloud gets one line naming the status watch that waits for recovery
+# (ADR 0133). Only for the commands that call its API: an extension prints errors of its own, and
+# `auth`, `context` and `project` take another host. The host needs no check here, because the
+# injected BKT_HOST is bitbucket.org and bkt refuses a URL of another server. The wording is
+# watch.StatusHint("bitbucket"); a Go test compares the two.
+outage=""
+case "$sub" in
+  api | branch | commit | issue | pipeline | pr | repo | status | variable | webhook)
+    outage="if Bitbucket is degraded, watch source=status ref=bitbucket types=status.recovered waits for it"
+    ;;
+esac
+
 # bkt no longer replaces this process, so a signal sent to the wrapper's PID (a caller's timeout
 # or cancel) is forwarded, or bkt would outlive the caller and keep calling the API. The filter
 # reads a FIFO rather than sitting in a pipeline so bkt's PID is known, and it runs without the
@@ -101,10 +113,27 @@ fi
 command -v awk >/dev/null 2>&1 || { inject; exec "$real" "$@"; }
 d="$(mktemp -d 2>/dev/null)" || { inject; exec "$real" "$@"; }
 if ! mkfifo "$d/err" 2>/dev/null; then rm -rf "$d"; inject; exec "$real" "$@"; fi
+
+# bkt 0.42.8 ends a failed call with "Error: [what it was doing: ]503 Service Unavailable[: the
+# answer's text]". The first status on the first such line is the call's own. Anything after it is
+# text from the API, which can quote another status, also on a line of its own. The filter cannot
+# know whether bkt failed, so it hands a 5xx to the wrapper in its exit status, as 10 to 109:
+# clear of awk's own failures (1, 2), the shell's (126, 127) and signals (129 and up).
 (
   HINT="$hint" exec awk '{ print; fflush() }
     tolower($0) ~ /lack one or more required privilege scopes/ { hit = 1 }
-    END { if (hit) print ENVIRON["HINT"] }' <"$d/err" >&2
+    !reported && /^Error: / {
+      reported = 1
+      n = split(substr($0, 8, 1000), part, ": ")
+      for (i = 1; i <= n; i++) if (part[i] ~ /^[1-5][0-9][0-9]( |$)/) {
+        status = substr(part[i], 1, 3) + 0
+        break
+      }
+    }
+    END {
+      if (hit) print ENVIRON["HINT"]
+      if (status >= 500) exit status - 490
+    }' <"$d/err" >&2
 ) &
 fpid=$!
 # A background job's stdin defaults to /dev/null; <&0 keeps the caller's. The subshell execs, so
@@ -134,7 +163,18 @@ target=$fpid
 while :; do
   caught=""
   wait "$fpid"
+  frc=$?
   [ -n "$caught" ] || break
+  signalled=1
 done
 rm -rf "$d"
+if [ -n "$outage" ] && [ "$rc" -ne 0 ] && [ -z "$signalled" ] && [ "$frc" -ge 10 ] && [ "$frc" -le 109 ]; then
+  # In the background, so that a reader that stalls or is gone changes neither the exit status nor
+  # how fast a signal ends this call.
+  printf 'agent-fleet: Bitbucket answered %s (%s)\n' "$((frc + 490))" "$outage" >&2 &
+  target=$!
+  caught=""
+  wait "$target"
+  [ -z "$caught" ] || kill "$target" 2>/dev/null
+fi
 exit "$rc"

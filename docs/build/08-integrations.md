@@ -185,6 +185,11 @@ for one `exec` of the real binary:
 - **Fails closed**: if either helper errors or answers nothing, `bkt` runs with no injected
   auth. The token is never an argument, never written to a file, and exists only in the
   environment of that one `bkt` process.
+- **5xx hint**: when stderr is not a terminal, the wrapper stays `bkt`'s parent and filters its
+  stderr, for the missing-scope line and for one line naming the `status` watch when a command that
+  calls the API (`pr`, `pipeline`, `api`, …; the list is in the wrapper) failed on a 5xx (ADR 0133).
+  Only the first status on `bkt`'s own `Error:` line counts, not one quoted in the API's message.
+  With the user's own setup `bkt` is exec'd and gets neither line.
 
 **Limits worth knowing:**
 

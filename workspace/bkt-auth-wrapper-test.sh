@@ -319,6 +319,99 @@ if [ -n "$apid" ] && kill -0 "$apid" 2>/dev/null; then fail "orphan: the filter 
 kill "$(cat "$T/sleep.pid")" 2>/dev/null || true
 rm -f "$T/bin/awk" "$T/bin/bkt-orphan"
 
+# 18. A 5xx from Bitbucket Cloud adds one line naming the status watch; bkt's error, stdout and
+#     exit status stay. The wordings are bkt 0.42.8's, taken from a local server.
+watch_hint='if Bitbucket is degraded, watch source=status ref=bitbucket types=status.recovered waits for it'
+hinted() { # hinted <label> <status> <bkt's stderr>
+  [ "$(cat "$T/err")" = "$3
+agent-fleet: Bitbucket answered $2 ($watch_hint)" ] || fail "$1: stderr: $(cat "$T/err")"
+}
+unhinted() { # unhinted <label> <bkt's stderr>
+  [ "$(cat "$T/err")" = "$2" ] || fail "$1: stderr changed: $(cat "$T/err")"
+}
+oauth() {
+  reset
+  printf 'username=x-token-auth\npassword=fake-oauth-tok\n' >"$T/git.out"
+}
+oauth
+e='Error: 503 Service Unavailable'
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" STUB_BKT_OUT='{"partial":true}' -- pr list
+hinted '5xx' 503 "$e"
+[ "$rc" = 1 ] || fail "5xx: exit status $rc, want 1 from bkt"
+[ "$(cat "$T/out")" = '{"partial":true}' ] || fail "5xx: stdout changed: $(cat "$T/out")"
+no_leak 5xx fake-oauth-tok
+run STUB_BKT_EXIT=4 STUB_BKT_ERR="$e" -- pr list
+[ "$rc" = 4 ] || fail "5xx: exit status $rc, want 4 from bkt"
+while IFS='|' read -r want e; do
+  e="$(printf '%b' "$e")"
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+  hinted "wording '$e'" "$want" "$e"
+done <<'CASES'
+500|Error: 500 Internal Server Error: Something went wrong
+502|Error: 502 Bad Gateway: <html>\n<body>502: 404 Not Found</body>\nError: 400 Bad Request
+520|Error: 520 : x
+599|Error: 599 Custom
+503|Error: fetch failed after 3 attempts: 503 Service Unavailable
+502|Error: created inline comment 404 on pull request #7. Could not confirm task creation: 502 Bad Gateway
+503|  Error fetching status (attempt 1/3): 500 Internal Server Error\nError: 503 Service Unavailable: upstream said: 404 Not Found
+CASES
+e='Error: 503 Service Unavailable'
+for c in api branch commit issue pipeline pr repo status variable webhook; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- --format json "$c"
+  hinted "command $c" 503 "$e"
+done
+reset
+printf 'username=x-bitbucket-api-token-auth\npassword=fake-git-tok\n' >"$T/git.out"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+hinted 'api token' 503 "$e"
+
+# 19. No hint: another status, one only quoted by the API, a retry that recovered, a call that
+#     succeeded, or a command whose errors are not Bitbucket's.
+oauth
+for e in \
+  'Error: 404 Not Found' \
+  'Error: 429 Too Many Requests' \
+  'Error: 400 Bad Request: upstream said: 503 Service Unavailable' \
+  'Error: 400 Bad Request: bad
+Error: 503 Service Unavailable' \
+  'Error: fetch mergeability checks: 403 Forbidden: 503 Service Unavailable' \
+  'Error: exit status 128
+Error: 503 Service Unavailable' \
+  'Error: 5031 things are wrong' \
+  'Error: refusing to send credentials to https://503 x' \
+  '<-- 503 Service Unavailable' \
+  '  ⚠ Error fetching status (attempt 1/3): 503 Service Unavailable'; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr checks 1
+  unhinted "no hint for '$e'" "$e"
+  [ "$rc" = 1 ] || fail "no hint for '$e': exit status $rc"
+done
+e='Error: 503 Service Unavailable'
+run STUB_BKT_ERR="$e" -- pr list
+unhinted 'success' "$e"
+[ "$rc" = 0 ] || fail "success: exit status $rc"
+for c in auth context extension mcp project skill; do
+  run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- "$c" pr
+  unhinted "command $c" "$e"
+done
+
+# 20. The user's own setup may be a Data Center host, which has no public status page.
+run BKT_HOST=https://bitbucket.example.test BKT_TOKEN=mine STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'own host' "$e"
+mkdir -p "$T/home/.config/bkt"
+: >"$T/home/.config/bkt/config.yml"
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'own config' "$e"
+reset
+run STUB_BKT_EXIT=1 STUB_BKT_ERR="$e" -- pr list
+unhinted 'no credential' "$e"
+
+# 21. A caller that stops reading after bkt's error still gets bkt's exit status.
+oauth
+# shellcheck disable=SC2016 # expanded by the inner shell
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_BKT_REAL="$T/bin/bkt-real" \
+  STUB_BKT_EXIT=7 STUB_BKT_ERR="$e" bash -c 'bash "$1" pr list 2> >(head -n 1 >/dev/null); echo $? >"$STUB_DIR/rc"' _ "$WRAPPER"
+[ "$(cat "$T/rc")" = 7 ] || fail "closed stderr: exit status $(cat "$T/rc"), want 7"
+
 if [ "$fails" != 0 ]; then
   echo "bkt-auth-wrapper-test: $fails failure(s)" >&2
   exit 1

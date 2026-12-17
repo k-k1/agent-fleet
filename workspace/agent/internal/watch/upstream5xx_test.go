@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -268,5 +269,16 @@ func TestJiraHintsStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
 			_, err = j.Resolve(ctx, "PROJ-7:In Review", "")
 			checkHint(t, "status names at "+host, "jira", c.code, err, c.hint && cloud)
 		}
+	}
+}
+
+// The bkt wrapper is a shell script and carries its own copy of the hint.
+func TestBktWrapperCarriesStatusHint(t *testing.T) {
+	b, err := os.ReadFile("../../../bkt-auth-wrapper.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := StatusHint("bitbucket"); !strings.Contains(string(b), want) {
+		t.Errorf("workspace/bkt-auth-wrapper.sh does not contain %q", want)
 	}
 }
