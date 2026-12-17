@@ -55,7 +55,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 |---|---|---|---|
 | [Claude Code (`claude`)](https://github.com/anthropics/claude-code) | Anthropic's coding agent | `2.1.351` | [Vendor terms](https://www.anthropic.com/legal/commercial-terms) |
 | [Codex CLI (`codex`)](https://github.com/openai/codex) | OpenAI's coding agent | `0.178.0` | [Apache-2.0](https://github.com/openai/codex/blob/rust-v0.178.0/LICENSE) |
-| [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.5.1` | [MIT](https://github.com/anomalyco/opencode/blob/v2.5.1/LICENSE) |
+| [opencode](https://github.com/anomalyco/opencode) | An open-source coding agent that works with many model providers | `2.6.0` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.0/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.128` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.128/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.5.32` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.15-99da7c2` | [Vendor terms](https://cursor.com/terms-of-service) |
