@@ -9,7 +9,7 @@ English | [日本語](0143-work-item-board-derived-lanes.ja.md)
   changed on 2026-12-08 (#6058, the owner's option (b)): a newer inbox row retires a link's `ready`
   only when it disagrees. It was changed again on 2026-12-17 (#6078, the owner's decision): a tracker
   update later than the verdict retires `ready` too.
-- Follow-ups: #5062 (link kind).
+- Follow-ups: #5062 (link kind), #6495 (no PR facts for GitLab and Gitea / Forgejo).
 - Related: [0061](0061-work-item-inbox.md) (decisions 1, 2, 6, 8, 9, 15, and the 2026-10-25 note on
   the human-gated merge) / [0078](0078-sessions-overview-pane.md) (decisions 1, 5, 11) /
   [0096](0096-fleet-session-graph.md) / [0073](0073-session-spawned-sessions.md) /
@@ -100,6 +100,8 @@ has to be added so that the sources say enough.
   CI `failure` or `pending`, or of a `conflict`. While the inbox holds such a row the verdict stays
   retired, even if another, newer row is green, until a newer Agent observation supplies a fresh one,
   because the inbox row has no review decision and the Console must not recompute `ready`.
+  - Update times arrive in whole seconds (GitHub sends no more; the Agent cuts the fraction off the
+    other providers'), so an update in the verdict's own second cannot be shown older and retires too.
   - The update time is what shows a change the row cannot: a review that asks for changes, or a new
     head whose CI is already green when the row is read. A comment or a label moves it too, so those
     clear a still-valid verdict until the Agent's next rewrite (unchanged facts are rewritten every
@@ -110,8 +112,9 @@ has to be added so that the sources say enough.
     `unknown`), with no later update time, keeps the verdict: the inbox is re-read every 5 minutes
     (`workItemsRefreshEvery`) and the Agent rewrites unchanged facts only every 10, so retiring on
     every newer row would move a ready card out of Ready to merge and back with nothing changed.
-  - The board stores nothing (decision 3). Once the next read of the same query replaces a
-    disagreeing row with an agreeing one that reports no later update, the old verdict counts again.
+  - The board stores nothing (decision 3). Once no row of the PR reports a later update, waiting,
+    running or failing CI, or a conflict any more (each read of a query replaces its rows), the old
+    verdict counts again.
   - A row can only take `ready` away, never give it. Without a valid verdict the PR does not meet the
     Ready to merge condition, and the card is judged from the top of the table on its other facts.
 
@@ -335,13 +338,15 @@ All six were the owner's and are answered (#5051, 2026-11-30), each as recommend
   `create_session` with a work item).
 - **Ready to merge can still outlast some changes.** One that moves no tracker update time (a CI run
   again on the same head, a conflict that appears because the base moved) is retired only while a
-  row reports it: once the next read of the same query replaces that row with a green one before the
-  Agent reads the PR, the old verdict counts again. A pull request that leaves the inbox takes its
+  row reports it: once reads of the inbox leave no row reporting it before the Agent reads the PR,
+  the old verdict counts again. A pull request that leaves the inbox takes its
   update time with it, with the same result. Before the inbox is read again, the board knows of
   neither.
-- **A verdict the Agent cannot renew stays retired.** A held link is re-read by number on GitHub and
-  Bitbucket only; on GitLab and Gitea / Forgejo a session reads the pull request of its current
-  branch, so after any tracker update a PR no session is on stays out of Ready to merge.
+- **A verdict the Agent cannot renew stays retired.** A held link is re-read by number only for a
+  session that drives the PR, so a verdict a watching or reviewing session left behind is not renewed
+  once that session is off the branch.
+- **GitLab and Gitea / Forgejo have no verdict at all.** The Agent records a PR's facts on links for
+  GitHub and Bitbucket only (`prLinkKey`), so their pull requests never reach Ready to merge (#6495).
 - **Two clocks.** The update time is the tracker's and the verdict time the workspace's. A tracker
   running ahead keeps `ready` retired that much longer; one running behind can hide a change made
   just after a read.

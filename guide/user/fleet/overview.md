@@ -78,7 +78,7 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 |---|---|
 | **Done** | No pull request is open, and the tracker says the ticket is done or a pull request is merged. When only a merged pull request says so, the ticket stays out of **Done** while a driving session is running, or is stopped waiting for an answer or approval that resuming it can still take. A pull request's own card is done once it is merged. |
 | **Needs you** | A session working on it waits for you, or an open pull request has failed CI, requested changes or a conflict. |
-| **Ready to merge** | It has an open pull request, and every open one is ready to merge. |
+| **Ready to merge** | It has an open pull request, and every open one is ready to merge. GitLab and Gitea / Forgejo pull requests do not reach this lane. |
 | **In review** | An open pull request is not a draft. |
 | **In progress** | A session started from it, works on it or created it, or its pull request is a draft. |
 | **To do** | It is in your list, with no such session and no pull request. A session that only watches or reviews it does not count. |
@@ -88,7 +88,7 @@ A card is in the first of these lanes that fits it. The screen lists **Done** la
 - **as of …** is the oldest observation that put the card in its lane. A card with no such time shows none.
 - While the workspace is stopped, the board shows what was last recorded.
 - A **Ready to merge** card leaves the lane when, after the session last found its pull request ready, the issue list shows that the pull request was updated on its host, or shows CI waiting, running or failing, or a conflict, on it. An update is a new commit or a review, and also a comment or a label.
-- The card comes back when a session reads the pull request again and finds it ready, which can take about 10 minutes. It can also come back when the issue list no longer holds a failing or conflicting result and shows no update since that reading. On GitLab and Gitea / Forgejo a session reads only the pull request of the branch it is on. A review that asks for changes shows once a session reads the pull request.
+- The card comes back when a session reads the pull request again and finds it ready, which can take about 10 minutes. It can also come back when nothing in the issue list for that pull request still shows CI waiting, running or failing, a conflict, or an update since that reading. A review that asks for changes shows once a session reads the pull request.
 
 | Goal | Action |
 |---|---|
