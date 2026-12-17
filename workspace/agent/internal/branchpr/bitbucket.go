@@ -164,6 +164,7 @@ func (b *bitbucket) fetch(ctx context.Context, auth string, keys []Key) (map[Key
 				return nil, nil, wait, err
 			case err != nil:
 				failed[k] = true
+				noteFailCause(ctx, k, err)
 			case ok:
 				out[k] = detail(repo, h)
 			}
@@ -769,5 +770,5 @@ func (b *bitbucket) get(ctx context.Context, auth, path string) ([]byte, time.Du
 	case http.StatusTooManyRequests:
 		return nil, rateWait(resp.Header, time.Now()), fmt.Errorf("bitbucket rate limit")
 	}
-	return nil, 0, fmt.Errorf("bitbucket %d", resp.StatusCode)
+	return nil, 0, &StatusError{Provider: "bitbucket", Code: resp.StatusCode}
 }

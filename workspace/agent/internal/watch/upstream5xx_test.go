@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 )
 
 const statusWatchHint = "watch source=status ref=github types=status.recovered"
@@ -168,6 +170,101 @@ func TestGitHubHintOnUnreadThreads(t *testing.T) {
 		}
 		if err == nil || strings.Contains(err.Error(), statusWatchHint) != c.want {
 			t.Errorf("threads %d = %v, hint wanted %v", c.code, err, c.want)
+		}
+	}
+}
+
+// outageCases are the statuses of an outage, which earn the hint, and the ones that do not.
+var outageCases = []struct {
+	code int
+	hint bool
+}{
+	{http.StatusInternalServerError, true}, {http.StatusBadGateway, true}, {http.StatusServiceUnavailable, true}, {599, true},
+	{http.StatusBadRequest, false}, {http.StatusForbidden, false}, {http.StatusConflict, false},
+	{http.StatusUnprocessableEntity, false}, {http.StatusTooManyRequests, false},
+}
+
+func checkHint(t *testing.T, what, service string, code int, err error, want bool) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s on %d: no error", what, code)
+		return
+	}
+	has := strings.Contains(err.Error(), "watch source=status ref="+service+" types=status.recovered")
+	if has != want || strings.Contains(err.Error(), "source=status") != want {
+		t.Errorf("%s on %d = %v, %s hint wanted %v", what, code, err, service, want)
+	}
+	if r, perr := parseStatusRef(service); perr != nil || r.service != service {
+		t.Errorf("the hint names a ref the status source refuses: %q", service)
+	}
+}
+
+// Every Bitbucket Pipelines read hints at Bitbucket's status on a 5xx, and on nothing else.
+func TestPipelinesHintStatusWatchOnlyOn5xx(t *testing.T) {
+	const steps = "/2.0/repositories/w/r/pipelines/%7Bu-55%7D/steps/?pagelen=100"
+	ctx := context.Background()
+	for _, c := range outageCases {
+		f := newFakeGitHub()
+		p := newTestPipelines(t, f)
+		f.status[plRunPathOf(57)], f.status[plList5], f.status[plList50], f.status[steps] = c.code, c.code, c.code, c.code
+		f.bodies[plRunPathOf(55)] = plRunBody(55, "COMPLETED", "FAILED", "2026-11-10T01:00:00Z", "2026-11-10T02:05:00Z", "main", "")
+
+		_, err := p.Resolve(ctx, "w/r:run/57", "")
+		checkHint(t, "run resolve", "bitbucket", c.code, err, c.hint)
+		_, err = p.Resolve(ctx, "w/r:pipelines", "")
+		checkHint(t, "next run resolve", "bitbucket", c.code, err, c.hint)
+		_, _, _, err = p.Poll(ctx, "bitbucket:w/r/pipelines/runs/57", nil, nil)
+		checkHint(t, "run poll", "bitbucket", c.code, err, c.hint)
+		_, _, _, err = p.Poll(ctx, "bitbucket:w/r/pipelines/runs/55", nil, nil)
+		checkHint(t, "steps of a failed run", "bitbucket", c.code, err, c.hint)
+	}
+}
+
+// The Bitbucket PR source reads through a cache of another package; its 5xx earns the hint too.
+func TestBitbucketHintsStatusWatchOnlyOn5xx(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range outageCases {
+		b := &Bitbucket{Read: func(context.Context, string, int) (*branchpr.PR, error) {
+			return nil, fmt.Errorf("not answered: %w", &branchpr.StatusError{Provider: "bitbucket", Code: c.code})
+		}}
+		_, err := b.Resolve(ctx, "w/r#4", "")
+		checkHint(t, "resolve", "bitbucket", c.code, err, c.hint)
+		_, _, _, err = b.Poll(ctx, "bitbucket:w/r#4", nil, nil)
+		checkHint(t, "poll", "bitbucket", c.code, err, c.hint)
+	}
+	b := &Bitbucket{Read: func(context.Context, string, int) (*branchpr.PR, error) { return nil, errors.New("connection reset") }}
+	_, _, _, err := b.Poll(ctx, "bitbucket:w/r#4", nil, nil)
+	checkHint(t, "poll without an answer", "bitbucket", 0, err, false)
+}
+
+// Every Jira read hints at Jira's status on a 5xx of a Jira Cloud site, and on nothing else: a
+// self-hosted Jira has no public status page.
+func TestJiraHintsStatusWatchOnlyOn5xxOfTheCloud(t *testing.T) {
+	ctx := context.Background()
+	for host, cloud := range map[string]bool{
+		"acme.atlassian.net": true, "jira.example.com": false, "jira.example.com:8443": false,
+		"acme.atlassian.net.example.com": false, "acme.atlassian.net:8443": false, "notatlassian.net": false,
+	} {
+		for _, c := range outageCases {
+			f := newJiraFake()
+			f.host = host
+			f.issueCode = c.code
+			_, err := newJira(f).Resolve(ctx, "PROJ-7", "")
+			checkHint(t, "resolve at "+host, "jira", c.code, err, c.hint && cloud)
+			_, _, _, err = newJira(f).Poll(ctx, SubjectID("jira:"+host+"/PROJ-7"), nil, nil)
+			checkHint(t, "poll at "+host, "jira", c.code, err, c.hint && cloud)
+
+			// The second read of a watch for a status name.
+			f.issueCode = 0
+			j := &Jira{Get: func(ctx context.Context, path string) (JiraAnswer, error) {
+				a, err := f.get(ctx, path)
+				if strings.HasSuffix(path, "/statuses") {
+					a.Status = c.code
+				}
+				return a, err
+			}}
+			_, err = j.Resolve(ctx, "PROJ-7:In Review", "")
+			checkHint(t, "status names at "+host, "jira", c.code, err, c.hint && cloud)
 		}
 	}
 }

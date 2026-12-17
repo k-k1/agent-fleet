@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -99,6 +100,11 @@ func (b *Bitbucket) read(ctx context.Context, repo string, n int) (*branchpr.PR,
 	pr, err := b.Read(ctx, repo, n)
 	if branchpr.ErrNotConnected(err) {
 		return nil, errBBNotConnected
+	}
+	var st interface{ HTTPStatus() int }
+	if errors.As(err, &st) && is5xx(st.HTTPStatus()) {
+		// First, so that the Console's bounded error text cuts the rest and not the hint.
+		err = fmt.Errorf("Bitbucket answered %d%s: %w", st.HTTPStatus(), outageHint("bitbucket", st.HTTPStatus()), err)
 	}
 	return pr, err
 }

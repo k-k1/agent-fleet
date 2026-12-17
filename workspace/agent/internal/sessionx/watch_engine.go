@@ -178,15 +178,7 @@ func watchThreads(ctx context.Context, repo string, number int) (int, error) {
 func watchBitbucketPR(ctx context.Context, repo string, number int) (*branchpr.PR, error) {
 	k := branchpr.Key{Repo: repo, Number: number}
 	// A read a poke brought forward must not use an entry cached before the delivery.
-	got, err := sessionBBPRs.FetchSince(ctx, []branchpr.Key{k}, watch.PokedSince(ctx))
-	if err != nil {
-		return nil, err
-	}
-	pr, ok := got[k]
-	if !ok {
-		return nil, errors.New("Bitbucket did not answer for the pull request this time")
-	}
-	return pr, nil
+	return sessionBBPRs.FetchOne(ctx, k, watch.PokedSince(ctx))
 }
 
 // watchForgePR reads one MR / PR of a forge connected as kind through that host's cache of the

@@ -618,17 +618,12 @@ func changesRequested(reviews []ghReview) (int64, []string) {
 
 // GitHubStatusHint names the status watch that waits for GitHub to recover. It goes with every
 // report of a GitHub 5xx, here and from the gh wrapper (internal/ghrun).
-const GitHubStatusHint = "if GitHub is degraded, watch source=status ref=github types=status.recovered waits for it"
+var GitHubStatusHint = StatusHint("github")
 
-// ghAnswered words an answer GitHub gave that a read cannot use. An upstream 5xx also names
-// the status watch that waits for recovery; nothing creates one by itself. The hint comes
-// before any path so that the Console's bounded error text cuts the path, not the hint.
+// ghAnswered words an answer GitHub gave that a read cannot use. The hint of a 5xx comes before
+// any path so that the Console's bounded error text cuts the path, not the hint.
 func ghAnswered(status int) string {
-	msg := fmt.Sprintf("GitHub answered %d", status)
-	if status >= 500 && status <= 599 {
-		msg += " (" + GitHubStatusHint + ")"
-	}
-	return msg
+	return fmt.Sprintf("GitHub answered %d%s", status, outageHint("github", status))
 }
 
 // cached GETs path with the stored ETag and refreshes c on a 200; a 304 keeps it.
