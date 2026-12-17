@@ -72,9 +72,13 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
-	Pushed        bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
-	Provider      string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
-	Remote        string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
+	// StatusOK says whether `git status` could be read for this copy. When false, Branch,
+	// Dirty, Ahead, Behind and Unborn are zero values that say nothing: a client must never
+	// take such a copy for clean. Set on every git copy of the repository list; absent for SVN.
+	StatusOK *bool  `json:"statusOk,omitempty"`
+	Pushed   bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
+	Provider string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
+	Remote   string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
 	// RemotePath is the repository's path on that host ("owner/name"), credentials stripped
 	// (gitRemotePath). Remote + RemotePath is the identity two clones of ONE repository
 	// share and two clones of different repositories never do — folder names cannot say
@@ -570,6 +574,9 @@ type RepoStatus struct {
 	// OnRemote is HeadOnRemote, filled only by the repository list for linked worktrees (the
 	// list caches it with the status); GitStatus leaves it false.
 	OnRemote bool `json:"-"`
+	// Unread marks the zero value the repository list holds when `git status` failed. Only the
+	// list sets it; GitStatus callers get the error instead.
+	Unread bool `json:"-"`
 }
 
 // HeadOnRemote reports whether the commit checked out in dir is reachable from a remote-
