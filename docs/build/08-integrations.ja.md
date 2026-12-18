@@ -437,9 +437,11 @@ Jira は git でなく作業項目インボックス
   取られない。
 - **5xx のヒント**: Jira Cloud のサイト（`watch.JiraCloudHost` の判定で `atlassian.net` の下のホスト）が
   5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli では
-  読み取り専用のコマンド（`readonly_cmd`）だけで、標準出力と標準エラーが端末でないときに、ラッパーが
-  再実行のために捕まえる stderr（最後の試行）を見る。ほかの jira-cli の実行には、説明文の経路が stderr を
-  溜めて再生する create も含めて付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（空行の後に Jira の
+  読み取り専用のコマンド（`readonly_cmd`）は、標準出力と標準エラーが端末でないときに、ラッパーが
+  再実行のために捕まえる stderr（最後の試行）を見る。端末の無いほかの jira-cli の実行（書き込みと、
+  `readonly_cmd` が知らないコマンド）は、時間の上限の有無にかかわらず stderr をパイプでコプロセスの
+  中継（`relay_5xx`。`tee` で同じ規則に流す）に通し、中継は来たバイトをそのまま渡す。説明文の経路の
+  create は、もともと溜めている stderr を読む。開始時か今、端末がある実行には付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（空行の後に Jira の
   エラー本文か、本文が無ければステータス行が来て、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の
   メッセージや jira-cli 自身のエラーに含まれるステータスは数えない。Agent の `jira-comment`・
   `jira-attachment`・`jira-description` は自分でこの行を足す。
