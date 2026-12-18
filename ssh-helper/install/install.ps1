@@ -36,7 +36,7 @@ function Invoke-Download([string]$Url, [string]$OutFile) {
     catch { Exit-Install "could not download ${Url}: $($_.Exception.Message)" }
 }
 
-function Install-AfSshHelper {
+function Install-AfSshHelper([switch]$AddToPath) {
     $channel = if ($env:AF_SSH_HELPER_CHANNEL) { $env:AF_SSH_HELPER_CHANNEL } else { $DefaultChannel }
     $files = $env:AF_SSH_HELPER_FILES
     $dir = if ($env:AF_SSH_HELPER_DIR) { $env:AF_SSH_HELPER_DIR } else { Join-Path $env:LOCALAPPDATA 'af-ssh-helper\bin' }
@@ -88,8 +88,12 @@ function Install-AfSshHelper {
         $psi.RedirectStandardError = $true
         $p = [System.Diagnostics.Process]::Start($psi)
         $bytes = [IO.File]::ReadAllBytes($manifest)
-        $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        $p.StandardInput.Close()
+        # Close the raw stream, not StandardInput: on .NET Framework closing the writer first emits a
+        # byte order mark when the console encoding is UTF-8, after the manifest.
+        $stdin = $p.StandardInput.BaseStream
+        $stdin.Write($bytes, 0, $bytes.Length)
+        $stdin.Flush()
+        $stdin.Close()
         $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
         $p.WaitForExit()
         if ($p.ExitCode -ne 0) { Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $($why.Trim())" }
@@ -147,7 +151,7 @@ $savedEap = $ErrorActionPreference
 $savedProgress = $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # 5.1 draws the progress bar slowly enough to dominate a download
-try { Install-AfSshHelper }
+try { Install-AfSshHelper -AddToPath:$AddToPath }
 finally {
     $ErrorActionPreference = $savedEap
     $ProgressPreference = $savedProgress
