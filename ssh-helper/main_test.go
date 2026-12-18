@@ -172,7 +172,7 @@ type endless struct{}
 func (endless) Read(p []byte) (int, error) { return len(p), nil }
 
 func TestServerTextIsMadePrintable(t *testing.T) {
-	if got := printable([]byte("a\x1b[31mred\x00\nok\x7f")); got != "a?[31mred?\nok?" {
+	if got := printable([]byte("a\x1b[31mred\x00\nok\x7f\u009b\u009d")); got != "a?[31mred?\nok???" {
 		t.Fatalf("got %q", got)
 	}
 }

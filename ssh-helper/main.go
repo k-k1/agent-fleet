@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 )
@@ -147,11 +148,11 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 	}
 }
 
-// printable makes a server's text safe to show on a terminal: control characters, escape
-// sequences included, become '?'.
+// printable makes a server's text safe to show on a terminal: control characters, C1 ones and
+// escape sequences included, become '?'.
 func printable(b []byte) string {
 	return strings.Map(func(r rune) rune {
-		if r < ' ' && r != '\n' || r == 0x7f {
+		if unicode.IsControl(r) && r != '\n' {
 			return '?'
 		}
 		return r
