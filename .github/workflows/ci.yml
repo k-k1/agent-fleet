@@ -209,6 +209,51 @@ jobs:
             done
           done
 
+  # The release tool and the one-line installers of the helper (issue #6561): a module of its
+  # own (ssh-helper/release) so the helper's module graph is untouched. Its tests serve a
+  # signed release over local https and run install.sh and install.ps1 against it; they fail,
+  # rather than skip, when a tool they need is missing (AF_REQUIRE_INSTALLER_TESTS).
+  ssh-helper-release:
+    runs-on: ubuntu-latest
+    env:
+      AF_REQUIRE_INSTALLER_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ssh-helper/release/go.mod
+      - name: gofmt
+        run: make fmt-check MODULES=ssh-helper/release
+      - name: go vet
+        run: make vet MODULES=ssh-helper/release
+      - name: go test (installers against a local signed release)
+        run: make test MODULES=ssh-helper/release
+      - name: shellcheck the installer and the release scripts
+        run: shellcheck ssh-helper/install/install.sh ssh-helper/release/*.sh
+      - name: PSScriptAnalyzer install.ps1
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force
+          $r = Invoke-ScriptAnalyzer -Path ssh-helper/install/install.ps1 -Severity Warning, Error
+          $r | Format-List
+          if ($r) { exit 1 }
+
+  # The only job that runs on Windows: install.ps1 has to work in Windows PowerShell 5.1 and
+  # PowerShell 7, and the Windows certificate store is what both trust.
+  ssh-helper-install-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      AF_REQUIRE_INSTALLER_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ssh-helper/release/go.mod
+      - name: go test (install.ps1 in powershell and pwsh)
+        working-directory: ssh-helper/release
+        run: go test -count=1 -v -run 'InstallPS|SSHKeygen' ./...
+
   control-plane:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
