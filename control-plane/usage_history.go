@@ -164,7 +164,7 @@ func (m *manager) stopAtLastSighting(ctx context.Context, ws store.Workspace, rt
 }
 
 func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt runtime.Runtime, pull, atLastSeen bool) error {
-	m.closeSSHAdmission(ctx, ws) // every stop path ends here: no stream is admitted from now on
+	m.closeSSHAdmission(ctx, ws) // the stops the CP issues end here: once this commits the relay admits nothing more
 	_, history := usageHistoryRuntime(rt)
 	if pull {
 		m.pullBeforeStop(ctx, ws, rt, history)

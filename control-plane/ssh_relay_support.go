@@ -121,8 +121,10 @@ const (
 	sshCloseTimeout  = 5 * time.Second
 )
 
-// closeSSHAdmission is called by every path that stops or destroys a Workspace, before it stops
-// the runtime: from then on the relay admits no stream for the incarnation that is ending.
+// closeSSHAdmission is called by the paths the Control Plane stops or destroys a Workspace by,
+// before it stops the runtime: once the write has committed the relay admits no stream for the
+// incarnation that is ending, whatever becomes of the stop. If every attempt fails the stop goes
+// on with the write undone, and what then ends admission is the Agent (below), not the database.
 //
 // It does not depend on the deployment switch (a replica that serves no SSH may be the one that
 // stops a Workspace another one started), runs on a context of its own (the stop may be what is
@@ -133,9 +135,9 @@ const (
 // start, not the one that opens it again while the old Agent is on its way down.
 //
 // What guarantees that no stream outlives the stop is not this write but the Agent: told to stop
-// (SIGTERM, which every way of stopping a Workspace sends first) it refuses new streams and ends
-// the open ones (sshx.Drain). A stream admitted between the request to stop and that signal ends
-// with it.
+// (SIGTERM, which a container stop, an ECS task stop and a scale to zero send first) it refuses
+// new streams and ends the open ones (sshx.Drain). A stream admitted between the request to stop
+// and that signal ends with it. A stop that sends no signal takes the Agent with it.
 func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
 	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
 }
