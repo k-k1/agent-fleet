@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ type fakeSSHAgent struct {
 	hostKey     string
 	headers     []string
 	dials       atomic.Int32
+	ended       atomic.Int32  // /ws/ssh handlers that have returned: the Agent's side of a stream is gone
 	handoff     time.Duration // delay before /ws/ssh answers
 	refuseWS    int           // when set, /ws/ssh answers with this status
 	done        chan struct{} // closed handlers wait on it to end their streams
@@ -66,6 +69,7 @@ func newFakeSSHAgent(t *testing.T, incarnation, hostKey string) *fakeSSHAgent {
 				return
 			}
 			defer c.Close()
+			defer f.ended.Add(1)
 			for {
 				mt, data, err := c.ReadMessage()
 				if err != nil {
@@ -743,3 +747,48 @@ func TestSSHRelayAPresenceWriteThatOutlastsTheLeaseHoldsNothing(t *testing.T) {
 		t.Errorf("%d connections still hold the Workspace after the lease ran out during the write", n)
 	}
 }
+
+// A presence registration stuck on its lock must not keep the Agent's socket or the stream's place
+// past the deadline of the hand-off.
+func TestSSHRelayAStuckPresenceWriteDoesNotKeepTheHandoff(t *testing.T) {
+	r := newRelayEnv(t)
+	r.relay.deadline = 300 * time.Millisecond
+	stuck := make(chan struct{})
+	defer close(stuck)
+	r.mgr.store = relayStore{Store: r.mgr.store, onActivity: func(context.Context) { <-stuck }}
+	start := time.Now()
+	c, resp, err := r.dial(r.signed().header())
+	if err == nil {
+		c.Close()
+		t.Fatal("a stream was upgraded while its presence write was stuck")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("response %v", resp)
+	}
+	if got := time.Since(start); got > 2*time.Second {
+		t.Errorf("the handler held the request for %s", got)
+	}
+	waitSSH(t, "the Agent's socket to be closed", func() bool { return r.agent.ended.Load() == 1 })
+	waitSSH(t, "the place to be freed", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
+}
+
+// A log sink that has stopped collects a bounded number of writers, however many errors follow.
+func TestSSHLogAsyncIsBounded(t *testing.T) {
+	block := make(chan struct{})
+	var writes atomic.Int32
+	log.SetOutput(sshSinkFunc(func(p []byte) (int, error) { writes.Add(1); <-block; return len(p), nil }))
+	defer log.SetOutput(os.Stderr)
+	for i := 0; i < 200; i++ {
+		sshLogAsync("x %d", i)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := writes.Load(); got > int32(cap(sshLogSlots)) {
+		t.Errorf("%d writers waiting on a stuck sink, at most %d allowed", got, cap(sshLogSlots))
+	}
+	close(block)
+	waitSSH(t, "the slots to come back", func() bool { return len(sshLogSlots) == 0 })
+}
+
+type sshSinkFunc func([]byte) (int, error)
+
+func (f sshSinkFunc) Write(p []byte) (int, error) { return f(p) }

@@ -369,6 +369,11 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer down.Close()
+	// A socket the dial returned is not closed by the cancelling of the context it was dialled
+	// under, so the end of the hand-off (its deadline, a stop, or the handler returning) closes it.
+	// It is handed over to carry, which closes both ends on its own, once the upgrade has gone through.
+	stopWatch := context.AfterFunc(hctx, func() { _ = down.Close() })
+	defer stopWatch()
 
 	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move. A
 	// lease that has run out holds nothing, and registers no presence at all: a client that
@@ -379,9 +384,33 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	release := func() {}
 	leaseEnd := time.Unix(adm.LeaseUntil, 0)
 	if time.Until(leaseEnd) > 0 {
-		hold, err := m.trackWorkspaceConnection(hctx, ws.ID, "")
-		if err != nil {
-			writeAPIErr(w, workspaceActivityAPIError(err))
+		// The registration waits on a lock that no context reaches, so it runs beside the handler:
+		// when the hand-off ends first the handler lets go of the Agent socket and its place, and
+		// the registration, if it ever returns, is undone by the goroutine that made it.
+		type held struct {
+			hold func()
+			err  error
+		}
+		got := make(chan held, 1)
+		go func() {
+			h, err := m.trackWorkspaceConnection(hctx, ws.ID, "")
+			got <- held{h, err}
+		}()
+		var hold func()
+		select {
+		case res := <-got:
+			if res.err != nil {
+				writeAPIErr(w, workspaceActivityAPIError(res.err))
+				return
+			}
+			hold = res.hold
+		case <-hctx.Done():
+			go func() {
+				if res := <-got; res.hold != nil {
+					res.hold()
+				}
+			}()
+			a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 			return
 		}
 		release = func() { releaseOnce.Do(hold) }
@@ -404,6 +433,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return // the upgrader has answered
 	}
 	defer up.Close()
+	stopWatch() // carry owns both sockets from here
 	// The record of the opening is written beside the stream: watching for a stop must not wait on
 	// the database, and the closing record waits for this one so that they stay in order.
 	opened := make(chan struct{})
@@ -565,7 +595,7 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 					return
 				default:
 					// Off this goroutine: a log sink that blocks must not hold up the deadline.
-					go log.Printf("ssh relay: re-check (device=%s): %v", deviceID, l.err)
+					sshLogAsync("ssh relay: re-check (device=%s): %v", deviceID, l.err)
 				}
 			}
 		}
@@ -581,4 +611,20 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 		return "ended"
 	}
 	return reason.text
+}
+
+// sshLogSlots bounds the goroutines waiting on a log sink that has stopped.
+var sshLogSlots = make(chan struct{}, 4)
+
+// sshLogAsync logs without making the caller wait on the sink, and drops the line when a few
+// writers are already waiting: a stuck sink must not collect a goroutine per failure.
+func sshLogAsync(format string, args ...any) {
+	select {
+	case sshLogSlots <- struct{}{}:
+		go func() {
+			defer func() { <-sshLogSlots }()
+			log.Printf(format, args...)
+		}()
+	default:
+	}
 }
