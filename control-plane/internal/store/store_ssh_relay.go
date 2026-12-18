@@ -28,11 +28,16 @@ type SSHRelayStore interface {
 	// AdmitSSHStream is the one decision that lets a stream in. In one transaction, under the
 	// tenant row's lock and then the membership's, it requires the device live, the tenant opted
 	// in and active, the membership an active one of that tenant and identity and check (the
-	// tenant's network rule for this address) to pass, records the nonce, takes the Workspace's
+	// tenant's network rule for this address) to pass, locks the device row while it is still live
+	// (an individual revocation takes no tenant or membership lock, so this is what serialises
+	// with it), records the nonce, takes the Workspace's
 	// row for its open incarnation, sets the hold's deadline if this is the incarnation's first
 	// stream, and notes the device's use. A stop or revocation that commits first makes it
-	// refuse; one that commits after finds the stream registered and closes it.
-	AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires, now, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error)
+	// refuse; one that commits after finds the stream registered and closes it. clock is read
+	// only once the locks are held, so a wait for them is not spent from an earlier reading: the
+	// signed request's expiry and the device's are judged then, and a request that has run out
+	// rolls everything back.
+	AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error)
 	// ReauthorizeSSHStream reads everything admission looked at, in one statement, for a stream
 	// that is open on the incarnation: device, membership, tenant, rules and incarnation. nil
 	// means the stream may go on. Nothing is written.
@@ -42,14 +47,14 @@ type SSHRelayStore interface {
 	RenewSSHLease(ctx context.Context, workspaceID string, now, ttl int64) (bool, error)
 }
 
-func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires, now, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error) {
+func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SSHAdmission{}, err
 	}
 	defer tx.Rollback()
 	// The device is read first only to learn whose it is: the tenant and the membership are what
-	// get locked, and it is read again under them.
+	// get locked, and the device row itself is locked, and judged, after them.
 	d, err := scanSSHDevice(tx.QueryRowContext(ctx, `SELECT `+sshDeviceCols+` FROM ssh_device WHERE id=?`, deviceID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SSHAdmission{}, ErrSSHDeviceGone
@@ -66,15 +71,33 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 	if err = checkSSHRulesTx(ctx, tx, d.TenantID, check); err != nil {
 		return SSHAdmission{}, err
 	}
-	d, err = scanSSHDevice(tx.QueryRowContext(ctx,
-		`SELECT `+sshDeviceCols+` FROM ssh_device WHERE id=? AND revoked_at=0 AND idle_expires_at>? AND abs_expires_at>?`, deviceID, now, now))
-	if errors.Is(err, sql.ErrNoRows) {
-		return SSHAdmission{}, ErrSSHDeviceGone
+	// Time is read only now, after any wait for those locks.
+	now := clock()
+	if nonceExpires <= now {
+		return SSHAdmission{}, ErrSSHDeviceGone // the signed request ran out while it waited
 	}
+	// An individual revocation takes no tenant or membership lock, so only the device row
+	// serialises with it. The write is what locks it, and the conditions are re-evaluated on the
+	// row a concurrent revocation committed: no row means revoked or expired, and the whole
+	// admission is rolled back.
+	res, err := tx.ExecContext(ctx,
+		`UPDATE ssh_device SET last_used_at=CASE WHEN last_used_at>? THEN last_used_at ELSE ? END, last_addr=?,
+		   idle_expires_at=CASE WHEN abs_expires_at<? THEN abs_expires_at ELSE ? END
+		 WHERE id=? AND revoked_at=0 AND idle_expires_at>? AND abs_expires_at>?`,
+		now, now, addr, now+idle, now+idle, deviceID, now, now)
 	if err != nil {
 		return SSHAdmission{}, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO ssh_nonce(device_id, nonce, expires_at) VALUES(?, ?, ?) ON CONFLICT(device_id, nonce) DO NOTHING`,
+	if n, err := res.RowsAffected(); err != nil {
+		return SSHAdmission{}, err
+	} else if n == 0 {
+		return SSHAdmission{}, ErrSSHDeviceGone
+	}
+	d, err = scanSSHDevice(tx.QueryRowContext(ctx, `SELECT `+sshDeviceCols+` FROM ssh_device WHERE id=?`, deviceID))
+	if err != nil {
+		return SSHAdmission{}, err
+	}
+	res, err = tx.ExecContext(ctx, `INSERT INTO ssh_nonce(device_id, nonce, expires_at) VALUES(?, ?, ?) ON CONFLICT(device_id, nonce) DO NOTHING`,
 		deviceID, nonce, nonceExpires)
 	if err != nil {
 		return SSHAdmission{}, err
@@ -109,12 +132,6 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 		if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=? AND lease_until=0`, lease, w.WorkspaceID); err != nil {
 			return SSHAdmission{}, err
 		}
-	}
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE ssh_device SET last_used_at=?, last_addr=?,
-		   idle_expires_at=CASE WHEN abs_expires_at<? THEN abs_expires_at ELSE ? END
-		 WHERE id=? AND last_used_at<=?`, now, addr, now+idle, now+idle, deviceID, now); err != nil {
-		return SSHAdmission{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return SSHAdmission{}, err

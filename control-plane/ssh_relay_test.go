@@ -30,6 +30,8 @@ type fakeSSHAgent struct {
 	hostKey     string
 	headers     []string
 	dials       atomic.Int32
+	handoff     time.Duration // delay before /ws/ssh answers
+	refuseWS    int           // when set, /ws/ssh answers with this status
 	done        chan struct{} // closed handlers wait on it to end their streams
 }
 
@@ -49,6 +51,13 @@ func newFakeSSHAgent(t *testing.T, incarnation, hostKey string) *fakeSSHAgent {
 			_ = json.NewEncoder(w).Encode(map[string]string{"bootId": "boot-1", "hostKey": f.hostKey, "incarnation": f.incarnation})
 		case "/ws/ssh":
 			f.dials.Add(1)
+			if f.handoff > 0 {
+				time.Sleep(f.handoff)
+			}
+			if f.refuseWS != 0 {
+				http.Error(w, "no", f.refuseWS)
+				return
+			}
 			f.mu.Lock()
 			f.headers = append(f.headers, r.Header.Get("X-AF-SSH-Stream"))
 			f.mu.Unlock()
@@ -467,4 +476,211 @@ func TestSSHRelayStopsWhenTheDeviceHangsUp(t *testing.T) {
 	echoes(t, c, "x")
 	c.Close()
 	waitSSH(t, "the registry to empty", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
+}
+
+// A store whose chosen calls can be made to wait or to do something extra.
+type relayStore struct {
+	store.Store
+	audit     func(ctx context.Context, a store.AuditLog) error
+	reauth    func(ctx context.Context) error
+	closeHook func()
+	activity  *atomic.Int32 // counts RecordWorkspaceActivity calls
+}
+
+func (s relayStore) RecordWorkspaceActivity(ctx context.Context, ws, lastSeen, connectedUntil, now string) (bool, error) {
+	if s.activity != nil {
+		s.activity.Add(1)
+	}
+	return s.Store.RecordWorkspaceActivity(ctx, ws, lastSeen, connectedUntil, now)
+}
+
+func (s relayStore) InsertAudit(ctx context.Context, a store.AuditLog) error {
+	if s.audit != nil {
+		if err := s.audit(ctx, a); err != nil {
+			return err
+		}
+	}
+	return s.Store.InsertAudit(ctx, a)
+}
+
+func (s relayStore) ReauthorizeSSHStream(ctx context.Context, d, inc string, now int64, c store.SSHRuleCheck) error {
+	if s.reauth != nil {
+		if err := s.reauth(ctx); err != nil {
+			return err
+		}
+	}
+	return s.Store.ReauthorizeSSHStream(ctx, d, inc, now, c)
+}
+
+func (s relayStore) CloseSSHIncarnation(ctx context.Context, ws string) error {
+	if s.closeHook != nil {
+		s.closeHook()
+	}
+	return s.Store.CloseSSHIncarnation(ctx, ws)
+}
+
+// The last place of a device goes to one request however many ask at once, and a stream that is
+// still being handed to the Agent holds its place.
+func TestSSHRelayCapIsExactUnderConcurrency(t *testing.T) {
+	r := newRelayEnv(t)
+	r.agent.handoff = 150 * time.Millisecond
+	const asks = 20
+	var ok, full atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < asks; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, resp, err := r.dial(r.signed().header())
+			switch {
+			case err == nil:
+				ok.Add(1)
+				t.Cleanup(func() { c.Close() })
+			case resp != nil && resp.StatusCode == http.StatusTooManyRequests:
+				full.Add(1)
+			default:
+				t.Errorf("dial: %v %v", err, resp)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != sshStreamsPerDevice || full.Load() != asks-sshStreamsPerDevice {
+		t.Errorf("%d admitted and %d refused, want %d and %d", ok.Load(), full.Load(), sshStreamsPerDevice, asks-sshStreamsPerDevice)
+	}
+}
+
+// A stream that files itself while the stop is writing its close is admitted, and the stop must
+// still end it: the sweep that counts is the one after the close.
+func TestSSHStopEndsAStreamThatRegisteredDuringTheClose(t *testing.T) {
+	r := newRelayEnv(t)
+	cancelled := make(chan struct{})
+	r.mgr.store = relayStore{Store: r.mgr.store, closeHook: func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { <-ctx.Done(); close(cancelled) }()
+		r.mgr.sshStreams.addIfRoom("late", sshStreamEntry{device: r.device, workspace: r.ws.ID, cancel: cancel}, 99)
+	}}
+	r.mgr.closeSSHAdmission(context.Background(), r.ws)
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a stream filed during the close outlived the stop")
+	}
+}
+
+// The re-check's first 60 s run from the start of admission, not from the end of a slow hand-off.
+func TestSSHRelayDeadlineRunsFromTheStartOfAdmission(t *testing.T) {
+	r := newRelayEnv(t)
+	r.relay.reauthEvery = time.Hour
+	r.relay.deadline = 500 * time.Millisecond
+	r.agent.handoff = 350 * time.Millisecond
+	start := time.Now()
+	c := r.open(t)
+	if !ends(c, 3*time.Second) {
+		t.Fatal("the stream was never ended")
+	}
+	if got := time.Since(start); got > 800*time.Millisecond {
+		t.Errorf("the stream lived %s, want about 500ms from the start of admission, not 500ms after a 350ms hand-off", got)
+	}
+}
+
+// A look that answers after the deadline revives nothing.
+func TestSSHRelayALateSuccessRevivesNothing(t *testing.T) {
+	r := newRelayEnv(t)
+	r.relay.reauthEvery = 20 * time.Millisecond
+	r.relay.deadline = 250 * time.Millisecond
+	release := make(chan struct{})
+	r.mgr.store = relayStore{Store: r.mgr.store, reauth: func(ctx context.Context) error {
+		select {
+		case <-release:
+		case <-time.After(600 * time.Millisecond):
+		}
+		return nil
+	}}
+	c := r.open(t)
+	start := time.Now()
+	if !ends(c, 3*time.Second) {
+		t.Fatal("a stream whose only answer came late was kept")
+	}
+	if got := time.Since(start); got > 450*time.Millisecond {
+		t.Errorf("the stream lived %s past its open, the deadline is 250ms", got)
+	}
+}
+
+// The database waiting on an audit write must not keep a stopped stream open or its place taken.
+func TestSSHRelayDoesNotWaitOnTheAuditToLetGo(t *testing.T) {
+	r := newRelayEnv(t)
+	unblock := make(chan struct{})
+	defer close(unblock)
+	r.mgr.store = relayStore{Store: r.mgr.store, audit: func(ctx context.Context, a store.AuditLog) error {
+		select {
+		case <-unblock:
+		case <-ctx.Done(): // the audit's own deadline
+		}
+		return nil
+	}}
+	c := r.open(t)
+	echoes(t, c, "x")
+	r.mgr.sshStreams.closeWorkspace(r.ws.ID)
+	if !ends(c, time.Second) {
+		t.Fatal("the stream stayed open behind a stuck audit write")
+	}
+	waitSSH(t, "the stream's place to be freed", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
+}
+
+// An expired lease holds nothing and registers no presence: not a connection, and not one write
+// to the Workspace's activity, which is what would restart the ordinary idle clock on every
+// reconnect.
+func TestSSHRelayAnExpiredLeaseHoldsNothing(t *testing.T) {
+	r := newRelayEnv(t)
+	var writes atomic.Int32
+	r.mgr.store = relayStore{Store: r.mgr.store, activity: &writes}
+	if _, err := r.mgr.store.(relayStore).Store.(*store.SQL).DB().Exec(`UPDATE ssh_workspace SET lease_until=1 WHERE workspace_id=?`, r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := r.open(t)
+	echoes(t, c, "x")
+	if n, _, _ := r.mgr.conns.snapshot(r.ws.ID); n != 0 || writes.Load() != 0 {
+		t.Errorf("past the lease: %d connections held and %d activity writes", n, writes.Load())
+	}
+	c.Close()
+	waitSSH(t, "the stream to end", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
+	if writes.Load() != 0 {
+		t.Errorf("%d activity writes after the close of a stream that held nothing", writes.Load())
+	}
+
+	r2 := newRelayEnv(t)
+	var inside atomic.Int32
+	r2.mgr.store = relayStore{Store: r2.mgr.store, activity: &inside}
+	c2 := r2.open(t)
+	echoes(t, c2, "x")
+	if n, _, _ := r2.mgr.conns.snapshot(r2.ws.ID); n != 1 || inside.Load() == 0 {
+		t.Errorf("inside its lease: %d connections held and %d activity writes, want 1 and some", n, inside.Load())
+	}
+}
+
+// Every refusal carries the server's time, the Agent's too.
+func TestSSHRelayEveryAnswerCarriesTheServerTime(t *testing.T) {
+	r := newRelayEnv(t)
+	r.agent.refuseWS = http.StatusForbidden
+	_, resp, err := r.dial(r.signed().header())
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-AF-Server-Time") == "" {
+		t.Errorf("the Agent's refusal: %v %v", err, resp)
+	}
+}
+
+func TestSSHRegistryClosesByDeviceAndTenant(t *testing.T) {
+	var reg sshStreamRegistry
+	var closed []string
+	add := func(id, dev, ten string) {
+		reg.addIfRoom(id, sshStreamEntry{device: dev, tenant: ten, cancel: func() { closed = append(closed, id) }}, 9)
+	}
+	add("a", "d1", "t1")
+	add("b", "d2", "t1")
+	add("c", "d3", "t2")
+	if n := reg.closeDevice("d1"); n != 1 || len(closed) != 1 || closed[0] != "a" {
+		t.Errorf("closeDevice: %d %v", n, closed)
+	}
+	if n := reg.closeTenant("t1"); n != 2 {
+		t.Errorf("closeTenant: %d, want both of t1 (a is still filed)", n)
+	}
 }

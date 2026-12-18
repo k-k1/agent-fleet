@@ -48,7 +48,7 @@ func freshNonce() string { return "nonce-" + strconv.FormatInt(nonceSeq.Add(1), 
 
 func (r relayFix) admit(t *testing.T, nonce string, now int64, check SSHRuleCheck) (SSHAdmission, error) {
 	t.Helper()
-	return r.st.AdmitSSHStream(context.Background(), r.dev.ID, nonce, now+30, now, 3600, 500, "203.0.113.9", check)
+	return r.st.AdmitSSHStream(context.Background(), r.dev.ID, nonce, now+30, func() int64 { return now }, 3600, 500, "203.0.113.9", check)
 }
 
 func TestSSHAdmissionOpensAStreamAndConsumesTheNonce(t *testing.T) {
@@ -307,5 +307,62 @@ func TestSSHAdmissionRacingAStopIsOrdered(t *testing.T) {
 	}
 	if err := <-done; !errors.Is(err, ErrSSHNoWorkspace) {
 		t.Fatalf("an admission behind a stop's lock: %v, want ErrSSHNoWorkspace", err)
+	}
+}
+
+// An individual revocation takes no tenant or membership lock. One that is mid-transaction when an
+// admission arrives must still win once it commits: the admission waits on the device row and is
+// rolled back, nonce included. Postgres only.
+func TestSSHAdmissionRacingAnIndividualRevocationIsRefused(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	r := newRelayFix(t, st)
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE ssh_device SET revoked_at=1000, revoked_reason='lost' WHERE id=?`, r.dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	n := freshNonce()
+	done := make(chan error, 1)
+	go func() { _, err := r.admit(t, n, 1100, allowAll); done <- err }()
+	waitBlockedBy(t, st, backendPID(t, tx))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrSSHDeviceGone) {
+		t.Fatalf("an admission behind a revocation: %v, want ErrSSHDeviceGone", err)
+	}
+	var used int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_nonce WHERE nonce=?`, n).Scan(&used); err != nil || used != 0 {
+		t.Errorf("%d nonce rows after the refusal (%v)", used, err)
+	}
+}
+
+// The clock is read after the locks: a request that ran out while it waited is not admitted, and
+// nothing it did stays.
+func TestSSHAdmissionJudgesTimeAfterTheLocks(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		r := newRelayFix(t, st)
+		n := freshNonce()
+		reads := 0
+		_, err := st.AdmitSSHStream(ctx, r.dev.ID, n, 1130, func() int64 { reads++; return 1131 }, 3600, 500, "203.0.113.9", allowAll)
+		if !errors.Is(err, ErrSSHDeviceGone) || reads != 1 {
+			t.Errorf("%s: %v after %d clock reads, want ErrSSHDeviceGone after one", name, err, reads)
+		}
+		var used int
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_nonce WHERE nonce=?`, n).Scan(&used); err != nil || used != 0 {
+			t.Errorf("%s: %d nonce rows after the refusal (%v)", name, used, err)
+		}
+		if w, _, _ := st.GetSSHWorkspace(ctx, r.ws.ID); w.Incarnation != "inc-1" {
+			t.Errorf("%s: %+v", name, w)
+		}
+		// The device's own deadline is judged on that same reading.
+		if _, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 99999, func() int64 { return 1600 }, 3600, 500, "x", allowAll); !errors.Is(err, ErrSSHDeviceGone) {
+			t.Errorf("%s: a device past its idle deadline at the reading: %v", name, err)
+		}
 	}
 }

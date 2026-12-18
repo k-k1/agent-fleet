@@ -42,6 +42,7 @@ const (
 	sshReauthEvery    = 20 * time.Second
 	sshReauthDeadline = 60 * time.Second
 	sshReauthTimeout  = 5 * time.Second
+	sshAuditTimeout   = 3 * time.Second
 
 	// Keepalive on the device's side: the Agent keeps its own on the other.
 	sshPingEvery = 20 * time.Second
@@ -69,17 +70,30 @@ type sshStreamRegistry struct {
 }
 
 type sshStreamEntry struct {
-	device, membership, workspace string
-	cancel                        context.CancelFunc
+	device, membership, workspace, tenant string
+	cancel                                context.CancelFunc
 }
 
-func (r *sshStreamRegistry) add(id string, e sshStreamEntry) {
+// addIfRoom files the stream unless its device already has max. The count and the filing are one
+// step, so concurrent requests for the last place cannot all pass, and a stream still being handed
+// to the Agent takes its place from the start.
+func (r *sshStreamRegistry) addIfRoom(id string, e sshStreamEntry, max int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	n := 0
+	for _, o := range r.m {
+		if o.device == e.device {
+			n++
+		}
+	}
+	if n >= max {
+		return false
+	}
 	if r.m == nil {
 		r.m = map[string]sshStreamEntry{}
 	}
 	r.m[id] = e
+	return true
 }
 
 func (r *sshStreamRegistry) remove(id string) {
@@ -118,6 +132,12 @@ func (r *sshStreamRegistry) closeWhere(pick func(sshStreamEntry) bool) int {
 
 func (r *sshStreamRegistry) closeDevice(id string) int {
 	return r.closeWhere(func(e sshStreamEntry) bool { return e.device == id })
+}
+
+// closeTenant is for the opt-out; like closeDevice it is called by the entry that commits the
+// change, after the commit.
+func (r *sshStreamRegistry) closeTenant(id string) int {
+	return r.closeWhere(func(e sshStreamEntry) bool { return e.tenant == id })
 }
 
 func (r *sshStreamRegistry) closeWorkspace(id string) int {
@@ -178,7 +198,11 @@ func (a *sshRelayAPI) refuse(w http.ResponseWriter, status int, code string) {
 }
 
 func (a *sshRelayAPI) audit(ctx context.Context, tenantID, actor, action, target, detail string) {
-	err := a.mgr.store.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{ID: store.NewID(), TenantID: tenantID, ActorKind: "user",
+	// Detached from the request so that a cancelled stream still leaves its record, and bounded
+	// so that a database that does not answer holds nobody for long.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshAuditTimeout)
+	defer cancel()
+	err := a.mgr.store.InsertAudit(actx, store.AuditLog{ID: store.NewID(), TenantID: tenantID, ActorKind: "user",
 		ActorID: actor, Action: action, Target: target, Detail: detail, At: store.NowTS()})
 	if err != nil {
 		log.Printf("ssh relay: audit %s: %v", action, err)
@@ -189,6 +213,9 @@ func (a *sshRelayAPI) audit(ctx context.Context, tenantID, actor, action, target
 func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	m := a.mgr
+	// Every answer below, the Agent's refusal and the upgrader's included, carries the time the
+	// helper corrects its clock by.
+	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(a.now().Unix(), 10))
 	if !a.sources.allow(registerSource(r), a.now()) {
 		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
 		return
@@ -225,10 +252,6 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
-	if m.sshStreams.countDevice(deviceID) >= sshStreamsPerDevice {
-		a.refuse(w, http.StatusTooManyRequests, "too_many_streams")
-		return
-	}
 
 	// The Workspace is looked up, never created or started, before admission, so the stream can be
 	// filed under it first: a stop or revocation that commits after admission finds this stream and
@@ -246,7 +269,10 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	streamID := store.NewID()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m.sshStreams.add(streamID, sshStreamEntry{device: dev.ID, membership: dev.MembershipID, workspace: ws.ID, cancel: cancel})
+	if !m.sshStreams.addIfRoom(streamID, sshStreamEntry{device: dev.ID, membership: dev.MembershipID, workspace: ws.ID, tenant: dev.TenantID, cancel: cancel}, sshStreamsPerDevice) {
+		a.refuse(w, http.StatusTooManyRequests, "too_many_streams")
+		return
+	}
 	defer m.sshStreams.remove(streamID)
 	// A removed member's connections end with the sweep that already exists for them.
 	sctx, untrackMember := m.memberConns.track(sctx, dev.MembershipID)
@@ -254,8 +280,14 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIPFrom(ctx)
 	check := ruleCheck("", ip)
-	adm, err := m.store.AdmitSSHStream(ctx, dev.ID, nonce, expires, now.Unix(), int64(a.leaseTTL/time.Second),
+	// The stream's own deadline, from admission's start by the monotonic clock: the first 60 s
+	// of the re-check run from here, not from the end of a slow hand-off.
+	admitted := time.Now()
+	// Admission is bounded by the signed request's own expiry, and ends with a stop or revocation.
+	actx, acancel := context.WithDeadline(sctx, admitted.Add(time.Duration(expires-now.Unix())*time.Second))
+	adm, err := m.store.AdmitSSHStream(actx, dev.ID, nonce, expires, func() int64 { return a.now().Unix() }, int64(a.leaseTTL/time.Second),
 		int64(sshDeviceIdle/time.Second), addrOf(ip, r), check)
+	acancel()
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHReplay), errors.Is(err, store.ErrSSHDeviceGone):
@@ -278,13 +310,13 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rt := m.runtimeFor(ws, noSecretKeys)
-	if st := rt.State(ctx); st != "running" {
+	if st := rt.State(sctx); st != "running" {
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
 	}
 	// Who the Agent is: its boot id for the signature, its incarnation against the one issued, and
 	// the host key it presents, which is trusted the first time and held when it changes.
-	id, err := m.fetchSSHIdentity(ctx, rt)
+	id, err := m.fetchSSHIdentity(sctx, rt)
 	if err != nil {
 		log.Printf("ssh relay: identity (ws=%s): %v", ws.ID, err)
 		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
@@ -295,7 +327,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 		return
 	}
-	switch state, err := m.store.RecordSSHHostKey(ctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
+	switch state, err := m.store.RecordSSHHostKey(sctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
 	case errors.Is(err, store.ErrSSHStaleIncarnation):
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
@@ -330,20 +362,25 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer down.Close()
 
-	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move.
-	hold, err := m.trackWorkspaceConnection(ctx, ws.ID, "")
-	if err != nil {
-		writeAPIErr(w, workspaceActivityAPIError(err))
-		return
-	}
+	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move. A
+	// lease that has run out holds nothing, and registers no presence at all: a client that
+	// reconnects after it would otherwise restart the ordinary idle clock each time.
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(hold) }
-	defer release()
+	release := func() {}
 	if d := time.Until(time.Unix(adm.LeaseUntil, 0)); d > 0 {
+		hold, err := m.trackWorkspaceConnection(sctx, ws.ID, "")
+		if err != nil {
+			writeAPIErr(w, workspaceActivityAPIError(err))
+			return
+		}
+		release = func() { releaseOnce.Do(hold) }
 		t := time.AfterFunc(d, release)
 		defer t.Stop()
-	} else {
-		release()
+		defer release()
+	}
+	if sctx.Err() != nil {
+		a.refuse(w, http.StatusConflict, "workspace_not_running") // a stop or revocation came meanwhile
+		return
 	}
 
 	up, err := a.upgrader.Upgrade(w, r, nil)
@@ -351,11 +388,20 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return // the upgrader has answered
 	}
 	defer up.Close()
-	a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.stream.open", dev.ID, "workspace "+ws.ID+" from "+addrOf(ip, r))
-	started := time.Now()
-	reason := a.carry(sctx, cancel, up, down, dev.ID, adm.Workspace.Incarnation, ip)
+	// The record of the opening is written beside the stream: watching for a stop must not wait on
+	// the database, and the closing record waits for this one so that they stay in order.
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.stream.open", dev.ID, "workspace "+ws.ID+" from "+addrOf(ip, r))
+	}()
+	reason := a.carry(sctx, cancel, up, down, dev.ID, adm.Workspace.Incarnation, ip, admitted)
+	// What the stream held goes before anything that can wait on the database.
+	m.sshStreams.remove(streamID)
+	release()
+	<-opened
 	a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.stream.close", dev.ID,
-		fmt.Sprintf("workspace %s after %s: %s", ws.ID, time.Since(started).Round(time.Second), reason))
+		fmt.Sprintf("workspace %s after %s: %s", ws.ID, time.Since(admitted).Round(time.Second), reason))
 }
 
 // sshStreamHeaderName is the Agent's header for the Control Plane's signature on a stream.
@@ -369,7 +415,8 @@ func addrOf(ip clientIPInfo, r *http.Request) string {
 }
 
 // carry moves the bytes both ways until one end or the re-check ends the stream, and says why.
-func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, down *websocket.Conn, deviceID, incarnation string, ip clientIPInfo) string {
+// admitted is the monotonic start of admission: the re-check's first deadline runs from it.
+func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, down *websocket.Conn, deviceID, incarnation string, ip clientIPInfo, admitted time.Time) string {
 	up.SetReadLimit(sshReadLimit)
 	down.SetReadLimit(sshReadLimit)
 	var reason struct {
@@ -399,14 +446,10 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 	}
 	down.SetPingHandler(func(data string) error {
 		_ = down.SetReadDeadline(time.Now().Add(sshPongWait))
-		downMu.Lock()
-		defer downMu.Unlock()
 		return down.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(sshWriteWait))
 	})
 	up.SetPingHandler(func(data string) error {
 		_ = up.SetReadDeadline(time.Now().Add(sshPongWait))
-		upMu.Lock()
-		defer upMu.Unlock()
 		return up.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(sshWriteWait))
 	})
 	pump := func(from *websocket.Conn, to *websocket.Conn, toMu *sync.Mutex, name string) {
@@ -428,23 +471,37 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 	}
 	go pump(up, down, &downMu, "device")
 	go pump(down, up, &upMu, "workspace")
-	// Keepalive towards the device and the re-check run on a goroutine of their own, and neither
-	// waits on a write that is blocked or a read that hangs: the pings are control frames with a
-	// short deadline of their own, the re-check runs apart from the loop, and the deadline is a
-	// timer that closes the sockets. A read that never answers extends nothing, and one that
-	// answers after the deadline revives nothing, because the timer has already ended the stream.
+	// Keepalive towards the device: control frames with a short deadline of their own.
+	go func() {
+		ping := time.NewTicker(sshPingEvery)
+		defer ping.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ping.C:
+				if err := up.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+					end("ping failed")
+					return
+				}
+			}
+		}
+	}()
+	// The supervisor writes to no socket and waits on nothing but its own channels: the re-check
+	// runs apart from it, and the deadline is an absolute instant on the monotonic clock. A read
+	// that never answers extends nothing; a result that arrives at or after the deadline is
+	// dropped, whichever of the timer and the result the scheduler picks first.
 	go func() {
 		type look struct {
 			err   error
 			began time.Time
 		}
-		ping := time.NewTicker(sshPingEvery)
-		defer ping.Stop()
 		recheck := time.NewTicker(a.reauthEvery)
 		defer recheck.Stop()
 		looks := make(chan look, 1)
 		inflight := false
-		dl := time.NewTimer(a.deadline) // from the start of the last look that let the stream go on; admission is the first
+		expiry := admitted.Add(a.deadline)
+		dl := time.NewTimer(time.Until(expiry))
 		defer dl.Stop()
 		for {
 			select {
@@ -453,11 +510,6 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 			case <-dl.C:
 				end("not re-authorised in time")
 				return
-			case <-ping.C:
-				if err := up.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
-					end("ping failed")
-					return
-				}
 			case <-recheck.C:
 				if inflight {
 					continue
@@ -471,6 +523,10 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 				}(time.Now())
 			case l := <-looks:
 				inflight = false
+				if !time.Now().Before(expiry) {
+					end("not re-authorised in time")
+					return
+				}
 				switch {
 				case l.err == nil:
 					if !dl.Stop() {
@@ -479,7 +535,8 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 						default:
 						}
 					}
-					dl.Reset(max(a.deadline-time.Since(l.began), 0))
+					expiry = l.began.Add(a.deadline)
+					dl.Reset(time.Until(expiry))
 				case errors.Is(l.err, store.ErrSSHDeviceGone), errors.Is(l.err, store.ErrSSHRuleRefused),
 					errors.Is(l.err, store.ErrSSHDisabled), errors.Is(l.err, store.ErrMembershipInactive):
 					end("no longer authorised")
@@ -491,8 +548,8 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 		}
 	}()
 	<-ctx.Done()
-	// Close the sockets even if a write is blocked: a close frame is a courtesy.
-	_ = up.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	// Both sockets close at once; a close frame is a courtesy that a blocked write would turn
+	// into a delay, so none is sent.
 	_ = up.Close()
 	_ = down.Close()
 	reason.Lock()
