@@ -661,6 +661,35 @@ func pgOnlySSH(t *testing.T) *SQL {
 	return st
 }
 
+// waitBlockedBy returns once a statement of another connection waits for a lock the backend
+// holderPID holds, and fails the test if none does within five seconds: a test that relied on a
+// sleep would pass on a busy host without ever having raced.
+func waitBlockedBy(t *testing.T, st *SQL, holderPID int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		var n int
+		if err := st.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holderPID).Scan(&n); err != nil {
+			t.Fatalf("waiting for the lock wait: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func backendPID(t *testing.T, tx *sqlTx) int {
+	t.Helper()
+	var pid int
+	if err := tx.QueryRowContext(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
 // A prune that waits for a redemption's row lock must not delete the code of the device that
 // redemption registered, which the prune's statement snapshot cannot see.
 func TestSSHPruneRacingARedemptionKeepsTheCode(t *testing.T) {
@@ -683,7 +712,7 @@ func TestSSHPruneRacingARedemptionKeepsTheCode(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- st.PruneSSH(ctx, 1032, 1031) }()
-	time.Sleep(500 * time.Millisecond) // the prune is waiting on the row lock
+	waitBlockedBy(t, st, backendPID(t, tx)) // the prune is waiting on the row lock
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -708,20 +737,24 @@ func TestSSHAutomaticRevokeWaitingOnAnExplicitOneWritesNoAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	// What RevokeSSHDeviceOf does: the revocation and its record in one transaction.
 	if _, err := tx.ExecContext(ctx, `UPDATE ssh_device SET revoked_at=1100, revoked_reason='explicit' WHERE id=?`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditSSHRevokeRowTx(ctx, tx, f.tenant, d.ID, f.mem.ID); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- st.SetTenantSSH(ctx, f.tenant, false, f.mem.IdentityID, 1200) }()
-	time.Sleep(500 * time.Millisecond) // the opt-out is waiting on the device row
+	waitBlockedBy(t, st, backendPID(t, tx)) // the opt-out is waiting on the device row
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if n := f.auditCount(t, "ssh.device.revoke"); n != 0 {
-		t.Fatalf("the opt-out wrote %d revocation records for a device it did not revoke", n)
+	if n := f.auditCount(t, "ssh.device.revoke"); n != 1 {
+		t.Fatalf("%d revocation records, want only the explicit one", n)
 	}
 	if got, _, _ := st.GetSSHDevice(ctx, d.ID); got.RevokedReason != "explicit" || got.RevokedAt != 1100 {
 		t.Fatalf("the explicit revocation was overwritten: %+v", got)
@@ -745,4 +778,11 @@ func TestSSHRevocationRecordNamesTheMembership(t *testing.T) {
 			t.Errorf("%s: record %q lacks the reason or the membership", name, detail)
 		}
 	}
+}
+
+// auditSSHRevokeRowTx writes the explicit revocation's record by hand for the test above.
+func auditSSHRevokeRowTx(ctx context.Context, tx *sqlTx, tenantID, deviceID, membershipID string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at) VALUES(?, ?, 'user', 'x', 'ssh.device.revoke', ?, ?, ?)`,
+		NewID(), tenantID, deviceID, "explicit (membership "+membershipID+")", NowTS())
+	return err
 }
