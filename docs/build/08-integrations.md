@@ -483,9 +483,12 @@ those variables in for one `exec`:
   Toolchains probe takes no store lock.
 - **5xx hint**: when a Jira Cloud site (a host under `atlassian.net`, as `watch.JiraCloudHost`
   decides) answered a call with a 5xx, one line after the error names the `status` watch (ADR 0133).
-  For jira-cli only the read-only commands (`readonly_cmd`) get it, from the stderr the wrapper
-  captures for their re-runs (the last attempt), when stdout and stderr are not a terminal. Other
-  jira-cli runs get none, including a create whose stderr the description path holds and replays. Only jira-cli
+  For jira-cli's read-only commands (`readonly_cmd`) it reads the stderr the wrapper captures for
+  their re-runs (the last attempt), when stdout and stderr are not a terminal. Every other jira-cli
+  run with no terminal (the writes, and commands `readonly_cmd` does not know) passes its stderr
+  through a FIFO to a relay of shell builtins (`relay_5xx`), which hands each line on as it ends,
+  bounded or not; a create on the description path reads the stderr it already holds. A run with a
+  terminal gets none. Only jira-cli
   1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the
   status line, and at the end "Received unexpected response '<status>'" and its fixed line), not a status in Jira's message or
   in an error of jira-cli's own. The Agent's `jira-comment`, `jira-attachment` and

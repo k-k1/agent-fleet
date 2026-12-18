@@ -76,6 +76,8 @@ tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
 [ ! -f "$STUB_DIR/plan.$n.hang" ] && [ ! -f "$STUB_DIR/plan.$n.deaf" ] || exec sleep "$(cat "$STUB_DIR"/plan.$n.hang "$STUB_DIR"/plan.$n.deaf 2>/dev/null | head -n1)"
 [ ! -f "$STUB_DIR/plan.$n.out" ] || cat "$STUB_DIR/plan.$n.out"
 [ ! -f "$STUB_DIR/plan.$n.err" ] || cat "$STUB_DIR/plan.$n.err" >&2
+# plan.N.linger: stay a while after the output (N seconds), as a slow request would.
+[ ! -f "$STUB_DIR/plan.$n.linger" ] || sleep "$(cat "$STUB_DIR/plan.$n.linger")"
 [ ! -f "$STUB_DIR/plan.$n.rc" ] || exit "$(cat "$STUB_DIR/plan.$n.rc")"
 exit "${STUB_JIRA_EXIT:-0}"
 STUB
@@ -1871,9 +1873,9 @@ if command -v script >/dev/null 2>&1; then
   [ ! -f "$T/desc.argv" ] && grep -q '^ARG=x$' "$T/jira.seen" || fail "describe tty: body taken from jira-cli"
 fi
 
-# A Jira Cloud 5xx on a read, as jira-cli 1.7.0 prints it (measured against a local server), gets
-# one line naming the status watch after jira's own error; a 4xx, a success, a write, a self-hosted
-# site, a status quoted in Jira's message and the user's own setup get none.
+# A Jira Cloud 5xx, as jira-cli 1.7.0 prints it for reads and writes alike (measured against a
+# local server), gets one line naming the status watch after jira's own error; a 4xx, a success, a
+# self-hosted site, a status quoted in Jira's message and the user's own setup get none.
 OUTAGE_HINT="agent-fleet: Jira answered 503 (if Jira is degraded, watch source=status ref=jira types=status.recovered waits for it)"
 cli_err() { # cli_err <status line> [message]: jira-cli's ExitIfError output for that answer
   if [ -n "${2:-}" ]; then printf '\nError:\n  - %s\n' "$2"; fi
@@ -1902,8 +1904,19 @@ hint_case "read 503" 503 "$SITE" 1 "$E503" -- issue view AB-1
 hint_case "read 503, no body" 503 "$SITE" 1 "$(cli_err '503 Service Unavailable')" -- issue list --plain
 hint_case "read 502" 502 "$SITE" 1 "$(cli_err '502 Bad Gateway' x)" -- project list
 hint_case "nounset" 503 "$SITE" 1 "$E503" SHELLOPTS=nounset -- issue view AB-1
-hint_case "write" 0 "$SITE" 1 "$E503" -- issue move AB-1 Done
-hint_case "write, nounset" 0 "$SITE" 1 "$E503" SHELLOPTS=nounset -- issue assign AB-1 x
+hint_case "write" 503 "$SITE" 1 "$E503" -- issue move AB-1 Done
+hint_case "write, nounset" 503 "$SITE" 1 "$E503" SHELLOPTS=nounset -- issue assign AB-1 x
+hint_case "write, errexit" 503 "$SITE" 1 "$E503" SHELLOPTS=errexit:nounset -- issue move AB-1 Done
+hint_case "write, unbounded" 503 "$SITE" 1 "$E503" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
+hint_case "write 502, no body" 502 "$SITE" 1 "$(cli_err '502 Bad Gateway')" -- epic add AB-1 AB-2
+hint_case "create, no body" 503 "$SITE" 1 "$E503" -- issue create -p AB -t Task -s sum --no-input
+hint_case "unknown command" 503 "$SITE" 1 "$E503" -- serverinfo
+hint_case "write 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' 'Issue does not exist')" -- issue move AB-1 Done
+hint_case "write, success" 0 "$SITE" 0 "" -- issue move AB-1 Done
+hint_case "write, exit 0" 0 "$SITE" 0 "$E503" -- issue move AB-1 Done
+hint_case "write, self-hosted" 0 "https://jira.example.com" 1 "$E503" -- issue move AB-1 Done
+hint_case "write, quoted" 0 "$SITE" 1 "$(cli_err '400 Bad Request' "$(cli_err '503 Service Unavailable')")" -- issue move AB-1 Done
+hint_case "write, own config" 0 "$SITE" 1 "$E503" -- -c "$T/home/own.yml" issue move AB-1 Done
 hint_case "site :443" 503 "https://Acme.atlassian.net:443/" 1 "$E503" -- issue view AB-1
 hint_case "read 404" 0 "$SITE" 1 "$(cli_err '404 Not Found' 'Issue does not exist')" -- issue view AB-1
 hint_case "success" 0 "$SITE" 0 "" -- issue view AB-1
@@ -1941,11 +1954,85 @@ plan 1 1 "" "$E503"
 plan 2 0 OUT ""
 run -- issue view AB-1
 [ "$(count)" = 1 ] && [ "$(hints)" = 1 ] || fail "hint: a 5xx was re-run (attempts=$(count))"
-# A create on the description path is a write too.
+# A create on the description path holds its stderr anyway: the line is read from it, once.
 reset; desc_reset; oauth
 plan 1 1 "" "$E503"
 run -- issue create -p AB -t Task -s sum -b body --no-input
-[ "$rc" = 1 ] && [ "$(hints)" = 0 ] && [ ! -f "$T/desc.argv" ] || fail "hint create: rc=$rc stderr '$(cat "$T/err")'"
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] && [ "$(tail -n 1 "$T/err")" = "$OUTAGE_HINT" ] && [ ! -f "$T/desc.argv" ] ||
+  fail "hint create: rc=$rc stderr '$(cat "$T/err")'"
+# A create that must carry its description, and an edit with other changes, go through the relay.
+reset; desc_reset; oauth
+echo required >"$T/req.out"
+plan 1 1 "" "$E503"
+run -- issue create -p AB -t Task -s sum -b body --no-input
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] && [ "$(tail -n 1 "$T/err")" = "$OUTAGE_HINT" ] ||
+  fail "hint create, description required: rc=$rc stderr '$(cat "$T/err")'"
+rm -f "$T/req.out"
+reset; desc_reset; oauth
+plan 1 1 "" "$E503"
+run -- issue edit AB-1 -s new -b body --no-input
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] && [ "$(tail -n 1 "$T/err")" = "$OUTAGE_HINT" ] && [ ! -f "$T/desc.argv" ] ||
+  fail "hint edit: rc=$rc stderr '$(cat "$T/err")'"
+# The relay passes stderr on byte for byte, a last line without a newline included, and the
+# hint follows jira's own output exactly.
+reset; oauth
+printf 'warn\n\n  x\ty\r\nlast' >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
+run -- issue move AB-1 Done
+[ "$rc" = 1 ] && [ "$(od -c "$T/err")" = "$(od -c "$T/plan.1.err")" ] || fail "relay bytes: rc=$rc '$(od -c "$T/err")'"
+reset; oauth
+plan 1 1 "" "$E503"
+run -- issue move AB-1 Done
+[ "$(cat "$T/err")" = "$E503
+$OUTAGE_HINT" ] || fail "relay bytes, 503: '$(cat "$T/err")'"
+# The relay streams: a line reaches the caller while jira is still running, bounded or not.
+for tl in "" AF_JIRA_TIMEOUT=0; do
+  reset; oauth
+  plan 1 1 "" "$E503"; echo 3 >"$T/plan.1.linger"; rm -f "$T/jira.pid" "$T/jira.count"
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" $tl \
+    bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null &
+  wpid=$!
+  seen=""
+  for _ in $(seq 25); do grep -q '^Please check' "$T/err" 2>/dev/null && { seen=1; break; }; sleep 0.1; done
+  [ -n "$seen" ] && kill -0 "$(cat "$T/jira.pid")" 2>/dev/null || fail "relay [$tl]: stderr held until jira ended"
+  wait "$wpid"; rc=$?
+  [ "$rc" = 1 ] && [ "$(hints)" = 1 ] || fail "relay [$tl]: rc=$rc stderr '$(cat "$T/err")'"
+done
+# A signal while jira runs ends the run with no hint: jira and the relay are gone (the stderr
+# reader sees EOF), and the FIFO's directory is removed.
+for tl in "" AF_JIRA_TIMEOUT=0; do
+  reset; oauth
+  plan 1 1 "" "$E503"; echo 30 >"$T/plan.1.linger"; rm -f "$T/jira.pid" "$T/jira.count" "$T/errfifo"; mkfifo "$T/errfifo"
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" $tl \
+    bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+  wpid=$!
+  timeout 10 cat "$T/errfifo" >"$T/err" &
+  cpid=$!
+  for _ in $(seq 50); do grep -q '^Please check' "$T/err" 2>/dev/null && break; sleep 0.1; done
+  kill -TERM "$wpid"
+  wait "$wpid"; rc=$?
+  wait "$cpid"; crc=$?
+  [ "$rc" -ge 128 ] && [ "$crc" = 0 ] && [ "$(hints)" = 0 ] || fail "relay signal [$tl]: rc=$rc reader=$crc stderr '$(cat "$T/err")'"
+  kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && { fail "relay signal [$tl]: jira orphaned"; kill "$(cat "$T/jira.pid")"; }
+  [ -z "$(ls -A "$T/tmp")" ] || fail "relay signal [$tl]: files left in TMPDIR: $(ls -A "$T/tmp")"
+done
+# A reader of stderr that goes away early neither hangs the wrapper nor changes its status.
+for n in 1 6; do
+  reset; oauth
+  plan 1 1 "" "$E503"; rm -f "$T/jira.count" "$T/errfifo"; mkfifo "$T/errfifo"
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+    timeout 10 bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+  wpid=$!
+  head -n "$n" <"$T/errfifo" >/dev/null
+  wait "$wpid"; rc=$?
+  [ "$rc" = 1 ] || fail "closed stderr reader after $n lines: rc=$rc, want jira's 1"
+done
+# A terminal keeps jira's own stderr: no relay, no hint.
+if command -v script >/dev/null 2>&1; then
+  reset; oauth; rm -f "$T/jira.count"
+  plan 1 1 "" "$E503"
+  script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' bash '$WRAPPER' issue move AB-1 Done" /dev/null >"$T/err" 2>&1 </dev/null
+  grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "tty write: '$(cat "$T/err")'"
+fi
 [ -z "$(ls -A "$T/tmp")" ] || fail "hint: files left in TMPDIR: $(ls -A "$T/tmp")"
 
 if [ "$fails" != 0 ]; then
