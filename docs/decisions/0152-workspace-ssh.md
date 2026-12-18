@@ -76,3 +76,106 @@ Claude Desktop and Codex Desktop each opened a synthetic remote Git project over
 Codex CLI 0.177.1 was available to the remote login shell. On this Windows client, Codex Desktop's SSH connection succeeded after the passphrase-protected key was loaded into `ssh-agent` and `BatchMode` login returned UID 1000. Device-code sign-in authenticated the remote Codex. The desktop task needed an explicitly selected remote project.
 
 The Windows tester reported a successful reconnect. A final server-side check on the same reference container found `after` in both projects and confirmed exit 0 from both test scripts. The AF HTTPS relay acceptance is tracked in #6183.
+
+## Evidence (2026-12-14) — stock sshd cannot separate Unix socket and TCP forwarding
+
+A non-root `sshd -i` (OpenSSH 10.0p2, the version in the Workspace image's distribution) on loopback was probed with the OpenSSH client. With `AllowTcpForwarding no`, a client's Unix socket forward (`direct-streamlocal@openssh.com`) was refused although `AllowStreamLocalForwarding local` was set. `AllowTcpForwarding local` with `PermitOpen none` refused it too. `AllowTcpForwarding local` without `PermitOpen` accepted it, and TCP forwarding with it. OpenSSH 10.6p2 (Debian's trixie backport) gave the same results. In its source, `AllowTcpForwarding` without `local` adds one administrative deny for all client-initiated forwards (`session.c`), which `channel_connect_to_path` (`channels.c`) applies to socket paths too; `PermitOpen` entries name a host and port, so none of them can match a path.
+
+So configuration alone cannot give the combination this ADR names for VS Code socket mode: Unix socket forwarding allowed, generic TCP forwarding disabled. If a client needs the former, the endpoint has to filter channel types itself (an SSH server inside the Agent), or the preview has to accept TCP forwarding, which goes back to review. The reference run of 2026-12-12 had Unix socket forwarding enabled and TCP disabled, so its desktop results do not show that either client used a Unix socket forward.
+
+The reference host for the next run is in [`scripts/workspace-ssh-reference/`](../../scripts/workspace-ssh-reference/README.md).
+
+## Evidence (2026-12-15) — Windows OpenSSH and VS Code on the reference host
+
+A Windows client reached the reference host (Workspace image 0.56.0, `linux/amd64`, OpenSSH 10.0p2) through Systems Manager port forwarding. The client OS was Windows 10.0.26300 x64 with `OpenSSH_for_Windows_9.5p2` and VS Code 1.150.0 (commit `c1c08d4bc39acf595a956a93846b9cd257d466af`, which the remote server matched) and Remote - SSH 0.128.0.
+
+| Client | Server setting | Result | Channels | Concurrency |
+|---|---|---|---|---|
+| `ssh`, `sftp` | all forwarding refused | exec as UID 1000, exit status 7 returned, interactive shell, SFTP round trip | `session` only (`exec`, `pty-req`, `shell`, `sftp`) | one connection at a time, one session each |
+| VS Code Remote - SSH, socket mode | all forwarding refused | connection failed with `read ECONNRESET` | `direct-streamlocal@openssh.com` refused | 2 connections, one session each |
+| VS Code Remote - SSH, socket mode | `AllowTcpForwarding local` | opened the project, edited, ran the test (exit 0), reconnected | `session` (`exec`), `direct-streamlocal@openssh.com`; no `direct-tcpip` | 2 connections, one session each |
+
+So VS Code socket mode requires client-side Unix socket forwarding, and in this run it asked for no TCP forwarding. With stock sshd, serving it means also accepting TCP forwarding; serving it without TCP forwarding means the endpoint filters channel types itself. The remote server took 561 MB under `~/.vscode-server`, and no SFTP or `scp` transfer appeared in the log, so the host fetched it over its own outbound connection.
+
+## Evidence (2026-12-15) — Claude Code Desktop channels and leftover processes
+
+The same reference host and Windows client, with all forwarding refused. Claude Code Desktop (19.9903.1, the newest entry in the app's release notes) connected, edited the synthetic file, ran the test (exit 0), and after a full restart of the app reconnected and read the edited file.
+
+It used `session` channels only (`exec` and the `sftp` subsystem), asked for no forwarding, and sent `keepalive@openssh.com` requests. It held 2 concurrent connections with one session each. It installed 312 MB under `~/.claude` (CLI 2.1.345).
+
+Its remote `server` process detaches from sshd (parent PID 1) and outlives the connection. After the app restart, the `server` and the earlier CLI process were still running, and a second CLI process started beside them. Closing the SSH stream therefore does not end external access to the Workspace's compute; revocation and Workspace stop have to find and end these processes, as the access design above requires.
+
+## Evidence (2026-12-15) — a host restart under an open Claude Code Desktop session
+
+The reference container was restarted while the session ran `sleep 180 && echo done` in the background. This stands in for a Workspace stop and start: processes end and the home directory stays. It was not run through a Workspace or the AF relay.
+
+The app reconnected by itself and its remote `server` was running again within about 2 seconds; no CLI process ran until the next message. The conversation files under `~/.claude/projects` were unchanged, and the session resumed and recalled its first request. The background command was gone. The app reported that Claude Code had restarted and lost track of its background tasks, and the output file it checked was empty.
+
+For the preview this means a reconnect arrives without any user action, so it must not be able to start a stopped Workspace; the SSH host key has to persist across restarts; and work in flight is lost while the conversation survives in the home directory.
+
+## Evidence (2026-12-15) — Codex Desktop channels on the reference host
+
+The same reference host and Windows client, with all forwarding refused, and Codex CLI 0.177.1 installed under `~/.local` and signed in by device code. Codex Desktop (ChatGPT for Windows 26.1209.41427, released 2026-12-13) edited the synthetic file and ran the test (exit 0).
+
+It opened `session` channels only, with `exec`; no SFTP. Unlike the other clients it also asked for remote forwarding, where the host listens and the connection leads back to the device: `streamlocal-forward@openssh.com` on a socket under `/tmp/codex-daemon-1000/`, and `tcpip-forward` on a loopback port. The settings refuse both (checked separately with the OpenSSH client), and the edit and test still succeeded. What Codex uses them for was not determined, so which features are lost without them is open.
+
+A `codex` process it started on the host was detached from sshd (parent PID 1), as with Claude Code Desktop. After a full restart of the app it reconnected and read the edited file, and that process was still running. Across both starts it held one connection at a time, with one session each.
+
+## Addendum (2026-12-17) — release in two stages, with our own helper
+
+The client device runs a dedicated helper as `ProxyCommand`, built in this project, as the proposed preview describes. A public SSH port on the Control Plane, which would need no helper, was set aside: it needs a second ingress beside HTTPS, and its port is often blocked on corporate networks.
+
+The clients are released in two stages, split by what the measured runs needed.
+
+| Stage | Clients | SSH settings | Helper distribution |
+|---|---|---|---|
+| 1 | OpenSSH `ssh` and `sftp`, Claude Code Desktop, Codex Desktop | all forwarding refused | handed out |
+| 2 | VS Code Remote - SSH | client-side forwarding, or an endpoint that filters channel types | possibly a VS Code extension that carries the helper and writes the OpenSSH alias |
+
+This replaces the initial acceptance group in "Client support scope": VS Code moves to stage 2, and whether to accept TCP forwarding for its Unix socket mode is decided then. Stage 1 therefore offers no `ssh -L`.
+
+Not yet shown: the desktop runs above reached the reference host through a port forward, not through a `ProxyCommand`. Claude Code Desktop and Codex Desktop through the helper is the first thing stage 1 has to establish.
+
+## Evidence (2026-12-17) — the desktop apps through the helper
+
+`af-ssh-helper` (`windows/amd64`, TCP mode) was the `ProxyCommand` of a Windows OpenSSH alias whose `HostName` does not resolve, so a client that ignored the `ProxyCommand` could not connect. The helper dialled an SSM-forwarded port of the reference host (Workspace image 0.56.0), with all forwarding refused. The WebSocket mode and the AF relay were not involved.
+
+`ssh`, Claude Code Desktop and Codex Desktop each connected. Both apps edited the synthetic file and ran the test (exit 0), and after a full restart read the edited file. Codex Desktop was ChatGPT for Windows 26.1212.41730, released 2026-12-16; Claude Code Desktop was 19.9903.1.
+
+Claude Code Desktop used `session` channels with `exec` and the `sftp` subsystem, held up to 3 concurrent connections, and left its `server` and CLI processes running. Codex Desktop used `session` channels with `exec` only, one connection at a time across 11 connections (which include the `ssh` sign-in), and again asked for remote socket and TCP forwarding, was refused, and completed the task.
+
+In the Claude Code Desktop run most connections ended after key exchange without authenticating. The logs that could explain it were deleted before they were read. A saved connection to the previous host, whose host key had changed, is a likely but unconfirmed cause; the Codex run had none.
+
+A command passed to `ssh` runs in a non-login shell, so tools under `~/.local/bin` were not on `PATH` (`codex login` needed `bash -lc`). What environment an SSH session gets inside a real Workspace is still to be decided.
+
+## Addendum (2026-12-18) — sign-in, devices and revocation
+
+Proposed design for the Control Plane relay. Nothing in this section is built.
+
+**A sign-in of its own.** SSH does not reuse the `/mcp` authorization server: that one registers clients without authentication, reads an unknown scope as `read`, is enabled per tenant by default, and rotates refresh tokens in a way that revokes the grant when two connections refresh at once. SSH gets its own routes, a deployment switch and a tenant opt-in that is off by default. Nothing registers dynamically, and neither a PAT, an MCP token nor a Console cookie is accepted on the stream.
+
+**Sign-in.** `af-ssh-helper login <AF URL>` (HTTPS only, except to the same machine) listens on an unprivileged `127.0.0.1` port, generates an ed25519 key and a `state` value for this one attempt, and opens the browser on a Console page. The page shows the account, the tenant, the target Workspace, the self-reported device name and the key fingerprint, and says to press "Allow" only right after running `login` and never to give the address it leads to to anyone. Nothing has to be typed or pasted. Approval is a same-origin, CSRF-protected POST carrying a single-use ticket bound to the member, on a page that cannot be framed. The callback must be exactly `http://127.0.0.1:<port>/callback`: no other host name, query, fragment or user part. The code is single use and lives 30 seconds. The helper checks the `state` and the AF origin, then exchanges the code with a signature by the same key; consuming the code and registering the device are one transaction. The tenant's sign-in provider and network restrictions apply to the approval and the exchange.
+
+A link someone else prepared sends its code to the member's own machine, where the matching private key is missing. It does not help if the member hands that address to the author of the link, whose key it is. Machines shared with other users, where another account can take the loopback port, and machines without a browser are out of scope for the preview.
+
+**One signed request per connection.** The helper puts a random 128-bit nonce, an expiry at most 30 seconds ahead and its signature on the WebSocket upgrade request itself; there is no request before it and no token. The signature covers the purpose, AF origin, method and path, device, nonce and expiry. The Control Plane records device and nonce under a unique constraint as part of admission, so a request works once on any replica. Sign-in, connect, `trust` and logout use different purpose strings. A device whose clock is too far off is refused with the server's time. This stops a replay, not a relay of a request not yet used; TLS protects that. A device expires after 30 days without use and 90 days after sign-in, and a new key needs a new approval.
+
+**Device.** One registered key, bound to one membership and therefore to one tenant's Workspace. A member can have several. The record holds a name (the host name at first, editable), OS, helper version, public key, creation time, last use and the last source address. Name, OS and version are what the helper reports and only label the device; the address is what the Control Plane observes. The private key stays on the device, restricted to its user (an explicit access list on Windows, where file mode bits do nothing), with no passphrase by default because the desktop apps would then need `ssh-agent`. Anyone who copies it can act as the device until it is revoked.
+
+**Relay.** The Control Plane requires an existing, running Workspace, looked up without creating or starting one (`resolveByMembership` creates a missing Workspace, so it is not usable as it is). Each start gets a new incarnation, issued by the Control Plane on every runtime; none exists today. Admission is one decision: checking device, membership, tenant setting, network rule and incarnation and recording the nonce are serialised against stop and revocation, across replicas. When the stop or revocation commits first, the request is refused; when admission commits first, the stream is one of those it has to close, including while it is still being handed to the Agent. Every stop path closes admission before it stops the runtime: member stop, idle stop, the stop of a silent Agent, force-stop, recreate, clean home and destroy.
+
+The network rule is read from the database, not from the sign-in cache: an unreadable or unparsable rule refuses, no role is exempt, and it applies to the address the trusted ingress observed, at admission and at every re-check.
+
+**Idle stop.** The bounded lease described above applies. It starts with the first admitted stream of an incarnation and has a fixed maximum set by the deployment. Keepalives, new streams and reconnects do not move it; only an explicit action by the member in the Console renews it. After it expires, open streams no longer hold the Workspace, the ordinary idle-stop rules decide, and a stop closes them. Admission is refused while a stop is in progress. The Console shows the hold as external access.
+
+**What the Agent trusts.** `AGENT_TOKEN` is held by every session in the Workspace, so a key passed as a plain header cannot be told from one a session sent. The Control Plane signs the purpose, route, key, member, device, logical Workspace, incarnation, Agent boot ID, stream, expiry and nonce; the Agent verifies all of them before upgrading. The boot ID is random at each Agent start and read by the Control Plane over its authenticated channel, so a signature from before a restart is refused without comparing clocks and without a blackout after the restart. Used nonces are kept in a bounded store of the SSH endpoint's own, which refuses when full. The signing scheme of member requests ([0113](0113-member-origin-mark.md)) is the base. That connection's `sshd` accepts that one key, in a file of its own, with no shared `authorized_keys`. A session runs as the Agent's UID and could rewrite that file or the configuration, and read the host private key; this is acceptable only for synthetic data, and member access waits until those files are out of the login UID's reach.
+
+**Host key.** The Agent creates the host key when the Workspace starts, not on the first stream as it does today, and the Control Plane records the public half over its authenticated channel to the Agent, per logical Workspace. A different key reported without a rotation or a replacement of the Workspace is not adopted: new connections and new pinning are held and the Console says so. Rotation is an explicit Console action; clean home keeps `.config`, and with it the key, so it does not rotate by itself.
+
+Pinning is a setup step, not part of a connection: `login` writes the key into a `known_hosts` file of the helper's own when nothing is pinned yet, and the OpenSSH alias names that file, a `HostKeyAlias` of the logical Workspace and `StrictHostKeyChecking yes`. When the Workspace has never run and there is no key yet, `af-ssh-helper trust` pins it later. An existing pin is never changed by `login`; only `trust` replaces it, after showing both fingerprints and getting the member's approval. The `ProxyCommand` never writes it and refuses to connect when nothing is pinned; the comparison itself is OpenSSH's.
+
+**Revocation.** `af-ssh-helper logout` revokes its own device and reports when it could not confirm that with the server. The Console lists devices and revokes any of them, which is the path for a lost machine. Member removal and tenant opt-out revoke the devices and the unredeemed approvals permanently, in the same database transaction: the membership row is reused when a member is invited again, so an inactive flag alone would bring old devices back. Revocation, removal, opt-out and Workspace stop refuse new streams and close open ones. A replica closes at once the streams it holds itself when it handles the revocation. For the rest, the replica holding a stream re-reads device, membership, tenant setting, network rule and incarnation together at least every 20 seconds. A read that refuses closes the stream at once. Otherwise the stream ends 60 seconds after the start of the last read that permitted it, admission included, by the replica's own monotonic clock: a failed or hanging read extends nothing, a success that arrives after the deadline revives nothing, and the timer closes the sockets even while a write is blocked. When a replica stops answering altogether, the Agent ends the stream 60 seconds after its last response, with a timer of its own that does not depend on the relay loop. The current endpoint only has a read deadline, which does not fire while it is blocked writing to `sshd`. A replica that keeps relaying while this check is itself broken is not covered; the Agent gets no separate deadline, which would need synchronised clocks and a second protocol. This bounds streams, not the processes they started.
+
+**Audit.** Open, deny, close and revoke, with member, device, Workspace and outcome. No credentials and no stream payload.
+
+**Processes left behind.** Closing a stream does not end the processes the desktop apps detach, and neither killing the `sshd` process group nor marking their environment reaches them all. The requirement above stands: member access waits for an OS boundary that can end them. Until then the relay is for a test tenant and synthetic data only, and the Console says that revocation closes connections but does not end processes already started.

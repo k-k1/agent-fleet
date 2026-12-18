@@ -188,15 +188,20 @@ LABEL org.opencontainers.image.source="https://github.com/k-k1/agent-fleet" \
 RUN apt-get update --error-on=any \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
-      git git-lfs git-delta subversion tmux vim openssh-client ca-certificates gnupg curl wget less procps htop strace tzdata \
+      git git-lfs git-delta subversion tmux vim openssh-client openssh-server openssh-sftp-server ca-certificates gnupg curl wget less procps htop strace tzdata \
       ripgrep fd-find bat jq unzip zip \
       build-essential pkg-config \
       python3 python3-pip python3-venv python3-dev python-is-python3 \
       libaio1t64 libnuma1 libncurses6 \
+ && mkdir -p /run/sshd \
  && ln -sf "$(command -v fdfind)" /usr/local/bin/fd \
  && ln -sf "$(command -v batcat)" /usr/local/bin/bat \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && git lfs install --system --skip-repo
+# openssh-server and openssh-sftp-server are installed but never started by the image: the
+# Agent runs one `sshd -i` per connection, and only when AF_WS_SSH=1 (docs/decisions/0152).
+# /run/sshd is the privilege-separation directory sshd refuses to start without. The host keys the
+# package generates are removed: every container of the image would share them.
 # Beyond the original baseline this adds a C/C++ toolchain (build-essential +
 # pkg-config + python3-dev) so cgo / node-gyp / source-built wheels compile, plus
 # common utilities (wget, jq, unzip/zip, gnupg, htop), fd/bat (Debian ships them

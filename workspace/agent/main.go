@@ -40,6 +40,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/statemig"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -242,6 +243,9 @@ func serve() {
 	// The member's Google Cloud profiles become configurations in the Agent's own gcloud
 	// root (ADR 0107 decision 1). Backgrounded and fail-open like the AWS pull.
 	gcpx.StartSync()
+	// The SSH host key exists from the start, so the Control Plane can record it before the first
+	// connection (ADR 0152). Backgrounded: it runs ssh-keygen once, and a no-op unless enabled.
+	go sshx.Prepare()
 	// Pull the tenant's branch naming rules (ADR 0103 decision 10). Backgrounded and
 	// fail-open like the MCP pull: an unreachable CP keeps the last copy.
 	startBranchRulesTenantSync()

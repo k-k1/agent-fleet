@@ -317,7 +317,8 @@ business and is not recorded here.
 ## 10.4 Testing
 
 The product is **two Go modules**, run separately (`e2e/` and the release scanner in
-`deploy/release/scan/` are modules of their own):
+`deploy/release/scan/` are modules of their own, as is `ssh-helper/`, the Workspace SSH
+`ProxyCommand` that runs on the developer's device; test it with `make test MODULES=ssh-helper`):
 
 ```bash
 (cd control-plane   && go test ./...)

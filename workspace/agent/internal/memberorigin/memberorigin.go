@@ -408,3 +408,13 @@ func RefuseUnverified(w http.ResponseWriter, r *http.Request) bool {
 	httpx.WriteErr(w, http.StatusForbidden, CodeRequired, "this route accepts only a member's request relayed by the Control Plane")
 	return false
 }
+
+// Trust is what a second kind of CP-signed request (the SSH stream, ADR 0152) verifies against:
+// the same public keys and the same Workspace identity, under a signing prefix of its own. The
+// returned map is shared and must not be modified.
+func Trust() (keys map[string]ed25519.PublicKey, workspace, membership string) {
+	mu.Lock()
+	defer mu.Unlock()
+	c := loadLocked()
+	return c.keys, c.workspace, c.membership
+}
