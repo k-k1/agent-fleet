@@ -76,7 +76,7 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Write-Step '  checking the signature'
         $allowed = Join-Path $tmp 'allowed'
         [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
-        $argLine = "-Y verify -f `\"$allowed`\" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `\"$sig`\""
+        $argLine = "-Y verify -f `"$allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$sig`""
         # The manifest has to reach ssh-keygen's stdin byte for byte. Windows PowerShell's
         # Process.StandardInput is a text writer that puts a UTF-8 byte order mark in front of the
         # data (measured on a runner: the signature then fails), so there the file is attached to
