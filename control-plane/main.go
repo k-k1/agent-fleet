@@ -544,6 +544,10 @@ func main() {
 		go b.run(context.Background(), time.Duration(runtime.EnvInt("AF_ECS_EC2_GOLDEN_BAKE_SEC", 60))*time.Second)
 	}
 
+	// A first host-key pin a restart cut short is brought back by a loop of its own, since the
+	// sampler and the reaper below can each be switched off.
+	go mgr.runSSHHostKeyRecovery(context.Background())
+
 	// Showback usage sampler (P3-9): credits running-seconds per workspace so the
 	// admin usage view can attribute infra occupancy per tenant/member. Non-
 	// destructive (DB writes only), so it is on by default; AF_USAGE_SAMPLE_INTERVAL=0

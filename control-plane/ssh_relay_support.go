@@ -121,15 +121,18 @@ var (
 	sshHostKeyAfterStartBudget = 10 * time.Minute
 )
 
-// recordSSHHostKeyAfterStart records the host key the Agent of a start presents, over the
-// authenticated channel, so `trust` can pin it before any stream has been opened: the helper
-// refuses to connect with nothing pinned, so a key that only the first stream recorded could
-// never be reached. It records only a key reported for the incarnation on record. An answer for
-// another incarnation (an old task still behind the same endpoint during a move) is not a reason
-// to stop: it asks again until the budget ends. It stops when the record is closed or moved to
-// another incarnation, when a key is on record, or when the budget ends. A key different from the
-// one on record is held by the store as for a stream, never adopted. One loop per incarnation.
+// recordSSHHostKeyAfterStart reads the host key of the Agent a start has just brought up, over the
+// authenticated channel, and hands it to RecordSSHHostKey, so `trust` can pin it before any stream
+// has been opened (the helper refuses to connect with nothing pinned) and a key that changed since
+// the last start is held at once, not at the first stream. A key on record from an earlier start
+// does not end the loop: only a successful record, a record closed or moved to another incarnation,
+// or the budget does. An answer for another incarnation (an old task behind the same endpoint
+// during a move) is asked again. One loop per incarnation.
 func (m *manager) recordSSHHostKeyAfterStart(ws store.Workspace, rt runtime.Runtime, incarnation string) {
+	m.sshHostKeyLoop(ws, rt, incarnation, true)
+}
+
+func (m *manager) sshHostKeyLoop(ws store.Workspace, rt runtime.Runtime, incarnation string, verifyKnown bool) {
 	if incarnation == "" {
 		return
 	}
@@ -147,19 +150,20 @@ func (m *manager) recordSSHHostKeyAfterStart(ws store.Workspace, rt runtime.Runt
 			return
 		case <-t.C:
 		}
-		if m.tryRecordSSHHostKey(ctx, ws, rt, incarnation) {
+		if m.tryRecordSSHHostKey(ctx, ws, rt, incarnation, verifyKnown) {
 			return
 		}
 	}
 }
 
 // tryRecordSSHHostKey makes one attempt; true means there is nothing more to do for incarnation.
-func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, rt runtime.Runtime, incarnation string) bool {
+// With verifyKnown false a key already on record ends it (the recovery of a first pin owed).
+func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, rt runtime.Runtime, incarnation string, verifyKnown bool) bool {
 	row, found, err := m.store.GetSSHWorkspace(ctx, ws.ID)
 	if err != nil {
 		return false
 	}
-	if !found || row.Incarnation != incarnation || row.HostKey != "" {
+	if !found || row.Incarnation != incarnation || (!verifyKnown && row.HostKey != "") {
 		return true
 	}
 	actx, cancel := context.WithTimeout(ctx, sshReauthTimeout)
@@ -172,18 +176,54 @@ func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, r
 	return err == nil || errors.Is(err, store.ErrSSHStaleIncarnation)
 }
 
-// ensureSSHHostKeyRecorded is the sweep's way back to a first pin a restart of the Control Plane
-// cut short: a running Workspace whose open incarnation has no key on record gets the same bounded
-// loop. It reads one row and starts nothing when the key is there.
-func (m *manager) ensureSSHHostKeyRecorded(ctx context.Context, ws store.Workspace, rt runtime.Runtime) {
+// sshHostKeyRecoveryEvery is how often the Control Plane looks for first pins that are still owed.
+var sshHostKeyRecoveryEvery = 2 * time.Minute
+
+// runSSHHostKeyRecovery brings back a first pin that a restart of the Control Plane cut short. It
+// is a loop of its own, not part of the usage sampler or the idle reaper, because both can be
+// switched off and this one must not depend on either.
+func (m *manager) runSSHHostKeyRecovery(ctx context.Context) {
+	t := time.NewTicker(sshHostKeyRecoveryEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.sweepSSHHostKeys(ctx)
+		}
+	}
+}
+
+// sweepSSHHostKeys starts the loop for each running Workspace whose open incarnation has no key.
+// It reads one query when nothing is owed.
+func (m *manager) sweepSSHHostKeys(ctx context.Context) {
 	if !m.sshSigninServed.Load() {
 		return
 	}
-	row, found, err := m.store.GetSSHWorkspace(ctx, ws.ID)
-	if err != nil || !found || row.Incarnation == "" || row.HostKey != "" {
+	rows, err := m.store.ListSSHWorkspacesAwaitingKey(ctx)
+	if err != nil || len(rows) == 0 {
 		return
 	}
-	go m.recordSSHHostKeyAfterStart(ws, rt, row.Incarnation)
+	byTenant := map[string][]store.Workspace{}
+	for _, row := range rows {
+		wss, ok := byTenant[row.TenantID]
+		if !ok {
+			if wss, err = m.store.ListWorkspaces(ctx, row.TenantID); err != nil {
+				continue
+			}
+			byTenant[row.TenantID] = wss
+		}
+		for _, ws := range wss {
+			if ws.ID != row.WorkspaceID {
+				continue
+			}
+			rt := m.runtimeFor(ws, noSecretKeys)
+			if st, err := runtime.StateWithError(ctx, rt); err == nil && st == "running" {
+				go m.sshHostKeyLoop(ws, rt, row.Incarnation, false)
+			}
+		}
+	}
 }
 
 // sshCloseAttempts and sshCloseTimeout bound the writes that close admission: a stop waits for

@@ -49,6 +49,9 @@ type SSHWorkspaceStore interface {
 	// takes back its own incarnation, never a later start's.
 	CloseSSHIncarnationIf(ctx context.Context, workspaceID, incarnation string) error
 	GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorkspace, bool, error)
+	// ListSSHWorkspacesAwaitingKey lists the Workspaces whose open incarnation has no host key on
+	// record yet: the ones whose first pin is still owed.
+	ListSSHWorkspacesAwaitingKey(ctx context.Context) ([]SSHWorkspace, error)
 	// RecordSSHHostKey records the key the Workspace presented while it was running the given
 	// incarnation. The first one is trusted; the same again changes nothing; a different one is
 	// held as pending, never adopted. A report for an incarnation that is no longer the current one
@@ -115,6 +118,23 @@ func (s *SQL) GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorks
 		return SSHWorkspace{}, false, nil
 	}
 	return w, err == nil, err
+}
+
+func (s *SQL) ListSSHWorkspacesAwaitingKey(ctx context.Context) ([]SSHWorkspace, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+sshWorkspaceCols+` FROM ssh_workspace WHERE incarnation<>'' AND host_key='' ORDER BY workspace_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SSHWorkspace
+	for rows.Next() {
+		w, err := scanSSHWorkspace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, key string, now int64) (SSHHostKeyState, error) {

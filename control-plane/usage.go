@@ -165,7 +165,6 @@ func (u *usageSampler) sample(ctx context.Context) {
 				continue
 			}
 			mcpCalls = append(mcpCalls, mcpCallJob{ws: ws, rt: rt})
-			u.mgr.ensureSSHHostKeyRecorded(ctx, ws, rt)
 			if key := endpointKey(rt.Endpoint()); key != "" {
 				if flagged {
 					silent = append(silent, silentCandidate{rt: rt, ws: ws, key: key})

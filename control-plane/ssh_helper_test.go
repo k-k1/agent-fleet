@@ -1093,22 +1093,22 @@ func TestSweepRestartsAFirstPinThatWasCutShort(t *testing.T) {
 	fastHostKeyAfterStart(t)
 	r := newRelayEnv(t)
 	ctx := context.Background()
-	rt := stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}
+	r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
 	r.mgr.sshSigninServed.Store(false)
-	r.mgr.ensureSSHHostKeyRecorded(ctx, storeWorkspace(r), rt)
+	r.mgr.sweepSSHHostKeys(ctx)
 	time.Sleep(100 * time.Millisecond)
 	if w, _, _ := r.mgr.store.GetSSHWorkspace(ctx, r.ws.ID); w.HostKey != "" {
 		t.Fatal("recorded while SSH is not served")
 	}
 	r.mgr.sshSigninServed.Store(true)
-	r.mgr.ensureSSHHostKeyRecorded(ctx, storeWorkspace(r), rt)
+	r.mgr.sweepSSHHostKeys(ctx)
 	waitSSH(t, "the sweep to record the key", func() bool {
 		w, _, _ := r.mgr.store.GetSSHWorkspace(ctx, r.ws.ID)
 		return w.HostKey == r.agent.hostKey
 	})
 	// With a key on record the sweep starts nothing.
 	n := r.agent.identityReads.Load()
-	r.mgr.ensureSSHHostKeyRecorded(ctx, storeWorkspace(r), rt)
+	r.mgr.sweepSSHHostKeys(ctx)
 	time.Sleep(100 * time.Millisecond)
 	if r.agent.identityReads.Load() != n {
 		t.Error("the sweep asked the Agent although a key was on record")
@@ -1413,10 +1413,14 @@ func TestServerAcceptsOnlyTheLiteralSignedMessage(t *testing.T) {
 	check(routeSpec{"logout", "af-ssh-logout/v1", "POST /ssh/logout", http.MethodPost, sshLogoutPath}) // revokes the device: last
 }
 
-// The usage sweep is what calls the restart of a cut-short first pin for a running Workspace.
-func TestUsageSweepRecordsAMissingHostKey(t *testing.T) {
+// The recovery loop is what runs the sweep, with no sampler or reaper involved.
+func TestRecoveryLoopRecordsAMissingHostKey(t *testing.T) {
 	fastHostKeyAfterStart(t)
-	ctx := context.Background()
+	every := sshHostKeyRecoveryEvery
+	sshHostKeyRecoveryEvery = 10 * time.Millisecond
+	t.Cleanup(func() { sshHostKeyRecoveryEvery = every })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	_, mgr, _, _, ws := usageHourFixture(t)
 	key := newSSHKey(t).line
 	agent := newFakeSSHAgent(t, "inc-9", key)
@@ -1425,9 +1429,32 @@ func TestUsageSweepRecordsAMissingHostKey(t *testing.T) {
 	if err := mgr.store.BeginSSHIncarnation(ctx, ws.ID, ws.MembershipID, ws.TenantID, "inc-9", time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	newUsageSampler(mgr, 5*time.Minute).sample(ctx)
-	waitSSH(t, "the sweep to record the key", func() bool {
+	go mgr.runSSHHostKeyRecovery(ctx)
+	waitSSH(t, "the recovery loop to record the key", func() bool {
 		w, _, _ := mgr.store.GetSSHWorkspace(ctx, ws.ID)
 		return w.HostKey == key
 	})
+}
+
+// A key that changed since the last start is held at once: the loop of a start verifies even
+// though a key is on record, so `trust` answers held (no key) before any stream.
+func TestStartHoldsAChangedKeyBeforeAnyStream(t *testing.T) {
+	fastHostKeyAfterStart(t)
+	r := newRelayEnv(t)
+	ctx := context.Background()
+	keyB := newSSHKey(t).line
+	r.recordHostKey(t, r.agent.hostKey) // A, from the earlier start
+	if err := r.mgr.store.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	r.agent.set("inc-2", keyB)
+	r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, "inc-2")
+	rec := r.hostKey(r.trustReq().header())
+	var got sshHostKeyWire
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "held" || got.HostKey != "" {
+		t.Fatalf("trust after a changed key: %d %s, want held with no key", rec.Code, rec.Body)
+	}
+	if r.agent.dials.Load() != 0 {
+		t.Error("a stream was opened")
+	}
 }

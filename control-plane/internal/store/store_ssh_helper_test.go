@@ -486,3 +486,47 @@ func TestSSHHostKeyWithNoWorkspaceRowIsJudgedBeforeItIsTold409(t *testing.T) {
 		}
 	}
 }
+
+// Only a Workspace whose open incarnation has no key is owed a first pin.
+func TestListSSHWorkspacesAwaitingKey(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		r := newRelayFix(t, st)
+		has := func() bool {
+			rows, err := st.ListSSHWorkspacesAwaitingKey(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range rows {
+				if w.WorkspaceID == r.ws.ID {
+					return true
+				}
+			}
+			return false
+		}
+		if !has() {
+			t.Errorf("%s: an open incarnation with no key is not listed", name)
+		}
+		if _, err := st.RecordSSHHostKey(ctx, r.ws.ID, "inc-1", "ssh-ed25519 KEY-A", 1000); err != nil {
+			t.Fatal(err)
+		}
+		if has() {
+			t.Errorf("%s: listed with a key on record", name)
+		}
+		if err := st.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", 1100); err != nil {
+			t.Fatal(err)
+		}
+		if has() {
+			t.Errorf("%s: a new incarnation inherits the key on record, so it is not owed a first pin", name)
+		}
+		if err := st.CloseSSHIncarnation(ctx, r.ws.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.ExecContext(ctx, `UPDATE ssh_workspace SET host_key='' WHERE workspace_id=?`, r.ws.ID); err != nil {
+			t.Fatal(err)
+		}
+		if has() {
+			t.Errorf("%s: a closed incarnation is listed", name)
+		}
+	}
+}
