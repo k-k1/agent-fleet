@@ -1,0 +1,290 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoginRegistersADeviceAndStoresItPrivately(t *testing.T) {
+	f := newFake(t, false)
+	a, out, errOut := testApp(t, f)
+	d := loginOK(t, a, f)
+
+	if d.DeviceID == "" || d.Origin != f.origin || d.Alias != hostAlias(f.origin) {
+		t.Fatalf("device = %+v", d)
+	}
+	key := filepath.Join(a.store.originDir(f.origin), "key")
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(key)
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("key mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+		}
+	}
+	if _, err := a.store.loadKey(d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "af-ssh-helper config") {
+		t.Errorf("the next step is not printed:\n%s", out)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr = %q", errOut)
+	}
+	// The key never reaches the terminal.
+	secret, _ := os.ReadFile(key)
+	for _, s := range []string{out.String(), errOut.String()} {
+		if strings.Contains(s, "PRIVATE KEY") || strings.Contains(s, strings.TrimSpace(string(secret))) {
+			t.Fatal("the private key was printed")
+		}
+	}
+	if got := f.requests("/ssh/login/exchange"); len(got) != 1 {
+		t.Fatalf("exchange requests = %d", len(got))
+	}
+}
+
+func TestLoginPinsTheHostKeyOnlyWhenNothingIsPinned(t *testing.T) {
+	f := newFake(t, false)
+	a, out, _ := testApp(t, f)
+	loginOK(t, a, f)
+	alias := hostAlias(f.origin)
+	got, has, _ := a.store.pinned(alias)
+	if !has || got != f.hostKey {
+		t.Fatalf("pinned = %q (%v), want the server's key", got, has)
+	}
+	if !strings.Contains(out.String(), "Pinned") {
+		t.Errorf("stdout:\n%s", out)
+	}
+
+	// A second login with a different key on the server must not touch the pin.
+	if rc := a.runArgs("logout", "--local", f.origin); rc != 0 {
+		t.Fatal(rc)
+	}
+	f.mu.Lock()
+	f.hostKey = testHostKey(t)
+	f.mu.Unlock()
+	loginOK(t, a, f)
+	if got2, _, _ := a.store.pinned(alias); got2 != got {
+		t.Fatalf("login changed the pin: %q -> %q", got, got2)
+	}
+}
+
+func TestLoginWithAnUnstartedWorkspacePinsNothingAndSaysWhatToDo(t *testing.T) {
+	f := newFake(t, false)
+	f.hostSt = "never"
+	a, out, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	if _, has, _ := a.store.pinned(d.Alias); has {
+		t.Fatal("something was pinned")
+	}
+	if !strings.Contains(out.String(), "af-ssh-helper trust") {
+		t.Errorf("no hint to run trust:\n%s", out)
+	}
+}
+
+func TestLoginRefusesAnAddressThatWouldSendTheSignatureInClear(t *testing.T) {
+	f := newFake(t, false)
+	a, _, errOut := testApp(t, f)
+	opened := false
+	a.openBrowser = func(string) error { opened = true; return nil }
+	for _, bad := range []string{"http://af.example.com", "http://10.0.0.5", "http://127.0.0.1.evil.example", "ftp://x", "https://user@af.example.com", "https://af.example.com/path", "https://af.example.com?x=1"} {
+		if rc := a.runArgs("login", bad); rc != exitUsage {
+			t.Errorf("login %s: rc=%d, want %d (%s)", bad, rc, exitUsage, errOut)
+		}
+	}
+	if opened {
+		t.Fatal("a browser was opened for a refused address")
+	}
+	if n := len(f.requests("")); n != 0 {
+		t.Fatalf("%d requests reached the server", n)
+	}
+}
+
+func TestLoginOverHTTPSWithATLSServer(t *testing.T) {
+	f := newFake(t, true)
+	a, _, errOut := testApp(t, f)
+	loginOK(t, a, f)
+	if errOut.Len() != 0 {
+		t.Fatal(errOut)
+	}
+	if !strings.HasPrefix(f.origin, "https://") {
+		t.Fatal(f.origin)
+	}
+}
+
+// The callback only takes the state this attempt made: a page or process that guesses the port
+// cannot complete or cancel the sign-in.
+func TestLoginCallbackChecksTheState(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	var wrongStatus int
+	a.openBrowser = func(page string) error {
+		return browserApproves(t, f, page, func(cb, state, code string) {
+			resp, err := http.Get(cb + "?" + url.Values{"code": {code}, "state": {"not-the-state-not-the-state"}}.Encode())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			wrongStatus = resp.StatusCode
+			resp, err = http.Get(cb + "?" + url.Values{"code": {code}, "state": {state}}.Encode())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+		})
+	}
+	loginOK(t, a, f)
+	if wrongStatus != http.StatusBadRequest {
+		t.Fatalf("a wrong state answered %d, want 400", wrongStatus)
+	}
+}
+
+func TestCallbackHandlerRefusesWhatIsNotExactlyTheCallback(t *testing.T) {
+	codes := make(chan string, 1)
+	h := callbackHandler("the-state-of-this-attempt", 4321, codes)
+	try := func(method, target, host string) int {
+		r := httptest.NewRequest(method, target, nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	good := "/callback?code=afssh_code_abc&state=the-state-of-this-attempt"
+	for name, c := range map[string]int{
+		"wrong host (DNS rebinding)": try("GET", good, "evil.example:4321"),
+		"wrong port in host":         try("GET", good, "127.0.0.1:1"),
+		"wrong path":                 try("GET", "/other?code=x&state=the-state-of-this-attempt", "127.0.0.1:4321"),
+		"post":                       try("POST", good, "127.0.0.1:4321"),
+		"no state":                   try("GET", "/callback?code=x", "127.0.0.1:4321"),
+		"repeated state":             try("GET", good+"&state=the-state-of-this-attempt", "127.0.0.1:4321"),
+		"empty code":                 try("GET", "/callback?code=&state=the-state-of-this-attempt", "127.0.0.1:4321"),
+		"odd code":                   try("GET", "/callback?code=a%20b&state=the-state-of-this-attempt", "127.0.0.1:4321"),
+	} {
+		if c != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", name, c)
+		}
+	}
+	select {
+	case <-codes:
+		t.Fatal("a refused request delivered a code")
+	default:
+	}
+	if c := try("GET", good, "127.0.0.1:4321"); c != http.StatusOK {
+		t.Fatalf("the real callback: %d", c)
+	}
+	if c := try("GET", good, "127.0.0.1:4321"); c == http.StatusOK {
+		t.Fatal("a second code was accepted")
+	}
+	if got := <-codes; got != "afssh_code_abc" {
+		t.Fatalf("code = %q", got)
+	}
+}
+
+func TestLoginTimesOutWithoutApproval(t *testing.T) {
+	f := newFake(t, false)
+	a, _, errOut := testApp(t, f)
+	a.loginTimeout = 300 * time.Millisecond
+	a.openBrowser = func(string) error { return nil }
+	if rc := a.runArgs("login", f.origin); rc == 0 || !strings.Contains(errOut.String(), "timed out") {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	if _, err := a.store.loadDevice(f.origin); err == nil {
+		t.Fatal("a device was stored without an approval")
+	}
+}
+
+func TestLoginPrintsTheAddressWhenNoBrowserOpens(t *testing.T) {
+	f := newFake(t, false)
+	a, out, _ := testApp(t, f)
+	a.loginTimeout = 300 * time.Millisecond
+	a.openBrowser = func(string) error { return os.ErrNotExist }
+	a.runArgs("login", f.origin)
+	if !strings.Contains(out.String(), f.origin+"/ssh/login?") {
+		t.Fatalf("the sign-in address was not printed:\n%s", out)
+	}
+}
+
+func TestLoginRefusesWhenAlreadySignedIn(t *testing.T) {
+	f := newFake(t, false)
+	a, _, errOut := testApp(t, f)
+	loginOK(t, a, f)
+	before := snapshot(t, a.store.root)
+	if rc := a.runArgs("login", f.origin); rc == 0 || !strings.Contains(errOut.String(), "already signed in") {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	if len(snapshot(t, a.store.root)) != len(before) {
+		t.Fatal("a second login changed the stored files")
+	}
+}
+
+func TestLoginRejectsAServerThatRegistersAnotherKey(t *testing.T) {
+	f := newFake(t, false)
+	a, _, errOut := testApp(t, f)
+	// A man in the middle that rewrites the fingerprint.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"device_id": "dev_x", "name": "n", "fingerprint": "SHA256:other"})
+	}))
+	t.Cleanup(proxy.Close)
+	a.openBrowser = func(page string) error {
+		u, _ := url.Parse(page)
+		cb := u.Query().Get("callback")
+		resp, err := http.Get(cb + "?code=afssh_code_x&state=" + u.Query().Get("state"))
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	if rc := a.runArgs("login", proxy.URL); rc == 0 || !strings.Contains(errOut.String(), "different key") {
+		t.Fatalf("rc=%d stderr=%s", rc, errOut)
+	}
+	_ = f
+}
+
+// A device id ends up in a header and a file name: anything but a plain token is refused, so a
+// hostile or broken server cannot inject a header line.
+func TestLoginRefusesAnUnsafeDeviceID(t *testing.T) {
+	for _, id := range []string{"", "a b", "x\r\nHost: evil", "../../etc", strings.Repeat("a", 65)} {
+		a, _, errOut := testApp(t, nil)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			pub, _ := parseTestPubkey(req["public_key"])
+			writeJSON(w, 200, map[string]string{"device_id": id, "name": "n", "fingerprint": fingerprintOf(sshKeyBlobTest(pub))})
+		}))
+		a.openBrowser = func(page string) error {
+			u, _ := url.Parse(page)
+			resp, err := http.Get(u.Query().Get("callback") + "?code=afssh_code_x&state=" + u.Query().Get("state"))
+			if err == nil {
+				resp.Body.Close()
+			}
+			return err
+		}
+		rc := a.runArgs("login", srv.URL)
+		srv.Close()
+		if rc == 0 {
+			t.Errorf("device id %q accepted", id)
+		}
+		if _, err := a.store.loadDevice(srv.URL); err == nil {
+			t.Errorf("device id %q was stored", id)
+		}
+		_ = errOut
+	}
+}
+
+func TestAKeyThatIsNotTheRegisteredOneIsNotUsed(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	d.Fingerprint = "SHA256:someoneelse"
+	if _, err := a.store.loadKey(d); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("err = %v", err)
+	}
+}

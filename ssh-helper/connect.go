@@ -1,0 +1,219 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const (
+	dialTimeout = 20 * time.Second
+	// closeGrace bounds the wait for the server's close after ssh has closed our stdin.
+	closeGrace = 5 * time.Second
+	chunk      = 32 << 10
+)
+
+// writeWait bounds one write: a peer that stops reading must not leave ssh waiting for ever.
+var writeWait = 30 * time.Second
+
+// cmdConnect is the OpenSSH ProxyCommand. It reads local state and never writes any: a connection
+// that could change known_hosts could be talked into trusting a different host.
+func (a *app) cmdConnect(ctx context.Context, args []string) error {
+	pos, err := parseFlags(args, nil, nil)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return failf(exitUsage, "usage: af-ssh-helper connect <origin>")
+	}
+	origin, err := normalizeOrigin(pos[0])
+	if err != nil {
+		return failf(exitUsage, "%v", err)
+	}
+	d, key, err := a.signedIn(origin)
+	if err != nil {
+		return err
+	}
+	if _, has, err := a.store.pinned(d.Alias); err != nil {
+		return failf(exitNotReady, "cannot read the helper's known_hosts: %v", err)
+	} else if !has {
+		return failf(exitNotReady, "no host key is pinned for %s; run: af-ssh-helper trust %s", origin, origin)
+	}
+	conn, err := a.dialStream(ctx, d, key)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// relay can block in a write to stdout that OpenSSH is not reading, which no deadline reaches;
+	// the supervisor ends the command on a signal anyway, and the process exits with it.
+	done := make(chan error, 1)
+	go func() { done <- relay(ctx, conn, a.stdin, a.stdout) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return failf(exitFailed, "%v", err)
+		}
+		return nil
+	case <-ctx.Done():
+		_ = conn.Close()
+		return failf(exitFailed, "interrupted")
+	}
+}
+
+// dialStream upgrades a signed GET /ssh/stream. A refusal that shows our clock is off is retried
+// once, with the expiry measured on the server's clock and a fresh nonce.
+func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) (*websocket.Conn, error) {
+	if err := checkOrigin(d.Origin); err != nil {
+		return nil, failf(exitNotReady, "refusing to send a signed request: %v", err)
+	}
+	dialer := websocket.Dialer{
+		HandshakeTimeout:  dialTimeout,
+		Proxy:             http.ProxyFromEnvironment,
+		TLSClientConfig:   a.tlsConfig,
+		EnableCompression: false,
+	}
+	for attempt := 0; ; attempt++ {
+		h, err := signHeaders(key, purposeConnect, d.Origin, http.MethodGet, "/ssh/stream", d.DeviceID, a.now(), a.clockOffset)
+		if err != nil {
+			return nil, err
+		}
+		h.Set("X-AF-SSH-Helper", a.helperHeader())
+		conn, resp, err := dialer.DialContext(ctx, streamURL(d.Origin), h)
+		if err == nil {
+			conn.SetReadLimit(1 << 20)
+			return conn, nil
+		}
+		if resp == nil {
+			return nil, failf(exitNetwork, "cannot reach %s: %v", d.Origin, stripURL(err))
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		if oerr := a.observe(resp.StatusCode, resp.Header, body); oerr != nil {
+			var old *tooOldError
+			if errors.As(oerr, &old) {
+				return nil, failf(exitTooOld, "%v", oerr)
+			}
+			return nil, oerr
+		}
+		if off, ok := a.clockFix(resp.StatusCode, resp.Header); ok && attempt == 0 {
+			a.clockOffset = off
+			continue
+		}
+		res := &apiResult{status: resp.StatusCode, body: body, header: resp.Header}
+		switch {
+		case res.status == http.StatusConflict:
+			return nil, failf(exitRefused, "the Workspace is not running; start it in the Console and try again")
+		case res.code() == "host_key_changed":
+			return nil, failf(exitRefused, "the Workspace's host key changed and is held; an administrator has to approve it in the Console")
+		}
+		return nil, explainRefusal("connect", res)
+	}
+}
+
+// idleTimeout is how long the relay waits for any frame, a ping or pong included, before it calls
+// the path dead. The Control Plane pings every 20 s, and so does the relay.
+var (
+	idleTimeout = 90 * time.Second
+	pingEvery   = 20 * time.Second
+)
+
+// relay carries binary frames both ways between the WebSocket and stdin/stdout until either ends,
+// the context is cancelled (Ctrl-C, SIGTERM) or the path goes silent. It returns as soon as the
+// socket side ends; a goroutine still blocked reading stdin is left behind, and goes with the
+// process, since stdin cannot be interrupted portably.
+func relay(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
+	var closing atomic.Bool // set once stdin ended: the read deadline is then the close grace
+	refresh := func() {
+		if !closing.Load() {
+			_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		}
+	}
+	refresh()
+	ping := conn.PingHandler()
+	conn.SetPingHandler(func(m string) error { refresh(); return ping(m) })
+	conn.SetPongHandler(func(string) error { refresh(); return nil })
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		t := time.NewTicker(pingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				_ = conn.Close() // wakes the reader
+				return
+			case <-t.C:
+				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
+			}
+		}
+	}()
+
+	// The only writer of data frames; control frames (pongs, close) are safe beside it.
+	sendErr := make(chan error, 1)
+	go func() {
+		buf := make([]byte, chunk)
+		for {
+			n, err := stdin.Read(buf)
+			if n > 0 {
+				_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+				if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
+					// ErrCloseSent is the server's close being answered, which the reader reports.
+					if !errors.Is(werr, websocket.ErrCloseSent) {
+						sendErr <- werr
+						_ = conn.NetConn().Close() // wakes the reader
+					}
+					return
+				}
+			}
+			if err != nil {
+				deadline := time.Now().Add(closeGrace)
+				closing.Store(true)
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
+				_ = conn.NetConn().SetReadDeadline(deadline)
+				return
+			}
+		}
+	}()
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			if ctx.Err() != nil {
+				return errors.New("interrupted")
+			}
+			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				return nil
+			}
+			select {
+			case werr := <-sendErr:
+				return fmt.Errorf("sending to the server: %w", werr)
+			default:
+			}
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				if closing.Load() {
+					return nil // stdin ended and the server did not answer the close in time
+				}
+				return errors.New("connection lost: nothing received from the server for too long")
+			}
+			return fmt.Errorf("connection lost: %w", err)
+		}
+		refresh()
+		if mt != websocket.BinaryMessage {
+			continue // only binary frames are the SSH stream
+		}
+		if _, err := stdout.Write(data); err != nil {
+			return err
+		}
+	}
+}
