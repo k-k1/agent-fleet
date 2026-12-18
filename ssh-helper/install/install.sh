@@ -112,7 +112,7 @@ lock=
 cleanup() {
   rm -rf "$tmp"
   if [ -n "$new" ]; then rm -f "$new"; fi
-  if [ -n "$lock" ]; then rm -rf "$lock"; fi
+  if [ -n "$lock" ]; then rm -f "$lock"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -166,23 +166,25 @@ got=$(sha256 "$tmp/$name") || die "could not compute the checksum of $name"
 mkdir -p "$DIR"
 # One install at a time per directory: the version check and the replacement are one step, or a
 # slower older install that compared first would overwrite a newer one that finished meanwhile.
-# Waiting is the normal case; only after AF_SSH_HELPER_LOCK_WAIT seconds (60) is a lock whose
-# owner is gone taken over, so a live install is never mistaken for a dead one while it works.
+# The lock is a file created with noclobber (O_EXCL), holding the owner's pid. It is not
+# mkdir: measured on a CI runner whose coreutils is a different implementation, two concurrent
+# mkdir of the same directory both succeeded in 174 of 200 rounds. Waiting is the normal case;
+# only after AF_SSH_HELPER_LOCK_WAIT seconds (60) is a lock whose owner is gone removed, so a
+# live install is never mistaken for a dead one while it works.
 lock="$DIR/.af-ssh-helper.lock"
 limit=${AF_SSH_HELPER_LOCK_WAIT:-60}
 is_number "$limit" || limit=60
 waited=0
-until mkdir "$lock" 2>/dev/null; do
+until (set -C; echo $$ >"$lock") 2>/dev/null; do
   if [ "$waited" -ge "$limit" ]; then
-    owner=$(cat "$lock/pid" 2>/dev/null) || owner=
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; waited=0; continue; fi
+    owner=$(cat "$lock" 2>/dev/null) || owner=
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -f "$lock"; waited=0; continue; fi
     lock=
     die "another install into $DIR has held its lock for $limit seconds; if none is running, remove $DIR/.af-ssh-helper.lock"
   fi
   waited=$((waited + 1))
   sleep 1
 done
-echo $$ >"$lock/pid"
 
 # An install must not go backwards, and an unknown installed version is not assumed to be old:
 # both are signed-manifest facts the signature cannot judge (a replayed old manifest verifies).

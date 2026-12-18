@@ -53,11 +53,6 @@ func runInstallSh(t *testing.T, f *fixture, channel string, extraEnv ...string) 
 	}
 	home := t.TempDir()
 	c := exec.Command("sh")
-	for _, e := range extraEnv {
-		if e == "TEST_SH_TRACE=1" {
-			c = exec.Command("sh", "-x") // the race test wants a trace if it fails
-		}
-	}
 	c.Stdin = strings.NewReader(script)
 	c.Env = append([]string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}, extraEnv...)
 	var out bytes.Buffer
@@ -427,10 +422,10 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "bin")
 		done := make(chan shRun, 2)
 		go func() {
-			done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ")
+			done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir)
 		}()
 		go func() {
-			done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ")
+			done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir)
 		}()
 		a, b := <-done, <-done
 		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
@@ -478,13 +473,12 @@ func TestInstallShLockHandling(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "bin")
 	lock := filepath.Join(dir, ".af-ssh-helper.lock")
-	os.MkdirAll(lock, 0o755)
-	os.WriteFile(filepath.Join(lock, "pid"), []byte("999999\n"), 0o644) // no such process
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(lock, []byte("999999\n"), 0o644) // no such process
 	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1"); r.err != nil {
 		t.Fatalf("a dead owner's lock was not taken over: %v\n%s", r.err, r.out)
 	}
-	os.MkdirAll(lock, 0o755)
-	os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprint(os.Getpid())+"\n"), 0o644) // this test: alive
+	os.WriteFile(lock, []byte(fmt.Sprint(os.Getpid())+"\n"), 0o644) // this test: alive
 	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1")
 	if r.err == nil || !strings.Contains(r.out, "held its lock") {
 		t.Fatalf("a live owner's lock was not respected:\n%s", r.out)
