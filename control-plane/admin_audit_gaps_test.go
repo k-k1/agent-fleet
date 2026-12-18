@@ -214,6 +214,7 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"PUT /api/admin/mcp-oauth/trusted-hosts":                      {marker: `mcp_oauth.trusted_hosts`},
 	"DELETE /api/admin/mcp-oauth/trusted-hosts":                   {marker: `mcp_oauth.trusted_hosts`},
 	"PUT /api/admin/tenants/{slug}/mcp-oauth":                     {marker: `tenant.mcp_oauth`},
+	"PUT /api/admin/tenants/{slug}/ssh":                           {marker: `tenant.ssh`},
 	"PUT /api/admin/tenants/{slug}/external-memory":               {marker: `tenant.external_memory`},
 	"PUT /api/admin/tenants/{slug}/watch-sources":                 {marker: `tenant.watch_sources`},
 	"PUT /api/admin/tenants/{slug}/mcp-catalog-policy":            {marker: `tenant.mcp_catalog_policy`},

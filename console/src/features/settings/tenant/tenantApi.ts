@@ -69,6 +69,12 @@ export const getTenantMcpOAuth = (slug: string): Promise<Reply<McpOAuthView> | n
 export const putTenantMcpOAuth = (slug: string, enabled: boolean): Promise<Reply<McpOAuthView> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/mcp-oauth`, "PUT", { enabled });
 
+export type SshView = { enabled: boolean; served: boolean };
+export const getTenantSsh = (slug: string): Promise<Reply<SshView> | null> =>
+  rawApi(`api/admin/tenants/${T(slug)}/ssh`);
+export const putTenantSsh = (slug: string, enabled: boolean): Promise<Reply<SshView> | null> =>
+  rawApiJSON(`api/admin/tenants/${T(slug)}/ssh`, "PUT", { enabled });
+
 export const getTenantBranchRules = (slug: string): Promise<Reply<TenantBranchRules> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/branch-rules`);
 export const putTenantBranchRules = (slug: string, rules: unknown[]): Promise<Reply<TenantBranchRules> | null> =>

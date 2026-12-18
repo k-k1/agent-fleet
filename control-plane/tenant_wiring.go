@@ -507,6 +507,13 @@ func (a adminAPI) setTenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 }
 func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuthServed.Load() }
 
+func (a adminAPI) tenantSSH(w http.ResponseWriter, r *http.Request)    { a.srv().TenantSSH(w, r) }
+func (a adminAPI) setTenantSSH(w http.ResponseWriter, r *http.Request) { a.srv().SetTenantSSH(w, r) }
+func (d cpTenant) SSHServed() bool                                     { return d.m.sshSigninServed.Load() }
+func (d cpTenant) CloseSSHTenantStreams(tenantID string) int {
+	return d.m.sshStreams.closeTenant(tenantID)
+}
+
 // cpRoutePolicy is internal/routepolicysrv's view of the CP: the store and the role gates.
 type cpRoutePolicy struct{ memberAuth }
 
