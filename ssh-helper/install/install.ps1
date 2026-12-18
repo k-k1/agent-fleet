@@ -50,7 +50,7 @@ function Get-Sha256([string]$Path) {
     finally { $stream.Dispose() }
 }
 
-function Test-FileMatches([string]$Path, [int64]$Size, [string]$Sha256) {
+function Test-FileMatch([string]$Path, [int64]$Size, [string]$Sha256) {
     try { return (([IO.FileInfo]$Path).Length -eq $Size) -and ((Get-Sha256 $Path) -eq $Sha256) }
     catch { return $false }
 }
@@ -151,7 +151,7 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Write-Step "  downloading $($f.name) (version $($m.version))"
         $bin = Join-Path $tmp $f.name
         Invoke-Download $url $bin
-        if (-not (Test-FileMatches $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
+        if (-not (Test-FileMatch $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $target = Join-Path $dir 'af-ssh-helper.exe'
