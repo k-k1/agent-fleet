@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,13 +27,25 @@ func wsServer(t *testing.T, serve func(*websocket.Conn)) string {
 	return "ws" + strings.TrimPrefix(ts.URL, "http")
 }
 
+// relayTo dials url without signing (the relay is tested apart from the sign-in) and relays.
+func relayTo(t *testing.T, url string, stdin io.Reader, stdout io.Writer) error {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadLimit(1 << 20)
+	return relay(conn, stdin, stdout)
+}
+
 func closeWith(c *websocket.Conn, code int) {
 	_ = c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""))
 	// Wait for the peer's answer so the close frame is not cut off by the TCP teardown.
 	_, _, _ = c.ReadMessage()
 }
 
-func TestWSRelaysBothWays(t *testing.T) {
+func TestRelaysBothWays(t *testing.T) {
 	url := wsServer(t, func(c *websocket.Conn) {
 		_, data, err := c.ReadMessage()
 		if err != nil {
@@ -47,16 +58,16 @@ func TestWSRelaysBothWays(t *testing.T) {
 	stdin, feed := io.Pipe()
 	defer feed.Close()
 	go func() { _, _ = feed.Write([]byte("SSH-2.0-test\r\n")) }()
-	var out, errOut bytes.Buffer
-	if rc := run([]string{"ws", url}, stdin, &out, &errOut); rc != 0 {
-		t.Fatalf("rc=%d stderr=%s", rc, &errOut)
+	var out bytes.Buffer
+	if err := relayTo(t, url, stdin, &out); err != nil {
+		t.Fatal(err)
 	}
-	if out.String() != "got:SSH-2.0-test\r\n" || errOut.Len() != 0 {
-		t.Fatalf("stdout=%q stderr=%q", &out, &errOut)
+	if out.String() != "got:SSH-2.0-test\r\n" {
+		t.Fatalf("stdout=%q", &out)
 	}
 }
 
-func TestWSEndsWhenStdinCloses(t *testing.T) {
+func TestRelayEndsWhenStdinCloses(t *testing.T) {
 	url := wsServer(t, func(c *websocket.Conn) {
 		for {
 			if _, _, err := c.ReadMessage(); err != nil {
@@ -64,75 +75,17 @@ func TestWSEndsWhenStdinCloses(t *testing.T) {
 			}
 		}
 	})
-	var out, errOut bytes.Buffer
-	if rc := run([]string{"ws", url}, strings.NewReader("bye"), &out, &errOut); rc != 0 {
-		t.Fatalf("rc=%d stderr=%s", rc, &errOut)
+	if err := relayTo(t, url, strings.NewReader("bye"), io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestWSReportsAnAbnormalEnd(t *testing.T) {
+func TestRelayReportsAnAbnormalEnd(t *testing.T) {
 	url := wsServer(t, func(c *websocket.Conn) { closeWith(c, websocket.CloseInternalServerErr) })
 	stdin, feed := io.Pipe()
 	defer feed.Close()
-	var out, errOut bytes.Buffer
-	if rc := run([]string{"ws", url}, stdin, &out, &errOut); rc != 1 || !strings.Contains(errOut.String(), "connection lost") {
-		t.Fatalf("rc=%d stderr=%q", rc, &errOut)
-	}
-}
-
-func TestWSReportsARefusal(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "ssh_disabled", http.StatusNotFound)
-	}))
-	t.Cleanup(ts.Close)
-	var out, errOut bytes.Buffer
-	rc := run([]string{"ws", "ws" + strings.TrimPrefix(ts.URL, "http")}, strings.NewReader(""), &out, &errOut)
-	if rc != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "404") || !strings.Contains(errOut.String(), "ssh_disabled") {
-		t.Fatalf("rc=%d stdout=%q stderr=%q", rc, &out, &errOut)
-	}
-}
-
-func TestCleartextIsOnlyForThisMachine(t *testing.T) {
-	for _, ok := range []string{"wss://af.example.com/x", "ws://127.0.0.1:1/x", "ws://[::1]:1/x", "ws://localhost/x"} {
-		if err := checkURL(ok); err != nil {
-			t.Errorf("%s: %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"ws://af.example.com/x", "ws://10.0.0.1/x", "ws://127.0.0.1.example.com/x", "https://af.example.com/x"} {
-		if checkURL(bad) == nil {
-			t.Errorf("%s was accepted", bad)
-		}
-	}
-}
-
-func TestTCPRelaysAndHalfCloses(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	go func() {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		// Answers only after EOF, so it needs the write side to be closed on its own.
-		data, _ := io.ReadAll(c)
-		_, _ = c.Write(append([]byte("got:"), data...))
-	}()
-	var out, errOut bytes.Buffer
-	if rc := run([]string{"tcp", l.Addr().String()}, strings.NewReader("hello"), &out, &errOut); rc != 0 || out.String() != "got:hello" {
-		t.Fatalf("rc=%d stdout=%q stderr=%q", rc, &out, &errOut)
-	}
-}
-
-func TestBadArgumentsPrintUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"ws"}, {"udp", "x"}} {
-		var out, errOut bytes.Buffer
-		if rc := run(args, strings.NewReader(""), &out, &errOut); rc != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "usage:") {
-			t.Errorf("%v: rc=%d stdout=%q stderr=%q", args, rc, &out, &errOut)
-		}
+	if err := relayTo(t, url, stdin, io.Discard); err == nil || !strings.Contains(err.Error(), "connection lost") {
+		t.Fatalf("err=%v", err)
 	}
 }
 
@@ -154,9 +107,7 @@ func TestAStalledServerEndsTheRelay(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 
 	done := make(chan error, 1)
-	go func() {
-		done <- relayWS("ws"+strings.TrimPrefix(ts.URL, "http"), endless{}, io.Discard)
-	}()
+	go func() { done <- relayTo(t, "ws"+strings.TrimPrefix(ts.URL, "http"), endless{}, io.Discard) }()
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "sending to the server") {
@@ -192,7 +143,7 @@ func TestTextFramesAreNotRelayed(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 	var out bytes.Buffer
-	if err := relayWS("ws"+strings.TrimPrefix(ts.URL, "http"), strings.NewReader(""), &out); err != nil {
+	if err := relayTo(t, "ws"+strings.TrimPrefix(ts.URL, "http"), strings.NewReader(""), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "SSH-2.0\r\n" {

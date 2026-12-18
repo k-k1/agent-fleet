@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Exit codes. ssh shows a ProxyCommand's stderr and says the connection closed; the code is for
+// scripts and for telling the causes apart in a log.
+const (
+	exitOK       = 0
+	exitFailed   = 1 // anything not listed below
+	exitUsage    = 2
+	exitNotReady = 3 // not signed in, nothing pinned, or the key cannot be trusted
+	exitRefused  = 4 // the server answered and said no
+	exitTooOld   = 5 // the helper is older than the server accepts
+	exitNetwork  = 6 // the server could not be reached
+)
+
+// exitError carries the code a command wants to end with and the one line to print.
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e *exitError) Error() string { return e.msg }
+
+func failf(code int, format string, args ...any) error {
+	return &exitError{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// app is everything a command needs from its surroundings, so tests can replace each piece.
+type app struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	store          *store
+	client         *http.Client // never follows a redirect: a signature must stay on the origin
+	tlsConfig      *tls.Config
+	now            func() time.Time
+	goos, goarch   string
+	version        string
+	exe            string // absolute path of this binary
+	openBrowser    func(url string) error
+	hostname       func() string
+	interactive    bool
+	loginTimeout   time.Duration
+	sshConfigPath  func() (string, error)
+
+	// update channel (see update.go)
+	releaseKey   string
+	updateURL    string
+	updateClient *http.Client
+
+	// state of one run
+	clockOffset time.Duration // server time minus ours, once a refusal has told us
+	latest      string        // X-AF-SSH-Helper-Latest from the last answer
+}
+
+func newApp(stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil, fmt.Errorf("cannot find the per-user configuration directory: %w", err)
+	}
+	exe, _ := os.Executable()
+	if exe != "" {
+		if abs, err := absResolved(exe); err == nil {
+			exe = abs
+		}
+	}
+	interactive := false
+	if f, ok := stdin.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil {
+			interactive = fi.Mode()&os.ModeCharDevice != 0
+		}
+	}
+	a := &app{
+		stdin: stdin, stdout: stdout, stderr: stderr,
+		store:  &store{root: dirJoin(dir, "af-ssh-helper")},
+		client: newHTTPClient(nil), now: time.Now,
+		goos: runtime.GOOS, goarch: runtime.GOARCH, version: version,
+		exe: exe, openBrowser: openBrowser, hostname: osHostname, interactive: interactive,
+		loginTimeout: 5 * time.Minute, sshConfigPath: defaultSSHConfigPath,
+		releaseKey: releaseKey, updateURL: updateURL,
+	}
+	if u := os.Getenv("AF_SSH_HELPER_UPDATE_URL"); u != "" {
+		a.updateURL = u
+	}
+	return a, nil
+}
+
+// requestTimeout bounds every call to the Control Plane that is not the relay itself.
+const requestTimeout = 30 * time.Second
+
+// newHTTPClient never follows a redirect: the request carries a signature or a code that belongs
+// to one origin.
+func newHTTPClient(cfg *tls.Config) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = cfg
+	return &http.Client{
+		Timeout:   requestTimeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// helperHeader is sent on every request to the Control Plane.
+func (a *app) helperHeader() string {
+	return "af-ssh-helper/" + a.version + " (" + a.goos + "/" + a.goarch + ")"
+}
+
+// apiResult is one answer of the Control Plane.
+type apiResult struct {
+	status int
+	body   []byte
+	header http.Header
+}
+
+// wireError is the JSON the Control Plane answers a refusal with.
+type wireError struct {
+	Error  string `json:"error"`
+	Min    string `json:"min"`
+	Latest string `json:"latest"`
+}
+
+func (r *apiResult) code() string {
+	var w wireError
+	if json.Unmarshal(r.body, &w) == nil {
+		return w.Error
+	}
+	return ""
+}
+
+// text is the server's text made safe for a terminal and bounded.
+func (r *apiResult) text() string {
+	b := r.body
+	if len(b) > 200 {
+		b = b[:200]
+	}
+	return strings.TrimSpace(printable(b))
+}
+
+// netError marks a failure to get any answer, which is not the same as a refusal.
+type netError struct{ err error }
+
+func (e *netError) Error() string { return e.err.Error() }
+func (e *netError) Unwrap() error { return e.err }
+
+// tooOldError is the server's 426 helper_too_old.
+type tooOldError struct{ min, latest, have string }
+
+func (e *tooOldError) Error() string {
+	return fmt.Sprintf("this helper (%s) is older than the server accepts (minimum %s, latest %s); run: af-ssh-helper update",
+		safeVersion(e.have), safeVersion(e.min), safeVersion(e.latest))
+}
+
+func safeVersion(s string) string {
+	if s == "" {
+		return "?"
+	}
+	return strings.Map(func(r rune) rune {
+		if r > 0x20 && r < 0x7f {
+			return r
+		}
+		return '?'
+	}, truncate(s, 40))
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// observe records what a response says about the newest helper and turns a 426 into an error.
+func (a *app) observe(status int, h http.Header, body []byte) error {
+	if v := h.Get("X-AF-SSH-Helper-Latest"); v != "" {
+		a.latest = v
+	}
+	if status == http.StatusUpgradeRequired {
+		var w wireError
+		if json.Unmarshal(body, &w) == nil && w.Error == "helper_too_old" {
+			return &tooOldError{min: w.Min, latest: w.Latest, have: a.version}
+		}
+	}
+	return nil
+}
+
+// notice prints the one-line "a newer helper exists" hint when the server advertised one.
+func (a *app) notice() {
+	if a.latest != "" && newerThan(a.latest, a.version) {
+		fmt.Fprintf(a.stderr, "af-ssh-helper %s is available (this is %s); run: af-ssh-helper update\n", safeVersion(a.latest), a.version)
+	}
+}
+
+// clockFix reads the server's time from a refusal and returns the correction when ours is off
+// enough to matter.
+func (a *app) clockFix(status int, h http.Header) (time.Duration, bool) {
+	if status != http.StatusUnauthorized {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(h.Get("X-AF-Server-Time"), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	off := time.Unix(secs, 0).Sub(a.now())
+	if off > -2*time.Second && off < 2*time.Second {
+		return 0, false
+	}
+	return off, true
+}
+
+// signedCall sends one signed request to the Control Plane (logout, hostkey). A refusal that
+// carries the server's time and shows our clock is off is retried once with a corrected expiry
+// and a fresh nonce.
+func (a *app) signedCall(ctx context.Context, d device, key ed25519.PrivateKey, purpose, method, path string) (*apiResult, error) {
+	if err := checkOrigin(d.Origin); err != nil {
+		return nil, fmt.Errorf("refusing to send a signed request: %w", err)
+	}
+	for attempt := 0; ; attempt++ {
+		h, err := signHeaders(key, purpose, d.Origin, method, path, d.DeviceID, a.now(), a.clockOffset)
+		if err != nil {
+			return nil, err
+		}
+		res, err := a.send(ctx, method, d.Origin+path, h, nil)
+		if err != nil {
+			return nil, err
+		}
+		if off, ok := a.clockFix(res.status, res.header); ok && attempt == 0 {
+			a.clockOffset = off
+			continue
+		}
+		return res, nil
+	}
+}
+
+// send performs one request with the helper header and reads a bounded answer. The target must
+// be an origin that passed checkOrigin.
+func (a *app) send(ctx context.Context, method, target string, extra http.Header, body []byte) (*apiResult, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range extra {
+		req.Header[k] = v
+	}
+	req.Header.Set("X-AF-SSH-Helper", a.helperHeader())
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, &netError{err: stripURL(err)}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, &netError{err: err}
+	}
+	if err := a.observe(resp.StatusCode, resp.Header, data); err != nil {
+		return nil, err
+	}
+	return &apiResult{status: resp.StatusCode, body: data, header: resp.Header}, nil
+}
+
+// stripURL drops the request URL from a transport error: it can carry a query with the sign-in
+// state, and the message adds nothing the member needs.
+func stripURL(err error) error {
+	var ue interface{ Unwrap() error }
+	if errors.As(err, &ue) {
+		if inner := ue.Unwrap(); inner != nil {
+			return inner
+		}
+	}
+	return err
+}
+
+// printable makes a server's text safe to show on a terminal: control characters, C1 ones and
+// escape sequences included, become '?'.
+func printable(b []byte) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' {
+			return '?'
+		}
+		return r
+	}, string(b))
+}
+
+// pickOrigin resolves the origin argument of a command: the one typed, or the only signed-in one.
+func (a *app) pickOrigin(arg string) (string, error) {
+	if arg != "" {
+		o, err := normalizeOrigin(arg)
+		if err != nil {
+			return "", failf(exitUsage, "%v", err)
+		}
+		return o, nil
+	}
+	list, err := a.store.origins()
+	if err != nil {
+		return "", err
+	}
+	switch len(list) {
+	case 0:
+		return "", failf(exitNotReady, "not signed in; run: af-ssh-helper login <https://your-agent-fleet>")
+	case 1:
+		return list[0], nil
+	}
+	return "", failf(exitUsage, "signed in to several Agent Fleet addresses (%s); name one", strings.Join(list, ", "))
+}
+
+// signedIn loads the device and its key for an origin.
+func (a *app) signedIn(origin string) (device, ed25519.PrivateKey, error) {
+	d, err := a.store.loadDevice(origin)
+	if errors.Is(err, errNotSignedIn) {
+		return device{}, nil, failf(exitNotReady, "not signed in to %s; run: af-ssh-helper login %s", origin, origin)
+	}
+	if err != nil {
+		return device{}, nil, failf(exitNotReady, "%v", err)
+	}
+	key, err := a.store.loadKey(d)
+	if err != nil {
+		return device{}, nil, failf(exitNotReady, "refusing to use the device key: %v", err)
+	}
+	return d, key, nil
+}
+
+// explainRefusal turns a non-success answer into the message a member can act on.
+func explainRefusal(what string, r *apiResult) error {
+	switch r.status {
+	case http.StatusUnauthorized:
+		return failf(exitRefused, "%s: the server does not accept this device (revoked, expired, or the clock is far off); run: af-ssh-helper logout --local, then login again", what)
+	case http.StatusForbidden:
+		return failf(exitRefused, "%s: not allowed (Workspace SSH is off for your tenant, or your network or sign-in provider is not permitted)", what)
+	case http.StatusNotFound:
+		return failf(exitRefused, "%s: this Agent Fleet does not serve Workspace SSH", what)
+	case http.StatusTooManyRequests:
+		return failf(exitRefused, "%s: too many requests; wait a moment and try again", what)
+	}
+	if c := r.code(); c != "" {
+		return failf(exitRefused, "%s: the server answered %d %s", what, r.status, safeVersion(c))
+	}
+	return failf(exitRefused, "%s: the server answered %d %s", what, r.status, r.text())
+}
