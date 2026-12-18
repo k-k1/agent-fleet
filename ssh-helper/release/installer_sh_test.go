@@ -68,7 +68,9 @@ func oneliner(t *testing.T, lang, channel string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(b), "```"+lang+"\n")
+	// A Windows checkout has CRLF line endings.
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
+	_, rest, ok := strings.Cut(doc, "```"+lang+"\n")
 	if !ok {
 		t.Fatalf("no %s block in oneliners.md", lang)
 	}
