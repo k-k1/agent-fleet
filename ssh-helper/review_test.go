@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -823,5 +825,85 @@ func TestAPinThatWouldGrowTheFilePastTheLimitIsRefused(t *testing.T) {
 	}
 	if readFile(t, s.knownHostsPath()) != content {
 		t.Fatal("the file was changed")
+	}
+}
+
+// --- hidden test-path commands ------------------------------------------------------
+
+func TestHiddenRelayCommandsAreNotInUsageOrConfig(t *testing.T) {
+	for _, w := range []string{"ws", "tcp"} {
+		for _, line := range strings.Split(usage, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), w+" ") {
+				t.Errorf("usage mentions %q: %s", w, line)
+			}
+		}
+	}
+	blk, _ := sshBlock("n", "https://af.example.com", "/bin/af-ssh-helper", "/k", "/key", "alias", "linux")
+	if strings.Contains(blk, " ws ") || strings.Contains(blk, " tcp ") {
+		t.Fatalf("the config block names a test-only command:\n%s", blk)
+	}
+}
+
+func TestHiddenWSRefusesCleartextToAnotherMachine(t *testing.T) {
+	a, _, _ := testApp(t, nil)
+	for u, msg := range map[string]string{"ws://203.0.113.5:80/x": "only allowed to this machine", "ws://example.com/x": "only allowed to this machine", "http://127.0.0.1/x": "unsupported URL scheme"} {
+		a.stderr = &bytes.Buffer{}
+		if rc := a.runArgs("ws", u); rc == 0 || !strings.Contains(fmt.Sprint(a.stderr), msg) {
+			t.Errorf("%s: rc=%d stderr=%v", u, rc, a.stderr)
+		}
+	}
+	for _, u := range []string{"ws://127.0.0.1:1/x", "ws://localhost:1/x", "ws://[::1]:1/x", "wss://example.com/x"} {
+		if err := checkTestURL(u); err != nil {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+}
+
+func TestHiddenWSRelaysStdinAndStdout(t *testing.T) {
+	url := wsServer(t, func(c *websocket.Conn) {
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		_ = c.WriteMessage(websocket.BinaryMessage, append([]byte("got:"), data...))
+		closeWith(c, websocket.CloseNormalClosure)
+	})
+	a, _, _ := testApp(t, nil)
+	stdin, feed := io.Pipe()
+	defer feed.Close()
+	var out bytes.Buffer
+	a.stdin, a.stdout = stdin, &out
+	go feed.Write([]byte("hello"))
+	if rc := a.runArgs("ws", url); rc != 0 {
+		t.Fatalf("rc=%d %v", rc, a.stderr)
+	}
+	if out.String() != "got:hello" {
+		t.Fatalf("stdout = %q", out.String())
+	}
+}
+
+func TestHiddenTCPRelaysStdinAndStdout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b, _ := io.ReadAll(c)
+		c.Write(append([]byte("echo:"), b...))
+	}()
+	a, _, _ := testApp(t, nil)
+	var out bytes.Buffer
+	a.stdin, a.stdout = strings.NewReader("ping"), &out
+	if rc := a.runArgs("tcp", ln.Addr().String()); rc != 0 {
+		t.Fatalf("rc=%d %v", rc, a.stderr)
+	}
+	if out.String() != "echo:ping" {
+		t.Fatalf("stdout = %q", out.String())
 	}
 }

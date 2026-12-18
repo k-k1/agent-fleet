@@ -53,6 +53,8 @@ versions reject, and a rejected option makes ssh fail for every host that reads 
 
 `update` compares the installed file with how it was when the process started (identity, time, size) and refuses when it differs; on Windows this does not pin the running image itself.
 
+`ws <url>` and `tcp <host:port>` are hidden, test-only relays with no sign-in, used by `workspace/agent/internal/sshx` and `scripts/workspace-ssh-reference`; they are not in the usage text and `config` never writes them (`ws://` only to this machine).
+
 ## Updates
 
 Release builds carry a release public key and a channel address, injected at build time:

@@ -4,6 +4,9 @@
 //
 // `connect` is a ProxyCommand: stdout carries SSH protocol bytes only, and on success stderr
 // stays empty, because some clients merge stderr into the transport.
+//
+// `ws <url>` and `tcp <host:port>` are hidden test-only relays without sign-in (testpath.go), used
+// by workspace/agent/internal/sshx and scripts/workspace-ssh-reference; they are not usage text.
 package main
 
 import (
@@ -72,6 +75,10 @@ func (a *app) run(ctx context.Context, args []string) int {
 		err = a.cmdUpdate(ctx, rest)
 	case "uninstall":
 		err = a.cmdUninstall(ctx, rest)
+	case "ws": // hidden: test path, see testpath.go
+		err = a.cmdTestWS(ctx, rest)
+	case "tcp": // hidden: test path, see testpath.go
+		err = a.cmdTestTCP(ctx, rest)
 	case "version", "--version", "-version":
 		fmt.Fprintf(a.stdout, "af-ssh-helper %s (%s/%s)\n", a.version, a.goos, a.goarch)
 	case "help", "--help", "-h":
@@ -85,7 +92,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 
 func (a *app) finish(cmd string, err error) int {
 	// The newest-version hint never rides on a connect that worked: its stderr must stay empty.
-	if cmd != "connect" || err != nil {
+	if (cmd != "connect" && cmd != "ws" && cmd != "tcp") || err != nil {
 		a.notice()
 	}
 	if err == nil {
