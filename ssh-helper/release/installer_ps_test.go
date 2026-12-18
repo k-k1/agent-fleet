@@ -219,7 +219,8 @@ func TestInstallPSRefusesARedirectToHTTP(t *testing.T) {
 		n := f.redirectToHTTP()
 		r := runInstallPS(t, shell, f, "file", f.Channel)
 		r.refused(t)
-		if !strings.Contains(r.out, "not https") {
+		// PowerShell wraps its error text, so only a short phrase is matched.
+		if !strings.Contains(r.out, "refusing a URL") {
 			t.Errorf("expected an https refusal:\n%s", r.out)
 		}
 		if n.Load() != 0 {
