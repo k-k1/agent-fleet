@@ -493,11 +493,19 @@ func (s *SQL) PruneSSH(ctx context.Context, now, devicesBefore int64) error {
 		devicesBefore, devicesBefore, devicesBefore); err != nil {
 		return err
 	}
+	// Two statements, not one with an OR. Under READ COMMITTED a row updated while a DELETE waits
+	// for its lock is judged again on its new version, but a subquery keeps the statement's old
+	// snapshot: one statement would see a code spent a moment ago as "spent, and no device" and
+	// delete the code of a device that has just been registered. The unspent one has used_at=0 in
+	// its own condition, which the new version fails.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM ssh_approval WHERE used_at=0 AND expires_at<=?`, now); err != nil {
+		return err
+	}
 	// A spent code is how a replay finds the device made from it, so it stays as long as that
-	// device row does.
+	// device row does. It was spent, with its device registered, in one transaction: a snapshot
+	// that sees one sees the other.
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM ssh_approval WHERE (used_at=0 AND expires_at<=?)
-		   OR (used_at<>0 AND expires_at<? AND NOT EXISTS (SELECT 1 FROM ssh_device d WHERE d.code_hash=ssh_approval.hash))`,
-		now, devicesBefore)
+		`DELETE FROM ssh_approval WHERE used_at<>0 AND expires_at<?
+		   AND NOT EXISTS (SELECT 1 FROM ssh_device d WHERE d.code_hash=ssh_approval.hash)`, devicesBefore)
 	return err
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type sshFix struct {
@@ -628,23 +630,119 @@ func TestSSHPruneKeepsTheCodeOfALiveDevice(t *testing.T) {
 		if err := st.PruneSSH(ctx, 2000, 1500); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 2001); !ok {
-			t.Fatalf("%s: the device did not outlive the prune", name)
+		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 2001); err != nil || !ok {
+			t.Fatalf("%s: the device did not outlive the prune (%v)", name, err)
 		}
 		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-2", 2001, 1600, 5000); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 2002); ok {
-			t.Errorf("%s: a replay after the prune left the device live", name)
+		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 2002); err != nil || ok {
+			t.Errorf("%s: a replay after the prune left the device live (%v)", name, err)
 		}
 		// Once the device is gone too, the spent code goes with the next prune.
 		if err := st.PruneSSH(ctx, 3000, 20_000); err != nil {
 			t.Fatal(err)
 		}
 		var n int
-		_ = st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_approval WHERE hash='c1'`).Scan(&n)
-		if n != 0 {
-			t.Errorf("%s: the spent code outlived its device row", name)
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_approval WHERE hash='c1'`).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: the spent code outlived its device row (%d, %v)", name, n, err)
+		}
+	}
+}
+
+// The two interleavings below need a row lock held across statements, which SQLite does not
+// have (one connection): they run on Postgres only.
+func pgOnlySSH(t *testing.T) *SQL {
+	t.Helper()
+	st, ok := homeOpStores(t)["postgres"]
+	if !ok {
+		t.Skip("needs AF_TEST_DATABASE_URL")
+	}
+	return st
+}
+
+// A prune that waits for a redemption's row lock must not delete the code of the device that
+// redemption registered, which the prune's statement snapshot cannot see.
+func TestSSHPruneRacingARedemptionKeepsTheCode(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	f := newSSHFix(t, st, true)
+	f.code(t, "c1", "key-1", 1030)
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// What RedeemSSHCode does at 1029, held open before its commit.
+	if _, err := tx.ExecContext(ctx, `UPDATE ssh_approval SET used_at=1029 WHERE hash='c1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ssh_device(id, membership_id, tenant_id, identity_id, public_key, fingerprint, code_hash, created_at, idle_expires_at, abs_expires_at) VALUES('d1', ?, ?, ?, 'key-1', 'SHA256:key-1', 'c1', 1029, 2600, 5000)`,
+		f.mem.ID, f.tenant, f.mem.IdentityID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.PruneSSH(ctx, 1032, 1031) }()
+	time.Sleep(500 * time.Millisecond) // the prune is waiting on the row lock
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_approval WHERE hash='c1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the prune deleted the code of a device registered while it waited (%d rows, %v)", n, err)
+	}
+}
+
+// An automatic revocation that waits for an explicit one on the same device records nothing: it
+// changed nothing, and the explicit one holds the record.
+func TestSSHAutomaticRevokeWaitingOnAnExplicitOneWritesNoAudit(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	f := newSSHFix(t, st, true)
+	d := f.device(t, "c1", "key-1")
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE ssh_device SET revoked_at=1100, revoked_reason='explicit' WHERE id=?`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.SetTenantSSH(ctx, f.tenant, false, f.mem.IdentityID, 1200) }()
+	time.Sleep(500 * time.Millisecond) // the opt-out is waiting on the device row
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := f.auditCount(t, "ssh.device.revoke"); n != 0 {
+		t.Fatalf("the opt-out wrote %d revocation records for a device it did not revoke", n)
+	}
+	if got, _, _ := st.GetSSHDevice(ctx, d.ID); got.RevokedReason != "explicit" || got.RevokedAt != 1100 {
+		t.Fatalf("the explicit revocation was overwritten: %+v", got)
+	}
+}
+
+// A revocation record names the membership, which outlives the device row.
+func TestSSHRevocationRecordNamesTheMembership(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		f := newSSHFix(t, st, true)
+		d := f.device(t, "c1", "key-1")
+		if _, err := st.RevokeSSHDeviceOf(ctx, d.ID, f.mem.ID, f.mem.IdentityID, "lost", 2000); err != nil {
+			t.Fatal(err)
+		}
+		var detail string
+		if err := st.db.QueryRowContext(ctx, `SELECT detail FROM audit_log WHERE action='ssh.device.revoke' AND target=?`, d.ID).Scan(&detail); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(detail, "lost") || !strings.Contains(detail, f.mem.ID) {
+			t.Errorf("%s: record %q lacks the reason or the membership", name, detail)
 		}
 	}
 }
