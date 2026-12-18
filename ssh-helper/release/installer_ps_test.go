@@ -2,17 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The PowerShell installer runs on Windows (PowerShell 5.1 and 7) and, for the logic that
 // does not depend on the OS, on Linux under pwsh. Windows PowerShell only trusts the
-// Windows certificate store, so the test certificate is added to it for the test.
+// Windows certificate store, so the test certificate is added to the machine store for the test.
 
 // psShells lists the PowerShells to test. CI has to run all of them: Windows PowerShell 5.1
 // takes branches that PowerShell 7 never does, so a runner that lost one must fail, not pass.
@@ -40,17 +42,25 @@ func psShells(t *testing.T) []string {
 	return shells
 }
 
-// trustCert adds the fixture's one-run certificate to the current user's root store on Windows,
+// trustCert adds the fixture's one-run certificate to the machine's root store on Windows,
 // which is what Windows PowerShell and curl.exe consult, and removes it by its thumbprint.
-// The certificate is valid for an hour and its key never leaves the test process.
+// The CurrentUser store was tried first: adding to it raises a confirmation dialog that
+// nobody answers on a runner, and the job hangs. The certificate is generated for this run,
+// its key never leaves the test process, and it expires in an hour, so a certificate left
+// behind by an interrupted run trusts nothing anyone could use.
 func trustCert(t *testing.T, f *fixture) {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if out, err := exec.Command("certutil", "-user", "-addstore", "Root", f.caFile).CombinedOutput(); err != nil {
-		t.Fatalf("certutil: %v\n%s", err, out)
+	run := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return exec.CommandContext(ctx, "certutil", args...).CombinedOutput()
 	}
-	t.Cleanup(func() { exec.Command("certutil", "-user", "-delstore", "Root", f.certHash).Run() })
+	if out, err := run("-addstore", "-f", "Root", f.caFile); err != nil {
+		t.Fatalf("certutil (needs an administrator): %v\n%s", err, out)
+	}
+	t.Cleanup(func() { run("-delstore", "Root", f.certHash) })
 }
 
 func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, extraEnv ...string) shRun {

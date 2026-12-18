@@ -242,6 +242,7 @@ jobs:
   # PowerShell 7, and the Windows certificate store is what both trust.
   ssh-helper-install-windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     env:
       AF_REQUIRE_INSTALLER_TESTS: "1"
     steps:
