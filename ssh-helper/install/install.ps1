@@ -50,12 +50,14 @@ function Install-AfSshHelper {
     # Windows PowerShell 5.1 offers TLS 1.0 by default, which GitHub and most mirrors refuse.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    switch ($arch) {
-        'AMD64' { $arch = 'amd64' }
-        'ARM64' { $arch = 'arm64' }
-        default { Exit-Install "unsupported CPU $arch" }
-    }
+    # The OS's own answer where there is one (a 32-bit or emulated PowerShell is told otherwise by
+    # PROCESSOR_ARCHITECTURE); Windows PowerShell on an older .NET Framework only has the variable.
+    $cpu = $null
+    try { $cpu = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { $cpu = $null }
+    if (-not $cpu) { $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+    if ($cpu -in 'X64', 'AMD64') { $arch = 'amd64' }
+    elseif ($cpu -in 'Arm64', 'ARM64') { $arch = 'arm64' }
+    else { Exit-Install "unsupported CPU '$cpu'" }
     $sshKeygen = Get-Command ssh-keygen -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $sshKeygen) { Exit-Install 'needs ssh-keygen (Settings > Apps > Optional features > OpenSSH Client) to check the signature; not installing without it' }
 
@@ -74,10 +76,23 @@ function Install-AfSshHelper {
         Write-Step '  checking the signature'
         $allowed = Join-Path $tmp 'allowed'
         [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
-        $argv = @('-Y', 'verify', '-f', "`"$allowed`"", '-I', 'af-ssh-helper-release', '-n', 'af-ssh-helper-release@v1', '-s', "`"$sig`"")
-        $p = Start-Process -FilePath $sshKeygen.Source -ArgumentList $argv -RedirectStandardInput $manifest `
-            -RedirectStandardOutput (Join-Path $tmp 'out') -RedirectStandardError (Join-Path $tmp 'err') -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode -ne 0) { Exit-Install 'the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed' }
+        # The manifest is written to ssh-keygen's stdin as bytes: any text encoding step would change
+        # what was signed.
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $sshKeygen.Source
+        $psi.Arguments = "-Y verify -f `"$allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$sig`""
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $bytes = [IO.File]::ReadAllBytes($manifest)
+        $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $p.StandardInput.Close()
+        $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
+        $p.WaitForExit()
+        if ($p.ExitCode -ne 0) { Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $($why.Trim())" }
 
         # Signed, so now it may be read.
         $m = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json

@@ -80,15 +80,11 @@ func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, 
 		args = append(args, "-Command", "& ([scriptblock]::Create([IO.File]::ReadAllText('"+file+"')))")
 	}
 	c := exec.Command(shell, args...)
-	arch := "AMD64"
-	if runtime.GOARCH == "arm64" {
-		arch = "ARM64"
-	}
 	tmpdir := filepath.Join(home, "tmp")
 	os.MkdirAll(tmpdir, 0o755)
 	c.Env = append(os.Environ(),
 		"AF_SSH_HELPER_DIR="+dir, "TMPDIR="+tmpdir, "TEMP="+tmpdir, "TMP="+tmpdir,
-		"SSL_CERT_FILE="+f.caFile, "PROCESSOR_ARCHITECTURE="+arch, "PROCESSOR_ARCHITEW6432=")
+		"SSL_CERT_FILE="+f.caFile)
 	c.Env = append(c.Env, extraEnv...)
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
