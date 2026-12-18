@@ -46,6 +46,8 @@ import (
 var cpTenantDelegates = map[string]string{
 	"Store":                         "store",
 	"MCPOAuthServed":                "mcpOAuthServed",
+	"SSHServed":                     "sshSigninServed",
+	"CloseSSHTenantStreams":         "sshStreams",
 	"KnownProviderIDs":              "knownProviderIDs",
 	"DeploymentWarnings":            "deploymentWarnings",
 	"EvictMembershipCache":          "evictMembershipCache", // ↕ same type, swappable

@@ -317,6 +317,8 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/network", adm.setTenantNetwork)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-oauth", adm.tenantMCPOAuth)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/mcp-oauth", adm.setTenantMCPOAuth)
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/ssh", adm.tenantSSH)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/ssh", adm.setTenantSSH)
 	// The tenant-wide switch for AF memory used from outside Agent Fleet through /mcp (#2318).
 	// tenant_admin, checked mid-handler by tenantAdminFor like the network rule above.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/external-memory", adm.tenantExternalMemory)

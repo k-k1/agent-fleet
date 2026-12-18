@@ -15,6 +15,13 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.mcp_oauth_disable_body": "All OAuth app connections for this tenant will be revoked. This cannot be undone by enabling the switch again.",
   "tenant.mcp_oauth_load_failed": "Could not load the MCP OAuth setting.",
   "tenant.mcp_oauth_save_failed": "Could not save the MCP OAuth setting.",
+  "tenant.ssh_title": "Workspace SSH",
+  "tenant.ssh_allow": "Allow members to connect to their own Workspace over SSH",
+  "tenant.ssh_hint": "Off by default. Members sign in from their own computer, and each computer they register gets a device key. Turning this off revokes every device and pending sign-in of this tenant and closes its open connections; turning it on again needs a new sign-in on each computer. Connections follow the tenant's network rule.",
+  "tenant.ssh_disable_title": "Turn off Workspace SSH?",
+  "tenant.ssh_disable_body": "Every registered device of this tenant is revoked and its open SSH connections are closed. After you turn it back on, members must sign in again on each computer.",
+  "tenant.ssh_load_failed": "Could not load the Workspace SSH setting.",
+  "tenant.ssh_save_failed": "Could not save the Workspace SSH setting.",
 
   // --- admin (AdminTab; super_admin / tenant_admin) ---
   "admin.title": "Admin",

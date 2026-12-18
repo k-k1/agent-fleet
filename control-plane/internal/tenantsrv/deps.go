@@ -42,6 +42,11 @@ import (
 // control-plane/tenant_wiring.go's adapter over *manager.
 type CP interface {
 	MCPOAuthServed() bool
+	// SSHServed reports whether this deployment offers Workspace SSH (AF_SSH and an https public URL).
+	SSHServed() bool
+	// CloseSSHTenantStreams ends this replica's open SSH streams of a tenant. The caller has
+	// already committed the opt-out; other replicas' streams end at their next re-check.
+	CloseSSHTenantStreams(tenantID string) int
 	// --- Data ------------------------------------------------------------------
 	// Store is the CP metadata store. The tenant/admin handlers span most sub-stores
 	// (tenant / identity / membership / workspace / quota / git / audit), so there is

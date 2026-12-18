@@ -13,6 +13,13 @@ export const admin = {
   "tenant.mcp_oauth_disable_body": "このテナントの OAuth アプリ接続をすべて取り消します。再度有効にしても、接続は復元されません。",
   "tenant.mcp_oauth_load_failed": "MCP OAuth 設定を読み込めませんでした。",
   "tenant.mcp_oauth_save_failed": "MCP OAuth 設定を保存できませんでした。",
+  "tenant.ssh_title": "Workspace SSH",
+  "tenant.ssh_allow": "メンバーが SSH で自分の Workspace に接続することを許可する",
+  "tenant.ssh_hint": "デフォルトでは無効です。メンバーは自分のパソコンからサインインし、登録したパソコンごとに端末の鍵が作られます。無効にすると、このテナントの端末とサインインの承認待ちはすべて失効し、開いている接続も閉じられます。再度有効にするには、各パソコンでもう一度サインインが必要です。接続はテナントのネットワーク規則に従います。",
+  "tenant.ssh_disable_title": "Workspace SSH を無効にしますか？",
+  "tenant.ssh_disable_body": "このテナントで登録済みの端末はすべて失効し、開いている SSH 接続は閉じられます。再度有効にしたあとは、メンバーが各パソコンでもう一度サインインする必要があります。",
+  "tenant.ssh_load_failed": "Workspace SSH の設定を読み込めませんでした。",
+  "tenant.ssh_save_failed": "Workspace SSH の設定を保存できませんでした。",
 
   // --- 管理（features/settings/AdminTab.tsx。super_admin / tenant_admin）---
   "admin.title": "管理",

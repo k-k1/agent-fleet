@@ -29,6 +29,7 @@ import { TenantWatchSourcesView } from "./tenantWatchSources.tsx";
 import { TenantMemoQueuesView } from "./tenantMemoQueues.tsx";
 import { TenantNetworkView } from "./tenantNetwork.tsx";
 import { TenantMCPOAuthView } from "./tenantMCPOAuth.tsx";
+import { TenantSSHView } from "./tenantSSH.tsx";
 import { TenantLimitBoardView } from "../../limits/TenantLimitBoardView.tsx";
 import { TenantBranchRulesView } from "./tenantBranchRules.tsx";
 import { TenantMemberDefaultsPanel } from "./tenantMemberDefaults.tsx";
@@ -596,6 +597,7 @@ export function TenantScopeBody({
       <>
         <TenantNetworkView key={slug} slug={slug} />
         <TenantMCPOAuthView key={`oauth-${slug}`} slug={slug} />
+        <TenantSSHView key={`ssh-${slug}`} slug={slug} />
       </>
     );
   }
