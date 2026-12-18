@@ -34,19 +34,21 @@ type fakeServer struct {
 	srv    *httptest.Server
 	origin string
 
-	mu       sync.Mutex
-	skew     time.Duration // server clock minus real time
-	devices  map[string]ed25519.PublicKey
-	revoked  map[string]bool
-	codes    map[string]ed25519.PublicKey
-	nonces   map[string]bool
-	reqs     []seenRequest
-	tooOld   bool
-	latest   string
-	hostSt   string // "trusted", "held", "never"
-	hostKey  string
-	stream   func(*websocket.Conn)
-	logoutSt int // 0 = normal, else forced status
+	mu         sync.Mutex
+	skew       time.Duration // server clock minus real time
+	devices    map[string]ed25519.PublicKey
+	revoked    map[string]bool
+	codes      map[string]ed25519.PublicKey
+	nonces     map[string]bool
+	reqs       []seenRequest
+	tooOld     bool
+	latest     string
+	hostSt     string // "trusted", "held", "never"
+	hostKey    string
+	stream     func(*websocket.Conn)
+	logoutSt   int // 0 = normal, else forced status
+	streamSt   int // 0 = normal, else a forced refusal status with code streamCode
+	streamCode string
 }
 
 type seenRequest struct {
@@ -280,8 +282,13 @@ func (f *fakeServer) streamRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	revoked, serve := f.revoked[dev], f.stream
+	revoked, serve, forced, forcedCode := f.revoked[dev], f.stream, f.streamSt, f.streamCode
 	f.mu.Unlock()
+	if forced != 0 {
+		w.Header().Set("X-AF-Server-Time", strconv.FormatInt(f.serverNow().Unix(), 10))
+		writeJSON(w, forced, map[string]string{"error": forcedCode})
+		return
+	}
 	if revoked {
 		w.Header().Set("X-AF-Server-Time", strconv.FormatInt(f.serverNow().Unix(), 10))
 		writeJSON(w, 401, map[string]string{"error": "invalid_request"})
@@ -426,3 +433,25 @@ func snapshot(t *testing.T, dir string) map[string]string {
 	})
 	return out
 }
+
+func newTestKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, priv, sshPublicLine(pub)
+}
+
+// newRedirector is a server that answers every request with a redirect to target.
+func newRedirector(t *testing.T, target string) string {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target, http.StatusFound)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+// out returns the stdout buffer of a test app.
+func (a *app) out() *bytes.Buffer { return a.stdout.(*bytes.Buffer) }
