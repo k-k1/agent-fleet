@@ -21,8 +21,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/edwards25519"
+	"golang.org/x/net/idna"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
@@ -59,8 +63,8 @@ const (
 	sshRetention  = 7 * 24 * time.Hour
 	sshPruneEvery = 10 * time.Minute
 
-	// sshMaxChoices bounds the tickets one page view writes, one per eligible membership.
-	sshMaxChoices = 8
+	// sshMaxMemberships bounds how many of a member's memberships one view looks at.
+	sshMaxMemberships = 50
 
 	sshPagesPerHour        = 30
 	sshAllowsPerHour       = 60
@@ -91,19 +95,38 @@ type sshSigninAPI struct {
 	lastPrune atomic.Int64
 }
 
-// sshOrigin normalises the public base URL to an https origin, or reports that it is none.
+// sshOrigin normalises the public base URL to the https origin a browser sends: an ASCII host
+// in lower case, an IP literal in its canonical text, and no port when it is the default one.
 func sshOrigin(base string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return "", false
+		}
+		host = ip.String()
+		if ip.Is6() {
+			host = "[" + host + "]"
+		}
+	} else {
+		ascii, err := idna.Lookup.ToASCII(strings.ToLower(host))
+		if err != nil || ascii == "" {
+			return "", false
+		}
+		host = ascii
 	}
-	if port := u.Port(); port != "" && port != "443" {
-		host += ":" + port
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+		if n != 443 {
+			host += ":" + strconv.Itoa(n)
+		}
 	}
 	return "https://" + host, true
 }
@@ -159,6 +182,7 @@ func (a *sshSigninAPI) gate(method string, h http.HandlerFunc) http.HandlerFunc 
 
 var (
 	sshStateRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	sshTenantRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	sshCallbackRE = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9][0-9]{3,4})/callback$`)
 )
 
@@ -231,12 +255,14 @@ type sshRequest struct {
 	state               string
 	port                int
 	name, os, helperVer string
+	// tenant is the membership the member chose on the chooser page, or "".
+	tenant string
 }
 
 // parseSSHRequest vets the query. Nothing may be redirected to until every part is valid, and a
 // repeated parameter is refused rather than resolved.
 func parseSSHRequest(q url.Values) (sshRequest, bool) {
-	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version"} {
+	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version", "tenant"} {
 		if len(q[k]) > 1 {
 			return sshRequest{}, false
 		}
@@ -253,8 +279,12 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 	if err != nil || port < sshMinPort || port > sshMaxPort {
 		return sshRequest{}, false
 	}
+	if t := q.Get("tenant"); t != "" && !sshTenantRE.MatchString(t) {
+		return sshRequest{}, false
+	}
 	req := sshRequest{key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
-		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version"))}
+		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version")),
+		tenant: q.Get("tenant")}
 	if req.name == "" {
 		req.name = "device"
 	}
@@ -263,102 +293,86 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 
 // --- who may sign in -----------------------------------------------------------
 
-// eligible are the member's active memberships that may add a device from this browser right
-// now: the tenant opted in, its sign-in provider rule allows this login, and the network rule,
-// read from the database for this decision, allows this address.
-func (a *sshSigninAPI) eligible(r *http.Request) (store.Identity, string, []store.MembershipView, *apiError) {
+// sshRulesAllow decides from a tenant's rules whether a sign-in from this login provider and
+// this address may go on. It fails closed: SSH has to be on for the tenant, a provider rule that
+// names others refuses, a network rule that cannot be parsed or an address that is not known
+// refuses, and no role is exempt: a device is a credential that outlives the request, so the
+// Console's lock-out remedy for operators does not apply. A login with no provider to name
+// (AUTH=dev or proxy) matches no provider list, as in the Console.
+func sshRulesAllow(r store.SSHTenantRules, prov string, ip clientIPInfo) bool {
+	if !r.Enabled {
+		return false
+	}
+	if slug, _, ok := auth.ParseTenantProviderID(prov); ok && slug != r.Slug {
+		return false
+	}
+	if allowed := splitCSVLower(r.AllowedProviders); len(allowed) > 0 && prov != "" && !slices.Contains(allowed, strings.ToLower(prov)) {
+		return false
+	}
+	if strings.TrimSpace(r.AllowedCIDRs) != "" {
+		prefixes, _, perr := parseCIDRList(r.AllowedCIDRs)
+		if perr != nil || len(prefixes) == 0 || !ip.OK || !ipInAny(ip.IP, prefixes) {
+			return false
+		}
+	}
+	return true
+}
+
+// ruleCheck is sshRulesAllow as the store runs it inside a transaction, after the tenant row's
+// lock: the rules it sees are the ones in force when the step commits.
+func ruleCheck(prov string, ip clientIPInfo) store.SSHRuleCheck {
+	return func(r store.SSHTenantRules) bool { return sshRulesAllow(r, prov, ip) }
+}
+
+// who resolves the login behind a request without touching the database, and the key its
+// request budget is kept under: the proven provider and subject when there are any, else the
+// name the login resolves to.
+func (a *sshSigninAPI) who(r *http.Request) (id identity, budgetKey string, ok bool) {
+	id = a.mgr.resolveIdentity(r)
+	if id.key == "" {
+		return id, "", false
+	}
+	if ref, has := loginRefFrom(r.Context()); has {
+		return id, "sub:" + ref.provider + ":" + ref.subject, true
+	}
+	return id, "id:" + id.key, true
+}
+
+// member resolves the identity and the memberships behind a request.
+func (a *sshSigninAPI) member(r *http.Request, id identity) (store.Identity, []store.MembershipView, *apiError) {
 	ctx := r.Context()
 	m := a.mgr
-	id := m.resolveIdentity(r)
-	if id.key == "" {
-		return store.Identity{}, "", nil, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"}
-	}
 	ident, err := m.upsertIdentity(ctx, id.email, id.key, m.roleHintFor(id.email))
 	if err != nil {
-		return store.Identity{}, "", nil, identityErr(err)
+		return store.Identity{}, nil, identityErr(err)
 	}
 	ms, aerr := m.membershipsFor(ctx, ident)
 	if aerr != nil {
-		return store.Identity{}, "", nil, aerr
+		return store.Identity{}, nil, aerr
 	}
+	if len(ms) > sshMaxMemberships {
+		ms = ms[:sshMaxMemberships]
+	}
+	return ident, ms, nil
+}
+
+// eligible are the memberships that may add a device from this browser right now, each judged on
+// its own tenant's rules, read for this view. The decision that counts is made again inside the
+// transaction that approves.
+func (a *sshSigninAPI) eligible(r *http.Request, ms []store.MembershipView) ([]store.MembershipView, *apiError) {
+	ctx := r.Context()
+	prov, ip := sessionProviderFrom(ctx), clientIPFrom(ctx)
 	var out []store.MembershipView
 	for _, mv := range ms {
-		on, err := m.store.GetTenantSSH(ctx, mv.TenantID)
+		rules, found, err := a.mgr.store.GetSSHTenantRules(ctx, mv.TenantID)
 		if err != nil {
-			return store.Identity{}, "", nil, internalErr(err)
+			return nil, internalErr(err)
 		}
-		if !on {
-			continue
-		}
-		okProv, err := a.providerAllowed(ctx, mv.TenantID, sessionProviderFrom(ctx))
-		if err != nil {
-			return store.Identity{}, "", nil, internalErr(err)
-		}
-		if !okProv {
-			continue
-		}
-		allowed, err := a.networkAllowed(r, mv.TenantID)
-		if err != nil {
-			return store.Identity{}, "", nil, internalErr(err)
-		}
-		if allowed {
+		if found && sshRulesAllow(rules, prov, ip) {
 			out = append(out, mv)
 		}
 	}
-	account := id.email
-	if account == "" {
-		account = id.key // no email behind this login (a dev login): the name it signs in with
-	}
-	return ident, account, out, nil
-}
-
-// providerAllowed applies the tenant's sign-in provider rule to a login provider, from the
-// database for this decision. Unlike the Console's check it fails closed: a rule that cannot be
-// read, or a tenant that is not there, refuses. A login with no provider to name (AUTH=dev or
-// proxy) matches no list, as in the Console.
-func (a *sshSigninAPI) providerAllowed(ctx context.Context, tenantID, prov string) (bool, error) {
-	rules, err := a.mgr.store.ListTenantLoginRules(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, t := range rules {
-		if t.ID != tenantID {
-			continue
-		}
-		if slug, _, ok := auth.ParseTenantProviderID(prov); ok && slug != t.Slug {
-			return false, nil
-		}
-		if len(t.AllowedProviders) == 0 || prov == "" {
-			return true, nil
-		}
-		for _, p := range t.AllowedProviders {
-			if p == prov {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	return false, nil
-}
-
-// networkAllowed applies the tenant's allowed_cidrs to this request's address. Unlike the
-// Console's check it reads the rule from the database and fails closed (a rule that cannot be
-// read or parsed, or an address that is unknown, refuses), and no role is exempt: a device is a
-// credential that outlives the request, so the operator's lock-out remedy does not apply.
-func (a *sshSigninAPI) networkAllowed(r *http.Request, tenantID string) (bool, error) {
-	cidrs, err := a.mgr.store.GetTenantAllowedCIDRs(r.Context(), tenantID)
-	if err != nil {
-		return false, err
-	}
-	if strings.TrimSpace(cidrs) == "" {
-		return true, nil
-	}
-	prefixes, _, perr := parseCIDRList(cidrs)
-	if perr != nil || len(prefixes) == 0 {
-		return false, nil
-	}
-	ip := clientIPFrom(r.Context())
-	return ip.OK && ipInAny(ip.IP, prefixes), nil
+	return out, nil
 }
 
 // --- the approval page ---------------------------------------------------------
@@ -397,18 +411,18 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusBadRequest, "request")
 		return
 	}
-	// The request budget is spent before any database work, by the name the login resolves to.
-	who := a.mgr.resolveIdentity(r)
-	if who.key == "" {
+	// The request budget is spent before any database work.
+	id, budgetKey, ok := a.who(r)
+	if !ok {
 		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
 		return
 	}
-	if !a.pages.allow("id:"+who.key, a.now()) {
+	if !a.pages.allow(budgetKey, a.now()) {
 		a.errPage(w, r, http.StatusTooManyRequests, "busy")
 		return
 	}
 	a.maybePrune(ctx)
-	ident, email, ms, aerr := a.eligible(r)
+	ident, all, aerr := a.member(r, id)
 	if aerr != nil {
 		if aerr.status == http.StatusUnauthorized {
 			writeAPIErr(w, aerr)
@@ -417,53 +431,100 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
+	ms, aerr := a.eligible(r, all)
+	if aerr != nil {
+		a.errPage(w, r, http.StatusInternalServerError, "unavailable")
+		return
+	}
 	if len(ms) == 0 {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
-	if len(ms) > sshMaxChoices {
-		ms = ms[:sshMaxChoices]
-	}
-	type choice struct{ Ticket, MembershipID, Label, Role string }
-	var choices []choice
-	for _, mv := range ms {
-		ticket := "afssh_ask_" + devIdPRandom(32)
-		err := a.mgr.store.InsertSSHTicket(ctx, store.SSHApproval{
-			Hash: devIdPHash(ticket), Kind: store.SSHApprovalTicket, MembershipID: mv.MembershipID,
-			TenantID: mv.TenantID, IdentityID: ident.ID, PublicKey: req.key, Fingerprint: req.fingerprint,
-			Name: req.name, OS: req.os, HelperVersion: req.helperVer, State: req.state, CallbackPort: req.port,
-			ExpiresAt: a.now().Add(sshTicketTTL).Unix(),
-		})
-		if errors.Is(err, store.ErrSSHDisabled) || errors.Is(err, store.ErrMembershipInactive) {
-			continue // turned off or deactivated since the list was read
-		}
-		if err != nil {
-			log.Printf("ssh signin: store ticket: %v", err)
-			a.errPage(w, r, http.StatusInternalServerError, "unavailable")
-			return
-		}
-		label := mv.TenantName
-		if label == "" {
-			label = mv.TenantSlug
-		}
-		choices = append(choices, choice{ticket, mv.MembershipID, label, mv.Role})
-	}
-	if len(choices) == 0 {
-		a.errPage(w, r, http.StatusForbidden, "refused")
-		return
+	account := id.email
+	if account == "" {
+		account = id.key // no email behind this login (a dev login): the name it signs in with
 	}
 	lang := auth.PreferredUILang(r)
+
+	chosen := ms[0]
+	if len(ms) > 1 {
+		pick := -1
+		for i, mv := range ms {
+			if mv.MembershipID == req.tenant {
+				pick = i
+			}
+		}
+		if pick < 0 {
+			a.chooser(w, r, lang, account, req, ms)
+			return
+		}
+		chosen = ms[pick]
+	}
+
+	// One ticket, for the tenant that was chosen: a view writes one row however many tenants the
+	// member has.
+	ticket := "afssh_ask_" + devIdPRandom(32)
+	err := a.mgr.store.InsertSSHTicket(ctx, store.SSHApproval{
+		Hash: devIdPHash(ticket), Kind: store.SSHApprovalTicket, MembershipID: chosen.MembershipID,
+		TenantID: chosen.TenantID, IdentityID: ident.ID, PublicKey: req.key, Fingerprint: req.fingerprint,
+		Name: req.name, OS: req.os, HelperVersion: req.helperVer, State: req.state, CallbackPort: req.port,
+		ExpiresAt: a.now().Add(sshTicketTTL).Unix(),
+	})
+	if errors.Is(err, store.ErrSSHDisabled) || errors.Is(err, store.ErrMembershipInactive) {
+		a.errPage(w, r, http.StatusForbidden, "refused") // turned off or deactivated since it was read
+		return
+	}
+	if err != nil {
+		log.Printf("ssh signin: store ticket: %v", err)
+		a.errPage(w, r, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	label := chosen.TenantName
+	if label == "" {
+		label = chosen.TenantSlug
+	}
 	data := struct {
 		sshShell
 		T                                sshPageText
 		Action, Email, Name, OS, Version string
 		Fingerprint, Callback            string
-		Choices                          []choice
-	}{a.shell(r, lang), sshPageTexts[lang], sshLoginAllow, email, req.name, req.os, req.helperVer,
-		req.fingerprint, "127.0.0.1:" + strconv.Itoa(req.port), choices}
+		Ticket, MembershipID, Label      string
+		Role                             string
+	}{a.shell(r, lang), sshPageTexts[lang], sshLoginAllow, account, req.name, req.os, req.helperVer,
+		req.fingerprint, "127.0.0.1:" + strconv.Itoa(req.port), ticket, chosen.MembershipID, label, chosen.Role}
 	var buf bytes.Buffer
 	if err := sshPageTmpl.Execute(&buf, data); err != nil {
 		log.Printf("ssh signin: page: %v", err)
+		a.errPage(w, r, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	setDevIdPPageHeaders(w)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// chooser lists the tenants the member can add the device to. It writes nothing: choosing one
+// opens the approval page for it, which makes the ticket.
+func (a *sshSigninAPI) chooser(w http.ResponseWriter, r *http.Request, lang, account string, req sshRequest, ms []store.MembershipView) {
+	type option struct{ URL, Label, Role string }
+	var opts []option
+	for _, mv := range ms {
+		q := r.URL.Query()
+		q.Set("tenant", mv.MembershipID)
+		label := mv.TenantName
+		if label == "" {
+			label = mv.TenantSlug
+		}
+		opts = append(opts, option{sshLoginPath + "?" + q.Encode(), label, mv.Role})
+	}
+	data := struct {
+		sshShell
+		T       sshPageText
+		Email   string
+		Options []option
+	}{a.shell(r, lang), sshPageTexts[lang], account, opts}
+	var buf bytes.Buffer
+	if err := sshChooseTmpl.Execute(&buf, data); err != nil {
+		log.Printf("ssh signin: chooser: %v", err)
 		a.errPage(w, r, http.StatusInternalServerError, "unavailable")
 		return
 	}
@@ -485,19 +546,20 @@ func (a *sshSigninAPI) maybePrune(ctx context.Context) {
 }
 
 // allow is the member's "Allow". The ticket is the CSRF token: random, bound to this member,
-// shown only on the page, single use. The redirect target is the one stored with it.
+// shown only on the page, single use. The redirect target is the one stored with it, and the
+// tenant's rules are checked by the store inside the transaction that spends the ticket.
 func (a *sshSigninAPI) allow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !sameConsoleOrigin(a.origin, r) {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
-	who := a.mgr.resolveIdentity(r)
-	if who.key == "" {
+	id, budgetKey, ok := a.who(r)
+	if !ok {
 		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
 		return
 	}
-	if !a.allows.allow("id:"+who.key, a.now()) {
+	if !a.allows.allow(budgetKey, a.now()) {
 		a.errPage(w, r, http.StatusTooManyRequests, "busy")
 		return
 	}
@@ -515,34 +577,22 @@ func (a *sshSigninAPI) allow(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusOK, "cancelled")
 		return
 	}
-	ident, _, ms, aerr := a.eligible(r)
-	if aerr != nil {
-		if aerr.status == http.StatusUnauthorized {
-			writeAPIErr(w, aerr)
-			return
-		}
+	m := a.mgr
+	ident, err := m.upsertIdentity(ctx, id.email, id.key, m.roleHintFor(id.email))
+	if err != nil {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
-	var chosen *store.MembershipView
-	for i := range ms {
-		if ms[i].MembershipID == membership {
-			chosen = &ms[i]
-		}
-	}
-	if chosen == nil {
-		a.errPage(w, r, http.StatusForbidden, "refused")
-		return
-	}
+	prov := sessionProviderFrom(ctx)
 	code := "afssh_code_" + devIdPRandom(32)
-	ap, err := a.mgr.store.ApproveSSHTicket(ctx, devIdPHash(ticket), chosen.MembershipID, ident.ID,
-		sessionProviderFrom(ctx), devIdPHash(code), a.now().Unix(), int64(sshCodeTTL/time.Second))
+	ap, err := m.store.ApproveSSHTicket(ctx, devIdPHash(ticket), membership, ident.ID,
+		prov, devIdPHash(code), a.now().Unix(), int64(sshCodeTTL/time.Second), ruleCheck(prov, clientIPFrom(ctx)))
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHApprovalGone):
 		a.errPage(w, r, http.StatusBadRequest, "expired")
 		return
-	case errors.Is(err, store.ErrSSHDisabled), errors.Is(err, store.ErrMembershipInactive):
+	case errors.Is(err, store.ErrSSHDisabled), errors.Is(err, store.ErrMembershipInactive), errors.Is(err, store.ErrSSHRuleRefused):
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	default:
@@ -623,29 +673,18 @@ func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
 		a.exchangeErr(w, http.StatusBadRequest, "invalid_code")
 		return
 	}
-	// The tenant's rules apply here as at the approval. This request has no session, so the
-	// provider is the one the member pressed Allow with, and the address is this request's.
-	allowed, err := a.providerAllowed(ctx, ap.TenantID, ap.Provider)
-	if err == nil && allowed {
-		allowed, err = a.networkAllowed(r, ap.TenantID)
-	}
-	if err != nil {
-		log.Printf("ssh signin: tenant rules: %v", err)
-		a.exchangeErr(w, http.StatusInternalServerError, "unavailable")
-		return
-	}
-	if !allowed {
-		a.exchangeErr(w, http.StatusForbidden, "forbidden")
-		return
-	}
+	// The tenant's rules apply here as at the approval, checked inside the transaction that spends
+	// the code. This request has no session, so the provider is the one the member pressed Allow
+	// with, and the address is this request's.
 	d, err := a.mgr.store.RedeemSSHCode(ctx, hash, canonical, store.NewID(),
-		a.now().Unix(), int64(sshDeviceIdle/time.Second), int64(sshDeviceAbs/time.Second))
+		a.now().Unix(), int64(sshDeviceIdle/time.Second), int64(sshDeviceAbs/time.Second),
+		ruleCheck(ap.Provider, clientIPFrom(ctx)))
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHApprovalGone), errors.Is(err, store.ErrSSHKeyMismatch), errors.Is(err, store.ErrSSHDeviceExists):
 		a.exchangeErr(w, http.StatusBadRequest, "invalid_code")
 		return
-	case errors.Is(err, store.ErrSSHDisabled), errors.Is(err, store.ErrMembershipInactive):
+	case errors.Is(err, store.ErrSSHDisabled), errors.Is(err, store.ErrMembershipInactive), errors.Is(err, store.ErrSSHRuleRefused):
 		a.exchangeErr(w, http.StatusForbidden, "forbidden")
 		return
 	default:
@@ -665,6 +704,7 @@ type sshPageText struct {
 	Account, Tenant, Device, Fingerprint, Reports string
 	SelfDeclared, GoesTo, Allow, Cancel           string
 	Warn, Footer                                  string
+	ChooseHeading, ChooseLead                     string
 }
 
 var sshPageTexts = map[string]sshPageText{
@@ -674,8 +714,9 @@ var sshPageTexts = map[string]sshPageText{
 		Account: "アカウント", Tenant: "接続先のテナント", Device: "端末", Fingerprint: "鍵の指紋",
 		Reports: "名前・OS・バージョン", SelfDeclared: "端末自身の申告であり、確認されたものではありません",
 		GoesTo: "許可後の戻り先", Allow: "許可する", Cancel: "キャンセル",
-		Warn:   "押してよいのは、たった今この画面を開く「af-ssh-helper login」を自分で実行した直後だけです。このページのアドレスや、許可後の移動先のアドレスを他の人に渡さないでください。",
-		Footer: "端末は Console からいつでも取り消せます。取り消すと接続は閉じますが、起動済みのプロセスは終了しません。",
+		Warn:          "押してよいのは、たった今この画面を開く「af-ssh-helper login」を自分で実行した直後だけです。このページのアドレスや、許可後の移動先のアドレスを他の人に渡さないでください。",
+		Footer:        "端末は Console からいつでも取り消せます。取り消すと接続は閉じますが、起動済みのプロセスは終了しません。",
+		ChooseHeading: "どのテナントの Workspace に接続しますか？", ChooseLead: "SSH を使えるテナントが複数あります。この端末を追加するテナントを選んでください。",
 	},
 	"en": {
 		Title: "Allow a device · Agent Fleet", Heading: "Let this device connect to your Workspace over SSH?",
@@ -683,8 +724,9 @@ var sshPageTexts = map[string]sshPageText{
 		Account: "Account", Tenant: "Tenant to connect to", Device: "Device", Fingerprint: "Key fingerprint",
 		Reports: "Name, OS and version", SelfDeclared: "declared by the device itself, not verified",
 		GoesTo: "After you allow it you are sent back to", Allow: "Allow", Cancel: "Cancel",
-		Warn:   "Press Allow only right after you ran af-ssh-helper login yourself, which opened this page. Never give the address of this page, or of where it sends you, to anyone.",
-		Footer: "You can revoke a device in the Console at any time. Revoking closes its connections but does not end processes already started.",
+		Warn:          "Press Allow only right after you ran af-ssh-helper login yourself, which opened this page. Never give the address of this page, or of where it sends you, to anyone.",
+		Footer:        "You can revoke a device in the Console at any time. Revoking closes its connections but does not end processes already started.",
+		ChooseHeading: "Which tenant's Workspace?", ChooseLead: "SSH is on for more than one of your tenants. Choose the one to add this device to.",
 	},
 }
 
@@ -751,12 +793,57 @@ button.cancel{background:none;color:var(--muted);font-weight:400;font-size:14px;
 <div class="row"><small>{{.T.Fingerprint}}</small><span class="fp">{{.Fingerprint}}</span></div>
 <div class="row"><small>{{.T.GoesTo}}</small><span class="fp">{{.Callback}}</span></div>
 <p class="warn">{{.T.Warn}}</p>
-{{range .Choices}}<form class="choice" method="post" action="{{$.Action}}">
+<form class="choice" method="post" action="{{.Action}}">
 <input type="hidden" name="ticket" value="{{.Ticket}}"><input type="hidden" name="membership" value="{{.MembershipID}}">
-<div><small>{{$.T.Tenant}}</small> <b>{{.Label}}</b> · {{.Role}}</div>
-<div class="actions"><button type="submit">{{$.T.Allow}}</button><button type="submit" class="cancel" name="action" value="cancel" formnovalidate>{{$.T.Cancel}}</button></div>
+<div><small>{{.T.Tenant}}</small> <b>{{.Label}}</b> · {{.Role}}</div>
+<div class="actions"><button type="submit">{{.T.Allow}}</button><button type="submit" class="cancel" name="action" value="cancel" formnovalidate>{{.T.Cancel}}</button></div>
 </form>
-{{end}}</div>
+</div>
 <div class="foot">{{.T.Footer}}</div>
 </main>
 </body></html>`))
+
+var sshChooseTmpl = template.Must(template.Must(template.Must(devIdPShellTmpl.Clone()).Parse(sshTopTmpl)).New("choose").Parse(`<!doctype html>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.T.Title}}</title>
+<style>
+{{template "devidp-shell-css"}}.row{padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:10px;overflow-wrap:anywhere}
+.row small{display:block;color:var(--muted);font-size:12px}
+a.opt{display:block;padding:12px;border:1px solid var(--border);border-radius:10px;margin:8px 0;color:inherit;text-decoration:none}
+a.opt:hover{border-color:var(--accent)}
+</style></head><body style="--accent:{{.Accent}}">
+<main class="card">
+{{template "ssh-top" .}}
+<div class="body">
+<h1>{{.T.ChooseHeading}}</h1>
+<p class="lead">{{.T.ChooseLead}}</p>
+<div class="row"><small>{{.T.Account}}</small>{{.Email}}</div>
+{{range .Options}}<a class="opt" href="{{.URL}}"><b>{{.Label}}</b> · {{.Role}}</a>
+{{end}}</div>
+</main>
+</body></html>`))
+
+// sshSigninGate answers 404 for the sign-in pages while it is not served, ahead of the browser
+// write gate, whatever the auth mode: otherwise a cross-origin write would meet that gate's 403
+// first and so show that the route exists.
+func (m *manager) sshSigninGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := path.Clean(r.URL.Path); (p == sshLoginPath || p == sshLoginAllow) && !m.sshSigninServed.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// nextIsSSHLogin reports whether a login "next" value leads to the SSH sign-in, judged on the
+// path the way the route table would read it, so an encoded spelling of it does not slip by. A
+// value that cannot be read is treated as one.
+func nextIsSSHLogin(next string) bool {
+	u, err := url.Parse(next)
+	if err != nil {
+		return true
+	}
+	p := path.Clean(u.Path)
+	return p == sshLoginPath || strings.HasPrefix(p, sshLoginPath+"/")
+}

@@ -20,6 +20,7 @@ import (
 
 	"filippo.io/edwards25519"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -110,7 +111,7 @@ func (e *sshEnv) request(method, target, body string, hdr map[string]string, ip 
 	if ip != "" {
 		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, clientIPInfo{IP: netip.MustParseAddr(ip), OK: true}))
 	}
-	if e.provider != "" {
+	if e.provider != "" && !strings.HasPrefix(target, sshLoginExchange) {
 		req = req.WithContext(withLoginRef(req.Context(), loginRef{provider: e.provider}))
 	}
 	rec := httptest.NewRecorder()
@@ -672,6 +673,16 @@ func TestSSHExchangeAppliesTheNetworkRuleAndTheProvider(t *testing.T) {
 		if code == "" {
 			t.Fatalf("approve: %d", rec.Code)
 		}
+		// The exchange has no session: it passes on the provider kept on the code.
+		code2, rec2 := e.approve(newSSHKey(t))
+		if code2 == "" {
+			t.Fatalf("approve: %d", rec2.Code)
+		}
+		k2 := newSSHKey(t)
+		code3, _ := e.approve(k2)
+		if ex := e.exchange(k2, code3, nil); ex.Code != http.StatusOK {
+			t.Errorf("exchange with an allowed stored provider: %d %s", ex.Code, ex.Body)
+		}
 		// The administrator changes the rule before the exchange: the provider the member
 		// approved with is what is checked, against the rule now in force.
 		if err := e.mgr.store.SetTenantLogin(ctx, e.tenant.ID, "google", "", "", ""); err != nil {
@@ -700,36 +711,109 @@ func TestSSHExchangeRateLimitKeysOnTheSource(t *testing.T) {
 	}
 }
 
-// A ticket made for one membership does not work with another membership of the same member.
-func TestSSHAllowRefusesATicketForAnotherMembership(t *testing.T) {
+// withTenant adds the chooser's tenant parameter to the page query.
+func withTenant(k sshKey, membership string) string {
+	return sshLoginQuery(k, func(q url.Values) { q.Set("tenant", membership) })
+}
+
+// addTenant gives the member another opted-in membership.
+func (e *sshEnv) addTenant() store.Membership {
+	e.t.Helper()
 	ctx := context.Background()
+	tn, err := e.mgr.store.CreateTenant(ctx, "extra-"+store.NewID()[:8], "Extra")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	mem, err := e.mgr.store.EnsureMembership(ctx, e.ident.ID, tn.ID, "member")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.mgr.store.SetTenantSSH(ctx, tn.ID, true, e.ident.ID, 1); err != nil {
+		e.t.Fatal(err)
+	}
+	return mem
+}
+
+func (e *sshEnv) approvalRows() int {
+	var n int
+	if err := e.mgr.store.(*store.SQL).DB().QueryRow(`SELECT COUNT(*) FROM ssh_approval`).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// With more than one tenant the page asks which, and writes nothing; the choice opens the
+// approval page for that tenant alone, with its one ticket.
+func TestSSHSigninAsksWhichTenantWhenThereAreSeveral(t *testing.T) {
 	k := newSSHKey(t)
 	e := newSSHEnv(t, true, true)
-	tn2, err := e.mgr.store.CreateTenant(ctx, "second-"+store.NewID()[:6], "Second")
-	if err != nil {
-		t.Fatal(err)
+	mem2 := e.addTenant()
+	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
+	if page.Code != http.StatusOK || sshTicketRE.MatchString(page.Body.String()) {
+		t.Fatalf("the chooser: %d, ticket on it: %v", page.Code, sshTicketRE.MatchString(page.Body.String()))
 	}
-	mem2, err := e.mgr.store.EnsureMembership(ctx, e.ident.ID, tn2.ID, "member")
-	if err != nil {
-		t.Fatal(err)
+	if n := e.approvalRows(); n != 0 {
+		t.Errorf("the chooser wrote %d rows", n)
 	}
-	if err := e.mgr.store.SetTenantSSH(ctx, tn2.ID, true, e.ident.ID, 1); err != nil {
-		t.Fatal(err)
+	for _, mid := range []string{e.mem.ID, mem2.ID} {
+		if !strings.Contains(page.Body.String(), "tenant="+mid) {
+			t.Errorf("no link for membership %s", mid)
+		}
 	}
-	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()
-	tickets, mems := sshTicketRE.FindAllStringSubmatch(page, -1), sshMembershipRE.FindAllStringSubmatch(page, -1)
-	if len(tickets) != 2 || len(mems) != 2 {
-		t.Fatalf("%d tickets and %d memberships on the page, want 2 and 2", len(tickets), len(mems))
+	// One of them, by its link.
+	chosen := e.request(http.MethodGet, withTenant(k, mem2.ID), "", nil, "")
+	if chosen.Code != http.StatusOK || len(sshTicketRE.FindAllString(chosen.Body.String(), -1)) != 1 {
+		t.Fatalf("the approval page: %d", chosen.Code)
 	}
-	swapped := url.Values{"ticket": {tickets[0][1]}, "membership": {mems[1][1]}}.Encode()
+	if got := sshMembershipRE.FindStringSubmatch(chosen.Body.String())[1]; got != mem2.ID {
+		t.Errorf("the ticket is for %s, want %s", got, mem2.ID)
+	}
+	if n := e.approvalRows(); n != 1 {
+		t.Errorf("%d rows, want one ticket", n)
+	}
+	// A tenant that is not the member's, or not eligible, is not offered.
+	if rec := e.request(http.MethodGet, withTenant(k, "not-mine"), "", nil, ""); sshTicketRE.MatchString(rec.Body.String()) {
+		t.Error("a ticket for a membership that is not the member's")
+	}
+}
+
+// Nobody is left out by a cap: the tenth of ten opted-in tenants can be chosen.
+func TestSSHSigninOffersEveryTenant(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	var last store.Membership
+	for i := 0; i < 9; i++ {
+		last = e.addTenant()
+	}
+	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
+	if got := strings.Count(page.Body.String(), "tenant="); got != 10 {
+		t.Errorf("%d tenants offered, want 10", got)
+	}
+	chosen := e.request(http.MethodGet, withTenant(k, last.ID), "", nil, "")
+	if m := sshMembershipRE.FindStringSubmatch(chosen.Body.String()); m == nil || m[1] != last.ID {
+		t.Errorf("the last tenant could not be chosen: %d", chosen.Code)
+	}
+}
+
+// A ticket made for one membership does not work with another membership of the same member.
+func TestSSHAllowRefusesATicketForAnotherMembership(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	mem2 := e.addTenant()
+	page := func(mid string) (ticket, membership string) {
+		body := e.request(http.MethodGet, withTenant(k, mid), "", nil, "").Body.String()
+		return sshTicketRE.FindStringSubmatch(body)[1], sshMembershipRE.FindStringSubmatch(body)[1]
+	}
+	t1, m1 := page(e.mem.ID)
+	_, m2 := page(mem2.ID)
+	swapped := url.Values{"ticket": {t1}, "membership": {m2}}.Encode()
 	if rec := e.request(http.MethodPost, sshLoginAllow, swapped, sameSite, ""); rec.Code == http.StatusFound {
 		t.Error("a ticket was used with another membership of the same member")
 	}
-	own := url.Values{"ticket": {tickets[0][1]}, "membership": {mems[0][1]}}.Encode()
+	own := url.Values{"ticket": {t1}, "membership": {m1}}.Encode()
 	if rec := e.request(http.MethodPost, sshLoginAllow, own, sameSite, ""); rec.Code != http.StatusFound {
 		t.Errorf("the ticket with its own membership: %d (a swapped attempt must not have spent it)", rec.Code)
 	}
-	_ = mem2
 }
 
 // Keys of small or mixed order verify signatures nobody made, so they are not approved.
@@ -779,17 +863,23 @@ func TestSSHKeysOfSmallOrderAreRefused(t *testing.T) {
 
 func TestSSHOriginIsNormalised(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://af.example.com":         "https://af.example.com",
-		"https://af.example.com/":        "https://af.example.com",
-		"https://AF.Example.com:443":     "https://af.example.com",
-		"https://af.example.com:8443/":   "https://af.example.com:8443",
-		"https://[2001:db8::1]:443":      "https://[2001:db8::1]",
-		"http://af.example.com":          "",
-		"https://af.example.com/console": "",
-		"https://u:p@af.example.com":     "",
-		"https://af.example.com?x=1":     "",
-		"":                               "",
-		"not a url":                      "",
+		"https://af.example.com":          "https://af.example.com",
+		"https://af.example.com/":         "https://af.example.com",
+		"https://AF.Example.com:443":      "https://af.example.com",
+		"https://af.example.com:8443/":    "https://af.example.com:8443",
+		"https://[2001:db8::1]:443":       "https://[2001:db8::1]",
+		"https://[2001:0db8:0:0:0:0:0:1]": "https://[2001:db8::1]",
+		"https://af.example.com:0443":     "https://af.example.com",
+		"https://af.example.com:08443":    "https://af.example.com:8443",
+		"https://bücher.example":          "https://xn--bcher-kva.example",
+		"https://af.example.com:0":        "",
+		"https://af.example.com:99999":    "",
+		"http://af.example.com":           "",
+		"https://af.example.com/console":  "",
+		"https://u:p@af.example.com":      "",
+		"https://af.example.com?x=1":      "",
+		"":                                "",
+		"not a url":                       "",
 	} {
 		got, ok := sshOrigin(in)
 		if got != want || ok != (want != "") {
@@ -804,8 +894,99 @@ func TestSSHOriginIsNormalised(t *testing.T) {
 	e.mux = http.NewServeMux()
 	e.api.mount(e.mux)
 	k := newSSHKey(t)
-	if code, rec := e.approve(k); code == "" {
+	code, rec := e.approve(k)
+	if code == "" {
 		t.Fatalf("approve with a default port in the base URL: %d", rec.Code)
+	}
+	// And the signature over the normalised origin is the one the exchange accepts.
+	if ex := e.exchange(k, code, nil); ex.Code != http.StatusOK {
+		t.Errorf("exchange: %d %s", ex.Code, ex.Body)
+	}
+}
+
+// With the sign-in off, the write gate's 403 must not be what a cross-origin write meets,
+// whatever the auth mode: the 404 comes from the chain every mode has.
+func TestSSHSigninGateIsAheadOfTheWriteGate(t *testing.T) {
+	for _, served := range []bool{false, true} {
+		e := newSSHEnv(t, served, true)
+		h := e.mgr.sshSigninGate(browserWriteGate(e.mux))
+		for _, p := range []string{sshLoginPath, sshLoginAllow} {
+			req := httptest.NewRequest(http.MethodPost, testBase+p, strings.NewReader("a=b"))
+			req.Header.Set("Origin", "https://evil.example")
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if served && rec.Code == http.StatusNotFound {
+				t.Errorf("served: cross-origin POST %s got 404, want the write gate's refusal", p)
+			}
+			if !served && rec.Code != http.StatusNotFound {
+				t.Errorf("not served: cross-origin POST %s got %d, want 404", p, rec.Code)
+			}
+		}
+	}
+}
+
+func TestSSHRulesAllow(t *testing.T) {
+	ip := func(s string) clientIPInfo { return clientIPInfo{IP: netip.MustParseAddr(s), OK: true} }
+	on := store.SSHTenantRules{Slug: "acme", Enabled: true}
+	cases := map[string]struct {
+		rules store.SSHTenantRules
+		prov  string
+		ip    clientIPInfo
+		want  bool
+	}{
+		"no rules":                 {on, "google", ip("203.0.113.9"), true},
+		"not opted in":             {store.SSHTenantRules{Slug: "acme"}, "google", ip("203.0.113.9"), false},
+		"provider listed":          {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedProviders: "github,google"}, "google", ip("203.0.113.9"), true},
+		"provider not listed":      {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedProviders: "github"}, "google", ip("203.0.113.9"), false},
+		"no provider to name":      {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedProviders: "github"}, "", ip("203.0.113.9"), true},
+		"another tenant's own IdP": {on, auth.TenantProviderID("other", "okta"), ip("203.0.113.9"), false},
+		"this tenant's own IdP":    {on, auth.TenantProviderID("acme", "okta"), ip("203.0.113.9"), true},
+		"inside the network":       {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "203.0.113.0/24"}, "", ip("203.0.113.9"), true},
+		"outside the network":      {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "198.51.100.0/24"}, "", ip("203.0.113.9"), false},
+		"unknown address":          {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "198.51.100.0/24"}, "", clientIPInfo{}, false},
+		"a rule that breaks":       {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "nonsense"}, "", ip("203.0.113.9"), false},
+	}
+	for name, c := range cases {
+		if got := sshRulesAllow(c.rules, c.prov, c.ip); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// The request budget is kept under the proven provider and subject when there are any, so two
+// logins whose names fold to the same text do not share one.
+func TestSSHBudgetKeyUsesTheProvenSubject(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	req := httptest.NewRequest(http.MethodGet, testBase+sshLoginPath, nil)
+	_, plain, ok := e.api.who(req)
+	if !ok || plain != "id:dev-user" {
+		t.Fatalf("key without a subject = %q ok=%v", plain, ok)
+	}
+	withSub := req.WithContext(withLoginRef(req.Context(), loginRef{provider: "google", subject: "sub-1"}))
+	_, keyed, _ := e.api.who(withSub)
+	if keyed != "sub:google:sub-1" {
+		t.Errorf("key with a subject = %q", keyed)
+	}
+}
+
+// When every key slot is taken, a new key does not make the limiter forget the busy ones.
+func TestRateLimiterKeepsBusyKeysWhenFull(t *testing.T) {
+	rl := newRateLimiter(2, time.Hour, 2)
+	now := time.Now()
+	for _, k := range []string{"a", "b"} {
+		rl.allow(k, now)
+		rl.allow(k, now)
+	}
+	if rl.allow("a", now) {
+		t.Fatal("a busy key was not limited")
+	}
+	for i := 0; i < 5; i++ {
+		rl.allow("new-"+strconv.Itoa(i), now) // a flood of new keys
+	}
+	if rl.allow("a", now) {
+		t.Error("a flood of new keys made the limiter forget a busy key")
 	}
 }
 

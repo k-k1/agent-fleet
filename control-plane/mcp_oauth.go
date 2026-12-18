@@ -649,6 +649,9 @@ type rateLimiter struct {
 	hits    map[string][]time.Time
 }
 
+// rateLimiterOverflowKey is the bucket new keys share while every slot is taken by a busy key.
+const rateLimiterOverflowKey = "\x00overflow"
+
 func newRateLimiter(max int, window time.Duration, maxKeys int) *rateLimiter {
 	return &rateLimiter{max: max, window: window, maxKeys: maxKeys, hits: map[string][]time.Time{}}
 }
@@ -663,7 +666,11 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 			}
 		}
 		if len(l.hits) >= l.maxKeys {
-			l.hits = map[string][]time.Time{}
+			// Every key is busy: keys that are not known yet share one bucket, instead of the
+			// known ones being forgotten (which a flood of new keys could use to reset them).
+			if _, known := l.hits[key]; !known {
+				key = rateLimiterOverflowKey
+			}
 		}
 	}
 	recent := l.hits[key][:0]

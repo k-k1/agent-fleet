@@ -684,7 +684,7 @@ func main() {
 	// trusts the upstream oauth2-proxy header).
 	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
 	invalidating := cfg.mgr.invalidatesSessionsOnWrite(mux)
-	guarded := browserWriteGate(invalidating)
+	guarded := cfg.mgr.sshSigninGate(browserWriteGate(invalidating))
 	var handler http.Handler = guarded
 	if cfg.mgr.authMode == "oauth" {
 		if provErr != nil {
@@ -986,12 +986,14 @@ func loggedURI(u *url.URL) string {
 	}
 	// The login page keeps where to go back to in "next": for the SSH sign-in that holds the
 	// device's key and name, which are not for a log.
-	if u.Path == "/login" {
-		if q, err := url.ParseQuery(u.RawQuery); err == nil {
-			for _, nx := range q["next"] {
-				if strings.HasPrefix(nx, sshLoginPath) {
-					return ep + "?<redacted>"
-				}
+	if u.Path == "/login" || strings.HasPrefix(u.Path, "/login/") {
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return ep + "?<redacted>"
+		}
+		for _, nx := range q["next"] {
+			if nextIsSSHLogin(nx) {
+				return ep + "?<redacted>"
 			}
 		}
 	}

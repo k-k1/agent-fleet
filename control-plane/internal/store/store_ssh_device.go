@@ -42,7 +42,24 @@ type SSHApproval struct {
 	ExpiresAt, UsedAt int64
 }
 
+// SSHTenantRules are the settings of a tenant that decide whether a sign-in may go on, read in
+// one row. AllowedProviders and AllowedCIDRs are as stored (comma separated).
+type SSHTenantRules struct {
+	Slug             string
+	Enabled          bool
+	AllowedProviders string
+	AllowedCIDRs     string
+}
+
+// SSHRuleCheck decides from a tenant's rules whether a step may go on. The store calls it inside
+// the transaction, after the tenant row's lock, so the rules it sees are the ones in force when
+// the step commits: a change to them that commits first is seen, and one that comes later waits
+// for the step. nil means no check.
+type SSHRuleCheck func(SSHTenantRules) bool
+
 var (
+	// ErrSSHRuleRefused: the tenant's rules refuse this request.
+	ErrSSHRuleRefused = errors.New("ssh: the tenant's rules refuse this request")
 	// ErrSSHDisabled: the tenant has not opted in to Workspace SSH, or turned it off meanwhile.
 	ErrSSHDisabled = errors.New("ssh: not enabled for this tenant")
 	// ErrSSHApprovalGone: the approval code is unknown, expired or already spent.
@@ -75,7 +92,11 @@ type SSHDeviceStore interface {
 	// good only for the member it was issued to. A ticket spent before a deactivation or an
 	// opt-out cannot make a code after it, because both remove the ticket.
 	// provider is the sign-in provider of the authenticated request, stored on the code.
-	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64) (SSHApproval, error)
+	// check is applied to the tenant's rules inside the transaction (ErrSSHRuleRefused).
+	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64, check SSHRuleCheck) (SSHApproval, error)
+	// GetSSHTenantRules reads one tenant's rules, for deciding what to offer. The step that
+	// matters is checked again inside its own transaction.
+	GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenantRules, bool, error)
 	// GetSSHApproval reads an approval row of the given kind by hash, spent or expired or not,
 	// and changes nothing: the exchange looks at the code's tenant, key and provider before it
 	// lets the code be spent.
@@ -84,7 +105,9 @@ type SSHDeviceStore interface {
 	// with the tenant opt-in and the membership checked in it. A code that was spent before, at
 	// any time, revokes the device made from it. A code for another key is spent. idle and abs
 	// are the device's lifetimes in seconds.
-	RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID string, now, idle, abs int64) (SSHDevice, error)
+	// check is applied to the tenant's rules inside the transaction, before the code is spent
+	// (ErrSSHRuleRefused).
+	RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID string, now, idle, abs int64, check SSHRuleCheck) (SSHDevice, error)
 
 	GetSSHDevice(ctx context.Context, id string) (SSHDevice, bool, error)
 	// GetLiveSSHDevice is the authorization point of a stream: the device only when it is
@@ -309,7 +332,43 @@ func (s *SQL) GetSSHApproval(ctx context.Context, hash, kind string) (SSHApprova
 	return a, err == nil, err
 }
 
-func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64) (SSHApproval, error) {
+func readSSHTenantRulesTx(ctx context.Context, tx *sqlTx, tenantID string) (SSHTenantRules, error) {
+	var r SSHTenantRules
+	var on int
+	err := tx.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=?`, tenantID).
+		Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs)
+	r.Enabled = on != 0
+	return r, err
+}
+
+func (s *SQL) GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenantRules, bool, error) {
+	var r SSHTenantRules
+	var on int
+	err := s.db.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=?`, tenantID).
+		Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SSHTenantRules{}, false, nil
+	}
+	r.Enabled = on != 0
+	return r, err == nil, err
+}
+
+// checkSSHRulesTx applies check to the tenant's rules as read inside the transaction.
+func checkSSHRulesTx(ctx context.Context, tx *sqlTx, tenantID string, check SSHRuleCheck) error {
+	if check == nil {
+		return nil
+	}
+	rules, err := readSSHTenantRulesTx(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	if !check(rules) {
+		return ErrSSHRuleRefused
+	}
+	return nil
+}
+
+func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64, check SSHRuleCheck) (SSHApproval, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SSHApproval{}, err
@@ -334,6 +393,9 @@ func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, id
 	if err = verifyMembershipSSHTx(ctx, tx, tk.MembershipID, tk.TenantID, tk.IdentityID); err != nil {
 		return SSHApproval{}, err
 	}
+	if err = checkSSHRulesTx(ctx, tx, tk.TenantID, check); err != nil {
+		return SSHApproval{}, err
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE ssh_approval SET used_at=? WHERE hash=? AND kind=? AND used_at=0 AND expires_at>?`, now, ticketHash, SSHApprovalTicket, now)
 	if err != nil {
@@ -355,7 +417,7 @@ func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, id
 	return code, nil
 }
 
-func (s *SQL) RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID string, now, idle, abs int64) (SSHDevice, error) {
+func (s *SQL) RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID string, now, idle, abs int64, check SSHRuleCheck) (SSHDevice, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SSHDevice{}, err
@@ -375,6 +437,9 @@ func (s *SQL) RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID s
 		return SSHDevice{}, err
 	}
 	if err = verifyMembershipSSHTx(ctx, tx, ap.MembershipID, ap.TenantID, ap.IdentityID); err != nil {
+		return SSHDevice{}, err
+	}
+	if err = checkSSHRulesTx(ctx, tx, ap.TenantID, check); err != nil {
 		return SSHDevice{}, err
 	}
 	// burn commits what the attempt did and fails it: the code is not given a second try.

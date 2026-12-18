@@ -48,6 +48,11 @@ func TestLoggedURI(t *testing.T) {
 		{"/ssh/login/allow?x=1", "/ssh/login/allow?<redacted>"},
 		{"/login?next=%2Fssh%2Flogin%3Fpubkey%3DAAAA%26state%3D" + sec, "/login?<redacted>"},
 		{"/login?next=%2Fother", "/login?next=%2Fother"},
+		// An encoded spelling of the path, and the tenant login page, are read as the route table would.
+		{"/login?next=%2Fssh%2F%256cogin%3Fpubkey%3DAAAA", "/login?<redacted>"},
+		{"/login/acme?next=%2Fssh%2Flogin%3Fpubkey%3DAAAA", "/login/acme?<redacted>"},
+		{"/login?next=%2Fssh%2Flogin%2Fallow", "/login?<redacted>"},
+		{"/login?next=%2Fssh%2Flogin-notes", "/login?next=%2Fssh%2Flogin-notes"},
 	} {
 		u, err := url.ParseRequestURI(c.raw)
 		if err != nil {

@@ -56,7 +56,7 @@ func (f sshFix) ticket(t *testing.T, hash, key string) SSHApproval {
 func (f sshFix) code(t *testing.T, hash, key string, expires int64) SSHApproval {
 	t.Helper()
 	f.ticket(t, "t-"+hash, key)
-	a, err := f.st.ApproveSSHTicket(context.Background(), "t-"+hash, f.mem.ID, f.mem.IdentityID, "google", hash, 500, expires-500)
+	a, err := f.st.ApproveSSHTicket(context.Background(), "t-"+hash, f.mem.ID, f.mem.IdentityID, "google", hash, 500, expires-500, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func (f sshFix) code(t *testing.T, hash, key string, expires int64) SSHApproval 
 func (f sshFix) device(t *testing.T, hash, key string) SSHDevice {
 	t.Helper()
 	f.code(t, hash, key, 10_000)
-	d, err := f.st.RedeemSSHCode(context.Background(), hash, key, "dev-"+hash, 1000, 500, 5000)
+	d, err := f.st.RedeemSSHCode(context.Background(), hash, key, "dev-"+hash, 1000, 500, 5000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestSSHCodeRegistersADeviceOnce(t *testing.T) {
 			t.Errorf("%s: the new device is not live: %v %v", name, ok, err)
 		}
 		// The same code again: refused, and the device made from it goes.
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-again", 1002, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-again", 1002, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: a spent code was redeemed again: %v", name, err)
 		}
 		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 1003); ok {
@@ -132,10 +132,10 @@ func TestSSHCodeForAnotherKeyIsSpent(t *testing.T) {
 	for name, st := range homeOpStores(t) {
 		f := newSSHFix(t, st, true)
 		f.code(t, "c1", "key-1", 10_000)
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-2", "dev-x", 1000, 500, 5000); !errors.Is(err, ErrSSHKeyMismatch) {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-2", "dev-x", 1000, 500, 5000, nil); !errors.Is(err, ErrSSHKeyMismatch) {
 			t.Fatalf("%s: wrong key: %v", name, err)
 		}
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-y", 1001, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-y", 1001, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: the code survived a wrong key: %v", name, err)
 		}
 		if list, _ := st.ListSSHDevices(ctx, f.mem.ID); len(list) != 0 {
@@ -149,14 +149,14 @@ func TestSSHExpiredCodeAndKeyAlreadyRegistered(t *testing.T) {
 	for name, st := range homeOpStores(t) {
 		f := newSSHFix(t, st, true)
 		f.code(t, "old", "key-1", 900)
-		if _, err := st.RedeemSSHCode(ctx, "old", "key-1", "d", 1000, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "old", "key-1", "d", 1000, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an expired code: %v", name, err)
 		}
 		f.device(t, "c1", "key-2")
 		f.code(t, "c2", "key-3", 10_000)
 		// Another approval for a key that is registered: the fingerprint is unique.
 		f.code(t, "c3", "key-2", 10_000)
-		if _, err := st.RedeemSSHCode(ctx, "c3", "key-2", "dup", 1000, 500, 5000); !errors.Is(err, ErrSSHDeviceExists) {
+		if _, err := st.RedeemSSHCode(ctx, "c3", "key-2", "dup", 1000, 500, 5000, nil); !errors.Is(err, ErrSSHDeviceExists) {
 			t.Errorf("%s: a key registered twice: %v", name, err)
 		}
 	}
@@ -225,7 +225,7 @@ func TestSSHRevocationSurvivesReactivation(t *testing.T) {
 		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 1002); ok {
 			t.Errorf("%s: a re-invitation revived a device", name)
 		}
-		if _, err := st.RedeemSSHCode(ctx, "pending", "key-2", "d2", 1003, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "pending", "key-2", "d2", 1003, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an approval survived the deactivation: %v", name, err)
 		}
 
@@ -237,7 +237,7 @@ func TestSSHRevocationSurvivesReactivation(t *testing.T) {
 		if err := st.SetMembershipStatus(ctx, f.mem.ID, "active"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "old-ticket", f.mem.ID, f.mem.IdentityID, "", "code-from-old", 1003, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "old-ticket", f.mem.ID, f.mem.IdentityID, "", "code-from-old", 1003, 30, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an old ticket made a code: %v", name, err)
 		}
 		if n := f.auditCount(t, "ssh.device.revoke"); n < 1 {
@@ -411,7 +411,7 @@ func TestSSHCodeIsRedeemedByOneOfManyCallers(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-"+strconv.Itoa(i), 1000, 500, 5000)
+				_, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-"+strconv.Itoa(i), 1000, 500, 5000, nil)
 				switch {
 				case err == nil:
 					ok.Add(1)
@@ -456,7 +456,7 @@ func TestSSHRedeemRacingOptOutLeavesNoLiveDevice(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, redeemErr = st.RedeemSSHCode(ctx, hash, "key-"+hash, "dev-"+hash, 1000, 500, 5000)
+				_, redeemErr = st.RedeemSSHCode(ctx, hash, "key-"+hash, "dev-"+hash, 1000, 500, 5000, nil)
 			}()
 			go func() {
 				defer wg.Done()
@@ -488,7 +488,7 @@ func TestSSHRedeemRacingOptOutLeavesNoLiveDevice(t *testing.T) {
 			if err := st.SetTenantSSH(ctx, f.tenant, true, f.mem.IdentityID, 1001); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.RedeemSSHCode(ctx, hash, "key-"+hash, "again-"+hash, 1002, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+			if _, err := st.RedeemSSHCode(ctx, hash, "key-"+hash, "again-"+hash, 1002, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 				t.Fatalf("%s: round %d: the code after the tenant was switched off and on: %v, want ErrSSHApprovalGone", name, i, err)
 			}
 		}
@@ -532,16 +532,16 @@ func TestSSHApprovalsNeedTheRightMemberAndTenant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", mem2.ID, id2.ID, "", "stolen", 600, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", mem2.ID, id2.ID, "", "stolen", 600, 30, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: another member used the ticket: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "ok", 600, 30); err != nil {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "ok", 600, 30, nil); err != nil {
 			t.Errorf("%s: the owner's ticket: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "twice", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "twice", 601, 30, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: a ticket made two codes: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "missing", f.mem.ID, f.mem.IdentityID, "", "x", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "missing", f.mem.ID, f.mem.IdentityID, "", "x", 601, 30, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an unknown ticket: %v", name, err)
 		}
 	}
@@ -570,8 +570,8 @@ func TestSSHSameKeyInTwoTenantsRegistersOnce(t *testing.T) {
 		var wg sync.WaitGroup
 		var ea, eb error
 		wg.Add(2)
-		go func() { defer wg.Done(); _, ea = st.RedeemSSHCode(ctx, "ca", "same-key", "da", 1000, 500, 5000) }()
-		go func() { defer wg.Done(); _, eb = st.RedeemSSHCode(ctx, "cb", "same-key", "db", 1000, 500, 5000) }()
+		go func() { defer wg.Done(); _, ea = st.RedeemSSHCode(ctx, "ca", "same-key", "da", 1000, 500, 5000, nil) }()
+		go func() { defer wg.Done(); _, eb = st.RedeemSSHCode(ctx, "cb", "same-key", "db", 1000, 500, 5000, nil) }()
 		wg.Wait()
 		if (ea == nil) == (eb == nil) {
 			t.Fatalf("%s: both or neither registered: %v / %v", name, ea, eb)
@@ -587,7 +587,7 @@ func TestSSHSameKeyInTwoTenantsRegistersOnce(t *testing.T) {
 		if _, err := st.db.ExecContext(ctx, `DELETE FROM ssh_device`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.RedeemSSHCode(ctx, hash, key, "again", 1001, 500, 5000); err == nil {
+		if _, err := st.RedeemSSHCode(ctx, hash, key, "again", 1001, 500, 5000, nil); err == nil {
 			t.Errorf("%s: the loser's code worked again", name)
 		}
 	}
@@ -599,7 +599,7 @@ func TestSSHReplayAfterExpiryStillRevokes(t *testing.T) {
 	for name, st := range homeOpStores(t) {
 		f := newSSHFix(t, st, true)
 		d := f.device(t, "c1", "key-1") // the code lived until 10_000
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "x", 20_000, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "x", 20_000, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if got, _, _ := st.GetSSHDevice(ctx, d.ID); got.RevokedAt == 0 || got.RevokedReason != "approval code replayed" {
@@ -610,7 +610,7 @@ func TestSSHReplayAfterExpiryStillRevokes(t *testing.T) {
 		}
 		// An unspent code past its expiry is just gone.
 		f.code(t, "c2", "key-2", 900)
-		if _, err := st.RedeemSSHCode(ctx, "c2", "key-2", "y", 1000, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "c2", "key-2", "y", 1000, 500, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an expired code: %v", name, err)
 		}
 	}
@@ -623,7 +623,7 @@ func TestSSHPruneKeepsTheCodeOfALiveDevice(t *testing.T) {
 	for name, st := range homeOpStores(t) {
 		f := newSSHFix(t, st, true)
 		f.code(t, "c1", "key-1", 1030)
-		d, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-1", 1000, 1600, 5000) // idle until 2600
+		d, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-1", 1000, 1600, 5000, nil) // idle until 2600
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -633,7 +633,7 @@ func TestSSHPruneKeepsTheCodeOfALiveDevice(t *testing.T) {
 		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 2001); err != nil || !ok {
 			t.Fatalf("%s: the device did not outlive the prune (%v)", name, err)
 		}
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-2", 2001, 1600, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-2", 2001, 1600, 5000, nil); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 2002); err != nil || ok {
@@ -807,11 +807,95 @@ func TestSSHCodeCarriesThePortAndTheProvider(t *testing.T) {
 		if _, ok, _ := st.GetSSHApproval(ctx, "nope", SSHApprovalCode); ok {
 			t.Errorf("%s: an unknown code was found", name)
 		}
-		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "d", 1000, 500, 5000); err != nil {
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "d", 1000, 500, 5000, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got, ok, _ := st.GetSSHApproval(ctx, "c1", SSHApprovalCode); !ok || got.UsedAt != 1000 {
 			t.Errorf("%s: a spent code is read as %+v", name, got)
 		}
+	}
+}
+
+// The tenant's rules are read inside the transaction and refuse before anything is spent.
+func TestSSHRuleCheckRunsInsideTheTransactionAndSpendsNothing(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		f := newSSHFix(t, st, true)
+		if err := st.SetTenantAllowedCIDRs(ctx, f.tenant, "203.0.113.0/24"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetTenantLogin(ctx, f.tenant, "google", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		f.ticket(t, "t1", "key-1")
+		var seen SSHTenantRules
+		saw := func(r SSHTenantRules) bool { seen = r; return true }
+		refuse := func(SSHTenantRules) bool { return false }
+
+		if _, err := st.ApproveSSHTicket(ctx, "t1", f.mem.ID, f.mem.IdentityID, "google", "c1", 500, 100, refuse); !errors.Is(err, ErrSSHRuleRefused) {
+			t.Fatalf("%s: a refusing check: %v", name, err)
+		}
+		// Nothing was spent: the same ticket still makes a code, and the check saw the rules.
+		code, err := st.ApproveSSHTicket(ctx, "t1", f.mem.ID, f.mem.IdentityID, "google", "c1", 500, 100, saw)
+		if err != nil {
+			t.Fatalf("%s: the ticket after a refusal: %v", name, err)
+		}
+		if !seen.Enabled || seen.AllowedCIDRs != "203.0.113.0/24" || seen.AllowedProviders != "google" || seen.Slug == "" {
+			t.Errorf("%s: the check saw %+v", name, seen)
+		}
+		if _, err := st.RedeemSSHCode(ctx, "c1", code.PublicKey, "d1", 520, 500, 5000, refuse); !errors.Is(err, ErrSSHRuleRefused) {
+			t.Fatalf("%s: a refusing check at redemption: %v", name, err)
+		}
+		if got, _, _ := st.GetSSHApproval(ctx, "c1", SSHApprovalCode); got.UsedAt != 0 {
+			t.Errorf("%s: a refused redemption spent the code", name)
+		}
+		if _, err := st.RedeemSSHCode(ctx, "c1", code.PublicKey, "d1", 520, 500, 5000, saw); err != nil {
+			t.Fatalf("%s: the code after a refusal: %v", name, err)
+		}
+		if r, ok, err := st.GetSSHTenantRules(ctx, f.tenant); err != nil || !ok || r != seen {
+			t.Errorf("%s: GetSSHTenantRules = %+v ok=%v err=%v, want %+v", name, r, ok, err, seen)
+		}
+		if _, ok, _ := st.GetSSHTenantRules(ctx, "nope"); ok {
+			t.Errorf("%s: rules of an unknown tenant", name)
+		}
+	}
+}
+
+// A rule change that commits while a redemption waits for the tenant row is seen by it: the
+// redemption's check runs on the rules in force when it can take the lock.
+func TestSSHRuleChangeCommittingFirstIsSeenByARedemption(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	f := newSSHFix(t, st, true)
+	f.code(t, "c1", "key-1", 10_000)
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant SET allowed_cidrs='198.51.100.0/24' WHERE id=?`, f.tenant); err != nil {
+		t.Fatal(err)
+	}
+	var seen string
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.RedeemSSHCode(ctx, "c1", "key-1", "d1", 1000, 500, 5000, func(r SSHTenantRules) bool {
+			seen = r.AllowedCIDRs
+			return r.AllowedCIDRs == "" // what the caller saw before the change
+		})
+		done <- err
+	}()
+	waitBlockedBy(t, st, backendPID(t, tx)) // the redemption waits for the tenant row
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrSSHRuleRefused) {
+		t.Fatalf("the redemption after the rule change: %v, want ErrSSHRuleRefused", err)
+	}
+	if seen != "198.51.100.0/24" {
+		t.Errorf("the check saw %q, want the rule that committed first", seen)
+	}
+	if list, _ := st.ListSSHDevices(ctx, f.mem.ID); len(list) != 0 {
+		t.Errorf("%d devices registered", len(list))
 	}
 }
