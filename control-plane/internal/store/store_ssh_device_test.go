@@ -895,7 +895,48 @@ func TestSSHRuleChangeCommittingFirstIsSeenByARedemption(t *testing.T) {
 	if seen != "198.51.100.0/24" {
 		t.Errorf("the check saw %q, want the rule that committed first", seen)
 	}
-	if list, _ := st.ListSSHDevices(ctx, f.mem.ID); len(list) != 0 {
-		t.Errorf("%d devices registered", len(list))
+	list, err := st.ListSSHDevices(ctx, f.mem.ID)
+	if err != nil || len(list) != 0 {
+		t.Errorf("%d devices registered (%v)", len(list), err)
+	}
+}
+
+// A suspended tenant offers nothing: no ticket, no approval, no redemption, and its devices are
+// not live. Its SSH opt-in stays as it was, so reactivating it brings the settings back but the
+// devices are judged again on the way.
+func TestSSHSuspendedTenantIsRefusedEverywhere(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		f := newSSHFix(t, st, true)
+		d := f.device(t, "c1", "key-1")
+		f.ticket(t, "t2", "key-2")
+		f.code(t, "c3", "key-3", 10_000)
+		if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='suspended' WHERE id=?`, f.tenant); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 1001); err != nil || ok {
+			t.Errorf("%s: a device of a suspended tenant is live (%v)", name, err)
+		}
+		if _, ok, err := st.GetSSHTenantRules(ctx, f.tenant); err != nil || ok {
+			t.Errorf("%s: a suspended tenant has rules to read (%v)", name, err)
+		}
+		err := st.InsertSSHTicket(ctx, SSHApproval{Hash: "t9", Kind: SSHApprovalTicket, MembershipID: f.mem.ID, TenantID: f.tenant,
+			IdentityID: f.mem.IdentityID, PublicKey: "k", Fingerprint: "f", ExpiresAt: 9999})
+		if !errors.Is(err, ErrSSHDisabled) {
+			t.Errorf("%s: a ticket for a suspended tenant: %v", name, err)
+		}
+		yes := func(SSHTenantRules) bool { return true }
+		if _, err := st.ApproveSSHTicket(ctx, "t2", f.mem.ID, f.mem.IdentityID, "", "c2", 600, 30, yes); !errors.Is(err, ErrSSHDisabled) {
+			t.Errorf("%s: approval for a suspended tenant: %v", name, err)
+		}
+		if _, err := st.RedeemSSHCode(ctx, "c3", "key-3", "d3", 700, 500, 5000, yes); !errors.Is(err, ErrSSHDisabled) {
+			t.Errorf("%s: redemption for a suspended tenant: %v", name, err)
+		}
+		if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='active' WHERE id=?`, f.tenant); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := st.GetLiveSSHDevice(ctx, d.ID, 1002); err != nil || !ok {
+			t.Errorf("%s: the device did not come back with the tenant (%v)", name, err)
+		}
 	}
 }

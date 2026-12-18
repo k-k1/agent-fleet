@@ -94,7 +94,8 @@ type SSHDeviceStore interface {
 	// provider is the sign-in provider of the authenticated request, stored on the code.
 	// check is applied to the tenant's rules inside the transaction (ErrSSHRuleRefused).
 	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64, check SSHRuleCheck) (SSHApproval, error)
-	// GetSSHTenantRules reads one tenant's rules, for deciding what to offer. The step that
+	// GetSSHTenantRules reads one active tenant's rules (a suspended tenant is not found), for
+	// deciding what to offer. The step that
 	// matters is checked again inside its own transaction.
 	GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenantRules, bool, error)
 	// GetSSHApproval reads an approval row of the given kind by hash, spent or expired or not,
@@ -170,7 +171,7 @@ func (s *SQL) GetTenantSSH(ctx context.Context, tenantID string) (bool, error) {
 // being switched off across Control Plane instances, and reports whether SSH is on. The lock
 // order is tenant, then membership, then the SSH tables.
 func lockTenantSSHTx(ctx context.Context, tx *sqlTx, tenantID string) error {
-	res, err := tx.ExecContext(ctx, `UPDATE tenant SET ssh_enabled=ssh_enabled WHERE id=? AND ssh_enabled<>0`, tenantID)
+	res, err := tx.ExecContext(ctx, `UPDATE tenant SET ssh_enabled=ssh_enabled WHERE id=? AND ssh_enabled<>0 AND status='active'`, tenantID)
 	if err != nil {
 		return err
 	}
@@ -335,7 +336,7 @@ func (s *SQL) GetSSHApproval(ctx context.Context, hash, kind string) (SSHApprova
 func readSSHTenantRulesTx(ctx context.Context, tx *sqlTx, tenantID string) (SSHTenantRules, error) {
 	var r SSHTenantRules
 	var on int
-	err := tx.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=?`, tenantID).
+	err := tx.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=? AND status='active'`, tenantID).
 		Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs)
 	r.Enabled = on != 0
 	return r, err
@@ -344,7 +345,7 @@ func readSSHTenantRulesTx(ctx context.Context, tx *sqlTx, tenantID string) (SSHT
 func (s *SQL) GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenantRules, bool, error) {
 	var r SSHTenantRules
 	var on int
-	err := s.db.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=?`, tenantID).
+	err := s.db.QueryRowContext(ctx, `SELECT slug, ssh_enabled, allowed_providers, allowed_cidrs FROM tenant WHERE id=? AND status='active'`, tenantID).
 		Scan(&r.Slug, &on, &r.AllowedProviders, &r.AllowedCIDRs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SSHTenantRules{}, false, nil
@@ -359,6 +360,9 @@ func checkSSHRulesTx(ctx context.Context, tx *sqlTx, tenantID string, check SSHR
 		return nil
 	}
 	rules, err := readSSHTenantRulesTx(ctx, tx, tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSSHRuleRefused // not an active tenant
+	}
 	if err != nil {
 		return err
 	}
@@ -521,7 +525,7 @@ func (s *SQL) GetLiveSSHDevice(ctx context.Context, id string, now int64) (SSHDe
 		`SELECT `+prefixCols("d.", sshDeviceCols)+` FROM ssh_device d
 		 JOIN membership m ON m.id=d.membership_id AND m.status='active'
 		   AND m.tenant_id=d.tenant_id AND m.identity_id=d.identity_id
-		 JOIN tenant t ON t.id=d.tenant_id AND t.ssh_enabled<>0
+		 JOIN tenant t ON t.id=d.tenant_id AND t.ssh_enabled<>0 AND t.status='active'
 		 WHERE d.id=? AND d.revoked_at=0 AND d.idle_expires_at>? AND d.abs_expires_at>?`, id, now, now))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SSHDevice{}, false, nil

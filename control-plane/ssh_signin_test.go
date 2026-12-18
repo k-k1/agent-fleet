@@ -917,8 +917,8 @@ func TestSSHSigninGateIsAheadOfTheWriteGate(t *testing.T) {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if served && rec.Code == http.StatusNotFound {
-				t.Errorf("served: cross-origin POST %s got 404, want the write gate's refusal", p)
+			if served && rec.Code != http.StatusForbidden {
+				t.Errorf("served: cross-origin POST %s got %d, want the write gate's 403", p, rec.Code)
 			}
 			if !served && rec.Code != http.StatusNotFound {
 				t.Errorf("not served: cross-origin POST %s got %d, want 404", p, rec.Code)
@@ -971,22 +971,139 @@ func TestSSHBudgetKeyUsesTheProvenSubject(t *testing.T) {
 	}
 }
 
-// When every key slot is taken, a new key does not make the limiter forget the busy ones.
+// When every key slot is taken, a new key does not make the limiter forget the busy ones, and the
+// new keys share one bucket that still lets some through.
 func TestRateLimiterKeepsBusyKeysWhenFull(t *testing.T) {
 	rl := newRateLimiter(2, time.Hour, 2)
 	now := time.Now()
 	for _, k := range []string{"a", "b"} {
-		rl.allow(k, now)
-		rl.allow(k, now)
+		if !rl.allow(k, now) || !rl.allow(k, now) {
+			t.Fatalf("%s: the first two were refused", k)
+		}
 	}
 	if rl.allow("a", now) {
 		t.Fatal("a busy key was not limited")
 	}
-	for i := 0; i < 5; i++ {
-		rl.allow("new-"+strconv.Itoa(i), now) // a flood of new keys
+	// New keys share one bucket of the same size: two pass, then they are refused together.
+	var passed int
+	for i := 0; i < 6; i++ {
+		if rl.allow("new-"+strconv.Itoa(i), now) {
+			passed++
+		}
 	}
-	if rl.allow("a", now) {
+	if passed != 2 {
+		t.Errorf("%d new keys passed, want the shared bucket's 2", passed)
+	}
+	if rl.allow("a", now) || rl.allow("b", now) {
 		t.Error("a flood of new keys made the limiter forget a busy key")
+	}
+	// Once the window has gone by, the idle keys are swept and a new key has a bucket of its own.
+	later := now.Add(2 * time.Hour)
+	if !rl.allow("fresh", later) || !rl.allow("fresh", later) || rl.allow("fresh", later) {
+		t.Error("a new key after the window did not get its own bucket of two")
+	}
+}
+
+// A full table is swept now and then, not on every call.
+func TestRateLimiterSweepsAFullTableOnlyNowAndThen(t *testing.T) {
+	rl := newRateLimiter(1, time.Hour, 3)
+	now := time.Now()
+	for _, k := range []string{"a", "b", "c"} {
+		rl.allow(k, now)
+	}
+	rl.allow("x", now) // full: sweeps once, finds nothing idle
+	swept := rl.nextSweep
+	if !swept.After(now) {
+		t.Fatal("no sweep was scheduled")
+	}
+	rl.allow("y", now.Add(time.Second))
+	if !rl.nextSweep.Equal(swept) {
+		t.Error("a full table was swept again at once")
+	}
+}
+
+// A tenant that is suspended offers nothing, SSH on or not.
+func TestSSHSigninRefusesASuspendedTenant(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	k := newSSHKey(t)
+	if _, err := e.mgr.store.(*store.SQL).DB().Exec(`UPDATE tenant SET status='suspended' WHERE id=?`, e.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("page for a suspended tenant: %d, want 403", rec.Code)
+	}
+}
+
+// A chosen tenant is that tenant or nothing: if it is not eligible the page does not quietly
+// fall back to another one.
+func TestSSHSigninNeverSwitchesAnExplicitChoice(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	mem2 := e.addTenant()
+	// SSH is turned off for the second tenant after the member picked it.
+	if err := e.mgr.store.SetTenantSSH(context.Background(), mem2.TenantID, false, e.ident.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.request(http.MethodGet, withTenant(k, mem2.ID), "", nil, "")
+	if rec.Code != http.StatusForbidden || sshTicketRE.MatchString(rec.Body.String()) {
+		t.Errorf("the chosen tenant is off: %d, ticket on the page: %v", rec.Code, sshTicketRE.MatchString(rec.Body.String()))
+	}
+	if n := e.approvalRows(); n != 0 {
+		t.Errorf("%d rows written for a choice that was refused", n)
+	}
+	// Without a choice, the one tenant that remains is the only one offered.
+	if m := sshMembershipRE.FindStringSubmatch(e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()); m == nil || m[1] != e.mem.ID {
+		t.Error("with no choice made, the remaining tenant was not the one offered")
+	}
+}
+
+// What is offered does not depend on how many memberships come first: sixty tenants with SSH off
+// do not hide the one that is on.
+func TestSSHSigninEligibilityComesBeforeAnyCap(t *testing.T) {
+	ctx := context.Background()
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, false) // the default tenant has SSH off
+	for i := 0; i < 60; i++ {
+		tn, err := e.mgr.store.CreateTenant(ctx, "aa-off-"+strconv.Itoa(1000+i), "Off")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.mgr.store.EnsureMembership(ctx, e.ident.ID, tn.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tn, err := e.mgr.store.CreateTenant(ctx, "zz-on", "On")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.store.EnsureMembership(ctx, e.ident.ID, tn.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mgr.store.SetTenantSSH(ctx, tn.ID, true, e.ident.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
+	if rec.Code != http.StatusOK || !sshTicketRE.MatchString(rec.Body.String()) {
+		t.Fatalf("the one tenant with SSH on was not offered after 60 that are off: %d", rec.Code)
+	}
+}
+
+// The chooser's links carry what was vetted, bounded, and nothing else from the query.
+func TestSSHChooserLinksCarryOnlyWhatWasVetted(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	e.addTenant()
+	huge := strings.Repeat("x", 20_000)
+	rec := e.request(http.MethodGet, sshLoginQuery(k, func(q url.Values) {
+		q.Set("name", strings.Repeat("n", 500))
+		q.Set("junk", huge)
+	}), "", nil, "")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "junk") || strings.Contains(body, strings.Repeat("n", sshMaxFieldRunes+1)) {
+		t.Fatalf("chooser: %d, carried junk or an unbounded name", rec.Code)
+	}
+	if len(body) > 20_000 {
+		t.Errorf("the chooser is %d bytes", len(body))
 	}
 }
 

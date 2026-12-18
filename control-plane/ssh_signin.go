@@ -63,7 +63,7 @@ const (
 	sshRetention  = 7 * 24 * time.Hour
 	sshPruneEvery = 10 * time.Minute
 
-	// sshMaxMemberships bounds how many of a member's memberships one view looks at.
+	// sshMaxMemberships bounds how many eligible memberships the chooser lists.
 	sshMaxMemberships = 50
 
 	sshPagesPerHour        = 30
@@ -350,9 +350,6 @@ func (a *sshSigninAPI) member(r *http.Request, id identity) (store.Identity, []s
 	if aerr != nil {
 		return store.Identity{}, nil, aerr
 	}
-	if len(ms) > sshMaxMemberships {
-		ms = ms[:sshMaxMemberships]
-	}
 	return ident, ms, nil
 }
 
@@ -370,6 +367,9 @@ func (a *sshSigninAPI) eligible(r *http.Request, ms []store.MembershipView) ([]s
 		}
 		if found && sshRulesAllow(rules, prov, ip) {
 			out = append(out, mv)
+			if len(out) >= sshMaxMemberships {
+				break // the chooser shows this many; a tenant beyond them is reached by its parameter
+			}
 		}
 	}
 	return out, nil
@@ -431,34 +431,47 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
-	ms, aerr := a.eligible(r, all)
-	if aerr != nil {
-		a.errPage(w, r, http.StatusInternalServerError, "unavailable")
-		return
-	}
-	if len(ms) == 0 {
-		a.errPage(w, r, http.StatusForbidden, "refused")
-		return
-	}
 	account := id.email
 	if account == "" {
 		account = id.key // no email behind this login (a dev login): the name it signs in with
 	}
 	lang := auth.PreferredUILang(r)
 
-	chosen := ms[0]
-	if len(ms) > 1 {
-		pick := -1
-		for i, mv := range ms {
+	var chosen store.MembershipView
+	if req.tenant != "" {
+		// An explicit choice is that membership or nothing: it never turns into another one.
+		var mine []store.MembershipView
+		for _, mv := range all {
 			if mv.MembershipID == req.tenant {
-				pick = i
+				mine = append(mine, mv)
 			}
 		}
-		if pick < 0 {
+		one, aerr := a.eligible(r, mine)
+		if aerr != nil {
+			a.errPage(w, r, http.StatusInternalServerError, "unavailable")
+			return
+		}
+		if len(one) == 0 {
+			a.errPage(w, r, http.StatusForbidden, "refused")
+			return
+		}
+		chosen = one[0]
+	} else {
+		ms, aerr := a.eligible(r, all)
+		if aerr != nil {
+			a.errPage(w, r, http.StatusInternalServerError, "unavailable")
+			return
+		}
+		switch len(ms) {
+		case 0:
+			a.errPage(w, r, http.StatusForbidden, "refused")
+			return
+		case 1:
+			chosen = ms[0]
+		default:
 			a.chooser(w, r, lang, account, req, ms)
 			return
 		}
-		chosen = ms[pick]
 	}
 
 	// One ticket, for the tenant that was chosen: a view writes one row however many tenants the
@@ -508,8 +521,11 @@ func (a *sshSigninAPI) chooser(w http.ResponseWriter, r *http.Request, lang, acc
 	type option struct{ URL, Label, Role string }
 	var opts []option
 	for _, mv := range ms {
-		q := r.URL.Query()
-		q.Set("tenant", mv.MembershipID)
+		// Built from what was vetted, not from the query as it came: nothing unused is carried
+		// into the links, and what is carried is bounded.
+		q := url.Values{"pubkey": {req.key}, "state": {req.state}, "tenant": {mv.MembershipID},
+			"callback": {"http://127.0.0.1:" + strconv.Itoa(req.port) + "/callback"},
+			"name":     {req.name}, "os": {req.os}, "version": {req.helperVer}}
 		label := mv.TenantName
 		if label == "" {
 			label = mv.TenantSlug
