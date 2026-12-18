@@ -42,12 +42,9 @@ type SSHWorkspaceStore interface {
 	// delete cannot leave a row behind.
 	BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID, tenantID, incarnation string, now int64) error
 	// CloseSSHIncarnation closes admission: every path that stops or destroys a Workspace calls it
-	// before it stops the runtime. It returns the incarnation it closed ("" if there was none)
-	// and is safe to call for a Workspace with no row.
-	CloseSSHIncarnation(ctx context.Context, workspaceID string) (closed string, err error)
-	// ReopenSSHIncarnation puts back an incarnation a stop closed when the stop then failed, and
-	// only while admission is still closed: a start that came after is not overwritten.
-	ReopenSSHIncarnation(ctx context.Context, workspaceID, incarnation string) error
+	// before it stops the runtime. It is safe to call for a Workspace with no row. A stop that then
+	// fails leaves it closed: an error from a stop does not say the stop did not begin.
+	CloseSSHIncarnation(ctx context.Context, workspaceID string) error
 	// CloseSSHIncarnationIf closes it only while it is still the given one: a start that failed
 	// takes back its own incarnation, never a later start's.
 	CloseSSHIncarnationIf(ctx context.Context, workspaceID, incarnation string) error
@@ -98,38 +95,8 @@ func (s *SQL) BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID
 	return tx.Commit()
 }
 
-func (s *SQL) CloseSSHIncarnation(ctx context.Context, workspaceID string) (string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	// The row's lock, so the value read is the one that is closed.
-	if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET workspace_id=workspace_id WHERE workspace_id=?`, workspaceID); err != nil {
-		return "", err
-	}
-	var inc string
-	err = tx.QueryRowContext(ctx, `SELECT incarnation FROM ssh_workspace WHERE workspace_id=?`, workspaceID).Scan(&inc)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if inc == "" {
-		return "", nil
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET incarnation='' WHERE workspace_id=?`, workspaceID); err != nil {
-		return "", err
-	}
-	return inc, tx.Commit()
-}
-
-func (s *SQL) ReopenSSHIncarnation(ctx context.Context, workspaceID, incarnation string) error {
-	if incarnation == "" {
-		return nil
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE ssh_workspace SET incarnation=? WHERE workspace_id=? AND incarnation=''`, incarnation, workspaceID)
+func (s *SQL) CloseSSHIncarnation(ctx context.Context, workspaceID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ssh_workspace SET incarnation='' WHERE workspace_id=? AND incarnation<>''`, workspaceID)
 	return err
 }
 

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -499,8 +500,21 @@ func TestIdentityReportsTheStartsIncarnation(t *testing.T) {
 // refused, instead of registering after the list of streams to close was taken.
 func TestDrainBetweenAdmissionAndRegistrationRefusesTheStream(t *testing.T) {
 	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
-	s.testAfterAdmit = s.Drain
-	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+	reached := false
+	s.testAfterAdmit = func() { reached = true; s.Drain() }
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), cp.header())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("the stream was admitted after a drain")
+	}
+	body := ""
+	if resp != nil {
+		b, _ := io.ReadAll(resp.Body)
+		body = string(b)
+	}
+	if !reached || resp == nil || resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, "ssh_draining") {
+		t.Fatalf("hook reached=%v, answer %v %q: want the drain's own 503", reached, resp, body)
+	}
 	if s.Active() != 0 {
 		t.Errorf("%d streams are registered after the drain", s.Active())
 	}
@@ -510,10 +524,11 @@ func TestDrainBetweenAdmissionAndRegistrationRefusesTheStream(t *testing.T) {
 // does not answer as if it were the current Agent.
 func TestDrainDuringTheIdentityRequestRefusesIt(t *testing.T) {
 	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
-	s.testAfterKey = s.Drain
+	reached := false
+	s.testAfterKey = func() { reached = true; s.Drain() }
 	w := httptest.NewRecorder()
 	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("identity answered %d after a drain in the middle of it, want 503: %s", w.Code, w.Body)
+	if !reached || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "ssh_draining") {
+		t.Errorf("hook reached=%v, identity answered %d after a drain in the middle of it, want the drain's 503: %s", reached, w.Code, w.Body)
 	}
 }

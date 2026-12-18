@@ -126,30 +126,18 @@ const (
 //
 // It does not depend on the deployment switch (a replica that serves no SSH may be the one that
 // stops a Workspace another one started), runs on a context of its own (the stop may be what is
-// being cancelled), retries a failed write briefly and then lets the stop go on. It returns the
-// incarnation it closed, which the caller puts back if the stop then fails.
+// being cancelled), retries a failed write briefly and then lets the stop go on. A stop that
+// then fails leaves admission closed: an error from a stop does not say it did not begin (ECS can
+// lose the answer to a request that went through, Kubernetes can fail waiting for one that
+// did), so the failure that is safe is the one that costs the Workspace its SSH until its next
+// start, not the one that opens it again while the old Agent is on its way down.
 //
 // What guarantees that no stream outlives the stop is not this write but the Agent: told to stop
 // (SIGTERM, which every way of stopping a Workspace sends first) it refuses new streams and ends
 // the open ones (sshx.Drain). A stream admitted between the request to stop and that signal ends
 // with it.
-func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) (closed string) {
-	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error {
-		var err error
-		closed, err = m.store.CloseSSHIncarnation(c, ws.ID)
-		return err
-	})
-	return closed
-}
-
-// reopenSSHAdmissionAfterFailedStop puts back what closeSSHAdmission closed when the stop it
-// went ahead of then failed: the Workspace is still running, and would otherwise lose SSH until
-// its next start. It changes nothing once a newer start has recorded an incarnation.
-func (m *manager) reopenSSHAdmissionAfterFailedStop(ctx context.Context, ws store.Workspace, closed string, stopErr error) {
-	if stopErr == nil || closed == "" {
-		return
-	}
-	m.retrySSH(ctx, ws.ID, closed, func(c context.Context) error { return m.store.ReopenSSHIncarnation(c, ws.ID, closed) })
+func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
+	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
 }
 
 // closeSSHIncarnationIf takes back the incarnation a failed start opened, and only that one: a

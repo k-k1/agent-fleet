@@ -164,15 +164,13 @@ func (m *manager) stopAtLastSighting(ctx context.Context, ws store.Workspace, rt
 }
 
 func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt runtime.Runtime, pull, atLastSeen bool) error {
-	closed := m.closeSSHAdmission(ctx, ws) // every stop path ends here: no stream is admitted from now on
+	m.closeSSHAdmission(ctx, ws) // every stop path ends here: no stream is admitted from now on
 	_, history := usageHistoryRuntime(rt)
 	if pull {
 		m.pullBeforeStop(ctx, ws, rt, history)
 	}
 	if !history {
-		err := rt.Stop(ctx)
-		m.reopenSSHAdmissionAfterFailedStop(ctx, ws, closed, err)
-		return err
+		return rt.Stop(ctx)
 	}
 	if !atLastSeen {
 		atLastSeen = noTaskUp(ctx, rt)
@@ -185,7 +183,6 @@ func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt run
 		}
 		m.closeLaunch(ctx, ws.MembershipID, at)
 	}
-	m.reopenSSHAdmissionAfterFailedStop(ctx, ws, closed, err)
 	return err
 }
 

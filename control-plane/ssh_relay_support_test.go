@@ -285,13 +285,13 @@ type flakyCloseStore struct {
 	calls int
 }
 
-func (f *flakyCloseStore) CloseSSHIncarnation(ctx context.Context, wsID string) (string, error) {
+func (f *flakyCloseStore) CloseSSHIncarnation(ctx context.Context, wsID string) error {
 	f.calls++
 	if f.fail != 0 {
 		if f.fail > 0 {
 			f.fail--
 		}
-		return "", context.DeadlineExceeded
+		return context.DeadlineExceeded
 	}
 	return f.Store.CloseSSHIncarnation(ctx, wsID)
 }
@@ -563,35 +563,28 @@ func TestAFailedStartTakesBackItsIncarnation(t *testing.T) {
 	}
 }
 
-// A stop that fails puts admission back, because the Workspace is still running; a newer start's
-// incarnation is not overwritten by it.
-func TestAFailedStopPutsAdmissionBack(t *testing.T) {
+// A stop that fails leaves admission closed. The error does not say the stop did not begin, and
+// opening admission again while the old Agent may be on its way down is the unsafe failure.
+func TestAFailedStopLeavesAdmissionClosed(t *testing.T) {
 	ctx := context.Background()
 	e := newSSHEnv(t, true, true)
 	ws := e.workspace()
-	env, inc := e.mgr.openSSHIncarnation(ctx, ws)
-	if env == "" {
+	if env, _ := e.mgr.openSSHIncarnation(ctx, ws); env == "" {
 		t.Fatal("no incarnation")
 	}
-	failing := stopFails{stubRuntime: stubRuntime{}}
-	if err := e.mgr.stopRecordedAt(ctx, ws, failing, false, false); err == nil {
+	if err := e.mgr.stopRecordedAt(ctx, ws, stopFails{stubRuntime: stubRuntime{}}, false, false); err == nil {
 		t.Fatal("the stop did not fail")
 	}
-	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != inc {
-		t.Errorf("a failed stop left the Workspace without SSH: %+v, want %s back", got, inc)
+	got, found, err := e.mgr.store.GetSSHWorkspace(ctx, ws.ID)
+	if err != nil || !found || got.Incarnation != "" {
+		t.Errorf("a failed stop opened admission again: %+v found=%v err=%v", got, found, err)
 	}
-	// A stop that succeeds leaves it closed.
-	if err := e.mgr.stopRecordedAt(ctx, ws, stubRuntime{}, false, false); err != nil {
-		t.Fatal(err)
+	// The next start is a new incarnation, which opens it.
+	if env, _ := e.mgr.openSSHIncarnation(ctx, ws); env == "" {
+		t.Fatal("no incarnation for the next start")
 	}
-	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != "" {
-		t.Errorf("a successful stop left admission open: %+v", got)
-	}
-	// A reopen that comes after a newer start changes nothing.
-	_, newer := e.mgr.openSSHIncarnation(ctx, ws)
-	e.mgr.reopenSSHAdmissionAfterFailedStop(ctx, ws, inc, errors.New("late"))
-	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != newer {
-		t.Errorf("a late reopen overwrote a newer start: %+v", got)
+	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation == "" {
+		t.Error("the next start did not open admission")
 	}
 }
 

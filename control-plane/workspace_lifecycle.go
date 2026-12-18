@@ -952,9 +952,8 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 	}
 	return func() ([]string, error) {
 		defer release()
-		closed := m.closeSSHAdmission(lease.Context(), ws) // before the runtime goes
+		m.closeSSHAdmission(lease.Context(), ws) // before the runtime goes
 		leftovers, err := runtime.DestroyRuntime(lease.Context(), rt)
-		m.reopenSSHAdmissionAfterFailedStop(lease.Context(), ws, closed, err)
 		if record != nil {
 			if m.finishHomeOperation(*record, err, leftovers) && err == nil {
 				m.releaseHomeDEKAfterDestroy(membershipID, rt, lease)

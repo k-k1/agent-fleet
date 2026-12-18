@@ -13,9 +13,9 @@ func TestSSHIncarnationOpensAndCloses(t *testing.T) {
 		if _, ok, err := st.GetSSHWorkspace(ctx, w.ID); err != nil || ok {
 			t.Fatalf("%s: a row before any start: %v %v", name, ok, err)
 		}
-		// Closing what was never opened is safe, and closes nothing.
-		if closed, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil || closed != "" {
-			t.Fatalf("%s: %q %v", name, closed, err)
+		// Closing what was never opened is safe.
+		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 100); err != nil {
 			t.Fatal(err)
@@ -24,25 +24,11 @@ func TestSSHIncarnationOpensAndCloses(t *testing.T) {
 		if !ok || got.Incarnation != "inc-1" || got.StartedAt != 100 || got.MembershipID != w.MembershipID {
 			t.Fatalf("%s: after the start: %+v", name, got)
 		}
-		if closed, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil || closed != "inc-1" {
-			t.Fatalf("%s: closed %q, %v; want inc-1", name, closed, err)
+		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
 		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "" {
 			t.Errorf("%s: admission still open after the close: %+v", name, got)
-		}
-		// Closed again: nothing to close the second time.
-		if closed, _ := st.CloseSSHIncarnation(ctx, w.ID); closed != "" {
-			t.Errorf("%s: a second close reported %q", name, closed)
-		}
-		// A stop that failed puts its incarnation back, while admission is still closed.
-		if err := st.ReopenSSHIncarnation(ctx, w.ID, "inc-1"); err != nil {
-			t.Fatal(err)
-		}
-		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "inc-1" {
-			t.Errorf("%s: the reopen did not put the incarnation back: %+v", name, got)
-		}
-		if _, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
-			t.Fatal(err)
 		}
 		// A new start is a new incarnation.
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-2", 200); err != nil {
@@ -142,7 +128,7 @@ func TestSSHHostKeyReportsForTheWrongIncarnationChangeNothing(t *testing.T) {
 			t.Errorf("%s: a late report changed the record: %+v", name, got)
 		}
 		// A closed workspace takes no report, and an empty incarnation matches nothing.
-		if _, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
 			t.Fatal(err)
 		}
 		for _, inc := range []string{"inc-2", ""} {
@@ -159,22 +145,6 @@ func TestSSHHostKeyReportsForTheWrongIncarnationChangeNothing(t *testing.T) {
 		}
 		if _, ok, _ := st.GetSSHWorkspace(ctx, "no-such-ws"); ok {
 			t.Errorf("%s: a row was made for a Workspace that does not exist", name)
-		}
-		// A stop that failed puts its incarnation back, but never over a start that came after.
-		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-2", 7); err != nil {
-			t.Fatal(err)
-		}
-		if closed, _ := st.CloseSSHIncarnation(ctx, w.ID); closed != "inc-2" {
-			t.Fatalf("%s: closed %q", name, closed)
-		}
-		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-newer", 8); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.ReopenSSHIncarnation(ctx, w.ID, "inc-2"); err != nil {
-			t.Fatal(err)
-		}
-		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "inc-newer" {
-			t.Errorf("%s: a late reopen overwrote a newer start: %+v", name, got)
 		}
 		// A failed start closes its own incarnation and nothing newer.
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-3", 7); err != nil {
