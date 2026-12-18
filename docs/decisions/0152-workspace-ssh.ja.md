@@ -187,3 +187,13 @@ Control Plane の中継の設計。作ってあるのは、サインインと端
 **監査。** 接続、拒否、切断、失効を、メンバー・端末・Workspace・結果とともに記録する。認証情報と通信内容は記録しない。
 
 **残るプロセス。** ストリームを閉じても、デスクトップアプリが切り離したプロセスは終わらず、`sshd` のプロセスグループの kill や環境変数の目印では全部に届かない。これは許容する。切り離したセッションが切断後も残る Console のターミナルも同じ。#6547 では、別の UID、接続ごとの PID namespace や cgroup、接続ごとの専用の実行環境で終了させる案を比べた。どれも root か実行方式ごとのビルドが要るが Workspace にはなく、最後の案は接続のたびに起動を足す。失効は接続を閉じて新しい接続を拒否し、Console には、起動済みのプロセスは終了させないことを表示する。共有 Workspace のように、他の人のコードがメンバーのログインで動く構成になったら、この決定を見直す。
+
+## 追記（2026-12-18）— ヘルパーのコマンド、ローカルの状態、リリースマニフェスト
+
+ヘルパーの実装（#6545）で決めたこと。上のサインイン、中継、ヘルパー用ルートは変えない。
+
+- **コマンド。** `login <origin>`、`connect <origin>`、`trust [origin] [--replace]`、`logout [origin] [--local]`、`config [origin] [--name N] [--write [--yes]]`、`update [--check]`、`uninstall [--keep-known-hosts]`、`version`。`origin` は Agent Fleet のアドレスで、サインイン済みが 1 つだけなら省ける。終了コードは、3 が未サインイン・未固定・鍵が使えない、4 がサーバーの拒否、5 がヘルパーが古い、6 がサーバーに届かない、2 が使い方の誤り、1 がそれ以外。
+- **ローカルの状態。** `os.UserConfigDir()/af-ssh-helper/` に、ヘルパー専用の `known_hosts` と、origin ごとの端末の鍵（ed25519、PKCS #8）と端末の記録を置く。1 つの origin に端末と固定は 1 つずつなので、`HostKeyAlias` は origin の `af-ssh-<host>[-<port>]` とし、サインイン済みの origin への 2 回目の `login` は `logout` するまで断る。`login` は交換のあと `GET /ssh/hostkey` を呼び、答えが `trusted` で何も固定されていないときだけ固定する。
+- **logout と uninstall。** `logout` は、サーバーが `{"revoked":true}` と答えたあとにだけ鍵を消す。そうでなければ鍵を残し、Console で失効するまで端末は有効なままだと伝え、`logout --local` を案内する。`uninstall` も同じ失効を試み、確認できなかった場合はそう伝えたうえで、ファイル、`--keep-known-hosts` がなければ `known_hosts`、`config --write` が足したブロックを消す。
+- **`config --write`。** `~/.ssh/config` の `# >>> af-ssh-helper <name> >>>` と `# <<< af-ssh-helper <name> <<<` の間に `Host` ブロックを足すか、同名のブロックを置き換える。先に内容を見せ、端末では確認を取り（`--yes` で省略）、ほかの行には触れない。
+- **リリースマニフェスト**（リリースの仕組み #6561 でもこれが正）。`manifest.json` は `{"version":"1.2.3","released":"<RFC 3339>","files":[{"os":"linux|darwin|windows","arch":"amd64|arm64","name":"af-ssh-helper_1.2.3_linux_amd64","url":"https://…","sha256":"<hex>","size":<bytes>}]}`（Windows は名前の末尾に `.exe`）。`manifest.json.sig` は、`af-ssh-helper-release/v1\n` と、マニフェストのバイト列そのものに対する ed25519 署名の base64。ビルドは `-X main.version`、`-X main.releaseKey`（base64 の公開鍵）、`-X main.updateURL`（https）を注入し、`AF_SSH_HELPER_UPDATE_URL` でチャンネルを上書きできる（https のみ）。リリース鍵なしのビルドは更新せず、新しくない版は入れない。

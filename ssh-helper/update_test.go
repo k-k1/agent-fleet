@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -217,10 +218,28 @@ func TestUpdateWithoutAReleaseKeyRefusesAndSaysSo(t *testing.T) {
 
 func TestUpdateAddressMustBeHTTPS(t *testing.T) {
 	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
-	a, _ := updateApp(t, r)
-	a.updateURL = "http://" + strings.TrimPrefix(r.srv.URL, "https://") + "/manifest.json"
-	if rc := a.runArgs("update"); rc == 0 || r.hits["manifest"] != 0 {
+	a, exe := updateApp(t, r)
+	// The same channel over plain http, which would verify and install if it were fetched.
+	plain := httptest.NewServer(r.srv.Config.Handler)
+	t.Cleanup(plain.Close)
+	a.updateURL = plain.URL + "/manifest.json"
+	a.updateClient = plain.Client()
+	if rc := a.runArgs("update"); rc == 0 || r.hits["manifest"] != 0 || readFile(t, exe) != "old binary" {
 		t.Fatalf("rc=%d hits=%d", rc, r.hits["manifest"])
+	}
+}
+
+func TestUpdateRefusesAPlainHTTPDownloadAddress(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.hits["plain"]++
+		_, _ = w.Write(r.binary)
+	}))
+	t.Cleanup(plain.Close)
+	r.mutateManifest = func(m *releaseManifest) { m.Files[0].URL = plain.URL + "/bin" }
+	a, exe := updateApp(t, r)
+	if rc := a.runArgs("update"); rc == 0 || r.hits["plain"] != 0 || readFile(t, exe) != "old binary" {
+		t.Fatalf("rc=%d plain hits=%d", rc, r.hits["plain"])
 	}
 }
 
@@ -267,5 +286,36 @@ func TestUnixReplaceIsOneRename(t *testing.T) {
 	os.WriteFile(next, []byte("new"), 0o755)
 	if err := replaceBinary("linux", exe, next); err != nil || readFile(t, exe) != "new" || fileExists(next) || fileExists(exe+".old") {
 		t.Fatal("unexpected state after the replace", err)
+	}
+}
+
+// A server that streams without end must not fill the disk or hang the update: the download is
+// cut at the size the signed manifest states.
+func TestUpdateDownloadIsBoundedByTheSignedSize(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("0123456789"))
+	var sent atomic.Int64
+	r.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(r.manifestBytes())
+		case "/manifest.json.sig":
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(releaseSignPrefix), r.manifestBytes()...)))))
+		default:
+			chunk := make([]byte, 64<<10)
+			for i := 0; i < 512; i++ { // up to 32 MiB
+				n, err := w.Write(chunk)
+				sent.Add(int64(n))
+				if err != nil {
+					return
+				}
+			}
+		}
+	})
+	a, exe := updateApp(t, r)
+	if rc := a.runArgs("update"); rc == 0 || readFile(t, exe) != "old binary" {
+		t.Fatalf("rc=%d", rc)
+	}
+	if got := sent.Load(); got > 16<<20 {
+		t.Fatalf("the server was allowed to send %d bytes for a 10-byte file", got)
 	}
 }

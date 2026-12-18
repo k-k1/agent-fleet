@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -245,4 +246,45 @@ func TestLoginRejectsAServerThatRegistersAnotherKey(t *testing.T) {
 		t.Fatalf("rc=%d stderr=%s", rc, errOut)
 	}
 	_ = f
+}
+
+// A device id ends up in a header and a file name: anything but a plain token is refused, so a
+// hostile or broken server cannot inject a header line.
+func TestLoginRefusesAnUnsafeDeviceID(t *testing.T) {
+	for _, id := range []string{"", "a b", "x\r\nHost: evil", "../../etc", strings.Repeat("a", 65)} {
+		a, _, errOut := testApp(t, nil)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			pub, _ := parseTestPubkey(req["public_key"])
+			writeJSON(w, 200, map[string]string{"device_id": id, "name": "n", "fingerprint": fingerprintOf(sshKeyBlobTest(pub))})
+		}))
+		a.openBrowser = func(page string) error {
+			u, _ := url.Parse(page)
+			resp, err := http.Get(u.Query().Get("callback") + "?code=afssh_code_x&state=" + u.Query().Get("state"))
+			if err == nil {
+				resp.Body.Close()
+			}
+			return err
+		}
+		rc := a.runArgs("login", srv.URL)
+		srv.Close()
+		if rc == 0 {
+			t.Errorf("device id %q accepted", id)
+		}
+		if _, err := a.store.loadDevice(srv.URL); err == nil {
+			t.Errorf("device id %q was stored", id)
+		}
+		_ = errOut
+	}
+}
+
+func TestAKeyThatIsNotTheRegisteredOneIsNotUsed(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	d.Fingerprint = "SHA256:someoneelse"
+	if _, err := a.store.loadKey(d); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("err = %v", err)
+	}
 }

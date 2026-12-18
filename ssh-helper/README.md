@@ -1,19 +1,77 @@
 # af-ssh-helper
 
-The OpenSSH `ProxyCommand` for Workspace SSH (ADR 0152, preview). It runs on the developer's
-device and relays the SSH byte stream; it does not implement SSH.
+The Workspace SSH helper for Agent Fleet (ADR 0152, preview). It runs on the developer's device,
+signs the member in, keeps the device key and the Workspace's host key, and is the OpenSSH
+`ProxyCommand` that relays the SSH byte stream through the Control Plane. It does not implement
+SSH.
 
-This is a prototype: it does not sign in yet, and the Control Plane relay it will talk to does
-not exist. `ws` reaches the Workspace Agent's endpoint directly on a test machine, and `tcp`
-reaches a forwarded port of the reference host (`scripts/workspace-ssh-reference`).
+```
+af-ssh-helper login <origin>               sign in through the browser, register this device
+af-ssh-helper trust [origin] [--replace]   pin the Workspace's host key
+af-ssh-helper config [origin] [--write]    print or install the ~/.ssh/config block
+af-ssh-helper connect <origin>             the ProxyCommand (OpenSSH runs it, you do not)
+af-ssh-helper logout [origin] [--local]    revoke this device and delete its key
+af-ssh-helper update [--check]             replace this binary with the newest release
+af-ssh-helper uninstall                    revoke, then remove the helper's files
+af-ssh-helper version
+```
+
+`origin` is the Agent Fleet address, for example `https://af.example.com`; it can be left out
+while only one is signed in. Only `https://` is accepted, and `http://` only to this machine.
+
+## First use
+
+```
+af-ssh-helper login https://af.example.com     # approve in the browser: press Allow right after
+af-ssh-helper trust                            # only if login could not pin the host key yet
+af-ssh-helper config --write                   # shows the block, asks, writes ~/.ssh/config
+ssh af-workspace
+```
+
+`login` pins the Workspace's host key itself when the Control Plane already has one. A Workspace
+that has never started has no key yet: start it once from the Console, then run `trust`.
+
+## What it keeps
+
+Everything is under `os.UserConfigDir()/af-ssh-helper/`:
+
+| Path | Content |
+|---|---|
+| `known_hosts` | the helper's own pinned host keys; the `config` block points `UserKnownHostsFile` here |
+| `origins/<host>-<hash>/key` | the device's ed25519 private key, readable by the user only (an access list on Windows); the helper refuses a key that is wider |
+| `origins/<host>-<hash>/device.json` | device id, name, fingerprint, `HostKeyAlias` |
+
+`connect` never writes any of this, and refuses when nothing is pinned. Only `trust --replace`,
+which prints both fingerprints, changes an existing pin. `config --write` is the one command
+that writes outside the directory, and only between its marker comments in `~/.ssh/config`.
+
+`logout` deletes the key only after the server confirmed the revocation. When it cannot (offline),
+it says the device stays valid until it is revoked in the Console and offers `logout --local`.
+
+## Updates
+
+Release builds carry a release public key and a channel address, injected at build time:
+
+```
+go build -ldflags "-X main.version=1.2.3 \
+  -X main.releaseKey=<base64 ed25519 public key> \
+  -X main.updateURL=https://example.com/af-ssh-helper/manifest.json" -o af-ssh-helper .
+```
+
+`update` fetches `manifest.json` and `manifest.json.sig`, verifies the signature (ed25519 over
+`af-ssh-helper-release/v1\n` plus the exact manifest bytes), refuses a version that is not newer,
+downloads the file for this OS and architecture, checks its size and SHA-256, and replaces the
+binary (a rename on Unix; on Windows the running file is renamed to `.old` and removed at the next
+start). `AF_SSH_HELPER_UPDATE_URL` overrides the channel (https only). A plain `go build` has no
+release key and does not update. The manifest format is in ADR 0152 (addendum 2026-12-18).
 
 ```
 go build -o af-ssh-helper .                                  # this machine
 GOOS=windows GOARCH=amd64 go build -o af-ssh-helper.exe .    # Windows
 ```
 
-```
-Host my-workspace
-  User dev
-  ProxyCommand af-ssh-helper tcp 127.0.0.1:2222
-```
+## Exit codes
+
+`0` ok, `1` failed, `2` usage, `3` not signed in / nothing pinned / key unusable, `4` refused by
+the server, `5` helper too old, `6` server unreachable. A working `connect` prints nothing on
+stderr; some clients merge it into the transport.

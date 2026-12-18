@@ -188,3 +188,21 @@ func TestUninstallOnWindowsPrintsTheBinaryPathAndKeepsIt(t *testing.T) {
 		t.Errorf("the path to delete is not printed:\n%s", a.out())
 	}
 }
+
+// A 200 that does not say {"revoked":true} is not a confirmation.
+func TestLogoutNeedsTheServerToSayRevoked(t *testing.T) {
+	for _, body := range []string{`{"revoked":false}`, `{}`, `ok`, `[]`} {
+		f := newFake(t, false)
+		a, _, _ := testApp(t, f)
+		d := loginOK(t, a, f)
+		f.mu.Lock()
+		f.logoutBody = body
+		f.mu.Unlock()
+		if rc := a.runArgs("logout", f.origin); rc == 0 {
+			t.Errorf("%s: logout succeeded", body)
+		}
+		if _, err := a.store.loadKey(d); err != nil {
+			t.Errorf("%s: the key was deleted: %v", body, err)
+		}
+	}
+}

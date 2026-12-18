@@ -189,8 +189,8 @@ func TestNoRequestIsSignedForAnInsecureOrigin(t *testing.T) {
 	if _, err := a.dialStream(t.Context(), bad, key); err == nil || !strings.Contains(err.Error(), "refusing to send a signed request") {
 		t.Fatalf("dialStream err = %v", err)
 	}
-	if _, err := a.exchange(t.Context(), "http://af.example.com", "code", key.Public().(ed25519.PublicKey), key); err == nil {
-		t.Fatal("exchange accepted a cleartext origin")
+	if _, err := a.exchange(t.Context(), "http://af.example.com", "code", key.Public().(ed25519.PublicKey), key); err == nil || !strings.Contains(err.Error(), "refusing to send the sign-in signature") {
+		t.Fatalf("exchange err = %v", err)
 	}
 }
 
@@ -311,5 +311,37 @@ func TestConnectUsageAndUnknownCommands(t *testing.T) {
 	}
 	if rc := a.runArgs("version"); rc != 0 || !strings.Contains(a.out().String(), "af-ssh-helper 1.0.0 (linux/amd64)") {
 		t.Errorf("version: rc=%d out=%q", rc, a.out())
+	}
+}
+
+// A clock correction works for every signed route, and is tried once whatever the answer.
+func TestTrustAndLogoutCorrectASlowClockOnce(t *testing.T) {
+	for _, cmd := range []string{"trust", "logout"} {
+		f := newFake(t, false)
+		a, _, _ := testApp(t, f)
+		d := loginOK(t, a, f)
+		f.setSkew(40 * time.Second)
+		path := map[string]string{"trust": "/ssh/hostkey", "logout": "/ssh/logout"}[cmd]
+		before := len(f.requests(path))
+		if rc := a.runArgs(cmd, f.origin); rc != 0 {
+			t.Fatalf("%s: rc=%d stderr=%s", cmd, rc, a.stderr)
+		}
+		if n := len(f.requests(path)) - before; n != 2 {
+			t.Errorf("%s: %d requests, want a refusal and one retry", cmd, n)
+		}
+		// With a device the server will not accept, the retry happens once and no more.
+		f2 := newFake(t, false)
+		b, _, _ := testApp(t, f2)
+		d2 := loginOK(t, b, f2)
+		f2.mu.Lock()
+		delete(f2.devices, d2.DeviceID)
+		f2.mu.Unlock()
+		f2.setSkew(40 * time.Second)
+		before = len(f2.requests(path))
+		b.runArgs(cmd, f2.origin)
+		if n := len(f2.requests(path)) - before; n != 2 {
+			t.Errorf("%s with an unknown device: %d requests, want exactly 2", cmd, n)
+		}
+		_ = d
 	}
 }

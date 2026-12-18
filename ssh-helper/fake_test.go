@@ -46,8 +46,9 @@ type fakeServer struct {
 	hostSt     string // "trusted", "held", "never"
 	hostKey    string
 	stream     func(*websocket.Conn)
-	logoutSt   int // 0 = normal, else forced status
-	streamSt   int // 0 = normal, else a forced refusal status with code streamCode
+	logoutSt   int    // 0 = normal, else forced status
+	logoutBody string // when set, logout answers 200 with this body instead
+	streamSt   int    // 0 = normal, else a forced refusal status with code streamCode
 	streamCode string
 }
 
@@ -247,11 +248,16 @@ func (f *fakeServer) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	forced := f.logoutSt
-	if forced == 0 {
+	forced, body := f.logoutSt, f.logoutBody
+	if forced == 0 && body == "" {
 		f.revoked[dev] = true
 	}
 	f.mu.Unlock()
+	if body != "" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+		return
+	}
 	if forced != 0 {
 		writeJSON(w, forced, map[string]string{"error": "unavailable"})
 		return
