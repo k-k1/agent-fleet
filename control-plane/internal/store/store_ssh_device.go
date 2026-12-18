@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -36,18 +37,6 @@ type SSHApproval struct {
 	Name, OS, HelperVersion, State                 string
 	ExpiresAt, UsedAt                              int64
 }
-
-// SSHSpend is what ConsumeSSHApproval found.
-type SSHSpend int
-
-const (
-	// SSHSpendOK: the row was live and is now spent.
-	SSHSpendOK SSHSpend = iota
-	// SSHSpendUnknown: no such row of that kind, or it has expired.
-	SSHSpendUnknown
-	// SSHSpendReplayed: the row had been spent already.
-	SSHSpendReplayed
-)
 
 var (
 	// ErrSSHDisabled: the tenant has not opted in to Workspace SSH, or turned it off meanwhile.
@@ -82,9 +71,6 @@ type SSHDeviceStore interface {
 	// good only for the member it was issued to. A ticket spent before a deactivation or an
 	// opt-out cannot make a code after it, because both remove the ticket.
 	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, codeHash string, now, codeTTL int64) (SSHApproval, error)
-	// ConsumeSSHApproval spends a row of the given kind exactly once, however many callers race
-	// for it: one conditional UPDATE decides.
-	ConsumeSSHApproval(ctx context.Context, hash, kind string, now int64) (SSHApproval, SSHSpend, error)
 	// RedeemSSHCode spends the code and registers the device it approved in one transaction,
 	// with the tenant opt-in and the membership checked in it. A code that was spent before, at
 	// any time, revokes the device made from it. A code for another key is spent. idle and abs
@@ -104,9 +90,10 @@ type SSHDeviceStore interface {
 	// RevokeSSHDeviceOf revokes one of the member's own devices and audits it. false: it was
 	// not theirs, or already revoked.
 	RevokeSSHDeviceOf(ctx context.Context, id, membershipID, actorID, reason string, now int64) (bool, error)
-	// PruneSSH deletes unspent approvals past their expiry, spent ones that expired before
-	// devicesBefore (a spent code is kept to recognise a replay), and devices that ended before
-	// devicesBefore: revoked, past their absolute deadline or past their idle one.
+	// PruneSSH deletes devices that ended before devicesBefore (revoked, past their absolute
+	// deadline or past their idle one), unspent approvals past their expiry, and spent ones that
+	// expired before devicesBefore once no device made from them is left: a spent code is how a
+	// replay finds its device.
 	PruneSSH(ctx context.Context, now, devicesBefore int64) error
 }
 
@@ -232,43 +219,48 @@ func revokeSSHTx(ctx context.Context, tx *sqlTx, column, id, reason string, now 
 			return err
 		}
 	}
-	live, err := tx.QueryContext(ctx, `SELECT id, tenant_id FROM ssh_device WHERE `+column+`=? AND revoked_at=0 ORDER BY id`, id)
-	if err != nil {
+	if _, err := revokeLiveSSHTx(ctx, tx, column+"=?", []any{id}, reason, now, "system", ""); err != nil {
 		return err
 	}
-	type dev struct{ id, tenant string }
-	var devs []dev
-	for live.Next() {
-		var d dev
-		if err := live.Scan(&d.id, &d.tenant); err != nil {
-			live.Close()
-			return err
-		}
-		devs = append(devs, d)
-	}
-	live.Close()
-	if err := live.Err(); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE ssh_device SET revoked_at=?, revoked_reason=? WHERE `+column+`=? AND revoked_at=0`,
-		now, reason, id); err != nil {
-		return err
-	}
-	for _, d := range devs {
-		if err := auditSSHRevokeTx(ctx, tx, d.tenant, "system", "", d.id, reason); err != nil {
-			return err
-		}
-	}
+	var err error
 	_, err = tx.ExecContext(ctx, `DELETE FROM ssh_approval WHERE `+column+`=?`, id)
 	return err
 }
 
-// auditSSHRevokeTx records one device's revocation, with the reason and no key material.
-func auditSSHRevokeTx(ctx context.Context, tx *sqlTx, tenantID, actorKind, actorID, deviceID, reason string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at) VALUES(?, ?, ?, ?, 'ssh.device.revoke', ?, ?, ?)`,
-		NewID(), tenantID, actorKind, actorID, deviceID, reason, NowTS())
-	return err
+// revokeLiveSSHTx revokes the live devices matching where and audits exactly the rows this
+// statement changed, so a concurrent revocation of the same device is recorded once, by whoever
+// did it. The record names the membership as well: the device row may be pruned later.
+func revokeLiveSSHTx(ctx context.Context, tx *sqlTx, where string, args []any, reason string, now int64, actorKind, actorID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`UPDATE ssh_device SET revoked_at=?, revoked_reason=? WHERE `+where+` AND revoked_at=0 RETURNING id, tenant_id, membership_id`,
+		append([]any{now, reason}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	type rev struct{ id, tenant, membership string }
+	var revoked []rev
+	for rows.Next() {
+		var r rev
+		if err := rows.Scan(&r.id, &r.tenant, &r.membership); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		revoked = append(revoked, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(revoked, func(i, j int) bool { return revoked[i].id < revoked[j].id })
+	ids := make([]string, 0, len(revoked))
+	for _, r := range revoked {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at) VALUES(?, ?, ?, ?, 'ssh.device.revoke', ?, ?, ?)`,
+			NewID(), r.tenant, actorKind, actorID, r.id, fmt.Sprintf("%s (membership %s)", reason, r.membership), NowTS()); err != nil {
+			return nil, err
+		}
+		ids = append(ids, r.id)
+	}
+	return ids, nil
 }
 
 func insertSSHApprovalTx(ctx context.Context, tx *sqlTx, a SSHApproval) error {
@@ -345,27 +337,6 @@ func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, id
 	return code, nil
 }
 
-func (s *SQL) ConsumeSSHApproval(ctx context.Context, hash, kind string, now int64) (SSHApproval, SSHSpend, error) {
-	a, err := scanSSHApproval(s.db.QueryRowContext(ctx,
-		`UPDATE ssh_approval SET used_at=? WHERE hash=? AND kind=? AND used_at=0 AND expires_at>?
-		 RETURNING `+sshApprovalCols, now, hash, kind, now))
-	if err == nil {
-		return a, SSHSpendOK, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return SSHApproval{}, SSHSpendUnknown, err
-	}
-	a, err = scanSSHApproval(s.db.QueryRowContext(ctx,
-		`SELECT `+sshApprovalCols+` FROM ssh_approval WHERE hash=? AND kind=? AND expires_at>?`, hash, kind, now))
-	if errors.Is(err, sql.ErrNoRows) {
-		return SSHApproval{}, SSHSpendUnknown, nil
-	}
-	if err != nil {
-		return SSHApproval{}, SSHSpendUnknown, err
-	}
-	return a, SSHSpendReplayed, nil
-}
-
 func (s *SQL) RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID string, now, idle, abs int64) (SSHDevice, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -414,31 +385,8 @@ func (s *SQL) RedeemSSHCode(ctx context.Context, codeHash, publicKey, deviceID s
 	if spent {
 		// Spent before: whoever redeemed it first may be somebody else, so the device that came of
 		// it goes, and this attempt fails.
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM ssh_device WHERE code_hash=? AND revoked_at=0 ORDER BY id`, codeHash)
-		if err != nil {
+		if _, err := revokeLiveSSHTx(ctx, tx, `code_hash=?`, []any{codeHash}, "approval code replayed", now, "system", ""); err != nil {
 			return SSHDevice{}, err
-		}
-		var ids []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return SSHDevice{}, err
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return SSHDevice{}, err
-		}
-		for _, id := range ids {
-			if _, err = tx.ExecContext(ctx,
-				`UPDATE ssh_device SET revoked_at=?, revoked_reason='approval code replayed' WHERE id=? AND revoked_at=0`, now, id); err != nil {
-				return SSHDevice{}, err
-			}
-			if err = auditSSHRevokeTx(ctx, tx, ap.TenantID, "system", "", id, "approval code replayed"); err != nil {
-				return SSHDevice{}, err
-			}
 		}
 		return burn(ErrSSHApprovalGone)
 	}
@@ -531,32 +479,25 @@ func (s *SQL) RevokeSSHDeviceOf(ctx context.Context, id, membershipID, actorID, 
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE ssh_device SET revoked_at=?, revoked_reason=? WHERE id=? AND membership_id=? AND revoked_at=0`,
-		now, reason, id, membershipID)
-	if err != nil {
-		return false, err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err
-	}
 	// The revocation stays invisible until its audit row commits with it.
-	var tenantID string
-	if err = tx.QueryRowContext(ctx, `SELECT tenant_id FROM ssh_device WHERE id=?`, id).Scan(&tenantID); err != nil {
-		return false, err
-	}
-	if err = auditSSHRevokeTx(ctx, tx, tenantID, "user", actorID, id, reason); err != nil {
+	ids, err := revokeLiveSSHTx(ctx, tx, `id=? AND membership_id=?`, []any{id, membershipID}, reason, now, "user", actorID)
+	if err != nil || len(ids) == 0 {
 		return false, err
 	}
 	return true, tx.Commit()
 }
 
 func (s *SQL) PruneSSH(ctx context.Context, now, devicesBefore int64) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM ssh_approval WHERE (used_at=0 AND expires_at<=?) OR expires_at<?`, now, devicesBefore); err != nil {
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM ssh_device WHERE (revoked_at>0 AND revoked_at<?) OR abs_expires_at<? OR idle_expires_at<?`,
+		devicesBefore, devicesBefore, devicesBefore); err != nil {
 		return err
 	}
+	// A spent code is how a replay finds the device made from it, so it stays as long as that
+	// device row does.
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM ssh_device WHERE (revoked_at>0 AND revoked_at<?) OR abs_expires_at<? OR idle_expires_at<?`,
-		devicesBefore, devicesBefore, devicesBefore)
+		`DELETE FROM ssh_approval WHERE (used_at=0 AND expires_at<=?)
+		   OR (used_at<>0 AND expires_at<? AND NOT EXISTS (SELECT 1 FROM ssh_device d WHERE d.code_hash=ssh_approval.hash))`,
+		now, devicesBefore)
 	return err
 }

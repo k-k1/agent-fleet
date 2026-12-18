@@ -428,7 +428,14 @@ func TestSSHCodeIsRedeemedByOneOfManyCallers(t *testing.T) {
 		}
 		list, _ := st.ListSSHDevices(ctx, f.mem.ID)
 		if len(list) != 1 {
-			t.Errorf("%s: %d devices", name, len(list))
+			t.Fatalf("%s: %d devices", name, len(list))
+		}
+		// Every loser saw a spent code, so the winner's device is down, once and audited once.
+		if list[0].RevokedAt == 0 || list[0].RevokedReason != "approval code replayed" {
+			t.Errorf("%s: the replayed code left its device live: %+v", name, list[0])
+		}
+		if n := f.auditCount(t, "ssh.device.revoke"); n != 1 {
+			t.Errorf("%s: %d revocation audit rows, want 1", name, n)
 		}
 	}
 }
@@ -460,8 +467,12 @@ func TestSSHRedeemRacingOptOutLeavesNoLiveDevice(t *testing.T) {
 			if redeemErr != nil && !errors.Is(redeemErr, ErrSSHDisabled) && !errors.Is(redeemErr, ErrSSHApprovalGone) {
 				t.Fatalf("%s: round %d: redeem: %v", name, i, redeemErr)
 			}
-			if on, _ := st.GetTenantSSH(ctx, f.tenant); on {
-				t.Fatalf("%s: round %d: the opt-out was lost", name, i)
+			if on, err := st.GetTenantSSH(ctx, f.tenant); err != nil || on {
+				t.Fatalf("%s: round %d: the opt-out was lost (%v)", name, i, err)
+			}
+			var rows int
+			if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_approval WHERE tenant_id=?`, f.tenant).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("%s: round %d: %d approval rows survived the opt-out (%v)", name, i, rows, err)
 			}
 			list, err := st.ListSSHDevices(ctx, f.mem.ID)
 			if err != nil {
@@ -475,8 +486,8 @@ func TestSSHRedeemRacingOptOutLeavesNoLiveDevice(t *testing.T) {
 			if err := st.SetTenantSSH(ctx, f.tenant, true, f.mem.IdentityID, 1001); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.RedeemSSHCode(ctx, hash, "key-"+hash, "again-"+hash, 1002, 500, 5000); err == nil {
-				t.Fatalf("%s: round %d: the code worked after the tenant was switched off and on", name, i)
+			if _, err := st.RedeemSSHCode(ctx, hash, "key-"+hash, "again-"+hash, 1002, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+				t.Fatalf("%s: round %d: the code after the tenant was switched off and on: %v, want ErrSSHApprovalGone", name, i, err)
 			}
 		}
 	}
@@ -599,6 +610,41 @@ func TestSSHReplayAfterExpiryStillRevokes(t *testing.T) {
 		f.code(t, "c2", "key-2", 900)
 		if _, err := st.RedeemSSHCode(ctx, "c2", "key-2", "y", 1000, 500, 5000); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an expired code: %v", name, err)
+		}
+	}
+}
+
+// Pruning must not forget a spent code while the device made from it is still there: the replay
+// of that code is what takes the device down.
+func TestSSHPruneKeepsTheCodeOfALiveDevice(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		f := newSSHFix(t, st, true)
+		f.code(t, "c1", "key-1", 1030)
+		d, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-1", 1000, 1600, 5000) // idle until 2600
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PruneSSH(ctx, 2000, 1500); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 2001); !ok {
+			t.Fatalf("%s: the device did not outlive the prune", name)
+		}
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "dev-2", 2001, 1600, 5000); !errors.Is(err, ErrSSHApprovalGone) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok, _ := st.GetLiveSSHDevice(ctx, d.ID, 2002); ok {
+			t.Errorf("%s: a replay after the prune left the device live", name)
+		}
+		// Once the device is gone too, the spent code goes with the next prune.
+		if err := st.PruneSSH(ctx, 3000, 20_000); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		_ = st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_approval WHERE hash='c1'`).Scan(&n)
+		if n != 0 {
+			t.Errorf("%s: the spent code outlived its device row", name)
 		}
 	}
 }
