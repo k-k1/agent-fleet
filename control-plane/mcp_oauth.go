@@ -647,7 +647,15 @@ type rateLimiter struct {
 	window  time.Duration
 	maxKeys int
 	hits    map[string][]time.Time
+	// nextSweep is when a full table may next be swept for idle keys: sweeping is a pass over
+	// every key under the lock, so a full table pays for it once in a while, not on every call.
+	// The price is that keys which expire just after a sweep are only dropped at the next one, so
+	// for up to a minute a new key can still be sent to the shared bucket while the table is full.
+	nextSweep time.Time
 }
+
+// rateLimiterOverflowKey is the bucket new keys share while every slot is taken by a busy key.
+const rateLimiterOverflowKey = "\x00overflow"
 
 func newRateLimiter(max int, window time.Duration, maxKeys int) *rateLimiter {
 	return &rateLimiter{max: max, window: window, maxKeys: maxKeys, hits: map[string][]time.Time{}}
@@ -657,13 +665,20 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.hits) >= l.maxKeys {
-		for k, v := range l.hits { // drop idle keys; if all are busy, start over rather than grow
-			if len(v) == 0 || now.Sub(v[len(v)-1]) > l.window {
-				delete(l.hits, k)
+		if !now.Before(l.nextSweep) {
+			for k, v := range l.hits { // drop idle keys
+				if len(v) == 0 || now.Sub(v[len(v)-1]) > l.window {
+					delete(l.hits, k)
+				}
 			}
+			l.nextSweep = now.Add(min(l.window/10, time.Minute))
 		}
 		if len(l.hits) >= l.maxKeys {
-			l.hits = map[string][]time.Time{}
+			// Every key is busy: keys that are not known yet share one bucket, instead of the
+			// known ones being forgotten (which a flood of new keys could use to reset them).
+			if _, known := l.hits[key]; !known {
+				key = rateLimiterOverflowKey
+			}
 		}
 	}
 	recent := l.hits[key][:0]

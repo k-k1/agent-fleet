@@ -807,6 +807,13 @@ func (c config) authGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// And for the SSH sign-in pages.
+		// A 404 here, not a pass to the route: a cross-origin write would meet the browser write
+		// gate's 403 first, which would tell that the route exists.
+		if (r.URL.Path == sshLoginPath || r.URL.Path == sshLoginAllow) && !c.mgr.sshSigninServed.Load() {
+			http.NotFound(w, r)
+			return
+		}
 		claims, ok := c.session(r)
 		if !ok {
 			if wantsHTML(r) {
