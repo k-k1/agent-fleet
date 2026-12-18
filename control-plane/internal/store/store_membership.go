@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Membership joins an Identity to a Tenant with a tenant-scoped role
@@ -410,6 +411,11 @@ func (s *SQL) SetMembershipStatus(ctx context.Context, membershipID, status stri
 		if err := revokeBearersTx(ctx, tx, "membership_id", membershipID, "membership deactivated"); err != nil {
 			return err
 		}
+		// SSH devices are revoked for good for the same reason, and the row is reused when the
+		// member is invited again: a flag that the invitation clears would revive them.
+		if err := revokeSSHTx(ctx, tx, "membership_id", membershipID, "membership deactivated", time.Now().Unix()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -464,6 +470,8 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM mcp_oauth_token WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_oauth_grant WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_client_oauth_state WHERE membership_id=?`, id},
+		{`DELETE FROM ssh_approval WHERE membership_id=?`, id},
+		{`DELETE FROM ssh_device WHERE membership_id=?`, id},
 		// sso_session was dropped by 0011 (ssm_profile replaced it). Deleting from a
 		// table that does not exist only fails at run time in SQLite, so list tables
 		// that really exist and nothing else.
