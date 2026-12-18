@@ -36,7 +36,9 @@ type SSHApproval struct {
 	PublicKey, Fingerprint                         string
 	Name, OS, HelperVersion, State                 string
 	// CallbackPort is the helper's loopback port, kept from the approval page to the redirect.
+	// Provider is the sign-in provider of the session that pressed Allow, kept on the code.
 	CallbackPort      int
+	Provider          string
 	ExpiresAt, UsedAt int64
 }
 
@@ -72,7 +74,12 @@ type SSHDeviceStore interface {
 	// request. membershipID and identityID are those of the authenticated request: a ticket is
 	// good only for the member it was issued to. A ticket spent before a deactivation or an
 	// opt-out cannot make a code after it, because both remove the ticket.
-	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, codeHash string, now, codeTTL int64) (SSHApproval, error)
+	// provider is the sign-in provider of the authenticated request, stored on the code.
+	ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64) (SSHApproval, error)
+	// GetSSHApproval reads an approval row of the given kind by hash, spent or expired or not,
+	// and changes nothing: the exchange looks at the code's tenant, key and provider before it
+	// lets the code be spent.
+	GetSSHApproval(ctx context.Context, hash, kind string) (SSHApproval, bool, error)
 	// RedeemSSHCode spends the code and registers the device it approved in one transaction,
 	// with the tenant opt-in and the membership checked in it. A code that was spent before, at
 	// any time, revokes the device made from it. A code for another key is spent. idle and abs
@@ -121,12 +128,12 @@ func scanSSHDevice(r interface{ Scan(...any) error }) (SSHDevice, error) {
 }
 
 const sshApprovalCols = `hash, kind, membership_id, tenant_id, identity_id, public_key, fingerprint,
-	name, os, helper_version, state, callback_port, expires_at, used_at`
+	name, os, helper_version, state, callback_port, provider, expires_at, used_at`
 
 func scanSSHApproval(r interface{ Scan(...any) error }) (SSHApproval, error) {
 	var a SSHApproval
 	err := r.Scan(&a.Hash, &a.Kind, &a.MembershipID, &a.TenantID, &a.IdentityID, &a.PublicKey, &a.Fingerprint,
-		&a.Name, &a.OS, &a.HelperVersion, &a.State, &a.CallbackPort, &a.ExpiresAt, &a.UsedAt)
+		&a.Name, &a.OS, &a.HelperVersion, &a.State, &a.CallbackPort, &a.Provider, &a.ExpiresAt, &a.UsedAt)
 	return a, err
 }
 
@@ -266,9 +273,9 @@ func revokeLiveSSHTx(ctx context.Context, tx *sqlTx, where string, args []any, r
 }
 
 func insertSSHApprovalTx(ctx context.Context, tx *sqlTx, a SSHApproval) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO ssh_approval(`+sshApprovalCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO ssh_approval(`+sshApprovalCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Hash, a.Kind, a.MembershipID, a.TenantID, a.IdentityID, a.PublicKey, a.Fingerprint,
-		a.Name, a.OS, a.HelperVersion, a.State, a.CallbackPort, a.ExpiresAt, a.UsedAt)
+		a.Name, a.OS, a.HelperVersion, a.State, a.CallbackPort, a.Provider, a.ExpiresAt, a.UsedAt)
 	return err
 }
 
@@ -293,7 +300,16 @@ func (s *SQL) InsertSSHTicket(ctx context.Context, a SSHApproval) error {
 	return tx.Commit()
 }
 
-func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, codeHash string, now, codeTTL int64) (SSHApproval, error) {
+func (s *SQL) GetSSHApproval(ctx context.Context, hash, kind string) (SSHApproval, bool, error) {
+	a, err := scanSSHApproval(s.db.QueryRowContext(ctx,
+		`SELECT `+sshApprovalCols+` FROM ssh_approval WHERE hash=? AND kind=?`, hash, kind))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SSHApproval{}, false, nil
+	}
+	return a, err == nil, err
+}
+
+func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, identityID, provider, codeHash string, now, codeTTL int64) (SSHApproval, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SSHApproval{}, err
@@ -329,7 +345,7 @@ func (s *SQL) ApproveSSHTicket(ctx context.Context, ticketHash, membershipID, id
 		return SSHApproval{}, ErrSSHApprovalGone
 	}
 	code := tk
-	code.Hash, code.Kind, code.ExpiresAt, code.UsedAt = codeHash, SSHApprovalCode, now+codeTTL, 0
+	code.Hash, code.Kind, code.ExpiresAt, code.UsedAt, code.Provider = codeHash, SSHApprovalCode, now+codeTTL, 0, provider
 	if err = insertSSHApprovalTx(ctx, tx, code); err != nil {
 		return SSHApproval{}, err
 	}

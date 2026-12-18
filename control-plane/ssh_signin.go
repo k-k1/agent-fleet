@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,9 +25,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"filippo.io/edwards25519"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
@@ -50,7 +54,16 @@ const (
 	// (a connection request, an OpenSSH user authentication).
 	sshSignPrefix = "af-ssh-signin/v1\n"
 
+	// sshRetention is how long an ended device and a spent code are kept, and sshPruneEvery how
+	// often a request pays for removing them.
+	sshRetention  = 7 * 24 * time.Hour
+	sshPruneEvery = 10 * time.Minute
+
+	// sshMaxChoices bounds the tickets one page view writes, one per eligible membership.
+	sshMaxChoices = 8
+
 	sshPagesPerHour        = 30
+	sshAllowsPerHour       = 60
 	sshExchangesPerHour    = 120
 	sshMaxFieldRunes       = 64
 	sshMaxExchangeBytes    = 4 << 10
@@ -69,8 +82,30 @@ type sshSigninAPI struct {
 	now    func() time.Time
 	brand  *brandResolver
 	served bool
-	pages  *rateLimiter
-	exch   *rateLimiter
+	// origin is the Console's origin in the one form a browser sends it and the helper signs it:
+	// https, lower-case host, no default port, no trailing slash.
+	origin    string
+	pages     *rateLimiter
+	allows    *rateLimiter
+	exch      *rateLimiter
+	lastPrune atomic.Int64
+}
+
+// sshOrigin normalises the public base URL to an https origin, or reports that it is none.
+func sshOrigin(base string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host += ":" + port
+	}
+	return "https://" + host, true
 }
 
 func newSSHSigninAPI(cfg config) *sshSigninAPI {
@@ -80,9 +115,12 @@ func newSSHSigninAPI(cfg config) *sshSigninAPI {
 func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 	m := cfg.mgr
 	a := &sshSigninAPI{mgr: m, now: time.Now, brand: cfg.brand,
-		pages: newRateLimiter(sshPagesPerHour, time.Hour, 10000),
-		exch:  newRateLimiter(sshExchangesPerHour, time.Hour, 10000)}
-	a.served = sw.on && strings.HasPrefix(strings.TrimRight(m.publicBaseURL, "/"), "https://")
+		pages:  newRateLimiter(sshPagesPerHour, time.Hour, 10000),
+		allows: newRateLimiter(sshAllowsPerHour, time.Hour, 10000),
+		exch:   newRateLimiter(sshExchangesPerHour, time.Hour, 10000)}
+	origin, httpsOK := sshOrigin(m.publicBaseURL)
+	a.origin = origin
+	a.served = sw.on && httpsOK
 	m.sshSigninServed.Store(a.served)
 	return a
 }
@@ -140,8 +178,35 @@ func parseSSHEd25519(line string) (key ed25519.PublicKey, canonical, fingerprint
 		binary.BigEndian.Uint32(blob[4+len(kind):]) != ed25519.PublicKeySize {
 		return nil, "", "", false
 	}
+	if !strongEd25519(blob[4+len(kind)+4:]) {
+		return nil, "", "", false
+	}
 	sum := sha256.Sum256(blob)
 	return ed25519.PublicKey(blob[4+len(kind)+4:]), kind + " " + enc, "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), true
+}
+
+// strongEd25519 accepts only a canonically encoded point of the prime-order subgroup. A key of
+// small or mixed order makes ed25519.Verify accept signatures made without any private key, which
+// would turn "the approved key signed this" into nothing.
+func strongEd25519(pub []byte) bool {
+	if len(pub) != ed25519.PublicKeySize {
+		return false
+	}
+	p, err := new(edwards25519.Point).SetBytes(pub)
+	if err != nil || !bytes.Equal(p.Bytes(), pub) {
+		return false
+	}
+	// [8]P is the identity exactly for a point of order 1, 2, 4 or 8.
+	if new(edwards25519.Point).MultByCofactor(p).Equal(edwards25519.NewIdentityPoint()) == 1 {
+		return false
+	}
+	// [l]P = [l-1]P + P is the identity exactly when P has no torsion part (l = 5 mod 8).
+	one, err := new(edwards25519.Scalar).SetCanonicalBytes(append([]byte{1}, make([]byte, 31)...))
+	if err != nil {
+		return false
+	}
+	q := new(edwards25519.Point).ScalarMult(new(edwards25519.Scalar).Negate(one), p)
+	return q.Add(q, p).Equal(edwards25519.NewIdentityPoint()) == 1
 }
 
 // cleanLabel makes a self-reported string fit for a label: printable, one line, bounded.
@@ -222,7 +287,14 @@ func (a *sshSigninAPI) eligible(r *http.Request) (store.Identity, string, []stor
 		if err != nil {
 			return store.Identity{}, "", nil, internalErr(err)
 		}
-		if !on || m.checkTenantProvider(ctx, mv) != nil {
+		if !on {
+			continue
+		}
+		okProv, err := a.providerAllowed(ctx, mv.TenantID, sessionProviderFrom(ctx))
+		if err != nil {
+			return store.Identity{}, "", nil, internalErr(err)
+		}
+		if !okProv {
 			continue
 		}
 		allowed, err := a.networkAllowed(r, mv.TenantID)
@@ -238,6 +310,35 @@ func (a *sshSigninAPI) eligible(r *http.Request) (store.Identity, string, []stor
 		account = id.key // no email behind this login (a dev login): the name it signs in with
 	}
 	return ident, account, out, nil
+}
+
+// providerAllowed applies the tenant's sign-in provider rule to a login provider, from the
+// database for this decision. Unlike the Console's check it fails closed: a rule that cannot be
+// read, or a tenant that is not there, refuses. A login with no provider to name (AUTH=dev or
+// proxy) matches no list, as in the Console.
+func (a *sshSigninAPI) providerAllowed(ctx context.Context, tenantID, prov string) (bool, error) {
+	rules, err := a.mgr.store.ListTenantLoginRules(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range rules {
+		if t.ID != tenantID {
+			continue
+		}
+		if slug, _, ok := auth.ParseTenantProviderID(prov); ok && slug != t.Slug {
+			return false, nil
+		}
+		if len(t.AllowedProviders) == 0 || prov == "" {
+			return true, nil
+		}
+		for _, p := range t.AllowedProviders {
+			if p == prov {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return false, nil
 }
 
 // networkAllowed applies the tenant's allowed_cidrs to this request's address. Unlike the
@@ -296,6 +397,17 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusBadRequest, "request")
 		return
 	}
+	// The request budget is spent before any database work, by the name the login resolves to.
+	who := a.mgr.resolveIdentity(r)
+	if who.key == "" {
+		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
+		return
+	}
+	if !a.pages.allow("id:"+who.key, a.now()) {
+		a.errPage(w, r, http.StatusTooManyRequests, "busy")
+		return
+	}
+	a.maybePrune(ctx)
 	ident, email, ms, aerr := a.eligible(r)
 	if aerr != nil {
 		if aerr.status == http.StatusUnauthorized {
@@ -309,9 +421,8 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 		a.errPage(w, r, http.StatusForbidden, "refused")
 		return
 	}
-	if !a.pages.allow("id:"+ident.ID, a.now()) {
-		a.errPage(w, r, http.StatusTooManyRequests, "busy")
-		return
+	if len(ms) > sshMaxChoices {
+		ms = ms[:sshMaxChoices]
 	}
 	type choice struct{ Ticket, MembershipID, Label, Role string }
 	var choices []choice
@@ -360,12 +471,34 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// maybePrune removes what has ended, at most once in sshPruneEvery per process, from the
+// request that notices it is due.
+func (a *sshSigninAPI) maybePrune(ctx context.Context) {
+	now := a.now().Unix()
+	last := a.lastPrune.Load()
+	if now-last < int64(sshPruneEvery/time.Second) || !a.lastPrune.CompareAndSwap(last, now) {
+		return
+	}
+	if err := a.mgr.store.PruneSSH(ctx, now, now-int64(sshRetention/time.Second)); err != nil {
+		log.Printf("ssh signin: prune: %v", err)
+	}
+}
+
 // allow is the member's "Allow". The ticket is the CSRF token: random, bound to this member,
 // shown only on the page, single use. The redirect target is the one stored with it.
 func (a *sshSigninAPI) allow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !sameConsoleOrigin(a.mgr.publicBaseURL, r) {
+	if !sameConsoleOrigin(a.origin, r) {
 		a.errPage(w, r, http.StatusForbidden, "refused")
+		return
+	}
+	who := a.mgr.resolveIdentity(r)
+	if who.key == "" {
+		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
+		return
+	}
+	if !a.allows.allow("id:"+who.key, a.now()) {
+		a.errPage(w, r, http.StatusTooManyRequests, "busy")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
@@ -403,7 +536,7 @@ func (a *sshSigninAPI) allow(w http.ResponseWriter, r *http.Request) {
 	}
 	code := "afssh_code_" + devIdPRandom(32)
 	ap, err := a.mgr.store.ApproveSSHTicket(ctx, devIdPHash(ticket), chosen.MembershipID, ident.ID,
-		devIdPHash(code), a.now().Unix(), int64(sshCodeTTL/time.Second))
+		sessionProviderFrom(ctx), devIdPHash(code), a.now().Unix(), int64(sshCodeTTL/time.Second))
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHApprovalGone):
@@ -456,14 +589,11 @@ func (a *sshSigninAPI) exchangeErr(w http.ResponseWriter, status int, code strin
 }
 
 // exchange registers the device. The code alone is not enough: the request has to be signed by
-// the key that was approved, so a code that leaves the machine is useless to whoever reads it.
+// the key that was approved, and nothing happens to the code or to a device until it is. A third
+// party who read the code from a browser history can therefore neither spend it nor, with a code
+// already spent, revoke the device made from it.
 func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
-	ip := clientIPFrom(r.Context())
-	key := "ip:" + r.RemoteAddr
-	if ip.OK {
-		key = "ip:" + ip.IP.String()
-	}
-	if !a.exch.allow(key, a.now()) {
+	if !a.exch.allow(registerSource(r), a.now()) {
 		a.exchangeErr(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
@@ -477,12 +607,38 @@ func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	pub, canonical, fp, ok := parseSSHEd25519(req.PublicKey)
 	sig, serr := base64.StdEncoding.DecodeString(req.Signature)
-	origin := strings.TrimRight(a.mgr.publicBaseURL, "/")
-	if !ok || serr != nil || len(sig) != ed25519.SignatureSize || !ed25519.Verify(pub, sshExchangeMessage(req.Code, origin), sig) {
+	if !ok || serr != nil || len(sig) != ed25519.SignatureSize || !ed25519.Verify(pub, sshExchangeMessage(req.Code, a.origin), sig) {
 		a.exchangeErr(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	d, err := a.mgr.store.RedeemSSHCode(r.Context(), devIdPHash(req.Code), canonical, store.NewID(),
+	ctx := r.Context()
+	hash := devIdPHash(req.Code)
+	ap, found, err := a.mgr.store.GetSSHApproval(ctx, hash, store.SSHApprovalCode)
+	if err != nil {
+		log.Printf("ssh signin: read code: %v", err)
+		a.exchangeErr(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	if !found || ap.PublicKey != canonical {
+		a.exchangeErr(w, http.StatusBadRequest, "invalid_code")
+		return
+	}
+	// The tenant's rules apply here as at the approval. This request has no session, so the
+	// provider is the one the member pressed Allow with, and the address is this request's.
+	allowed, err := a.providerAllowed(ctx, ap.TenantID, ap.Provider)
+	if err == nil && allowed {
+		allowed, err = a.networkAllowed(r, ap.TenantID)
+	}
+	if err != nil {
+		log.Printf("ssh signin: tenant rules: %v", err)
+		a.exchangeErr(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	if !allowed {
+		a.exchangeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	d, err := a.mgr.store.RedeemSSHCode(ctx, hash, canonical, store.NewID(),
 		a.now().Unix(), int64(sshDeviceIdle/time.Second), int64(sshDeviceAbs/time.Second))
 	switch {
 	case err == nil:

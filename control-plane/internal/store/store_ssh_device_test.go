@@ -44,7 +44,7 @@ func (f sshFix) ticket(t *testing.T, hash, key string) SSHApproval {
 	t.Helper()
 	a := SSHApproval{Hash: hash, Kind: SSHApprovalTicket, MembershipID: f.mem.ID, TenantID: f.tenant,
 		IdentityID: f.mem.IdentityID, PublicKey: key, Fingerprint: "SHA256:" + key, Name: "laptop",
-		OS: "windows", HelperVersion: "1", ExpiresAt: 10_000}
+		OS: "windows", HelperVersion: "1", CallbackPort: 53682, State: "state-" + hash, ExpiresAt: 10_000}
 	if err := f.st.InsertSSHTicket(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func (f sshFix) ticket(t *testing.T, hash, key string) SSHApproval {
 func (f sshFix) code(t *testing.T, hash, key string, expires int64) SSHApproval {
 	t.Helper()
 	f.ticket(t, "t-"+hash, key)
-	a, err := f.st.ApproveSSHTicket(context.Background(), "t-"+hash, f.mem.ID, f.mem.IdentityID, hash, 500, expires-500)
+	a, err := f.st.ApproveSSHTicket(context.Background(), "t-"+hash, f.mem.ID, f.mem.IdentityID, "google", hash, 500, expires-500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestSSHRevocationSurvivesReactivation(t *testing.T) {
 		if err := st.SetMembershipStatus(ctx, f.mem.ID, "active"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "old-ticket", f.mem.ID, f.mem.IdentityID, "code-from-old", 1003, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "old-ticket", f.mem.ID, f.mem.IdentityID, "", "code-from-old", 1003, 30); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an old ticket made a code: %v", name, err)
 		}
 		if n := f.auditCount(t, "ssh.device.revoke"); n < 1 {
@@ -532,16 +532,16 @@ func TestSSHApprovalsNeedTheRightMemberAndTenant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", mem2.ID, id2.ID, "stolen", 600, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", mem2.ID, id2.ID, "", "stolen", 600, 30); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: another member used the ticket: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "ok", 600, 30); err != nil {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "ok", 600, 30); err != nil {
 			t.Errorf("%s: the owner's ticket: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "twice", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "mine", f.mem.ID, f.mem.IdentityID, "", "twice", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: a ticket made two codes: %v", name, err)
 		}
-		if _, err := st.ApproveSSHTicket(ctx, "missing", f.mem.ID, f.mem.IdentityID, "x", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
+		if _, err := st.ApproveSSHTicket(ctx, "missing", f.mem.ID, f.mem.IdentityID, "", "x", 601, 30); !errors.Is(err, ErrSSHApprovalGone) {
 			t.Errorf("%s: an unknown ticket: %v", name, err)
 		}
 	}
@@ -785,4 +785,33 @@ func auditSSHRevokeRowTx(ctx context.Context, tx *sqlTx, tenantID, deviceID, mem
 	_, err := tx.ExecContext(ctx, `INSERT INTO audit_log(id, tenant_id, actor_kind, actor_id, action, target, detail, at) VALUES(?, ?, 'user', 'x', 'ssh.device.revoke', ?, ?, ?)`,
 		NewID(), tenantID, deviceID, "explicit (membership "+membershipID+")", NowTS())
 	return err
+}
+
+// The redirect target and the sign-in provider ride from the ticket to the code, and the code
+// can be read without being spent.
+func TestSSHCodeCarriesThePortAndTheProvider(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		f := newSSHFix(t, st, true)
+		code := f.code(t, "c1", "key-1", 10_000)
+		if code.CallbackPort != 53682 || code.Provider != "google" || code.State != "state-t-c1" {
+			t.Errorf("%s: code = %+v", name, code)
+		}
+		got, ok, err := st.GetSSHApproval(ctx, "c1", SSHApprovalCode)
+		if err != nil || !ok || got.TenantID != f.tenant || got.PublicKey != "key-1" || got.Provider != "google" || got.UsedAt != 0 {
+			t.Fatalf("%s: GetSSHApproval = %+v ok=%v err=%v", name, got, ok, err)
+		}
+		if _, ok, err := st.GetSSHApproval(ctx, "c1", SSHApprovalTicket); err != nil || ok {
+			t.Errorf("%s: a code was read as a ticket (%v, %v)", name, ok, err)
+		}
+		if _, ok, _ := st.GetSSHApproval(ctx, "nope", SSHApprovalCode); ok {
+			t.Errorf("%s: an unknown code was found", name)
+		}
+		if _, err := st.RedeemSSHCode(ctx, "c1", "key-1", "d", 1000, 500, 5000); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, _ := st.GetSSHApproval(ctx, "c1", SSHApprovalCode); !ok || got.UsedAt != 1000 {
+			t.Errorf("%s: a spent code is read as %+v", name, got)
+		}
+	}
 }

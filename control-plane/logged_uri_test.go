@@ -42,6 +42,12 @@ func TestLoggedURI(t *testing.T) {
 		{"/api/oauth%0Ax/cb?code=" + sec, "/api/oauth%0Ax/cb?<redacted>"},
 		{"/x%0Afake?a=%zz", "/x%0Afake?<redacted>"},
 		{"/x%0Afake?a=1", "/x%0Afake?a=1"},
+		// The SSH sign-in carries the device's key and name in the query, directly or in the
+		// login page's "next".
+		{"/ssh/login?pubkey=ssh-ed25519+AAAA&state=" + sec + "&name=laptop", "/ssh/login?<redacted>"},
+		{"/ssh/login/allow?x=1", "/ssh/login/allow?<redacted>"},
+		{"/login?next=%2Fssh%2Flogin%3Fpubkey%3DAAAA%26state%3D" + sec, "/login?<redacted>"},
+		{"/login?next=%2Fother", "/login?next=%2Fother"},
 	} {
 		u, err := url.ParseRequestURI(c.raw)
 		if err != nil {

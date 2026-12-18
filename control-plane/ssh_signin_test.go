@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -14,9 +13,12 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/edwards25519"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -32,6 +34,8 @@ type sshEnv struct {
 	tenant store.Tenant
 	mem    store.Membership
 	clock  time.Time
+	// provider is the sign-in provider the signed-in member's requests carry.
+	provider string
 }
 
 func newSSHEnv(t *testing.T, served, optIn bool) *sshEnv {
@@ -106,6 +110,9 @@ func (e *sshEnv) request(method, target, body string, hdr map[string]string, ip 
 	if ip != "" {
 		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, clientIPInfo{IP: netip.MustParseAddr(ip), OK: true}))
 	}
+	if e.provider != "" {
+		req = req.WithContext(withLoginRef(req.Context(), loginRef{provider: e.provider}))
+	}
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
 	return rec
@@ -152,14 +159,27 @@ func (e *sshEnv) approve(k sshKey) (code string, rec *httptest.ResponseRecorder)
 	return loc.Query().Get("code"), rec
 }
 
+// exchange is exchangeFrom with no known source address.
 func (e *sshEnv) exchange(k sshKey, code string, mutate func(*sshExchangeRequest)) *httptest.ResponseRecorder {
+	return e.exchangeFrom(k, code, "", mutate)
+}
+
+func (e *sshEnv) exchangeFrom(k sshKey, code, ip string, mutate func(*sshExchangeRequest)) *httptest.ResponseRecorder {
 	req := sshExchangeRequest{Code: code, PublicKey: k.line,
 		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, testBase)))}
 	if mutate != nil {
 		mutate(&req)
 	}
 	body, _ := json.Marshal(req)
-	return e.request(http.MethodPost, sshLoginExchange, string(body), map[string]string{"Content-Type": "application/json"}, "")
+	return e.request(http.MethodPost, sshLoginExchange, string(body), map[string]string{"Content-Type": "application/json"}, ip)
+}
+
+// setRule stores a tenant rule the store's own setters would not let through.
+func (e *sshEnv) setRule(column, value string) {
+	e.t.Helper()
+	if _, err := e.mgr.store.(*store.SQL).DB().Exec(`UPDATE tenant SET `+column+`=? WHERE id=?`, value, e.tenant.ID); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func TestSSHSigninIsA404WhileNotServed(t *testing.T) {
@@ -195,6 +215,18 @@ func TestSSHSigninOffIsA404BehindTheAuthGate(t *testing.T) {
 		cfg.authGate(mux).ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("signed-out %s with sign-in off: %d, want 404", p, rec.Code)
+		}
+		// Through the browser write gate as well, from another origin: not the gate's 403.
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			req := httptest.NewRequest(m, testBase+p, strings.NewReader("a=b"))
+			req.Header.Set("Origin", "https://evil.example")
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			cfg.authGate(browserWriteGate(mux)).ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("cross-origin %s %s with sign-in off: %d, want 404", m, p, rec.Code)
+			}
 		}
 	}
 	// Switched on, a signed-out visitor meets the login.
@@ -401,9 +433,7 @@ func TestSSHSigninAppliesTheTenantNetworkRule(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSSHEnv(t, true, true)
-			if err := e.mgr.store.SetTenantAllowedCIDRs(ctx, e.tenant.ID, c.cidrs); err != nil {
-				t.Skipf("the store refuses the rule: %v", err) // an unparsable one cannot be stored: nothing to test
-			}
+			e.setRule("allowed_cidrs", c.cidrs)
 			if rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, c.ip); rec.Code != c.want {
 				t.Errorf("page: %d, want %d", rec.Code, c.want)
 			}
@@ -464,16 +494,28 @@ func TestSSHExchangeNeedsTheApprovedKeyToSign(t *testing.T) {
 	bad("a short signature", func(r *sshExchangeRequest) { r.Signature = base64.StdEncoding.EncodeToString([]byte("x")) })
 	bad("a key that is not ed25519", func(r *sshExchangeRequest) { r.PublicKey = "ssh-rsa AAAA" })
 	bad("no code", func(r *sshExchangeRequest) { r.Code = "" })
-	// The thief signs their own key for the victim's code: the signature is good, the key is not
-	// the approved one, and the code is spent for it.
+	// Someone who has the code signs it with their own key: the signature is good, the key is not
+	// the approved one. It changes nothing: the member's own exchange still works.
 	if rec := e.exchange(thief, code, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("another key with a valid signature: %d", rec.Code)
 	}
-	if rec := e.exchange(k, code, nil); rec.Code != http.StatusBadRequest {
-		t.Errorf("the code after a wrong key was tried: %d, want it spent", rec.Code)
+	if rec := e.exchange(k, code, nil); rec.Code != http.StatusOK {
+		t.Errorf("the member's exchange after a stranger tried the code: %d %s, want it unspent", rec.Code, rec.Body)
 	}
-	// An unknown field or a body that is not JSON.
-	for _, body := range []string{`{"code":"x","extra":1}`, `not json`, strings.Repeat("a", sshMaxExchangeBytes+1)} {
+	// The same request that works, with one field more, is refused.
+	k2 := newSSHKey(t) // k is registered by now, and a key registers once
+	fresh, _ := e.approve(k2)
+	signed, _ := json.Marshal(sshExchangeRequest{Code: fresh, PublicKey: k2.line,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k2.priv, sshExchangeMessage(fresh, testBase)))})
+	withExtra := strings.TrimSuffix(string(signed), "}") + `,"extra":1}`
+	if rec := e.request(http.MethodPost, sshLoginExchange, withExtra, map[string]string{"Content-Type": "application/json"}, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("an unknown field: %d, want 400", rec.Code)
+	}
+	if rec := e.exchange(k2, fresh, nil); rec.Code != http.StatusOK {
+		t.Errorf("the same request without it: %d %s, want 200 (so the refusal above was the field)", rec.Code, rec.Body)
+	}
+	// A body that is not JSON, or too large.
+	for _, body := range []string{`not json`, strings.Repeat("a", sshMaxExchangeBytes+1)} {
 		if rec := e.request(http.MethodPost, sshLoginExchange, body, map[string]string{"Content-Type": "application/json"}, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("body %.20q: %d", body, rec.Code)
 		}
@@ -489,12 +531,18 @@ func TestSSHExchangeCodeWorksOnceAndAReplayRevokes(t *testing.T) {
 		t.Fatalf("first exchange: %d %s", ex.Code, ex.Body)
 	}
 	var out sshExchangeResponse
-	_ = json.Unmarshal(ex.Body.Bytes(), &out)
+	if err := json.Unmarshal(ex.Body.Bytes(), &out); err != nil || out.DeviceID == "" {
+		t.Fatalf("response %s: %v", ex.Body, err)
+	}
+	ctx := context.Background()
+	if _, ok, err := e.mgr.store.GetLiveSSHDevice(ctx, out.DeviceID, e.clock.Unix()+1); err != nil || !ok {
+		t.Fatalf("the device is not live before the replay (%v)", err)
+	}
 	if rec := e.exchange(k, code, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("replay: %d", rec.Code)
 	}
-	if _, ok, _ := e.mgr.store.GetLiveSSHDevice(context.Background(), out.DeviceID, e.clock.Unix()+1); ok {
-		t.Error("a replayed code left its device live")
+	if _, ok, err := e.mgr.store.GetLiveSSHDevice(ctx, out.DeviceID, e.clock.Unix()+1); err != nil || ok {
+		t.Errorf("a replayed code left its device live (%v)", err)
 	}
 }
 
@@ -546,4 +594,231 @@ func TestSSHExchangeIsRateLimited(t *testing.T) {
 	}
 }
 
-var _ = bytes.NewReader
+// Whoever holds the code but not the approved key can neither spend it nor revoke the device
+// that came of it.
+func TestSSHExchangeByAStrangerChangesNothing(t *testing.T) {
+	k, thief := newSSHKey(t), newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	ctx := context.Background()
+	code, _ := e.approve(k)
+	ex := e.exchange(k, code, nil)
+	if ex.Code != http.StatusOK {
+		t.Fatalf("exchange: %d", ex.Code)
+	}
+	var out sshExchangeResponse
+	if err := json.Unmarshal(ex.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	// The code is spent now. A stranger who read it from a history replays it with their own key.
+	if rec := e.exchange(thief, code, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("a stranger's replay: %d", rec.Code)
+	}
+	if _, ok, err := e.mgr.store.GetLiveSSHDevice(ctx, out.DeviceID, e.clock.Unix()+1); err != nil || !ok {
+		t.Errorf("a stranger's replay revoked the device (%v)", err)
+	}
+	// The approved key's own replay is what revokes.
+	if rec := e.exchange(k, code, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("the key holder's replay: %d", rec.Code)
+	}
+	if _, ok, _ := e.mgr.store.GetLiveSSHDevice(ctx, out.DeviceID, e.clock.Unix()+1); ok {
+		t.Error("the key holder's replay left the device live")
+	}
+}
+
+// The tenant's network rule applies to the exchange too, from the address that request comes from.
+func TestSSHExchangeAppliesTheNetworkRuleAndTheProvider(t *testing.T) {
+	k := newSSHKey(t)
+	ctx := context.Background()
+	t.Run("another network", func(t *testing.T) {
+		e := newSSHEnv(t, true, true)
+		e.setRule("allowed_cidrs", "203.0.113.0/24")
+		page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "203.0.113.9")
+		ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+		rec := e.request(http.MethodPost, sshLoginAllow, url.Values{"ticket": {ticket}, "membership": {mem}}.Encode(), sameSite, "203.0.113.9")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("allow: %d", rec.Code)
+		}
+		loc, _ := url.Parse(rec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+		for _, ip := range []string{"198.51.100.7", ""} {
+			if ex := e.exchangeFrom(k, code, ip, nil); ex.Code != http.StatusForbidden {
+				t.Errorf("exchange from %q: %d %s, want 403", ip, ex.Code, ex.Body)
+			}
+		}
+		// A refusal spends nothing: from the allowed network the same code works.
+		if ex := e.exchangeFrom(k, code, "203.0.113.9", nil); ex.Code != http.StatusOK {
+			t.Errorf("exchange from the allowed network: %d %s", ex.Code, ex.Body)
+		}
+	})
+	t.Run("a rule added between approval and exchange", func(t *testing.T) {
+		e := newSSHEnv(t, true, true)
+		code, _ := e.approve(k)
+		e.setRule("allowed_cidrs", "198.51.100.0/24")
+		if ex := e.exchangeFrom(k, code, "203.0.113.9", nil); ex.Code != http.StatusForbidden {
+			t.Errorf("exchange after the rule was added: %d, want 403", ex.Code)
+		}
+	})
+	t.Run("a provider rule", func(t *testing.T) {
+		e := newSSHEnv(t, true, true)
+		if err := e.mgr.store.SetTenantLogin(ctx, e.tenant.ID, "github", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		e.provider = "google"
+		if rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("page with the wrong provider: %d, want 403", rec.Code)
+		}
+		e.provider = "github"
+		code, rec := e.approve(k)
+		if code == "" {
+			t.Fatalf("approve: %d", rec.Code)
+		}
+		// The administrator changes the rule before the exchange: the provider the member
+		// approved with is what is checked, against the rule now in force.
+		if err := e.mgr.store.SetTenantLogin(ctx, e.tenant.ID, "google", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if ex := e.exchange(k, code, nil); ex.Code != http.StatusForbidden {
+			t.Errorf("exchange after the provider rule changed: %d %s, want 403", ex.Code, ex.Body)
+		}
+	})
+}
+
+// One source address range is one bucket however many addresses it uses.
+func TestSSHExchangeRateLimitKeysOnTheSource(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	k := newSSHKey(t)
+	var last int
+	for i := 0; i <= sshExchangesPerHour; i++ {
+		// A different address of the same /64 each time.
+		last = e.exchangeFrom(k, "afssh_code_x", "2001:db8:1:2::"+strconv.Itoa(i+1), nil).Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Errorf("exchange %d from one /64: %d, want 429", sshExchangesPerHour+1, last)
+	}
+	if rec := e.exchangeFrom(k, "afssh_code_x", "2001:db8:9:9::1", nil); rec.Code == http.StatusTooManyRequests {
+		t.Error("another network shares the limit")
+	}
+}
+
+// A ticket made for one membership does not work with another membership of the same member.
+func TestSSHAllowRefusesATicketForAnotherMembership(t *testing.T) {
+	ctx := context.Background()
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	tn2, err := e.mgr.store.CreateTenant(ctx, "second-"+store.NewID()[:6], "Second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem2, err := e.mgr.store.EnsureMembership(ctx, e.ident.ID, tn2.ID, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mgr.store.SetTenantSSH(ctx, tn2.ID, true, e.ident.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()
+	tickets, mems := sshTicketRE.FindAllStringSubmatch(page, -1), sshMembershipRE.FindAllStringSubmatch(page, -1)
+	if len(tickets) != 2 || len(mems) != 2 {
+		t.Fatalf("%d tickets and %d memberships on the page, want 2 and 2", len(tickets), len(mems))
+	}
+	swapped := url.Values{"ticket": {tickets[0][1]}, "membership": {mems[1][1]}}.Encode()
+	if rec := e.request(http.MethodPost, sshLoginAllow, swapped, sameSite, ""); rec.Code == http.StatusFound {
+		t.Error("a ticket was used with another membership of the same member")
+	}
+	own := url.Values{"ticket": {tickets[0][1]}, "membership": {mems[0][1]}}.Encode()
+	if rec := e.request(http.MethodPost, sshLoginAllow, own, sameSite, ""); rec.Code != http.StatusFound {
+		t.Errorf("the ticket with its own membership: %d (a swapped attempt must not have spent it)", rec.Code)
+	}
+	_ = mem2
+}
+
+// Keys of small or mixed order verify signatures nobody made, so they are not approved.
+func TestSSHKeysOfSmallOrderAreRefused(t *testing.T) {
+	line := func(raw []byte) string {
+		var blob []byte
+		for _, part := range [][]byte{[]byte("ssh-ed25519"), raw} {
+			blob = binary.BigEndian.AppendUint32(blob, uint32(len(part)))
+			blob = append(blob, part...)
+		}
+		return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
+	}
+	hexKey := func(h string) []byte {
+		b := make([]byte, len(h)/2)
+		for i := range b {
+			v, _ := strconv.ParseUint(h[2*i:2*i+2], 16, 8)
+			b[i] = byte(v)
+		}
+		return b
+	}
+	for name, h := range map[string]string{
+		"identity":                 "0100000000000000000000000000000000000000000000000000000000000000",
+		"order 4 (y = 0)":          "0000000000000000000000000000000000000000000000000000000000000000",
+		"order 2":                  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"order 8":                  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+		"another of order 8":       "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+		"identity, not canonical":  "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"not a point on the curve": "0200000000000000000000000000000000000000000000000000000000000000",
+	} {
+		if _, _, _, ok := parseSSHEd25519(line(hexKey(h))); ok {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	// And the keys the helper really makes pass.
+	for i := 0; i < 20; i++ {
+		if _, _, _, ok := parseSSHEd25519(newSSHKey(t).line); !ok {
+			t.Fatal("a generated key was refused")
+		}
+	}
+	// A prime-order point plus a small-order one is refused too.
+	k := newSSHKey(t)
+	mixed := addTorsion(t, k.pub, hexKey("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
+	if _, _, _, ok := parseSSHEd25519(line(mixed)); ok {
+		t.Error("a key with a torsion component was accepted")
+	}
+}
+
+func TestSSHOriginIsNormalised(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://af.example.com":         "https://af.example.com",
+		"https://af.example.com/":        "https://af.example.com",
+		"https://AF.Example.com:443":     "https://af.example.com",
+		"https://af.example.com:8443/":   "https://af.example.com:8443",
+		"https://[2001:db8::1]:443":      "https://[2001:db8::1]",
+		"http://af.example.com":          "",
+		"https://af.example.com/console": "",
+		"https://u:p@af.example.com":     "",
+		"https://af.example.com?x=1":     "",
+		"":                               "",
+		"not a url":                      "",
+	} {
+		got, ok := sshOrigin(in)
+		if got != want || ok != (want != "") {
+			t.Errorf("sshOrigin(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	// A base URL with the default port still signs in: the browser's Origin has no port.
+	e := newSSHEnv(t, true, true)
+	e.mgr.publicBaseURL = "https://af.example.com:443/"
+	e.api = newSSHSigninAPIWith(config{mgr: e.mgr, publicBaseURL: e.mgr.publicBaseURL, brand: newBrandResolver(brandConfig{}, nil)}, sshSigninSwitches{on: true})
+	e.api.now = func() time.Time { return e.clock }
+	e.mux = http.NewServeMux()
+	e.api.mount(e.mux)
+	k := newSSHKey(t)
+	if code, rec := e.approve(k); code == "" {
+		t.Fatalf("approve with a default port in the base URL: %d", rec.Code)
+	}
+}
+
+// addTorsion returns the encoding of P + T.
+func addTorsion(t *testing.T, pub, torsion []byte) []byte {
+	t.Helper()
+	p, err := new(edwards25519.Point).SetBytes(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := new(edwards25519.Point).SetBytes(torsion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return new(edwards25519.Point).Add(p, q).Bytes()
+}

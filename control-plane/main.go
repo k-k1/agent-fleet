@@ -980,8 +980,20 @@ func loggedURI(u *url.URL) string {
 		return u.RequestURI()
 	}
 	ep := u.EscapedPath()
-	if strings.Contains(u.Path, "oauth") || u.Path == devIdPPath || strings.HasPrefix(u.Path, devIdPPath+"/") {
+	if strings.Contains(u.Path, "oauth") || u.Path == devIdPPath || strings.HasPrefix(u.Path, devIdPPath+"/") ||
+		strings.HasPrefix(u.Path, sshLoginPath) {
 		return ep + "?<redacted>"
+	}
+	// The login page keeps where to go back to in "next": for the SSH sign-in that holds the
+	// device's key and name, which are not for a log.
+	if u.Path == "/login" {
+		if q, err := url.ParseQuery(u.RawQuery); err == nil {
+			for _, nx := range q["next"] {
+				if strings.HasPrefix(nx, sshLoginPath) {
+					return ep + "?<redacted>"
+				}
+			}
+		}
 	}
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
