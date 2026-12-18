@@ -92,5 +92,12 @@ func tryLock(f *os.File) error {
 
 func unlock(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 
-// openNoFollow makes an open fail on a link in the last path component.
-const openNoFollow = syscall.O_NOFOLLOW
+// openLockFile opens (and with create, makes) a lock file without following a link in the last
+// component.
+func openLockFile(path string, create bool) (*os.File, error) {
+	flags := os.O_RDWR | syscall.O_NOFOLLOW
+	if create {
+		flags |= os.O_CREATE
+	}
+	return os.OpenFile(path, flags, 0o600)
+}

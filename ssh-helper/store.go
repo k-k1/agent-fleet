@@ -187,11 +187,7 @@ func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func
 // lockPath takes an exclusive lock on a file, opened without following a link and required to be a
 // regular file, waiting up to wait.
 func lockPath(path string, wait time.Duration, create bool) (func(), error) {
-	flags := os.O_RDWR | openNoFollow
-	if create {
-		flags |= os.O_CREATE
-	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := openLockFile(path, create)
 	if err != nil {
 		return nil, err
 	}
@@ -435,7 +431,12 @@ func (s *store) pin(alias, key string, expectOld *string) error {
 	case expectOld != nil && (!has || old != *expectOld):
 		return errPinChanged
 	}
-	return writeSecret(s.knownHostsPath(), []byte(strings.Join(append(dropAlias(lines, alias), alias+" "+key), "\n")+"\n"))
+	out := []byte(strings.Join(append(dropAlias(lines, alias), alias+" "+key), "\n") + "\n")
+	// The file that would be written must be one the next read accepts.
+	if len(out) > maxPrivateFile {
+		return fmt.Errorf("%s would grow past %d bytes; remove old entries by hand first", s.knownHostsPath(), maxPrivateFile)
+	}
+	return writeSecret(s.knownHostsPath(), out)
 }
 
 func dropAlias(lines []string, alias string) []string {
@@ -484,4 +485,18 @@ func fingerprintOfLine(line string) string {
 // plainKnownHostName accepts a single host name with no pattern, list, negation, hash or marker.
 func plainKnownHostName(n string) bool {
 	return n != "" && len(n) <= 120 && strings.Trim(n, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
+}
+
+// originOfDir reads which origin an origin folder belongs to, for deleting a folder whose device
+// record may be damaged ("" when it cannot be told).
+func (s *store) originOfDir(dir string) string {
+	data, err := s.readPrivate(filepath.Join(dir, "device.json"))
+	if err != nil {
+		return ""
+	}
+	var dev device
+	if json.Unmarshal(data, &dev) != nil {
+		return ""
+	}
+	return dev.Origin
 }

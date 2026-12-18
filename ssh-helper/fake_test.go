@@ -47,6 +47,7 @@ type fakeServer struct {
 	hostKey    string
 	stream     func(*websocket.Conn)
 	logoutSt   int    // 0 = normal, else forced status
+	onLogout   func() // runs while a logout request is being served
 	logoutBody string // when set, logout answers 200 with this body instead
 	streamSt   int    // 0 = normal, else a forced refusal status with code streamCode
 	streamCode string
@@ -246,6 +247,9 @@ func (f *fakeServer) logout(w http.ResponseWriter, r *http.Request) {
 	dev, ok := f.verify(w, r, "af-ssh-logout/v1", http.MethodPost, "/ssh/logout")
 	if !ok {
 		return
+	}
+	if f.onLogout != nil {
+		f.onLogout()
 	}
 	f.mu.Lock()
 	forced, body := f.logoutSt, f.logoutBody

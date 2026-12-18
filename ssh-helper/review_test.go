@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -702,5 +703,125 @@ func TestAnOversizedKnownHostsIsNotCutAndWrittenBack(t *testing.T) {
 	}
 	if readFile(t, s.knownHostsPath()) != big {
 		t.Fatal("the file was truncated")
+	}
+}
+
+// --- final round ----------------------------------------------------------------
+
+func TestWindowsLockFileAttributesRefuseLinksAndFolders(t *testing.T) {
+	for attrs, want := range map[uint32]bool{
+		0x80:         false, // normal
+		0x20:         false, // archive
+		0x400:        true,  // reparse point: symlink, junction, mount point
+		0x400 | 0x20: true,
+		0x10:         true, // directory
+	} {
+		if got := notPlainFile(attrs); got != want {
+			t.Errorf("notPlainFile(%#x) = %v, want %v", attrs, got, want)
+		}
+	}
+}
+
+// The origin's lock is held while the server is asked, so a second command cannot swap the device.
+func TestLogoutHoldsTheOriginLockWhileTheServerIsAsked(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	var during error
+	f.onLogout = func() {
+		rel, err := a.store.lockOrigin(a.store.originDir(f.origin), 0, false)
+		if err == nil {
+			rel()
+		}
+		during = err
+	}
+	if rc := a.runArgs("logout", f.origin); rc != 0 {
+		t.Fatalf("rc=%d %s", rc, a.stderr)
+	}
+	if during == nil {
+		t.Fatal("the origin was not locked while the server was being asked")
+	}
+}
+
+// A login that completes after uninstall listed the origins is revoked, not just deleted.
+func TestUninstallRevokesADeviceItFindsUnderTheLock(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	if rc := a.runArgs("uninstall"); rc != 0 {
+		t.Fatalf("rc=%d", rc)
+	}
+	f.mu.Lock()
+	revoked := f.revoked[d.DeviceID]
+	f.mu.Unlock()
+	if !revoked {
+		t.Fatal("the device was deleted locally without being revoked")
+	}
+}
+
+func TestUninstallStopsWhileALoginHoldsTheFirstLoginLock(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	dir := a.store.originDir(f.origin)
+	hold, err := a.store.lockOrigin(dir, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	if rc := a.runArgs("uninstall"); rc == 0 {
+		t.Fatal("uninstall went on past an origin that is being worked on")
+	}
+	if fileExists(a.exe) == false {
+		t.Fatal("the program was deleted although uninstall stopped")
+	}
+}
+
+func TestUninstallWaitsForAnUpdateBeforeDeletingTheProgram(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	hold, err := lockPath(updateLockPath(a.exe), 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	a.runArgs("uninstall")
+	if !fileExists(a.exe) {
+		t.Fatal("the program was deleted under a running update")
+	}
+}
+
+func TestUpdateNeedsAKnownStartingFile(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	a, exe := updateApp(t, r)
+	a.startInfo = nil
+	if rc := a.runArgs("update"); rc == 0 || readFile(t, exe) != "old binary" {
+		t.Fatalf("rc=%d", rc)
+	}
+	if r.hits["manifest"] != 0 {
+		t.Fatal("the network was used before the program was identified")
+	}
+	if !strings.Contains(fmt.Sprint(a.stderr), "cannot tell which program") {
+		t.Fatalf("stderr = %v", a.stderr)
+	}
+}
+
+func TestAPinThatWouldGrowTheFilePastTheLimitIsRefused(t *testing.T) {
+	s := &store{root: t.TempDir()}
+	os.Chmod(s.root, 0o700)
+	k := testHostKey(t)
+	line := "mine " + k + "\n"
+	pad := strings.Repeat("#", maxPrivateFile-len(line)-1) + "\n"
+	content := pad + line
+	if len(content) > maxPrivateFile {
+		t.Fatal("test setup is over the limit")
+	}
+	writeSecret(s.knownHostsPath(), []byte(content))
+	if err := s.pin("other", testHostKey(t), nil); err == nil {
+		t.Fatal("a pin was written that the next read would refuse")
+	}
+	if readFile(t, s.knownHostsPath()) != content {
+		t.Fatal("the file was changed")
 	}
 }

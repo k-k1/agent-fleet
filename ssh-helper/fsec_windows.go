@@ -197,6 +197,34 @@ func unlock(f *os.File) {
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 }
 
-// openNoFollow: Windows has no such flag for os.OpenFile; lock files live in folders that
-// checkPrivateDir has judged, and a reparse point there is refused.
-const openNoFollow = 0
+// openLockFile opens (and with create, makes) a lock file with FILE_FLAG_OPEN_REPARSE_POINT, so a
+// link in the last component is opened as the link itself, and then refuses it from the handle's
+// own attributes. os.OpenFile would follow the link.
+func openLockFile(path string, create bool) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	disp := uint32(windows.OPEN_EXISTING)
+	if create {
+		disp = windows.OPEN_ALWAYS
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, disp,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		}
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || notPlainFile(info.FileAttributes) {
+		_ = windows.CloseHandle(h)
+		if err == nil {
+			err = fmt.Errorf("%s is not a regular file (or is a link)", path)
+		}
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}

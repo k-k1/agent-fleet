@@ -51,6 +51,8 @@ it says the device stays valid until it is revoked in the Console and offers `lo
 `config` needs OpenSSH 8.5 or newer on the client: the block sets `KnownHostsCommand none`, which older
 versions reject, and a rejected option makes ssh fail for every host that reads the file.
 
+`update` compares the installed file with how it was when the process started (identity, time, size) and refuses when it differs; on Windows this does not pin the running image itself.
+
 ## Updates
 
 Release builds carry a release public key and a channel address, injected at build time:

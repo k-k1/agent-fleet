@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -70,6 +71,19 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	dir := a.store.originDir(origin)
+	if err := a.store.checkChain(dir); errors.Is(err, fs.ErrNotExist) {
+		return failf(exitNotReady, "not signed in to %s", origin)
+	} else if err != nil {
+		return err
+	}
+	// The origin's lock is held from reading the device to deleting it: a login or a second logout
+	// cannot swap the device while the server is being asked about the old one.
+	release, err := a.store.lockOrigin(dir, 2*time.Second, true)
+	if err != nil {
+		return failf(exitFailed, "%v", err)
+	}
+	defer release()
 	d, err := a.store.loadDevice(origin)
 	if errors.Is(err, errNotSignedIn) {
 		return failf(exitNotReady, "not signed in to %s", origin)
@@ -81,7 +95,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		d = device{Origin: origin}
 	}
 	if local {
-		if err := a.removeDeviceLocked(origin); err != nil {
+		if err := a.store.removeOwned(dir); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.stdout, "Deleted the device key for %s from this machine. The server was not asked: the device stays valid until it is revoked in the Console.\n", origin)
@@ -91,7 +105,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, origin)
 		return failf(exitCodeOf(err), "logout not confirmed")
 	}
-	if err := a.removeDeviceLocked(origin); err != nil {
+	if err := a.store.removeOwned(dir); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.stdout, "Signed out: the server revoked this device and its key was deleted. The pinned host key was kept.\n")
@@ -109,36 +123,41 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 	if len(pos) != 0 {
 		return failf(exitUsage, "usage: af-ssh-helper uninstall [--keep-known-hosts]")
 	}
-	origins, err := a.store.origins()
+	dirs, err := a.store.originDirs()
 	if err != nil {
 		return err
 	}
-	var unconfirmed []string
-	for _, origin := range origins {
-		d, err := a.store.loadDevice(origin)
+	var unconfirmed, busy []string
+	for _, dir := range dirs {
+		// Each origin is handled under its own lock from reading the device to deleting it, so a
+		// login that finishes meanwhile is neither skipped nor deleted without being revoked.
+		release, err := a.store.lockOrigin(dir, 2*time.Second, true)
 		if err != nil {
-			unconfirmed = append(unconfirmed, origin)
+			busy = append(busy, filepath.Base(dir))
+			fmt.Fprintf(a.stdout, "Skipped %s: %v\n", filepath.Base(dir), err)
 			continue
 		}
-		if err := a.revoke(ctx, d); err == nil {
+		if origin := a.store.originOfDir(dir); origin == "" {
+			unconfirmed = append(unconfirmed, filepath.Base(dir))
+		} else if d, err := a.store.loadDevice(origin); err != nil {
+			unconfirmed = append(unconfirmed, origin)
+		} else if err := a.revoke(ctx, d); err == nil {
 			fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", origin)
 		} else {
 			unconfirmed = append(unconfirmed, origin)
 			fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", origin, err)
 		}
+		err = a.store.removeOwned(dir)
+		release()
+		if err != nil {
+			return err
+		}
 	}
 	if len(unconfirmed) > 0 {
 		fmt.Fprintf(a.stdout, "%s Revoke it in the Console: %s\n", unconfirmedHint, strings.Join(unconfirmed, ", "))
 	}
-	// Only the files the helper made are removed, never a folder's whole content.
-	dirs, err := a.store.originDirs()
-	if err != nil {
-		return err
-	}
-	for _, d := range dirs {
-		if err := a.removeOwnedLocked(d); err != nil {
-			return err
-		}
+	if len(busy) > 0 {
+		return failf(exitFailed, "uninstall stopped: a login or logout is running for %s; finish it and run uninstall again", strings.Join(busy, ", "))
 	}
 	_ = os.Remove(dirJoin(a.store.root, "origins"))
 	if !keepKnown {
@@ -172,31 +191,19 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		return nil
 	}
 	if a.exe != "" {
+		// Under the update lock, so an update that has just checked the program cannot put it
+		// back; the lock file stays, as every lock file does.
+		release, err := lockPath(updateLockPath(a.exe), 5*time.Second, true)
+		if err != nil {
+			fmt.Fprintf(a.stdout, "Could not delete %s: an update is running (%v)\n", a.exe, err)
+			return nil
+		}
+		defer release()
 		if err := os.Remove(a.exe); err != nil {
 			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", a.exe, err)
 		} else {
-			_ = os.Remove(updateLockPath(a.exe)) // nothing is left to update, so nothing to exclude
 			fmt.Fprintf(a.stdout, "Deleted %s.\n", a.exe)
 		}
 	}
 	return nil
-}
-
-// removeDeviceLocked deletes an origin's files under the origin's login lock, so a login that is
-// waiting for the browser cannot store a key after the files were deleted, and a deletion cannot
-// take the temporary file a login is writing.
-func (a *app) removeDeviceLocked(origin string) error {
-	return a.removeOwnedLocked(a.store.originDir(origin))
-}
-
-func (a *app) removeOwnedLocked(dir string) error {
-	release, err := a.store.lockOrigin(dir, 2*time.Second, false)
-	if errors.Is(err, fs.ErrNotExist) {
-		return a.store.removeOwned(dir) // no lock file: no login ever started here
-	}
-	if err != nil {
-		return err
-	}
-	defer release()
-	return a.store.removeOwned(dir)
 }

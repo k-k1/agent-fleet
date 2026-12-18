@@ -35,3 +35,14 @@ func aclTooWide(entries []aclEntry, hasDACL bool, userSID string) error {
 	}
 	return nil
 }
+
+// Windows file attribute bits the lock-file check looks at.
+const (
+	attrDirectory    = 0x10
+	attrReparsePoint = 0x400
+)
+
+// notPlainFile is true for attributes of a directory or a link of any kind (a symbolic link, a
+// junction, a mount point). The decision is pure so it is tested on every OS; the Windows file
+// only reads the attributes from the open handle.
+func notPlainFile(attrs uint32) bool { return attrs&(attrDirectory|attrReparsePoint) != 0 }

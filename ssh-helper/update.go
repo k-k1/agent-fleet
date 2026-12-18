@@ -184,7 +184,10 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	}
 	// The file at the path must still be the program this process started from: if a newer one
 	// was installed after we began running, "unchanged since now" would be measured against it.
-	if a.startInfo != nil && !sameProgram(a.startInfo, before) {
+	if a.startInfo == nil {
+		return failf(exitFailed, "cannot tell which program this process started from; run af-ssh-helper update again")
+	}
+	if !sameProgram(a.startInfo, before) {
 		return failf(exitFailed, "%s was replaced after this program started; run af-ssh-helper update again", a.exe)
 	}
 	manifest, err := a.fetchLimited(ctx, a.updateURL, maxManifestBytes, manifestTimeout)
@@ -297,5 +300,8 @@ func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (st
 
 // sameProgram is true when two stats describe the same installed file, unchanged.
 func sameProgram(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
 	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
 }

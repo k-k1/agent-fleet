@@ -91,6 +91,7 @@ func updateApp(t *testing.T, r *releaseServer) (*app, string) {
 	a.releaseKey = r.pubB64
 	a.updateURL = r.srv.URL + "/manifest.json"
 	a.updateClient = r.srv.Client()
+	a.startInfo, _ = os.Stat(a.exe)
 	return a, a.exe
 }
 
