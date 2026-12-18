@@ -261,6 +261,11 @@ func TestEndingAStreamSweepsTheGroupOnlyWithWaitid(t *testing.T) {
 				waitExited = func(int) error { return waitidErr }
 				t.Cleanup(func() { waitExited = old })
 			}
+			if fd, err := unix.PidfdOpen(os.Getpid(), 0); err != nil {
+				t.Skipf("no pidfd here: %v", err)
+			} else {
+				_ = unix.Close(fd)
+			}
 			dir := t.TempDir()
 			script := "sleep 9 </dev/null >/dev/null 2>&1 &\necho $! > " + dir + "/member\necho $$ > " + dir + "/leader\nexec cat"
 			s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, script)})

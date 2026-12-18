@@ -188,17 +188,24 @@ func reap(cmd *exec.Cmd) error {
 	if err == nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	_ = cmd.Wait()
+	if werr := cmd.Wait(); werr != nil {
+		// A non-zero exit is how sshd ends a refused login; anything else is the wait itself failing.
+		var exit *exec.ExitError
+		if !errors.As(werr, &exit) && err == nil {
+			err = werr
+		}
+	}
 	return err
 }
 
 // waitidUsable reports whether this host lets the Agent call waitid: asked about the Agent's own
-// pid, never its child, a working waitid answers ECHILD and a sandbox that refuses it does not.
-// Go's cmd.Wait needs it too, so without it sshd could not be reaped. A variable for tests.
+// pid, never its child, a working waitid answers ECHILD at once and a sandbox that refuses it does
+// not. The flags are the ones reap and Go's cmd.Wait use, since a filter may treat them apart.
+// Without waitid sshd could not be reaped. A variable for tests.
 var waitidUsable = func() bool {
 	var info unix.Siginfo
 	for {
-		if err := unix.Waitid(unix.P_PID, os.Getpid(), &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT, nil); err != unix.EINTR {
+		if err := unix.Waitid(unix.P_PID, os.Getpid(), &info, unix.WEXITED|unix.WNOWAIT, nil); err != unix.EINTR {
 			return err == unix.ECHILD
 		}
 	}
@@ -370,7 +377,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		_ = p.stderr.SetReadDeadline(time.Now().Add(drainWait))
 		close(waited)
 		if err != nil {
-			log.Printf("sshx: waitid: %v; sshd's process group was not swept", err)
+			log.Printf("sshx: reaping sshd: %v; its process group may not have been swept", err)
 		}
 	}()
 	defer func() {
