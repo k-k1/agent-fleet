@@ -285,13 +285,13 @@ type flakyCloseStore struct {
 	calls int
 }
 
-func (f *flakyCloseStore) CloseSSHIncarnation(ctx context.Context, wsID string) error {
+func (f *flakyCloseStore) CloseSSHIncarnation(ctx context.Context, wsID string) (string, error) {
 	f.calls++
 	if f.fail != 0 {
 		if f.fail > 0 {
 			f.fail--
 		}
-		return context.DeadlineExceeded
+		return "", context.DeadlineExceeded
 	}
 	return f.Store.CloseSSHIncarnation(ctx, wsID)
 }
@@ -348,7 +348,8 @@ func TestSSHAdmissionCloseIsRetriedAndIndependent(t *testing.T) {
 	open()
 	start := time.Now()
 	e.mgr.closeSSHAdmission(ctx, ws)
-	if always.calls != sshCloseAttempts || time.Since(start) > 3*time.Second {
+	// Three attempts wait 100ms and 300ms between them, and nothing after the last.
+	if always.calls != sshCloseAttempts || time.Since(start) > 700*time.Millisecond {
 		t.Errorf("a failing close made %d attempts in %s", always.calls, time.Since(start))
 	}
 }
@@ -559,5 +560,58 @@ func TestAFailedStartTakesBackItsIncarnation(t *testing.T) {
 	}
 	if len(incarnationIn(envs)) == 0 {
 		t.Error("the failed start never built the runtime with an incarnation, so the check proves nothing")
+	}
+}
+
+// A stop that fails puts admission back, because the Workspace is still running; a newer start's
+// incarnation is not overwritten by it.
+func TestAFailedStopPutsAdmissionBack(t *testing.T) {
+	ctx := context.Background()
+	e := newSSHEnv(t, true, true)
+	ws := e.workspace()
+	env, inc := e.mgr.openSSHIncarnation(ctx, ws)
+	if env == "" {
+		t.Fatal("no incarnation")
+	}
+	failing := stopFails{stubRuntime: stubRuntime{}}
+	if err := e.mgr.stopRecordedAt(ctx, ws, failing, false, false); err == nil {
+		t.Fatal("the stop did not fail")
+	}
+	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != inc {
+		t.Errorf("a failed stop left the Workspace without SSH: %+v, want %s back", got, inc)
+	}
+	// A stop that succeeds leaves it closed.
+	if err := e.mgr.stopRecordedAt(ctx, ws, stubRuntime{}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != "" {
+		t.Errorf("a successful stop left admission open: %+v", got)
+	}
+	// A reopen that comes after a newer start changes nothing.
+	_, newer := e.mgr.openSSHIncarnation(ctx, ws)
+	e.mgr.reopenSSHAdmissionAfterFailedStop(ctx, ws, inc, errors.New("late"))
+	if got, _, _ := e.mgr.store.GetSSHWorkspace(ctx, ws.ID); got.Incarnation != newer {
+		t.Errorf("a late reopen overwrote a newer start: %+v", got)
+	}
+}
+
+type stopFails struct{ stubRuntime }
+
+func (stopFails) Stop(context.Context) error { return errors.New("the runtime would not stop") }
+
+// Nothing is asked of the runtime for SSH where SSH is not served.
+func TestStartDoesNotAskTheRuntimeForSSHWhereItIsNotServed(t *testing.T) {
+	ctx := context.Background()
+	_, ws, mgr := reaperLifecycleFixture(t)
+	rt := &comesUpRT{recordedHomeRuntime: newRecordedHomeRuntime("stopped")}
+	close(rt.gate)
+	var envs [][]string
+	mgr.rtFactory = captureFactory{rt: rt, envs: &envs}
+	res := &resolved{rt: rt, ws: ws, mv: store.MembershipView{MembershipID: ws.MembershipID, TenantID: ws.TenantID}}
+	if aerr := newWorkspaceAPI(mgr, false).ensureWorkspaceStarted(ctx, res); aerr != nil {
+		t.Fatalf("start: %+v", aerr)
+	}
+	if rt.calls != 1 {
+		t.Errorf("the runtime was asked its state %d times, want the one that lets the start through", rt.calls)
 	}
 }

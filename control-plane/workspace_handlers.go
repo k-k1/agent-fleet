@@ -710,7 +710,9 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// Not when the runtime is up or coming up already: Start is then a no-op and the container
 	// keeps the incarnation it was started with, which a new record would stop matching.
 	var incarnation string
-	if st := rt.State(ctx); st != "running" && st != "starting" {
+	if !a.mgr.sshRelayServed() {
+		// nothing is asked of the runtime for SSH where SSH is not served
+	} else if st := rt.State(ctx); st != "running" && st != "starting" {
 		var env string
 		if env, incarnation = a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
 			extraEnv = append(append([]string(nil), extraEnv...), env)

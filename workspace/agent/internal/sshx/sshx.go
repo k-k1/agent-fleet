@@ -99,6 +99,11 @@ type Server struct {
 	draining atomic.Bool
 
 	pingEvery, pongWait time.Duration
+
+	// testAfterAdmit runs between a stream's admission and its registration. Tests only.
+	testAfterAdmit func()
+	// testAfterKey runs in the identity answer after the host key is read. Tests only.
+	testAfterKey func()
 }
 
 // New returns a Server for cfg.
@@ -141,8 +146,13 @@ func fromEnv() *Server {
 func Drain() { fromEnv().Drain() }
 
 // Drain: see the package function.
+//
+// The flag is set under the lock a stream registers under, so a stream either registered before
+// and is in the list that is closed here, or finds the flag set when it tries to register.
 func (s *Server) Drain() {
+	s.mu.Lock()
 	s.draining.Store(true)
+	s.mu.Unlock()
 	s.CloseAll()
 }
 
@@ -178,6 +188,15 @@ func (s *Server) HandleIdentity(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		log.Printf("sshx: identity: %v", err)
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
+		return
+	}
+	if s.testAfterKey != nil {
+		s.testAfterKey()
+	}
+	// Preparing may have taken a while: an answer that says "this is the current Agent" must not
+	// go out after the Agent was told to stop.
+	if s.draining.Load() {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, identity{BootID: bootID, HostKey: pub, Incarnation: os.Getenv(EnvIncarnation)})
@@ -330,7 +349,15 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Counted before anything is allocated, so a refusal costs nothing and is a plain HTTP status.
+	if s.testAfterAdmit != nil {
+		s.testAfterAdmit()
+	}
 	s.mu.Lock()
+	if s.draining.Load() {
+		s.mu.Unlock()
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
+		return
+	}
 	if len(s.streams) >= s.cfg.MaxStreams {
 		s.mu.Unlock()
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_busy", "too many SSH connections to this Workspace")

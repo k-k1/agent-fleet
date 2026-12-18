@@ -494,3 +494,26 @@ func TestIdentityReportsTheStartsIncarnation(t *testing.T) {
 		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
 	}
 }
+
+// Drain between a stream's signature check and its registration: the stream finds it set, and is
+// refused, instead of registering after the list of streams to close was taken.
+func TestDrainBetweenAdmissionAndRegistrationRefusesTheStream(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	s.testAfterAdmit = s.Drain
+	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+	if s.Active() != 0 {
+		t.Errorf("%d streams are registered after the drain", s.Active())
+	}
+}
+
+// The identity request that was in the middle of reading the key when the Agent was told to stop
+// does not answer as if it were the current Agent.
+func TestDrainDuringTheIdentityRequestRefusesIt(t *testing.T) {
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
+	s.testAfterKey = s.Drain
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("identity answered %d after a drain in the middle of it, want 503: %s", w.Code, w.Body)
+	}
+}

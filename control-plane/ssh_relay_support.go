@@ -126,11 +126,30 @@ const (
 //
 // It does not depend on the deployment switch (a replica that serves no SSH may be the one that
 // stops a Workspace another one started), runs on a context of its own (the stop may be what is
-// being cancelled), retries a failed write briefly and then lets the stop go on: the Agent also
-// refuses admission and ends its streams when it is told to stop (sshx.Drain), which every way of
-// stopping a Workspace sends first.
-func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
-	m.closeSSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
+// being cancelled), retries a failed write briefly and then lets the stop go on. It returns the
+// incarnation it closed, which the caller puts back if the stop then fails.
+//
+// What guarantees that no stream outlives the stop is not this write but the Agent: told to stop
+// (SIGTERM, which every way of stopping a Workspace sends first) it refuses new streams and ends
+// the open ones (sshx.Drain). A stream admitted between the request to stop and that signal ends
+// with it.
+func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) (closed string) {
+	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error {
+		var err error
+		closed, err = m.store.CloseSSHIncarnation(c, ws.ID)
+		return err
+	})
+	return closed
+}
+
+// reopenSSHAdmissionAfterFailedStop puts back what closeSSHAdmission closed when the stop it
+// went ahead of then failed: the Workspace is still running, and would otherwise lose SSH until
+// its next start. It changes nothing once a newer start has recorded an incarnation.
+func (m *manager) reopenSSHAdmissionAfterFailedStop(ctx context.Context, ws store.Workspace, closed string, stopErr error) {
+	if stopErr == nil || closed == "" {
+		return
+	}
+	m.retrySSH(ctx, ws.ID, closed, func(c context.Context) error { return m.store.ReopenSSHIncarnation(c, ws.ID, closed) })
 }
 
 // closeSSHIncarnationIf takes back the incarnation a failed start opened, and only that one: a
@@ -139,10 +158,10 @@ func (m *manager) closeSSHIncarnationIf(ctx context.Context, ws store.Workspace,
 	if incarnation == "" {
 		return
 	}
-	m.closeSSH(ctx, ws.ID, incarnation, func(c context.Context) error { return m.store.CloseSSHIncarnationIf(c, ws.ID, incarnation) })
+	m.retrySSH(ctx, ws.ID, incarnation, func(c context.Context) error { return m.store.CloseSSHIncarnationIf(c, ws.ID, incarnation) })
 }
 
-func (m *manager) closeSSH(ctx context.Context, wsID, incarnation string, do func(context.Context) error) {
+func (m *manager) retrySSH(ctx context.Context, wsID, incarnation string, do func(context.Context) error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshCloseTimeout)
 	defer cancel()
 	var err error
@@ -150,12 +169,15 @@ func (m *manager) closeSSH(ctx context.Context, wsID, incarnation string, do fun
 		if err = do(ctx); err == nil {
 			return
 		}
+		if attempt == sshCloseAttempts-1 {
+			break // nothing left to wait for
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
 		}
 	}
-	log.Printf("ssh: could not close admission (ws=%s incarnation=%s): %v; the Agent's own drain is what is left", wsID, incarnation, err)
+	log.Printf("ssh: could not update admission (ws=%s incarnation=%s): %v; the Agent's own drain is what is left", wsID, incarnation, err)
 }
 
 // sshAgentIdentity is what the Agent's GET /ssh/identity answers.

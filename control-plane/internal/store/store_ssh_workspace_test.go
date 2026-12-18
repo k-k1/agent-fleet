@@ -13,9 +13,9 @@ func TestSSHIncarnationOpensAndCloses(t *testing.T) {
 		if _, ok, err := st.GetSSHWorkspace(ctx, w.ID); err != nil || ok {
 			t.Fatalf("%s: a row before any start: %v %v", name, ok, err)
 		}
-		// Closing what was never opened is safe.
-		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		// Closing what was never opened is safe, and closes nothing.
+		if closed, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil || closed != "" {
+			t.Fatalf("%s: %q %v", name, closed, err)
 		}
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 100); err != nil {
 			t.Fatal(err)
@@ -24,11 +24,25 @@ func TestSSHIncarnationOpensAndCloses(t *testing.T) {
 		if !ok || got.Incarnation != "inc-1" || got.StartedAt != 100 || got.MembershipID != w.MembershipID {
 			t.Fatalf("%s: after the start: %+v", name, got)
 		}
-		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
-			t.Fatal(err)
+		if closed, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil || closed != "inc-1" {
+			t.Fatalf("%s: closed %q, %v; want inc-1", name, closed, err)
 		}
 		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "" {
 			t.Errorf("%s: admission still open after the close: %+v", name, got)
+		}
+		// Closed again: nothing to close the second time.
+		if closed, _ := st.CloseSSHIncarnation(ctx, w.ID); closed != "" {
+			t.Errorf("%s: a second close reported %q", name, closed)
+		}
+		// A stop that failed puts its incarnation back, while admission is still closed.
+		if err := st.ReopenSSHIncarnation(ctx, w.ID, "inc-1"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "inc-1" {
+			t.Errorf("%s: the reopen did not put the incarnation back: %+v", name, got)
+		}
+		if _, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+			t.Fatal(err)
 		}
 		// A new start is a new incarnation.
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-2", 200); err != nil {
@@ -128,7 +142,7 @@ func TestSSHHostKeyReportsForTheWrongIncarnationChangeNothing(t *testing.T) {
 			t.Errorf("%s: a late report changed the record: %+v", name, got)
 		}
 		// A closed workspace takes no report, and an empty incarnation matches nothing.
-		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+		if _, err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
 			t.Fatal(err)
 		}
 		for _, inc := range []string{"inc-2", ""} {
@@ -140,11 +154,27 @@ func TestSSHHostKeyReportsForTheWrongIncarnationChangeNothing(t *testing.T) {
 		if _, err := st.RecordSSHHostKey(ctx, "no-such-ws", "inc-1", "key-A", 6); !errors.Is(err, ErrSSHStaleIncarnation) {
 			t.Errorf("%s: a report for a Workspace with no row: %v", name, err)
 		}
-		if err := st.BeginSSHIncarnation(ctx, "no-such-ws", w.MembershipID, w.TenantID, "inc-1", 6); err != nil {
-			t.Fatal(err)
+		if err := st.BeginSSHIncarnation(ctx, "no-such-ws", w.MembershipID, w.TenantID, "inc-1", 6); !errors.Is(err, ErrSSHWorkspaceGone) {
+			t.Fatalf("%s: a start for a Workspace that is not there: %v, want ErrSSHWorkspaceGone", name, err)
 		}
 		if _, ok, _ := st.GetSSHWorkspace(ctx, "no-such-ws"); ok {
 			t.Errorf("%s: a row was made for a Workspace that does not exist", name)
+		}
+		// A stop that failed puts its incarnation back, but never over a start that came after.
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-2", 7); err != nil {
+			t.Fatal(err)
+		}
+		if closed, _ := st.CloseSSHIncarnation(ctx, w.ID); closed != "inc-2" {
+			t.Fatalf("%s: closed %q", name, closed)
+		}
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-newer", 8); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ReopenSSHIncarnation(ctx, w.ID, "inc-2"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "inc-newer" {
+			t.Errorf("%s: a late reopen overwrote a newer start: %+v", name, got)
 		}
 		// A failed start closes its own incarnation and nothing newer.
 		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-3", 7); err != nil {
@@ -227,5 +257,40 @@ func TestSSHWorkspaceRowsGoWithTheirOwners(t *testing.T) {
 		if exists(st, "orphan-t") {
 			t.Errorf("%s: the row survived the tenant", name)
 		}
+	}
+}
+
+// A start racing the delete of its Workspace leaves no row behind: the delete takes the parent's
+// lock first and the start waits for it. Postgres only: SQLite has one writer.
+func TestSSHStartRacingAWorkspaceDeleteLeavesNoRow(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	w := homeOpWorkspace(t, st)
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// What the delete does, held open before it commits.
+	if err := lockWorkspace(ctx, tx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ssh_workspace WHERE workspace_id=?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace WHERE id=?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 1) }()
+	waitBlockedBy(t, st, backendPID(t, tx))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrSSHWorkspaceGone) {
+		t.Fatalf("the start after the delete: %v, want ErrSSHWorkspaceGone", err)
+	}
+	if _, ok, err := st.GetSSHWorkspace(ctx, w.ID); ok || err != nil {
+		t.Errorf("a row was left behind (%v, %v)", ok, err)
 	}
 }
