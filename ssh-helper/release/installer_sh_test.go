@@ -426,8 +426,12 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 	for round := 0; round < 25; round++ {
 		dir := filepath.Join(t.TempDir(), "bin")
 		done := make(chan shRun, 2)
-		go func() { done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ") }()
-		go func() { done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ") }()
+		go func() {
+			done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ")
+		}()
+		go func() {
+			done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1", "PS4=+ $(date +%s.%N) ")
+		}()
 		a, b := <-done, <-done
 		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
 		if !bytes.Equal(got, newer.files["/ch/"+newer.platformName()]) {
