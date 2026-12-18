@@ -15,7 +15,7 @@
 #                          a mirror of the release files (same signing key)
 #   AF_SSH_HELPER_FILES    https URL to fetch the binary from instead of the manifest's url
 #   AF_SSH_HELPER_ALLOW_PRERELEASE=1  accept a release candidate (the channel only has stable ones)
-#   AF_SSH_HELPER_ALLOW_DOWNGRADE=1   install over a newer helper
+#   AF_SSH_HELPER_ALLOW_DOWNGRADE=1   install over a newer helper, or over one whose version cannot be read
 set -eu
 
 # Both values are filled in when the release is published. The key is the only thing this
@@ -48,14 +48,10 @@ esac
 
 # Every request is https only, redirects included: a redirect to http would hand the signature
 # check data from anyone on the path (the files are signed, but the point of a pinned key is
-# that nothing before it is trusted).
-if command -v curl >/dev/null 2>&1; then
-  fetch() { curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1"; }
-elif command -v wget >/dev/null 2>&1; then
-  fetch() { wget -q --https-only -O "$2" "$1"; }
-else
-  die "needs curl or wget"
-fi
+# that nothing before it is trusted). Only curl is used: wget's --https-only is for recursive
+# fetches and does not promise this for a single download.
+command -v curl >/dev/null 2>&1 || die "needs curl"
+fetch() { curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1"; }
 command -v ssh-keygen >/dev/null 2>&1 || die "needs ssh-keygen (OpenSSH 8.1 or newer) to check the signature; not installing without it"
 # Prints the hash, or nothing and a failure: a hash tool that fails must not look like a match.
 if command -v sha256sum >/dev/null 2>&1; then
@@ -70,8 +66,25 @@ is_hex64() { [ "${#1}" -eq 64 ] && case $1 in *[!0-9a-f]*) return 1 ;; esac; }
 is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 is_semver() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; }
 
-# True when version $1 is older than $2 (a pre-release is older than its release; two
-# pre-releases of one version are not ordered here).
+# True when pre-release $1 sorts before pre-release $2 (semver 2.0.0 section 11: identifiers
+# one by one, numbers numerically and below names, a shorter list below a longer).
+pre_older() {
+  a=$1; b=$2
+  while [ -n "$a" ] && [ -n "$b" ]; do
+    x=${a%%.*}; y=${b%%.*}
+    case $a in *.*) a=${a#*.} ;; *) a= ;; esac
+    case $b in *.*) b=${b#*.} ;; *) b= ;; esac
+    if [ "$x" != "$y" ]; then
+      if is_number "$x" && is_number "$y"; then [ "$x" -lt "$y" ]; return; fi
+      if is_number "$x"; then return 0; fi
+      if is_number "$y"; then return 1; fi
+      [ "$(printf '%s\n%s\n' "$x" "$y" | LC_ALL=C sort | sed -n 1p)" = "$x" ]; return
+    fi
+  done
+  [ -z "$a" ] && [ -n "$b" ]
+}
+
+# True when version $1 is older than $2.
 older() {
   a=${1%%-*}; b=${2%%-*}
   IFS=. read -r a1 a2 a3 <<EOF
@@ -83,8 +96,9 @@ EOF
   if [ "$a1" -ne "$b1" ]; then [ "$a1" -lt "$b1" ]; return; fi
   if [ "$a2" -ne "$b2" ]; then [ "$a2" -lt "$b2" ]; return; fi
   if [ "$a3" -ne "$b3" ]; then [ "$a3" -lt "$b3" ]; return; fi
-  case $1 in
-    *-*) case $2 in *-*) return 1 ;; *) return 0 ;; esac ;;
+  case $1:$2 in
+    *-*:*-*) pre_older "${1#*-}" "${2#*-}"; return ;;
+    *-*:*) return 0 ;;
   esac
   return 1
 }
@@ -94,7 +108,14 @@ say "  channel: $CHANNEL"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/af-ssh-helper.XXXXXX")
 new=
-trap 'rm -rf "$tmp"; if [ -n "$new" ]; then rm -f "$new"; fi' EXIT INT TERM
+lock=
+cleanup() {
+  rm -rf "$tmp"
+  if [ -n "$new" ]; then rm -f "$new"; fi
+  if [ -n "$lock" ]; then rm -rf "$lock"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 say "  downloading the manifest and its signature"
 fetch "$CHANNEL/manifest.json" "$tmp/manifest.json" || die "could not download $CHANNEL/manifest.json"
@@ -130,17 +151,10 @@ is_semver "$version" || die "the manifest's version is not a semantic version: $
 if [ -n "$FILES" ]; then url="${FILES%/}/$name"; fi
 case "$url" in https://*) ;; *) die "refusing a download URL that is not https: $url" ;; esac
 
-# The channel carries stable releases only, and a fresh install must not go backwards: both
-# are signed facts, so a replayed old manifest is the one thing the signature cannot tell.
+# The channel carries stable releases only (the signed version says which this is).
 case "$version" in
   *-*) [ "${AF_SSH_HELPER_ALLOW_PRERELEASE:-}" = 1 ] || die "$version is a pre-release; set AF_SSH_HELPER_ALLOW_PRERELEASE=1 to install it" ;;
 esac
-if [ -x "$DIR/af-ssh-helper" ] && [ "${AF_SSH_HELPER_ALLOW_DOWNGRADE:-}" != 1 ]; then
-  have=$("$DIR/af-ssh-helper" version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sed -n 1p) || have=
-  if [ -n "$have" ] && older "$version" "$have"; then
-    die "$DIR/af-ssh-helper is version $have, newer than $version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
-  fi
-fi
 
 say "  downloading $name (version $version)"
 fetch "$url" "$tmp/$name" || die "could not download $url"
@@ -150,9 +164,33 @@ got=$(sha256 "$tmp/$name") || die "could not compute the checksum of $name"
 [ "$got" = "$want" ] || die "$name does not match the signed checksum; nothing was installed"
 
 mkdir -p "$DIR"
+# One install at a time per directory: the version check and the replacement are one step, or a
+# slower older install that compared first would overwrite a newer one that finished meanwhile.
+# A lock whose owner is gone is taken over.
+lock="$DIR/.af-ssh-helper.lock"
+waited=0
+until mkdir "$lock" 2>/dev/null; do
+  owner=$(cat "$lock/pid" 2>/dev/null) || owner=
+  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; continue; fi
+  waited=$((waited + 1))
+  [ "$waited" -le 60 ] || { lock=; die "another install into $DIR has held $DIR/.af-ssh-helper.lock for a minute"; }
+  sleep 1
+done
+echo $$ >"$lock/pid"
+
+# An install must not go backwards, and an unknown installed version is not assumed to be old:
+# both are signed-manifest facts the signature cannot judge (a replayed old manifest verifies).
+if [ -e "$DIR/af-ssh-helper" ] && [ "${AF_SSH_HELPER_ALLOW_DOWNGRADE:-}" != 1 ]; then
+  have=$("$DIR/af-ssh-helper" version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sed -n 1p) || have=
+  if [ -z "$have" ]; then
+    die "cannot tell which version $DIR/af-ssh-helper is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway"
+  fi
+  if older "$version" "$have"; then
+    die "$DIR/af-ssh-helper is version $have, newer than $version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
+  fi
+fi
 # A file of this run's own in the same directory, then one rename: a running helper keeps its
-# old file, two installs at once cannot rename each other's half-copied file, and nothing
-# half-written is ever on the path.
+# old file and nothing half-written is ever on the path.
 new=$(mktemp "$DIR/.af-ssh-helper.XXXXXX") || die "cannot write to $DIR"
 cp "$tmp/$name" "$new" || die "could not copy into $DIR"
 chmod 755 "$new" || die "could not make $new executable"

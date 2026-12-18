@@ -93,12 +93,85 @@ function Get-InstalledVersion([string]$Exe) {
     return $null
 }
 
-# True when version $A is older than $B (a pre-release is older than its release).
+# True when pre-release $A sorts before pre-release $B (semver 2.0.0 section 11: identifiers one
+# by one, numbers numerically and below names, a shorter list below a longer one).
+function Test-PreOlder([string]$A, [string]$B) {
+    $x = $A -split '\.'
+    $y = $B -split '\.'
+    for ($i = 0; $i -lt [Math]::Min($x.Count, $y.Count); $i++) {
+        if ($x[$i] -ceq $y[$i]) { continue }
+        $xNumber = $x[$i] -match '^[0-9]+$'
+        $yNumber = $y[$i] -match '^[0-9]+$'
+        if ($xNumber -and $yNumber) { return ([decimal]$x[$i] -lt [decimal]$y[$i]) }
+        if ($xNumber) { return $true }
+        if ($yNumber) { return $false }
+        return ([string]::CompareOrdinal($x[$i], $y[$i]) -lt 0)
+    }
+    return ($x.Count -lt $y.Count)
+}
+
+# True when version $A is older than $B.
 function Test-Older([string]$A, [string]$B) {
     $ca = [version]($A -replace '-.*$', '')
     $cb = [version]($B -replace '-.*$', '')
     if ($ca -ne $cb) { return ($ca -lt $cb) }
-    return ($A -like '*-*' -and $B -notlike '*-*')
+    $preA = if ($A -like '*-*') { $A.Substring($A.IndexOf('-') + 1) } else { $null }
+    $preB = if ($B -like '*-*') { $B.Substring($B.IndexOf('-') + 1) } else { $null }
+    if ($preA -and $preB) { return (Test-PreOlder $preA $preB) }
+    return ([bool]$preA -and -not $preB)
+}
+
+# Puts the verified build in place, one install at a time per directory: the version check and
+# the replacement are one step, or a slower older install that compared first would overwrite a
+# newer one that finished meanwhile. Returns the path of the installed file.
+function Install-Build([string]$Bin, [string]$Dir, [string]$Version) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Dir.ToLowerInvariant()))) -replace '-', ''
+    $sha.Dispose()
+    $mutex = New-Object System.Threading.Mutex($false, "af-ssh-helper-install-$key")
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne([TimeSpan]::FromSeconds(60)) }
+        catch [System.Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { Exit-Install "another install into $Dir has been running for a minute" }
+
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        $target = Join-Path $Dir 'af-ssh-helper.exe'
+        # An install must not go backwards, and an unknown installed version is not assumed to
+        # be old: a replayed old manifest still verifies, so this is the only check against it.
+        if ((Test-Path $target) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
+            $have = Get-InstalledVersion $target
+            if (-not $have) { Exit-Install "cannot tell which version $target is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway" }
+            if (Test-Older $Version $have) { Exit-Install "$target is version $have, newer than $Version; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back" }
+        }
+        # A file of this run's own next to the target, finished before anything is touched. A
+        # running exe cannot be overwritten but can be renamed; the helper removes the .old file
+        # on its next start, and so does the next run of this script. If the last rename fails,
+        # the old one is put back: a failed upgrade never leaves the helper off the path.
+        $staged = "$target.new." + [Guid]::NewGuid().ToString('N')
+        Copy-Item $Bin $staged -Force
+        try {
+            $old = "$target.old"
+            $moved = $false
+            if (Test-Path $target) {
+                Remove-Item $old -Force -ErrorAction SilentlyContinue
+                Move-Item $target $old -Force
+                $moved = $true
+            }
+            try { Move-Item $staged $target -Force }
+            catch {
+                if ($moved) { Move-Item $old $target -Force }
+                throw
+            }
+        }
+        finally { Remove-Item $staged -Force -ErrorAction SilentlyContinue }
+        Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
+        return $target
+    }
+    finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
 }
 
 # True only when ssh-keygen says the manifest's signature is good. The manifest must reach its
@@ -193,17 +266,9 @@ function Install-AfSshHelper([switch]$AddToPath) {
         if ($f.name -notmatch '^af-ssh-helper_[A-Za-z0-9._-]+$') { Exit-Install "unexpected file name in the manifest: $($f.name)" }
         if ($m.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { Exit-Install "the manifest's version is not a semantic version: $($m.version)" }
         if ($f.sha256 -notmatch '^[0-9a-f]{64}$') { Exit-Install "the manifest's checksum for $($f.name) is not a sha256" }
-        # The channel carries stable releases only, and an install must not go backwards: both
-        # are signed facts, so a replayed old manifest is what the signature cannot tell.
+        # The channel carries stable releases only (the signed version says which this is).
         if ($m.version -like '*-*' -and $env:AF_SSH_HELPER_ALLOW_PRERELEASE -ne '1') {
             Exit-Install "$($m.version) is a pre-release; set AF_SSH_HELPER_ALLOW_PRERELEASE=1 to install it"
-        }
-        $installed = Join-Path $dir 'af-ssh-helper.exe'
-        if ((Test-Path $installed) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
-            $have = Get-InstalledVersion $installed
-            if ($have -and (Test-Older $m.version $have)) {
-                Exit-Install "$installed is version $have, newer than $($m.version); set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
-            }
         }
         $url = if ($files) { $files.TrimEnd('/') + '/' + $f.name } else { $f.url }
         if ($url -notlike 'https://*') { Exit-Install "refusing a download URL that is not https: $url" }
@@ -213,30 +278,7 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Invoke-Download $url $bin
         if (-not (Test-FileMatch $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
 
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $target = Join-Path $dir 'af-ssh-helper.exe'
-        # A file of this run's own next to the target, finished before anything is touched. A
-        # running exe cannot be overwritten but can be renamed; the helper removes the .old file
-        # on its next start, and so does the next run of this script. If the last rename fails,
-        # the old one is put back: a failed upgrade never leaves the helper off the path.
-        $staged = "$target.new." + [Guid]::NewGuid().ToString('N')
-        Copy-Item $bin $staged -Force
-        try {
-            $old = "$target.old"
-            $moved = $false
-            if (Test-Path $target) {
-                Remove-Item $old -Force -ErrorAction SilentlyContinue
-                Move-Item $target $old -Force
-                $moved = $true
-            }
-            try { Move-Item $staged $target -Force }
-            catch {
-                if ($moved) { Move-Item $old $target -Force }
-                throw
-            }
-        }
-        finally { Remove-Item $staged -Force -ErrorAction SilentlyContinue }
-        Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
+        $target = Install-Build $bin $dir $m.version
         Write-Step "  installed $target"
     }
     finally {

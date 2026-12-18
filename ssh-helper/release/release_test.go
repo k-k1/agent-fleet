@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -38,7 +39,7 @@ func fakeFiles(t *testing.T, version string) string {
 	for _, goos := range oses {
 		for _, goarch := range arches {
 			n := FileName(version, goos, goarch)
-			if err := os.WriteFile(filepath.Join(dir, n), []byte("binary "+n+"\n"), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte("#!/bin/sh\necho 'af-ssh-helper "+version+"'\n# "+n+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -348,15 +349,51 @@ func TestCompareVersions(t *testing.T) {
 	}
 }
 
-func copyFile(t *testing.T, from, to string) {
+func TestChannelOnlyMovesToTheNewestStable(t *testing.T) {
+	published := []string{"1.0.0", "1.2.0", "1.3.0-rc.1", "not-a-version"}
+	if err := CheckNewestStable("1.3.0", published); err != nil {
+		t.Errorf("newer stable refused: %v", err)
+	}
+	for name, v := range map[string]string{"older tag published later": "1.1.0", "release candidate": "1.4.0-rc.1"} {
+		if err := CheckNewestStable(v, published); !errors.Is(err, errNotNewer) {
+			t.Errorf("%s: want the skippable refusal, got %v", name, err)
+		}
+	}
+	// A re-run of the newest version is not behind anything that is published.
+	if err := CheckNewestStable("1.2.0", []string{"1.0.0", "1.1.0"}); err != nil {
+		t.Errorf("re-run of the newest version: %v", err)
+	}
+	if err := CheckNewestStable("1.0.0", nil); err != nil {
+		t.Errorf("first release: %v", err)
+	}
+	if CheckNewestStable("garbage", nil) == nil {
+		t.Error("a non-version was accepted")
+	}
+}
+
+func TestVerifyBindsTheManifestToItsRelease(t *testing.T) {
+	k, pub := newKey(t)
+	dir := publishedDir(t, k, "1.2.0")
+	os.WriteFile(filepath.Join(dir, "manifest.json.sshsig"), SignSSH(k, mustRead(t, filepath.Join(dir, "manifest.json"))), 0o644)
+	p := base64.StdEncoding.EncodeToString(pub)
+	if err := verifyDir(dir, p, "1.2.0", testBase); err != nil {
+		t.Fatalf("matching release refused: %v", err)
+	}
+	if verifyDir(dir, p, "1.3.0", testBase) == nil {
+		t.Error("a manifest of another version passed for this tag")
+	}
+	if verifyDir(dir, p, "1.2.0", "https://example.net/other") == nil {
+		t.Error("a manifest pointing elsewhere passed")
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(from)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(to, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	return b
 }
 
 func publishedDir(t *testing.T, key ed25519.PrivateKey, version string) string {
@@ -372,65 +409,35 @@ func publishedDir(t *testing.T, key ed25519.PrivateKey, version string) string {
 	return dir
 }
 
-func TestChannelOnlyMovesForward(t *testing.T) {
-	k, pub := newKey(t)
-	other, _ := newKey(t)
-	cur := publishedDir(t, k, "1.2.0")
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.3.0"), cur); err != nil {
-		t.Errorf("newer stable refused: %v", err)
-	}
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.1.0"), cur); err == nil {
-		t.Error("an older tag published later moved the channel back")
-	}
-	// The same release again is a resumed run: allowed, and uploading it changes nothing.
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.2.0"), cur); err != nil {
-		t.Errorf("re-running the same release: %v", err)
-	}
-	// A different build of the same version must not replace the published one.
-	again := publishedDir(t, k, "1.2.0")
-	mb, _ := os.ReadFile(filepath.Join(again, "manifest.json"))
-	mb = bytes.Replace(mb, []byte(testReleased), []byte("2026-12-02T10:00:00Z"), 1)
-	os.WriteFile(filepath.Join(again, "manifest.json"), mb, 0o644)
-	os.WriteFile(filepath.Join(again, "manifest.json.sig"), []byte(SignManifest(k, mb)+"\n"), 0o644)
-	if err := CheckChannelUpdate(pub, again, cur); !errors.Is(err, errNotNewer) {
-		t.Errorf("a second build of 1.2.0 replaced the first: %v", err)
-	}
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.4.0-rc.1"), cur); err == nil {
-		t.Error("a release candidate reached the channel")
-	}
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.3.0"), publishedDir(t, other, "1.2.0")); err == nil {
-		t.Error("a channel signed by another key was overwritten silently")
-	}
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.1.0"), cur); !errors.Is(err, errNotNewer) {
-		t.Errorf("a rollback must be the skippable kind of refusal, got %v", err)
-	}
-	// Half-finished publish of 1.3.0: only the signature, or only the manifest, was replaced.
-	next := publishedDir(t, k, "1.3.0")
-	half := publishedDir(t, k, "1.2.0")
-	copyFile(t, filepath.Join(next, "manifest.json.sig"), filepath.Join(half, "manifest.json.sig"))
-	if err := CheckChannelUpdate(pub, next, half); err != nil {
-		t.Errorf("resuming after the signature was replaced: %v", err)
-	}
-	half = publishedDir(t, k, "1.2.0")
-	copyFile(t, filepath.Join(next, "manifest.json"), filepath.Join(half, "manifest.json"))
-	if err := CheckChannelUpdate(pub, next, half); err != nil {
-		t.Errorf("resuming after the manifest was replaced: %v", err)
-	}
-	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.0.0"), ""); err != nil {
-		t.Errorf("first release refused: %v", err)
-	}
-}
-
+// The native build is run, so the test needs one that can run: a shell script on Unix.
 func TestCheckEmbedded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in build is a shell script")
+	}
 	dir := fakeFiles(t, testVersion)
 	m, _ := BuildManifest(dir, testVersion, testBase, testReleased)
-	if CheckEmbedded(dir, m, "KEYB64==", "https://example.com/m.json") == nil {
-		t.Error("builds without the embedded values passed")
+	native := filepath.Join(dir, FileName(testVersion, runtime.GOOS, runtime.GOARCH))
+	report := func(body string) {
+		os.WriteFile(native, []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
-	for _, f := range m.Files {
-		os.WriteFile(filepath.Join(dir, f.Name), []byte("x KEYB64== https://example.com/m.json "+testVersion), 0o755)
+	const pub, url = "KEYB64==", "https://example.com/m.json"
+	report(`echo '{"version":"` + testVersion + `","releaseKey":"` + pub + `","updateURL":"` + url + `"}'`)
+	if err := CheckEmbedded(dir, m, pub, url); err != nil {
+		t.Errorf("a correct build was refused: %v", err)
 	}
-	if err := CheckEmbedded(dir, m, "KEYB64==", "https://example.com/m.json"); err != nil {
-		t.Error(err)
+	for name, body := range map[string]string{
+		"a build without the command": "exit 2",
+		"not JSON":                    "echo hello",
+		"empty key variable":          `echo '{"version":"` + testVersion + `","releaseKey":"","updateURL":"` + url + `"}'`,
+		"wrong URL":                   `echo '{"version":"` + testVersion + `","releaseKey":"` + pub + `","updateURL":"https://example.com/other"}'`,
+		"wrong version":               `echo '{"version":"0.0.0","releaseKey":"` + pub + `","updateURL":"` + url + `"}'`,
+		// The old check searched the file for the strings: a binary that merely contains
+		// them, with no variable behind them, must not pass.
+		"strings present, no variable": `echo '# ` + pub + ` ` + url + ` ` + testVersion + `' >/dev/null; exit 2`,
+	} {
+		report(body)
+		if CheckEmbedded(dir, m, pub, url) == nil {
+			t.Errorf("%s passed", name)
+		}
 	}
 }

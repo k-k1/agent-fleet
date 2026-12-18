@@ -34,8 +34,8 @@ const usage = `usage: release <command> [flags]
   manifest -dir D -version V -base-url U -released T   write manifest.json and SHA256SUMS to D
   sign -dir D -pub B64            write manifest.json.sig and .sshsig (seed from $` + keyEnv + `)
   verify -dir D -pub B64          check the signatures and every file in D
-  channel-ok -dir D -current D2 -pub B64   exit 0 only if D may replace the channel's current release (D2, may be empty)
-  check-embedded -dir D -pub B64 -update-url U   every build in D carries the key, URL and version
+  channel-newest -version V   reads the other published versions from stdin; exit 3 unless V may become the channel's
+  check-embedded -dir D -pub B64 -update-url U   the native build reports the key, URL and version it was given
   stamp -pub B64 -channel U -in F -out F   fill an installer's placeholders
 `
 
@@ -50,7 +50,6 @@ func run(args []string, stdout io.Writer) error {
 	released := fs.String("released", "", "release time, RFC 3339")
 	pub := fs.String("pub", "", "base64 raw public key")
 	channel := fs.String("channel", "", "https URL of the channel")
-	current := fs.String("current", "", "directory holding the channel's current files")
 	updateURL := fs.String("update-url", "", "the updateURL baked into the builds")
 	in := fs.String("in", "", "input file")
 	out := fs.String("out", "", "output file")
@@ -81,13 +80,13 @@ func run(args []string, stdout io.Writer) error {
 	case "sign":
 		return signDir(*dir, *pub)
 	case "verify":
-		return verifyDir(*dir, *pub)
-	case "channel-ok":
-		p, err := ParsePublic(*pub)
+		return verifyDir(*dir, *pub, *version, *baseURL)
+	case "channel-newest":
+		in, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return err
 		}
-		return CheckChannelUpdate(p, *dir, *current)
+		return CheckNewestStable(*version, strings.Fields(string(in)))
 	case "check-embedded":
 		b, err := os.ReadFile(filepath.Join(*dir, "manifest.json"))
 		if err != nil {
@@ -168,7 +167,10 @@ func signDir(dir, pubB64 string) error {
 	return os.WriteFile(filepath.Join(dir, "manifest.json.sshsig"), SignSSH(k, b), 0o644)
 }
 
-func verifyDir(dir, pubB64 string) error {
+// verifyDir checks the signatures and every file. With version and baseURL it also binds the
+// signed manifest to the release it is published in: a validly signed manifest of another
+// version, or one that points downloads elsewhere, is not this release's.
+func verifyDir(dir, pubB64, version, baseURL string) error {
 	p, err := ParsePublic(pubB64)
 	if err != nil {
 		return err
@@ -194,6 +196,16 @@ func verifyDir(dir, pubB64 string) error {
 	m, err := ParseManifest(b)
 	if err != nil {
 		return err
+	}
+	if version != "" && m.Version != version {
+		return fmt.Errorf("the manifest is for version %s, not %s", m.Version, version)
+	}
+	if baseURL != "" {
+		for _, f := range m.Files {
+			if !strings.HasPrefix(f.URL, strings.TrimRight(baseURL, "/")+"/") {
+				return fmt.Errorf("%s is served from %s, not from %s", f.Name, f.URL, baseURL)
+			}
+		}
 	}
 	return m.CheckFiles(dir)
 }

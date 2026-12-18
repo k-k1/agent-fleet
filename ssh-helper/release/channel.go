@@ -1,12 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -79,68 +80,69 @@ func compareVersions(a, b string) int {
 	return 0
 }
 
-// CheckChannelUpdate decides whether the release in newDir may replace the one published in
-// curDir (the fixed channel). The channel only moves to a stable version that is strictly
-// newer than a signed version already there; otherwise publishing an old tag later, or a
-// release candidate, would roll every member's `update` and first install back. curDir may
-// be empty (a first release). The current files must verify with the same key: a channel
-// that does not is a problem to look at, not one to overwrite silently.
-func CheckChannelUpdate(pub ed25519.PublicKey, newDir, curDir string) error {
-	nb, err := os.ReadFile(filepath.Join(newDir, "manifest.json"))
-	if err != nil {
-		return err
+// CheckNewestStable decides whether version may become the channel's: only a stable version
+// that is newer than every other published stable version. The decision rests on the list of
+// published releases, not on the channel's own files, so a half-replaced channel (a signature
+// deleted before its replacement was uploaded), an unreadable channel or a channel signed by an
+// earlier key neither blocks a re-run nor lets an older tag roll the channel back. others are
+// the versions of the other published releases; ones that are not stable semantic versions are
+// ignored.
+func CheckNewestStable(version string, others []string) error {
+	if !semverRE.MatchString(version) {
+		return fmt.Errorf("version %q is not a semantic version", version)
 	}
-	nm, err := ParseManifest(nb)
-	if err != nil {
-		return err
+	if strings.Contains(version, "-") {
+		return fmt.Errorf("%w: %s is a pre-release; the channel only carries stable versions", errNotNewer, version)
 	}
-	if strings.Contains(nm.Version, "-") {
-		return fmt.Errorf("%w: %s is a pre-release; the channel only carries stable versions", errNotNewer, nm.Version)
-	}
-	if curDir == "" {
-		return nil
-	}
-	cb, err := os.ReadFile(filepath.Join(curDir, "manifest.json"))
-	if err != nil {
-		return err
-	}
-	sig, err := os.ReadFile(filepath.Join(curDir, "manifest.json.sig"))
-	if err != nil {
-		return err
-	}
-	// A run that stopped half-way (some channel files replaced, some not) leaves the channel
-	// holding either this very manifest or this manifest's signature. Finishing that is not a
-	// rollback and must not be refused.
-	if bytes.Equal(cb, nb) || VerifyManifest(pub, nb, string(sig)) == nil {
-		return nil
-	}
-	if err := VerifyManifest(pub, cb, string(sig)); err != nil {
-		return fmt.Errorf("the channel's current manifest: %w", err)
-	}
-	cm, err := ParseManifest(cb)
-	if err != nil {
-		return err
-	}
-	if compareVersions(nm.Version, cm.Version) <= 0 {
-		return fmt.Errorf("%w: %s is not newer than %s, which the channel already serves", errNotNewer, nm.Version, cm.Version)
+	for _, o := range others {
+		o = strings.TrimSpace(o)
+		if o == "" || strings.Contains(o, "-") || !semverRE.MatchString(o) {
+			continue
+		}
+		if compareVersions(version, o) < 0 {
+			return fmt.Errorf("%w: %s is published and newer than %s", errNotNewer, o, version)
+		}
 	}
 	return nil
 }
 
-// CheckEmbedded confirms that every build carries the values the release workflow passed
-// with -X. The linker succeeds when a -X names a variable that does not exist, so a helper
-// without `releaseKey` or `updateURL` would otherwise ship and fail only in a member's hands.
+// buildInfo is what `af-ssh-helper version --json` prints (the contract with the helper's own
+// commands, ADR 0152 "Helper releases and installers"): the three values the release
+// workflow bakes in with -X.
+type buildInfo struct {
+	Version    string `json:"version"`
+	ReleaseKey string `json:"releaseKey"`
+	UpdateURL  string `json:"updateURL"`
+}
+
+// CheckEmbedded runs the build made for this machine and compares what it reports with what
+// was passed to the linker. The linker accepts a -X for a variable that does not exist, so
+// without this a helper without `releaseKey` or `updateURL` would ship and fail in members'
+// hands. Only the native build can be run; the other five come from the same loop in build.sh.
 func CheckEmbedded(dir string, m *Manifest, pubB64, updateURL string) error {
+	name := FileName(m.Version, runtime.GOOS, runtime.GOARCH)
+	var found bool
 	for _, f := range m.Files {
-		b, err := os.ReadFile(filepath.Join(dir, f.Name))
-		if err != nil {
-			return err
-		}
-		for what, want := range map[string]string{"release key": pubB64, "update URL": updateURL, "version": m.Version} {
-			if !bytes.Contains(b, []byte(want)) {
-				return fmt.Errorf("%s does not contain its %s %q: is the -X variable still in package main?", f.Name, what, want)
-			}
-		}
+		found = found || f.Name == name
+	}
+	if !found {
+		return fmt.Errorf("no build for %s/%s to run", runtime.GOOS, runtime.GOARCH)
+	}
+	bin := filepath.Join(dir, name)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		return err
+	}
+	out, err := exec.Command(bin, "version", "--json").Output()
+	if err != nil {
+		return fmt.Errorf("%s version --json: %w", name, err)
+	}
+	var got buildInfo
+	if err := json.Unmarshal(out, &got); err != nil {
+		return fmt.Errorf("%s version --json did not print JSON: %w", name, err)
+	}
+	want := buildInfo{Version: m.Version, ReleaseKey: pubB64, UpdateURL: updateURL}
+	if got != want {
+		return fmt.Errorf("%s reports %+v, the release passed %+v: is a -X variable missing from package main?", name, got, want)
 	}
 	return nil
 }

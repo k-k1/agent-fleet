@@ -125,7 +125,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "bin")
 	os.MkdirAll(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "af-ssh-helper"), []byte("old"), 0o755)
+	os.WriteFile(filepath.Join(dir, "af-ssh-helper"), []byte("#!/bin/sh\necho 'af-ssh-helper 1.0.0'\n"), 0o755)
 	r2 := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "PATH="+dir+":"+os.Getenv("PATH"))
 	if r2.err != nil {
 		t.Fatalf("upgrade failed: %v\n%s", r2.err, r2.out)
@@ -357,5 +357,107 @@ func TestInstallShConcurrentInstalls(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(dir); len(es) != 1 {
 		t.Errorf("leftovers in %s: %v", dir, es)
+	}
+}
+
+// An installed helper whose version cannot be read is not assumed to be old.
+func TestInstallShNeedsOptInOverAnUnknownVersion(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(dir, 0o755)
+	installed := filepath.Join(dir, "af-ssh-helper")
+	junk := []byte("#!/bin/sh\nexit 3\n")
+	os.WriteFile(installed, junk, 0o755)
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+	if r.err == nil || !strings.Contains(r.out, "cannot tell which version") {
+		t.Fatalf("an unreadable installed version was overwritten:\n%s", r.out)
+	}
+	if got, _ := os.ReadFile(installed); !bytes.Equal(got, junk) {
+		t.Error("the installed file changed")
+	}
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1"); r.err != nil {
+		t.Fatalf("explicit overwrite failed: %v\n%s", r.err, r.out)
+	}
+}
+
+// Release candidates are ordered by their numeric identifiers: rc.10 is newer than rc.2.
+func TestInstallShOrdersReleaseCandidatesNumerically(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(dir, 0o755)
+	installed := filepath.Join(dir, "af-ssh-helper")
+	cases := []struct {
+		have, install string
+		ok            bool
+	}{
+		{"1.2.3-rc.10", "1.2.3-rc.2", false},
+		{"1.2.3-rc.2", "1.2.3-rc.10", true},
+		{"1.2.3-rc.1", "1.2.3", true},
+		{"1.2.3", "1.2.3-rc.1", false},
+		{"1.2.3-alpha", "1.2.3-alpha.1", true},
+		{"1.2.3-alpha.1", "1.2.3-alpha", false},
+		{"1.2.3-alpha.1", "1.2.3-beta", true},
+		{"1.10.0", "1.9.0", false},
+	}
+	for _, c := range cases {
+		f.version = c.install
+		f.publish(f.priv)
+		os.WriteFile(installed, []byte("#!/bin/sh\necho 'af-ssh-helper "+c.have+"'\n"), 0o755)
+		r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_PRERELEASE=1")
+		if (r.err == nil) != c.ok {
+			t.Errorf("have %s, install %s: ok=%v, want %v\n%s", c.have, c.install, r.err == nil, c.ok, r.out)
+		}
+	}
+}
+
+// The version check and the replacement are one step: whichever install runs second must
+// not leave the older helper behind.
+func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
+	older, newer := newFixture(t), newFixture(t)
+	older.version, newer.version = "1.0.0", "2.0.0"
+	older.publish(older.priv)
+	newer.publish(newer.priv)
+	for round := 0; round < 25; round++ {
+		dir := filepath.Join(t.TempDir(), "bin")
+		done := make(chan shRun, 2)
+		go func() { done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir) }()
+		go func() { done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir) }()
+		<-done
+		<-done
+		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
+		if !bytes.Equal(got, newer.files["/ch/"+newer.platformName()]) {
+			t.Fatalf("round %d: the older helper won", round)
+		}
+	}
+}
+
+// The documented command must stop when the download fails, and never run what it did get.
+func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
+	needTool(t, "sh", "curl", "ssh-keygen")
+	f := newFixture(t)
+	n := f.redirectToHTTP() // the plain-http side serves a perfectly good installer
+	home := t.TempDir()
+	c := exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
+	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
+	out, err := c.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the one-liner succeeded through a redirect to http:\n%s", out)
+	}
+	if n.Load() != 0 {
+		t.Errorf("the http side was requested %d times", n.Load())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "af-ssh-helper")); err == nil {
+		t.Error("something was installed")
+	}
+	// A missing installer (404) must not run an empty or partial script as a success.
+	f.redirect = ""
+	delete(f.files, "/ch/install.sh")
+	c = exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
+	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
+	if out, err := c.CombinedOutput(); err == nil {
+		t.Fatalf("a 404 for the installer read as success:\n%s", out)
+	}
+	if es, _ := filepath.Glob(filepath.Join(home, "tmp.*")); len(es) > 0 {
+		t.Errorf("the one-liner left its temp file: %v", es)
 	}
 }

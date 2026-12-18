@@ -19,7 +19,7 @@ slash. For this project's own releases the release workflow prints it (it is the
 ## macOS and Linux
 
 ```sh
-curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.sh | sh
+( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
 ```
 
 Download, read, run:
@@ -33,13 +33,13 @@ sh install.sh
 ## Windows (Windows PowerShell 5.1 and PowerShell 7)
 
 ```powershell
-& ([scriptblock]::Create((curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String)))
+& { $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) }
 ```
 
 To also put the install directory on your user `PATH`, add `-AddToPath`:
 
 ```powershell
-& ([scriptblock]::Create((curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String))) -AddToPath
+& { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
 ```
 
 Download, read, run:
@@ -49,6 +49,10 @@ curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.ps1
 Get-Content install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
+
+Each command downloads the whole installer first and runs it only when `curl` succeeded and
+returned something: a 404, a refused redirect or a dropped connection stops it (piping `curl`
+into `sh` would run what had arrived, and report the success of `sh`).
 
 If the command says the signature does not match, a release may be being published at that
 moment (the channel's files are replaced one after another); run it again after a minute.
@@ -64,7 +68,7 @@ The channel only carries stable releases. To install a candidate, point the inst
 own release and say so (`<RELEASE_URL>` is `.../download/ssh-helper-v<version>`):
 
 ```sh
-curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <RELEASE_URL>/install.sh | AF_SSH_HELPER_CHANNEL=<RELEASE_URL> AF_SSH_HELPER_ALLOW_PRERELEASE=1 sh
+( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <RELEASE_URL>/install.sh && [ -s "$t" ] && AF_SSH_HELPER_CHANNEL=<RELEASE_URL> AF_SSH_HELPER_ALLOW_PRERELEASE=1 sh "$t" )
 ```
 
 ## After the install

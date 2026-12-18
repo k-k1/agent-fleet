@@ -149,8 +149,13 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 		// Upgrade over an existing file.
 		old := filepath.Join(t.TempDir(), "bin")
 		os.MkdirAll(old, 0o755)
-		os.WriteFile(filepath.Join(old, "af-ssh-helper.exe"), []byte("old"), 0o755)
-		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+old)
+		os.WriteFile(filepath.Join(old, "af-ssh-helper.exe"), []byte("#!/bin/sh\necho 'af-ssh-helper 1.0.0'\n"), 0o755)
+		env := []string{"AF_SSH_HELPER_DIR=" + old}
+		if runtime.GOOS == "windows" {
+			// The stand-in cannot run here, so its version is unknown: replacing it is opt-in.
+			env = append(env, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1")
+		}
+		r := runInstallPS(t, shell, f, "file", f.Channel, env...)
 		if got, _ := os.ReadFile(filepath.Join(old, "af-ssh-helper.exe")); r.err != nil || !bytes.Equal(got, f.files["/ch/"+f.winName()]) {
 			t.Fatalf("upgrade failed: %v\n%s", r.err, r.out)
 		}
@@ -269,6 +274,64 @@ func TestInstallPSPrereleaseAndDowngrade(t *testing.T) {
 		}
 		if r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1"); r.err != nil {
 			t.Fatalf("explicit downgrade failed: %v\n%s", r.err, r.out)
+		}
+	})
+}
+
+func TestInstallPSOneLinerStopsOnAFailedDownload(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		n := f.redirectToHTTP() // the plain-http side serves a perfectly good installer
+		r := runInstallPS(t, shell, f, "oneliner", f.Channel)
+		if r.err == nil {
+			t.Fatalf("the one-liner went through a redirect to http:\n%s", r.out)
+		}
+		if n.Load() != 0 {
+			t.Errorf("the http side was requested %d times", n.Load())
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "af-ssh-helper.exe")); err == nil {
+			t.Error("something was installed")
+		}
+		f.redirect = ""
+		delete(f.files, "/ch/install.ps1")
+		if r := runInstallPS(t, shell, f, "oneliner", f.Channel); r.err == nil {
+			t.Fatalf("a 404 for the installer read as success:\n%s", r.out)
+		}
+	})
+}
+
+// Version rules that need a stand-in helper that can run, so Linux under pwsh only.
+func TestInstallPSVersionRules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in helper is a shell script")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		os.MkdirAll(dir, 0o755)
+		installed := filepath.Join(dir, "af-ssh-helper.exe")
+		os.WriteFile(installed, []byte("#!/bin/sh\nexit 3\n"), 0o755)
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err == nil || !strings.Contains(r.out, "cannot tell") {
+			t.Fatalf("an unreadable installed version was overwritten:\n%s", r.out)
+		}
+		cases := []struct {
+			have, install string
+			ok            bool
+		}{
+			{"1.2.3-rc.10", "1.2.3-rc.2", false},
+			{"1.2.3-rc.2", "1.2.3-rc.10", true},
+			{"1.2.3-rc.1", "1.2.3", true},
+			{"1.2.3", "1.2.3-rc.1", false},
+			{"1.2.3-alpha.1", "1.2.3-beta", true},
+			{"1.10.0", "1.9.0", false},
+		}
+		for _, c := range cases {
+			f.version = c.install
+			f.publish(f.priv)
+			os.WriteFile(installed, []byte("#!/bin/sh\necho 'af-ssh-helper "+c.have+"'\n"), 0o755)
+			r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_PRERELEASE=1")
+			if (r.err == nil) != c.ok {
+				t.Errorf("have %s, install %s: ok=%v, want %v\n%s", c.have, c.install, r.err == nil, c.ok, r.out)
+			}
 		}
 	})
 }
