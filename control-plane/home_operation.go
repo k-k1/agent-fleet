@@ -264,6 +264,9 @@ func (m *manager) resumeHomeOperation(ctx context.Context, op store.HomeOperatio
 	runtime.BindHomeTask(rt, runtime.HomeTaskBinding{Token: op.ID, TaskARN: op.TaskARN, Resume: true,
 		SentAt: homeOpSentAt(op), Started: m.recordHomeTask(op.ID), Sending: m.recordHomeTaskSent(op.ID)})
 	var leftovers []string
+	// Every kind below stops or destroys the runtime, and a CP lost before it got that far never
+	// closed admission: do it here, the way the first run does.
+	m.closeSSHAdmission(lease.Context(), ws)
 	switch op.Kind {
 	case store.HomeOpMemberWipe:
 		unqueue := runtime.QueueHomeWipe(rt)

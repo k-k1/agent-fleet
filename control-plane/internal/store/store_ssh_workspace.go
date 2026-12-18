@@ -6,6 +6,9 @@ import (
 	"errors"
 )
 
+// ErrSSHStaleIncarnation: the report is for an incarnation that is not the current one.
+var ErrSSHStaleIncarnation = errors.New("ssh: the incarnation is not the current one")
+
 // SSHWorkspace is what the SSH relay keeps about one Workspace: the incarnation admission is
 // open for ("" = closed) and the host key the Workspace presented.
 type SSHWorkspace struct {
@@ -30,15 +33,20 @@ const (
 // SSHWorkspaceStore holds the incarnation and the host key per Workspace.
 type SSHWorkspaceStore interface {
 	// BeginSSHIncarnation records the incarnation a start was given, which opens admission for it.
-	// The host key on record is kept.
+	// The host key on record is kept. A Workspace that is not there is not written to.
 	BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID, tenantID, incarnation string, now int64) error
 	// CloseSSHIncarnation closes admission: every path that stops or destroys a Workspace calls it
 	// before it stops the runtime. It is safe to call for a Workspace with no row.
 	CloseSSHIncarnation(ctx context.Context, workspaceID string) error
+	// CloseSSHIncarnationIf closes it only while it is still the given one: a start that failed
+	// takes back its own incarnation, never a later start's.
+	CloseSSHIncarnationIf(ctx context.Context, workspaceID, incarnation string) error
 	GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorkspace, bool, error)
-	// RecordSSHHostKey records the key the Workspace presented. The first one is trusted; the
-	// same again changes nothing; a different one is held as pending, never adopted.
-	RecordSSHHostKey(ctx context.Context, workspaceID, membershipID, tenantID, key string, now int64) (SSHHostKeyState, error)
+	// RecordSSHHostKey records the key the Workspace presented while it was running the given
+	// incarnation. The first one is trusted; the same again changes nothing; a different one is
+	// held as pending, never adopted. A report for an incarnation that is no longer the current one
+	// (a late answer, or a row that is gone) changes nothing: ErrSSHStaleIncarnation.
+	RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, key string, now int64) (SSHHostKeyState, error)
 	// ApproveSSHHostKey makes the pending key the trusted one: the explicit rotation. false: there
 	// was none pending, or it is no longer the key the caller approved.
 	ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64) (bool, error)
@@ -55,15 +63,24 @@ func scanSSHWorkspace(r interface{ Scan(...any) error }) (SSHWorkspace, error) {
 
 func (s *SQL) BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID, tenantID, incarnation string, now int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id, incarnation, started_at) VALUES(?, ?, ?, ?, ?)
+		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id, incarnation, started_at)
+		 SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM workspace WHERE id=?)
 		 ON CONFLICT(workspace_id) DO UPDATE SET incarnation=excluded.incarnation, started_at=excluded.started_at,
 		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id`,
-		workspaceID, membershipID, tenantID, incarnation, now)
+		workspaceID, membershipID, tenantID, incarnation, now, workspaceID)
 	return err
 }
 
 func (s *SQL) CloseSSHIncarnation(ctx context.Context, workspaceID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE ssh_workspace SET incarnation='' WHERE workspace_id=? AND incarnation<>''`, workspaceID)
+	return err
+}
+
+func (s *SQL) CloseSSHIncarnationIf(ctx context.Context, workspaceID, incarnation string) error {
+	if incarnation == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE ssh_workspace SET incarnation='' WHERE workspace_id=? AND incarnation=?`, workspaceID, incarnation)
 	return err
 }
 
@@ -76,20 +93,22 @@ func (s *SQL) GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorks
 	return w, err == nil, err
 }
 
-func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, membershipID, tenantID, key string, now int64) (SSHHostKeyState, error) {
+func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, key string, now int64) (SSHHostKeyState, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SSHHostKeyHeld, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id) VALUES(?, ?, ?) ON CONFLICT(workspace_id) DO NOTHING`,
-		workspaceID, membershipID, tenantID); err != nil {
+	// The row's lock first, and only a row that is on this incarnation: a late answer from an
+	// earlier start, or one that comes after the Workspace was deleted, finds nothing to write.
+	res, err := tx.ExecContext(ctx, `UPDATE ssh_workspace SET workspace_id=workspace_id WHERE workspace_id=? AND incarnation=? AND incarnation<>''`, workspaceID, incarnation)
+	if err != nil {
 		return SSHHostKeyHeld, err
 	}
-	// The row's lock first: two reports racing see each other's result.
-	if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET workspace_id=workspace_id WHERE workspace_id=?`, workspaceID); err != nil {
+	if n, err := res.RowsAffected(); err != nil {
 		return SSHHostKeyHeld, err
+	} else if n == 0 {
+		return SSHHostKeyHeld, ErrSSHStaleIncarnation
 	}
 	var have, pending string
 	if err = tx.QueryRowContext(ctx, `SELECT host_key, pending_host_key FROM ssh_workspace WHERE workspace_id=?`, workspaceID).Scan(&have, &pending); err != nil {

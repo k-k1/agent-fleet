@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -43,8 +44,11 @@ func TestSSHHostKeyIsHeldWhenItChanges(t *testing.T) {
 	ctx := context.Background()
 	for name, st := range homeOpStores(t) {
 		w := homeOpWorkspace(t, st)
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 5); err != nil {
+			t.Fatal(err)
+		}
 		rec := func(key string, now int64) SSHHostKeyState {
-			s, err := st.RecordSSHHostKey(ctx, w.ID, w.MembershipID, w.TenantID, key, now)
+			s, err := st.RecordSSHHostKey(ctx, w.ID, "inc-1", key, now)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
@@ -101,24 +105,101 @@ func TestSSHHostKeyIsHeldWhenItChanges(t *testing.T) {
 	}
 }
 
-// A destroyed Workspace starts again with no key on record, and a deleted membership leaves no row.
-func TestSSHWorkspaceRowsGoWithTheirOwners(t *testing.T) {
+// A report for an earlier start, for a Workspace that is gone, or for one that is not open
+// writes nothing, and a failed start takes back only its own incarnation.
+func TestSSHHostKeyReportsForTheWrongIncarnationChangeNothing(t *testing.T) {
 	ctx := context.Background()
 	for name, st := range homeOpStores(t) {
 		w := homeOpWorkspace(t, st)
-		if _, err := st.RecordSSHHostKey(ctx, w.ID, w.MembershipID, w.TenantID, "key-A", 1); err != nil {
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 1); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := st.RecordSSHHostKey(ctx, w.ID, "inc-1", "key-A", 2); err != nil {
+			t.Fatal(err)
+		}
+		// The next start; an answer from the earlier one arrives late with another key.
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-2", 3); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.RecordSSHHostKey(ctx, w.ID, "inc-1", "key-OLD", 4); !errors.Is(err, ErrSSHStaleIncarnation) {
+			t.Errorf("%s: a late report: %v, want ErrSSHStaleIncarnation", name, err)
+		}
+		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.HostKey != "key-A" || got.PendingHostKey != "" {
+			t.Errorf("%s: a late report changed the record: %+v", name, got)
+		}
+		// A closed workspace takes no report, and an empty incarnation matches nothing.
+		if err := st.CloseSSHIncarnation(ctx, w.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, inc := range []string{"inc-2", ""} {
+			if _, err := st.RecordSSHHostKey(ctx, w.ID, inc, "key-B", 5); !errors.Is(err, ErrSSHStaleIncarnation) {
+				t.Errorf("%s: a report for %q on a closed workspace: %v", name, inc, err)
+			}
+		}
+		// No row at all: nothing is created by a report, or by a start for a Workspace that is gone.
+		if _, err := st.RecordSSHHostKey(ctx, "no-such-ws", "inc-1", "key-A", 6); !errors.Is(err, ErrSSHStaleIncarnation) {
+			t.Errorf("%s: a report for a Workspace with no row: %v", name, err)
+		}
+		if err := st.BeginSSHIncarnation(ctx, "no-such-ws", w.MembershipID, w.TenantID, "inc-1", 6); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := st.GetSSHWorkspace(ctx, "no-such-ws"); ok {
+			t.Errorf("%s: a row was made for a Workspace that does not exist", name)
+		}
+		// A failed start closes its own incarnation and nothing newer.
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-3", 7); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CloseSSHIncarnationIf(ctx, w.ID, "inc-2"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "inc-3" {
+			t.Errorf("%s: an old start's close took the newer start's incarnation: %+v", name, got)
+		}
+		if err := st.CloseSSHIncarnationIf(ctx, w.ID, "inc-3"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := st.GetSSHWorkspace(ctx, w.ID); got.Incarnation != "" {
+			t.Errorf("%s: a start could not take back its own incarnation: %+v", name, got)
+		}
+	}
+}
+
+// A destroyed Workspace starts again with no key on record, and a deleted membership or tenant
+// leaves no row.
+func TestSSHWorkspaceRowsGoWithTheirOwners(t *testing.T) {
+	ctx := context.Background()
+	exists := func(st *SQL, id string) bool {
+		_, ok, err := st.GetSSHWorkspace(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for name, st := range homeOpStores(t) {
+		w := homeOpWorkspace(t, st)
+		if err := st.BeginSSHIncarnation(ctx, w.ID, w.MembershipID, w.TenantID, "inc-1", 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.RecordSSHHostKey(ctx, w.ID, "inc-1", "key-A", 1); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(st, w.ID) {
+			t.Fatalf("%s: no row to delete", name)
 		}
 		if err := st.DeleteWorkspace(ctx, w.ID); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, ok, _ := st.GetSSHWorkspace(ctx, w.ID); ok {
+		if exists(st, w.ID) {
 			t.Errorf("%s: the row survived the workspace", name)
 		}
-		// Rows put in directly after the workspace is gone: the membership and tenant sweeps.
+
+		// Rows put in directly, as a late write would leave them, for the two sweeps.
 		w2 := homeOpWorkspace(t, st)
-		if _, err := st.RecordSSHHostKey(ctx, "orphan-ws", w2.MembershipID, w2.TenantID, "key-A", 1); err != nil {
-			t.Fatal(err)
+		for _, q := range []string{`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id) VALUES('orphan-m', ?, ?)`} {
+			if _, err := st.db.ExecContext(ctx, q, w2.MembershipID, w2.TenantID); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := st.DeleteWorkspace(ctx, w2.ID); err != nil {
 			t.Fatal(err)
@@ -129,8 +210,22 @@ func TestSSHWorkspaceRowsGoWithTheirOwners(t *testing.T) {
 		if err := st.DeleteMembership(ctx, w2.MembershipID); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, ok, _ := st.GetSSHWorkspace(ctx, "orphan-ws"); ok {
+		if exists(st, "orphan-m") {
 			t.Errorf("%s: the row survived the membership", name)
+		}
+
+		tn, err := st.CreateTenant(ctx, "gone-"+NewID()[:6], "Gone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.ExecContext(ctx, `INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id) VALUES('orphan-t', 'ghost', ?)`, tn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteTenant(ctx, tn.ID); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if exists(st, "orphan-t") {
+			t.Errorf("%s: the row survived the tenant", name)
 		}
 	}
 }

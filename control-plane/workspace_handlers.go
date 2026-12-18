@@ -707,10 +707,14 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		extraEnv = append(append([]string(nil), extraEnv...), usagehistory.LaunchEnv+"="+launchID)
 	}
 	// Workspace SSH: this start's incarnation, recorded before the container is built with it.
-	incarnationOpened := false
-	if env := a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
-		extraEnv = append(append([]string(nil), extraEnv...), env)
-		incarnationOpened = true
+	// Not when the runtime is up or coming up already: Start is then a no-op and the container
+	// keeps the incarnation it was started with, which a new record would stop matching.
+	var incarnation string
+	if st := rt.State(ctx); st != "running" && st != "starting" {
+		var env string
+		if env, incarnation = a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
+			extraEnv = append(append([]string(nil), extraEnv...), env)
+		}
 	}
 	if armed := a.mgr.armPreviewForStart(ctx, &startRes, keys, extraEnv); armed != nil {
 		rt = armed
@@ -731,9 +735,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
 	}
 	if err := rt.Start(ctx); err != nil {
-		if incarnationOpened {
-			a.mgr.closeSSHAdmission(ctx, res.ws) // no container came of this incarnation
-		}
+		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
 			return &apiError{http.StatusConflict, errCodeHomeOperationInProgress, err.Error()}
@@ -741,13 +743,13 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		return internalErr(err)
 	}
 	if err := lease.checkpoint(ctx); err != nil {
+		// Before the start is aborted: the context here may be cancelled already, which the close
+		// does not depend on.
+		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation)
 		if f, ok := rt.(runtime.StartFencer); ok {
 			abortCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = f.AbortUncommittedStart(abortCtx)
 			cancel()
-		}
-		if incarnationOpened {
-			a.mgr.closeSSHAdmission(ctx, res.ws)
 		}
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		return workspaceLifecycleLeaseError(err)

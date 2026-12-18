@@ -418,9 +418,11 @@ func TestTheControlPlanesFixtureHeaderVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fx struct {
-		Keys   string       `json:"keys"`
-		Header string       `json:"header"`
-		Claims streamClaims `json:"claims"`
+		Keys               string       `json:"keys"`
+		Header             string       `json:"header"`
+		Claims             streamClaims `json:"claims"`
+		TTLSeconds         int          `json:"ttlSeconds"`
+		WrongPurposeHeader string       `json:"wrongPurposeHeader"`
 	}
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		t.Fatal(err)
@@ -446,10 +448,49 @@ func TestTheControlPlanesFixtureHeaderVerifies(t *testing.T) {
 		got.Incarnation == "" || got.BootID == "" || got.Stream == "" || got.Expires == 0 || got.Nonce == "" {
 		t.Errorf("the fixture leaves a claim empty: %+v", got)
 	}
-	// And a header signed for the other purpose does not.
-	other := strings.Split(fx.Header, ".")
-	other[2] = base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
-	if _, err := verifyStreamSignature(strings.Join(other, "."), keys); err == nil {
-		t.Error("a header with a different signature verified")
+	// The same claims signed with the same key under another purpose's prefix do not verify.
+	if fx.WrongPurposeHeader == "" {
+		t.Fatal("the fixture has no header signed for another purpose")
+	}
+	if _, err := verifyStreamSignature(fx.WrongPurposeHeader, keys); err == nil {
+		t.Error("a header signed under the member-origin prefix verified as a stream signature")
+	}
+	// How long the Control Plane signs for is no longer than the Agent accepts.
+	if ttl := time.Duration(fx.TTLSeconds) * time.Second; ttl <= 0 || ttl > maxStreamLifetime {
+		t.Errorf("the Control Plane signs for %s, the Agent accepts up to %s", ttl, maxStreamLifetime)
+	}
+}
+
+// When the Agent is told to stop, admission closes by its own hand: the open streams end, a new
+// one and the identity both answer 503, whichever way the Control Plane stops the Workspace.
+func TestDrainClosesAdmissionAndOpenStreams(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the stream to open", func() bool { return s.Active() == 1 })
+	s.Drain()
+	eventually(t, "the open stream to end", func() bool { return s.Active() == 0 })
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Error("a drained stream still delivers data")
+	}
+	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("identity while draining: %d, want 503", w.Code)
+	}
+}
+
+func TestIdentityReportsTheStartsIncarnation(t *testing.T) {
+	t.Setenv(EnvIncarnation, "inc-7")
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	var got identity
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Incarnation != "inc-7" {
+		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
 	}
 }

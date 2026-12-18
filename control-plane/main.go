@@ -380,6 +380,8 @@ func main() {
 	}
 	// Full public base (scheme+host) for the in-container memo bridge (AF_CP_BASE_URL).
 	mgr.publicBaseURL = strings.TrimRight(publicBaseURL, "/")
+	// Whether SSH is served is settled here, ahead of every reconciler and request.
+	mgr.initSSHServed(mgr.publicBaseURL)
 	if _, refused := cpEgressHostsOf(mgr.publicBaseURL, mgr.internalBaseURL); len(refused) > 0 && egressProxyAddr != "" {
 		log.Printf("WARNING: egress: %v not admitted as the CP's own host (not http(s), not one exact host, or an IPv6 literal): in enforce, workspaces cannot reach the CP there", refused)
 	}

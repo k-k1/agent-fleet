@@ -90,39 +90,82 @@ func newSSHIncarnation() string {
 // sshRelayServed: the deployment serves Workspace SSH (AF_SSH=1 and an https public URL).
 func (m *manager) sshRelayServed() bool { return m.sshSigninServed.Load() }
 
+// initSSHServed settles whether the deployment serves SSH once, from the public URL, before any
+// background worker runs: a start a reconciler makes right after a restart must see the same
+// answer as one a member asks for.
+func (m *manager) initSSHServed(publicBaseURL string) {
+	_, httpsOK := sshOrigin(publicBaseURL)
+	m.sshSigninServed.Store(sshSigninSwitchesFromEnv().on && httpsOK)
+}
+
 // openSSHIncarnation is called at a start, before the runtime is built with the env it returns:
 // it records a new incarnation, which opens admission for it, and hands back the env var for the
-// Agent. "" when the deployment does not serve SSH, or when the record could not be written (the
-// Agent then refuses every stream, which is closed, not open).
-func (m *manager) openSSHIncarnation(ctx context.Context, ws store.Workspace) string {
+// Agent and the incarnation itself. "" when the deployment does not serve SSH, or when the record
+// could not be written (the Agent then refuses every stream, which is closed, not open).
+func (m *manager) openSSHIncarnation(ctx context.Context, ws store.Workspace) (env, incarnation string) {
 	if !m.sshRelayServed() {
-		return ""
+		return "", ""
 	}
 	inc := newSSHIncarnation()
 	if err := m.store.BeginSSHIncarnation(ctx, ws.ID, ws.MembershipID, ws.TenantID, inc, time.Now().Unix()); err != nil {
 		log.Printf("ssh: record incarnation (ws=%s): %v", ws.ID, err)
-		return ""
+		return "", ""
 	}
-	return sshIncarnationEnv + "=" + inc
+	return sshIncarnationEnv + "=" + inc, inc
 }
 
+// sshCloseAttempts and sshCloseTimeout bound the writes that close admission: a stop waits for
+// them, but not for long.
+const (
+	sshCloseAttempts = 3
+	sshCloseTimeout  = 5 * time.Second
+)
+
 // closeSSHAdmission is called by every path that stops or destroys a Workspace, before it stops
-// the runtime: from then on no stream is admitted for the incarnation that is ending. It never
-// blocks the stop: if the write fails the stop goes on, and the relay refuses a stream to a
-// Workspace whose Agent does not answer.
+// the runtime: from then on the relay admits no stream for the incarnation that is ending.
+//
+// It does not depend on the deployment switch (a replica that serves no SSH may be the one that
+// stops a Workspace another one started), runs on a context of its own (the stop may be what is
+// being cancelled), retries a failed write briefly and then lets the stop go on: the Agent also
+// refuses admission and ends its streams when it is told to stop (sshx.Drain), which every way of
+// stopping a Workspace sends first.
 func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
-	if !m.sshRelayServed() {
+	m.closeSSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
+}
+
+// closeSSHIncarnationIf takes back the incarnation a failed start opened, and only that one: a
+// later start's is left alone.
+func (m *manager) closeSSHIncarnationIf(ctx context.Context, ws store.Workspace, incarnation string) {
+	if incarnation == "" {
 		return
 	}
-	if err := m.store.CloseSSHIncarnation(ctx, ws.ID); err != nil {
-		log.Printf("ssh: close admission (ws=%s): %v", ws.ID, err)
+	m.closeSSH(ctx, ws.ID, incarnation, func(c context.Context) error { return m.store.CloseSSHIncarnationIf(c, ws.ID, incarnation) })
+}
+
+func (m *manager) closeSSH(ctx context.Context, wsID, incarnation string, do func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshCloseTimeout)
+	defer cancel()
+	var err error
+	for attempt, wait := 0, 100*time.Millisecond; attempt < sshCloseAttempts; attempt, wait = attempt+1, wait*3 {
+		if err = do(ctx); err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
 	}
+	log.Printf("ssh: could not close admission (ws=%s incarnation=%s): %v; the Agent's own drain is what is left", wsID, incarnation, err)
 }
 
 // sshAgentIdentity is what the Agent's GET /ssh/identity answers.
 type sshAgentIdentity struct {
 	BootID  string `json:"bootId"`
 	HostKey string `json:"hostKey"`
+	// Incarnation is the one this Agent process was started with (empty from an Agent that
+	// predates it). The relay refuses a Workspace whose Agent reports another than the one the
+	// Control Plane issued.
+	Incarnation string `json:"incarnation"`
 }
 
 // fetchSSHIdentity asks the Workspace's Agent which process it is and which host key it presents.
@@ -149,8 +192,12 @@ func (m *manager) fetchSSHIdentity(ctx context.Context, rt runtime.Runtime) (ssh
 	if err := json.NewDecoder(io.LimitReader(resp.Body, sshIdentityMaxBody)).Decode(&id); err != nil {
 		return sshAgentIdentity{}, fmt.Errorf("ssh identity: %w", err)
 	}
-	if id.BootID == "" || id.HostKey == "" {
-		return sshAgentIdentity{}, errors.New("ssh identity: the Agent reported no boot id or host key")
+	// The host key is stored, pinned and compared as text, so it has to be a key: a corrupt public
+	// half must not become what is trusted first.
+	_, canonical, _, ok := parseSSHEd25519(id.HostKey)
+	if id.BootID == "" || !ok {
+		return sshAgentIdentity{}, errors.New("ssh identity: the Agent reported no boot id or no usable host key")
 	}
+	id.HostKey = canonical
 	return id, nil
 }
