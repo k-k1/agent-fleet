@@ -11,6 +11,9 @@ var (
 	ErrSSHRequestExpired = errors.New("ssh: the signed request has expired")
 	// ErrSSHNeverStarted: no host key has been recorded for the member's Workspace yet.
 	ErrSSHNeverStarted = errors.New("ssh: the workspace has not presented a host key yet")
+	// ErrSSHKeyUnverified: the running incarnation's host key has not been checked against its Agent
+	// yet, so the key on record may be the previous start's.
+	ErrSSHKeyUnverified = errors.New("ssh: the running workspace's host key is not verified yet")
 )
 
 // SSHHostKeyRead is what the host-key route answers: the recorded key, or that a changed one is
@@ -36,7 +39,7 @@ type SSHHelperStore interface {
 	// records the nonce, and judges the expiry and the device's two deadlines on one clock reading
 	// taken after the locks. It does not need the Workspace to be running and starts nothing. The
 	// refusals (ErrSSHDisabled, ErrMembershipInactive, ErrSSHRuleRefused, ErrSSHDeviceGone,
-	// ErrSSHReplay, ErrSSHRequestExpired, ErrSSHNeverStarted) roll back and spend no nonce.
+	// ErrSSHReplay, ErrSSHRequestExpired, ErrSSHNeverStarted, ErrSSHKeyUnverified) roll back and spend no nonce.
 	ReadSSHHostKey(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, check SSHRuleCheck) (SSHHostKeyRead, error)
 }
 
@@ -150,13 +153,20 @@ func (s *SQL) ReadSSHHostKey(ctx context.Context, deviceID, nonce string, nonceE
 	if noRow {
 		return SSHHostKeyRead{}, ErrSSHNeverStarted
 	}
-	var have, pending string
-	err = tx.QueryRowContext(ctx, `SELECT host_key, pending_host_key FROM ssh_workspace WHERE workspace_id=?`, wsID).Scan(&have, &pending)
+	var have, pending, inc string
+	var verified int
+	err = tx.QueryRowContext(ctx, `SELECT host_key, pending_host_key, incarnation, host_key_verified FROM ssh_workspace WHERE workspace_id=?`, wsID).Scan(&have, &pending, &inc, &verified)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && have == "") {
 		return SSHHostKeyRead{}, ErrSSHNeverStarted
 	}
 	if err != nil {
 		return SSHHostKeyRead{}, err
+	}
+	// A running incarnation whose key has not been checked against its Agent yet may still carry the
+	// previous start's key: it is not handed out as the current one. A stopped Workspace (no open
+	// incarnation) keeps answering with the key it has. Rolls back, so the nonce is not spent.
+	if inc != "" && verified == 0 {
+		return SSHHostKeyRead{}, ErrSSHKeyUnverified
 	}
 	if err = tx.Commit(); err != nil {
 		return SSHHostKeyRead{}, err

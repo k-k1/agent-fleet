@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -487,13 +488,14 @@ func TestSSHHostKeyWithNoWorkspaceRowIsJudgedBeforeItIsTold409(t *testing.T) {
 	}
 }
 
-// Only a Workspace whose open incarnation has no key is owed a first pin.
-func TestListSSHWorkspacesAwaitingKey(t *testing.T) {
+// Only a Workspace whose open incarnation has not had its key checked is owed the check, and a
+// running incarnation does not hand out the key carried over from the previous start.
+func TestSSHHostKeyVerificationFollowsTheIncarnation(t *testing.T) {
 	ctx := context.Background()
 	for name, st := range homeOpStores(t) {
 		r := newRelayFix(t, st)
-		has := func() bool {
-			rows, err := st.ListSSHWorkspacesAwaitingKey(ctx)
+		owed := func() bool {
+			rows, err := st.ListSSHWorkspacesUnverified(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -504,29 +506,96 @@ func TestListSSHWorkspacesAwaitingKey(t *testing.T) {
 			}
 			return false
 		}
-		if !has() {
-			t.Errorf("%s: an open incarnation with no key is not listed", name)
+		if !owed() {
+			t.Errorf("%s: an open incarnation not yet checked is not listed", name)
 		}
 		if _, err := st.RecordSSHHostKey(ctx, r.ws.ID, "inc-1", "ssh-ed25519 KEY-A", 1000); err != nil {
 			t.Fatal(err)
 		}
-		if has() {
-			t.Errorf("%s: listed with a key on record", name)
+		if owed() {
+			t.Errorf("%s: listed after its key was recorded", name)
 		}
+		if got, err := r.hostKey(t, freshNonce(), 1100, allowAll); err != nil || got.Key != "ssh-ed25519 KEY-A" {
+			t.Fatalf("%s: a verified key: %+v %v", name, got, err)
+		}
+		// The next start carries key A over; it is not the current Agent's until checked.
 		if err := st.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", 1100); err != nil {
 			t.Fatal(err)
 		}
-		if has() {
-			t.Errorf("%s: a new incarnation inherits the key on record, so it is not owed a first pin", name)
+		if !owed() {
+			t.Errorf("%s: a new start is not owed a check", name)
+		}
+		n := freshNonce()
+		if _, err := r.hostKey(t, n, 1100, allowAll); !errors.Is(err, ErrSSHKeyUnverified) || nonceRows(t, st, n) != 0 {
+			t.Errorf("%s: the carried key was handed out or spent the nonce: %v", name, err)
+		}
+		if _, err := st.RecordSSHHostKey(ctx, r.ws.ID, "inc-2", "ssh-ed25519 KEY-B", 1101); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.hostKey(t, freshNonce(), 1102, allowAll); err != nil || !got.Held || got.Key != "" {
+			t.Errorf("%s: a changed key after the check: %+v %v, want held", name, got, err)
+		}
+		// A Workspace that is not running keeps answering with the key it has.
+		if err := st.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-3", 1110); err != nil {
+			t.Fatal(err)
 		}
 		if err := st.CloseSSHIncarnation(ctx, r.ws.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.db.ExecContext(ctx, `UPDATE ssh_workspace SET host_key='' WHERE workspace_id=?`, r.ws.ID); err != nil {
-			t.Fatal(err)
-		}
-		if has() {
+		if owed() {
 			t.Errorf("%s: a closed incarnation is listed", name)
+		}
+		if got, err := r.hostKey(t, freshNonce(), 1120, allowAll); err != nil || !got.Held {
+			t.Errorf("%s: a stopped Workspace: %+v %v, want its answer (held here)", name, got, err)
+		}
+	}
+}
+
+// The listing of what is owed is answered from the partial index, on both databases.
+func TestSSHUnverifiedListUsesItsIndex(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		var plan []string
+		if name == "sqlite" {
+			rows, err := st.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+sshUnverifiedSQL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			rows.Close()
+		} else {
+			// The table is tiny, so the planner is told a scan is not an option; what is checked
+			// is that the index can serve the query.
+			tx, err := st.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off`); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tx.QueryContext(ctx, `EXPLAIN `+sshUnverifiedSQL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, line)
+			}
+			rows.Close()
+			tx.Rollback()
+		}
+		if all := strings.Join(plan, "\n"); !strings.Contains(all, "ssh_workspace_unverified") {
+			t.Errorf("%s: the listing does not use ssh_workspace_unverified:\n%s", name, all)
 		}
 	}
 }

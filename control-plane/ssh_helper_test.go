@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -1439,27 +1440,172 @@ func TestRecoveryLoopRecordsAMissingHostKey(t *testing.T) {
 	})
 }
 
-// A key that changed since the last start is held at once: the loop of a start verifies even
-// though a key is on record, so `trust` answers held (no key) before any stream.
-func TestStartHoldsAChangedKeyBeforeAnyStream(t *testing.T) {
+// A start carries the previous key over, and /ssh/hostkey does not hand it out as the current one
+// until the Agent of this incarnation has been asked: a lookup made while the check is pending is
+// refused (503, nonce not spent), also while an old Agent answers first, and the very same request
+// works afterwards. A stopped Workspace keeps answering with the key it has.
+func TestHostKeyIsNotHandedOutBeforeTheNewStartIsChecked(t *testing.T) {
 	fastHostKeyAfterStart(t)
 	r := newRelayEnv(t)
 	ctx := context.Background()
+	keyA := r.agent.hostKey
 	keyB := newSSHKey(t).line
-	r.recordHostKey(t, r.agent.hostKey) // A, from the earlier start
+	r.recordHostKey(t, keyA) // the earlier start
 	if err := r.mgr.store.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
+	q := r.trustReq()
+	h := q.header()
+	refused := func(when string) {
+		t.Helper()
+		rec := r.hostKey(h)
+		if rec.Code != http.StatusServiceUnavailable || helperErrCode(t, rec) != "host_key_unverified" || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s: %d %s, want 503 host_key_unverified with Retry-After", when, rec.Code, rec.Body)
+		}
+	}
+	refused("right after the start")
+	// An old Agent (the previous incarnation) answers first: still not verified.
+	r.agent.set("inc-1", keyA)
+	rt := stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}
+	done := make(chan struct{})
+	go func() { r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), rt, "inc-2"); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	refused("while the old Agent answers")
 	r.agent.set("inc-2", keyB)
-	r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, "inc-2")
-	rec := r.hostKey(r.trustReq().header())
+	<-done
+	rec := r.hostKey(h) // the same request: the refusals spent nothing
 	var got sshHostKeyWire
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "held" || got.HostKey != "" {
-		t.Fatalf("trust after a changed key: %d %s, want held with no key", rec.Code, rec.Body)
+		t.Fatalf("after the check: %d %s, want held with no key", rec.Code, rec.Body)
+	}
+	// Stopped: the key on record is answered as before, however the last start went.
+	if err := r.mgr.store.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-3", time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.mgr.store.CloseSSHIncarnation(ctx, r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.hostKey(r.trustReq().header()); rec.Code != http.StatusOK {
+		t.Errorf("a stopped Workspace: %d %s, want its recorded answer", rec.Code, rec.Body)
 	}
 	if r.agent.dials.Load() != 0 {
 		t.Error("a stream was opened")
 	}
+}
+
+// The recovery is bounded: loops at once, Workspaces looked at per pass, a doubling wait after a
+// failure, and it ends with its parent context.
+func TestRecoveryIsBounded(t *testing.T) {
+	fastHostKeyAfterStart(t)
+	save := [4]any{sshRecoveryMaxLoops, sshRecoveryMaxChecks, sshRecoveryBackoffBase, sshRecoveryBackoffMax}
+	t.Cleanup(func() {
+		sshRecoveryMaxLoops, sshRecoveryMaxChecks = save[0].(int), save[1].(int)
+		sshRecoveryBackoffBase, sshRecoveryBackoffMax = save[2].(time.Duration), save[3].(time.Duration)
+	})
+
+	t.Run("backoff doubles up to its cap and a success forgets it", func(t *testing.T) {
+		var st sshRecoveryState
+		sshRecoveryBackoffBase, sshRecoveryBackoffMax = time.Minute, 5*time.Minute
+		now := time.Unix(1000, 0)
+		var waits []time.Duration
+		for i := 0; i < 5; i++ {
+			st.result("k", false, now)
+			waits = append(waits, st.backoff["k"].until.Sub(now))
+		}
+		want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
+		if fmt.Sprint(waits) != fmt.Sprint(want) {
+			t.Errorf("waits %v, want %v", waits, want)
+		}
+		if st.ready("k", now.Add(4*time.Minute)) || !st.ready("k", now.Add(5*time.Minute)) {
+			t.Error("ready() does not follow the wait")
+		}
+		st.result("k", true, now)
+		if !st.ready("k", now) {
+			t.Error("a success did not clear the wait")
+		}
+	})
+
+	t.Run("loops at once are capped", func(t *testing.T) {
+		var st sshRecoveryState
+		sshRecoveryMaxLoops = 2
+		if !st.acquire() || !st.acquire() || st.acquire() {
+			t.Error("the third loop got in")
+		}
+		st.release()
+		if !st.acquire() {
+			t.Error("a released slot is not reusable")
+		}
+	})
+
+	t.Run("a failed Workspace is not asked again at once, and a pass looks at a few only", func(t *testing.T) {
+		r := newRelayEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.mgr.sshSigninServed.Store(true)
+		r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
+		r.agent.set("inc-other", newSSHKey(t).line) // never the incarnation on record: the loop cannot succeed
+		sshHostKeyAfterStartBudget = 150 * time.Millisecond
+		sshRecoveryBackoffBase, sshRecoveryBackoffMax = time.Hour, time.Hour
+		r.mgr.sweepSSHHostKeys(ctx)
+		waitSSH(t, "the loop to give up", func() bool { return !r.mgr.sshRecovery.ready(r.ws.ID+"/inc-1", time.Now()) })
+		reads := r.agent.identityReads.Load()
+		if reads == 0 {
+			t.Fatal("the loop never asked the Agent")
+		}
+		r.mgr.sweepSSHHostKeys(ctx) // inside its wait: nothing is started
+		time.Sleep(100 * time.Millisecond)
+		if got := r.agent.identityReads.Load(); got != reads {
+			t.Errorf("a Workspace inside its wait was asked again: %d -> %d reads", reads, got)
+		}
+	})
+
+	t.Run("a pass starts nothing past its limits, and its loops end with its context", func(t *testing.T) {
+		r := newRelayEnv(t)
+		r.mgr.sshSigninServed.Store(true)
+		r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
+		r.agent.set("inc-other", newSSHKey(t).line)
+		sshHostKeyAfterStartBudget = time.Minute
+		sshRecoveryBackoffBase, sshRecoveryBackoffMax = time.Hour, time.Hour
+		for name, set := range map[string]func(){
+			"no slot":   func() { sshRecoveryMaxLoops = 0 },
+			"no checks": func() { sshRecoveryMaxChecks = 0 },
+		} {
+			sshRecoveryMaxLoops, sshRecoveryMaxChecks = 4, 16
+			set()
+			r.mgr.sweepSSHHostKeys(context.Background())
+			time.Sleep(60 * time.Millisecond)
+			if n := r.agent.identityReads.Load(); n != 0 {
+				t.Fatalf("%s: %d Agent reads, want none", name, n)
+			}
+		}
+		sshRecoveryMaxLoops, sshRecoveryMaxChecks = 4, 16
+		ctx, cancel := context.WithCancel(context.Background())
+		r.mgr.sweepSSHHostKeys(ctx)
+		waitSSH(t, "the loop to ask the Agent", func() bool { return r.agent.identityReads.Load() > 0 })
+		cancel() // the sweep's context ends the loop, which then counts as a failure
+		waitSSH(t, "the loop to end with its parent", func() bool { return !r.mgr.sshRecovery.ready(r.ws.ID+"/inc-1", time.Now()) })
+	})
+
+	t.Run("the loops end with the parent context", func(t *testing.T) {
+		r := newRelayEnv(t)
+		sshHostKeyAfterStartBudget = time.Minute
+		r.agent.set("inc-other", newSSHKey(t).line)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		go func() {
+			done <- r.mgr.sshHostKeyLoop(ctx, storeWorkspace(r), stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, "inc-1")
+		}()
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		select {
+		case ok := <-done:
+			if ok {
+				t.Error("a cancelled loop reported success")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the loop outlived its parent context")
+		}
+	})
 }
 
 // main.go is one long function that cannot be run in a test, so this reads its source: the

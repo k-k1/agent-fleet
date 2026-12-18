@@ -17,6 +17,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -124,46 +125,50 @@ var (
 // recordSSHHostKeyAfterStart reads the host key of the Agent a start has just brought up, over the
 // authenticated channel, and hands it to RecordSSHHostKey, so `trust` can pin it before any stream
 // has been opened (the helper refuses to connect with nothing pinned) and a key that changed since
-// the last start is held at once, not at the first stream. A key on record from an earlier start
-// does not end the loop: only a successful record, a record closed or moved to another incarnation,
-// or the budget does. An answer for another incarnation (an old task behind the same endpoint
-// during a move) is asked again. One loop per incarnation.
+// the last start is held at once. Recording marks the incarnation's key as verified; until then
+// the store does not hand out the key carried over from the previous start. Only a record, a row
+// closed or moved to another incarnation, or the budget ends it. An answer for another incarnation
+// (an old task behind the same endpoint during a move) is asked again. One loop per incarnation.
 func (m *manager) recordSSHHostKeyAfterStart(ws store.Workspace, rt runtime.Runtime, incarnation string) {
-	m.sshHostKeyLoop(ws, rt, incarnation, true)
+	m.sshHostKeyLoop(context.Background(), ws, rt, incarnation)
 }
 
-func (m *manager) sshHostKeyLoop(ws store.Workspace, rt runtime.Runtime, incarnation string, verifyKnown bool) {
+// sshHostKeyLoop returns true when nothing is owed for the incarnation any more, false when the
+// budget or the parent context ended it first.
+func (m *manager) sshHostKeyLoop(parent context.Context, ws store.Workspace, rt runtime.Runtime, incarnation string) bool {
 	if incarnation == "" {
-		return
+		return true
 	}
 	if _, running := m.sshKeyLoops.LoadOrStore(ws.ID+"/"+incarnation, struct{}{}); running {
-		return
+		return true
 	}
 	defer m.sshKeyLoops.Delete(ws.ID + "/" + incarnation)
-	ctx, cancel := context.WithTimeout(context.Background(), sshHostKeyAfterStartBudget)
+	ctx, cancel := context.WithTimeout(parent, sshHostKeyAfterStartBudget)
 	defer cancel()
 	t := time.NewTicker(sshHostKeyAfterStartEvery)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-t.C:
 		}
-		if m.tryRecordSSHHostKey(ctx, ws, rt, incarnation, verifyKnown) {
-			return
+		if m.tryRecordSSHHostKey(ctx, ws, rt, incarnation) {
+			return true
 		}
 	}
 }
 
 // tryRecordSSHHostKey makes one attempt; true means there is nothing more to do for incarnation.
-// With verifyKnown false a key already on record ends it (the recovery of a first pin owed).
-func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, rt runtime.Runtime, incarnation string, verifyKnown bool) bool {
-	row, found, err := m.store.GetSSHWorkspace(ctx, ws.ID)
+// Every call it makes has a deadline of its own.
+func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, rt runtime.Runtime, incarnation string) bool {
+	rctx, rcancel := context.WithTimeout(ctx, sshReauthTimeout)
+	row, found, err := m.store.GetSSHWorkspace(rctx, ws.ID)
+	rcancel()
 	if err != nil {
 		return false
 	}
-	if !found || row.Incarnation != incarnation || (!verifyKnown && row.HostKey != "") {
+	if !found || row.Incarnation != incarnation || row.HostKeyVerified {
 		return true
 	}
 	actx, cancel := context.WithTimeout(ctx, sshReauthTimeout)
@@ -176,12 +181,79 @@ func (m *manager) tryRecordSSHHostKey(ctx context.Context, ws store.Workspace, r
 	return err == nil || errors.Is(err, store.ErrSSHStaleIncarnation)
 }
 
-// sshHostKeyRecoveryEvery is how often the Control Plane looks for first pins that are still owed.
-var sshHostKeyRecoveryEvery = 2 * time.Minute
+// The recovery of owed checks is bounded: at most sshRecoveryMaxLoops loops at once, at most
+// sshRecoveryMaxChecks Workspaces looked at per pass, and a Workspace whose loop failed is left
+// alone for twice as long each time (up to sshRecoveryBackoffMax). Variables for the tests.
+var (
+	sshHostKeyRecoveryEvery = 2 * time.Minute
+	sshRecoveryMaxLoops     = 4
+	sshRecoveryMaxChecks    = 16
+	sshRecoveryBackoffBase  = 2 * time.Minute
+	sshRecoveryBackoffMax   = time.Hour
+	sshRecoveryStateTimeout = 10 * time.Second
+)
 
-// runSSHHostKeyRecovery brings back a first pin that a restart of the Control Plane cut short. It
-// is a loop of its own, not part of the usage sampler or the idle reaper, because both can be
-// switched off and this one must not depend on either.
+type sshBackoff struct {
+	fails int
+	until time.Time
+}
+
+// sshRecoveryState is what the recovery remembers between passes, on one replica.
+type sshRecoveryState struct {
+	mu      sync.Mutex
+	running int
+	backoff map[string]sshBackoff
+}
+
+func (r *sshRecoveryState) ready(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !now.Before(r.backoff[key].until)
+}
+
+func (r *sshRecoveryState) acquire() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running >= sshRecoveryMaxLoops {
+		return false
+	}
+	r.running++
+	return true
+}
+
+func (r *sshRecoveryState) release() {
+	r.mu.Lock()
+	r.running--
+	r.mu.Unlock()
+}
+
+// result clears the memory of a success and doubles the wait after a failure.
+func (r *sshRecoveryState) result(key string, ok bool, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ok {
+		delete(r.backoff, key)
+		return
+	}
+	if r.backoff == nil {
+		r.backoff = map[string]sshBackoff{}
+	}
+	b := r.backoff[key]
+	wait := sshRecoveryBackoffBase << min(b.fails, 20)
+	if wait > sshRecoveryBackoffMax || wait <= 0 {
+		wait = sshRecoveryBackoffMax
+	}
+	r.backoff[key] = sshBackoff{fails: b.fails + 1, until: now.Add(wait)}
+	for k, v := range r.backoff { // forget Workspaces that have not been seen for a long while
+		if now.Sub(v.until) > 2*sshRecoveryBackoffMax {
+			delete(r.backoff, k)
+		}
+	}
+}
+
+// runSSHHostKeyRecovery brings back a check a restart of the Control Plane cut short. It is a loop
+// of its own, not part of the usage sampler or the idle reaper, because both can be switched off
+// and this one must not depend on either. Its loops end with ctx.
 func (m *manager) runSSHHostKeyRecovery(ctx context.Context) {
 	t := time.NewTicker(sshHostKeyRecoveryEvery)
 	defer t.Stop()
@@ -195,34 +267,45 @@ func (m *manager) runSSHHostKeyRecovery(ctx context.Context) {
 	}
 }
 
-// sweepSSHHostKeys starts the loop for each running Workspace whose open incarnation has no key.
-// It reads one query when nothing is owed.
+// sweepSSHHostKeys starts a loop for each running Workspace whose open incarnation is not verified
+// yet, within the bounds above. The candidates come from a partial index, so a pass with nothing
+// owed is one cheap query.
 func (m *manager) sweepSSHHostKeys(ctx context.Context) {
 	if !m.sshSigninServed.Load() {
 		return
 	}
-	rows, err := m.store.ListSSHWorkspacesAwaitingKey(ctx)
+	rows, err := m.store.ListSSHWorkspacesUnverified(ctx)
 	if err != nil || len(rows) == 0 {
 		return
 	}
-	byTenant := map[string][]store.Workspace{}
+	checks := 0
 	for _, row := range rows {
-		wss, ok := byTenant[row.TenantID]
-		if !ok {
-			if wss, err = m.store.ListWorkspaces(ctx, row.TenantID); err != nil {
-				continue
-			}
-			byTenant[row.TenantID] = wss
+		key := row.WorkspaceID + "/" + row.Incarnation
+		if !m.sshRecovery.ready(key, time.Now()) {
+			continue
 		}
-		for _, ws := range wss {
-			if ws.ID != row.WorkspaceID {
-				continue
-			}
-			rt := m.runtimeFor(ws, noSecretKeys)
-			if st, err := runtime.StateWithError(ctx, rt); err == nil && st == "running" {
-				go m.sshHostKeyLoop(ws, rt, row.Incarnation, false)
-			}
+		if checks++; checks > sshRecoveryMaxChecks {
+			return
 		}
+		ws, found, err := m.store.GetWorkspaceByMembership(ctx, row.MembershipID)
+		if err != nil || !found || ws.ID != row.WorkspaceID {
+			continue
+		}
+		rt := m.runtimeFor(ws, noSecretKeys)
+		sctx, cancel := context.WithTimeout(ctx, sshRecoveryStateTimeout)
+		st, err := runtime.StateWithError(sctx, rt)
+		cancel()
+		if err != nil || st != "running" {
+			m.sshRecovery.result(key, false, time.Now())
+			continue
+		}
+		if !m.sshRecovery.acquire() {
+			return
+		}
+		go func(ws store.Workspace, inc, key string) {
+			defer m.sshRecovery.release()
+			m.sshRecovery.result(key, m.sshHostKeyLoop(ctx, ws, rt, inc), time.Now())
+		}(ws, row.Incarnation, key)
 	}
 }
 

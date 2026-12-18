@@ -382,6 +382,12 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrSSHNeverStarted):
 		a.refuse(w, http.StatusConflict, "workspace_never_started")
 		return
+	case errors.Is(err, store.ErrSSHKeyUnverified):
+		// A start is under way and its key is not checked yet; the answer would be the previous
+		// start's key. Nothing was spent, so the same request, signed again, works shortly.
+		w.Header().Set("Retry-After", "5")
+		a.refuse(w, http.StatusServiceUnavailable, "host_key_unverified")
+		return
 	default:
 		log.Printf("ssh hostkey: %v", err)
 		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
