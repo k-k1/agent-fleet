@@ -310,13 +310,14 @@ relay_ok() {
   [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && [ -z "${berr:-}" ] && [ -n "$notty0" ] && nontty &&
     command -v timeout >/dev/null 2>&1 && relay_tools
 }
-# relay_tools: true when awk and a tee that takes --output-error are there (asked once per run):
-# a relay that cannot start would cut jira's stderr off instead of passing it on.
+# relay_tools: true when awk, cat and a tee that takes --output-error are there (asked once per
+# run): a relay that cannot start would cut jira's stderr off instead of passing it on. The question
+# to tee gets a second; no answer counts as no.
 relay_tools() {
   if [ -z "$rtools" ]; then
     rtools=no
-    if command -v awk >/dev/null 2>&1 && command -v tee >/dev/null 2>&1 &&
-      (unset JIRA_API_TOKEN; tee --output-error=exit </dev/null >/dev/null 2>&1); then
+    if command -v awk >/dev/null 2>&1 && command -v cat >/dev/null 2>&1 && command -v tee >/dev/null 2>&1 &&
+      (unset JIRA_API_TOKEN; timeout -k 1 1 tee --output-error=exit </dev/null >/dev/null 2>&1) 2>/dev/null; then
       rtools=yes
     fi
   fi
@@ -340,9 +341,10 @@ run_write() {
   if [ -n "${bin:-}" ]; then exec 3<"$bin"; else exec 3<&0; fi
   if [ -n "${bout:-}" ]; then exec 4>"$bout"; else exec 4>&1; fi
   if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
-  start=$SECONDS
   trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP
   if relay_ok "$1"; then relay_start || rfd="" sfd="" rpid=""; fi
+  # jira's time starts here: setting the relay up is not jira's.
+  start=$SECONDS
   if [ -z "$lim" ] && [ -z "$rfd" ]; then
     trap - INT TERM HUP
     [ -z "$sig" ] || exit 130
@@ -496,10 +498,16 @@ jira_5xx() {
 # limit. Not awk alone either: mawk, the image's awk, fills its whole buffer from a pipe before it
 # reads a line, so nothing would reach the caller until jira ended. --output-error=exit ends tee
 # when the caller's stderr is gone even if SIGPIPE is ignored, so that jira's next write fails
-# there as it would have without the relay. Neither tee nor awk gets the token.
+# there as it would have without the relay. An awk that fails gives no status, and cat reads on to
+# the end so that tee never sees that branch close: the hint is optional, jira's stderr is not.
+# Neither tee, awk nor cat gets the token.
 relay_5xx() {
   unset JIRA_API_TOKEN
-  exec tee --output-error=exit >(jira_5xx 5>&-) >&5 5>&-
+  exec tee --output-error=exit >(
+    exec 5>&-
+    st="$(jira_5xx)" && printf '%s\n' "$st"
+    exec cat >/dev/null
+  ) >&5 5>&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
 # the watch. The wording is watch.StatusHint("jira"); a Go test compares the two. It is written by

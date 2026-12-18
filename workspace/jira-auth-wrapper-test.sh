@@ -2051,7 +2051,7 @@ cmp -s "$T/err" "$T/plan.1.err" || fail "relay NUL: '$(od -c "$T/err")'"
 EFF="$(cli_err "503 Service$(printf '\377')Unavailable" x)"
 hint_case "read, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue view AB-1
 hint_case "write, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue move AB-1 Done
-# No helper the wrapper starts besides jira gets the token (the relay's tee and awk, timeout and
+# No helper the wrapper starts besides jira gets the token (the relay's tee, awk and cat, timeout and
 # the printf it runs, and mktemp, rm and sleep, which it must not need), unbounded so that
 # timeout only writes the line. The relay's helpers must have run.
 mkdir -p "$T/spybin"
@@ -2059,11 +2059,14 @@ for b in mktemp mkfifo rm sleep timeout printf tee awk; do
   printf '#!/bin/sh\necho %s >>"$STUB_DIR/helper.calls"\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\nexec /usr/bin/%s "$@"\n' "$b" "$b" "$b" >"$T/spybin/$b"
   chmod +x "$T/spybin/$b"
 done
+# cat: only the relay's (no argument, output to /dev/null); the wrapper's other cats predate it.
+printf '#!/bin/sh\nif [ "$#" = 0 ] && [ "$(readlink /proc/$$/fd/1)" = /dev/null ]; then\n  echo cat >>"$STUB_DIR/helper.calls"\n  [ -z "${JIRA_API_TOKEN-}" ] || echo cat >>"$STUB_DIR/helper.leak"\nfi\nexec /usr/bin/cat "$@"\n' >"$T/spybin/cat"
+chmod +x "$T/spybin/cat"
 reset; oauth; rm -f "$T/helper.leak" "$T/helper.calls"
 plan 1 1 "" "$E503"
 run PATH="$T/spybin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
 [ "$(hints)" = 1 ] && [ ! -f "$T/helper.leak" ] || fail "helpers got the token: $(cat "$T/helper.leak" 2>/dev/null) hints=$(hints)"
-for b in tee awk timeout printf; do
+for b in tee awk cat timeout printf; do
   grep -qx "$b" "$T/helper.calls" 2>/dev/null || fail "helpers: $b was not run ($(sort -u "$T/helper.calls" 2>/dev/null | paste -sd, -))"
 done
 # A umask that leaves a file unreadable changes nothing: there is no file.
@@ -2194,6 +2197,30 @@ two"
 two" ] || fail "no $gone: rc=$rc stderr '$(cat "$T/err")'"
 done
 rm -rf "$T/pathbin"
+# A tee that does not answer the question about --output-error gets a second and means no relay;
+# that time is not jira's: jira killed at once is 137, not a timeout, under a 3 s limit.
+rm -rf "$T/slowbin"; mkdir "$T/slowbin"
+printf '#!/bin/sh\ntrap "" TERM\nsleep 4\n' >"$T/slowbin/tee"; chmod +x "$T/slowbin/tee"
+reset; oauth
+plan 1 1 "" "$E503"; : >"$T/plan.1.selfkill"
+t0=$SECONDS
+run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=3 -- issue move AB-1 Done
+# bash reports the killed job after jira's own output, as it does without the relay.
+[ "$rc" = 137 ] && ! grep -q 'may have been' "$T/err" && [ "$(head -n 6 "$T/err")" = "$E503" ] && [ "$(hints)" = 0 ] &&
+  [ "$((SECONDS - t0))" -le 4 ] ||
+  fail "tee that hangs: rc=$rc after $((SECONDS - t0)) s, stderr '$(cat "$T/err")'"
+rm -f "$T/plan.1.selfkill"
+# An awk that fails while it reads costs the hint only: every line jira writes still arrives, and
+# jira keeps its own status.
+printf '#!/bin/sh\ncase "$*" in *"unexpected response"*) head -n 1 >/dev/null; exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' >"$T/slowbin/awk"
+chmod +x "$T/slowbin/awk"; rm -f "$T/slowbin/tee"
+reset; oauth
+plan 1 7 "" "first"; echo later >"$T/plan.1.late"
+run PATH="$T/slowbin:$T/bin:/usr/bin:/bin" -- issue move AB-1 Done
+[ "$rc" = 7 ] && [ "$(cat "$T/err")" = "first
+later
+later" ] || fail "awk that fails: rc=$rc stderr '$(cat "$T/err")'"
+rm -f "$T/plan.1.late"; rm -rf "$T/slowbin"
 # A terminal keeps jira's own stderr: no relay, no hint.
 if command -v script >/dev/null 2>&1; then
   reset; oauth; rm -f "$T/jira.count"
