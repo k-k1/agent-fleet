@@ -88,7 +88,7 @@ func (s *SQL) BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID
 	if _, err = tx.ExecContext(ctx,
 		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id, incarnation, started_at) VALUES(?, ?, ?, ?, ?)
 		 ON CONFLICT(workspace_id) DO UPDATE SET incarnation=excluded.incarnation, started_at=excluded.started_at,
-		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id`,
+		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id, lease_until=0`,
 		workspaceID, membershipID, tenantID, incarnation, now); err != nil {
 		return err
 	}

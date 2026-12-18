@@ -45,6 +45,8 @@ type manager struct {
 	mcpOAuthServed atomic.Bool
 	// sshSigninServed is the same for the Workspace SSH sign-in (ssh_signin.go).
 	sshSigninServed atomic.Bool
+	// sshStreams is this replica's open SSH streams (ssh_relay.go).
+	sshStreams sshStreamRegistry
 	// mcpOAuthCapHitAt is when (unix seconds, 0 = never) a registration last met the client cap,
 	// by evicting an unused one or being refused. This replica only; deploymentWarnings reads it.
 	mcpOAuthCapHitAt atomic.Int64
