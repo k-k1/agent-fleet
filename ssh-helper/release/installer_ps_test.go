@@ -327,6 +327,9 @@ func TestInstallPSVersionRules(t *testing.T) {
 		for _, c := range cases {
 			f.version = c.install
 			f.publish(f.priv)
+			// The previous case left a copy that PowerShell on Linux did not make executable,
+			// and WriteFile keeps an existing file's mode.
+			os.Remove(installed)
 			os.WriteFile(installed, []byte("#!/bin/sh\necho 'af-ssh-helper "+c.have+"'\n"), 0o755)
 			r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_PRERELEASE=1")
 			if (r.err == nil) != c.ok {
