@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -80,7 +81,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case "tcp": // hidden: test path, see testpath.go
 		err = a.cmdTestTCP(ctx, rest)
 	case "version", "--version", "-version":
-		fmt.Fprintf(a.stdout, "af-ssh-helper %s (%s/%s)\n", a.version, a.goos, a.goarch)
+		err = a.cmdVersion(rest)
 	case "help", "--help", "-h":
 		fmt.Fprint(a.stdout, usage)
 	default:
@@ -92,7 +93,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 
 func (a *app) finish(cmd string, err error) int {
 	// The newest-version hint never rides on a connect that worked: its stderr must stay empty.
-	if (cmd != "connect" && cmd != "ws" && cmd != "tcp") || err != nil {
+	if (cmd != "connect" && cmd != "ws" && cmd != "tcp" && cmd != "version") || err != nil {
 		a.notice()
 	}
 	if err == nil {
@@ -165,4 +166,27 @@ func osHostname() string {
 		return ""
 	}
 	return h
+}
+
+// cmdVersion prints the version. With --json it prints the build-time values, for the release
+// job to check what was compiled in: one line, exactly these three keys in this order, the values
+// as -X set them (the AF_SSH_HELPER_UPDATE_URL override is not applied), nothing on stderr.
+func (a *app) cmdVersion(args []string) error {
+	switch {
+	case len(args) == 0:
+		fmt.Fprintf(a.stdout, "af-ssh-helper %s (%s/%s)\n", a.version, a.goos, a.goarch)
+	case len(args) == 1 && args[0] == "--json":
+		out, err := json.Marshal(struct {
+			Version    string `json:"version"`
+			ReleaseKey string `json:"releaseKey"`
+			UpdateURL  string `json:"updateURL"`
+		}{a.version, a.releaseKey, a.builtURL})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.stdout, "%s\n", out)
+	default:
+		return failf(exitUsage, "usage: af-ssh-helper version [--json]")
+	}
+	return nil
 }

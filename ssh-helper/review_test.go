@@ -907,3 +907,46 @@ func TestHiddenTCPRelaysStdinAndStdout(t *testing.T) {
 		t.Fatalf("stdout = %q", out.String())
 	}
 }
+
+// --- version --json -----------------------------------------------------------------
+
+func TestVersionJSONIsOneFixedLine(t *testing.T) {
+	t.Setenv("AF_SSH_HELPER_UPDATE_URL", "https://override.example.com/m.json")
+	a, out, errb := testApp(t, nil)
+	a.version, a.releaseKey, a.builtURL = "1.2.3", "KEY=", "https://dl.example.com/manifest.json"
+	a.latest = "9.9.9" // a newer release is known; no notice may appear
+	if rc := a.runArgs("version", "--json"); rc != 0 {
+		t.Fatalf("rc=%d", rc)
+	}
+	want := `{"version":"1.2.3","releaseKey":"KEY=","updateURL":"https://dl.example.com/manifest.json"}` + "\n"
+	if fmt.Sprint(out) != want {
+		t.Fatalf("stdout = %q", fmt.Sprint(out))
+	}
+	if fmt.Sprint(errb) != "" {
+		t.Fatalf("stderr = %q", fmt.Sprint(errb))
+	}
+}
+
+func TestVersionJSONEmptyWhenNotSet(t *testing.T) {
+	a, out, _ := testApp(t, nil)
+	a.version, a.releaseKey, a.builtURL = "dev", "", ""
+	a.runArgs("version", "--json")
+	if want := `{"version":"dev","releaseKey":"","updateURL":""}` + "\n"; fmt.Sprint(out) != want {
+		t.Fatalf("stdout = %q", fmt.Sprint(out))
+	}
+}
+
+func TestPlainVersionIsUnchangedAndOtherArgumentsAreRefused(t *testing.T) {
+	a, out, _ := testApp(t, nil)
+	a.version = "1.2.3"
+	a.latest = "9.9.9"
+	if rc := a.runArgs("version"); rc != 0 || fmt.Sprint(out) != fmt.Sprintf("af-ssh-helper 1.2.3 (%s/%s)\n", a.goos, a.goarch) {
+		t.Fatalf("rc=%d stdout=%q", rc, fmt.Sprint(out))
+	}
+	for _, args := range [][]string{{"version", "--yaml"}, {"version", "--json", "x"}, {"version", "x"}} {
+		b, bout, _ := testApp(t, nil)
+		if rc := b.runArgs(args...); rc != exitUsage || fmt.Sprint(bout) != "" {
+			t.Errorf("%v: rc=%d stdout=%q", args, rc, fmt.Sprint(bout))
+		}
+	}
+}

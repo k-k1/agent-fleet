@@ -62,6 +62,7 @@ type app struct {
 	// update channel (see update.go)
 	releaseKey   string
 	updateURL    string
+	builtURL     string // the channel address compiled in, before AF_SSH_HELPER_UPDATE_URL
 	updateClient *http.Client
 
 	// state of one run
@@ -100,7 +101,7 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
 		goos: runtime.GOOS, goarch: runtime.GOARCH, version: version,
 		exe: exe, openBrowser: openBrowser, hostname: osHostname, interactive: interactive,
 		loginTimeout: 5 * time.Minute, sshConfigPath: defaultSSHConfigPath,
-		releaseKey: releaseKey, updateURL: updateURL,
+		releaseKey: releaseKey, updateURL: updateURL, builtURL: updateURL,
 	}
 	if u := os.Getenv("AF_SSH_HELPER_UPDATE_URL"); u != "" {
 		a.updateURL = u

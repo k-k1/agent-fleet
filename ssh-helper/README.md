@@ -13,7 +13,7 @@ af-ssh-helper connect <origin>             the ProxyCommand (OpenSSH runs it, yo
 af-ssh-helper logout [origin] [--local]    revoke this device and delete its key
 af-ssh-helper update [--check]             replace this binary with the newest release
 af-ssh-helper uninstall                    revoke, then remove the helper's files
-af-ssh-helper version
+af-ssh-helper version [--json]             --json: one JSON line with the compiled-in version, releaseKey and updateURL
 ```
 
 `origin` is the Agent Fleet address, for example `https://af.example.com`; it can be left out
