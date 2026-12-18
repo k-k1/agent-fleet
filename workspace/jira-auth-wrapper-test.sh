@@ -85,6 +85,12 @@ if [ -f "$STUB_DIR/plan.$n.linger" ]; then
   trap 'kill $! 2>/dev/null; exit 143' TERM
   wait $!
 fi
+# plan.N.late: written to stderr 0.3 s after the rest and again 0.3 s later; a failed write exits
+# 71, as jira-cli does on EPIPE.
+if [ -f "$STUB_DIR/plan.$n.late" ]; then
+  sleep 0.3; cat "$STUB_DIR/plan.$n.late" >&2 || exit 71
+  sleep 0.3; cat "$STUB_DIR/plan.$n.late" >&2 || exit 71
+fi
 # plan.N.selfkill: die by SIGKILL instead of exiting.
 [ ! -f "$STUB_DIR/plan.$n.selfkill" ] || kill -KILL $$
 [ ! -f "$STUB_DIR/plan.$n.rc" ] || exit "$(cat "$STUB_DIR/plan.$n.rc")"
@@ -2020,7 +2026,8 @@ for tl in "" AF_JIRA_TIMEOUT=0; do
   kill -TERM "$wpid"
   wait "$wpid"; rc=$?
   wait "$cpid"; crc=$?
-  [ "$rc" -ge 128 ] && [ "$crc" = 0 ] && [ "$(hints)" = 0 ] || fail "relay signal [$tl]: rc=$rc reader=$crc stderr '$(cat "$T/err")'"
+  # timeout(1) answers a TERM of its own with 124, as on main; unbounded, jira's 143 comes back.
+  [ "$rc" -ne 0 ] && [ "$crc" = 0 ] && [ "$(hints)" = 0 ] || fail "relay signal [$tl]: rc=$rc reader=$crc stderr '$(cat "$T/err")'"
   kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && { fail "relay signal [$tl]: jira orphaned"; kill "$(cat "$T/jira.pid")"; }
   [ -z "$(ls -A "$T/tmp")" ] || fail "relay signal [$tl]: files left in TMPDIR: $(ls -A "$T/tmp")"
 done
@@ -2035,7 +2042,7 @@ for n in 1 6; do
   wait "$wpid"; rc=$?
   [ "$rc" = 1 ] || fail "closed stderr reader after $n lines: rc=$rc, want jira's 1"
 done
-# Every byte reaches the caller, NUL included, and such output gives no hint.
+# Every byte reaches the caller, NUL included.
 reset; oauth
 printf 'first\0part' >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
 run -- issue move AB-1 Done
@@ -2044,17 +2051,21 @@ cmp -s "$T/err" "$T/plan.1.err" || fail "relay NUL: '$(od -c "$T/err")'"
 EFF="$(cli_err "503 Service$(printf '\377')Unavailable" x)"
 hint_case "read, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue view AB-1
 hint_case "write, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue move AB-1 Done
-# No helper the wrapper starts besides jira gets the token (mktemp, rm, sleep, timeout and the
-# printf it runs), unbounded so that timeout only writes the line.
+# No helper the wrapper starts besides jira gets the token (the relay's tee and awk, timeout and
+# the printf it runs, and mktemp, rm and sleep, which it must not need), unbounded so that
+# timeout only writes the line. The relay's helpers must have run.
 mkdir -p "$T/spybin"
-for b in mktemp mkfifo rm sleep timeout printf; do
-  printf '#!/bin/sh\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\nexec /usr/bin/%s "$@"\n' "$b" "$b" >"$T/spybin/$b"
+for b in mktemp mkfifo rm sleep timeout printf tee awk; do
+  printf '#!/bin/sh\necho %s >>"$STUB_DIR/helper.calls"\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\nexec /usr/bin/%s "$@"\n' "$b" "$b" "$b" >"$T/spybin/$b"
   chmod +x "$T/spybin/$b"
 done
-reset; oauth; rm -f "$T/helper.leak"
+reset; oauth; rm -f "$T/helper.leak" "$T/helper.calls"
 plan 1 1 "" "$E503"
 run PATH="$T/spybin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
 [ "$(hints)" = 1 ] && [ ! -f "$T/helper.leak" ] || fail "helpers got the token: $(cat "$T/helper.leak" 2>/dev/null) hints=$(hints)"
+for b in tee awk timeout printf; do
+  grep -qx "$b" "$T/helper.calls" 2>/dev/null || fail "helpers: $b was not run ($(sort -u "$T/helper.calls" 2>/dev/null | paste -sd, -))"
+done
 # A umask that leaves a file unreadable changes nothing: there is no file.
 reset; oauth; rm -f "$T/jira.count"
 plan 1 1 "" "$E503"
@@ -2133,6 +2144,56 @@ if command -v script >/dev/null 2>&1; then
     grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "hint create, terminal stdin, body $b: '$(cat "$T/err")'"
   done
 fi
+# A cancelled run takes the relay with it, also when the caller's stderr is full and not read: no
+# process is left holding that stderr once the wrapper and jira have gone.
+holders() { # holders <path>: other processes than this test with a descriptor open on it
+  local f p n=0
+  for f in /proc/[0-9]*/fd/*; do
+    p="${f#/proc/}" p="${p%%/*}"
+    [ "$p" != $$ ] && [ "$p" != "$BASHPID" ] && [ "$(readlink "$f" 2>/dev/null)" = "$1" ] && n=$((n + 1))
+  done
+  echo "$n"
+}
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid" "$T/errfifo"; mkfifo "$T/errfifo"
+{ head -c 262144 /dev/zero | tr '\0' x; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"; echo 30 >"$T/plan.1.linger"
+exec 8<>"$T/errfifo"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$wpid"
+wait "$wpid"
+sleep 0.5
+[ "$(holders "$T/errfifo")" = 0 ] || fail "cancel with a full stderr: $(holders "$T/errfifo") process(es) left holding it"
+exec 8<&-
+rm -f "$T/plan.1.linger"
+# A caller that ignores SIGPIPE and stops reading still makes jira's later writes fail (71 here),
+# as they did without the relay.
+reset; oauth; rm -f "$T/jira.count" "$T/errfifo"; mkfifo "$T/errfifo"
+plan 1 7 "" "first"; echo later >"$T/plan.1.late"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash -c 'trap "" PIPE; exec bash "$0" "$@"' "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/errfifo" </dev/null &
+wpid=$!
+head -n 1 <"$T/errfifo" >/dev/null
+wait "$wpid"; rc=$?
+[ "$rc" = 71 ] || fail "SIGPIPE ignored, reader gone: rc=$rc, want the stub's 71"
+rm -f "$T/plan.1.late"
+# Without tee or awk there is no relay, and jira's stderr goes straight through.
+for gone in tee awk; do
+  rm -rf "$T/pathbin"; mkdir "$T/pathbin"
+  for f in /usr/bin/* /bin/*; do
+    b="${f##*/}"
+    [ "$b" = "$gone" ] || [ -e "$T/pathbin/$b" ] || ln -s "$f" "$T/pathbin/$b"
+  done
+  reset; oauth
+  plan 1 7 "" "one
+two"
+  run PATH="$T/bin:$T/pathbin" -- issue move AB-1 Done
+  [ "$rc" = 7 ] && [ "$(cat "$T/err")" = "one
+two" ] || fail "no $gone: rc=$rc stderr '$(cat "$T/err")'"
+done
+rm -rf "$T/pathbin"
 # A terminal keeps jira's own stderr: no relay, no hint.
 if command -v script >/dev/null 2>&1; then
   reset; oauth; rm -f "$T/jira.count"

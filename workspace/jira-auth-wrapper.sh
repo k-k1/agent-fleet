@@ -89,8 +89,8 @@ unset comment_cmd cred tok server auth login cfg sub sub2 sub3 proj cfg_argv own
 unset eff key cdir types derived yaml hint basekey soft npos ikey haveproj hasasg dd pv site why
 unset sbody stmpl spos spbody ssum injected fpid fsig fout spos3 spos4 nobody brc bin bout
 unset dkey dfile dout derr skip rest lim rc berr bwhat snoinput sweb sskip sbad shelp attach_cmd bdef
-unset cloud h bexec hinted notty0 JRELAY JRELAY_PID
-cloud="" injected="" bexec="" hinted="" notty0=""
+unset cloud h bexec hinted notty0 rtools JRELAY JRELAY_PID
+cloud="" injected="" bexec="" hinted="" notty0="" rtools=""
 
 real="${AF_JIRA_REAL:-/usr/local/libexec/jira}"
 
@@ -304,10 +304,23 @@ run_bounded() {
 # relay_ok CMD: true when the stderr of this run goes through relay_5xx, so that a 5xx of Jira
 # Cloud gets the status-watch line (outage_hint): jira-cli itself ($real), with this connection's
 # Cloud site injected, no terminal now or at the start, and stderr not already held in a file ($berr). The line needs
-# timeout(1) to be written (status_line), so without it there is nothing to relay for.
+# timeout(1) to be written (status_line), so without it there is nothing to relay for, and awk and
+# tee to run.
 relay_ok() {
   [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && [ -z "${berr:-}" ] && [ -n "$notty0" ] && nontty &&
-    command -v timeout >/dev/null 2>&1
+    command -v timeout >/dev/null 2>&1 && relay_tools
+}
+# relay_tools: true when awk and a tee that takes --output-error are there (asked once per run):
+# a relay that cannot start would cut jira's stderr off instead of passing it on.
+relay_tools() {
+  if [ -z "$rtools" ]; then
+    rtools=no
+    if command -v awk >/dev/null 2>&1 && command -v tee >/dev/null 2>&1 &&
+      (unset JIRA_API_TOKEN; tee --output-error=exit </dev/null >/dev/null 2>&1); then
+      rtools=yes
+    fi
+  fi
+  [ "$rtools" = yes ]
 }
 # run_write CMD ARGS...: runs a write, bounded by timeout(1) when no terminal is attached, and
 # leaves its exit status in brc. bin / bout / berr, when set, are its stdin / stdout / stderr
@@ -320,7 +333,7 @@ relay_ok() {
 # Exit statuses, and kills of a process that may be gone, are taken in a list: an inherited
 # errexit would end the wrapper there.
 run_write() {
-  local lim pid="" rc=0 start sig="" what rfd="" sfd="" st="" late="" tcmd=()
+  local lim pid="" rc=0 start sig="" what rfd="" sfd="" rpid="" st="" late="" tcmd=()
   lim="$(attempt_limit "${bdef:-120}")"
   nontty && command -v timeout >/dev/null 2>&1 || lim=""
   # Duplicated, not reopened: /dev/stdin cannot be reopened when it is a socket.
@@ -329,7 +342,7 @@ run_write() {
   if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
   start=$SECONDS
   trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP
-  if relay_ok "$1"; then relay_start || rfd="" sfd=""; fi
+  if relay_ok "$1"; then relay_start || rfd="" sfd="" rpid=""; fi
   if [ -z "$lim" ] && [ -z "$rfd" ]; then
     trap - INT TERM HUP
     [ -z "$sig" ] || exit 130
@@ -360,9 +373,11 @@ run_write() {
   if [ -n "$sfd" ]; then
     # The relay answers once jira's stderr has ended. A process jira left behind can hold it open:
     # then, after a second, the relay is left to pass the rest on, with no hint, as jira's own
-    # stderr would have been. A signal ends the wait at once.
+    # stderr would have been. A signal ends the wait at once and stops the relay.
     [ -n "$sig" ] || IFS= read -r -t 1 -u "$sfd" st || st=""
     exec {sfd}<&-
+    # Cancelled: the relay goes too, even when a full stderr holds it in a write.
+    [ -z "$sig" ] || kill -TERM "$rpid" 2>/dev/null || :
   fi
   pid=""
   trap - INT TERM HUP
@@ -384,7 +399,7 @@ run_write() {
   case "$rc:$st" in 0:*) ;; *:5[0-9][0-9]) status_line "$st" ;; esac
 }
 # relay_start: starts relay_5xx as a coprocess; rfd is the pipe jira's stderr goes to, sfd the
-# pipe the relay answers on. Coprocess descriptors are closed in background jobs, so both are
+# pipe the relay answers on, rpid its PID. Coprocess descriptors are closed in background jobs, so both are
 # duplicated onto plain ones and the originals closed. The relay inherits fd 5, the caller's
 # stderr, and nothing else of run_write's. Fails, leaving rfd and sfd empty, when it cannot start.
 relay_start() {
@@ -392,6 +407,7 @@ relay_start() {
   coproc JRELAY { relay_5xx 3<&- 4>&- 2>/dev/null; }
   [ -n "${JRELAY_PID:-}" ] && [ -n "${JRELAY[1]:-}" ] && [ -n "${JRELAY[0]:-}" ] || return 1
   exec {rfd}>&"${JRELAY[1]}" {sfd}<&"${JRELAY[0]}" || return 1
+  rpid=$JRELAY_PID
   t=${JRELAY[1]}; exec {t}>&-
   t=${JRELAY[0]}; exec {t}<&-
 }
@@ -473,18 +489,17 @@ jira_5xx() {
       if (s ~ ("^5[0-9][0-9]( .*)?" ENVIRON["Q"] "\\.$")) print substr(s, 1, 3)
     }'
 }
-# relay_5xx: the relay of a write's stderr, run as a coprocess (relay_start). tee copies stdin to
-# fd 5 (the caller's stderr) as it comes, every byte, and to jira_5xx; the status, or an empty
-# line, is the answer on stdout. tee rather than a loop in the shell: reading a byte at a time
-# made a long error outlast jira's own time limit. Not awk alone either: mawk, the image's awk,
-# fills its whole buffer from a pipe before it reads a line, so nothing would reach the caller
-# until jira ended. Neither tee nor awk gets the token. A caller that has gone ends tee with
-# SIGPIPE, and jira's next write meets a closed pipe, as it would have without the relay.
+# relay_5xx: the relay of a write's stderr, run as a coprocess (relay_start) that becomes tee, so
+# that its PID is tee's. tee copies stdin to fd 5 (the caller's stderr) as it comes, every byte,
+# and to jira_5xx, which answers on the coprocess's stdout with the status or nothing. tee rather
+# than a loop in the shell: reading a byte at a time made a long error outlast jira's own time
+# limit. Not awk alone either: mawk, the image's awk, fills its whole buffer from a pipe before it
+# reads a line, so nothing would reach the caller until jira ended. --output-error=exit ends tee
+# when the caller's stderr is gone even if SIGPIPE is ignored, so that jira's next write fails
+# there as it would have without the relay. Neither tee nor awk gets the token.
 relay_5xx() {
-  local st=""
   unset JIRA_API_TOKEN
-  st="$(tee /dev/fd/9 9>&1 >&5 5>&- | jira_5xx 5>&-)" || st=""
-  printf '%s\n' "$st"
+  exec tee --output-error=exit >(jira_5xx 5>&-) >&5 5>&-
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
 # the watch. The wording is watch.StatusHint("jira"); a Go test compares the two. It is written by
