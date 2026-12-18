@@ -32,6 +32,8 @@ func buildMux(cfg config) *http.ServeMux {
 	registerTenantAdminRoutes(mux, cfg)
 	registerPATRoutes(mux, cfg)
 	registerMCPRoutes(mux, cfg)
+	// The Workspace SSH sign-in (ADR 0152) is its own flow, served only with AF_SSH=1.
+	registerSSHSigninRoutes(mux, cfg)
 	registerWorkspaceRoutes(mux, cfg)
 	// Engine routes build the engine registry; events routes need that SAME registry for the
 	// `engines` stream (ADR 0084 decision 1), so this one has to run first and hand it down

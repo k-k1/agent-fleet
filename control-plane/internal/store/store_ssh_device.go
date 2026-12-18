@@ -35,7 +35,9 @@ type SSHApproval struct {
 	Hash, Kind, MembershipID, TenantID, IdentityID string
 	PublicKey, Fingerprint                         string
 	Name, OS, HelperVersion, State                 string
-	ExpiresAt, UsedAt                              int64
+	// CallbackPort is the helper's loopback port, kept from the approval page to the redirect.
+	CallbackPort      int
+	ExpiresAt, UsedAt int64
 }
 
 var (
@@ -119,12 +121,12 @@ func scanSSHDevice(r interface{ Scan(...any) error }) (SSHDevice, error) {
 }
 
 const sshApprovalCols = `hash, kind, membership_id, tenant_id, identity_id, public_key, fingerprint,
-	name, os, helper_version, state, expires_at, used_at`
+	name, os, helper_version, state, callback_port, expires_at, used_at`
 
 func scanSSHApproval(r interface{ Scan(...any) error }) (SSHApproval, error) {
 	var a SSHApproval
 	err := r.Scan(&a.Hash, &a.Kind, &a.MembershipID, &a.TenantID, &a.IdentityID, &a.PublicKey, &a.Fingerprint,
-		&a.Name, &a.OS, &a.HelperVersion, &a.State, &a.ExpiresAt, &a.UsedAt)
+		&a.Name, &a.OS, &a.HelperVersion, &a.State, &a.CallbackPort, &a.ExpiresAt, &a.UsedAt)
 	return a, err
 }
 
@@ -264,9 +266,9 @@ func revokeLiveSSHTx(ctx context.Context, tx *sqlTx, where string, args []any, r
 }
 
 func insertSSHApprovalTx(ctx context.Context, tx *sqlTx, a SSHApproval) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO ssh_approval(`+sshApprovalCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO ssh_approval(`+sshApprovalCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Hash, a.Kind, a.MembershipID, a.TenantID, a.IdentityID, a.PublicKey, a.Fingerprint,
-		a.Name, a.OS, a.HelperVersion, a.State, a.ExpiresAt, a.UsedAt)
+		a.Name, a.OS, a.HelperVersion, a.State, a.CallbackPort, a.ExpiresAt, a.UsedAt)
 	return err
 }
 

@@ -807,6 +807,11 @@ func (c config) authGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// And for the SSH sign-in pages.
+		if (r.URL.Path == sshLoginPath || r.URL.Path == sshLoginAllow) && !c.mgr.sshSigninServed.Load() {
+			next.ServeHTTP(w, r)
+			return
+		}
 		claims, ok := c.session(r)
 		if !ok {
 			if wantsHTML(r) {
