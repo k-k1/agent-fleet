@@ -76,27 +76,36 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Write-Step '  checking the signature'
         $allowed = Join-Path $tmp 'allowed'
         [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
-        # The manifest is written to ssh-keygen's stdin as bytes: any text encoding step would change
-        # what was signed.
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $sshKeygen.Source
-        $psi.Arguments = "-Y verify -f `"$allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$sig`""
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $bytes = [IO.File]::ReadAllBytes($manifest)
-        # Close the raw stream, not StandardInput: on .NET Framework closing the writer first emits a
-        # byte order mark when the console encoding is UTF-8, after the manifest.
-        $stdin = $p.StandardInput.BaseStream
-        $stdin.Write($bytes, 0, $bytes.Length)
-        $stdin.Flush()
-        $stdin.Close()
-        $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
-        $p.WaitForExit()
-        if ($p.ExitCode -ne 0) { Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $($why.Trim())" }
+        $argLine = "-Y verify -f `\"$allowed`\" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `\"$sig`\""
+        # The manifest has to reach ssh-keygen's stdin byte for byte. Windows PowerShell's
+        # Process.StandardInput is a text writer that puts a UTF-8 byte order mark in front of the
+        # data (measured on a runner: the signature then fails), so there the file is attached to
+        # the process instead; elsewhere the raw stream is written.
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $out = Join-Path $tmp 'out'
+            $err = Join-Path $tmp 'err'
+            $p = Start-Process -FilePath $sshKeygen.Source -ArgumentList $argLine -RedirectStandardInput $manifest `
+                -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
+            $p.WaitForExit()
+            $why = (Get-Content -Raw $out) + (Get-Content -Raw $err)
+        }
+        else {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $sshKeygen.Source
+            $psi.Arguments = $argLine
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $bytes = [IO.File]::ReadAllBytes($manifest)
+            $stdin = $p.StandardInput.BaseStream
+            $stdin.Write($bytes, 0, $bytes.Length)
+            $stdin.Close()
+            $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
+            $p.WaitForExit()
+        }
+        if ($p.ExitCode -ne 0) { Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $("$why".Trim())" }
 
         # Signed, so now it may be read.
         $m = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
