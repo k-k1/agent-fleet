@@ -44,7 +44,9 @@ func TestDiagLockPrimitives(t *testing.T) {
 				double++
 			}
 		}
-		t.Logf("%s: %d of 200 rounds without exactly one winner", name, double)
+		if double > 0 {
+			t.Errorf("%s: %d of 200 rounds without exactly one winner", name, double)
+		}
 	}
 	fmt.Println()
 }
