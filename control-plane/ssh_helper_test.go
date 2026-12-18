@@ -6,6 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -1456,5 +1459,28 @@ func TestStartHoldsAChangedKeyBeforeAnyStream(t *testing.T) {
 	}
 	if r.agent.dials.Load() != 0 {
 		t.Error("a stream was opened")
+	}
+}
+
+// main.go is one long function that cannot be run in a test, so this reads its source: the
+// recovery of a first pin must stay started from there, not from the sampler or the reaper,
+// which can be switched off.
+func TestMainStartsTheHostKeyRecoveryLoop(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if g, ok := n.(*ast.GoStmt); ok {
+			if sel, ok := g.Call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "runSSHHostKeyRecovery" {
+				found = true
+			}
+		}
+		return true
+	})
+	if !found {
+		t.Error("main.go no longer starts `go mgr.runSSHHostKeyRecovery(...)`")
 	}
 }
