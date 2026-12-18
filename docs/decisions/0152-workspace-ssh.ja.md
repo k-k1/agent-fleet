@@ -187,3 +187,19 @@ Control Plane の中継の設計。作ってあるのは、サインインと端
 **監査。** 接続、拒否、切断、失効を、メンバー・端末・Workspace・結果とともに記録する。認証情報と通信内容は記録しない。
 
 **残るプロセス。** ストリームを閉じても、デスクトップアプリが切り離したプロセスは終わらず、`sshd` のプロセスグループの kill や環境変数の目印では全部に届かない。これは許容する。切り離したセッションが切断後も残る Console のターミナルも同じ。#6547 では、別の UID、接続ごとの PID namespace や cgroup、接続ごとの専用の実行環境で終了させる案を比べた。どれも root か実行方式ごとのビルドが要るが Workspace にはなく、最後の案は接続のたびに起動を足す。失効は接続を閉じて新しい接続を拒否し、Console には、起動済みのプロセスは終了させないことを表示する。共有 Workspace のように、他の人のコードがメンバーのログインで動く構成になったら、この決定を見直す。
+
+## 追記（2026-12-18）— ヘルパーのリリースとインストーラー
+
+#6561 で決めた。以下のマニフェストは `af-ssh-helper update` も読む。
+
+**ファイルの置き場所。** Control Plane ではなく、このリポジトリの GitHub Releases に置く。Control Plane がバイナリを配信せずに済み、プロキシの内側のテナントはリリースを丸ごと自前のサーバーにコピーできる。タグ `ssh-helper-v<semver>` で `ssh-helper-release.yml` が動き、linux・darwin・windows を amd64 と arm64 向けにビルドし（`CGO_ENABLED=0`、`-trimpath`）、`af-ssh-helper_<semver>_<os>_<arch>[.exe]`、`manifest.json`、`manifest.json.sig`、`manifest.json.sshsig`、`SHA256SUMS`、2 つのインストーラーを付けたリリース `ssh-helper-v<semver>` を作る。リポジトリの「最新のリリース」（製品側）にはしない。最新の安定版は、固定のリリース `ssh-helper-channel`（マニフェスト・署名・インストーラー。リリースのたびに置き換える。リリース候補では動かさない）にもコピーする。このリリースの URL が**チャネル URL** で、インストーラーはここから取得し、ヘルパーは `updateURL` として持つので、どちらもバージョンが変わっても変わらない。ワークフローの手動実行は常にドライランで、使い捨ての鍵で署名する。
+
+**マニフェスト。** `manifest.json` は `{"version","released","files":[{"os","arch","name","url","sha256","size"}]}`。6 つのプラットフォームすべてを含み、URL は https、1 ファイル 1 行で、生成は決定的。`manifest.json.sig` は `"af-ssh-helper-release/v1\n"` とマニフェストのバイト列そのものに対する ed25519 署名の base64（`update` が検証する）。`manifest.json.sshsig` は同じ鍵による同じバイト列の SSHSIG 署名（namespace は `af-ssh-helper-release@v1`）で、インストーラーが検証する。ツールは `ssh-helper/release`（独立したモジュール、標準ライブラリのみ）。
+
+**インストーラーが信頼するもの。** スクリプトに固定した 1 つの鍵だけ。メンバーが実行するインストーラーにはリリースの公開鍵が入っていて、その鍵が署名していないマニフェスト、署名済みマニフェストとサイズか sha256 が違うファイルは拒否する。リポジトリには鍵もチャネル URL も置かない（公開する側のもの）。コミット済みのインストーラーはプレースホルダーのままで、リリースのワークフローがアップロードするコピーに埋め込む。プレースホルダーのままのコピーは動かない。シードはリポジトリのシークレット `SSH_HELPER_RELEASE_KEY`、公開鍵は変数 `SSH_HELPER_RELEASE_PUBKEY` で、変数と対応しないシードでは署名しない。**鍵のローテーション：** 新しい鍵は新しいインストーラー（とその鍵で作ったヘルパー）として出す。すでに持っているインストーラーは古い鍵を固定しているので、新しい鍵で署名されたマニフェストは拒否し、インストール済みヘルパーの `update` も同じ。メンバーはワンライナーをもう一度実行し、新しい鍵が入ったインストーラーを取得する。これは意図した動作で、マニフェスト自身が鍵を差し替えられると固定の意味がなくなる。鍵が漏れた場合も同じ手順で、`AF_SSH_HELPER_MIN` で古いヘルパーを止められる。
+
+**PowerShell の検証方法。** 自前の検証ではなく、固定した鍵から作った allowed-signers ファイルで `ssh-keygen -Y verify` を使う。Windows PowerShell 5.1 は .NET Framework 上で動き ed25519 を持たず、PowerShell で書いた実装は誰もレビューしていない暗号コードをプロジェクトに 1 つ増やすことになる。Windows の OpenSSH クライアントはヘルパー自体の前提（`ProxyCommand` で使う）で、`install.sh` も同じ検査を使う。macOS の `openssl` は LibreSSL で ed25519 を検証できないため、これで macOS も動く。代償は 2 つ目の署名ファイル（生の署名ではなく SSHSIG）と OpenSSH 8.1 以上が要ること。無ければメッセージを出して止まり、検査を省略することはない。`release verify` と `TestSSHSignatureAgainstSSHKeygen` が、SSHSIG の形式を `ssh-keygen` が受け付けるものに固定している。
+
+**Gatekeeper と SmartScreen。** どちらも、ブラウザなどがダウンロードに付ける隔離マーク（macOS は `com.apple.quarantine` 属性、Windows は `Zone.Identifier` ストリーム）を見て動く。`curl` と `Invoke-WebRequest` はどちらも付けないので、インストーラーが取得したファイルは検査されず、インストーラーもマークを外す処理はしない。確認したこと：`-s -w` でビルドした darwin/arm64 のバイナリにはリンカーの ad-hoc コード署名（`LC_CODE_SIGNATURE`、Mach-O を読んで確認）が入っていて、これは Apple シリコンが署名のないプログラムを動かすのに必須のもの。amd64 には無く、不要。確認できていないこと：macOS と Windows の実機が無かったため、ダウンロードしたバイナリをどちらの OS でも実行していない。ブラウザでダウンロードしたバイナリには隔離マークが付き、警告が出る。プレビューではバイナリの署名・公証はしないので、ガイドはワンライナーを案内する。ヘルパーがプレビューでなくなる時点でコード署名を見直す。
+
+**ファイルをミラーするテナント。** リリースのファイルをそのまま自前のサーバーにコピーし、インストーラーに 2 つの変数を渡す。`AF_SSH_HELPER_CHANNEL`（`manifest.json` と `manifest.json.sshsig` の場所）と、署名済みマニフェストが元のダウンロード URL を指しているため、`AF_SSH_HELPER_FILES`（バイナリの場所）。署名とチェックサムで、すべて引き続きこちらの鍵に結び付く。自前でビルドして署名するテナントは自前の鍵で公開する。フォークでリリースのワークフローを動かすか `ssh-helper/release` を手で実行し、その鍵とチャネルを埋め込んだインストーラー（`release stamp`）をメンバーに渡す。Console とガイドは `ssh-helper/install/oneliners.md` のワンライナーに、チャネル URL を入れて表示する。

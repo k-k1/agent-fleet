@@ -1,0 +1,205 @@
+# Release pipeline of the Workspace SSH helper (ADR 0152, "Helper releases"; issue #6561).
+#
+# A tag `ssh-helper-v<semver>` builds af-ssh-helper for linux, darwin and windows on amd64
+# and arm64, signs a manifest of the files, and publishes a GitHub release. A manual run is
+# always a dry run: it builds and signs with a throwaway key and uploads the result as a
+# workflow artifact, and publishes nothing. The helper is versioned and released apart from
+# the Control Plane.
+#
+# Trust: the manifest is signed with the ed25519 key whose seed is the repository secret
+# SSH_HELPER_RELEASE_KEY; the public half is the repository variable SSH_HELPER_RELEASE_PUBKEY
+# (base64, 32 raw bytes). Both are baked into what members run: the helper (-X main.releaseKey)
+# and the installers (stamped copies). The secret is read by one step of the publish job only.
+name: ssh-helper-release
+
+on:
+  push:
+    tags: ['ssh-helper-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, X.Y.Z or X.Y.Z-rc.N (dry run: nothing is published)'
+        default: '0.0.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-helper-release
+  cancel-in-progress: false
+
+env:
+  # The one place that says where members download from. Versioned files live in the release
+  # of their own tag; the manifest and installers of the newest stable version are also in the
+  # fixed `ssh-helper-channel` release, so that the URL baked into the helper never changes.
+  RELEASES_URL: https://github.com/${{ github.repository }}/releases/download
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if [ "$REF_TYPE" = tag ]; then
+            version=${REF_NAME#ssh-helper-v}
+            publish=true
+          else
+            version=$INPUT_VERSION
+            publish=false
+          fi
+          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
+            || { echo "::error::version is not X.Y.Z or X.Y.Z-rc.N: $version"; exit 1; }
+          if [ "$publish" = true ]; then
+            # Release tags are cut from main (CONTRIBUTING "Commits & PRs").
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+              || { echo "::error::$REF_NAME is not on main"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      # A release is built from code that passes the gates it would have passed in a PR.
+      - name: gofmt, vet and test
+        run: make fmt-check vet test MODULES="ssh-helper ssh-helper/release"
+      - name: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
+        run: |
+          set -eu
+          if [ -z "$PUBKEY" ]; then
+            [ "$PUBLISH" = false ] || { echo "::error::repository variable SSH_HELPER_RELEASE_PUBKEY is not set"; exit 1; }
+            # A dry run without a variable: 32 zero bytes, which no helper would accept.
+            PUBKEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          fi
+          update_url="$RELEASES_URL/ssh-helper-channel/manifest.json"
+          mkdir -p dist
+          cd ssh-helper
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              out="../dist/af-ssh-helper_${VERSION}_${os}_${arch}"
+              [ "$os" = windows ] && out="$out.exe"
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+                -ldflags "-s -w -X main.version=$VERSION -X main.releaseKey=$PUBKEY -X main.updateURL=$update_url" \
+                -o "$out" .
+            done
+          done
+          ls -l ../dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ssh-helper-binaries
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release; the dry run never uses it
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PUBLISH: ${{ needs.build.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      - uses: actions/download-artifact@v7
+        with:
+          name: ssh-helper-binaries
+          path: dist/
+      - name: build the release tool
+        run: (cd ssh-helper/release && go build -o "$RUNNER_TEMP/release" .)
+      - name: signing key
+        env:
+          SECRET_KEY: ${{ secrets.SSH_HELPER_RELEASE_KEY }}
+          VAR_PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
+        run: |
+          set -eu
+          if [ "$PUBLISH" = true ]; then
+            [ -n "$SECRET_KEY" ] || { echo "::error::secret SSH_HELPER_RELEASE_KEY is not set"; exit 1; }
+            [ -n "$VAR_PUBKEY" ] || { echo "::error::repository variable SSH_HELPER_RELEASE_PUBKEY is not set"; exit 1; }
+            # The seed stays in the environment of this job's later steps, never in a file or an argument.
+            echo "SSH_HELPER_RELEASE_KEY=$SECRET_KEY" >> "$GITHUB_ENV"
+            echo "PUBKEY=$VAR_PUBKEY" >> "$GITHUB_ENV"
+          else
+            keys=$("$RUNNER_TEMP/release" keygen)
+            seed=$(printf '%s\n' "$keys" | sed -n 's/^seed //p')
+            echo "::add-mask::$seed"
+            echo "SSH_HELPER_RELEASE_KEY=$seed" >> "$GITHUB_ENV"
+            echo "PUBKEY=$(printf '%s\n' "$keys" | sed -n 's/^pub //p')" >> "$GITHUB_ENV"
+            echo "::notice::dry run: signing with a throwaway key"
+          fi
+      - name: manifest, signatures and checks
+        run: |
+          set -eu
+          release=$RUNNER_TEMP/release
+          "$release" manifest -dir dist -version "$VERSION" \
+            -base-url "$RELEASES_URL/ssh-helper-v$VERSION" -released "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          "$release" sign -dir dist -pub "$PUBKEY"
+          "$release" verify -dir dist -pub "$PUBKEY"
+          for f in install.sh install.ps1; do
+            "$release" stamp -pub "$PUBKEY" -channel "$RELEASES_URL/ssh-helper-channel" \
+              -in "ssh-helper/install/$f" -out "dist/$f"
+          done
+          sh -n dist/install.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ssh-helper-release-${{ needs.build.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: publish the release
+        if: ${{ needs.build.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; a published version is never replaced"
+            exit 1
+          fi
+          pre=
+          case "$VERSION" in *-rc.*) pre=--prerelease ;; esac
+          # --latest=false: the repository's "latest" release is the product's, not the helper's.
+          gh release create "$TAG" --verify-tag --latest=false $pre \
+            --title "af-ssh-helper $VERSION" \
+            --notes "Workspace SSH helper $VERSION. Install: see the guide; every file is listed in manifest.json, which is signed (manifest.json.sig, manifest.json.sshsig)." \
+            dist/af-ssh-helper_* dist/manifest.json dist/manifest.json.sig dist/manifest.json.sshsig \
+            dist/SHA256SUMS dist/install.sh dist/install.ps1
+          # A release candidate never moves the channel members update from.
+          if [ -z "$pre" ]; then
+            gh release view ssh-helper-channel >/dev/null 2>&1 || gh release create ssh-helper-channel \
+              --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "af-ssh-helper channel" \
+              --notes "Fixed URL of the newest stable af-ssh-helper: manifest and installers. Files are replaced on every release; versions are in the ssh-helper-v* releases."
+            gh release upload ssh-helper-channel --clobber \
+              dist/manifest.json dist/manifest.json.sig dist/manifest.json.sshsig dist/install.sh dist/install.ps1
+          fi
+          echo "channel: $RELEASES_URL/ssh-helper-channel" >> "$GITHUB_STEP_SUMMARY"

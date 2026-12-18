@@ -17,3 +17,22 @@ Host my-workspace
   User dev
   ProxyCommand af-ssh-helper tcp 127.0.0.1:2222
 ```
+
+## Install and releases
+
+Members install a released build with one command (the exact lines, with the channel URL
+filled in, are in `install/oneliners.md`):
+
+```
+curl -fsSL <CHANNEL_URL>/install.sh | sh                 # macOS, Linux
+& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing <CHANNEL_URL>/install.ps1)))   # Windows
+```
+
+The installers check the release manifest against a pinned ed25519 key (with `ssh-keygen -Y
+verify`, so OpenSSH 8.1 or newer is needed), then the file's size and sha256, and install into
+`~/.local/bin` (`%LOCALAPPDATA%\af-ssh-helper\bin` on Windows) without administrator rights.
+Running the command again upgrades. `release/` is the tool that builds and signs a release
+(a module of its own); `.github/workflows/ssh-helper-release.yml` runs it for a tag
+`ssh-helper-v<semver>`. Where the files live, what is trusted and how a tenant mirrors them:
+ADR 0152, "Helper releases and installers". Tests: `cd release && go test ./...` serves a signed
+release over local https and runs both installers against it.
