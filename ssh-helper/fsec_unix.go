@@ -53,12 +53,18 @@ func openPrivate(path string) (*os.File, error) {
 	return f, nil
 }
 
-// ensurePrivateDir creates a directory for the helper's files if it is missing and refuses one
-// that is a link, belongs to someone else or lets others in.
-func ensurePrivateDir(path string) error {
+// makePrivateDir creates a directory only the user can enter. An existing one is left to
+// checkPrivateDir.
+func makePrivateDir(path string) error {
 	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	return nil
+}
+
+// checkPrivateDir refuses a directory that is a link, belongs to someone else or lets others in.
+// A directory that does not exist is reported as such (errors.Is fs.ErrNotExist).
+func checkPrivateDir(path string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return err

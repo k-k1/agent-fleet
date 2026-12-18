@@ -50,7 +50,6 @@ func TestNormalizeOrigin(t *testing.T) {
 		"https://äf.example.com":      "https://xn--f-zfa.example.com",
 		"https://af.example.com:8443": "https://af.example.com:8443",
 		"http://127.0.0.1:8080":       "http://127.0.0.1:8080",
-		"http://localhost:8080":       "http://localhost:8080",
 		"http://[::1]:9":              "http://[::1]:9",
 		"https://[2001:DB8::1]":       "https://[2001:db8::1]",
 		"  https://af.example.com  ":  "https://af.example.com",
@@ -61,7 +60,7 @@ func TestNormalizeOrigin(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
-		"", "af.example.com", "http://af.example.com", "http://10.1.2.3", "http://localhost.evil.com", "http://127.0.0.1.evil.com",
+		"", "af.example.com", "http://af.example.com", "http://10.1.2.3", "http://localhost.evil.com", "http://localhost", "http://localhost:8080", "http://LOCALHOST", "http://127.0.0.1.evil.com",
 		"https://u:p@af.example.com", "https://af.example.com/x", "https://af.example.com?x", "https://af.example.com#x",
 		"https://af.example.com:0", "https://af.example.com:99999", "ws://127.0.0.1", "file:///etc/passwd",
 	} {

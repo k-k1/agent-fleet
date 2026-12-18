@@ -52,10 +52,20 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	if err := relay(ctx, conn, a.stdin, a.stdout); err != nil {
-		return failf(exitFailed, "%v", err)
+	// relay can block in a write to stdout that OpenSSH is not reading, which no deadline reaches;
+	// the supervisor ends the command on a signal anyway, and the process exits with it.
+	done := make(chan error, 1)
+	go func() { done <- relay(ctx, conn, a.stdin, a.stdout) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return failf(exitFailed, "%v", err)
+		}
+		return nil
+	case <-ctx.Done():
+		_ = conn.Close()
+		return failf(exitFailed, "interrupted")
 	}
-	return nil
 }
 
 // dialStream upgrades a signed GET /ssh/stream. A refusal that shows our clock is off is retried

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 )
 
@@ -38,7 +41,30 @@ func removeStaleBinary() {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if exe, err := os.Executable(); err == nil {
-		_ = os.Remove(exe + ".old")
+	exe, err := os.Executable()
+	if err != nil {
+		return
 	}
+	if r, err := absResolved(exe); err == nil {
+		exe = r
+	}
+	// Under the same lock as the install, so an update in progress keeps its .old; and without
+	// creating anything: a program that never updated has no .old and no lock to take.
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	s := &store{root: filepath.Join(dir, "af-ssh-helper")}
+	release, err := s.lockOpt(s.root, updateLockName(exe), 0, false)
+	if err != nil {
+		return
+	}
+	defer release()
+	_ = os.Remove(exe + ".old")
+}
+
+// updateLockName is the lock one installed program is updated and cleaned up under.
+func updateLockName(exe string) string {
+	sum := sha256.Sum256([]byte(exe))
+	return "update-" + hex.EncodeToString(sum[:6]) + ".lock"
 }

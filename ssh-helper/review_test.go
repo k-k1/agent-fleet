@@ -401,3 +401,176 @@ func TestSemverBuildMetadataIsValidated(t *testing.T) {
 var _ = sha256.Sum256
 var _ = hex.EncodeToString
 var _ = json.Marshal
+
+// --- round 2 --------------------------------------------------------------------
+
+// Lines a user wrote before any Host or Match belong to every host. They must still apply to
+// unrelated hosts after the block is added, and come back byte for byte after it is removed.
+func TestGlobalSettingsKeepTheirScopeAndSurviveUninstall(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	cfg, _ := a.sshConfigPath()
+	os.MkdirAll(filepath.Dir(cfg), 0o700)
+	original := "ServerAliveInterval 42\nCompression yes\n\nHost work\n  User me\n"
+	os.WriteFile(cfg, []byte(original), 0o600)
+	if rc := a.runArgs("config", f.origin, "--write", "--yes"); rc != 0 {
+		t.Fatalf("rc=%d %s", rc, a.stderr)
+	}
+	for _, host := range []string{"unrelated-alias", "work", "af-workspace"} {
+		if got := effectiveSSH(t, cfg, host)["serveraliveinterval"]; len(got) == 0 || got[0] != "42" {
+			t.Errorf("%s: serveraliveinterval = %v, want 42", host, got)
+		}
+	}
+	if got := effectiveSSH(t, cfg, "work")["user"]; got[0] != "me" {
+		t.Errorf("work user = %v", got)
+	}
+	if rc := a.runArgs("uninstall"); rc != 0 {
+		t.Fatalf("uninstall rc=%d", rc)
+	}
+	if got := readFile(t, cfg); got != original {
+		t.Fatalf("the config is not back to its original bytes:\n%q", got)
+	}
+}
+
+func TestAnExtraKnownHostsCommandCannotAddATrustSource(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	cfg, _ := a.sshConfigPath()
+	os.MkdirAll(filepath.Dir(cfg), 0o700)
+	os.WriteFile(cfg, []byte("Host *\n  KnownHostsCommand /bin/echo %H ssh-ed25519 AAAA\n"), 0o600)
+	a.runArgs("config", f.origin, "--write", "--yes")
+	// ssh -G leaves the option out when it is "none"; what must not appear is the user's command.
+	for _, v := range effectiveSSH(t, cfg, "af-workspace")["knownhostscommand"] {
+		if v != "none" {
+			t.Fatalf("knownhostscommand = %q", v)
+		}
+	}
+}
+
+func TestPlainHTTPIsOnlyForLoopbackAddresses(t *testing.T) {
+	for _, o := range []string{"http://localhost:8080", "http://localhost", "http://LocalHost:1"} {
+		if _, err := normalizeOrigin(o); err == nil {
+			t.Errorf("%s accepted: a name is resolved by something other than this program", o)
+		}
+	}
+	for _, o := range []string{"http://127.0.0.1:8080", "http://[::1]:8080", "http://127.1.2.3"} {
+		if _, err := normalizeOrigin(o); err != nil {
+			t.Errorf("%s: %v", o, err)
+		}
+	}
+}
+
+// A relay blocked in a write to a stdout that nobody reads still ends on a signal.
+func TestInterruptEndsConnectWhenStdoutIsNotRead(t *testing.T) {
+	f := newFake(t, false)
+	f.stream = func(c *websocket.Conn) {
+		for i := 0; i < 50; i++ {
+			_ = c.WriteMessage(websocket.BinaryMessage, make([]byte, 32<<10))
+		}
+		time.Sleep(5 * time.Second)
+	}
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	pr, pw := io.Pipe() // nobody reads pr
+	a.stdout = pw
+	a.stdin = strings.NewReader("")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- a.run(ctx, []string{"connect", f.origin}) }()
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+	select {
+	case rc := <-done:
+		if rc == 0 {
+			t.Fatal("an interrupted connect reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the signal did not end connect while stdout was blocked")
+	}
+	_ = pr
+}
+
+// The installed program is identified before the manifest is fetched: a newer release installed
+// by another process while this one waits for the manifest must not be overwritten.
+func TestUpdateSnapshotIsTakenBeforeTheManifest(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	a, exe := updateApp(t, r)
+	inner := r.srv.Config.Handler
+	r.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/manifest.json" {
+			next := filepath.Join(filepath.Dir(exe), "other")
+			os.WriteFile(next, []byte("newer binary from another channel"), 0o755)
+			os.Rename(next, exe)
+		}
+		inner.ServeHTTP(w, req)
+	})
+	if rc := a.runArgs("update"); rc == 0 {
+		t.Fatalf("rc=%d", rc)
+	}
+	if readFile(t, exe) != "newer binary from another channel" {
+		t.Fatal("an older release overwrote the newer one")
+	}
+}
+
+// Reading and deleting verify the whole helper folder: a linked origins folder is never followed,
+// so uninstall cannot delete what a link points at, and connect creates nothing.
+func TestLinkedFoldersAreNeverFollowedOrDeletedThrough(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.MkdirAll(filepath.Join(victim, "x"), 0o700)
+	os.WriteFile(filepath.Join(victim, "x", "key"), []byte("not yours"), 0o600)
+	os.WriteFile(filepath.Join(victim, "x", "device.json"), []byte("{}"), 0o600)
+	origins := filepath.Join(a.store.root, "origins")
+	os.Rename(origins, origins+".real")
+	if err := os.Symlink(victim, origins); err != nil {
+		t.Skip("no symlinks")
+	}
+	if _, err := a.store.loadDevice(d.Origin); err == nil || err == errNotSignedIn {
+		t.Fatalf("loadDevice followed a linked folder: %v", err)
+	}
+	if rc := a.runArgs("uninstall"); rc == 0 {
+		// uninstall may succeed but must not have touched the link target
+	}
+	for _, n := range []string{"key", "device.json"} {
+		if _, err := os.Stat(filepath.Join(victim, "x", n)); err != nil {
+			t.Fatalf("uninstall deleted %s through a link", n)
+		}
+	}
+}
+
+func TestConnectCreatesNothingWhenNotSignedIn(t *testing.T) {
+	a, _, _ := testApp(t, nil)
+	if rc := a.runArgs("connect", "https://af.example.com"); rc != exitNotReady {
+		t.Fatalf("rc=%d", rc)
+	}
+	if _, err := os.Stat(a.store.root); !os.IsNotExist(err) {
+		t.Fatal("a read-only command created the helper's folder")
+	}
+}
+
+func TestUninstallLeavesLockFilesAlone(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	loginOK(t, a, f)
+	lock := filepath.Join(a.store.root, "known_hosts.lock")
+	loginLock := filepath.Join(a.store.originDir(f.origin), "login.lock")
+	if !fileExists(loginLock) {
+		t.Fatal("the login lock was never created")
+	}
+	if !fileExists(lock) {
+		t.Fatal("the pin lock was never created")
+	}
+	if rc := a.runArgs("uninstall"); rc != 0 {
+		t.Fatal(rc)
+	}
+	if !fileExists(lock) || !fileExists(loginLock) {
+		t.Fatal("uninstall deleted a lock file: a holder's lock would stop excluding the next process")
+	}
+	if fileExists(a.store.knownHostsPath()) {
+		t.Fatal("known_hosts is still there")
+	}
+}

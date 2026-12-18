@@ -94,6 +94,10 @@ func sshBlock(name, origin, exe, knownHosts, keyFile, alias, goos string) (strin
 		"  UpdateHostKeys no",
 		"  VerifyHostKeyDNS no",
 		"  CheckHostIP no",
+		"  KnownHostsCommand none",
+		// Back to every host: lines the file had before any Host or Match belong to all hosts,
+		// and must not fall under this block.
+		"Host *",
 		end,
 	}, "\n") + "\n", nil
 }

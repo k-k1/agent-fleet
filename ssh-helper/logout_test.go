@@ -29,7 +29,7 @@ func TestLogoutRevokesOnTheServerThenDeletesTheKey(t *testing.T) {
 	if !f.isRevoked(d.DeviceID) {
 		t.Fatal("the server did not revoke the device")
 	}
-	if _, err := os.Stat(a.store.originDir(f.origin)); !os.IsNotExist(err) {
+	if fileExists(filepath.Join(a.store.originDir(f.origin), "key")) || fileExists(filepath.Join(a.store.originDir(f.origin), "device.json")) {
 		t.Fatal("the key is still on disk")
 	}
 	if _, has, _ := a.store.pinned(d.Alias); !has {
@@ -96,7 +96,7 @@ func TestLogoutLocalDeletesWithoutAskingTheServer(t *testing.T) {
 	if len(f.requests("")) != n || f.isRevoked(d.DeviceID) {
 		t.Fatal("--local contacted the server")
 	}
-	if _, err := os.Stat(a.store.originDir(f.origin)); !os.IsNotExist(err) {
+	if fileExists(filepath.Join(a.store.originDir(f.origin), "key")) || fileExists(filepath.Join(a.store.originDir(f.origin), "device.json")) {
 		t.Fatal("the key is still on disk")
 	}
 	if !strings.Contains(a.out().String(), "stays valid until it is revoked in the Console") {
@@ -130,8 +130,8 @@ func TestUninstallRevokesAndRemovesEverything(t *testing.T) {
 	if !f.isRevoked(d.DeviceID) {
 		t.Fatal("the device was not revoked")
 	}
-	if _, err := os.Stat(a.store.root); !os.IsNotExist(err) {
-		t.Fatal("the helper's directory is still there")
+	if left := filesUnder(t, a.store.root); len(left) != 0 {
+		t.Fatalf("files left under the helper's directory: %v", left)
 	}
 	if strings.Contains(readFile(t, cfg), "af-ssh-helper") {
 		t.Fatal("the ssh config block is still there")
@@ -151,8 +151,10 @@ func TestUninstallKeepsKnownHostsOnRequest(t *testing.T) {
 	if _, err := os.Stat(a.store.knownHostsPath()); err != nil {
 		t.Fatal("known_hosts was removed although --keep-known-hosts was given")
 	}
-	if _, err := os.Stat(filepath.Join(a.store.root, "origins")); !os.IsNotExist(err) {
-		t.Fatal("the keys were kept")
+	for _, n := range filesUnder(t, a.store.root) {
+		if filepath.Base(n) == "key" || filepath.Base(n) == "device.json" {
+			t.Fatal("the keys were kept")
+		}
 	}
 }
 
@@ -168,8 +170,8 @@ func TestUninstallOfflineSaysThePlainTruthAndStillRemoves(t *testing.T) {
 	if !strings.Contains(out, "NOT confirmed revoked") || !strings.Contains(out, "Console") {
 		t.Errorf("stdout:\n%s", out)
 	}
-	if _, err := os.Stat(a.store.root); !os.IsNotExist(err) {
-		t.Fatal("not removed")
+	if left := filesUnder(t, a.store.root); len(left) != 0 {
+		t.Fatalf("not removed: %v", left)
 	}
 }
 
@@ -205,4 +207,18 @@ func TestLogoutNeedsTheServerToSayRevoked(t *testing.T) {
 			t.Errorf("%s: the key was deleted: %v", body, err)
 		}
 	}
+}
+
+// filesUnder lists what the helper leaves behind, lock files excluded: they stay on purpose,
+// because deleting a held lock file would let the next process lock a different file.
+func filesUnder(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() && !strings.HasSuffix(p, ".lock") {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
 }

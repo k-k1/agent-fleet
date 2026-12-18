@@ -169,6 +169,15 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	if _, ok := parseSemver(a.version); !ok {
 		return failf(exitFailed, "this is a development build (%s); it is not updated", a.version)
 	}
+	// Identify the installed program before any network wait: whatever is installed when the
+	// install happens must still be this one.
+	if a.exe == "" {
+		return failf(exitFailed, "cannot tell where this program is installed")
+	}
+	before, err := os.Stat(a.exe)
+	if err != nil {
+		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
+	}
 	manifest, err := a.fetchLimited(ctx, a.updateURL, maxManifestBytes, manifestTimeout)
 	if err != nil {
 		return failf(exitNetwork, "cannot fetch the release manifest: %v", err)
@@ -193,13 +202,6 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "af-ssh-helper %s is available (this is %s). Run: af-ssh-helper update\n", m.Version, a.version)
 		return nil
 	}
-	if a.exe == "" {
-		return failf(exitFailed, "cannot tell where this program is installed")
-	}
-	before, err := os.Stat(a.exe)
-	if err != nil {
-		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
-	}
 	tmp, err := a.download(ctx, f, filepath.Dir(a.exe), a.exe)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
@@ -210,7 +212,7 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 		_ = os.Remove(tmp)
 		return failf(exitFailed, "%v", err)
 	}
-	release, err := a.store.lock(a.store.root, "update.lock", time.Minute)
+	release, err := a.store.lock(a.store.root, updateLockName(a.exe), time.Minute)
 	if err != nil {
 		_ = os.Remove(tmp)
 		return failf(exitFailed, "another update is running: %v", err)

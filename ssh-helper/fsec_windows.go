@@ -81,20 +81,37 @@ func openPrivate(path string) (*os.File, error) {
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return fail(fmt.Errorf("%s is not a regular file (or is a link)", path))
 	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err := checkHandleSecurity(h, path, sid); err != nil {
+		return fail(err)
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// checkHandleSecurity judges the object behind an open handle: its owner is the user (or
+// Administrators) and its access list grants nobody else. An unreadable or missing list is refused.
+// The owner matters: an owner can rewrite the list later, whatever it says now.
+func checkHandleSecurity(h windows.Handle, path string, sid *windows.SID) error {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return fail(fmt.Errorf("%s: cannot read its access list: %w", path, err))
+		return fmt.Errorf("%s: cannot read its security descriptor: %w", path, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("%s: cannot read its owner", path)
+	}
+	if o := owner.String(); o != sid.String() && o != sidAdministrators {
+		return fmt.Errorf("%s belongs to another account (%s)", path, o)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
-		return fail(fmt.Errorf("%s: cannot read its access list: %w", path, err))
+		return fmt.Errorf("%s: cannot read its access list: %w", path, err)
 	}
 	var entries []aclEntry
 	if dacl != nil {
 		for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 			var ace *windows.ACCESS_ALLOWED_ACE
 			if err := windows.GetAce(dacl, i, &ace); err != nil {
-				return fail(err)
+				return err
 			}
 			// Only allow and deny entries carry a SID at this offset; any other kind is treated
 			// as an allow entry for an unknown trustee, which fails closed.
@@ -106,29 +123,63 @@ func openPrivate(path string) (*os.File, error) {
 		}
 	}
 	if err := aclTooWide(entries, dacl != nil, sid.String()); err != nil {
-		return fail(fmt.Errorf("%s: %w", path, err))
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return nil
 }
 
-// ensurePrivateDir creates a directory if it is missing and refuses one that is a link or
-// junction. Files inside carry their own access lists.
-func ensurePrivateDir(path string) error {
-	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+// makePrivateDir creates a directory whose access list is set by the create call: protected from
+// inheritance, the current user only. An existing directory is left to checkPrivateDir.
+func makePrivateDir(path string) error {
+	sid, err := currentUserSID()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + sid.String() + ")")
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err := windows.CreateDirectory(p, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	return nil
+}
+
+// checkPrivateDir refuses a directory that is a link or junction, is owned by another account, or
+// whose access list lets anyone else in (and so replace what is inside).
+func checkPrivateDir(path string) error {
+	sid, err := currentUserSID()
+	if err != nil {
 		return err
 	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}
-	attrs, err := windows.GetFileAttributes(p)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return &os.PathError{Op: "stat", Path: path, Err: os.ErrNotExist}
+		}
 		return err
 	}
-	if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return fmt.Errorf("%s is not a plain directory (a link or junction is refused)", path)
 	}
-	return nil
+	return checkHandleSecurity(h, path, sid)
 }
 
 // tryLock takes an exclusive lock on an open file without waiting.

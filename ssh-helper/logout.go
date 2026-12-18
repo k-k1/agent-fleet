@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 // revoke asks the server to revoke this device. It returns nil only when the server said
@@ -134,17 +136,25 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		return err
 	}
 	for _, d := range dirs {
-		if err := removeOwned(d); err != nil {
+		if err := a.store.removeOwned(d); err != nil {
 			return err
 		}
 	}
 	_ = os.Remove(dirJoin(a.store.root, "origins"))
-	owned := []string{"known_hosts.lock", "update.lock"}
 	if !keepKnown {
-		owned = append(owned, "known_hosts")
-	}
-	for _, n := range owned {
-		if err := os.Remove(dirJoin(a.store.root, n)); err != nil && !os.IsNotExist(err) {
+		// Under the pin lock, so a pin being written is not cut in half. The lock files themselves
+		// stay: deleting a held lock file would let the next process lock a different one.
+		if release, err := a.store.lockOpt(a.store.root, "known_hosts.lock", 5*time.Second, false); err == nil {
+			err := os.Remove(a.store.knownHostsPath())
+			release()
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		} else if errors.Is(err, fs.ErrNotExist) {
+			if err := os.Remove(a.store.knownHostsPath()); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		} else {
 			return err
 		}
 	}

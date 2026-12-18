@@ -101,8 +101,9 @@ func readPrivate(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
-// ensureDirs makes the helper's root and, for an origin, its folder, refusing links and folders
-// that others can enter.
+// ensureDirs makes the helper's root and, for an origin, its folders, and refuses links and
+// folders that others can enter. Only commands that write call it; reading commands use
+// checkChain, which never creates anything.
 func (s *store) ensureDirs(origin string) error {
 	dirs := []string{s.root}
 	if origin != "" {
@@ -112,11 +113,47 @@ func (s *store) ensureDirs(origin string) error {
 		return err
 	}
 	for _, d := range dirs {
-		if err := ensurePrivateDir(d); err != nil {
+		if err := makePrivateDir(d); err != nil {
+			return err
+		}
+		if err := checkPrivateDir(d); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkChain verifies every folder from the helper's root down to dir (root, origins, origin
+// folder) without creating any. A folder that is missing is an fs.ErrNotExist error. It runs before
+// every read and every delete, so a link or a foreign folder swapped in anywhere under the root is
+// never followed.
+func (s *store) checkChain(dir string) error {
+	if err := checkPrivateDir(s.root); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(s.root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s is outside the helper's folder", dir)
+	}
+	cur := s.root
+	if rel == "." {
+		return nil
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		if err := checkPrivateDir(cur); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readPrivate reads a file of the helper's after checking the folders above it.
+func (s *store) readPrivate(path string) ([]byte, error) {
+	if err := s.checkChain(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	return readPrivate(path)
 }
 
 var (
@@ -127,10 +164,21 @@ var (
 // lock takes an exclusive lock on a file of the helper's, waiting up to wait (0 = fail at once).
 // Release it with the returned function.
 func (s *store) lock(dir, name string, wait time.Duration) (func(), error) {
-	if err := ensurePrivateDir(dir); err != nil {
+	return s.lockOpt(dir, name, wait, true)
+}
+
+// lockOpt is lock with the choice of creating the lock file. Lock files are never deleted by the
+// helper: removing one while it is held would let a later process lock a different file of the
+// same name and walk past the exclusion.
+func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func(), error) {
+	if err := s.checkChain(dir); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDWR|os.O_CREATE, 0o600)
+	flags := os.O_RDWR
+	if create {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), flags, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +216,7 @@ func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
 }
 
 func (s *store) loadDevice(origin string) (device, error) {
-	data, err := readPrivate(filepath.Join(s.originDir(origin), "device.json"))
+	data, err := s.readPrivate(filepath.Join(s.originDir(origin), "device.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return device{}, errNotSignedIn
 	}
@@ -187,7 +235,7 @@ func (s *store) loadDevice(origin string) (device, error) {
 
 // loadKey reads the private key, refusing one that other users could read.
 func (s *store) loadKey(d device) (ed25519.PrivateKey, error) {
-	data, err := readPrivate(filepath.Join(s.originDir(d.Origin), "key"))
+	data, err := s.readPrivate(filepath.Join(s.originDir(d.Origin), "key"))
 	if err != nil {
 		return nil, err
 	}
@@ -209,11 +257,16 @@ func (s *store) loadKey(d device) (ed25519.PrivateKey, error) {
 // removeDevice deletes the files the helper keeps for one origin, and the folder when nothing
 // else is in it. It never removes anything it did not create.
 func (s *store) removeDevice(origin string) error {
-	return removeOwned(s.originDir(origin))
+	return s.removeOwned(s.originDir(origin))
 }
 
 // removeOwned removes the helper's own files from an origin folder, then the folder if empty.
-func removeOwned(dir string) error {
+func (s *store) removeOwned(dir string) error {
+	if err := s.checkChain(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -223,7 +276,7 @@ func removeOwned(dir string) error {
 	}
 	for _, e := range ents {
 		n := e.Name()
-		if n == "key" || n == "device.json" || n == "login.lock" || strings.HasPrefix(n, ".tmp-") {
+		if n == "key" || n == "device.json" || strings.HasPrefix(n, ".tmp-") {
 			if err := os.Remove(filepath.Join(dir, n)); err != nil {
 				return err
 			}
@@ -241,6 +294,11 @@ func isNotEmpty(err error) bool {
 
 // originDirs lists every folder under origins/, including ones whose record is damaged.
 func (s *store) originDirs() ([]string, error) {
+	if err := s.checkChain(filepath.Join(s.root, "origins")); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
 	ents, err := os.ReadDir(filepath.Join(s.root, "origins"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -265,7 +323,7 @@ func (s *store) origins() ([]string, error) {
 	}
 	var out []string
 	for _, d := range dirs {
-		data, err := readPrivate(filepath.Join(d, "device.json"))
+		data, err := s.readPrivate(filepath.Join(d, "device.json"))
 		if err != nil {
 			continue
 		}
@@ -285,7 +343,7 @@ var errAlreadyPinned = errors.New("a host key is already pinned")
 // pinnedLines returns the lines of known_hosts and the key pinned for an alias. A broken line for
 // the alias, or two of them, is an error: a pin that cannot be read exactly is not a pin.
 func (s *store) pinnedLines(alias string) (lines []string, key string, has bool, err error) {
-	data, err := readPrivate(s.knownHostsPath())
+	data, err := s.readPrivate(s.knownHostsPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "", false, nil
 	}

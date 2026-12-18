@@ -94,12 +94,10 @@ func validHostname(h string) bool {
 	return true
 }
 
-// isLoopbackHost is true for localhost and loopback literals, never for a name that merely
-// starts with one.
+// isLoopbackHost is true for loopback IP literals only. A name such as "localhost" is resolved at
+// dial time, by a hosts file or resolver this program does not control, so it could send a signed
+// cleartext request to another machine.
 func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
