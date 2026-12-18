@@ -386,6 +386,9 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		`DELETE FROM tenant_branch_rules WHERE tenant_id=?`,
 		`DELETE FROM tenant_member_defaults WHERE tenant_id=?`,
 		`DELETE FROM limit_board_tenant WHERE tenant_id=?`,
+		// Rows the membership cascade did not reach: they carry the tenant id too.
+		`DELETE FROM ssh_device WHERE tenant_id=?`,
+		`DELETE FROM ssh_approval WHERE tenant_id=?`,
 		// The login rules and allowed_cidrs are columns on tenant, so this one
 		// statement takes them with it.
 		`DELETE FROM tenant WHERE id=?`,

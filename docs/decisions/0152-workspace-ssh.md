@@ -3,7 +3,7 @@
 English | [日本語](0152-workspace-ssh.ja.md)
 
 - Status: **proposed** (2026-12-12). The decision under review is whether to build a gated preview. The design is based on documentation and code inspection at `c5c7abbcf`.
-- Follow-ups: #6183
+- Follow-ups: #6183 (validation on a real Workspace), #6543 (sign-in and devices), #6544 (relay and revocation), #6545 (helper sign-in), #6546 (Console devices), #6547 (OS boundary), #6548 (VS Code)
 - Related: [0113](0113-member-origin-mark.md) (member authority at the Agent), [0122](0122-egress-gateway.md) (outbound network policy), [#4275](https://github.com/k-k1/agent-fleet/issues/4275) (operate Agent Fleet sessions from ACP clients).
 
 ## Context

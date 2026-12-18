@@ -28,6 +28,7 @@ type Store interface {
 	SessionIndexStore
 	PATStore
 	MCPOAuthStore
+	SSHDeviceStore
 	MCPClientOAuthStore
 	GitRepoStore
 	LFSObjectStore
