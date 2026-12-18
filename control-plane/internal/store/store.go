@@ -29,6 +29,7 @@ type Store interface {
 	PATStore
 	MCPOAuthStore
 	SSHDeviceStore
+	SSHWorkspaceStore
 	MCPClientOAuthStore
 	GitRepoStore
 	LFSObjectStore

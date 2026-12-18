@@ -110,33 +110,44 @@ func (c *nonceCache) record(nonce string, exp int64) error {
 
 // admit verifies the stream header of r and records its nonce. The error text is for the Control
 // Plane's log; it never quotes the header.
-func (s *Server) admit(r *http.Request, now time.Time) (streamClaims, int, error) {
+// verifyStreamSignature checks a stream header's signature against the Control Plane's keys and
+// decodes its claims, strictly: a field this side does not know is a refusal, so the two sides'
+// claim names cannot drift apart unnoticed (a fixture in scripts/fixtures keeps them equal).
+func verifyStreamSignature(header string, keys map[string]ed25519.PublicKey) (streamClaims, error) {
 	var cl streamClaims
-	keys, workspace, membership := memberorigin.Trust()
-	incarnation := strings.TrimSpace(os.Getenv(EnvIncarnation))
-	if len(keys) == 0 || workspace == "" || membership == "" || incarnation == "" {
-		return cl, http.StatusServiceUnavailable, errors.New("this Workspace was started without what SSH admission needs")
-	}
-	refuse := func(msg string) (streamClaims, int, error) {
-		return streamClaims{}, http.StatusForbidden, errors.New(msg)
-	}
-	parts := strings.Split(strings.TrimSpace(r.Header.Get(StreamHeader)), ".")
+	parts := strings.Split(strings.TrimSpace(header), ".")
 	if len(parts) != 3 {
-		return refuse("no Control Plane signature")
+		return cl, errors.New("no Control Plane signature")
 	}
 	pub, ok := keys[parts[0]]
 	if !ok {
-		return refuse("unknown signing key")
+		return cl, errors.New("unknown signing key")
 	}
 	payload, err1 := base64.RawURLEncoding.DecodeString(parts[1])
 	sig, err2 := base64.RawURLEncoding.DecodeString(parts[2])
 	if err1 != nil || err2 != nil || !ed25519.Verify(pub, append([]byte(streamSignPrefix), payload...), sig) {
-		return refuse("bad signature")
+		return cl, errors.New("bad signature")
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cl); err != nil {
-		return refuse("malformed claims")
+		return streamClaims{}, errors.New("malformed claims")
+	}
+	return cl, nil
+}
+
+func (s *Server) admit(r *http.Request, now time.Time) (streamClaims, int, error) {
+	keys, workspace, membership := memberorigin.Trust()
+	incarnation := strings.TrimSpace(os.Getenv(EnvIncarnation))
+	if len(keys) == 0 || workspace == "" || membership == "" || incarnation == "" {
+		return streamClaims{}, http.StatusServiceUnavailable, errors.New("this Workspace was started without what SSH admission needs")
+	}
+	refuse := func(msg string) (streamClaims, int, error) {
+		return streamClaims{}, http.StatusForbidden, errors.New(msg)
+	}
+	cl, err := verifyStreamSignature(r.Header.Get(StreamHeader), keys)
+	if err != nil {
+		return refuse(err.Error())
 	}
 	switch {
 	case cl.Method != r.Method || cl.Path != r.URL.Path || r.URL.RawQuery != "":

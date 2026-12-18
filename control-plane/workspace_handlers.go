@@ -706,6 +706,12 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		launchID = newLaunchID()
 		extraEnv = append(append([]string(nil), extraEnv...), usagehistory.LaunchEnv+"="+launchID)
 	}
+	// Workspace SSH: this start's incarnation, recorded before the container is built with it.
+	incarnationOpened := false
+	if env := a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
+		extraEnv = append(append([]string(nil), extraEnv...), env)
+		incarnationOpened = true
+	}
 	if armed := a.mgr.armPreviewForStart(ctx, &startRes, keys, extraEnv); armed != nil {
 		rt = armed
 	} else if fresh := a.mgr.refreshGitTokenForStart(ctx, &startRes, keys, extraEnv); fresh != nil {
@@ -725,6 +731,9 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
 	}
 	if err := rt.Start(ctx); err != nil {
+		if incarnationOpened {
+			a.mgr.closeSSHAdmission(ctx, res.ws) // no container came of this incarnation
+		}
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
 			return &apiError{http.StatusConflict, errCodeHomeOperationInProgress, err.Error()}
@@ -736,6 +745,9 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 			abortCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = f.AbortUncommittedStart(abortCtx)
 			cancel()
+		}
+		if incarnationOpened {
+			a.mgr.closeSSHAdmission(ctx, res.ws)
 		}
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		return workspaceLifecycleLeaseError(err)

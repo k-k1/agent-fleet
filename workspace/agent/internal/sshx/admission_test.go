@@ -1,6 +1,8 @@
 package sshx
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -404,5 +406,50 @@ func TestPathsThatCannotGoIntoSSHDConfigAreRefused(t *testing.T) {
 		if err := s.setup(); err == nil {
 			t.Errorf("a state directory named %q was accepted", bad)
 		}
+	}
+}
+
+// The header the Control Plane signs (control-plane/ssh_relay_support_test.go writes the file)
+// verifies here, with every claim in the place this side reads it from. A claim renamed on one
+// side only fails this test or the Control Plane's, not a connection at some customer's.
+func TestTheControlPlanesFixtureHeaderVerifies(t *testing.T) {
+	raw, err := os.ReadFile("../../../../scripts/fixtures/ssh-stream-header.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Keys   string       `json:"keys"`
+		Header string       `json:"header"`
+		Claims streamClaims `json:"claims"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]ed25519.PublicKey{}
+	for _, item := range strings.Split(fx.Keys, ",") {
+		kid, enc, ok := strings.Cut(item, ":")
+		pub, err := base64.RawURLEncoding.DecodeString(enc)
+		if !ok || err != nil || len(pub) != ed25519.PublicKeySize {
+			t.Fatalf("key %q: %v", item, err)
+		}
+		keys[kid] = ed25519.PublicKey(pub)
+	}
+	got, err := verifyStreamSignature(fx.Header, keys)
+	if err != nil {
+		t.Fatalf("the Control Plane's header does not verify: %v", err)
+	}
+	if got != fx.Claims {
+		t.Errorf("claims read as %+v, signed as %+v", got, fx.Claims)
+	}
+	// Every field is set in the fixture, so a claim the Agent does not read at all shows here.
+	if got.Method == "" || got.Path == "" || got.Key == "" || got.Workspace == "" || got.Membership == "" || got.Device == "" ||
+		got.Incarnation == "" || got.BootID == "" || got.Stream == "" || got.Expires == 0 || got.Nonce == "" {
+		t.Errorf("the fixture leaves a claim empty: %+v", got)
+	}
+	// And a header signed for the other purpose does not.
+	other := strings.Split(fx.Header, ".")
+	other[2] = base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	if _, err := verifyStreamSignature(strings.Join(other, "."), keys); err == nil {
+		t.Error("a header with a different signature verified")
 	}
 }
