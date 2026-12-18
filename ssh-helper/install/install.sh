@@ -166,14 +166,20 @@ got=$(sha256 "$tmp/$name") || die "could not compute the checksum of $name"
 mkdir -p "$DIR"
 # One install at a time per directory: the version check and the replacement are one step, or a
 # slower older install that compared first would overwrite a newer one that finished meanwhile.
-# A lock whose owner is gone is taken over.
+# Waiting is the normal case; only after AF_SSH_HELPER_LOCK_WAIT seconds (60) is a lock whose
+# owner is gone taken over, so a live install is never mistaken for a dead one while it works.
 lock="$DIR/.af-ssh-helper.lock"
+limit=${AF_SSH_HELPER_LOCK_WAIT:-60}
+is_number "$limit" || limit=60
 waited=0
 until mkdir "$lock" 2>/dev/null; do
-  owner=$(cat "$lock/pid" 2>/dev/null) || owner=
-  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; continue; fi
+  if [ "$waited" -ge "$limit" ]; then
+    owner=$(cat "$lock/pid" 2>/dev/null) || owner=
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; waited=0; continue; fi
+    lock=
+    die "another install into $DIR has held its lock for $limit seconds; if none is running, remove $DIR/.af-ssh-helper.lock"
+  fi
   waited=$((waited + 1))
-  [ "$waited" -le 60 ] || { lock=; die "another install into $DIR has held $DIR/.af-ssh-helper.lock for a minute"; }
   sleep 1
 done
 echo $$ >"$lock/pid"

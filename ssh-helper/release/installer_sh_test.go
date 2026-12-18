@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,5 +460,27 @@ func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
 	}
 	if es, _ := filepath.Glob(filepath.Join(home, "tmp.*")); len(es) > 0 {
 		t.Errorf("the one-liner left its temp file: %v", es)
+	}
+}
+
+// A lock left by a dead install is taken over after the wait; a live one is waited for and
+// then reported, never removed.
+func TestInstallShLockHandling(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	lock := filepath.Join(dir, ".af-ssh-helper.lock")
+	os.MkdirAll(lock, 0o755)
+	os.WriteFile(filepath.Join(lock, "pid"), []byte("999999\n"), 0o644) // no such process
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1"); r.err != nil {
+		t.Fatalf("a dead owner's lock was not taken over: %v\n%s", r.err, r.out)
+	}
+	os.MkdirAll(lock, 0o755)
+	os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprint(os.Getpid())+"\n"), 0o644) // this test: alive
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1")
+	if r.err == nil || !strings.Contains(r.out, "held its lock") {
+		t.Fatalf("a live owner's lock was not respected:\n%s", r.out)
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Error("the live install's lock was removed")
 	}
 }
