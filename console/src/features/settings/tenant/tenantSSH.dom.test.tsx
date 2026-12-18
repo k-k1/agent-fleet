@@ -89,12 +89,18 @@ describe("tenant Workspace SSH switch", () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("toasts a failure when the save answers a JSON null", async () => {
+  it("keeps the panel and lets the administrator retry when the save answers a JSON null", async () => {
     await mount();
-    apiJSON.mockResolvedValue(null);
+    apiJSON.mockResolvedValueOnce(null);
     await act(async () => check().click());
     await act(async () => save().click());
     expect(toast).toHaveBeenCalledWith(t("tenant.ssh_save_failed"));
+    expect(check()).not.toBeNull();
+    expect(check().checked).toBe(true);
+    expect(save().disabled).toBe(false);
+    await act(async () => save().click());
+    expect(apiJSON).toHaveBeenCalledTimes(2);
+    expect(toast).toHaveBeenLastCalledWith(t("admin.saved"));
   });
 
   it("reports a failed load when the read answers a JSON null", async () => {

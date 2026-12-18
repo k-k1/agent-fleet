@@ -47,8 +47,9 @@ export function TenantSSHView({ slug }: { slug: string }) {
         toast(errText(res.error));
         return;
       }
-      setView(res);
+      // A reply with no body is a failed save: it must not replace the state the panel shows.
       assertBody(res);
+      setView(res);
       setEnabled(res.enabled);
       toast(tr("admin.saved"));
     } catch {

@@ -125,11 +125,17 @@ func TestTenantSSHSwitchRefusesWhatItShould(t *testing.T) {
 // Turning the opt-in off ends this replica's open streams of that tenant, after the change has
 // committed and for that tenant only; turning it on, or a change that failed, ends nothing.
 func TestTenantSSHSwitchOffClosesThatTenantsStreams(t *testing.T) {
-	_, mgr, tn, _, _ := networkFixture(t)
+	st, mgr, tn, _, _ := networkFixture(t)
 	spy := &sshSwitchSpy{Store: mgr.store}
 	mgr.store = spy
-	var closedOwn, closedOther atomic.Int32
-	mgr.sshStreams.addIfRoom("a", sshStreamEntry{device: "d1", tenant: tn.ID, cancel: func() { closedOwn.Add(1) }}, 9)
+	var closedOwn, closedOther, closedBeforeCommit atomic.Int32
+	mgr.sshStreams.addIfRoom("a", sshStreamEntry{device: "d1", tenant: tn.ID, cancel: func() {
+		closedOwn.Add(1)
+		// The close must find the switch-off already committed: read it from the store at that moment.
+		if on, err := st.GetTenantSSH(context.Background(), tn.ID); err != nil || on {
+			closedBeforeCommit.Add(1)
+		}
+	}}, 9)
 	mgr.sshStreams.addIfRoom("b", sshStreamEntry{device: "d2", tenant: "another-tenant", cancel: func() { closedOther.Add(1) }}, 9)
 	const boss = "boss@acme.co.jp"
 
@@ -150,6 +156,9 @@ func TestTenantSSHSwitchOffClosesThatTenantsStreams(t *testing.T) {
 	}
 	if closedOwn.Load() != 1 || closedOther.Load() != 0 {
 		t.Errorf("closed own=%d other=%d, want 1 and 0", closedOwn.Load(), closedOther.Load())
+	}
+	if closedBeforeCommit.Load() != 0 {
+		t.Error("a stream was closed before the switch-off had committed")
 	}
 	if len(spy.calls) != 2 || !spy.calls[0] || spy.calls[1] {
 		t.Errorf("store calls = %v, want [true false]", spy.calls)
