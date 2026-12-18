@@ -603,6 +603,25 @@ them in for one `exec`:
   never a file, never printed (`workspace/confluence-auth-wrapper-test.sh`, run by CI, checks
   each of these against stubs). `CONFLUENCE_CLI_ANALYTICS=false` stops the CLI writing a usage
   counter into its config directory.
+- **5xx hint**: when Confluence Cloud answered a call with a 5xx, one line after the error names
+  the `status` watch (ADR 0133). Cloud means the connection's site under `atlassian.net` (the rule
+  of `watch.JiraCloudHost`) and an API host that is that site or `api.atlassian.com`. Only the runs
+  whose stderr the wrapper already holds get it: a read-only command (`readonly_cmd`, the last
+  attempt) when stdout and stderr are not a terminal, and a page write (`create`, `create-child`,
+  `update`, `move`), with or without a terminal. Only confluence-cli 2.31's own error handler counts:
+  stderr that starts with `Error: Request failed with status code 5xx` (axios's message), alone or
+  followed by `API response:`. A status in Confluence's response body, an error wrapped in a
+  command's own message, or any line before it (a deprecation or front-matter warning) gives no
+  hint, and neither does `confluence api` (it prints the bare body) or `--json` (its stderr is one
+  JSON object, and a line after it would break a reader that parses it). No hint either when
+  `https_proxy`, `HTTPS_PROXY`, `all_proxy` or `ALL_PROXY` is set: axios replays a proxy's failed
+  CONNECT status as if the server had sent it. The status is taken as the site's. That is an
+  assumption: axios follows a redirect to another host without naming it, and none of these
+  commands is known to be redirected off the site, but a 5xx from such a target would be
+  told as Confluence's. A hint line is written by a bounded `timeout --foreground printf`, so a
+  closed or stalled stderr reader cannot end or hold the wrapper, and the writer stays in the
+  terminal's foreground group (`stty tostop` would stop it otherwise). Without `timeout` on `PATH`
+  the line is not written. Unattended, a signal during the check still exits 130.
 - **Pin**: `CONFLUENCE_CLI_VERSION` in the Dockerfile. The package ships an
   `npm-shrinkwrap.json`, so its dependency tree is pinned with it. The Dockerfile checks that
   `--version` prints the pin.

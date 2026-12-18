@@ -547,6 +547,23 @@ Jira は git でなく作業項目インボックス
   ラッパーの変数と、最後に CLI を走らせる 1 コマンドへの前置代入としてだけ渡され、argv にも、ファイルにも、出力にも出ない
   （`workspace/confluence-auth-wrapper-test.sh` が CI で、スタブ相手にそれぞれを確かめる）。
   `CONFLUENCE_CLI_ANALYTICS=false` で、CLI が設定ディレクトリに利用回数ファイルを書くのを止める。
+- **5xx のヒント**: Confluence Cloud が 5xx を返したときは、エラーの後に `status` ウォッチを案内する
+  1 行を足す（ADR 0133）。Cloud とは、接続のサイトが `atlassian.net` の下にあり（`watch.JiraCloudHost` の
+  規則）、API のホストがそのサイトか `api.atlassian.com` であること。付けるのは、ラッパーがもともと stderr を
+  持っている実行だけ：標準出力と標準エラーが端末でないときの読み取り専用のコマンド（`readonly_cmd`、
+  最後の試行）と、端末の有無にかかわらずページの書き込み（`create`・`create-child`・`update`・`move`）。
+  数えるのは confluence-cli 2.31 自身のエラー処理の形だけ：stderr が `Error: Request failed with status
+  code 5xx`（axios のメッセージ）で始まり、その 1 行だけか `API response:` が続くもの。Confluence の応答本文に
+  あるステータス、コマンド自身のメッセージに包まれたエラー、前に別の行（非推奨や front matter の警告）が
+  あるものにはヒントを付けず、`confluence api`（本文だけを出す）と `--json`（stderr は 1 つの JSON
+  オブジェクトで、後ろに行を足すとそれを解析する読み手が壊れる）にも付けない。`https_proxy`・`HTTPS_PROXY`・
+  `all_proxy`・`ALL_PROXY` のどれかがあるときも付けない。axios はプロキシの CONNECT の失敗ステータスを
+  サーバの応答のように返すため。ステータスはサイトのものとみなす。これは前提で、axios は別ホストへの
+  リダイレクトをそれと示さずに追う。これらのコマンドがサイトの外へリダイレクトされることは知られていないが、
+  そうなった先の 5xx は Confluence のものとして伝わる。ヒントの行は上限つきの `timeout --foreground printf` で
+  書くので、stderr の読み手が閉じても止まっても、ラッパーが終わったり止まったりせず、書き手は端末の前景グループに
+  残る（そうでないと `stty tostop` で止められる）。`PATH` に `timeout` が無ければ行を書かない。無人の実行
+  では、判定中のシグナルでも 130 で終わる。
 - **版の固定**: Dockerfile の `CONFLUENCE_CLI_VERSION`。パッケージは `npm-shrinkwrap.json` を
   同梱するので、依存ツリーも一緒に固定される。Dockerfile は `--version` が固定した版を出すことを確かめる。
 - **エンドツーエンドでは未検証**: イメージのビルドと、全スコープを持つ実際の認可は実行していない

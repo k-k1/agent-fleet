@@ -34,8 +34,14 @@
 #   assignments below would be echoed, or exported to every helper.
 # - CONFLUENCE_CLI_ANALYTICS=false: the CLI otherwise writes a usage counter file into its config
 #   directory on every call, which would also create that directory.
+# - When Confluence Cloud answered with a 5xx, one line after the CLI's own error names the status
+#   watch that waits for recovery (ADR 0133; outage_hint below). Only the runs whose stderr this
+#   wrapper already holds are looked at: a read-only command off a terminal (its last attempt) and a
+#   page write. Every other run, the user's own setup included, gets none.
 set +xa
 unset cred tok site domain apipath auth login why stale sub arg own v d f pre wdir unknown_write args fi_ seen i a errfd teepid
+unset cloud h
+cloud="" wdir=""
 
 real="${AF_CONFLUENCE_REAL:-/usr/local/libexec/confluence}"
 
@@ -102,6 +108,24 @@ auth="$(printf '%s\n' "$cred" | field auth)"
 site="$(printf '%s\n' "$cred" | field site)"
 login="$(printf '%s\n' "$cred" | field login)"
 
+# Whether the connection is Confluence Cloud's, by the rule of watch.JiraCloudHost (Confluence Cloud
+# sites are the same hosts): the site under atlassian.net with no port or 443, and the API host that
+# site or Atlassian's OAuth gateway. Only then does a 5xx get the hint (outage_hint): a self-hosted
+# Confluence has no public status page.
+cloud_host() {
+  h="${1#*://}" h="${h%%/*}" h="${h,,}" h="${h%:443}"
+  case "$h" in ?*.atlassian.net) return 0 ;; esac
+  return 1
+}
+case "$site" in
+  https://* | http://*)
+    if cloud_host "$site"; then
+      case "${domain,,}" in
+        api.atlassian.com | api.atlassian.com:443) cloud=1 ;;
+        *) ! cloud_host "https://$domain" || cloud=1 ;;
+      esac
+    fi ;;
+esac
 if [ -z "$tok" ] || [ -z "$domain" ] || [ -z "$apipath" ] || [ -z "$auth" ]; then
   if [ -n "$why" ]; then
     echo "confluence: the Atlassian connection cannot be used for Confluence [$why]. Reconnect Jira in Settings (one Atlassian connection serves both); if the authorization has no Confluence scopes, the tenant administrator first adds them to the Atlassian app and ticks the Confluence option on the tenant's Jira card." >&2
@@ -230,6 +254,50 @@ transport_failure() {
   case "$msg" in "" | *"Request failed with status code"*) return 1 ;; esac
   printf '%s\n' "$msg" | grep -Eiq 'ECONNRESET|ETIMEDOUT|ECONNABORTED|EPIPE|EAI_AGAIN|socket hang up|Client network socket disconnected|timeout of [0-9]+ms exceeded|stream has been aborted'
 }
+# The status of a failed confluence-cli 2.31 call that Confluence answered with a 5xx, from its
+# stderr in the file $1; nothing otherwise. The CLI's error handler prints axios's message for the
+# request that failed, so the output must start as that handler's does: "Error: Request failed
+# with status code 5xx" alone, or followed by "API response: <body>". What follows is Confluence's
+# text and can quote anything, so only those two lines are read. Anything else gives nothing: an
+# error wrapped in a command's own message, a warning or another line before it, the `api`
+# command's bare body, and --json's object (its stderr must stay one JSON value, so no line may
+# follow it).
+confluence_5xx() {
+  local esc
+  esc="$(printf '\033')"
+  head -n 2 -- "$1" 2>/dev/null | sed "s/${esc}\\[[0-9;]*m//g" | awk '
+    NR == 1 { l1 = $0 } NR == 2 { l2 = $0 }
+    END {
+      if (l1 ~ /^Error: Request failed with status code 5[0-9][0-9]$/ && (NR == 1 || index(l2, "API response: ") == 1))
+        print substr(l1, length(l1) - 2)
+    }'
+}
+# outage_hint FILE RC: after a failed run whose stderr is in FILE (already relayed), one line
+# naming the status watch when Confluence Cloud answered it with a 5xx (ADR 0133). A hint only:
+# nothing creates the watch. The wording is watch.StatusHint("confluence"); a Go test compares the
+# two. In doubt there is none:
+# - Only for a Confluence Cloud connection ($cloud): a self-hosted Confluence has no status page.
+# - Not when a proxy may carry the request (the variables axios and Node read for an https URL):
+#   axios replays a failed CONNECT's status as if the server had answered it.
+# - The status is taken as the site's. axios follows a redirect to any host without naming it;
+#   none of the commands that get here is known to be redirected off the site, but a 5xx from
+#   such a redirect target would be told as Confluence's.
+# - A signal that arrived while the output was read wins: run_bounded's trap only sets $sig.
+# The line is written by a separate, bounded process, so a reader that has gone (SIGPIPE) or
+# stopped reading cannot end or hold the wrapper; without timeout it could not be bounded, so it is
+# not written. --foreground keeps that process in the wrapper's process group: with `stty tostop`
+# a writer outside the terminal's foreground group is stopped and the line lost.
+outage_hint() {
+  local st
+  [ -n "$cloud" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0
+  [ -z "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ] || return 0
+  st="$(confluence_5xx "$1")"
+  [ -n "$st" ] && [ -z "${sig:-}" ] && command -v timeout >/dev/null 2>&1 || return 0
+  timeout --foreground -k 1 1 printf 'agent-fleet: Confluence answered %s (%s)\n' "$st" \
+    "if Confluence is degraded, watch source=status ref=confluence types=status.recovered waits for it" \
+    >&2 2>/dev/null || :
+  return 0
+}
 # Runs the CLI into a private directory, re-running a read-only command on a transport failure
 # (retries = 2; a page write gets 0), then replays the last attempt with the CLI's exit status.
 # AF_CONFLUENCE_TIMEOUT bounds one attempt (seconds, default 60, 0 = none) with a shell watchdog,
@@ -289,6 +357,8 @@ run_bounded() {
   done
   cat "$d/out"
   cat "$d/err" >&2
+  [ -n "$late" ] || outage_hint "$d/err" "$rc"
+  [ -z "$sig" ] || exit 130
   exit "$rc"
 }
 unknown_write="confluence: the request was sent but no answer came back, so the page may or may not have been written; search for the title or read the page before running it again"
@@ -311,6 +381,7 @@ run_write() {
   exec {errfd}>&-
   wait "$teepid" 2>/dev/null
   if [ "$rc" -ne 0 ] && transport_failure "$wdir/err"; then echo "$unknown_write" >&2; fi
+  outage_hint "$wdir/err" "$rc"
   exit "$rc"
 }
 if page_write_cmd; then run_write "$@"; fi
