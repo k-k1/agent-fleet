@@ -196,3 +196,7 @@ func unlock(f *os.File) {
 	var ol windows.Overlapped
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 }
+
+// openNoFollow: Windows has no such flag for os.OpenFile; lock files live in folders that
+// checkPrivateDir has judged, and a reparse point there is refused.
+const openNoFollow = 0

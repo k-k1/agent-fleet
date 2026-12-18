@@ -91,6 +91,8 @@ func writeSecret(path string, data []byte) error {
 	return nil
 }
 
+const maxPrivateFile = 1 << 20
+
 // readPrivate reads a file of the helper's after judging the handle it opened (see openPrivate).
 func readPrivate(path string) ([]byte, error) {
 	f, err := openPrivate(path)
@@ -98,7 +100,12 @@ func readPrivate(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, 1<<20))
+	// One byte more than the limit is an error: a silently cut file would be written back short.
+	data, err := io.ReadAll(io.LimitReader(f, maxPrivateFile+1))
+	if err == nil && len(data) > maxPrivateFile {
+		return nil, fmt.Errorf("%s is larger than %d bytes; refusing to use it", path, maxPrivateFile)
+	}
+	return data, err
 }
 
 // ensureDirs makes the helper's root and, for an origin, its folders, and refuses links and
@@ -174,13 +181,23 @@ func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func
 	if err := s.checkChain(dir); err != nil {
 		return nil, err
 	}
-	flags := os.O_RDWR
+	return lockPath(filepath.Join(dir, name), wait, create)
+}
+
+// lockPath takes an exclusive lock on a file, opened without following a link and required to be a
+// regular file, waiting up to wait.
+func lockPath(path string, wait time.Duration, create bool) (func(), error) {
+	flags := os.O_RDWR | openNoFollow
 	if create {
 		flags |= os.O_CREATE
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), flags, 0o600)
+	f, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	deadline := time.Now().Add(wait)
 	for {
@@ -194,6 +211,16 @@ func (s *store) lockOpt(dir, name string, wait time.Duration, create bool) (func
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// lockOrigin takes the origin folder's login lock: the one rule every writer of an origin's files
+// (login, logout, uninstall) works under.
+func (s *store) lockOrigin(dir string, wait time.Duration, create bool) (func(), error) {
+	rel, err := s.lockOpt(dir, "login.lock", wait, create)
+	if errors.Is(err, errLocked) {
+		return nil, fmt.Errorf("another af-ssh-helper is working on %s; try again in a moment", dir)
+	}
+	return rel, err
 }
 
 func (s *store) saveDevice(d device, priv ed25519.PrivateKey) error {
@@ -355,19 +382,25 @@ func (s *store) pinnedLines(alias string) (lines []string, key string, has bool,
 			continue
 		}
 		lines = append(lines, l)
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		// Every line must be one plain host name and one exact ssh-ed25519 key. OpenSSH reads the
+		// whole file for this host, so a wildcard, a host list, a hashed name, a marker such as
+		// @cert-authority or a second key would let some other key be accepted.
 		f := strings.Fields(l)
-		if len(f) == 0 || f[0] != alias {
+		if len(f) != 3 || !plainKnownHostName(f[0]) {
+			return nil, "", false, fmt.Errorf("%s has a line that is not \"<name> ssh-ed25519 <key>\" (%s); fix or remove it", s.knownHostsPath(), truncate(printable([]byte(l)), 40))
+		}
+		canon, _, perr := parseHostKey(f[1] + " " + f[2])
+		if perr != nil {
+			return nil, "", false, fmt.Errorf("the pinned key for %s is not a valid ssh-ed25519 key (%v); fix %s by hand", f[0], perr, s.knownHostsPath())
+		}
+		if f[0] != alias {
 			continue
 		}
 		if has {
 			return nil, "", false, fmt.Errorf("known_hosts has more than one line for %s; fix %s by hand", alias, s.knownHostsPath())
-		}
-		if len(f) != 3 {
-			return nil, "", false, fmt.Errorf("the pinned key for %s is damaged; fix %s by hand", alias, s.knownHostsPath())
-		}
-		canon, _, perr := parseHostKey(f[1] + " " + f[2])
-		if perr != nil {
-			return nil, "", false, fmt.Errorf("the pinned key for %s is not a valid ssh-ed25519 key (%v); fix %s by hand", alias, perr, s.knownHostsPath())
 		}
 		key, has = canon, true
 	}
@@ -446,4 +479,9 @@ func fingerprintOfLine(line string) string {
 		return "(unreadable)"
 	}
 	return fp
+}
+
+// plainKnownHostName accepts a single host name with no pattern, list, negation, hash or marker.
+func plainKnownHostName(n string) bool {
+	return n != "" && len(n) <= 120 && strings.Trim(n, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
 }

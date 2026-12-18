@@ -48,6 +48,9 @@ that writes outside the directory, and only between its marker comments at the t
 `logout` deletes the key only after the server confirmed the revocation. When it cannot (offline),
 it says the device stays valid until it is revoked in the Console and offers `logout --local`.
 
+`config` needs OpenSSH 8.5 or newer on the client: the block sets `KnownHostsCommand none`, which older
+versions reject, and a rejected option makes ssh fail for every host that reads the file.
+
 ## Updates
 
 Release builds carry a release public key and a channel address, injected at build time:

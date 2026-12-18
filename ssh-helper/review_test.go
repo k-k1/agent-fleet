@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -572,5 +573,134 @@ func TestUninstallLeavesLockFilesAlone(t *testing.T) {
 	}
 	if fileExists(a.store.knownHostsPath()) {
 		t.Fatal("known_hosts is still there")
+	}
+}
+
+// --- round 3 --------------------------------------------------------------------
+
+func TestUninstallAndLogoutWaitForALoginInProgress(t *testing.T) {
+	f := newFake(t, false)
+	a, _, _ := testApp(t, f)
+	d := loginOK(t, a, f)
+	hold, err := a.store.lockOrigin(a.store.originDir(f.origin), 0, true) // a login is in the browser
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := a.runArgs("uninstall"); rc == 0 {
+		t.Fatal("uninstall deleted files under a login in progress")
+	}
+	if rc := a.runArgs("logout", "--local", f.origin); rc == 0 {
+		t.Fatal("logout --local deleted files under a login in progress")
+	}
+	if _, err := a.store.loadKey(d); err != nil {
+		t.Fatalf("the key was deleted: %v", err)
+	}
+	hold()
+	if rc := a.runArgs("logout", "--local", f.origin); rc != 0 {
+		t.Fatalf("after the login finished: rc=%d", rc)
+	}
+}
+
+func TestALinkedLockFileIsNotFollowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("reparse points are refused by the folder check")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	os.WriteFile(target, nil, 0o600)
+	link := filepath.Join(dir, "x.lock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symlinks")
+	}
+	if _, err := lockPath(link, 0, true); err == nil {
+		t.Fatal("a symlinked lock file was opened")
+	}
+}
+
+func TestUpdateRefusesAProgramReplacedAfterThisProcessStarted(t *testing.T) {
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	a, exe := updateApp(t, r)
+	st, _ := os.Stat(exe)
+	a.startInfo = st
+	next := filepath.Join(filepath.Dir(exe), "other")
+	os.WriteFile(next, []byte("newer binary"), 0o755)
+	os.Rename(next, exe) // installed after we began running
+	if rc := a.runArgs("update"); rc == 0 || readFile(t, exe) != "newer binary" || r.hits["manifest"] != 0 {
+		t.Fatalf("rc=%d manifest hits=%d", rc, r.hits["manifest"])
+	}
+}
+
+// The lock is shared by everything that can replace the program, whatever configuration folder
+// each process was given.
+func TestUpdateLockIsSharedAcrossConfigFolders(t *testing.T) {
+	old := updateLockWait
+	updateLockWait = 200 * time.Millisecond
+	t.Cleanup(func() { updateLockWait = old })
+	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
+	a, exe := updateApp(t, r)
+	other, _, _ := testApp(t, nil) // another config folder
+	_ = other
+	hold, err := lockPath(updateLockPath(exe), 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	if rc := a.runArgs("update"); rc == 0 || readFile(t, exe) != "old binary" {
+		t.Fatalf("rc=%d: an update ran while another held the program's lock", rc)
+	}
+}
+
+func TestKnownHostsWithAnyOtherLineIsRefused(t *testing.T) {
+	k := testHostKey(t)
+	blob := strings.Fields(k)[1]
+	for name, extra := range map[string]string{
+		"wildcard":        "* " + k,
+		"host list":       "a,b " + k,
+		"hashed":          "|1|abc|def " + k,
+		"cert authority":  "@cert-authority * " + k,
+		"revoked marker":  "@revoked other " + k,
+		"negation":        "!x " + k,
+		"other key type":  "other ssh-rsa " + blob,
+		"comment on line": "other " + k + " comment",
+		"truncated key":   "other ssh-ed25519 AAAA",
+	} {
+		s := &store{root: t.TempDir()}
+		os.Chmod(s.root, 0o700)
+		content := "mine " + k + "\n" + extra + "\n"
+		if err := writeSecret(s.knownHostsPath(), []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.pinned("mine"); err == nil {
+			t.Errorf("%s: a pin was reported although another line could make OpenSSH accept a different key", name)
+		}
+		if err := s.pin("another", testHostKey(t), nil); err == nil {
+			t.Errorf("%s: a pin was written into a file with a foreign line", name)
+		}
+		if readFile(t, s.knownHostsPath()) != content {
+			t.Errorf("%s: the file was changed", name)
+		}
+	}
+	// Comments and blank lines are fine.
+	s := &store{root: t.TempDir()}
+	os.Chmod(s.root, 0o700)
+	writeSecret(s.knownHostsPath(), []byte("# note\n\nmine "+k+"\n"))
+	if got, has, err := s.pinned("mine"); err != nil || !has || got != k {
+		t.Fatal(got, has, err)
+	}
+}
+
+func TestAnOversizedKnownHostsIsNotCutAndWrittenBack(t *testing.T) {
+	s := &store{root: t.TempDir()}
+	os.Chmod(s.root, 0o700)
+	k := testHostKey(t)
+	big := strings.Repeat("# padding padding padding padding padding padding\n", 30000) + "late " + k + "\n"
+	if err := writeSecret(s.knownHostsPath(), []byte(big)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pin("new", testHostKey(t), nil); err == nil {
+		t.Fatal("pin accepted an oversized file")
+	}
+	if readFile(t, s.knownHostsPath()) != big {
+		t.Fatal("the file was truncated")
 	}
 }

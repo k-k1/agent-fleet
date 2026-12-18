@@ -65,6 +65,8 @@ type app struct {
 	updateClient *http.Client
 
 	// state of one run
+	startInfo os.FileInfo // this program's file as it was when the process began
+
 	clockOffset time.Duration // server time minus ours, once a refusal has told us
 	latest      string        // X-AF-SSH-Helper-Latest from the last answer
 }
@@ -86,8 +88,13 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
 			interactive = fi.Mode()&os.ModeCharDevice != 0
 		}
 	}
+	var startInfo os.FileInfo
+	if exe != "" {
+		startInfo, _ = os.Stat(exe)
+	}
 	a := &app{
-		stdin: stdin, stdout: stdout, stderr: stderr,
+		startInfo: startInfo,
+		stdin:     stdin, stdout: stdout, stderr: stderr,
 		store:  &store{root: dirJoin(dir, "af-ssh-helper")},
 		client: newHTTPClient(nil), now: time.Now,
 		goos: runtime.GOOS, goarch: runtime.GOARCH, version: version,

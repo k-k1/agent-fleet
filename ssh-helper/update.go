@@ -23,6 +23,10 @@ import (
 //
 //	manifest.json      {"version":"1.2.3","released":"<RFC 3339>","files":[{"os","arch","name","url","sha256","size"}]}
 //	manifest.json.sig  base64 of an ed25519 signature over releaseSignPrefix + the exact manifest bytes
+//
+// updateLockWait is how long an install waits for another update of the same program.
+var updateLockWait = time.Minute
+
 const (
 	releaseSignPrefix = "af-ssh-helper-release/v1\n"
 
@@ -178,6 +182,11 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	if err != nil {
 		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
 	}
+	// The file at the path must still be the program this process started from: if a newer one
+	// was installed after we began running, "unchanged since now" would be measured against it.
+	if a.startInfo != nil && !sameProgram(a.startInfo, before) {
+		return failf(exitFailed, "%s was replaced after this program started; run af-ssh-helper update again", a.exe)
+	}
 	manifest, err := a.fetchLimited(ctx, a.updateURL, maxManifestBytes, manifestTimeout)
 	if err != nil {
 		return failf(exitNetwork, "cannot fetch the release manifest: %v", err)
@@ -208,17 +217,13 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	}
 	// Two updates may run at once, from different channels. Whoever installs second must find the
 	// program as it was when it started, or an older release could overwrite a newer one.
-	if err := a.store.ensureDirs(""); err != nil {
-		_ = os.Remove(tmp)
-		return failf(exitFailed, "%v", err)
-	}
-	release, err := a.store.lock(a.store.root, updateLockName(a.exe), time.Minute)
+	release, err := lockPath(updateLockPath(a.exe), updateLockWait, true)
 	if err != nil {
 		_ = os.Remove(tmp)
 		return failf(exitFailed, "another update is running: %v", err)
 	}
 	defer release()
-	if now, err := os.Stat(a.exe); err != nil || !os.SameFile(before, now) || !before.ModTime().Equal(now.ModTime()) || before.Size() != now.Size() {
+	if now, err := os.Stat(a.exe); err != nil || !sameProgram(before, now) {
 		_ = os.Remove(tmp)
 		return failf(exitFailed, "%s changed while the update was downloading (another update?); run update again", a.exe)
 	}
@@ -288,4 +293,9 @@ func (a *app) download(ctx context.Context, f releaseFile, dir, like string) (st
 	}
 	ok = true
 	return name, nil
+}
+
+// sameProgram is true when two stats describe the same installed file, unchanged.
+func sameProgram(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
 }

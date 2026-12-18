@@ -81,7 +81,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		d = device{Origin: origin}
 	}
 	if local {
-		if err := a.store.removeDevice(origin); err != nil {
+		if err := a.removeDeviceLocked(origin); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.stdout, "Deleted the device key for %s from this machine. The server was not asked: the device stays valid until it is revoked in the Console.\n", origin)
@@ -91,7 +91,7 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, origin)
 		return failf(exitCodeOf(err), "logout not confirmed")
 	}
-	if err := a.store.removeDevice(origin); err != nil {
+	if err := a.removeDeviceLocked(origin); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.stdout, "Signed out: the server revoked this device and its key was deleted. The pinned host key was kept.\n")
@@ -136,7 +136,7 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		return err
 	}
 	for _, d := range dirs {
-		if err := a.store.removeOwned(d); err != nil {
+		if err := a.removeOwnedLocked(d); err != nil {
 			return err
 		}
 	}
@@ -175,8 +175,28 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 		if err := os.Remove(a.exe); err != nil {
 			fmt.Fprintf(a.stdout, "Could not delete %s: %v\n", a.exe, err)
 		} else {
+			_ = os.Remove(updateLockPath(a.exe)) // nothing is left to update, so nothing to exclude
 			fmt.Fprintf(a.stdout, "Deleted %s.\n", a.exe)
 		}
 	}
 	return nil
+}
+
+// removeDeviceLocked deletes an origin's files under the origin's login lock, so a login that is
+// waiting for the browser cannot store a key after the files were deleted, and a deletion cannot
+// take the temporary file a login is writing.
+func (a *app) removeDeviceLocked(origin string) error {
+	return a.removeOwnedLocked(a.store.originDir(origin))
+}
+
+func (a *app) removeOwnedLocked(dir string) error {
+	release, err := a.store.lockOrigin(dir, 2*time.Second, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return a.store.removeOwned(dir) // no lock file: no login ever started here
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	return a.store.removeOwned(dir)
 }

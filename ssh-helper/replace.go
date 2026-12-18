@@ -1,13 +1,10 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"runtime"
 )
 
@@ -50,12 +47,7 @@ func removeStaleBinary() {
 	}
 	// Under the same lock as the install, so an update in progress keeps its .old; and without
 	// creating anything: a program that never updated has no .old and no lock to take.
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return
-	}
-	s := &store{root: filepath.Join(dir, "af-ssh-helper")}
-	release, err := s.lockOpt(s.root, updateLockName(exe), 0, false)
+	release, err := lockPath(updateLockPath(exe), 0, false)
 	if err != nil {
 		return
 	}
@@ -63,8 +55,7 @@ func removeStaleBinary() {
 	_ = os.Remove(exe + ".old")
 }
 
-// updateLockName is the lock one installed program is updated and cleaned up under.
-func updateLockName(exe string) string {
-	sum := sha256.Sum256([]byte(exe))
-	return "update-" + hex.EncodeToString(sum[:6]) + ".lock"
-}
+// updateLockPath is the lock one installed program is updated and cleaned up under. It lives next
+// to the program, so every process that can replace it shares it, whatever its own configuration
+// folder is.
+func updateLockPath(exe string) string { return exe + ".update.lock" }
