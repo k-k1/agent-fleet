@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 753
+# count: 782
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -665,6 +665,35 @@ sessionWire.wakers.watches number
 sessionWire.wakersUnknown bool,omitempty
 sessionWire.workingCopyId string,omitempty
 sessionWire.worktree bool,omitempty
+sshDeviceWire.abs_expires_at number
+sshDeviceWire.created_at number
+sshDeviceWire.fingerprint string
+sshDeviceWire.helper_version string
+sshDeviceWire.id string
+sshDeviceWire.idle_expires_at number
+sshDeviceWire.last_addr string
+sshDeviceWire.last_used_at number
+sshDeviceWire.name string
+sshDeviceWire.os string
+sshDeviceWire.revoked bool
+sshDevicesWire.devices[].abs_expires_at number
+sshDevicesWire.devices[].created_at number
+sshDevicesWire.devices[].fingerprint string
+sshDevicesWire.devices[].helper_version string
+sshDevicesWire.devices[].id string
+sshDevicesWire.devices[].idle_expires_at number
+sshDevicesWire.devices[].last_addr string
+sshDevicesWire.devices[].last_used_at number
+sshDevicesWire.devices[].name string
+sshDevicesWire.devices[].os string
+sshDevicesWire.devices[].revoked bool
+sshErrorWire.error string
+sshHelperTooOldWire.error string
+sshHelperTooOldWire.latest string,omitempty
+sshHelperTooOldWire.min string
+sshHostKeyWire.host_key string,omitempty
+sshHostKeyWire.state string
+sshLogoutWire.revoked bool
 usageHourlyResponse.from string
 usageHourlyResponse.interval_secs number
 usageHourlyResponse.members[].email string

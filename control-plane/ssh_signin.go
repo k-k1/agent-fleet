@@ -75,10 +75,13 @@ const (
 )
 
 // sshSigninSwitches is the process environment the sign-in reads at construction.
-type sshSigninSwitches struct{ on bool } // AF_SSH == "1"
+type sshSigninSwitches struct {
+	on     bool            // AF_SSH == "1"
+	helper sshHelperPolicy // AF_SSH_HELPER_MIN, AF_SSH_HELPER_LATEST
+}
 
 func sshSigninSwitchesFromEnv() sshSigninSwitches {
-	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1"}
+	return sshSigninSwitches{on: envx.Or("AF_SSH", "") == "1", helper: sshHelperPolicyFromEnv()}
 }
 
 type sshSigninAPI struct {
@@ -93,6 +96,7 @@ type sshSigninAPI struct {
 	allows    *rateLimiter
 	exch      *rateLimiter
 	lastPrune atomic.Int64
+	helper    sshHelperPolicy
 }
 
 // sshOrigin normalises the public base URL to the https origin a browser sends: an ASCII host
@@ -137,7 +141,7 @@ func newSSHSigninAPI(cfg config) *sshSigninAPI {
 
 func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 	m := cfg.mgr
-	a := &sshSigninAPI{mgr: m, now: time.Now, brand: cfg.brand,
+	a := &sshSigninAPI{mgr: m, now: time.Now, brand: cfg.brand, helper: sw.helper,
 		pages:  newRateLimiter(sshPagesPerHour, time.Hour, 10000),
 		allows: newRateLimiter(sshAllowsPerHour, time.Hour, 10000),
 		exch:   newRateLimiter(sshExchangesPerHour, time.Hour, 10000)}
@@ -145,14 +149,19 @@ func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 	a.origin = origin
 	a.served = sw.on && httpsOK
 	m.sshSigninServed.Store(a.served)
+	m.sshHelper.Store(&a.helper)
 	return a
 }
 
 func registerSSHSigninRoutes(mux *http.ServeMux, cfg config) *sshSigninAPI {
 	a := newSSHSigninAPI(cfg)
 	a.mount(mux)
-	// The relay shares the switch and the origin, and answers 404 on the same terms.
-	newSSHRelayAPI(a.mgr, a.origin, a.served, a.now).mount(mux)
+	// The relay shares the switch, the origin and the version policy, and answers 404 on the same
+	// terms.
+	rel := newSSHRelayAPI(a.mgr, a.origin, a.served, a.now)
+	rel.helper = a.helper
+	rel.mount(mux)
+	registerSSHDeviceRoutes(mux, cfg, a.now)
 	return a
 }
 
@@ -257,6 +266,9 @@ type sshRequest struct {
 	state               string
 	port                int
 	name, os, helperVer string
+	// versionParam is the helper's `version` value as it arrived (capped), kept apart from the label
+	// above: a link to the next page of the chooser carries it back, and the policy judges it again.
+	versionParam string
 	// tenant is the membership the member chose on the chooser page, or "".
 	tenant string
 	// skip is how many tenants the chooser has already shown.
@@ -294,7 +306,11 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 		}
 		skip = n
 	}
-	req := sshRequest{key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
+	versionParam := q.Get("version")
+	if len(versionParam) > sshHelperMaxHeader {
+		versionParam = versionParam[:sshHelperMaxHeader]
+	}
+	req := sshRequest{versionParam: versionParam, key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
 		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version")),
 		tenant: q.Get("tenant"), skip: skip}
 	if req.name == "" {
@@ -419,6 +435,13 @@ func (a *sshSigninAPI) errPage(w http.ResponseWriter, r *http.Request, status in
 
 func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// The page is opened by a browser, which cannot send the helper's header: the helper's own
+	// version rides in the query instead (see helperValue), and the policy is judged first.
+	a.helper.announce(w)
+	if a.helper.tooOld(helperValue(r)) {
+		sshHelperOldPage(w, r)
+		return
+	}
 	req, ok := parseSSHRequest(r.URL.Query())
 	if !ok {
 		a.errPage(w, r, http.StatusBadRequest, "request")
@@ -537,7 +560,7 @@ func (a *sshSigninAPI) chooser(w http.ResponseWriter, r *http.Request, lang, acc
 	link := func(tenant string, skip int) string {
 		q := url.Values{"pubkey": {req.key}, "state": {req.state},
 			"callback": {"http://127.0.0.1:" + strconv.Itoa(req.port) + "/callback"},
-			"name":     {req.name}, "os": {req.os}, "version": {req.helperVer}}
+			"name":     {req.name}, "os": {req.os}, "version": {req.versionParam}}
 		if tenant != "" {
 			q.Set("tenant", tenant)
 		}
@@ -694,6 +717,11 @@ func (a *sshSigninAPI) exchangeErr(w http.ResponseWriter, status int, code strin
 // party who read the code from a browser history can therefore neither spend it nor, with a code
 // already spent, revoke the device made from it.
 func (a *sshSigninAPI) exchange(w http.ResponseWriter, r *http.Request) {
+	a.helper.announce(w)
+	if a.helper.tooOld(r.Header.Get(sshHelperHeader)) {
+		a.helper.writeTooOld(w)
+		return
+	}
 	if !a.exch.allow(registerSource(r), a.now()) {
 		a.exchangeErr(w, http.StatusTooManyRequests, "rate_limited")
 		return
@@ -789,6 +817,7 @@ type sshErrText struct{ Title, What, Next string }
 var sshErrTexts = map[string]map[string]sshErrText{
 	"ja": {
 		"request":     {"リクエストを確認できません", "端末から届いた内容が正しくありません。", "もう一度 af-ssh-helper login を実行してください。"},
+		"helper_old":  {"af-ssh-helper が古すぎます", "このバージョンの af-ssh-helper は、このサーバーではもう使えません。", "af-ssh-helper update を実行してから、もう一度 af-ssh-helper login を実行してください。"},
 		"refused":     {"許可できません", "このテナントでは SSH が許可されていないか、いまの接続元ではご利用になれません。", "管理者に確認してください。"},
 		"expired":     {"この画面は使えません", "期限が切れたか、すでに使われています。", "もう一度 af-ssh-helper login を実行してください。"},
 		"busy":        {"しばらくお待ちください", "短時間に何度も開かれました。", "少し待ってからもう一度お試しください。"},
@@ -797,6 +826,7 @@ var sshErrTexts = map[string]map[string]sshErrText{
 	},
 	"en": {
 		"request":     {"Request not recognised", "What the device sent is not valid.", "Run af-ssh-helper login again."},
+		"helper_old":  {"af-ssh-helper is too old", "This version of af-ssh-helper can no longer be used with this server.", "Run af-ssh-helper update, then run af-ssh-helper login again."},
 		"refused":     {"Cannot allow this", "SSH is not enabled for your tenant, or not from where you are connecting.", "Ask your administrator."},
 		"expired":     {"This page cannot be used", "It has expired or was already used.", "Run af-ssh-helper login again."},
 		"busy":        {"Please wait", "This page was opened too many times in a short while.", "Wait a moment and try again."},
@@ -879,17 +909,72 @@ a.opt:hover{border-color:var(--accent)}
 </main>
 </body></html>`))
 
-// sshSigninGate answers 404 for the sign-in pages while it is not served, ahead of the browser
-// write gate, whatever the auth mode: otherwise a cross-origin write would meet that gate's 403
-// first and so show that the route exists.
+// sshSigninGate answers 404 for the sign-in pages and the member's device routes while SSH is not
+// served, ahead of the browser write gate, whatever the auth mode: otherwise a cross-origin write
+// would meet that gate's 403 first and so show that the route exists.
 func (m *manager) sshSigninGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p := path.Clean(r.URL.Path); (p == sshLoginPath || p == sshLoginAllow) && !m.sshSigninServed.Load() {
+		if sshRoutesOff(r.URL.Path) && !m.sshSigninServed.Load() {
 			http.NotFound(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// helperValue is the helper's X-AF-SSH-Helper value for a request a browser makes on its behalf:
+// the header when there is one, else the helper's `version` query value. A bare semantic version
+// there is read as the header form, since the helper's operating system and architecture are
+// not what the policy looks at. No version at all reads as an old helper where a minimum is set.
+func helperValue(r *http.Request) string {
+	if h := r.Header.Get(sshHelperHeader); h != "" {
+		return h
+	}
+	v := r.URL.Query().Get("version")
+	if len(v) > sshHelperMaxHeader {
+		return "" // too long to be a version; not parsed
+	}
+	if _, ok := parseSSHSemver(v); ok {
+		return "af-ssh-helper/" + v + " (page/page)"
+	}
+	return v
+}
+
+// sshHelperOldPage is the 426 for the sign-in page. It reads nothing from the database (no branding
+// lookup, no session): a helper that is too old is refused ahead of the login and must not cost a
+// query or hide behind an outage.
+func sshHelperOldPage(w http.ResponseWriter, r *http.Request) {
+	lang := auth.PreferredUILang(r)
+	data := struct {
+		sshShell
+		T sshErrText
+	}{sshShell{Lang: lang, Accent: brandBaseHex, BrandLabel: "Agent Fleet", Icon: "/brand/icon-192.png"}, sshErrTexts[lang]["helper_old"]}
+	var buf bytes.Buffer
+	if err := sshErrTmpl.Execute(&buf, data); err != nil {
+		http.Error(w, "af-ssh-helper is too old", http.StatusUpgradeRequired)
+		return
+	}
+	setDevIdPPageHeaders(w)
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices, which
+// answer 404 while the deployment does not serve SSH. Judged on the cleaned path, as the route
+// table would read it.
+func sshRoutesOff(p string) bool {
+	p = path.Clean(p)
+	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || strings.HasPrefix(p, sshDevicesPath+"/")
+}
+
+// sshLoginTooOld reports whether a GET of the sign-in page comes from a helper the policy refuses.
+// The auth gate asks it ahead of the session, so an old helper's link is refused before any login.
+func (m *manager) sshLoginTooOld(r *http.Request) bool {
+	if r.Method != http.MethodGet || path.Clean(r.URL.Path) != sshLoginPath || !m.sshSigninServed.Load() {
+		return false
+	}
+	p := m.sshHelper.Load()
+	return p != nil && p.tooOld(helperValue(r))
 }
 
 // nextIsSSHLogin reports whether a login "next" value leads to the SSH sign-in, judged on the

@@ -21,6 +21,9 @@ type SSHWorkspace struct {
 	StartedAt                           int64
 	HostKey, PendingHostKey             string
 	HostKeyChangedAt                    int64
+	// HostKeyVerified: the host key has been checked against the Agent of this incarnation (a start
+	// clears it, recording the Agent's key sets it).
+	HostKeyVerified bool
 }
 
 // SSHHostKeyState is what RecordSSHHostKey found.
@@ -49,6 +52,10 @@ type SSHWorkspaceStore interface {
 	// takes back its own incarnation, never a later start's.
 	CloseSSHIncarnationIf(ctx context.Context, workspaceID, incarnation string) error
 	GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorkspace, bool, error)
+	// ListSSHWorkspacesUnverified lists the Workspaces whose open incarnation has not had its host
+	// key checked against the Agent yet. It is served by a partial index, so it costs nothing while
+	// nothing is owed.
+	ListSSHWorkspacesUnverified(ctx context.Context) ([]SSHWorkspace, error)
 	// RecordSSHHostKey records the key the Workspace presented while it was running the given
 	// incarnation. The first one is trusted; the same again changes nothing; a different one is
 	// held as pending, never adopted. A report for an incarnation that is no longer the current one
@@ -59,12 +66,14 @@ type SSHWorkspaceStore interface {
 	ApproveSSHHostKey(ctx context.Context, workspaceID, pendingKey string, now int64) (bool, error)
 }
 
-const sshWorkspaceCols = `workspace_id, membership_id, tenant_id, incarnation, started_at, host_key, pending_host_key, host_key_changed_at`
+const sshWorkspaceCols = `workspace_id, membership_id, tenant_id, incarnation, started_at, host_key, pending_host_key, host_key_changed_at, host_key_verified`
 
 func scanSSHWorkspace(r interface{ Scan(...any) error }) (SSHWorkspace, error) {
 	var w SSHWorkspace
+	var verified int
 	err := r.Scan(&w.WorkspaceID, &w.MembershipID, &w.TenantID, &w.Incarnation, &w.StartedAt,
-		&w.HostKey, &w.PendingHostKey, &w.HostKeyChangedAt)
+		&w.HostKey, &w.PendingHostKey, &w.HostKeyChangedAt, &verified)
+	w.HostKeyVerified = verified != 0
 	return w, err
 }
 
@@ -88,7 +97,7 @@ func (s *SQL) BeginSSHIncarnation(ctx context.Context, workspaceID, membershipID
 	if _, err = tx.ExecContext(ctx,
 		`INSERT INTO ssh_workspace(workspace_id, membership_id, tenant_id, incarnation, started_at) VALUES(?, ?, ?, ?, ?)
 		 ON CONFLICT(workspace_id) DO UPDATE SET incarnation=excluded.incarnation, started_at=excluded.started_at,
-		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id, lease_until=0`,
+		   membership_id=excluded.membership_id, tenant_id=excluded.tenant_id, lease_until=0, host_key_verified=0`,
 		workspaceID, membershipID, tenantID, incarnation, now); err != nil {
 		return err
 	}
@@ -115,6 +124,27 @@ func (s *SQL) GetSSHWorkspace(ctx context.Context, workspaceID string) (SSHWorks
 		return SSHWorkspace{}, false, nil
 	}
 	return w, err == nil, err
+}
+
+// sshUnverifiedSQL is the rows still owed a host-key check; its WHERE is the partial index's, word
+// for word, so the index serves it.
+const sshUnverifiedSQL = `SELECT ` + sshWorkspaceCols + ` FROM ssh_workspace WHERE incarnation<>'' AND host_key_verified=0 ORDER BY workspace_id LIMIT 100`
+
+func (s *SQL) ListSSHWorkspacesUnverified(ctx context.Context) ([]SSHWorkspace, error) {
+	rows, err := s.db.QueryContext(ctx, ``+sshUnverifiedSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SSHWorkspace
+	for rows.Next() {
+		w, err := scanSSHWorkspace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, key string, now int64) (SSHHostKeyState, error) {
@@ -154,6 +184,9 @@ func (s *SQL) RecordSSHHostKey(ctx context.Context, workspaceID, incarnation, ke
 		}
 	}
 	if err != nil {
+		return SSHHostKeyHeld, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET host_key_verified=1 WHERE workspace_id=?`, workspaceID); err != nil {
 		return SSHHostKeyHeld, err
 	}
 	return state, tx.Commit()

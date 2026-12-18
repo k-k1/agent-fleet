@@ -105,6 +105,14 @@ func wireGoldenTypes() []struct {
 		// Settings row the Console draws and the bridge body the Agent pulls.
 		{"gcpProfileDTO", reflect.TypeOf(gcpProfileDTO{})},
 		{"gcpProfilesResponse", reflect.TypeOf(gcpProfilesResponse{})},
+		// Workspace SSH (ADR 0152): the helper reads these, and the Console's device list is drawn
+		// from sshDeviceWire. A renamed tag breaks a client built apart from this tree.
+		{"sshDeviceWire", reflect.TypeOf(sshDeviceWire{})},
+		{"sshDevicesWire", reflect.TypeOf(sshDevicesWire{})},
+		{"sshLogoutWire", reflect.TypeOf(sshLogoutWire{})},
+		{"sshHostKeyWire", reflect.TypeOf(sshHostKeyWire{})},
+		{"sshHelperTooOldWire", reflect.TypeOf(sshHelperTooOldWire{})},
+		{"sshErrorWire", reflect.TypeOf(sshErrorWire{})},
 	}
 }
 

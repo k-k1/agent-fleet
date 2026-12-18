@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -810,8 +811,19 @@ func (c config) authGate(next http.Handler) http.Handler {
 		// And for the SSH sign-in pages.
 		// A 404 here, not a pass to the route: a cross-origin write would meet the browser write
 		// gate's 403 first, which would tell that the route exists.
-		if (r.URL.Path == sshLoginPath || r.URL.Path == sshLoginAllow) && !c.mgr.sshSigninServed.Load() {
+		if sshRoutesOff(r.URL.Path) && !c.mgr.sshSigninServed.Load() {
 			http.NotFound(w, r)
+			return
+		}
+		// The newest helper version rides every answer of a served sign-in page, the login redirect
+		// included; a helper the policy refuses is told so before it is sent to a login it cannot use.
+		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshLoginPath && c.mgr.sshSigninServed.Load() {
+			if p := c.mgr.sshHelper.Load(); p != nil {
+				p.announce(w)
+			}
+		}
+		if c.mgr.sshLoginTooOld(r) {
+			sshHelperOldPage(w, r)
 			return
 		}
 		claims, ok := c.session(r)

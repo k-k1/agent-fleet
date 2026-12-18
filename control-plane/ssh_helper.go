@@ -1,0 +1,503 @@
+package main
+
+// The Control Plane's side of the Workspace SSH helper beyond sign-in and the stream (ADR 0152,
+// "Helper routes" and "Helper updates"): the helper's own logout and host-key lookup, the Console's
+// list and revocation of a member's devices, and the version policy every helper route applies.
+// The signed-request routes share one prologue with the stream (signed), so a refusal looks the
+// same on all of them.
+
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+const (
+	sshLogoutPath  = "/ssh/logout"
+	sshHostKeyPath = "/ssh/hostkey"
+
+	// sshLogoutPrefix and sshTrustPrefix separate these signatures from the stream's and the
+	// sign-in's: a request signed for one route is of no use on another.
+	sshLogoutPrefix = "af-ssh-logout/v1\n"
+	sshTrustPrefix  = "af-ssh-trust/v1\n"
+
+	sshHelperHeader       = "X-AF-SSH-Helper"
+	sshHelperLatestHeader = "X-AF-SSH-Helper-Latest"
+	sshHelperMaxHeader    = 128
+
+	// The helper's own routes are rare (a logout, a pin), so their budgets are small and apart from
+	// the stream's: a burst of logouts must not eat the connection budget of a source behind one NAT.
+	sshHelperPerSourceHour = 60
+	sshHelperPerDeviceHour = 30
+
+	sshDevicesPath = "/api/ssh/devices"
+)
+
+func sshLogoutMessage(origin, device, nonce string, expires int64) []byte {
+	return sshSignedMessage(sshLogoutPrefix, origin, "POST "+sshLogoutPath, device, nonce, expires)
+}
+
+func sshTrustMessage(origin, device, nonce string, expires int64) []byte {
+	return sshSignedMessage(sshTrustPrefix, origin, "GET "+sshHostKeyPath, device, nonce, expires)
+}
+
+// sshSignedMessage is what a device signs for a route: the purpose, this deployment, the method
+// and path, the device, the nonce and the expiry, one per line.
+func sshSignedMessage(prefix, origin, route, device, nonce string, expires int64) []byte {
+	return []byte(prefix + origin + "\n" + route + "\n" + device + "\n" + nonce + "\n" + strconv.FormatInt(expires, 10))
+}
+
+// --- version policy -----------------------------------------------------------------
+
+// sshSemverRE is semver.org's own expression: a version is strict or it is not one.
+var sshSemverRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
+	`(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?` +
+	`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+// sshHelperHeaderRE is "af-ssh-helper/<semver> (<os>/<arch>)".
+var sshHelperHeaderRE = regexp.MustCompile(`^af-ssh-helper/([^ ]+) \(([a-z0-9_]+)/([a-z0-9_]+)\)$`)
+
+type sshSemver struct {
+	core [3]uint64
+	pre  []string
+}
+
+func parseSSHSemver(s string) (sshSemver, bool) {
+	m := sshSemverRE.FindStringSubmatch(s)
+	if m == nil {
+		return sshSemver{}, false
+	}
+	var v sshSemver
+	for i := range v.core {
+		n, err := strconv.ParseUint(m[i+1], 10, 64)
+		if err != nil {
+			return sshSemver{}, false
+		}
+		v.core[i] = n
+	}
+	if m[4] != "" {
+		v.pre = strings.Split(m[4], ".")
+	}
+	return v, true
+}
+
+func sshNumeric(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// less is semver precedence: the core numerically, a release above its own pre-releases, and
+// pre-release identifiers one by one (numbers below words, a shorter list below a longer one).
+func (a sshSemver) less(b sshSemver) bool {
+	for i := range a.core {
+		if a.core[i] != b.core[i] {
+			return a.core[i] < b.core[i]
+		}
+	}
+	switch {
+	case len(a.pre) == 0 || len(b.pre) == 0:
+		return len(a.pre) != 0 && len(b.pre) == 0
+	}
+	for i := 0; i < len(a.pre) && i < len(b.pre); i++ {
+		x, y := a.pre[i], b.pre[i]
+		if x == y {
+			continue
+		}
+		xn, yn := sshNumeric(x), sshNumeric(y)
+		switch {
+		case xn && yn:
+			// No leading zeros, so a longer number is the larger one.
+			if len(x) != len(y) {
+				return len(x) < len(y)
+			}
+			return x < y
+		case xn != yn:
+			return xn
+		default:
+			return x < y
+		}
+	}
+	return len(a.pre) < len(b.pre)
+}
+
+// parseSSHHelperVersion reads the semver out of an X-AF-SSH-Helper value. ok is false for
+// anything that is not exactly the documented form.
+func parseSSHHelperVersion(h string) (sshSemver, bool) {
+	if h == "" || len(h) > sshHelperMaxHeader {
+		return sshSemver{}, false
+	}
+	m := sshHelperHeaderRE.FindStringSubmatch(h)
+	if m == nil {
+		return sshSemver{}, false
+	}
+	return parseSSHSemver(m[1])
+}
+
+// sshHelperPolicy is the deployment's AF_SSH_HELPER_MIN and AF_SSH_HELPER_LATEST. The zero value
+// is no policy: nothing is refused and nothing is announced.
+type sshHelperPolicy struct {
+	min, latest       string
+	minSV             sshSemver
+	hasMin, hasLatest bool
+}
+
+// newSSHHelperPolicy keeps a setting only when it is a strict semantic version. A value that is
+// not one is logged and ignored, never guessed at.
+func newSSHHelperPolicy(min, latest string) sshHelperPolicy {
+	var p sshHelperPolicy
+	if min = strings.TrimSpace(min); min != "" {
+		if v, ok := parseSSHSemver(min); ok {
+			p.min, p.minSV, p.hasMin = min, v, true
+		} else {
+			log.Printf("WARNING: AF_SSH_HELPER_MIN %q is not a semantic version: no minimum is enforced", min)
+		}
+	}
+	if latest = strings.TrimSpace(latest); latest != "" {
+		if _, ok := parseSSHSemver(latest); ok {
+			p.latest, p.hasLatest = latest, true
+		} else {
+			log.Printf("WARNING: AF_SSH_HELPER_LATEST %q is not a semantic version: it is not announced", latest)
+		}
+	}
+	return p
+}
+
+func sshHelperPolicyFromEnv() sshHelperPolicy {
+	return newSSHHelperPolicy(envx.Or("AF_SSH_HELPER_MIN", ""), envx.Or("AF_SSH_HELPER_LATEST", ""))
+}
+
+// announce puts the latest version on an answer, whoever asked and whatever the answer is: it is
+// the same on every answer of a route, so it tells nothing about the request.
+func (p sshHelperPolicy) announce(w http.ResponseWriter) {
+	if p.hasLatest {
+		w.Header().Set(sshHelperLatestHeader, p.latest)
+	}
+}
+
+// tooOld reports whether a helper that sent this X-AF-SSH-Helper value is refused. A missing or
+// unparsable value is an old helper only where a minimum is set.
+func (p sshHelperPolicy) tooOld(header string) bool {
+	if !p.hasMin {
+		return false
+	}
+	v, ok := parseSSHHelperVersion(header)
+	return !ok || v.less(p.minSV)
+}
+
+// sshHelperTooOldWire is the body of a 426.
+type sshHelperTooOldWire struct {
+	Error  string `json:"error"`
+	Min    string `json:"min"`
+	Latest string `json:"latest,omitempty"`
+}
+
+func (p sshHelperPolicy) writeTooOld(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_ = json.NewEncoder(w).Encode(sshHelperTooOldWire{Error: "helper_too_old", Min: p.min, Latest: p.latest})
+}
+
+// sshVerify is the signature check of the signed routes; a test swaps it to see which requests
+// reach it.
+var sshVerify = ed25519.Verify
+
+// sshDummyKeyLine is a valid ed25519 key in the OpenSSH text form. Its seed is fixed and public, so
+// anyone can sign with it; that is harmless because a request passes only when the device lookup
+// found a real device as well (found is required beside the signature).
+var sshDummyKeyLine = func() string {
+	pub := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	var blob []byte
+	for _, part := range [][]byte{[]byte("ssh-ed25519"), pub} {
+		blob = binary.BigEndian.AppendUint32(blob, uint32(len(part)))
+		blob = append(blob, part...)
+	}
+	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
+}()
+
+// --- the signed-request prologue -----------------------------------------------------
+
+// sshSignedRequest is the four headers a device signs a request with.
+type sshSignedRequest struct {
+	device, nonce string
+	expires       int64
+	sig           []byte
+}
+
+func readSSHSigned(r *http.Request) (sshSignedRequest, bool) {
+	q := sshSignedRequest{device: r.Header.Get("X-AF-SSH-Device"), nonce: r.Header.Get("X-AF-SSH-Nonce")}
+	expires, expErr := strconv.ParseInt(r.Header.Get("X-AF-SSH-Expires"), 10, 64)
+	sig, sigErr := base64.StdEncoding.DecodeString(r.Header.Get("X-AF-SSH-Signature"))
+	if q.device == "" || len(q.device) > 64 || !sshNonceRE.MatchString(q.nonce) || expErr != nil || sigErr != nil || len(sig) != ed25519.SignatureSize {
+		return sshSignedRequest{}, false
+	}
+	q.expires, q.sig = expires, sig
+	return q, true
+}
+
+// sshSignedSpec is what differs between the signed routes: the purpose and route a signature
+// covers, and the budgets that come before and after it.
+type sshSignedSpec struct {
+	prefix, route    string
+	sources, devices *rateLimiter
+}
+
+// signed is everything a signed route does before it may touch the database for anything but
+// reading the device: it answers the server's time, applies the version policy (426 ahead of any
+// other work), spends the source's budget, reads the headers, judges the expiry window, finds the
+// device, verifies the signature and spends the device's budget. Nothing is written, and an
+// unknown device, a wrong signature and a malformed request answer alike, headers included.
+// seen is the one reading of the clock the caller took; ok is false once the answer is given.
+func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSignedSpec, seen time.Time) (store.SSHDevice, sshSignedRequest, bool) {
+	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(seen.Unix(), 10))
+	a.helper.announce(w)
+	if a.helper.tooOld(r.Header.Get(sshHelperHeader)) {
+		a.helper.writeTooOld(w)
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	if !spec.sources.allow(registerSource(r), seen) {
+		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	req, ok := readSSHSigned(r)
+	if !ok {
+		a.refuse(w, http.StatusUnauthorized, "invalid_request")
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	// A request is accepted when its expiry lies after now and at most TTL+skew ahead of it; the
+	// store judges the lower bound again once it holds its locks.
+	if req.expires <= seen.Unix() || req.expires > seen.Add(sshRequestTTL+sshRequestSkew).Unix() {
+		a.refuse(w, http.StatusUnauthorized, "invalid_request") // the server's time rides in X-AF-Server-Time
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	dev, found, err := a.mgr.store.GetSSHDevice(r.Context(), req.device)
+	if err != nil {
+		log.Printf("ssh %s: read device: %v", spec.route, err)
+		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	// An unknown device goes through the same key parse and signature check as a known one, against
+	// a fixed, publicly known key, so the time it takes does not tell whether the device exists. Only
+	// a device that exists and verifies passes.
+	keyLine := sshDummyKeyLine
+	if found {
+		keyLine = dev.PublicKey
+	}
+	pub, _, _, parsed := parseSSHEd25519(keyLine)
+	verified := parsed && sshVerify(pub, sshSignedMessage(spec.prefix, a.origin, spec.route, req.device, req.nonce, req.expires), req.sig)
+	if !(found && verified) {
+		a.refuse(w, http.StatusUnauthorized, "invalid_request")
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	if !spec.devices.allow(req.device, seen) {
+		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
+		return store.SSHDevice{}, sshSignedRequest{}, false
+	}
+	return dev, req, true
+}
+
+func (a *sshRelayAPI) reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// --- POST /ssh/logout -----------------------------------------------------------------
+
+type sshLogoutWire struct {
+	Revoked bool `json:"revoked"`
+}
+
+// logout is the device revoking itself. A device that is live or already revoked answers 200, so
+// repeating a logout with a fresh nonce is safe; an unknown device, a wrong signature and a replay
+// answer alike. This replica's streams of the device end only after the revocation has committed.
+func (a *sshRelayAPI) logout(w http.ResponseWriter, r *http.Request) {
+	seen := a.now()
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshLogoutPrefix, "POST " + sshLogoutPath, a.helperSources, a.helperDevices}, seen)
+	if !ok {
+		return
+	}
+	_, err := a.mgr.store.LogoutSSHDevice(r.Context(), dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() })
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrSSHReplay), errors.Is(err, store.ErrSSHDeviceGone), errors.Is(err, store.ErrSSHRequestExpired):
+		a.refuse(w, http.StatusUnauthorized, "invalid_request")
+		return
+	default:
+		log.Printf("ssh logout: %v", err)
+		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	// The change is committed. Another replica that handled a revocation first closed its own; this
+	// one closes what it holds whichever of the two revoked the device.
+	a.mgr.sshStreams.closeDevice(dev.ID)
+	a.reply(w, http.StatusOK, sshLogoutWire{Revoked: true})
+}
+
+// --- GET /ssh/hostkey -----------------------------------------------------------------
+
+// sshHostKeyWire is the answer of the host-key lookup: state is "trusted" with the recorded key,
+// or "held" with none.
+type sshHostKeyWire struct {
+	State   string `json:"state"`
+	HostKey string `json:"host_key,omitempty"`
+}
+
+// hostKey is what `af-ssh-helper trust` calls. It reads the key the Control Plane has recorded for
+// the member's Workspace and creates, starts and writes nothing about it. A held key is never
+// returned.
+func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
+	seen := a.now()
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshTrustPrefix, "GET " + sshHostKeyPath, a.helperSources, a.helperDevices}, seen)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	got, err := a.mgr.store.ReadSSHHostKey(ctx, dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() }, ruleCheck("", clientIPFrom(ctx)))
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrSSHReplay), errors.Is(err, store.ErrSSHDeviceGone), errors.Is(err, store.ErrSSHRequestExpired):
+		a.refuse(w, http.StatusUnauthorized, "invalid_request")
+		return
+	case errors.Is(err, store.ErrSSHDisabled), errors.Is(err, store.ErrMembershipInactive), errors.Is(err, store.ErrSSHRuleRefused):
+		a.audit(ctx, dev.TenantID, dev.IdentityID, "ssh.hostkey.deny", dev.ID, "refused: "+err.Error())
+		a.refuse(w, http.StatusForbidden, "forbidden")
+		return
+	case errors.Is(err, store.ErrSSHNeverStarted):
+		a.refuse(w, http.StatusConflict, "workspace_never_started")
+		return
+	case errors.Is(err, store.ErrSSHKeyUnverified):
+		// A start is under way and its key is not checked yet; the answer would be the previous
+		// start's key. Nothing was spent, so the same request, signed again, works shortly.
+		w.Header().Set("Retry-After", "5")
+		a.refuse(w, http.StatusServiceUnavailable, "host_key_unverified")
+		return
+	default:
+		log.Printf("ssh hostkey: %v", err)
+		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if got.Held {
+		a.reply(w, http.StatusOK, sshHostKeyWire{State: "held"})
+		return
+	}
+	a.reply(w, http.StatusOK, sshHostKeyWire{State: "trusted", HostKey: got.Key})
+}
+
+// --- the Console's devices ------------------------------------------------------------
+
+// sshDeviceWire is one device in the member's list. It carries no key material and no code.
+type sshDeviceWire struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	OS            string `json:"os"`
+	HelperVersion string `json:"helper_version"`
+	Fingerprint   string `json:"fingerprint"`
+	CreatedAt     int64  `json:"created_at"`
+	LastUsedAt    int64  `json:"last_used_at"`
+	LastAddr      string `json:"last_addr"`
+	IdleExpiresAt int64  `json:"idle_expires_at"`
+	AbsExpiresAt  int64  `json:"abs_expires_at"`
+	Revoked       bool   `json:"revoked"`
+}
+
+type sshDevicesWire struct {
+	Devices []sshDeviceWire `json:"devices"`
+}
+
+// sshDevicesAPI is the member's own view of their devices, under the session and the browser
+// write gate. Every call is scoped to the membership the session resolved: a device of anyone
+// else is a 404, the same answer as for one that does not exist.
+type sshDevicesAPI struct {
+	mgr    *manager
+	now    func() time.Time
+	served func() bool
+}
+
+func registerSSHDeviceRoutes(mux *http.ServeMux, cfg config, now func() time.Time) {
+	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed}
+	d.mount(mux)
+}
+
+func (d *sshDevicesAPI) mount(mux *http.ServeMux) {
+	a := memberAuth{d.mgr}
+	mux.HandleFunc("GET "+sshDevicesPath, d.gate(a.withMembership(d.list)))
+	mux.HandleFunc("DELETE "+sshDevicesPath+"/{id}", d.gate(a.withMembership(d.revoke)))
+}
+
+// gate answers 404 for a deployment that does not serve SSH, before the session is looked at.
+func (d *sshDevicesAPI) gate(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !d.served() {
+			http.NotFound(w, r)
+			return
+		}
+		// The list carries the addresses and labels of the member's devices and the URL is the same
+		// for everyone: no shared cache may keep an answer for another member.
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
+}
+
+func (d *sshDevicesAPI) list(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+	devs, err := d.mgr.store.ListSSHDevices(r.Context(), mv.MembershipID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	out := sshDevicesWire{Devices: make([]sshDeviceWire, 0, len(devs))}
+	for _, v := range devs {
+		out.Devices = append(out.Devices, sshDeviceWire{ID: v.ID, Name: v.Name, OS: v.OS, HelperVersion: v.HelperVersion,
+			Fingerprint: v.Fingerprint, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt, LastAddr: v.LastAddr,
+			IdleExpiresAt: v.IdleExpiresAt, AbsExpiresAt: v.AbsExpiresAt, Revoked: v.RevokedAt != 0})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// revoke ends one of the member's own devices. The store audits it. This replica's streams of the
+// device end only once the write has committed; other replicas' end at their next re-check.
+func (d *sshDevicesAPI) revoke(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+	id := r.PathValue("id")
+	notFound := &apiError{http.StatusNotFound, "not_found", "no such device"}
+	if id == "" || len(id) > 64 {
+		writeAPIErr(w, notFound)
+		return
+	}
+	ctx := r.Context()
+	revoked, err := d.mgr.store.RevokeSSHDeviceOf(ctx, id, mv.MembershipID, ident.ID, "revoked in the Console", d.now().Unix())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	if !revoked {
+		// Not the member's, unknown, or revoked already. Only the last is a success, and only for
+		// the member's own device: what the other two answer must not differ.
+		dev, found, err := d.mgr.store.GetSSHDevice(ctx, id)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if !found || dev.MembershipID != mv.MembershipID || dev.RevokedAt == 0 {
+			writeAPIErr(w, notFound)
+			return
+		}
+	}
+	d.mgr.sshStreams.closeDevice(id)
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -45,6 +45,12 @@ type manager struct {
 	mcpOAuthServed atomic.Bool
 	// sshSigninServed is the same for the Workspace SSH sign-in (ssh_signin.go).
 	sshSigninServed atomic.Bool
+	// sshKeyLoops holds the Workspace/incarnation pairs a first-pin loop is running for.
+	sshKeyLoops sync.Map
+	// sshRecovery is what the recovery of owed host-key checks remembers between passes.
+	sshRecovery sshRecoveryState
+	// sshHelper is the version policy for the helper, which the auth gate reads ahead of the session.
+	sshHelper atomic.Pointer[sshHelperPolicy]
 	// sshStreams is this replica's open SSH streams (ssh_relay.go).
 	sshStreams sshStreamRegistry
 	// mcpOAuthCapHitAt is when (unix seconds, 0 = never) a registration last met the client cap,

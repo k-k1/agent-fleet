@@ -25,7 +25,8 @@ import (
 // fakeSSHAgent answers /ssh/identity and /ws/ssh the way the Agent does, and echoes every binary
 // frame back. It keeps the stream header it was given.
 type fakeSSHAgent struct {
-	srv *httptest.Server
+	identityReads atomic.Int64
+	srv           *httptest.Server
 
 	mu          sync.Mutex
 	incarnation string
@@ -49,6 +50,7 @@ func newFakeSSHAgent(t *testing.T, incarnation, hostKey string) *fakeSSHAgent {
 		}
 		switch r.URL.Path {
 		case "/ssh/identity":
+			f.identityReads.Add(1)
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"bootId": "boot-1", "hostKey": f.hostKey, "incarnation": f.incarnation})
@@ -104,13 +106,15 @@ type relayEnv struct {
 	key    sshKey
 	device string
 	ws     store.Workspace
+	// base is the database itself, for checks on raw tables after a test has wrapped mgr.store.
+	base *store.SQL
 }
 
 func newRelayEnv(t *testing.T) *relayEnv {
 	t.Helper()
 	t.Setenv(memberOriginKeyVersionEnv, "1")
 	e := newSSHEnv(t, true, true)
-	r := &relayEnv{sshEnv: e}
+	r := &relayEnv{sshEnv: e, base: e.mgr.store.(*store.SQL)}
 	r.relay = newSSHRelayAPI(e.mgr, e.api.origin, true, func() time.Time { return e.clock })
 	r.relay.mount(e.mux)
 	r.srv = httptest.NewServer(e.mux)
