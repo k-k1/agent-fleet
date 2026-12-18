@@ -1021,6 +1021,37 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 Parameters not named in `--parameter-overrides` keep the stack's previous value, so nothing
 else moves. Unknown or new parameters on `update.sh`'s own run get the template default (off).
 
+## Workspace SSH
+
+### `Ssh`
+
+| Parameter | Values | CP variable it sets |
+|---|---|---|
+| `Ssh` | `off` (default), `on` | `AF_SSH=1` (the CP accepts exactly `1`) |
+
+`off` emits no environment entry, so a stack that predates the parameter gains a parameter and
+nothing else. `on` adds exactly `AF_SSH=1` to the CP task and changes nothing else. It turns on the
+operator side of Workspace SSH (ADR 0152): the sign-in and approval pages, device registration and
+the relay. It does **not** open SSH for anybody by itself: each tenant must also opt in with its own
+switch in the Console, and until then no member of that tenant can connect.
+
+There is no Rule that refuses `Ssh=on`. The CP serves no SSH route unless `PUBLIC_BASE_URL` is
+`https`, and in this stack it is always `https://<Fqdn>` (the ALB listener and its certificate are
+part of the same template), so the condition a Rule would check always holds. On a stack where it
+did not, the CP would serve no SSH route and log why.
+
+The Workspace side needs nothing: the CP sets `AF_WS_SSH` and `AF_WS_INCARNATION` on each Workspace
+runtime itself, and `AF_WS_SSHD` / `AF_WS_SSH_DIR` are Agent defaults. Do not add them anywhere.
+
+```
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides Ssh=on
+```
+
+Parameters not named in `--parameter-overrides` keep the stack's previous value. The helper-version
+variables (`AF_SSH_HELPER_MIN`, `AF_SSH_HELPER_LATEST`, #6562) are not parameters yet; they join this
+section as optional, empty-by-default parameters when #6562 lands.
+
 ### `McpCatalog`
 
 | Parameter | Values | CP variable it sets |
