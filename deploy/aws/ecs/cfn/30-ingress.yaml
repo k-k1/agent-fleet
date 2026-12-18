@@ -307,6 +307,11 @@ Parameters:
     Type: String
     Default: ""
     Description: AF_MCP_OAUTH_TRUSTED_HOSTS (comma list). Empty = the CP default. PARAMETERS.md.
+  Ssh:
+    Type: String
+    Default: "off"
+    AllowedValues: ["off", "on"]
+    Description: on = AF_SSH=1, Workspace SSH sign-in and relay; each tenant also opts in. PARAMETERS.md.
   McpCatalog:
     Type: String
     Default: "on"
@@ -497,6 +502,7 @@ Conditions:
   UseWorkspaceDek: !And [!Condition UseKmsCustodian, !Equals [!Ref WorkspaceDekRandom, "on"]]
   McpOn: !Equals [!Ref McpEnabled, "on"]
   McpOAuthOn: !Equals [!Ref McpOAuth, "on"]
+  SshOn: !Equals [!Ref Ssh, "on"]
   HasMcpTrustedHosts: !Not [!Equals [!Ref McpOAuthTrustedHosts, ""]]
   McpCatalogOff: !Equals [!Ref McpCatalog, "off"]
   McpCatalogFeaturedOff: !Equals [!Ref McpCatalogFeatured, "off"]
@@ -965,6 +971,8 @@ Resources:
             - !If [McpOn, {Name: AF_MCP_ENABLED, Value: "true"}, !Ref "AWS::NoValue"]
             - !If [McpOAuthOn, {Name: AF_MCP_OAUTH, Value: "1"}, !Ref "AWS::NoValue"]
             - !If [HasMcpTrustedHosts, {Name: AF_MCP_OAUTH_TRUSTED_HOSTS, Value: !Ref McpOAuthTrustedHosts}, !Ref "AWS::NoValue"]
+            # Workspace SSH (ADR 0152): the CP accepts exactly "1"; PUBLIC_BASE_URL is always https here.
+            - !If [SshOn, {Name: AF_SSH, Value: "1"}, !Ref "AWS::NoValue"]
             # The CP's catalog is on unless told off (ADR 0150); the parameter keeps "off" across updates.
             - !If [McpCatalogOff, {Name: AF_MCP_CATALOG, Value: "off"}, !Ref "AWS::NoValue"]
             - !If [McpCatalogFeaturedOff, {Name: AF_MCP_CATALOG_FEATURED, Value: "off"}, !Ref "AWS::NoValue"]
