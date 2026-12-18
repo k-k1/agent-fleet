@@ -78,7 +78,7 @@
 #   captured read path (readonly_cmd) looks at its last attempt. Any other jira-cli run with no
 #   terminal passes its stderr through a relay (relay_5xx, in run_write) instead of straight
 #   to the caller, bounded or not; a create on the description path, whose stderr is held anyway,
-#   is read from that file. A run with a terminal gets none. The Agent's own subcommands (comment,
+#   is read from that file. A run with a terminal, at its start or now, gets none. The Agent's own subcommands (comment,
 #   attachment, description) add the same line themselves, terminal or not.
 # - The token only ever lives in this shell's variables and, at the very end, in the exec'd
 #   jira's environment: never argv, never a file, never printed. xtrace and allexport are
@@ -89,13 +89,16 @@ unset comment_cmd cred tok server auth login cfg sub sub2 sub3 proj cfg_argv own
 unset eff key cdir types derived yaml hint basekey soft npos ikey haveproj hasasg dd pv site why
 unset sbody stmpl spos spbody ssum injected fpid fsig fout spos3 spos4 nobody brc bin bout
 unset dkey dfile dout derr skip rest lim rc berr bwhat snoinput sweb sskip sbad shelp attach_cmd bdef
-unset cloud h bexec hinted
-cloud="" injected="" bexec="" hinted=""
+unset cloud h bexec hinted notty0 JRELAY JRELAY_PID
+cloud="" injected="" bexec="" hinted="" notty0=""
 
 real="${AF_JIRA_REAL:-/usr/local/libexec/jira}"
 
 # True when no terminal is attached to stdin, stdout or stderr: the only runs that are bounded.
 nontty() { [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ]; }
+# Whether the run started with no terminal at all: paths below can give jira </dev/null, and the
+# 5xx line of a write follows the caller's terminal, not that.
+! nontty || notty0=1
 
 # Seconds one attempt may take, empty when unbounded. AF_JIRA_TIMEOUT overrides the default
 # ($1); 0 switches it off; anything that is not a plain number is ignored.
@@ -300,10 +303,10 @@ run_bounded() {
 }
 # relay_ok CMD: true when the stderr of this run goes through relay_5xx, so that a 5xx of Jira
 # Cloud gets the status-watch line (outage_hint): jira-cli itself ($real), with this connection's
-# Cloud site injected, no terminal, and stderr not already held in a file ($berr). The line needs
+# Cloud site injected, no terminal now or at the start, and stderr not already held in a file ($berr). The line needs
 # timeout(1) to be written (status_line), so without it there is nothing to relay for.
 relay_ok() {
-  [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && [ -z "${berr:-}" ] && nontty &&
+  [ "$1" = "$real" ] && [ -n "$cloud" ] && [ -n "$injected" ] && [ -z "${berr:-}" ] && [ -n "$notty0" ] && nontty &&
     command -v timeout >/dev/null 2>&1
 }
 # run_write CMD ARGS...: runs a write, bounded by timeout(1) when no terminal is attached, and
@@ -311,13 +314,13 @@ relay_ok() {
 # files (replayed before the timeout message); bwhat replaces "the issue may have been created"
 # and the like in that message; bdef replaces the default bound of 120 s. Signals meant for the wrapper are forwarded: a bash that dies on
 # TERM would leave timeout and jira behind. A timeout or a signal ends the wrapper here.
-# When relay_ok, jira's stderr goes through a pipe to relay_5xx, a process substitution whose PID
-# is $!, bound or not, and a 5xx of Jira Cloud adds the status-watch line after it. No file, so
-# neither a umask nor a signal during setup can leave the relay unopened or a directory behind.
+# When relay_ok, jira's stderr goes through a pipe to relay_5xx (relay_start), bound or not, and a
+# 5xx of Jira Cloud adds the status-watch line after it. No file, so neither a umask nor a signal
+# during setup can leave the relay unopened or a directory behind.
 # Exit statuses, and kills of a process that may be gone, are taken in a list: an inherited
 # errexit would end the wrapper there.
 run_write() {
-  local lim pid="" rc=0 start sig="" what rfd="" rpid="" frc=0 wd="" drained="" tcmd=()
+  local lim pid="" rc=0 start sig="" what rfd="" sfd="" st="" late="" tcmd=()
   lim="$(attempt_limit "${bdef:-120}")"
   nontty && command -v timeout >/dev/null 2>&1 || lim=""
   # Duplicated, not reopened: /dev/stdin cannot be reopened when it is a socket.
@@ -326,9 +329,7 @@ run_write() {
   if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
   start=$SECONDS
   trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP
-  if relay_ok "$1"; then
-    if exec {rfd}> >(relay_5xx relay >&5 2>/dev/null 3<&- 4>&- 5>&-); then rpid=$!; else rfd=""; fi
-  fi
+  if relay_ok "$1"; then relay_start || rfd="" sfd=""; fi
   if [ -z "$lim" ] && [ -z "$rfd" ]; then
     trap - INT TERM HUP
     [ -z "$sig" ] || exit 130
@@ -342,7 +343,7 @@ run_write() {
   fi
   [ -z "$lim" ] || tcmd=(timeout -k "$(kill_grace)" "$lim")
   if [ -n "$rfd" ]; then
-    "${tcmd[@]}" "$@" <&3 >&4 2>&"$rfd" 3<&- 4>&- 5>&- {rfd}>&- &
+    "${tcmd[@]}" "$@" <&3 >&4 2>&"$rfd" 3<&- 4>&- 5>&- {rfd}>&- {sfd}<&- &
     pid=$!
     # From here only jira holds the pipe: the relay ends at jira's EOF.
     exec {rfd}>&-
@@ -354,49 +355,21 @@ run_write() {
   [ -z "$sig" ] || kill -TERM "$pid" 2>/dev/null || :
   wait "$pid" || rc=$?
   while kill -0 "$pid" 2>/dev/null; do rc=0; wait "$pid" || rc=$?; done
-  if [ -n "$rpid" ]; then
-    # A process jira left behind can hold its stderr and postpone the relay's EOF: the relay gets
-    # a second to finish, then is left to pass the rest on, with no hint, as jira's own stderr
-    # would have been. A signal stops it instead. The watchdog's sleep never sees the token.
-    pid=$rpid
-    trap 'drained=1' USR1
-    if [ -n "$sig" ]; then
-      kill -TERM "$rpid" 2>/dev/null || :
-    else
-      (
-        unset JIRA_API_TOKEN
-        s=""
-        trap '[ -z "$s" ] || kill "$s" 2>/dev/null; exit 0' TERM
-        # Repeated: a signal that lands just before the wait below would not end it.
-        while :; do
-          sleep 1 &
-          s=$!
-          wait "$s" || exit 0
-          kill -USR1 "$$" 2>/dev/null || exit 0
-        done
-      ) &
-      wd=$!
-    fi
-    # Above 128 the wait was cut by a signal (the relay itself exits 0 to 109, or by our TERM).
-    while :; do
-      frc=0
-      if [ -n "$drained" ]; then frc=138; else wait "$rpid" || frc=$?; fi
-      [ "$frc" -gt 128 ] && [ -z "$drained" ] && kill -0 "$rpid" 2>/dev/null || break
-    done
-    if [ -n "$wd" ]; then kill -TERM "$wd" 2>/dev/null || :; wait "$wd" || :; fi
-    trap - USR1
-    if [ "$frc" -gt 128 ]; then
-      # Still running: left alone, no hint. Ended just now: its status is still to be collected.
-      frc=0
-      kill -0 "$rpid" 2>/dev/null || wait "$rpid" || frc=$?
-    fi
+  # Whether jira ran out of time is decided now: the relay's wait below is not jira's.
+  if [ -n "$lim" ] && timed_out "$rc" "$start" "$lim"; then late=1; fi
+  if [ -n "$sfd" ]; then
+    # The relay answers once jira's stderr has ended. A process jira left behind can hold it open:
+    # then, after a second, the relay is left to pass the rest on, with no hint, as jira's own
+    # stderr would have been. A signal ends the wait at once.
+    [ -n "$sig" ] || IFS= read -r -t 1 -u "$sfd" st || st=""
+    exec {sfd}<&-
   fi
   pid=""
   trap - INT TERM HUP
   [ -z "${bout:-}" ] || cat "$bout"
   [ -z "${berr:-}" ] || cat "$berr" >&2
   [ -z "$sig" ] || exit "$rc"
-  if [ -n "$lim" ] && timed_out "$rc" "$start" "$lim"; then
+  if [ -n "$late" ]; then
     case "$sub2" in
       create) what="issue may have been created" ;;
       comment | comments) what="comment may have been added" ;;
@@ -408,7 +381,19 @@ run_write() {
     exit 124
   fi
   brc=$rc
-  if [ "$rc" -ne 0 ] && [ "$frc" -ge 10 ] && [ "$frc" -le 109 ]; then status_line "$((frc + 490))"; fi
+  case "$rc:$st" in 0:*) ;; *:5[0-9][0-9]) status_line "$st" ;; esac
+}
+# relay_start: starts relay_5xx as a coprocess; rfd is the pipe jira's stderr goes to, sfd the
+# pipe the relay answers on. Coprocess descriptors are closed in background jobs, so both are
+# duplicated onto plain ones and the originals closed. The relay inherits fd 5, the caller's
+# stderr, and nothing else of run_write's. Fails, leaving rfd and sfd empty, when it cannot start.
+relay_start() {
+  local t
+  coproc JRELAY { relay_5xx 3<&- 4>&- 2>/dev/null; }
+  [ -n "${JRELAY_PID:-}" ] && [ -n "${JRELAY[1]:-}" ] && [ -n "${JRELAY[0]:-}" ] || return 1
+  exec {rfd}>&"${JRELAY[1]}" {sfd}<&"${JRELAY[0]}" || return 1
+  t=${JRELAY[1]}; exec {t}>&-
+  t=${JRELAY[0]}; exec {t}<&-
 }
 # After a timed-out `issue create`: name the issues this connection created in the last 15 minutes
 # with exactly the summary of the command, so the caller can tell "created" from "lost" before
@@ -466,56 +451,40 @@ bounded() {
     "$@"
   fi
 }
-# relay_5xx MODE: the status of a failed jira-cli 1.7.0 call that Jira answered with a 5xx, from
-# its stderr on stdin; nothing otherwise. Its ExitIfError prints the error body Jira sent (an empty line,
+# The status of a failed jira-cli 1.7.0 call that Jira answered with a 5xx, from its stderr on
+# stdin; nothing otherwise. Its ExitIfError prints the error body Jira sent (an empty line,
 # "Error:" or "Warning:" and the items), then an empty line, "jira: Received unexpected response
 # '<status line>'." and one fixed line, and exits 1. The body is Jira's text and can quote a status,
 # or those very lines, so the output must start as ExitIfError's does and end with the status line
 # and the fixed line. Anything else gives nothing: an error of jira-cli's own (`Error: ...`, `jira
 # init`'s), several failed requests (`epic add`), or text before or after the error. A proxy that
-# refuses the CONNECT is no such answer: Go reports it as a transport error (measured).
-# relay_5xx file reads that output on stdin and prints the status. relay_5xx relay copies it to
-# stdout as it arrives, every line as soon as it ends, and exits with the status minus 490 (10 to
-# 109: clear of the shell's own 1, 2, 126, 127 and of signals), 0 otherwise. Builtins only: mawk,
-# the image's awk, fills its whole buffer from a pipe before it reads a line. It reads a byte at a
-# time in the C locale, so every byte is passed on (NUL and a last line without a newline
-# included) and the rule matches bytes, not characters; output with a NUL gives no status. It
-# drops the token from its environment. Run it in a subshell: it exits.
+# refuses the CONNECT is no such answer: Go reports it as a transport error (measured). The C
+# locale makes it match bytes: a reason phrase that is not valid UTF-8 still counts.
+jira_5xx() {
+  LC_ALL=C Q="'" awk '
+    NR == 1 { bad = ($0 != "") }
+    NR == 2 { two = $0 }
+    { prev = cur; cur = $0 }
+    END {
+      if (bad || cur != "Please check the parameters you supplied and try again.") exit
+      if (two != "Error:" && two != "Warning:" && two != prev) exit
+      if (index(prev, "jira: Received unexpected response " ENVIRON["Q"]) != 1) exit
+      s = substr(prev, 37)
+      if (s ~ ("^5[0-9][0-9]( .*)?" ENVIRON["Q"] "\\.$")) print substr(s, 1, 3)
+    }'
+}
+# relay_5xx: the relay of a write's stderr, run as a coprocess (relay_start). tee copies stdin to
+# fd 5 (the caller's stderr) as it comes, every byte, and to jira_5xx; the status, or an empty
+# line, is the answer on stdout. tee rather than a loop in the shell: reading a byte at a time
+# made a long error outlast jira's own time limit. Not awk alone either: mawk, the image's awk,
+# fills its whole buffer from a pipe before it reads a line, so nothing would reach the caller
+# until jira ended. Neither tee nor awk gets the token. A caller that has gone ends tee with
+# SIGPIPE, and jira's next write meets a closed pipe, as it would have without the relay.
 relay_5xx() {
-  local LC_ALL=C c l="" o="" n=0 l1="" l2="" prev="" cur="" nul="" q="'"
+  local st=""
   unset JIRA_API_TOKEN
-  while IFS= read -r -d '' -n 1 c; do
-    if [ -z "$c" ]; then
-      nul=1
-      if [ "$1" = relay ]; then printf '%s\0' "$o"; o=""; fi
-      continue
-    fi
-    [ "$1" != relay ] || o+="$c"
-    if [ "$c" = $'\n' ]; then
-      if [ "$1" = relay ]; then printf '%s' "$o"; o=""; fi
-      n=$((n + 1))
-      [ "$n" != 1 ] || l1="$l"
-      [ "$n" != 2 ] || l2="$l"
-      prev="$cur" cur="$l" l=""
-    else
-      l+="$c"
-    fi
-  done
-  [ "$1" != relay ] || printf '%s' "$o"
-  if [ -n "$l" ]; then
-    n=$((n + 1))
-    [ "$n" != 1 ] || l1="$l"
-    [ "$n" != 2 ] || l2="$l"
-    prev="$cur" cur="$l"
-  fi
-  if [ -z "$nul" ] && [ "$n" -ge 1 ] && [ -z "$l1" ] &&
-    [ "$cur" = "Please check the parameters you supplied and try again." ] &&
-    { [ "$l2" = Error: ] || [ "$l2" = Warning: ] || [ "$l2" = "$prev" ]; } &&
-    [[ $prev =~ ^"jira: Received unexpected response $q"(5[0-9][0-9])(" ".*)?"$q."$ ]]; then
-    if [ "$1" = relay ]; then exit "$((BASH_REMATCH[1] - 490))"; fi
-    printf '%s\n' "${BASH_REMATCH[1]}"
-  fi
-  exit 0
+  st="$(tee /dev/fd/9 9>&1 >&5 5>&- | jira_5xx 5>&-)" || st=""
+  printf '%s\n' "$st"
 }
 # status_line STATUS: the line naming the status watch (ADR 0133). A hint only: nothing creates
 # the watch. The wording is watch.StatusHint("jira"); a Go test compares the two. It is written by
@@ -553,7 +522,7 @@ status_line() {
 outage_hint() {
   local st
   [ -n "$cloud" ] && [ -n "$injected" ] && [ -n "$1" ] && [ "$2" != 0 ] || return 0
-  st="$( (relay_5xx file) <"$1" 2>/dev/null)" || st=""
+  st="$(unset JIRA_API_TOKEN; jira_5xx <"$1" 2>/dev/null)" || st=""
   [ -z "$st" ] || { hinted=1; status_line "$st"; }
   return 0
 }
@@ -1225,7 +1194,7 @@ if describe_cmd "$@"; then
         # The create's stderr is held for the check below anyway (and replayed by run_write), so
         # the 5xx line is read from that file, under the relay's rule of no terminal. A 5xx is no
         # refused description, whatever its body lists.
-        if [ "$brc" -ne 0 ] && nontty; then outage_hint "${berr:-}" "$brc"; fi
+        if [ "$brc" -ne 0 ] && [ -n "$notty0" ] && nontty; then outage_hint "${berr:-}" "$brc"; fi
         if [ -z "$hinted" ] && [ "$brc" -ne 0 ] && [ -n "${berr:-}" ] && grep -q '^  - description: ' "$berr" 2>/dev/null; then
           # jira-cli prints a field error without its HTTP status, so "refused, nothing created"
           # cannot be told from a failure after the issue was made: never re-send the create here.

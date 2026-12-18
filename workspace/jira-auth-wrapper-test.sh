@@ -78,8 +78,15 @@ tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
 [ ! -f "$STUB_DIR/plan.$n.err" ] || cat "$STUB_DIR/plan.$n.err" >&2
 # plan.N.bg: leave a child behind that holds stderr for N seconds (its PID in bg.pid).
 [ ! -f "$STUB_DIR/plan.$n.bg" ] || { sleep "$(cat "$STUB_DIR/plan.$n.bg")" & echo $! >"$STUB_DIR/bg.pid"; }
-# plan.N.linger: stay a while after the output (N seconds), as a slow request would.
-[ ! -f "$STUB_DIR/plan.$n.linger" ] || sleep "$(cat "$STUB_DIR/plan.$n.linger")"
+# plan.N.linger: stay a while after the output (N seconds), as a slow request would. TERM ends it
+# with its sleep, as it ends jira-cli, which starts no process of its own.
+if [ -f "$STUB_DIR/plan.$n.linger" ]; then
+  sleep "$(cat "$STUB_DIR/plan.$n.linger")" &
+  trap 'kill $! 2>/dev/null; exit 143' TERM
+  wait $!
+fi
+# plan.N.selfkill: die by SIGKILL instead of exiting.
+[ ! -f "$STUB_DIR/plan.$n.selfkill" ] || kill -KILL $$
 [ ! -f "$STUB_DIR/plan.$n.rc" ] || exit "$(cat "$STUB_DIR/plan.$n.rc")"
 exit "${STUB_JIRA_EXIT:-0}"
 STUB
@@ -2071,7 +2078,41 @@ for v in 0 1 0:errexit; do
   grep -q "$([ "$st" = 0 ] && echo warn || echo '^Please check')" "$T/err" || fail "child holding stderr [$v]: stderr lost: '$(cat "$T/err")'"
   kill "$(cat "$T/bg.pid")" 2>/dev/null
 done
+# Waiting for the relay is not jira's time: jira killed at once, with a child holding stderr, is
+# no timeout (137, no "may have been applied"), however long the relay is waited for.
+reset; oauth; rm -f "$T/bg.pid"
+plan 1 1 "" "$E503"; echo 8 >"$T/plan.1.bg"; : >"$T/plan.1.selfkill"
+run AF_JIRA_TIMEOUT=2 -- issue move AB-1 Done
+[ "$rc" = 137 ] && ! grep -q 'may have been' "$T/err" || fail "relay wait counted as jira's: rc=$rc stderr '$(cat "$T/err")'"
+kill "$(cat "$T/bg.pid")" 2>/dev/null
+rm -f "$T/plan.1.selfkill"
+# The relay's wait needs no signal: an ignored SIGUSR1 inherited from the caller changes nothing.
+reset; oauth; rm -f "$T/bg.pid" "$T/jira.count"
+plan 1 1 OUT "$E503"; echo 8 >"$T/plan.1.bg"
+t0=$SECONDS
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  bash -c 'trap "" USR1; exec bash "$0" "$@"' "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null
+rc=$?
+[ "$rc" = 1 ] && [ "$((SECONDS - t0))" -le 4 ] || fail "SIGUSR1 ignored: rc=$rc after $((SECONDS - t0)) s"
+kill "$(cat "$T/bg.pid")" 2>/dev/null
 rm -f "$T/plan.1.bg"
+# A long error, one line of 256 KiB, reaches the caller whole and fast: the relay must not make
+# jira outlast its own limit.
+reset; oauth
+{ head -c 262144 /dev/zero | tr '\0' x; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
+t0=$SECONDS
+run AF_JIRA_TIMEOUT=3 -- issue move AB-1 Done
+[ "$rc" = 1 ] && cmp -s "$T/err" "$T/plan.1.err" && [ "$((SECONDS - t0))" -le 2 ] ||
+  fail "long error: rc=$rc after $((SECONDS - t0)) s, $(wc -c <"$T/err") bytes"
+# A NUL in Jira's message does not hide the status, on a read or a write.
+for cmd in "issue view AB-1" "issue move AB-1 Done"; do
+  reset; oauth
+  { printf '\nError:\n  - early\0late\n'; cli_err '503 Service Unavailable'; echo; } >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
+  # shellcheck disable=SC2086
+  run -- $cmd
+  [ "$rc" = 1 ] && [ "$(hints)" = 1 ] && [ "$(head -c "$(wc -c <"$T/plan.1.err")" "$T/err" | cmp - "$T/plan.1.err" && echo same)" = same ] ||
+    fail "NUL in the message [$cmd]: rc=$rc hints=$(hints)"
+done
 # The description path's held create follows the relay's rule: no hint with a terminal on stdin,
 # and a 5xx whose body lists a description error is still a 5xx.
 reset; desc_reset; oauth
@@ -2084,6 +2125,13 @@ if command -v script >/dev/null 2>&1; then
   plan 1 1 "" "$E503"
   script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' bash '$WRAPPER' issue create -p AB -t Task -s sum -b body --no-input >'$T/out' 2>'$T/err'" /dev/null >/dev/null 2>&1 </dev/null
   grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "hint create, terminal stdin: '$(cat "$T/err")'"
+  # An empty body takes stdin away from jira-cli; the terminal the run started with still counts.
+  for b in "''" "'  '"; do
+    reset; desc_reset; oauth; rm -f "$T/jira.count"
+    plan 1 1 "" "$E503"
+    script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' bash '$WRAPPER' issue create -p AB -t Task -s sum -b $b --no-input >'$T/out' 2>'$T/err'" /dev/null >/dev/null 2>&1 </dev/null
+    grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "hint create, terminal stdin, body $b: '$(cat "$T/err")'"
+  done
 fi
 # A terminal keeps jira's own stderr: no relay, no hint.
 if command -v script >/dev/null 2>&1; then
