@@ -457,3 +457,32 @@ func TestSSHHostKeyWaitsForAKeyBeingRecorded(t *testing.T) {
 		t.Fatalf("a lookup behind a key change: %+v, want held and no key", got)
 	}
 }
+
+// With no Workspace row the request is still judged first: an expired device is gone (not "never
+// started"), and a nonce a successful lookup spent stays spent after the Workspace is deleted.
+func TestSSHHostKeyWithNoWorkspaceRowIsJudgedBeforeItIsTold409(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		r := newRelayFix(t, st)
+		if _, err := st.RecordSSHHostKey(ctx, r.ws.ID, "inc-1", "ssh-ed25519 KEY-A", 1000); err != nil {
+			t.Fatal(err)
+		}
+		n := freshNonce()
+		if _, err := r.hostKey(t, n, 1100, allowAll); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := st.db.ExecContext(ctx, `DELETE FROM ssh_workspace WHERE workspace_id=?`, r.ws.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.hostKey(t, n, 1100, allowAll); !errors.Is(err, ErrSSHReplay) {
+			t.Errorf("%s: the spent nonce after the Workspace was deleted: %v, want a replay", name, err)
+		}
+		fresh := freshNonce()
+		if _, err := r.hostKey(t, fresh, 1600, allowAll); !errors.Is(err, ErrSSHDeviceGone) {
+			t.Errorf("%s: an expired device with no Workspace: %v, want gone", name, err)
+		}
+		if _, err := r.hostKey(t, fresh, 1100, allowAll); !errors.Is(err, ErrSSHNeverStarted) || nonceRows(t, st, fresh) != 0 {
+			t.Errorf("%s: a good request with no Workspace: %v, want 409 and no nonce spent", name, err)
+		}
+	}
+}

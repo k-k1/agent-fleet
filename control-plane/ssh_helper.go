@@ -217,9 +217,9 @@ func (p sshHelperPolicy) writeTooOld(w http.ResponseWriter) {
 // reach it.
 var sshVerify = ed25519.Verify
 
-// sshDummyKeyLine is a valid ed25519 key in the OpenSSH text form that no one holds the private
-// half of: its seed is fixed and public, so nothing signed with it is ever accepted for a device,
-// because the device lookup has to succeed as well.
+// sshDummyKeyLine is a valid ed25519 key in the OpenSSH text form. Its seed is fixed and public, so
+// anyone can sign with it; that is harmless because a request passes only when the device lookup
+// found a real device as well (found is required beside the signature).
 var sshDummyKeyLine = func() string {
 	pub := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	var blob []byte
@@ -292,7 +292,7 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
 	// An unknown device goes through the same key parse and signature check as a known one, against
-	// a fixed key nobody holds, so the time it takes does not tell whether the device exists. Only
+	// a fixed, publicly known key, so the time it takes does not tell whether the device exists. Only
 	// a device that exists and verifies passes.
 	keyLine := sshDummyKeyLine
 	if found {

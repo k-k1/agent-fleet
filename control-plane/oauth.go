@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -814,9 +815,14 @@ func (c config) authGate(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		// A helper the policy refuses is told so before it is sent to a login it cannot use.
+		// The newest helper version rides every answer of a served sign-in page, the login redirect
+		// included; a helper the policy refuses is told so before it is sent to a login it cannot use.
+		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshLoginPath && c.mgr.sshSigninServed.Load() {
+			if p := c.mgr.sshHelper.Load(); p != nil {
+				p.announce(w)
+			}
+		}
 		if c.mgr.sshLoginTooOld(r) {
-			c.mgr.sshHelper.Load().announce(w)
 			sshHelperOldPage(w, r)
 			return
 		}

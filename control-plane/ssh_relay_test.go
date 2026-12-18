@@ -25,7 +25,8 @@ import (
 // fakeSSHAgent answers /ssh/identity and /ws/ssh the way the Agent does, and echoes every binary
 // frame back. It keeps the stream header it was given.
 type fakeSSHAgent struct {
-	srv *httptest.Server
+	identityReads atomic.Int64
+	srv           *httptest.Server
 
 	mu          sync.Mutex
 	incarnation string
@@ -49,6 +50,7 @@ func newFakeSSHAgent(t *testing.T, incarnation, hostKey string) *fakeSSHAgent {
 		}
 		switch r.URL.Path {
 		case "/ssh/identity":
+			f.identityReads.Add(1)
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"bootId": "boot-1", "hostKey": f.hostKey, "incarnation": f.incarnation})
