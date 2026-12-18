@@ -82,7 +82,15 @@ func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, 
 	c := exec.Command(shell, args...)
 	tmpdir := filepath.Join(home, "tmp")
 	os.MkdirAll(tmpdir, 0o755)
-	c.Env = append(os.Environ(),
+	// Windows PowerShell 5.1 started from pwsh inherits pwsh's module path and then finds no
+	// built-in cmdlets; a member's shell is not started that way.
+	var base []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(e), "PSMODULEPATH=") {
+			base = append(base, e)
+		}
+	}
+	c.Env = append(base,
 		"AF_SSH_HELPER_DIR="+dir, "TMPDIR="+tmpdir, "TEMP="+tmpdir, "TMP="+tmpdir,
 		"SSL_CERT_FILE="+f.caFile)
 	c.Env = append(c.Env, extraEnv...)
@@ -152,10 +160,10 @@ func TestInstallPSRefusals(t *testing.T) {
 		b := append([]byte(nil), orig...)
 		b[len(b)-2] ^= 0xff
 		f.files[key] = b
-		check("tampered file", "signed checksum", runInstallPS(t, shell, f, "file", f.Channel))
+		check("tampered file", "signed size and checksum", runInstallPS(t, shell, f, "file", f.Channel))
 
 		f.files[key] = append(append([]byte(nil), orig...), 'x')
-		check("wrong size", "wrong size", runInstallPS(t, shell, f, "file", f.Channel))
+		check("wrong size", "signed size and checksum", runInstallPS(t, shell, f, "file", f.Channel))
 		f.files[key] = orig
 
 		m := f.files["/ch/manifest.json"]

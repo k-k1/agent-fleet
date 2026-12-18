@@ -31,9 +31,69 @@ $DefaultChannel = '@@AF_SSH_HELPER_CHANNEL@@'
 function Write-Step([string]$Message) { Write-Output $Message }
 function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message" }
 
+# PowerShell ends a statement whose command is missing or failed and carries on, which would
+# turn a check that could not run into one that passed. So every check below is a function
+# that returns $true only when it positively succeeded and answers $false for any error.
+
 function Invoke-Download([string]$Url, [string]$OutFile) {
     try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $OutFile }
     catch { Exit-Install "could not download ${Url}: $($_.Exception.Message)" }
+}
+
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+    }
+    finally { $stream.Dispose() }
+}
+
+function Test-FileMatches([string]$Path, [int64]$Size, [string]$Sha256) {
+    try { return (([IO.FileInfo]$Path).Length -eq $Size) -and ((Get-Sha256 $Path) -eq $Sha256) }
+    catch { return $false }
+}
+
+# True only when ssh-keygen says the manifest's signature is good. The manifest must reach its
+# stdin byte for byte. Windows PowerShell's Process.StandardInput is a text writer that puts a
+# UTF-8 byte order mark in front of the data (measured on a Windows runner: the signature then
+# fails), so there the file is attached to the process; elsewhere the raw stream is written.
+function Test-ManifestSignature([string]$SshKeygen, [string]$Allowed, [string]$Sig, [string]$Manifest, [string]$Tmp) {
+    $script:SignatureDetail = ''
+    try {
+        $argLine = "-Y verify -f `"$Allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$Sig`""
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $out = Join-Path $Tmp 'out'
+            $err = Join-Path $Tmp 'err'
+            $p = Start-Process -FilePath $SshKeygen -ArgumentList $argLine -RedirectStandardInput $Manifest `
+                -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
+            $p.WaitForExit()
+            $why = [IO.File]::ReadAllText($err) + [IO.File]::ReadAllText($out)
+        }
+        else {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $SshKeygen
+            $psi.Arguments = $argLine
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $bytes = [IO.File]::ReadAllBytes($Manifest)
+            $stdin = $p.StandardInput.BaseStream
+            $stdin.Write($bytes, 0, $bytes.Length)
+            $stdin.Close()
+            $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
+            $p.WaitForExit()
+        }
+        $script:SignatureDetail = ("$why").Trim()
+        return ($p.ExitCode -eq 0)
+    }
+    catch {
+        $script:SignatureDetail = $_.Exception.Message
+        return $false
+    }
 }
 
 function Install-AfSshHelper([switch]$AddToPath) {
@@ -76,36 +136,9 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Write-Step '  checking the signature'
         $allowed = Join-Path $tmp 'allowed'
         [IO.File]::WriteAllText($allowed, "af-ssh-helper-release namespaces=`"af-ssh-helper-release@v1`" ssh-ed25519 $Key`n")
-        $argLine = "-Y verify -f `"$allowed`" -I af-ssh-helper-release -n af-ssh-helper-release@v1 -s `"$sig`""
-        # The manifest has to reach ssh-keygen's stdin byte for byte. Windows PowerShell's
-        # Process.StandardInput is a text writer that puts a UTF-8 byte order mark in front of the
-        # data (measured on a runner: the signature then fails), so there the file is attached to
-        # the process instead; elsewhere the raw stream is written.
-        if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            $out = Join-Path $tmp 'out'
-            $err = Join-Path $tmp 'err'
-            $p = Start-Process -FilePath $sshKeygen.Source -ArgumentList $argLine -RedirectStandardInput $manifest `
-                -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
-            $p.WaitForExit()
-            $why = (Get-Content -Raw $out) + (Get-Content -Raw $err)
+        if (-not (Test-ManifestSignature $sshKeygen.Source $allowed $sig $manifest $tmp)) {
+            Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $script:SignatureDetail"
         }
-        else {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $sshKeygen.Source
-            $psi.Arguments = $argLine
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardInput = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $p = [System.Diagnostics.Process]::Start($psi)
-            $bytes = [IO.File]::ReadAllBytes($manifest)
-            $stdin = $p.StandardInput.BaseStream
-            $stdin.Write($bytes, 0, $bytes.Length)
-            $stdin.Close()
-            $why = $p.StandardError.ReadToEnd() + $p.StandardOutput.ReadToEnd()
-            $p.WaitForExit()
-        }
-        if ($p.ExitCode -ne 0) { Exit-Install "the manifest is not signed by the release key (or ssh-keygen is older than 8.1); nothing was installed. ssh-keygen said: $("$why".Trim())" }
 
         # Signed, so now it may be read.
         $m = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
@@ -118,8 +151,7 @@ function Install-AfSshHelper([switch]$AddToPath) {
         Write-Step "  downloading $($f.name) (version $($m.version))"
         $bin = Join-Path $tmp $f.name
         Invoke-Download $url $bin
-        if ((Get-Item $bin).Length -ne [int64]$f.size) { Exit-Install "$($f.name) has the wrong size; nothing was installed" }
-        if ((Get-FileHash -Algorithm SHA256 $bin).Hash.ToLowerInvariant() -ne $f.sha256) { Exit-Install "$($f.name) does not match the signed checksum; nothing was installed" }
+        if (-not (Test-FileMatches $bin ([int64]$f.size) $f.sha256)) { Exit-Install "$($f.name) does not match the signed size and checksum; nothing was installed" }
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $target = Join-Path $dir 'af-ssh-helper.exe'
@@ -154,14 +186,18 @@ function Install-AfSshHelper([switch]$AddToPath) {
     }
     Write-Step ''
     Write-Step 'Next: af-ssh-helper login <URL of your Agent Fleet>'
+    $script:Installed = $true
 }
 
 $savedEap = $ErrorActionPreference
 $savedProgress = $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # 5.1 draws the progress bar slowly enough to dominate a download
+$script:Installed = $false
 try { Install-AfSshHelper -AddToPath:$AddToPath }
 finally {
     $ErrorActionPreference = $savedEap
     $ProgressPreference = $savedProgress
 }
+# An error that ended the function without a throw must not read as success.
+if (-not $script:Installed) { throw 'af-ssh-helper install: stopped before finishing; see the messages above' }
