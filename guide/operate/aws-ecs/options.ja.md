@@ -20,6 +20,7 @@ ECS デプロイメントの任意機能をスタックパラメータで有効�
 | `CustodianKmsKey` / `CustodianKmsKeyArn` | `10-data` / `30-ingress` | Control Plane が保存するシークレットを KMS キーで守る |
 | `WorkspaceDekRandom` | `30-ingress` | ホームごとに別のキーを持たせる（KMS のときだけ） |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | `/mcp` を公開し、外のクライアントを OAuth でサインインさせる |
+| `Ssh` | `30-ingress` | デプロイメントで Workspace SSH を有効にする（テナントごとの有効化も必要） |
 | `McpCatalog` | `30-ingress` | MCP カタログを無効にする（`off`。デフォルトは有効）。更新のときに `update.sh --mcp-catalog off` で設定する（[MCP カタログ](../secure/mcp.ja.md#mcp-カタログ)） |
 | `ProvidedRoutes` | `30-ingress` | デプロイメントが費用を持つ Bedrock を、予算の中でメンバーに使わせる（受け入れの確認用） |
 | タイマー、GitHub サインイン、外部のエンジン | `30-ingress` | Control Plane の時間の設定、GitHub でのサインインの追加の設定、LAN や別のデプロイメントのエンジン |
@@ -141,6 +142,16 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 | `McpOAuthTrustedHosts` | 予備の信頼済みクライアントホストをカンマ区切りで指定します。空の場合は Control Plane のデフォルトを使用します。 |
 
 3 つともデフォルトはオフ（空）です。何を公開し、どのホストを信頼するかは [MCP と外部接続のサインインを運用する](../secure/mcp.ja.md) にあります。
+
+## Workspace SSH を有効にする
+
+```bash
+# 30-ingress: Workspace SSH の運用者側スイッチ
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides Ssh=on
+```
+
+`Ssh=on` は Control Plane のタスクに `AF_SSH=1` を足すだけで、ほかは変わりません。オフ（デフォルト）なら何も変わりません。サインイン、デバイス登録、リレーが使えるようになりますが、テナントが Console の自分のスイッチで有効にするまで、誰も接続できません。このスタックの公開 URL は常に `https` で、SSH が必要とする条件を満たすため、ほかの設定は不要です。Workspace 側も設定は不要です。Control Plane が Workspace ごとに設定します。パラメータの詳細は `deploy/aws/ecs/cfn/PARAMETERS.md` にあります。
 
 ## 提供ルートを使う
 

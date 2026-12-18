@@ -20,6 +20,7 @@ A targeted `30-ingress` deployment replaces the Control Plane service and change
 | `CustodianKmsKey` / `CustodianKmsKeyArn` | `10-data` / `30-ingress` | Protect the secrets the Control Plane stores with a KMS key |
 | `WorkspaceDekRandom` | `30-ingress` | Give each home a key of its own (KMS only) |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | Serve `/mcp` and let outside clients sign in with OAuth |
+| `Ssh` | `30-ingress` | Turn on Workspace SSH for the deployment (each tenant also opts in) |
 | `McpCatalog` | `30-ingress` | Turn the MCP catalog off (`off`; on by default), set on the update itself with `update.sh --mcp-catalog off` ([The MCP catalog](../secure/mcp.md#the-mcp-catalog)) |
 | `ProvidedRoutes` | `30-ingress` | Let members use Bedrock the deployment pays for, within budgets (acceptance only) |
 | Timers, GitHub sign-in, outside engines | `30-ingress` | The Control Plane's timers, extra settings for GitHub sign-in, engines on your LAN or in another deployment |
@@ -141,6 +142,16 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 | `McpOAuthTrustedHosts` | Specifies a comma-separated fallback list of trusted client hosts. Leave it empty to use the Control Plane default. |
 
 All three default to off (empty). What to expose and which hosts to trust is in [Operate MCP and external-connection sign-in](../secure/mcp.md).
+
+## Turn on Workspace SSH
+
+```bash
+# 30-ingress: the operator switch of Workspace SSH
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides Ssh=on
+```
+
+`Ssh=on` adds `AF_SSH=1` to the Control Plane task and changes nothing else; `off` (the default) leaves the task as it is. It switches on the sign-in, device registration and relay, but nobody can connect until a tenant opts in with its own switch in the Console. The stack's public URL is always `https`, which SSH needs, so no other setting is required. Workspaces need nothing: the Control Plane configures each one itself. The parameter details are in `deploy/aws/ecs/cfn/PARAMETERS.md`.
 
 ## Use provided routes
 
