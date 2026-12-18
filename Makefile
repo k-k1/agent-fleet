@@ -70,7 +70,7 @@ endif
 # The Go modules are separate (docs/build/10 §10.4). MODULES scopes the Go targets, which
 # is how each CI job runs only its own module: `make vet MODULES=memengine`.
 # ---------------------------------------------------------------------------
-GO_MODULES := control-plane workspace/agent ssh-helper memengine deploy/release/scan scripts/model-id-lint e2e
+GO_MODULES := control-plane workspace/agent ssh-helper ssh-helper/release memengine deploy/release/scan scripts/model-id-lint e2e
 MODULES ?= $(GO_MODULES)
 # A mistyped or empty list would leave the loops below with nothing to do, and so green.
 ifeq ($(strip $(MODULES)),)

@@ -1,0 +1,209 @@
+# Release pipeline of the Workspace SSH helper (ADR 0152, "Helper releases"; issue #6561).
+#
+# A tag `ssh-helper-v<semver>` builds af-ssh-helper for linux, darwin and windows on amd64
+# and arm64, signs a manifest of the files, and publishes a GitHub release. A manual run is
+# only ever a dry run: it is a separate job that cannot publish and does not reference the
+# release key or the release environment, so a branch (or a tag) dispatched by hand never
+# reaches a production secret.
+#
+# Trust: the manifest is signed with the ed25519 key whose seed is the secret
+# SSH_HELPER_RELEASE_KEY of the environment `ssh-helper-release`; the public half is the
+# repository variable SSH_HELPER_RELEASE_PUBKEY (base64, 32 raw bytes). A workflow file can be
+# edited on any ref, so what actually protects the key is outside this file: the environment
+# (required reviewer, deployment limited to the tag pattern ssh-helper-v*) and a tag ruleset
+# that only release maintainers can create, update or delete. Setup: ADR 0152, "Helper
+# releases and installers". Actions are pinned by commit, since the publish job signs.
+name: ssh-helper-release
+
+on:
+  push:
+    tags: ['ssh-helper-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, X.Y.Z or X.Y.Z-rc.N (a dry run: nothing is published)'
+        default: '0.0.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-helper-release
+  cancel-in-progress: false
+
+env:
+  # Where members download from. Versioned files live in the release of their own tag; the
+  # manifest and installers of the newest stable version are also in the fixed
+  # `ssh-helper-channel` release, so the URL baked into the helper never changes.
+  RELEASES_URL: https://github.com/${{ github.repository }}/releases/download
+
+jobs:
+  # Manual run: everything except publishing, with a throwaway key whose public half is the one
+  # baked into the builds, and an update URL that points nowhere.
+  dry-run:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      - name: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -eu
+          # The whole value: a multi-line input must not pass because one line matches.
+          if [[ ! $INPUT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::version is not X.Y.Z or X.Y.Z-rc.N"; exit 1
+          fi
+          echo "VERSION=$INPUT_VERSION" >> "$GITHUB_ENV"
+      - name: gofmt, vet and test
+        run: make fmt-check vet test MODULES="ssh-helper ssh-helper/release"
+      - name: build the release tool and a throwaway key
+        shell: bash
+        run: |
+          set -eu
+          (cd ssh-helper/release && go build -o "$RUNNER_TEMP/release" .)
+          keys=$("$RUNNER_TEMP/release" keygen)
+          seed=$(printf '%s\n' "$keys" | sed -n 's/^seed //p')
+          echo "::add-mask::$seed"
+          # Only the public half is carried on; the seed is used by the next step alone.
+          printf '%s\n' "$seed" > "$RUNNER_TEMP/dry-seed"
+          chmod 600 "$RUNNER_TEMP/dry-seed"
+          echo "PUBKEY=$(printf '%s\n' "$keys" | sed -n 's/^pub //p')" >> "$GITHUB_ENV"
+      - name: build, sign and check
+        shell: bash
+        env:
+          DIST: dist
+          RELEASE_TOOL: ${{ runner.temp }}/release
+        run: |
+          set -eu
+          export RELEASE=$RELEASE_TOOL UPDATE_URL=https://example.invalid/ssh-helper-dry-run/manifest.json
+          sh ssh-helper/release/build.sh
+          sh ssh-helper/release/package.sh manifest
+          SSH_HELPER_RELEASE_KEY=$(cat "$RUNNER_TEMP/dry-seed") sh ssh-helper/release/package.sh sign
+          rm -f "$RUNNER_TEMP/dry-seed"
+          sh ssh-helper/release/package.sh finish
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-helper-dry-run
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -eu
+          version=${REF_NAME#ssh-helper-v}
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::tag is not ssh-helper-v<X.Y.Z or X.Y.Z-rc.N>"; exit 1
+          fi
+          # Release tags are cut from main (CONTRIBUTING "Commits & PRs"). A tag whose
+          # workflow file was edited can skip this; the tag ruleset and the environment's
+          # deployment rule are what hold in that case.
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$REF_NAME is not on main"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      # A release is built from code that passes the gates it would have passed in a PR.
+      - name: gofmt, vet and test
+        run: make fmt-check vet test MODULES="ssh-helper ssh-helper/release"
+      - name: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
+          UPDATE_URL: https://github.com/${{ github.repository }}/releases/download/ssh-helper-channel/manifest.json
+          DIST: dist
+        run: |
+          [ -n "$PUBKEY" ] || { echo "::error::repository variable SSH_HELPER_RELEASE_PUBKEY is not set"; exit 1; }
+          sh ssh-helper/release/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-helper-binaries
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/ssh-helper-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job with the key and with write access. The environment holds the secret and
+    # decides who may run this job and from which tags.
+    environment: ssh-helper-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PUBKEY: ${{ vars.SSH_HELPER_RELEASE_PUBKEY }}
+      DIST: dist
+      UPDATE_URL: https://github.com/${{ github.repository }}/releases/download/ssh-helper-channel/manifest.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: ssh-helper/go.mod
+          cache-dependency-path: ssh-helper/go.sum
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ssh-helper-binaries
+          path: dist/
+      - name: build the release tool
+        run: (cd ssh-helper/release && go build -o "$RUNNER_TEMP/release" .)
+      - name: manifest
+        run: RELEASE=$RUNNER_TEMP/release sh ssh-helper/release/package.sh manifest
+      - name: sign
+        env:
+          # This step and no other sees the seed: never GITHUB_ENV, a file or an argument.
+          SSH_HELPER_RELEASE_KEY: ${{ secrets.SSH_HELPER_RELEASE_KEY }}
+        run: |
+          [ -n "$SSH_HELPER_RELEASE_KEY" ] || { echo "::error::secret SSH_HELPER_RELEASE_KEY is not set in the environment"; exit 1; }
+          RELEASE=$RUNNER_TEMP/release sh ssh-helper/release/package.sh sign
+      - name: verify and stamp the installers
+        run: RELEASE=$RUNNER_TEMP/release sh ssh-helper/release/package.sh finish
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-helper-release-${{ needs.build.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: publish the release and move the channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: RELEASE=$RUNNER_TEMP/release WORK=$RUNNER_TEMP sh ssh-helper/release/publish.sh
