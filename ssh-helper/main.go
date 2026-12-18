@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -86,12 +87,14 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 	conn, resp, err := dialer.Dial(raw, nil)
 	if err != nil {
 		if resp != nil {
+			defer resp.Body.Close()
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return fmt.Errorf("the server refused the connection: %s %s", resp.Status, body)
+			return fmt.Errorf("the server refused the connection: %s %s", resp.Status, printable(body))
 		}
 		return err
 	}
 	defer conn.Close()
+	conn.SetReadLimit(1 << 20)
 
 	// The only writer of data frames; control frames (pongs, close) are safe beside it.
 	sendErr := make(chan error, 1)
@@ -119,7 +122,7 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 		}
 	}()
 	for {
-		_, data, err := conn.ReadMessage()
+		mt, data, err := conn.ReadMessage()
 		if err != nil {
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return nil
@@ -135,10 +138,24 @@ func relayWS(raw string, stdin io.Reader, stdout io.Writer) error {
 			}
 			return fmt.Errorf("connection lost: %w", err)
 		}
+		if mt != websocket.BinaryMessage {
+			continue // only binary frames are the SSH stream
+		}
 		if _, err := stdout.Write(data); err != nil {
 			return err
 		}
 	}
+}
+
+// printable makes a server's text safe to show on a terminal: control characters, escape
+// sequences included, become '?'.
+func printable(b []byte) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' && r != '\n' || r == 0x7f {
+			return '?'
+		}
+		return r
+	}, string(b))
 }
 
 func relayTCP(addr string, stdin io.Reader, stdout io.Writer) error {

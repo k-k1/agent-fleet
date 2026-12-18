@@ -30,6 +30,13 @@ func (s *Server) setup() error {
 	if s.cfg.StateDir == "" {
 		return fmt.Errorf("no state directory")
 	}
+	// These go into sshd's configuration and command line, where a space splits a path, % expands
+	// and a newline starts a directive.
+	for _, v := range []string{s.cfg.StateDir, s.cfg.SFTPServer} {
+		if strings.ContainsAny(v, " \t\r\n\"'\\%") {
+			return fmt.Errorf("a path with a space, quote, backslash, %% or line break cannot go into sshd's configuration")
+		}
+	}
 	if !waitidUsable() {
 		return fmt.Errorf("this host refuses waitid, so an sshd could not be reaped")
 	}
@@ -41,13 +48,7 @@ func (s *Server) setup() error {
 	if err := os.Chmod(s.cfg.StateDir, 0o700); err != nil {
 		return err
 	}
-	key := filepath.Join(s.cfg.StateDir, hostKeyName)
-	if _, err := os.Stat(key); os.IsNotExist(err) {
-		out, kerr := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "agent-fleet workspace", "-f", key).CombinedOutput()
-		if kerr != nil {
-			return fmt.Errorf("ssh-keygen: %v: %s", kerr, strings.TrimSpace(string(out)))
-		}
-	} else if err != nil {
+	if err := s.ensureHostKey(); err != nil {
 		return err
 	}
 	conns := filepath.Join(s.cfg.StateDir, connDirName)
@@ -142,4 +143,52 @@ func (s *Server) hostPublicKey() (string, error) {
 		return "", fmt.Errorf("unreadable host public key")
 	}
 	return f[0] + " " + f[1], nil
+}
+
+func nonEmpty(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Size() > 0
+}
+
+// keygen runs ssh-keygen with an environment of its own.
+func (s *Server) keygen(args ...string) ([]byte, error) {
+	cmd := exec.Command(s.cfg.SSHKeygen, args...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LANG=" + os.Getenv("LANG")}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("ssh-keygen: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+// ensureHostKey leaves a complete host key pair behind or an error. A pair cut short by a kill
+// during generation would otherwise stay for good: generation is done under other names and
+// renamed into place, and a public half lost on its own is derived again from the private one.
+func (s *Server) ensureHostKey() error {
+	key := filepath.Join(s.cfg.StateDir, hostKeyName)
+	pub := key + ".pub"
+	switch {
+	case !nonEmpty(key):
+		tmp := key + ".new"
+		_ = os.Remove(tmp)
+		_ = os.Remove(tmp + ".pub")
+		if _, err := s.keygen("-q", "-t", "ed25519", "-N", "", "-C", "agent-fleet workspace", "-f", tmp); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp+".pub", pub); err != nil {
+			return err
+		}
+		return os.Rename(tmp, key)
+	case !nonEmpty(pub):
+		out, err := s.keygen("-y", "-f", key)
+		if err != nil {
+			return err
+		}
+		tmp := pub + ".new"
+		if err := os.WriteFile(tmp, out, 0o644); err != nil {
+			return err
+		}
+		return os.Rename(tmp, pub)
+	}
+	return nil
 }

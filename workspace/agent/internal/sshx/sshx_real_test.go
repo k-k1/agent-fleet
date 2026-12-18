@@ -66,7 +66,7 @@ func newRealRig(t *testing.T) *realRig {
 	}
 	t.Setenv("AF_TEST_SECRET_TOKEN", "must-not-reach-the-session")
 
-	s := New(Config{Enabled: true, SSHD: wrapper, SFTPServer: root + "/usr/lib/openssh/sftp-server", StateDir: filepath.Join(dir, "state"), MaxStreams: 8})
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), SSHD: wrapper, SFTPServer: root + "/usr/lib/openssh/sftp-server", StateDir: filepath.Join(dir, "state"), MaxStreams: 8})
 	if err := os.MkdirAll(s.cfg.StateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

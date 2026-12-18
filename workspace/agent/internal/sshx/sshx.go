@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -55,6 +56,9 @@ type Config struct {
 	// SSHD and SFTPServer are the OpenSSH server binaries; empty means the Debian locations.
 	SSHD       string
 	SFTPServer string
+	// SSHKeygen is ssh-keygen by absolute path: the Agent's PATH starts with a directory the
+	// Workspace's user can write to.
+	SSHKeygen string
 	// StateDir holds the host key, the generated sshd_config and the per-connection key files. It has to be
 	// on storage that survives a Workspace restart: a host key that changes on restart makes
 	// every client refuse the host.
@@ -99,6 +103,9 @@ type Server struct {
 func New(cfg Config) *Server {
 	if cfg.SSHD == "" {
 		cfg.SSHD = "/usr/sbin/sshd"
+	}
+	if cfg.SSHKeygen == "" {
+		cfg.SSHKeygen = "/usr/bin/ssh-keygen"
 	}
 	if cfg.SFTPServer == "" {
 		cfg.SFTPServer = "/usr/lib/openssh/sftp-server"
@@ -293,11 +300,6 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, status, code, err.Error())
 		return
 	}
-	if err := s.setup(); err != nil {
-		log.Printf("sshx: setup: %v", err)
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
-		return
-	}
 	id := s.nextID.Add(1)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -317,6 +319,12 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 
+	// After the slot is held, so a CloseAll during a slow first setup still reaches this stream.
+	if err := s.setup(); err != nil {
+		log.Printf("sshx: setup: %v", err)
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
+		return
+	}
 	keyFile, removeKey, err := s.writeKeyFile(claims.Key)
 	if err != nil {
 		log.Printf("sshx: key file: %v", err)
@@ -353,24 +361,20 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	started := time.Now()
-	if err := cmd.Start(); err != nil {
-		log.Printf("sshx: start sshd: %v", err)
-		_ = conn.WriteControl(websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "ssh unavailable"), time.Now().Add(time.Second))
-		return
-	}
-	p.closeChild()
-	stdin, stdout := p.stdin, p.stdout
-
-	logged := make(chan struct{})
-	go func() {
-		defer close(logged)
-		_, _ = io.Copy(&logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}, p.stderr)
-	}()
-	// Safe beside reap's Wait: the handle knows whether the process has been waited for.
-	kill := func() { _ = cmd.Process.Kill() }
+	// Pdeathsig fires when the thread that started sshd ends, not when the Agent does. The thread
+	// is held for as long as sshd runs: handed back to the scheduler it could be discarded by a
+	// goroutine locked to it elsewhere in the Agent, and sshd would die with a live connection.
+	startErr := make(chan error, 1)
 	waited := make(chan struct{})
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := cmd.Start(); err != nil {
+			startErr <- err
+			return
+		}
+		p.closeChild()
+		startErr <- nil
 		err := reap(cmd)
 		// A process that left sshd's group may still hold a pipe, so EOF is not waited for forever.
 		_ = p.stdout.SetReadDeadline(time.Now().Add(drainWait))
@@ -380,6 +384,21 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			log.Printf("sshx: reaping sshd: %v; its process group may not have been swept", err)
 		}
 	}()
+	if err := <-startErr; err != nil {
+		log.Printf("sshx: start sshd: %v", err)
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "ssh unavailable"), time.Now().Add(time.Second))
+		return
+	}
+	stdin, stdout := p.stdin, p.stdout
+
+	logged := make(chan struct{})
+	go func() {
+		defer close(logged)
+		_, _ = io.Copy(&logWriter{prefix: fmt.Sprintf("sshx: sshd[%d]: ", id)}, p.stderr)
+	}()
+	// Safe beside reap's Wait: the handle knows whether the process has been waited for.
+	kill := func() { _ = cmd.Process.Kill() }
 	defer func() {
 		kill()
 		<-waited
@@ -431,9 +450,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// sshd -> WebSocket. End of output means sshd is done with this connection.
-	outDone := make(chan struct{})
 	go func() {
-		defer close(outDone)
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := stdout.Read(buf)
@@ -484,6 +501,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-tick.C:
 			if err := write(websocket.PingMessage, nil); err != nil {
+				cancel() // closes the socket and kills sshd at once, ahead of the deferred waits
 				return
 			}
 		}

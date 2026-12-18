@@ -170,3 +170,32 @@ func TestAStalledServerEndsTheRelay(t *testing.T) {
 type endless struct{}
 
 func (endless) Read(p []byte) (int, error) { return len(p), nil }
+
+func TestServerTextIsMadePrintable(t *testing.T) {
+	if got := printable([]byte("a\x1b[31mred\x00\nok\x7f")); got != "a?[31mred?\nok?" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Text frames are not the SSH stream, and must not reach stdout.
+func TestTextFramesAreNotRelayed(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("not ssh"))
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("SSH-2.0\r\n"))
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		time.Sleep(100 * time.Millisecond)
+		_ = conn.Close()
+	}))
+	t.Cleanup(ts.Close)
+	var out bytes.Buffer
+	if err := relayWS("ws"+strings.TrimPrefix(ts.URL, "http"), strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "SSH-2.0\r\n" {
+		t.Fatalf("stdout = %q", out.String())
+	}
+}

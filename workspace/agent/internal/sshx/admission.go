@@ -94,7 +94,9 @@ func (c *nonceCache) record(nonce string, exp int64) error {
 	}
 	if len(c.seen) >= nonceCap {
 		for n, e := range c.seen {
-			if e <= now.Unix() {
+			// Kept a clock skew past its expiry: a clock stepped back by less than that must not
+			// make a dropped nonce's signature valid again.
+			if e+int64(clockSkew/time.Second) <= now.Unix() {
 				delete(c.seen, n)
 			}
 		}

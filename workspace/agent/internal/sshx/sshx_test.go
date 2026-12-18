@@ -26,6 +26,15 @@ func fakeSSHD(t *testing.T, body string) string {
 	return path
 }
 
+func keygenPath(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("ssh-keygen is not installed")
+	}
+	return path
+}
+
 func newServer(t *testing.T, cfg Config) (*Server, *httptest.Server, *testCP) {
 	t.Helper()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
@@ -35,6 +44,7 @@ func newServer(t *testing.T, cfg Config) (*Server, *httptest.Server, *testCP) {
 		cfg.StateDir = filepath.Join(t.TempDir(), "ssh")
 	}
 	cp := newTestCP(t)
+	cfg.SSHKeygen = keygenPath(t)
 	s := New(cfg)
 	ts := httptest.NewServer(http.HandlerFunc(s.Handle))
 	t.Cleanup(ts.Close)
@@ -214,7 +224,7 @@ func TestHostKeyIsKeptAndConfigIsRewritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new Server on the same directory is a restarted Agent.
-	s2 := New(Config{Enabled: true, StateDir: dir, SSHD: fakeSSHD(t, "exec cat")})
+	s2 := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: dir, SSHD: fakeSSHD(t, "exec cat")})
 	if err := s2.setup(); err != nil {
 		t.Fatal(err)
 	}

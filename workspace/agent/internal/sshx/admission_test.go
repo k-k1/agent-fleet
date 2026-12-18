@@ -63,6 +63,23 @@ func TestAdmissionRefuses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { refused(t, ts, with(change), http.StatusForbidden) })
 	}
+	t.Run("another key id", func(t *testing.T) {
+		h := cp.header()
+		h.Set(StreamHeader, "k9"+strings.TrimPrefix(h.Get(StreamHeader), "k1"))
+		refused(t, ts, h, http.StatusForbidden)
+	})
+	t.Run("a query string", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/?x=1", nil)
+		req.Header = cp.header()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+	})
 	t.Run("no signature", func(t *testing.T) { refused(t, ts, nil, http.StatusForbidden) })
 	t.Run("a member mark's prefix", func(t *testing.T) {
 		h := http.Header{}
@@ -162,7 +179,7 @@ func TestAnsweringPeerStaysConnected(t *testing.T) {
 
 func TestIdentity(t *testing.T) {
 	_, _, _ = newServer(t, Config{Enabled: true})
-	s := New(Config{Enabled: true, StateDir: filepath.Join(t.TempDir(), "ssh")})
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
 	w := httptest.NewRecorder()
 	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
 	var got identity
@@ -324,4 +341,68 @@ func TestWithoutWaitidNoSSHDIsStarted(t *testing.T) {
 	t.Cleanup(func() { waitidUsable = old })
 	_, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
 	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+}
+
+func TestNonceCacheFullRefusesAndKeepsNoncesPastTheirSkew(t *testing.T) {
+	var c nonceCache
+	exp := time.Now().Unix() + 20
+	for i := 0; i < nonceCap; i++ {
+		if err := c.record("n"+strconv.Itoa(i), exp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.record("one-more", exp); err != errCacheFull {
+		t.Fatalf("a full cache answered %v, want errCacheFull", err)
+	}
+	// Expired by a few seconds is not forgotten: the host's clock may have been stepped back.
+	c.mu.Lock()
+	for n := range c.seen {
+		c.seen[n] = time.Now().Unix() - 5
+	}
+	c.mu.Unlock()
+	if err := c.record("again", exp); err != errCacheFull {
+		t.Fatalf("a nonce within its skew was dropped: %v", err)
+	}
+	c.mu.Lock()
+	for n := range c.seen {
+		c.seen[n] = time.Now().Unix() - int64(clockSkew/time.Second) - 1
+	}
+	c.mu.Unlock()
+	if err := c.record("again", exp); err != nil {
+		t.Fatalf("nonces past their skew were not dropped: %v", err)
+	}
+}
+
+func TestAPartialHostKeyIsRepaired(t *testing.T) {
+	for name, damage := range map[string]func(dir string){
+		"empty private key": func(dir string) { _ = os.WriteFile(filepath.Join(dir, hostKeyName), nil, 0o600) },
+		"no public key":     func(dir string) { _ = os.Remove(filepath.Join(dir, hostKeyName+".pub")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "ssh")
+			s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: dir})
+			first, err := s.hostPublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			damage(dir)
+			again := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: dir})
+			got, err := again.hostPublicKey()
+			if err != nil {
+				t.Fatalf("a damaged key pair was not repaired: %v", err)
+			}
+			if name == "no public key" && got != first {
+				t.Fatal("the public half was derived from another key")
+			}
+		})
+	}
+}
+
+func TestPathsThatCannotGoIntoSSHDConfigAreRefused(t *testing.T) {
+	for _, bad := range []string{"has space", "per%cent", "quo\"te", "line\nbreak"} {
+		s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), bad)})
+		if err := s.setup(); err == nil {
+			t.Errorf("a state directory named %q was accepted", bad)
+		}
+	}
 }

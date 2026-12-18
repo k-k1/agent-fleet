@@ -98,7 +98,7 @@ AGENT_BUILD_TAGS := contract contract_live contract_manual
 # The packages with background goroutines, scoped to what fits a pull request: whole
 # modules under -race are the nightly's job (go-race-nightly.yml). Measured -race -p 2 on a
 # loaded 8-core host: memoryx 271 s, sessionx 183 s, mcpsrv 302 s.
-RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/
+RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/ ./internal/sshx/
 RACE_PKGS_control-plane   := ./internal/runtime/ ./internal/mcpsrv/
 
 CONSOLE := console
