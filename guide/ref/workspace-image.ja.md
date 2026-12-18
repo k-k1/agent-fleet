@@ -47,7 +47,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | 接続の認証情報による Subversion リポジトリへのアクセス | Debian 13 (trixie) のパッケージ | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
 | [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | `af-aws-exec` 経由での AWS のコマンドライン操作 | `2.44.3` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.3/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | AWS CLI からの SSM セッションの開始 | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
-| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | `af-gcloud-exec` 経由での Google Cloud のコマンドライン操作 | `596.0.0` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-596.0.0-linux-x86_64.tar.gz) |
+| [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | `af-gcloud-exec` 経由での Google Cloud のコマンドライン操作 | `596.0.1` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-596.0.1-linux-x86_64.tar.gz) |
 
 ## エージェントの CLI
 
