@@ -425,7 +425,8 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 		a, b := <-done, <-done
 		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
 		if !bytes.Equal(got, newer.files["/ch/"+newer.platformName()]) {
-			t.Fatalf("round %d: the newer helper is not installed (%d bytes there)\nfirst: %v\n%s\nsecond: %v\n%s", round, len(got), a.err, a.out, b.err, b.out)
+			es, _ := os.ReadDir(dir)
+			t.Fatalf("round %d: the newer helper is not installed\nthere: %q\nwant:  %q\nfiles: %v\nfirst: %v\n%s\nsecond: %v\n%s", round, got, newer.files["/ch/"+newer.platformName()], es, a.err, a.out, b.err, b.out)
 		}
 	}
 }
