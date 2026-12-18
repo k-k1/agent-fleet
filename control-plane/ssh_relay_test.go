@@ -485,11 +485,16 @@ type relayStore struct {
 	reauth    func(ctx context.Context) error
 	closeHook func()
 	activity  *atomic.Int32 // counts RecordWorkspaceActivity calls
+	// onActivity runs before the write of the Workspace's presence and may wait.
+	onActivity func(ctx context.Context)
 }
 
 func (s relayStore) RecordWorkspaceActivity(ctx context.Context, ws, lastSeen, connectedUntil, now string) (bool, error) {
 	if s.activity != nil {
 		s.activity.Add(1)
+	}
+	if s.onActivity != nil {
+		s.onActivity(ctx)
 	}
 	return s.Store.RecordWorkspaceActivity(ctx, ws, lastSeen, connectedUntil, now)
 }
@@ -682,5 +687,59 @@ func TestSSHRegistryClosesByDeviceAndTenant(t *testing.T) {
 	}
 	if n := reg.closeTenant("t1"); n != 2 {
 		t.Errorf("closeTenant: %d, want both of t1 (a is still filed)", n)
+	}
+}
+
+// A hand-off that is not done by the deadline is refused before the upgrade, whichever step is
+// slow, and the Agent's socket does not stay open.
+func TestSSHRelayAHandoffPastTheDeadlineIsRefused(t *testing.T) {
+	t.Run("a slow Agent", func(t *testing.T) {
+		r := newRelayEnv(t)
+		r.relay.deadline = 200 * time.Millisecond
+		r.agent.handoff = 600 * time.Millisecond
+		c, resp, err := r.dial(r.signed().header())
+		if err == nil {
+			c.Close()
+			t.Fatal("a stream whose hand-off ran past the deadline was upgraded")
+		}
+		if resp != nil && resp.StatusCode == http.StatusSwitchingProtocols {
+			t.Errorf("status %d", resp.StatusCode)
+		}
+	})
+	t.Run("a presence write that returns late", func(t *testing.T) {
+		r := newRelayEnv(t)
+		r.relay.deadline = 300 * time.Millisecond
+		r.mgr.store = relayStore{Store: r.mgr.store, onActivity: func(ctx context.Context) {
+			time.Sleep(600 * time.Millisecond) // does not look at ctx: the write came back after the deadline
+		}}
+		c, resp, err := r.dial(r.signed().header())
+		if err == nil {
+			c.Close()
+			t.Fatal("a stream whose presence write ran past the deadline was upgraded")
+		}
+		if resp == nil || resp.StatusCode == http.StatusSwitchingProtocols {
+			t.Errorf("response %v", resp)
+		}
+	})
+}
+
+// The lease's end is an instant: a presence write that returns after it leaves nothing held,
+// instead of holding for the whole remaining time counted from before the write.
+func TestSSHRelayAPresenceWriteThatOutlastsTheLeaseHoldsNothing(t *testing.T) {
+	r := newRelayEnv(t)
+	var first atomic.Bool
+	r.mgr.store = relayStore{Store: r.mgr.store, onActivity: func(ctx context.Context) {
+		if first.CompareAndSwap(false, true) {
+			time.Sleep(2500 * time.Millisecond) // only the registration is slow, not the release that follows
+		}
+	}}
+	if _, err := r.mgr.store.(relayStore).Store.(*store.SQL).DB().Exec(`UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=?`, time.Now().Unix()+2, r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.relay.deadline = time.Hour
+	c := r.open(t)
+	echoes(t, c, "x")
+	if n, _, _ := r.mgr.conns.snapshot(r.ws.ID); n != 0 {
+		t.Errorf("%d connections still hold the Workspace after the lease ran out during the write", n)
 	}
 }

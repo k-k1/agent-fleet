@@ -34,9 +34,9 @@ type SSHRelayStore interface {
 	// row for its open incarnation, sets the hold's deadline if this is the incarnation's first
 	// stream, and notes the device's use. A stop or revocation that commits first makes it
 	// refuse; one that commits after finds the stream registered and closes it. clock is read
-	// only once the locks are held, so a wait for them is not spent from an earlier reading: the
-	// signed request's expiry and the device's are judged then, and a request that has run out
-	// rolls everything back.
+	// once, after every lock is held (tenant, membership, device, Workspace), so no wait for one
+	// is spent from an earlier reading: the signed request's expiry and the device's two
+	// deadlines are judged then, and a request that has run out rolls everything back.
 	AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceExpires int64, clock func() int64, leaseTTL, idle int64, addr string, check SSHRuleCheck) (SSHAdmission, error)
 	// ReauthorizeSSHStream reads everything admission looked at, in one statement, for a stream
 	// that is open on the incarnation: device, membership, tenant, rules and incarnation. nil
@@ -71,20 +71,11 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 	if err = checkSSHRulesTx(ctx, tx, d.TenantID, check); err != nil {
 		return SSHAdmission{}, err
 	}
-	// Time is read only now, after any wait for those locks.
-	now := clock()
-	if nonceExpires <= now {
-		return SSHAdmission{}, ErrSSHDeviceGone // the signed request ran out while it waited
-	}
 	// An individual revocation takes no tenant or membership lock, so only the device row
-	// serialises with it. The write is what locks it, and the conditions are re-evaluated on the
-	// row a concurrent revocation committed: no row means revoked or expired, and the whole
-	// admission is rolled back.
-	res, err := tx.ExecContext(ctx,
-		`UPDATE ssh_device SET last_used_at=CASE WHEN last_used_at>? THEN last_used_at ELSE ? END, last_addr=?,
-		   idle_expires_at=CASE WHEN abs_expires_at<? THEN abs_expires_at ELSE ? END
-		 WHERE id=? AND revoked_at=0 AND idle_expires_at>? AND abs_expires_at>?`,
-		now, now, addr, now+idle, now+idle, deviceID, now, now)
+	// serialises with it. This write only locks it: the conditions are re-evaluated on the row a
+	// concurrent revocation committed, and no row means revoked, so the admission is rolled back.
+	// Nothing about time is decided yet, because every wait for a lock is still ahead.
+	res, err := tx.ExecContext(ctx, `UPDATE ssh_device SET revoked_at=revoked_at WHERE id=? AND revoked_at=0`, deviceID)
 	if err != nil {
 		return SSHAdmission{}, err
 	}
@@ -92,10 +83,6 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 		return SSHAdmission{}, err
 	} else if n == 0 {
 		return SSHAdmission{}, ErrSSHDeviceGone
-	}
-	d, err = scanSSHDevice(tx.QueryRowContext(ctx, `SELECT `+sshDeviceCols+` FROM ssh_device WHERE id=?`, deviceID))
-	if err != nil {
-		return SSHAdmission{}, err
 	}
 	res, err = tx.ExecContext(ctx, `INSERT INTO ssh_nonce(device_id, nonce, expires_at) VALUES(?, ?, ?) ON CONFLICT(device_id, nonce) DO NOTHING`,
 		deviceID, nonce, nonceExpires)
@@ -119,6 +106,36 @@ func (s *SQL) AdmitSSHStream(ctx context.Context, deviceID, nonce string, nonceE
 		return SSHAdmission{}, ErrSSHNoWorkspace
 	}
 	w, err := scanSSHWorkspace(tx.QueryRowContext(ctx, `SELECT `+sshWorkspaceCols+` FROM ssh_workspace WHERE membership_id=? AND incarnation<>''`, d.MembershipID))
+	if err != nil {
+		return SSHAdmission{}, err
+	}
+	// Every lock is held: time is read now, once, and everything that depends on it is decided on
+	// this reading. A request or a device that ran out while any of the waits above went on is
+	// refused, and the rollback takes the nonce with it.
+	now := clock()
+	if nonceExpires <= now {
+		return SSHAdmission{}, ErrSSHDeviceGone
+	}
+	// The device's use is noted in one statement whose three columns follow the same comparison,
+	// so an admission read from a slow clock cannot pull the idle deadline or the address back
+	// behind a newer one.
+	res, err = tx.ExecContext(ctx,
+		`UPDATE ssh_device SET
+		   last_addr=CASE WHEN last_used_at>? THEN last_addr ELSE ? END,
+		   idle_expires_at=CASE WHEN last_used_at>? THEN idle_expires_at
+		                        WHEN abs_expires_at<? THEN abs_expires_at ELSE ? END,
+		   last_used_at=CASE WHEN last_used_at>? THEN last_used_at ELSE ? END
+		 WHERE id=? AND revoked_at=0 AND idle_expires_at>? AND abs_expires_at>?`,
+		now, addr, now, now+idle, now+idle, now, now, deviceID, now, now)
+	if err != nil {
+		return SSHAdmission{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return SSHAdmission{}, err
+	} else if n == 0 {
+		return SSHAdmission{}, ErrSSHDeviceGone
+	}
+	d, err = scanSSHDevice(tx.QueryRowContext(ctx, `SELECT `+sshDeviceCols+` FROM ssh_device WHERE id=?`, deviceID))
 	if err != nil {
 		return SSHAdmission{}, err
 	}

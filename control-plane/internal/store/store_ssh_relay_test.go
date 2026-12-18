@@ -366,3 +366,55 @@ func TestSSHAdmissionJudgesTimeAfterTheLocks(t *testing.T) {
 		}
 	}
 }
+
+// Time is read after the last lock, the Workspace row's, not before the wait for it. Postgres only.
+func TestSSHAdmissionReadsTheClockAfterTheLastLock(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	r := newRelayFix(t, st)
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE ssh_workspace SET started_at=started_at WHERE workspace_id=?`, r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	var released atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 1130, func() int64 {
+			if !released.Load() {
+				t.Error("the clock was read while admission still waited for a lock")
+			}
+			return 1100
+		}, 3600, 500, "203.0.113.9", allowAll)
+		done <- err
+	}()
+	waitBlockedBy(t, st, backendPID(t, tx))
+	released.Store(true)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("admission after the wait: %v", err)
+	}
+}
+
+// An admission read from a slow clock, committed after a newer one, moves nothing backwards.
+func TestSSHAdmissionFromASlowClockDoesNotRewindTheDevice(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		r := newRelayFix(t, st)
+		if _, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 1230, func() int64 { return 1200 }, 3600, 500, "198.51.100.7", allowAll); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AdmitSSHStream(ctx, r.dev.ID, freshNonce(), 1130, func() int64 { return 1100 }, 3600, 500, "203.0.113.9", allowAll); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := st.GetSSHDevice(ctx, r.dev.ID)
+		if got.LastUsedAt != 1200 || got.IdleExpiresAt != 1700 || got.LastAddr != "198.51.100.7" {
+			t.Errorf("%s: after the older admission: used=%d idle=%d addr=%q, want 1200 1700 198.51.100.7", name, got.LastUsedAt, got.IdleExpiresAt, got.LastAddr)
+		}
+	}
+}

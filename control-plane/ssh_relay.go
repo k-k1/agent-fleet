@@ -215,7 +215,8 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	m := a.mgr
 	// Every answer below, the Agent's refusal and the upgrader's included, carries the time the
 	// helper corrects its clock by.
-	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(a.now().Unix(), 10))
+	seen, begun := a.now(), time.Now() // one reading of both clocks: the signature's deadline is measured from here
+	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(seen.Unix(), 10))
 	if !a.sources.allow(registerSource(r), a.now()) {
 		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
 		return
@@ -227,7 +228,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusUnauthorized, "invalid_request")
 		return
 	}
-	now := a.now()
+	now := seen
 	if expires <= now.Unix() || expires > now.Add(sshRequestTTL+sshRequestSkew).Unix() {
 		a.refuse(w, http.StatusUnauthorized, "invalid_request") // the server's time rides in X-AF-Server-Time
 		return
@@ -282,9 +283,11 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	check := ruleCheck("", ip)
 	// The stream's own deadline, from admission's start by the monotonic clock: the first 60 s
 	// of the re-check run from here, not from the end of a slow hand-off.
-	admitted := time.Now()
-	// Admission is bounded by the signed request's own expiry, and ends with a stop or revocation.
-	actx, acancel := context.WithDeadline(sctx, admitted.Add(time.Duration(expires-now.Unix())*time.Second))
+	admitted := begun
+	// Admission is bounded by the signed request's own expiry, measured from the reading above to
+	// the fraction of a second (the lookups before this point do not shorten or lengthen it), and
+	// it ends with a stop or revocation. The store judges the expiry again once it holds its locks.
+	actx, acancel := context.WithDeadline(sctx, begun.Add(time.Unix(expires, 0).Sub(seen)))
 	adm, err := m.store.AdmitSSHStream(actx, dev.ID, nonce, expires, func() int64 { return a.now().Unix() }, int64(a.leaseTTL/time.Second),
 		int64(sshDeviceIdle/time.Second), addrOf(ip, r), check)
 	acancel()
@@ -309,14 +312,19 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
 	}
+	// The hand-off to the Agent and the presence write run under the same absolute deadline the
+	// re-check has from the start of admission: a stream not carried by then is not carried.
+	expiry := admitted.Add(a.deadline)
+	hctx, hcancel := context.WithDeadline(sctx, expiry)
+	defer hcancel()
 	rt := m.runtimeFor(ws, noSecretKeys)
-	if st := rt.State(sctx); st != "running" {
+	if st := rt.State(hctx); st != "running" {
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
 	}
 	// Who the Agent is: its boot id for the signature, its incarnation against the one issued, and
 	// the host key it presents, which is trusted the first time and held when it changes.
-	id, err := m.fetchSSHIdentity(sctx, rt)
+	id, err := m.fetchSSHIdentity(hctx, rt)
 	if err != nil {
 		log.Printf("ssh relay: identity (ws=%s): %v", ws.ID, err)
 		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
@@ -327,7 +335,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 		return
 	}
-	switch state, err := m.store.RecordSSHHostKey(sctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
+	switch state, err := m.store.RecordSSHHostKey(hctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
 	case errors.Is(err, store.ErrSSHStaleIncarnation):
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
@@ -355,7 +363,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	if rt.Token() != "" {
 		agentHdr.Set("Authorization", "Bearer "+rt.Token())
 	}
-	down, agentResp, err := a.dialer.DialContext(sctx, (&url.URL{Scheme: "ws", Host: base.Host, Path: "/ws/ssh"}).String(), agentHdr)
+	down, agentResp, err := a.dialer.DialContext(hctx, (&url.URL{Scheme: "ws", Host: base.Host, Path: "/ws/ssh"}).String(), agentHdr)
 	if err != nil {
 		writeAgentHandshakeError(w, agentResp, "cannot reach the workspace's SSH endpoint")
 		return
@@ -364,22 +372,30 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 
 	// The hold on idle stop: bounded by the incarnation's lease, which keepalives do not move. A
 	// lease that has run out holds nothing, and registers no presence at all: a client that
-	// reconnects after it would otherwise restart the ordinary idle clock each time.
+	// reconnects after it would otherwise restart the ordinary idle clock each time. The lease's
+	// end is an absolute instant, and what is left of it is worked out once the registration has
+	// returned, since the write can take as long as the database likes.
 	var releaseOnce sync.Once
 	release := func() {}
-	if d := time.Until(time.Unix(adm.LeaseUntil, 0)); d > 0 {
-		hold, err := m.trackWorkspaceConnection(sctx, ws.ID, "")
+	leaseEnd := time.Unix(adm.LeaseUntil, 0)
+	if time.Until(leaseEnd) > 0 {
+		hold, err := m.trackWorkspaceConnection(hctx, ws.ID, "")
 		if err != nil {
 			writeAPIErr(w, workspaceActivityAPIError(err))
 			return
 		}
 		release = func() { releaseOnce.Do(hold) }
-		t := time.AfterFunc(d, release)
-		defer t.Stop()
 		defer release()
+		if d := time.Until(leaseEnd); d > 0 {
+			t := time.AfterFunc(d, release)
+			defer t.Stop()
+		} else {
+			release()
+		}
 	}
-	if sctx.Err() != nil {
-		a.refuse(w, http.StatusConflict, "workspace_not_running") // a stop or revocation came meanwhile
+	if sctx.Err() != nil || !time.Now().Before(expiry) {
+		// A stop or revocation came meanwhile, or the hand-off ran past the deadline.
+		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 		return
 	}
 
@@ -469,6 +485,12 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 			}
 		}
 	}
+	if !time.Now().Before(admitted.Add(a.deadline)) || ctx.Err() != nil {
+		end("not carried in time")
+		_ = up.Close()
+		_ = down.Close()
+		return "not carried in time"
+	}
 	go pump(up, down, &downMu, "device")
 	go pump(down, up, &upMu, "workspace")
 	// Keepalive towards the device: control frames with a short deadline of their own.
@@ -542,7 +564,8 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelFunc, up, 
 					end("no longer authorised")
 					return
 				default:
-					log.Printf("ssh relay: re-check (device=%s): %v", deviceID, l.err)
+					// Off this goroutine: a log sink that blocks must not hold up the deadline.
+					go log.Printf("ssh relay: re-check (device=%s): %v", deviceID, l.err)
 				}
 			}
 		}
