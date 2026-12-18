@@ -9,6 +9,7 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log"
@@ -212,6 +213,23 @@ func (p sshHelperPolicy) writeTooOld(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(sshHelperTooOldWire{Error: "helper_too_old", Min: p.min, Latest: p.latest})
 }
 
+// sshVerify is the signature check of the signed routes; a test swaps it to see which requests
+// reach it.
+var sshVerify = ed25519.Verify
+
+// sshDummyKeyLine is a valid ed25519 key in the OpenSSH text form that no one holds the private
+// half of: its seed is fixed and public, so nothing signed with it is ever accepted for a device,
+// because the device lookup has to succeed as well.
+var sshDummyKeyLine = func() string {
+	pub := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	var blob []byte
+	for _, part := range [][]byte{[]byte("ssh-ed25519"), pub} {
+		blob = binary.BigEndian.AppendUint32(blob, uint32(len(part)))
+		blob = append(blob, part...)
+	}
+	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
+}()
+
 // --- the signed-request prologue -----------------------------------------------------
 
 // sshSignedRequest is the four headers a device signs a request with.
@@ -273,11 +291,16 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
-	var pub ed25519.PublicKey
+	// An unknown device goes through the same key parse and signature check as a known one, against
+	// a fixed key nobody holds, so the time it takes does not tell whether the device exists. Only
+	// a device that exists and verifies passes.
+	keyLine := sshDummyKeyLine
 	if found {
-		pub, _, _, found = parseSSHEd25519(dev.PublicKey)
+		keyLine = dev.PublicKey
 	}
-	if !found || !ed25519.Verify(pub, sshSignedMessage(spec.prefix, a.origin, spec.route, req.device, req.nonce, req.expires), req.sig) {
+	pub, _, _, parsed := parseSSHEd25519(keyLine)
+	verified := parsed && sshVerify(pub, sshSignedMessage(spec.prefix, a.origin, spec.route, req.device, req.nonce, req.expires), req.sig)
+	if !(found && verified) {
 		a.refuse(w, http.StatusUnauthorized, "invalid_request")
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
@@ -419,6 +442,9 @@ func (d *sshDevicesAPI) gate(h http.HandlerFunc) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		// The list carries the addresses and labels of the member's devices and the URL is the same
+		// for everyone: no shared cache may keep an answer for another member.
+		w.Header().Set("Cache-Control", "no-store")
 		h(w, r)
 	}
 }

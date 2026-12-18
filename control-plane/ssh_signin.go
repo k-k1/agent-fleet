@@ -149,6 +149,7 @@ func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 	a.origin = origin
 	a.served = sw.on && httpsOK
 	m.sshSigninServed.Store(a.served)
+	m.sshHelper.Store(&a.helper)
 	return a
 }
 
@@ -265,6 +266,9 @@ type sshRequest struct {
 	state               string
 	port                int
 	name, os, helperVer string
+	// versionParam is the helper's `version` value as it arrived (capped), kept apart from the label
+	// above: a link to the next page of the chooser carries it back, and the policy judges it again.
+	versionParam string
 	// tenant is the membership the member chose on the chooser page, or "".
 	tenant string
 	// skip is how many tenants the chooser has already shown.
@@ -302,7 +306,11 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 		}
 		skip = n
 	}
-	req := sshRequest{key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
+	versionParam := q.Get("version")
+	if len(versionParam) > sshHelperMaxHeader {
+		versionParam = versionParam[:sshHelperMaxHeader]
+	}
+	req := sshRequest{versionParam: versionParam, key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
 		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version")),
 		tenant: q.Get("tenant"), skip: skip}
 	if req.name == "" {
@@ -431,7 +439,7 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 	// version rides in the query instead (see helperValue), and the policy is judged first.
 	a.helper.announce(w)
 	if a.helper.tooOld(helperValue(r)) {
-		a.errPage(w, r, http.StatusUpgradeRequired, "helper_old")
+		sshHelperOldPage(w, r)
 		return
 	}
 	req, ok := parseSSHRequest(r.URL.Query())
@@ -552,7 +560,7 @@ func (a *sshSigninAPI) chooser(w http.ResponseWriter, r *http.Request, lang, acc
 	link := func(tenant string, skip int) string {
 		q := url.Values{"pubkey": {req.key}, "state": {req.state},
 			"callback": {"http://127.0.0.1:" + strconv.Itoa(req.port) + "/callback"},
-			"name":     {req.name}, "os": {req.os}, "version": {req.helperVer}}
+			"name":     {req.name}, "os": {req.os}, "version": {req.versionParam}}
 		if tenant != "" {
 			q.Set("tenant", tenant)
 		}
@@ -906,7 +914,7 @@ a.opt:hover{border-color:var(--accent)}
 // would meet that gate's 403 first and so show that the route exists.
 func (m *manager) sshSigninGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p := path.Clean(r.URL.Path); (p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || strings.HasPrefix(p, sshDevicesPath+"/")) && !m.sshSigninServed.Load() {
+		if sshRoutesOff(r.URL.Path) && !m.sshSigninServed.Load() {
 			http.NotFound(w, r)
 			return
 		}
@@ -923,10 +931,50 @@ func helperValue(r *http.Request) string {
 		return h
 	}
 	v := r.URL.Query().Get("version")
+	if len(v) > sshHelperMaxHeader {
+		return "" // too long to be a version; not parsed
+	}
 	if _, ok := parseSSHSemver(v); ok {
 		return "af-ssh-helper/" + v + " (page/page)"
 	}
 	return v
+}
+
+// sshHelperOldPage is the 426 for the sign-in page. It reads nothing from the database (no branding
+// lookup, no session): a helper that is too old is refused ahead of the login and must not cost a
+// query or hide behind an outage.
+func sshHelperOldPage(w http.ResponseWriter, r *http.Request) {
+	lang := auth.PreferredUILang(r)
+	data := struct {
+		sshShell
+		T sshErrText
+	}{sshShell{Lang: lang, Accent: brandBaseHex, BrandLabel: "Agent Fleet", Icon: "/brand/icon-192.png"}, sshErrTexts[lang]["helper_old"]}
+	var buf bytes.Buffer
+	if err := sshErrTmpl.Execute(&buf, data); err != nil {
+		http.Error(w, "af-ssh-helper is too old", http.StatusUpgradeRequired)
+		return
+	}
+	setDevIdPPageHeaders(w)
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// sshRoutesOff reports whether p is a route of the SSH sign-in or of the member's devices, which
+// answer 404 while the deployment does not serve SSH. Judged on the cleaned path, as the route
+// table would read it.
+func sshRoutesOff(p string) bool {
+	p = path.Clean(p)
+	return p == sshLoginPath || p == sshLoginAllow || p == sshDevicesPath || strings.HasPrefix(p, sshDevicesPath+"/")
+}
+
+// sshLoginTooOld reports whether a GET of the sign-in page comes from a helper the policy refuses.
+// The auth gate asks it ahead of the session, so an old helper's link is refused before any login.
+func (m *manager) sshLoginTooOld(r *http.Request) bool {
+	if r.Method != http.MethodGet || path.Clean(r.URL.Path) != sshLoginPath || !m.sshSigninServed.Load() {
+		return false
+	}
+	p := m.sshHelper.Load()
+	return p != nil && p.tooOld(helperValue(r))
 }
 
 // nextIsSSHLogin reports whether a login "next" value leads to the SSH sign-in, judged on the

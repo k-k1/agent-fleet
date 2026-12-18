@@ -422,3 +422,38 @@ func TestSSHLogoutReadsTheClockAfterTheLock(t *testing.T) {
 		t.Fatalf("the logout after the wait: %v", err)
 	}
 }
+
+// A key being recorded wins over a lookup that arrives while its transaction is open: the lookup
+// waits for the Workspace's row and then answers "held", never the old key beside a change that has
+// committed. Postgres only.
+func TestSSHHostKeyWaitsForAKeyBeingRecorded(t *testing.T) {
+	st := pgOnlySSH(t)
+	ctx := context.Background()
+	r := newRelayFix(t, st)
+	if _, err := st.RecordSSHHostKey(ctx, r.ws.ID, "inc-1", "ssh-ed25519 KEY-A", 1000); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// What RecordSSHHostKey does for a different key, held open before its commit.
+	if _, err := tx.ExecContext(ctx, `UPDATE ssh_workspace SET pending_host_key='ssh-ed25519 KEY-B', host_key_changed_at=1050 WHERE workspace_id=?`, r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	type res struct {
+		got SSHHostKeyRead
+		err error
+	}
+	n := freshNonce()
+	done := make(chan res, 1)
+	go func() { g, err := r.hostKey(t, n, 1100, allowAll); done <- res{g, err} }()
+	waitBlockedBy(t, st, backendPID(t, tx))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.err != nil || !got.got.Held || got.got.Key != "" {
+		t.Fatalf("a lookup behind a key change: %+v, want held and no key", got)
+	}
+}

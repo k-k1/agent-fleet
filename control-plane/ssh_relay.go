@@ -414,7 +414,13 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	up, err := a.upgrader.Upgrade(w, r, nil)
+	// The upgrader writes only the header it is given, not w.Header(), so the 101 carries the latest
+	// helper version only if it is passed here.
+	var upHdr http.Header
+	if a.helper.hasLatest {
+		upHdr = http.Header{sshHelperLatestHeader: []string{a.helper.latest}}
+	}
+	up, err := a.upgrader.Upgrade(w, r, upHdr)
 	if err != nil {
 		return // the upgrader has answered
 	}

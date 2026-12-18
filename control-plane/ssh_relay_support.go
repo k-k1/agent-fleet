@@ -114,6 +114,50 @@ func (m *manager) openSSHIncarnation(ctx context.Context, ws store.Workspace) (e
 	return sshIncarnationEnv + "=" + inc, inc
 }
 
+// The Agent is not up when a start returns, so its host key is read on a beat until it answers.
+// Both are variables for the tests.
+var (
+	sshHostKeyAfterStartEvery  = 2 * time.Second
+	sshHostKeyAfterStartBudget = 10 * time.Minute
+)
+
+// recordSSHHostKeyAfterStart records the host key the Agent of a fresh start presents, over the
+// authenticated channel, so `trust` can pin it before any stream has been opened: the helper
+// refuses to connect with nothing pinned, so a key that only the first stream recorded could
+// never be reached. It records only for the incarnation this start issued; an Agent that reports
+// another one (a later start replaced it), a stale record or the end of the budget stops it. A
+// key different from the one on record is held by the store as for a stream, never adopted.
+func (m *manager) recordSSHHostKeyAfterStart(ws store.Workspace, rt runtime.Runtime, incarnation string) {
+	if incarnation == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sshHostKeyAfterStartBudget)
+	defer cancel()
+	t := time.NewTicker(sshHostKeyAfterStartEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		actx, acancel := context.WithTimeout(ctx, sshReauthTimeout)
+		id, err := m.fetchSSHIdentity(actx, rt)
+		if err == nil {
+			if id.Incarnation != incarnation {
+				acancel()
+				return
+			}
+			_, err = m.store.RecordSSHHostKey(actx, ws.ID, incarnation, id.HostKey, time.Now().Unix())
+			if err == nil || errors.Is(err, store.ErrSSHStaleIncarnation) {
+				acancel()
+				return
+			}
+		}
+		acancel()
+	}
+}
+
 // sshCloseAttempts and sshCloseTimeout bound the writes that close admission: a stop waits for
 // them, but not for long.
 const (

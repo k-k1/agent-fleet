@@ -761,6 +761,9 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	}
 	// The MCP call counters are on home too, on every runtime.
 	go a.mgr.pullMCPCallsAfterStart(res.ws, rt)
+	if incarnation != "" {
+		go a.mgr.recordSSHHostKeyAfterStart(res.ws, rt, incarnation)
+	}
 	if launchID != "" {
 		// The previous launches' minutes are still on home: fetch them once this container's
 		// Agent answers, filed under their own launch ids.

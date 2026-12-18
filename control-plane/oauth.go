@@ -810,8 +810,14 @@ func (c config) authGate(next http.Handler) http.Handler {
 		// And for the SSH sign-in pages.
 		// A 404 here, not a pass to the route: a cross-origin write would meet the browser write
 		// gate's 403 first, which would tell that the route exists.
-		if (r.URL.Path == sshLoginPath || r.URL.Path == sshLoginAllow) && !c.mgr.sshSigninServed.Load() {
+		if sshRoutesOff(r.URL.Path) && !c.mgr.sshSigninServed.Load() {
 			http.NotFound(w, r)
+			return
+		}
+		// A helper the policy refuses is told so before it is sent to a login it cannot use.
+		if c.mgr.sshLoginTooOld(r) {
+			c.mgr.sshHelper.Load().announce(w)
+			sshHelperOldPage(w, r)
 			return
 		}
 		claims, ok := c.session(r)

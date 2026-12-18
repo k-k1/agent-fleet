@@ -115,6 +115,20 @@ func (s *SQL) ReadSSHHostKey(ctx context.Context, deviceID, nonce string, nonceE
 	} else if n == 0 {
 		return SSHHostKeyRead{}, ErrSSHDeviceGone
 	}
+	// The Workspace's row is the last lock, so a key being recorded (RecordSSHHostKey locks the same
+	// row first) either commits before this reads it or waits for this to commit: an answer is
+	// never the old key next to a change that has already committed.
+	var wsID string
+	err = tx.QueryRowContext(ctx, `SELECT workspace_id FROM ssh_workspace WHERE membership_id=? ORDER BY started_at DESC, workspace_id LIMIT 1`, d.MembershipID).Scan(&wsID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SSHHostKeyRead{}, ErrSSHNeverStarted
+	}
+	if err != nil {
+		return SSHHostKeyRead{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE ssh_workspace SET workspace_id=workspace_id WHERE workspace_id=?`, wsID); err != nil {
+		return SSHHostKeyRead{}, err
+	}
 	if err = spendSSHNonceTx(ctx, tx, deviceID, nonce, nonceExpires); err != nil {
 		return SSHHostKeyRead{}, err
 	}
@@ -132,9 +146,7 @@ func (s *SQL) ReadSSHHostKey(ctx context.Context, deviceID, nonce string, nonceE
 		return SSHHostKeyRead{}, ErrSSHDeviceGone
 	}
 	var have, pending string
-	err = tx.QueryRowContext(ctx,
-		`SELECT host_key, pending_host_key FROM ssh_workspace WHERE membership_id=? ORDER BY started_at DESC, workspace_id LIMIT 1`,
-		d.MembershipID).Scan(&have, &pending)
+	err = tx.QueryRowContext(ctx, `SELECT host_key, pending_host_key FROM ssh_workspace WHERE workspace_id=?`, wsID).Scan(&have, &pending)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && have == "") {
 		return SSHHostKeyRead{}, ErrSSHNeverStarted
 	}
