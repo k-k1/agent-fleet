@@ -8,7 +8,7 @@
 
 ## 背景
 
-Grok Build（xAI の CLI。2026-11-30 に Cursor CLI を吸収）は単一 `agent-host` バイナリで配布され、semver の `unified` チャネルと公開 arch 別チェックサムを持つ。`agent stdio` 上の ACP（stdio 越しの JSON-RPC）、`session_id` と `transcript_path` を渡す config ファイル hooks を備えたフルスクリーン TUI、Terminal セッションごとの可読 JSONL 転写を持ち、現状の認証は cursor.com デバイスフローである。Track 0（[docs/140](../log/140-grok-agent-kind.md)）は 2.0.15 での実ターンを記録し、pre-ADR チェックリスト（[docs/141](../log/141-grok-agent-kind.md)）は 2.0.21 で全 integration surface（許可順序、セッションロック、hook 帰属、資格情報取扱い、live egress）を再検証した。契約 surface のほぼ全てが `kind=cursor` と異なる（バイナリ配置、版管理、`$GROK_HOME`、認証、ACP 選択肢順序）ため `cursor` の流用は却下し、独自 kind とする。未統合の Cursor プラン利用者は `cursor` チャネルが release を止めるまで `cursor` に残る。
+Grok Build（xAI の CLI。2026-11-30 に Cursor CLI を吸収）は単一 `agent-host` バイナリで配布され、semver の `unified` チャネルと公開 arch 別チェックサムを持つ。`agent stdio` 上の ACP（stdio 越しの JSON-RPC）、`session_id` と `transcript_path` を渡す config ファイル hooks を備えたフルスクリーン TUI、Terminal セッションごとの可読 JSONL 転写を持ち、現状の認証は cursor.com デバイスフローである。Track 0（[docs/140](../log/140-grok-agent-kind.md)）は 2.0.15 での実ターンを記録し、pre-ADR チェックリスト（[docs/141](../log/141-grok-agent-kind-preadr.md)）は 2.0.21 で全 integration surface（許可順序、セッションロック、hook 帰属、資格情報取扱い、live egress）を再検証した。契約 surface のほぼ全てが `kind=cursor` と異なる（バイナリ配置、版管理、`$GROK_HOME`、認証、ACP 選択肢順序）ため `cursor` の流用は却下し、独自 kind とする。未統合の Cursor プラン利用者は `cursor` チャネルが release を止めるまで `cursor` に残る。
 
 ## 決定
 
@@ -37,4 +37,4 @@ Grok Build（xAI の CLI。2026-11-30 に Cursor CLI を吸収）は単一 `agen
 
 ## 結果
 
-- 記録 [docs/141](../log/141-grok-agent-kind.md) に pre-ADR 全証拠。#6110 チェックリストは実測で解消。本 ADR 採択後、#6110 の下に実装トラック（agent パッケージ＋read 層、Managed driver＋共有 driver 改修、配備、CP/Console）が続く。
+- 記録 [docs/141](../log/141-grok-agent-kind-preadr.md) に pre-ADR 全証拠。#6110 チェックリストは実測で解消。本 ADR 採択後、#6110 の下に実装トラック（agent パッケージ＋read 層、Managed driver＋共有 driver 改修、配備、CP/Console）が続く。

@@ -8,7 +8,7 @@ English | [日本語](0153-grok-agent-kind.ja.md)
 
 ## Context
 
-Grok Build (xAI's CLI, which absorbed the Cursor CLI on 2026-11-30) ships as a single `agent-host` binary on a semver `unified` channel with published per-arch checksums. It speaks ACP over `agent stdio` (JSON-RPC over stdio), runs a full-screen TUI with config-file hooks that carry `session_id` and `transcript_path`, keeps a readable JSONL transcript per Terminal session, and authenticates today through a cursor.com device flow. Track 0 ([docs/140](../log/140-grok-agent-kind.md)) recorded real turns on 2.0.15; the pre-ADR checklist ([docs/141](../log/141-grok-agent-kind.md)) re-verified every integration surface on 2.0.21, including permission ordering, the session lock, hook attribution, credential handling, and live egress. Almost every contract surface differs from `kind=cursor` (binary layout, versioning, `$GROK_HOME`, auth, ACP option order), so repurposing `cursor` was rejected in favor of an own kind; members on unmerged Cursor plans stay on `cursor` until its channel stops releasing.
+Grok Build (xAI's CLI, which absorbed the Cursor CLI on 2026-11-30) ships as a single `agent-host` binary on a semver `unified` channel with published per-arch checksums. It speaks ACP over `agent stdio` (JSON-RPC over stdio), runs a full-screen TUI with config-file hooks that carry `session_id` and `transcript_path`, keeps a readable JSONL transcript per Terminal session, and authenticates today through a cursor.com device flow. Track 0 ([docs/140](../log/140-grok-agent-kind.md)) recorded real turns on 2.0.15; the pre-ADR checklist ([docs/141](../log/141-grok-agent-kind-preadr.md)) re-verified every integration surface on 2.0.21, including permission ordering, the session lock, hook attribution, credential handling, and live egress. Almost every contract surface differs from `kind=cursor` (binary layout, versioning, `$GROK_HOME`, auth, ACP option order), so repurposing `cursor` was rejected in favor of an own kind; members on unmerged Cursor plans stay on `cursor` until its channel stops releasing.
 
 ## Decision
 
@@ -37,4 +37,4 @@ Grok Build (xAI's CLI, which absorbed the Cursor CLI on 2026-11-30) ships as a s
 
 ## Results
 
-- Journal [docs/141](../log/141-grok-agent-kind.md) records the full pre-ADR evidence; the #6110 checklist is cleared by measurement. Implementation tracks (agent package + read layer, Managed driver + shared-driver changes, deployment, CP/Console) follow under #6110 once this ADR is adopted.
+- Journal [docs/141](../log/141-grok-agent-kind-preadr.md) records the full pre-ADR evidence; the #6110 checklist is cleared by measurement. Implementation tracks (agent package + read layer, Managed driver + shared-driver changes, deployment, CP/Console) follow under #6110 once this ADR is adopted.
