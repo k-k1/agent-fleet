@@ -63,8 +63,8 @@ const (
 	sshRetention  = 7 * 24 * time.Hour
 	sshPruneEvery = 10 * time.Minute
 
-	// sshMaxMemberships bounds how many eligible memberships the chooser lists.
-	sshMaxMemberships = 50
+	// sshChooserPage is how many tenants the chooser lists at a time.
+	sshChooserPage = 50
 
 	sshPagesPerHour        = 30
 	sshAllowsPerHour       = 60
@@ -257,12 +257,14 @@ type sshRequest struct {
 	name, os, helperVer string
 	// tenant is the membership the member chose on the chooser page, or "".
 	tenant string
+	// skip is how many tenants the chooser has already shown.
+	skip int
 }
 
 // parseSSHRequest vets the query. Nothing may be redirected to until every part is valid, and a
 // repeated parameter is refused rather than resolved.
 func parseSSHRequest(q url.Values) (sshRequest, bool) {
-	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version", "tenant"} {
+	for _, k := range []string{"pubkey", "state", "callback", "name", "os", "version", "tenant", "skip"} {
 		if len(q[k]) > 1 {
 			return sshRequest{}, false
 		}
@@ -282,9 +284,17 @@ func parseSSHRequest(q url.Values) (sshRequest, bool) {
 	if t := q.Get("tenant"); t != "" && !sshTenantRE.MatchString(t) {
 		return sshRequest{}, false
 	}
+	skip := 0
+	if v := q.Get("skip"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 100000 {
+			return sshRequest{}, false
+		}
+		skip = n
+	}
 	req := sshRequest{key: canonical, fingerprint: fp, state: q.Get("state"), port: port,
 		name: cleanLabel(q.Get("name")), os: cleanLabel(q.Get("os")), helperVer: cleanLabel(q.Get("version")),
-		tenant: q.Get("tenant")}
+		tenant: q.Get("tenant"), skip: skip}
 	if req.name == "" {
 		req.name = "device"
 	}
@@ -353,23 +363,24 @@ func (a *sshSigninAPI) member(r *http.Request, id identity) (store.Identity, []s
 	return ident, ms, nil
 }
 
-// eligible are the memberships that may add a device from this browser right now, each judged on
-// its own tenant's rules, read for this view. The decision that counts is made again inside the
-// transaction that approves.
+// eligible are the memberships that may add a device from this browser right now, each judged
+// on its own tenant's rules, all read in one go for this view. The decision that counts is made
+// again inside the transaction that approves.
 func (a *sshSigninAPI) eligible(r *http.Request, ms []store.MembershipView) ([]store.MembershipView, *apiError) {
 	ctx := r.Context()
 	prov, ip := sessionProviderFrom(ctx), clientIPFrom(ctx)
+	ids := make([]string, 0, len(ms))
+	for _, mv := range ms {
+		ids = append(ids, mv.TenantID)
+	}
+	rules, err := a.mgr.store.ListSSHOptedInRules(ctx, ids)
+	if err != nil {
+		return nil, internalErr(err)
+	}
 	var out []store.MembershipView
 	for _, mv := range ms {
-		rules, found, err := a.mgr.store.GetSSHTenantRules(ctx, mv.TenantID)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		if found && sshRulesAllow(rules, prov, ip) {
+		if rl, ok := rules[mv.TenantID]; ok && sshRulesAllow(rl, prov, ip) {
 			out = append(out, mv)
-			if len(out) >= sshMaxMemberships {
-				break // the chooser shows this many; a tenant beyond them is reached by its parameter
-			}
 		}
 	}
 	return out, nil
@@ -519,25 +530,47 @@ func (a *sshSigninAPI) page(w http.ResponseWriter, r *http.Request) {
 // opens the approval page for it, which makes the ticket.
 func (a *sshSigninAPI) chooser(w http.ResponseWriter, r *http.Request, lang, account string, req sshRequest, ms []store.MembershipView) {
 	type option struct{ URL, Label, Role string }
-	var opts []option
-	for _, mv := range ms {
-		// Built from what was vetted, not from the query as it came: nothing unused is carried
-		// into the links, and what is carried is bounded.
-		q := url.Values{"pubkey": {req.key}, "state": {req.state}, "tenant": {mv.MembershipID},
+	// Built from what was vetted, not from the query as it came: nothing unused is carried into
+	// a link, and what is carried is bounded.
+	link := func(tenant string, skip int) string {
+		q := url.Values{"pubkey": {req.key}, "state": {req.state},
 			"callback": {"http://127.0.0.1:" + strconv.Itoa(req.port) + "/callback"},
 			"name":     {req.name}, "os": {req.os}, "version": {req.helperVer}}
+		if tenant != "" {
+			q.Set("tenant", tenant)
+		}
+		if skip > 0 {
+			q.Set("skip", strconv.Itoa(skip))
+		}
+		return sshLoginPath + "?" + q.Encode()
+	}
+	skip := req.skip
+	if skip >= len(ms) {
+		skip = 0
+	}
+	end := min(skip+sshChooserPage, len(ms))
+	var opts []option
+	for _, mv := range ms[skip:end] {
 		label := mv.TenantName
 		if label == "" {
 			label = mv.TenantSlug
 		}
-		opts = append(opts, option{sshLoginPath + "?" + q.Encode(), label, mv.Role})
+		opts = append(opts, option{link(mv.MembershipID, 0), label, mv.Role})
+	}
+	var prev, next string
+	if skip > 0 {
+		prev = link("", max(skip-sshChooserPage, 0))
+	}
+	if end < len(ms) {
+		next = link("", end)
 	}
 	data := struct {
 		sshShell
-		T       sshPageText
-		Email   string
-		Options []option
-	}{a.shell(r, lang), sshPageTexts[lang], account, opts}
+		T          sshPageText
+		Email      string
+		Options    []option
+		Prev, Next string
+	}{a.shell(r, lang), sshPageTexts[lang], account, opts, prev, next}
 	var buf bytes.Buffer
 	if err := sshChooseTmpl.Execute(&buf, data); err != nil {
 		log.Printf("ssh signin: chooser: %v", err)
@@ -721,6 +754,7 @@ type sshPageText struct {
 	SelfDeclared, GoesTo, Allow, Cancel           string
 	Warn, Footer                                  string
 	ChooseHeading, ChooseLead                     string
+	Prev, Next                                    string
 }
 
 var sshPageTexts = map[string]sshPageText{
@@ -730,8 +764,9 @@ var sshPageTexts = map[string]sshPageText{
 		Account: "アカウント", Tenant: "接続先のテナント", Device: "端末", Fingerprint: "鍵の指紋",
 		Reports: "名前・OS・バージョン", SelfDeclared: "端末自身の申告であり、確認されたものではありません",
 		GoesTo: "許可後の戻り先", Allow: "許可する", Cancel: "キャンセル",
-		Warn:          "押してよいのは、たった今この画面を開く「af-ssh-helper login」を自分で実行した直後だけです。このページのアドレスや、許可後の移動先のアドレスを他の人に渡さないでください。",
-		Footer:        "端末は Console からいつでも取り消せます。取り消すと接続は閉じますが、起動済みのプロセスは終了しません。",
+		Warn:   "押してよいのは、たった今この画面を開く「af-ssh-helper login」を自分で実行した直後だけです。このページのアドレスや、許可後の移動先のアドレスを他の人に渡さないでください。",
+		Footer: "端末は Console からいつでも取り消せます。取り消すと接続は閉じますが、起動済みのプロセスは終了しません。",
+		Prev:   "← 前のテナント", Next: "次のテナント →",
 		ChooseHeading: "どのテナントの Workspace に接続しますか？", ChooseLead: "SSH を使えるテナントが複数あります。この端末を追加するテナントを選んでください。",
 	},
 	"en": {
@@ -740,8 +775,9 @@ var sshPageTexts = map[string]sshPageText{
 		Account: "Account", Tenant: "Tenant to connect to", Device: "Device", Fingerprint: "Key fingerprint",
 		Reports: "Name, OS and version", SelfDeclared: "declared by the device itself, not verified",
 		GoesTo: "After you allow it you are sent back to", Allow: "Allow", Cancel: "Cancel",
-		Warn:          "Press Allow only right after you ran af-ssh-helper login yourself, which opened this page. Never give the address of this page, or of where it sends you, to anyone.",
-		Footer:        "You can revoke a device in the Console at any time. Revoking closes its connections but does not end processes already started.",
+		Warn:   "Press Allow only right after you ran af-ssh-helper login yourself, which opened this page. Never give the address of this page, or of where it sends you, to anyone.",
+		Footer: "You can revoke a device in the Console at any time. Revoking closes its connections but does not end processes already started.",
+		Prev:   "← Previous tenants", Next: "Next tenants →",
 		ChooseHeading: "Which tenant's Workspace?", ChooseLead: "SSH is on for more than one of your tenants. Choose the one to add this device to.",
 	},
 }
@@ -835,6 +871,8 @@ a.opt:hover{border-color:var(--accent)}
 <p class="lead">{{.T.ChooseLead}}</p>
 <div class="row"><small>{{.T.Account}}</small>{{.Email}}</div>
 {{range .Options}}<a class="opt" href="{{.URL}}"><b>{{.Label}}</b> · {{.Role}}</a>
+{{end}}{{if .Prev}}<a class="opt" href="{{.Prev}}">{{.T.Prev}}</a>
+{{end}}{{if .Next}}<a class="opt" href="{{.Next}}">{{.T.Next}}</a>
 {{end}}</div>
 </main>
 </body></html>`))

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -1004,21 +1005,39 @@ func TestRateLimiterKeepsBusyKeysWhenFull(t *testing.T) {
 	}
 }
 
-// A full table is swept now and then, not on every call.
+// A full table is swept now and then, not on every call: keys that expire just after a sweep are
+// dropped at the next one, and until then a new key meets the shared bucket.
 func TestRateLimiterSweepsAFullTableOnlyNowAndThen(t *testing.T) {
-	rl := newRateLimiter(1, time.Hour, 3)
-	now := time.Now()
-	for _, k := range []string{"a", "b", "c"} {
-		rl.allow(k, now)
+	rl := newRateLimiter(1, time.Hour, 2)
+	t0 := time.Now()
+	rl.allow("a", t0)
+	rl.allow("b", t0)
+	// Just before they expire the table is full of busy keys: a sweep finds nothing, and the next
+	// one is scheduled a minute out.
+	t1 := t0.Add(time.Hour - time.Second)
+	if !rl.allow("new-1", t1) {
+		t.Fatal("the shared bucket refused its first caller")
 	}
-	rl.allow("x", now) // full: sweeps once, finds nothing idle
-	swept := rl.nextSweep
-	if !swept.After(now) {
+	if !rl.nextSweep.After(t1) {
 		t.Fatal("no sweep was scheduled")
 	}
-	rl.allow("y", now.Add(time.Second))
-	if !rl.nextSweep.Equal(swept) {
-		t.Error("a full table was swept again at once")
+	scheduled := rl.nextSweep
+	// "a" and "b" have expired, but the next sweep is not due: a new key still meets the shared
+	// bucket, which is spent.
+	t2 := t0.Add(time.Hour + 10*time.Second)
+	if rl.allow("new-2", t2) {
+		t.Error("a new key had its own bucket before the sweep was due")
+	}
+	if !rl.nextSweep.Equal(scheduled) {
+		t.Error("the table was swept before it was due")
+	}
+	// Once it is due the idle keys go and the new key has a bucket of its own.
+	t3 := scheduled.Add(time.Second)
+	if !rl.allow("new-3", t3) {
+		t.Error("a new key still shared the bucket after the sweep was due")
+	}
+	if rl.nextSweep.Equal(scheduled) {
+		t.Error("the sweep did not move its schedule")
 	}
 }
 
@@ -1119,4 +1138,66 @@ func addTorsion(t *testing.T, pub, torsion []byte) []byte {
 		t.Fatal(err)
 	}
 	return new(edwards25519.Point).Add(p, q).Bytes()
+}
+
+// More tenants than a page: the chooser pages, and the last tenant can be reached from the screen.
+func TestSSHChooserPagesAndReachesTheLastTenant(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	for i := 0; i < sshChooserPage+1; i++ { // with the default tenant: a page and two more
+		e.addTenant()
+	}
+	first := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()
+	if got := strings.Count(first, "tenant="); got != sshChooserPage {
+		t.Fatalf("the first page lists %d tenants, want %d", got, sshChooserPage)
+	}
+	nextRE := regexp.MustCompile(`href="(/ssh/login\?[^"]*skip=[0-9]+[^"]*)"`)
+	m := nextRE.FindStringSubmatch(first)
+	if m == nil {
+		t.Fatal("no link to the next tenants on the first page")
+	}
+	next := html.UnescapeString(m[1])
+	second := e.request(http.MethodGet, next, "", nil, "").Body.String()
+	if got := strings.Count(second, "tenant="); got != 2 {
+		t.Fatalf("the second page lists %d tenants, want the 2 left", got)
+	}
+	// Whatever the second page lists is reachable: follow its first tenant to its ticket.
+	hrefs := regexp.MustCompile(`href="([^"]*tenant=[^"]*)"`).FindAllStringSubmatch(second, -1)
+	if len(hrefs) == 0 {
+		t.Fatal("the second page has no tenant links")
+	}
+	link := html.UnescapeString(hrefs[0][1])
+	u, err := url.Parse(link)
+	if err != nil || u.Query().Get("tenant") == "" {
+		t.Fatalf("link %q: %v", link, err)
+	}
+	chosen := e.request(http.MethodGet, link, "", nil, "")
+	if mm := sshMembershipRE.FindStringSubmatch(chosen.Body.String()); mm == nil || mm[1] != u.Query().Get("tenant") {
+		t.Errorf("a tenant on the second page did not lead to its ticket: %d", chosen.Code)
+	}
+	if !strings.Contains(second, "前のテナント") && !strings.Contains(second, "Previous tenants") {
+		t.Error("the second page has no way back")
+	}
+	if strings.Contains(second, "次のテナント") || strings.Contains(second, "Next tenants") {
+		t.Error("the last page offers a next page")
+	}
+}
+
+// What a member is offered is read in one statement however many memberships there are.
+func TestSSHEligibilityIsOneRead(t *testing.T) {
+	k := newSSHKey(t)
+	e := newSSHEnv(t, true, true)
+	for i := 0; i < 20; i++ {
+		tn, err := e.mgr.store.CreateTenant(context.Background(), "off-"+strconv.Itoa(100+i), "Off")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.mgr.store.EnsureMembership(context.Background(), e.ident.ID, tn.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
+	if rec.Code != http.StatusOK || !sshTicketRE.MatchString(rec.Body.String()) {
+		t.Fatalf("one tenant on among 20 that are off: %d", rec.Code)
+	}
 }

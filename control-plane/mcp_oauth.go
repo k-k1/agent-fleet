@@ -649,6 +649,8 @@ type rateLimiter struct {
 	hits    map[string][]time.Time
 	// nextSweep is when a full table may next be swept for idle keys: sweeping is a pass over
 	// every key under the lock, so a full table pays for it once in a while, not on every call.
+	// The price is that keys which expire just after a sweep are only dropped at the next one, so
+	// for up to a minute a new key can still be sent to the shared bucket while the table is full.
 	nextSweep time.Time
 }
 

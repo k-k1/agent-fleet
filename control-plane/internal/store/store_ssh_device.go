@@ -98,6 +98,10 @@ type SSHDeviceStore interface {
 	// deciding what to offer. The step that
 	// matters is checked again inside its own transaction.
 	GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenantRules, bool, error)
+	// ListSSHOptedInRules reads, in a few statements however many ids there are, the rules of
+	// those of the given tenants that are active and opted in, keyed by tenant id. The others are
+	// simply absent: what a member may be offered is decided from this one read.
+	ListSSHOptedInRules(ctx context.Context, tenantIDs []string) (map[string]SSHTenantRules, error)
 	// GetSSHApproval reads an approval row of the given kind by hash, spent or expired or not,
 	// and changes nothing: the exchange looks at the code's tenant, key and provider before it
 	// lets the code be spent.
@@ -352,6 +356,40 @@ func (s *SQL) GetSSHTenantRules(ctx context.Context, tenantID string) (SSHTenant
 	}
 	r.Enabled = on != 0
 	return r, err == nil, err
+}
+
+func (s *SQL) ListSSHOptedInRules(ctx context.Context, tenantIDs []string) (map[string]SSHTenantRules, error) {
+	out := map[string]SSHTenantRules{}
+	const chunk = 500
+	for start := 0; start < len(tenantIDs); start += chunk {
+		part := tenantIDs[start:min(start+chunk, len(tenantIDs))]
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT id, slug, allowed_providers, allowed_cidrs FROM tenant
+			 WHERE id IN (`+marks+`) AND status='active' AND ssh_enabled<>0`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			r := SSHTenantRules{Enabled: true}
+			if err := rows.Scan(&id, &r.Slug, &r.AllowedProviders, &r.AllowedCIDRs); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = r
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // checkSSHRulesTx applies check to the tenant's rules as read inside the transaction.

@@ -940,3 +940,48 @@ func TestSSHSuspendedTenantIsRefusedEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// What a member may be offered comes from one read, which leaves out tenants that are off,
+// suspended or unknown.
+func TestSSHListOptedInRules(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range homeOpStores(t) {
+		on := newSSHFix(t, st, true)
+		off, err := st.CreateTenant(ctx, "off-"+NewID()[:6], "Off")
+		if err != nil {
+			t.Fatal(err)
+		}
+		susp, err := st.CreateTenant(ctx, "susp-"+NewID()[:6], "Susp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetTenantSSH(ctx, susp.ID, true, on.mem.IdentityID, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.ExecContext(ctx, `UPDATE tenant SET status='suspended' WHERE id=?`, susp.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetTenantAllowedCIDRs(ctx, on.tenant, "203.0.113.0/24"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.ListSSHOptedInRules(ctx, []string{on.tenant, off.ID, susp.ID, "unknown"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !got[on.tenant].Enabled || got[on.tenant].AllowedCIDRs != "203.0.113.0/24" || got[on.tenant].Slug == "" {
+			t.Errorf("%s: rules = %+v, want only the opted-in active tenant", name, got)
+		}
+		// More ids than one statement takes: all of them are read.
+		ids := make([]string, 0, 1203)
+		for i := 0; i < 1200; i++ {
+			ids = append(ids, "none-"+strconv.Itoa(i))
+		}
+		ids = append(ids, on.tenant)
+		if got, err := st.ListSSHOptedInRules(ctx, ids); err != nil || len(got) != 1 {
+			t.Errorf("%s: with %d ids: %d rules (%v)", name, len(ids), len(got), err)
+		}
+		if got, err := st.ListSSHOptedInRules(ctx, nil); err != nil || len(got) != 0 {
+			t.Errorf("%s: no ids: %v %v", name, got, err)
+		}
+	}
+}
