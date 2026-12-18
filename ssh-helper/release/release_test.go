@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -328,4 +329,108 @@ func TestCLIEndToEnd(t *testing.T) {
 func sha(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
+}
+
+func TestCompareVersions(t *testing.T) {
+	order := []string{"0.9.0", "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.1", "1.2.3", "1.10.0", "2.0.0"}
+	for i := range order {
+		for j := range order {
+			want := 0
+			if i < j {
+				want = -1
+			} else if i > j {
+				want = 1
+			}
+			if got := compareVersions(order[i], order[j]); got != want {
+				t.Errorf("compare(%s, %s) = %d, want %d", order[i], order[j], got, want)
+			}
+		}
+	}
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	b, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func publishedDir(t *testing.T, key ed25519.PrivateKey, version string) string {
+	t.Helper()
+	dir := fakeFiles(t, version)
+	m, err := BuildManifest(dir, version, testBase, testReleased)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := m.Marshal()
+	os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644)
+	os.WriteFile(filepath.Join(dir, "manifest.json.sig"), []byte(SignManifest(key, b)+"\n"), 0o644)
+	return dir
+}
+
+func TestChannelOnlyMovesForward(t *testing.T) {
+	k, pub := newKey(t)
+	other, _ := newKey(t)
+	cur := publishedDir(t, k, "1.2.0")
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.3.0"), cur); err != nil {
+		t.Errorf("newer stable refused: %v", err)
+	}
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.1.0"), cur); err == nil {
+		t.Error("an older tag published later moved the channel back")
+	}
+	// The same release again is a resumed run: allowed, and uploading it changes nothing.
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.2.0"), cur); err != nil {
+		t.Errorf("re-running the same release: %v", err)
+	}
+	// A different build of the same version must not replace the published one.
+	again := publishedDir(t, k, "1.2.0")
+	mb, _ := os.ReadFile(filepath.Join(again, "manifest.json"))
+	mb = bytes.Replace(mb, []byte(testReleased), []byte("2026-12-02T10:00:00Z"), 1)
+	os.WriteFile(filepath.Join(again, "manifest.json"), mb, 0o644)
+	os.WriteFile(filepath.Join(again, "manifest.json.sig"), []byte(SignManifest(k, mb)+"\n"), 0o644)
+	if err := CheckChannelUpdate(pub, again, cur); !errors.Is(err, errNotNewer) {
+		t.Errorf("a second build of 1.2.0 replaced the first: %v", err)
+	}
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.4.0-rc.1"), cur); err == nil {
+		t.Error("a release candidate reached the channel")
+	}
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.3.0"), publishedDir(t, other, "1.2.0")); err == nil {
+		t.Error("a channel signed by another key was overwritten silently")
+	}
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.1.0"), cur); !errors.Is(err, errNotNewer) {
+		t.Errorf("a rollback must be the skippable kind of refusal, got %v", err)
+	}
+	// Half-finished publish of 1.3.0: only the signature, or only the manifest, was replaced.
+	next := publishedDir(t, k, "1.3.0")
+	half := publishedDir(t, k, "1.2.0")
+	copyFile(t, filepath.Join(next, "manifest.json.sig"), filepath.Join(half, "manifest.json.sig"))
+	if err := CheckChannelUpdate(pub, next, half); err != nil {
+		t.Errorf("resuming after the signature was replaced: %v", err)
+	}
+	half = publishedDir(t, k, "1.2.0")
+	copyFile(t, filepath.Join(next, "manifest.json"), filepath.Join(half, "manifest.json"))
+	if err := CheckChannelUpdate(pub, next, half); err != nil {
+		t.Errorf("resuming after the manifest was replaced: %v", err)
+	}
+	if err := CheckChannelUpdate(pub, publishedDir(t, k, "1.0.0"), ""); err != nil {
+		t.Errorf("first release refused: %v", err)
+	}
+}
+
+func TestCheckEmbedded(t *testing.T) {
+	dir := fakeFiles(t, testVersion)
+	m, _ := BuildManifest(dir, testVersion, testBase, testReleased)
+	if CheckEmbedded(dir, m, "KEYB64==", "https://example.com/m.json") == nil {
+		t.Error("builds without the embedded values passed")
+	}
+	for _, f := range m.Files {
+		os.WriteFile(filepath.Join(dir, f.Name), []byte("x KEYB64== https://example.com/m.json "+testVersion), 0o755)
+	}
+	if err := CheckEmbedded(dir, m, "KEYB64==", "https://example.com/m.json"); err != nil {
+		t.Error(err)
+	}
 }

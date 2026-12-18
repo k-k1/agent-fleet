@@ -14,7 +14,9 @@ the command to do it is printed.
 
 Optional environment: AF_SSH_HELPER_DIR (install directory), AF_SSH_HELPER_CHANNEL (https URL
 holding manifest.json and manifest.json.sshsig, for a mirror with the same signing key),
-AF_SSH_HELPER_FILES (https URL to fetch the binary from instead of the manifest's url).
+AF_SSH_HELPER_FILES (https URL to fetch the binary from instead of the manifest's url),
+AF_SSH_HELPER_ALLOW_PRERELEASE=1 (accept a release candidate; the channel only has stable ones),
+AF_SSH_HELPER_ALLOW_DOWNGRADE=1 (install over a newer helper).
 
 .PARAMETER AddToPath
 Add the install directory to the user PATH.
@@ -35,8 +37,34 @@ function Exit-Install([string]$Message) { throw "af-ssh-helper install: $Message
 # turn a check that could not run into one that passed. So every check below is a function
 # that returns $true only when it positively succeeded and answers $false for any error.
 
+# Every hop is https. Windows PowerShell 5.1 follows a redirect to http without a word, and
+# PowerShell 7 only refuses from 7.4, so redirects are followed here, one request at a time.
 function Invoke-Download([string]$Url, [string]$OutFile) {
-    try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $OutFile }
+    try {
+        for ($hop = 0; $hop -lt 10; $hop++) {
+            if ($Url -notlike 'https://*') { throw "refusing a URL that is not https: $Url" }
+            $req = [Net.HttpWebRequest]::Create($Url)
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = 'af-ssh-helper-install'
+            $resp = $req.GetResponse()
+            try {
+                $code = [int]$resp.StatusCode
+                if ($code -ge 300 -and $code -lt 400) {
+                    $location = $resp.Headers['Location']
+                    if (-not $location) { throw "redirect without a Location from $Url" }
+                    $Url = (New-Object Uri ((New-Object Uri $Url), $location)).AbsoluteUri
+                    continue
+                }
+                $in = $resp.GetResponseStream()
+                $out = [IO.File]::Create($OutFile)
+                try { $in.CopyTo($out) }
+                finally { $out.Dispose(); $in.Dispose() }
+                return
+            }
+            finally { $resp.Close() }
+        }
+        throw 'too many redirects'
+    }
     catch { Exit-Install "could not download ${Url}: $($_.Exception.Message)" }
 }
 
@@ -53,6 +81,24 @@ function Get-Sha256([string]$Path) {
 function Test-FileMatch([string]$Path, [int64]$Size, [string]$Sha256) {
     try { return (([IO.FileInfo]$Path).Length -eq $Size) -and ((Get-Sha256 $Path) -eq $Sha256) }
     catch { return $false }
+}
+
+# The version the installed helper reports, or $null when it cannot be told.
+function Get-InstalledVersion([string]$Exe) {
+    try {
+        $text = (& $Exe version 2>$null) -join ' '
+        if ($text -match '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?') { return $Matches[0] }
+    }
+    catch { return $null }
+    return $null
+}
+
+# True when version $A is older than $B (a pre-release is older than its release).
+function Test-Older([string]$A, [string]$B) {
+    $ca = [version]($A -replace '-.*$', '')
+    $cb = [version]($B -replace '-.*$', '')
+    if ($ca -ne $cb) { return ($ca -lt $cb) }
+    return ($A -like '*-*' -and $B -notlike '*-*')
 }
 
 # True only when ssh-keygen says the manifest's signature is good. The manifest must reach its
@@ -145,6 +191,20 @@ function Install-AfSshHelper([switch]$AddToPath) {
         $f = @($m.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq $arch }) | Select-Object -First 1
         if (-not $f) { Exit-Install "the release has no build for windows/$arch" }
         if ($f.name -notmatch '^af-ssh-helper_[A-Za-z0-9._-]+$') { Exit-Install "unexpected file name in the manifest: $($f.name)" }
+        if ($m.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { Exit-Install "the manifest's version is not a semantic version: $($m.version)" }
+        if ($f.sha256 -notmatch '^[0-9a-f]{64}$') { Exit-Install "the manifest's checksum for $($f.name) is not a sha256" }
+        # The channel carries stable releases only, and an install must not go backwards: both
+        # are signed facts, so a replayed old manifest is what the signature cannot tell.
+        if ($m.version -like '*-*' -and $env:AF_SSH_HELPER_ALLOW_PRERELEASE -ne '1') {
+            Exit-Install "$($m.version) is a pre-release; set AF_SSH_HELPER_ALLOW_PRERELEASE=1 to install it"
+        }
+        $installed = Join-Path $dir 'af-ssh-helper.exe'
+        if ((Test-Path $installed) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {
+            $have = Get-InstalledVersion $installed
+            if ($have -and (Test-Older $m.version $have)) {
+                Exit-Install "$installed is version $have, newer than $($m.version); set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to go back"
+            }
+        }
         $url = if ($files) { $files.TrimEnd('/') + '/' + $f.name } else { $f.url }
         if ($url -notlike 'https://*') { Exit-Install "refusing a download URL that is not https: $url" }
 
@@ -155,14 +215,27 @@ function Install-AfSshHelper([switch]$AddToPath) {
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $target = Join-Path $dir 'af-ssh-helper.exe'
-        # A running exe cannot be overwritten but can be renamed; the helper removes the .old
-        # file on its next start, and so does the next run of this script.
-        if (Test-Path $target) {
-            Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
-            Move-Item $target "$target.old" -Force
+        # A file of this run's own next to the target, finished before anything is touched. A
+        # running exe cannot be overwritten but can be renamed; the helper removes the .old file
+        # on its next start, and so does the next run of this script. If the last rename fails,
+        # the old one is put back: a failed upgrade never leaves the helper off the path.
+        $staged = "$target.new." + [Guid]::NewGuid().ToString('N')
+        Copy-Item $bin $staged -Force
+        try {
+            $old = "$target.old"
+            $moved = $false
+            if (Test-Path $target) {
+                Remove-Item $old -Force -ErrorAction SilentlyContinue
+                Move-Item $target $old -Force
+                $moved = $true
+            }
+            try { Move-Item $staged $target -Force }
+            catch {
+                if ($moved) { Move-Item $old $target -Force }
+                throw
+            }
         }
-        Copy-Item $bin "$target.new" -Force
-        Move-Item "$target.new" $target -Force
+        finally { Remove-Item $staged -Force -ErrorAction SilentlyContinue }
         Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
         Write-Step "  installed $target"
     }

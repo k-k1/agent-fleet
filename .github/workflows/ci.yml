@@ -228,8 +228,8 @@ jobs:
         run: make vet MODULES=ssh-helper/release
       - name: go test (installers against a local signed release)
         run: make test MODULES=ssh-helper/release
-      - name: shellcheck install.sh
-        run: shellcheck ssh-helper/install/install.sh
+      - name: shellcheck the installer and the release scripts
+        run: shellcheck ssh-helper/install/install.sh ssh-helper/release/*.sh
       - name: PSScriptAnalyzer install.ps1
         shell: pwsh
         run: |

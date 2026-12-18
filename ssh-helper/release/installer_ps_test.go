@@ -14,47 +14,45 @@ import (
 // does not depend on the OS, on Linux under pwsh. Windows PowerShell only trusts the
 // Windows certificate store, so the test certificate is added to it for the test.
 
-func winName() string {
-	arch := "amd64"
-	if runtime.GOARCH == "arm64" {
-		arch = "arm64"
-	}
-	return FileName(testVersion, "windows", arch)
-}
-
+// psShells lists the PowerShells to test. CI has to run all of them: Windows PowerShell 5.1
+// takes branches that PowerShell 7 never does, so a runner that lost one must fail, not pass.
 func psShells(t *testing.T) []string {
 	t.Helper()
+	want := []string{"pwsh"}
+	if runtime.GOOS == "windows" {
+		want = append(want, "powershell")
+	}
 	var shells []string
-	for _, n := range []string{"pwsh", "powershell"} {
-		if p, err := exec.LookPath(n); err == nil {
-			shells = append(shells, p)
+	for _, n := range want {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			if os.Getenv("AF_REQUIRE_INSTALLER_TESTS") != "" {
+				t.Fatalf("%s is required in CI", n)
+			}
+			continue
 		}
+		shells = append(shells, p)
 	}
 	if len(shells) == 0 {
-		if os.Getenv("AF_REQUIRE_INSTALLER_TESTS") != "" {
-			t.Fatal("pwsh is required in CI")
-		}
 		t.Skip("no PowerShell")
 	}
 	needTool(t, "ssh-keygen")
 	return shells
 }
 
+// trustCert adds the fixture's one-run certificate to the current user's root store on Windows,
+// which is what Windows PowerShell and curl.exe consult, and removes it by its thumbprint.
+// The certificate is valid for an hour and its key never leaves the test process.
 func trustCert(t *testing.T, f *fixture) {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	cert := f.srv.Certificate()
-	if out, err := exec.Command("certutil", "-addstore", "-f", "Root", f.caFile).CombinedOutput(); err != nil {
+	if out, err := exec.Command("certutil", "-user", "-addstore", "Root", f.caFile).CombinedOutput(); err != nil {
 		t.Fatalf("certutil: %v\n%s", err, out)
 	}
-	t.Cleanup(func() {
-		exec.Command("certutil", "-delstore", "Root", cert.SerialNumber.Text(16)).Run()
-	})
+	t.Cleanup(func() { exec.Command("certutil", "-user", "-delstore", "Root", f.certHash).Run() })
 }
 
-// runInstallPS runs the stamped installer with one shell. mode is "file" (-File) or
-// "scriptblock" (the documented one-liner form, which is how -AddToPath is passed).
 func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, extraEnv ...string) shRun {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "install", "install.ps1"))
@@ -74,9 +72,17 @@ func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, 
 	}
 	dir := filepath.Join(home, "bin")
 	args := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"}
-	if mode == "file" {
+	switch mode {
+	case "file":
 		args = append(args, "-File", file)
-	} else {
+	case "oneliner":
+		// The command the guide shows, fetching the installer over https from the fixture.
+		line := oneliner(t, "powershell", f.Channel)
+		if runtime.GOOS != "windows" {
+			line = strings.ReplaceAll(line, "curl.exe", "curl")
+		}
+		args = append(args, "-Command", line)
+	default:
 		args = append(args, "-Command", "& ([scriptblock]::Create([IO.File]::ReadAllText('"+file+"')))")
 	}
 	c := exec.Command(shell, args...)
@@ -92,7 +98,7 @@ func runInstallPS(t *testing.T, shell string, f *fixture, mode, channel string, 
 	}
 	c.Env = append(base,
 		"AF_SSH_HELPER_DIR="+dir, "TMPDIR="+tmpdir, "TEMP="+tmpdir, "TMP="+tmpdir,
-		"SSL_CERT_FILE="+f.caFile)
+		"SSL_CERT_FILE="+f.caFile, "CURL_CA_BUNDLE="+f.caFile)
 	c.Env = append(c.Env, extraEnv...)
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
@@ -118,7 +124,7 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 				t.Fatalf("%s: install failed: %v\n%s", mode, r.err, r.out)
 			}
 			got, err := os.ReadFile(filepath.Join(r.dir, "af-ssh-helper.exe"))
-			if err != nil || !bytes.Equal(got, f.files["/ch/"+winName()]) {
+			if err != nil || !bytes.Equal(got, f.files["/ch/"+f.winName()]) {
 				t.Fatalf("%s: installed file is not the windows build (%v)", mode, err)
 			}
 			if es, _ := os.ReadDir(r.dir); len(es) != 1 {
@@ -135,7 +141,7 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 		os.MkdirAll(old, 0o755)
 		os.WriteFile(filepath.Join(old, "af-ssh-helper.exe"), []byte("old"), 0o755)
 		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+old)
-		if got, _ := os.ReadFile(filepath.Join(old, "af-ssh-helper.exe")); r.err != nil || !bytes.Equal(got, f.files["/ch/"+winName()]) {
+		if got, _ := os.ReadFile(filepath.Join(old, "af-ssh-helper.exe")); r.err != nil || !bytes.Equal(got, f.files["/ch/"+f.winName()]) {
 			t.Fatalf("upgrade failed: %v\n%s", r.err, r.out)
 		}
 		if es, _ := os.ReadDir(old); len(es) != 1 {
@@ -146,7 +152,7 @@ func TestInstallPSInstallsAndUpgrades(t *testing.T) {
 
 func TestInstallPSRefusals(t *testing.T) {
 	eachPS(t, func(t *testing.T, shell string, f *fixture) {
-		key := "/ch/" + winName()
+		key := "/ch/" + f.winName()
 		orig := f.files[key]
 
 		check := func(name, want string, r shRun) {
@@ -193,5 +199,65 @@ func TestInstallPSRefusals(t *testing.T) {
 		f.publish(f.priv)
 
 		check("unstamped copy", "no release key", runInstallPS(t, shell, f, "file", "raw"))
+	})
+}
+
+func TestInstallPSOneLiner(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		r := runInstallPS(t, shell, f, "oneliner", f.Channel)
+		if r.err != nil {
+			t.Fatalf("the documented one-liner failed: %v\n%s", r.err, r.out)
+		}
+		if got, err := os.ReadFile(filepath.Join(r.dir, "af-ssh-helper.exe")); err != nil || !bytes.Equal(got, f.files["/ch/"+f.winName()]) {
+			t.Fatalf("not installed (%v)\n%s", err, r.out)
+		}
+	})
+}
+
+func TestInstallPSRefusesARedirectToHTTP(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		n := f.redirectToHTTP()
+		r := runInstallPS(t, shell, f, "file", f.Channel)
+		r.refused(t)
+		if !strings.Contains(r.out, "not https") {
+			t.Errorf("expected an https refusal:\n%s", r.out)
+		}
+		if n.Load() != 0 {
+			t.Errorf("the http side was requested %d times", n.Load())
+		}
+	})
+}
+
+func TestInstallPSPrereleaseAndDowngrade(t *testing.T) {
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		f.version = "1.2.3-rc.1"
+		f.publish(f.priv)
+		r := runInstallPS(t, shell, f, "file", f.Channel)
+		r.refused(t)
+		if !strings.Contains(r.out, "pre-release") {
+			t.Errorf("expected a pre-release refusal:\n%s", r.out)
+		}
+		if r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_ALLOW_PRERELEASE=1"); r.err != nil {
+			t.Fatalf("explicit pre-release install failed: %v\n%s", r.err, r.out)
+		}
+		if runtime.GOOS == "windows" {
+			return // the stand-in helper below is a shell script
+		}
+		f.version = testVersion
+		f.publish(f.priv)
+		dir := filepath.Join(t.TempDir(), "bin")
+		os.MkdirAll(dir, 0o755)
+		old := []byte("#!/bin/sh\necho 'af-ssh-helper 9.0.0'\n")
+		os.WriteFile(filepath.Join(dir, "af-ssh-helper.exe"), old, 0o755)
+		r = runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err == nil || !strings.Contains(r.out, "newer than") {
+			t.Fatalf("downgrade was not refused:\n%s", r.out)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper.exe")); !bytes.Equal(got, old) {
+			t.Error("the installed helper was changed")
+		}
+		if r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1"); r.err != nil {
+			t.Fatalf("explicit downgrade failed: %v\n%s", r.err, r.out)
+		}
 	})
 }

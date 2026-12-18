@@ -24,8 +24,8 @@ Members install a released build with one command (the exact lines, with the cha
 filled in, are in `install/oneliners.md`):
 
 ```
-curl -fsSL <CHANNEL_URL>/install.sh | sh                 # macOS, Linux
-& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing <CHANNEL_URL>/install.ps1)))   # Windows
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.sh | sh   # macOS, Linux
+& ([scriptblock]::Create((curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String)))   # Windows
 ```
 
 The installers check the release manifest against a pinned ed25519 key (with `ssh-keygen -Y

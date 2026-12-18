@@ -4,11 +4,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // keyEnv carries the signing seed. It is never a flag: arguments show up in process lists
@@ -18,6 +20,9 @@ const keyEnv = "SSH_HELPER_RELEASE_KEY"
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "release:", err)
+		if errors.Is(err, errNotNewer) {
+			os.Exit(3) // not a failure: the workflow leaves the channel alone
+		}
 		os.Exit(1)
 	}
 }
@@ -29,6 +34,8 @@ const usage = `usage: release <command> [flags]
   manifest -dir D -version V -base-url U -released T   write manifest.json and SHA256SUMS to D
   sign -dir D -pub B64            write manifest.json.sig and .sshsig (seed from $` + keyEnv + `)
   verify -dir D -pub B64          check the signatures and every file in D
+  channel-ok -dir D -current D2 -pub B64   exit 0 only if D may replace the channel's current release (D2, may be empty)
+  check-embedded -dir D -pub B64 -update-url U   every build in D carries the key, URL and version
   stamp -pub B64 -channel U -in F -out F   fill an installer's placeholders
 `
 
@@ -43,6 +50,8 @@ func run(args []string, stdout io.Writer) error {
 	released := fs.String("released", "", "release time, RFC 3339")
 	pub := fs.String("pub", "", "base64 raw public key")
 	channel := fs.String("channel", "", "https URL of the channel")
+	current := fs.String("current", "", "directory holding the channel's current files")
+	updateURL := fs.String("update-url", "", "the updateURL baked into the builds")
 	in := fs.String("in", "", "input file")
 	out := fs.String("out", "", "output file")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -73,6 +82,22 @@ func run(args []string, stdout io.Writer) error {
 		return signDir(*dir, *pub)
 	case "verify":
 		return verifyDir(*dir, *pub)
+	case "channel-ok":
+		p, err := ParsePublic(*pub)
+		if err != nil {
+			return err
+		}
+		return CheckChannelUpdate(p, *dir, *current)
+	case "check-embedded":
+		b, err := os.ReadFile(filepath.Join(*dir, "manifest.json"))
+		if err != nil {
+			return err
+		}
+		m, err := ParseManifest(b)
+		if err != nil {
+			return err
+		}
+		return CheckEmbedded(*dir, m, strings.TrimSpace(*pub), *updateURL)
 	case "stamp":
 		p, err := ParsePublic(*pub)
 		if err != nil {

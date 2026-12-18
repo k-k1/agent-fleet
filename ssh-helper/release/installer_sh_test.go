@@ -60,6 +60,22 @@ func runInstallSh(t *testing.T, f *fixture, channel string, extraEnv ...string) 
 	return shRun{out: out.String(), err: err, home: home, dir: filepath.Join(home, ".local", "bin")}
 }
 
+// oneliner returns the first fenced block of the given language in oneliners.md, the
+// commands the guide and the Console show, with the channel URL filled in.
+func oneliner(t *testing.T, lang, channel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "install", "oneliners.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "```"+lang+"\n")
+	if !ok {
+		t.Fatalf("no %s block in oneliners.md", lang)
+	}
+	block, _, _ := strings.Cut(rest, "\n```")
+	return strings.ReplaceAll(strings.TrimSpace(block), "<CHANNEL_URL>", channel)
+}
+
 func (r shRun) refused(t *testing.T) {
 	t.Helper()
 	if r.err == nil {
@@ -88,7 +104,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, f.files["/ch/"+platformName()]) {
+	if !bytes.Equal(got, f.files["/ch/"+f.platformName()]) {
 		t.Errorf("installed file is not this platform's build")
 	}
 	if fi, _ := os.Stat(filepath.Join(r.dir, "af-ssh-helper")); fi.Mode()&0o111 == 0 {
@@ -113,7 +129,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 		t.Fatalf("upgrade failed: %v\n%s", r2.err, r2.out)
 	}
 	got, _ = os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
-	if !bytes.Equal(got, f.files["/ch/"+platformName()]) {
+	if !bytes.Equal(got, f.files["/ch/"+f.platformName()]) {
 		t.Error("upgrade did not replace the file")
 	}
 	if strings.Contains(r2.out, "is not on your PATH") {
@@ -123,7 +139,7 @@ func TestInstallShInstallsAndUpgrades(t *testing.T) {
 
 func TestInstallShRefusesTamperedFile(t *testing.T) {
 	f := newFixture(t)
-	k := "/ch/" + platformName()
+	k := "/ch/" + f.platformName()
 	b := append([]byte(nil), f.files[k]...)
 	b[len(b)-2] ^= 0xff // same size, different content: only the sha256 can tell
 	f.files[k] = b
@@ -136,7 +152,7 @@ func TestInstallShRefusesTamperedFile(t *testing.T) {
 
 func TestInstallShRefusesWrongSize(t *testing.T) {
 	f := newFixture(t)
-	k := "/ch/" + platformName()
+	k := "/ch/" + f.platformName()
 	f.files[k] = append(f.files[k], 'x')
 	r := runInstallSh(t, f, f.Channel)
 	r.refused(t)
@@ -149,11 +165,11 @@ func TestInstallShRefusesTamperedManifest(t *testing.T) {
 	f := newFixture(t)
 	// Point this platform at a file the attacker controls, with a matching checksum.
 	evil := []byte("evil binary")
-	f.files["/ch/"+platformName()] = evil
+	f.files["/ch/"+f.platformName()] = evil
 	m := f.files["/ch/manifest.json"]
 	parsed, _ := ParseManifest(m)
 	for i := range parsed.Files {
-		if parsed.Files[i].Name == platformName() {
+		if parsed.Files[i].Name == f.platformName() {
 			parsed.Files[i].SHA256 = sha(evil)
 			parsed.Files[i].Size = int64(len(evil))
 		}
@@ -230,5 +246,114 @@ func TestInstallShFilesMirror(t *testing.T) {
 	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_FILES="+f.Channel)
 	if r.err != nil {
 		t.Fatalf("mirror install failed: %v\n%s", r.err, r.out)
+	}
+}
+
+func TestInstallShOneLiner(t *testing.T) {
+	needTool(t, "sh", "curl", "ssh-keygen")
+	f := newFixture(t)
+	home := t.TempDir()
+	c := exec.Command("sh", "-c", oneliner(t, "sh", f.Channel))
+	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("the documented one-liner failed: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "af-ssh-helper")); err != nil || !bytes.Equal(got, f.files["/ch/"+f.platformName()]) {
+		t.Fatalf("not installed (%v)", err)
+	}
+}
+
+func TestInstallShRefusesARedirectToHTTP(t *testing.T) {
+	f := newFixture(t)
+	n := f.redirectToHTTP()
+	r := runInstallSh(t, f, f.Channel)
+	r.refused(t)
+	if n.Load() != 0 {
+		t.Errorf("the http side was requested %d times", n.Load())
+	}
+}
+
+// A hash tool that fails (or is a stub that does) must not read as a match.
+func TestInstallShRefusesWhenTheHashToolFails(t *testing.T) {
+	f := newFixture(t)
+	stubs := t.TempDir()
+	// The stub prints the right hash and then fails: only a script that checks the tool's
+	// status, not just its output, refuses.
+	stub := "#!/bin/sh\nPATH='" + os.Getenv("PATH") + "'\nout=$(sha256sum \"$@\" 2>/dev/null || shasum -a 256 \"$@\")\necho \"$out\"\nexit 1\n"
+	for _, n := range []string{"sha256sum", "shasum"} {
+		os.WriteFile(filepath.Join(stubs, n), []byte(stub), 0o755)
+	}
+	r := runInstallSh(t, f, f.Channel, "PATH="+stubs+":"+os.Getenv("PATH"))
+	r.refused(t)
+	if !strings.Contains(r.out, "checksum") {
+		t.Errorf("expected a checksum failure:\n%s", r.out)
+	}
+}
+
+func TestInstallShPrereleaseAndDowngrade(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(dir, 0o755)
+	installed := filepath.Join(dir, "af-ssh-helper")
+	stand := func(v string) []byte { return []byte("#!/bin/sh\necho 'af-ssh-helper " + v + "'\n") }
+
+	os.WriteFile(installed, stand("9.0.0"), 0o755)
+	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+	if r.err == nil || !strings.Contains(r.out, "newer than") {
+		t.Fatalf("downgrade was not refused:\n%s", r.out)
+	}
+	if got, _ := os.ReadFile(installed); !bytes.Equal(got, stand("9.0.0")) {
+		t.Error("the installed helper was changed")
+	}
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_DOWNGRADE=1"); r.err != nil {
+		t.Fatalf("explicit downgrade failed: %v\n%s", r.err, r.out)
+	}
+	// Same version, older, and a release candidate of the installed version are all fine to
+	// move off of / onto as the rules say.
+	os.WriteFile(installed, stand("1.2.3"), 0o755)
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir); r.err != nil {
+		t.Fatalf("reinstalling the same version failed: %v\n%s", r.err, r.out)
+	}
+	os.WriteFile(installed, stand("1.0.0"), 0o755)
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir); r.err != nil {
+		t.Fatalf("upgrade failed: %v\n%s", r.err, r.out)
+	}
+
+	f.version = "1.2.3-rc.1"
+	f.publish(f.priv)
+	r = runInstallSh(t, f, f.Channel)
+	r.refused(t)
+	if !strings.Contains(r.out, "pre-release") {
+		t.Errorf("expected a pre-release refusal:\n%s", r.out)
+	}
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_ALLOW_PRERELEASE=1"); r.err != nil {
+		t.Fatalf("explicit pre-release install failed: %v\n%s", r.err, r.out)
+	}
+	os.WriteFile(installed, stand("1.2.3"), 0o755)
+	r = runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_ALLOW_PRERELEASE=1")
+	if r.err == nil || !strings.Contains(r.out, "newer than") {
+		t.Fatalf("a candidate over its own release was not refused as a downgrade:\n%s", r.out)
+	}
+}
+
+// Two installs at once into one directory must both end with a complete helper.
+func TestInstallShConcurrentInstalls(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	done := make(chan shRun, 6)
+	for i := 0; i < 6; i++ {
+		go func() { done <- runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir) }()
+	}
+	for i := 0; i < 6; i++ {
+		if r := <-done; r.err != nil {
+			t.Errorf("an install failed: %v\n%s", r.err, r.out)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
+	if err != nil || !bytes.Equal(got, f.files["/ch/"+f.platformName()]) {
+		t.Fatalf("final file is not the complete build (%v)", err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Errorf("leftovers in %s: %v", dir, es)
 	}
 }
