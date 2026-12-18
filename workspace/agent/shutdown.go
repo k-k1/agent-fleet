@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -38,6 +39,9 @@ func watchShutdownSignals() {
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		sig := <-ch
+		// First, before the sessions are given their grace: no SSH stream is admitted from now
+		// on and the open ones end, whichever way the Workspace is being stopped.
+		sshx.Drain()
 		budget := stopGraceBudget()
 		log.Printf("%s received: graceful shutdown (budget %s)", sig, budget)
 		gracefulShutdown(budget)

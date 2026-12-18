@@ -338,6 +338,9 @@ func deleteWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceID string) error
 		return err
 	}
 	for _, stmt := range []string{
+		// A destroyed Workspace gets a new home, and with it a new host key: the next start is
+		// the first one the relay sees.
+		`DELETE FROM ssh_workspace WHERE workspace_id=?`,
 		`DELETE FROM workspace_stop_intent WHERE workspace_id=?`,
 		`DELETE FROM workspace_auto_stop WHERE workspace_id=?`,
 		`DELETE FROM workspace_image_refresh WHERE workspace_id=?`,

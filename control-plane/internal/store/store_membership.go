@@ -471,6 +471,7 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM mcp_oauth_grant WHERE membership_id=?`, id},
 		{`DELETE FROM mcp_client_oauth_state WHERE membership_id=?`, id},
 		// Devices before approvals, as revokeSSHTx takes them.
+		{`DELETE FROM ssh_workspace WHERE membership_id=?`, id},
 		{`DELETE FROM ssh_device WHERE membership_id=?`, id},
 		{`DELETE FROM ssh_approval WHERE membership_id=?`, id},
 		// sso_session was dropped by 0011 (ssm_profile replaced it). Deleting from a

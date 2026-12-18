@@ -602,6 +602,11 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	// with, and the workspace and membership it must be signed for. Not tied to the public base:
 	// the relay reaches the Agent without it.
 	env = append(env, memberOriginEnv(m.tokenSignMaster(), memberOriginKeyVersion(), ws.ID, ws.MembershipID)...)
+	// Workspace SSH (ADR 0152): the Agent serves the endpoint only when told to, and the ECS
+	// runtimes pass nothing on, so the deployment's switch travels from here.
+	if m.sshRelayServed() {
+		env = append(env, "AF_WS_SSH=1")
+	}
 	// Memo bridge: inject the CP public base + this membership's memo token so the
 	// in-container fleet operator can read/write the memo queue over the public
 	// hairpin (memo_bridge.go). Deterministic token → idempotent re-injection. Requires
@@ -947,6 +952,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 	}
 	return func() ([]string, error) {
 		defer release()
+		m.closeSSHAdmission(lease.Context(), ws) // before the runtime goes
 		leftovers, err := runtime.DestroyRuntime(lease.Context(), rt)
 		if record != nil {
 			if m.finishHomeOperation(*record, err, leftovers) && err == nil {

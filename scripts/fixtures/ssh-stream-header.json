@@ -1,0 +1,20 @@
+{
+  "comment": "Signed by control-plane/ssh_relay_support_test.go and verified by workspace/agent/internal/sshx. Test keys only.",
+  "keys": "v1:qJpJE8pdtnynWKlggUMOd1npVQInRHTAmS569ejttg0,v2:7PCfuRxKS-zvnauhEkGWACn4owSS6DjwBTE0Pg7etPQ",
+  "header": "v1.eyJtIjoiR0VUIiwicCI6Ii93cy9zc2giLCJrIjoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwid3MiOiJ3cy1maXh0dXJlIiwibWIiOiJtYi1maXh0dXJlIiwiZHYiOiJkdi1maXh0dXJlIiwiaW5jIjoiaW5jLWZpeHR1cmUiLCJib290IjoiYm9vdC1maXh0dXJlIiwic2lkIjoic3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMCwibiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ.zTypi96TRNiN36s3AKidPFDGCptCUezoONVz_VQawIrRlXks3DscK4ffRNwktVChriIKU2dL59QX82bMaXlACA",
+  "claims": {
+    "m": "GET",
+    "p": "/ws/ssh",
+    "k": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0000000000000000000000000000000000000000",
+    "ws": "ws-fixture",
+    "mb": "mb-fixture",
+    "dv": "dv-fixture",
+    "inc": "inc-fixture",
+    "boot": "boot-fixture",
+    "sid": "st-fixture",
+    "exp": 4102444800,
+    "n": "AAAAAAAAAAAAAAAAAAAAAA"
+  },
+  "ttlSeconds": 30,
+  "wrongPurposeHeader": "v1.eyJtIjoiR0VUIiwicCI6Ii93cy9zc2giLCJrIjoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwid3MiOiJ3cy1maXh0dXJlIiwibWIiOiJtYi1maXh0dXJlIiwiZHYiOiJkdi1maXh0dXJlIiwiaW5jIjoiaW5jLWZpeHR1cmUiLCJib290IjoiYm9vdC1maXh0dXJlIiwic2lkIjoic3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMCwibiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ.LxrqZFir6N7fSHTbRiVyHWTxzTUdWrI5r1hYL9CEOi5dnX2y_oyFA-T0IZ9QpNdAOAydSrv01g0BuBsP2k-TAQ"
+}

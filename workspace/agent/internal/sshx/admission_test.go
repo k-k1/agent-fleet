@@ -1,7 +1,10 @@
 package sshx
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -404,5 +407,128 @@ func TestPathsThatCannotGoIntoSSHDConfigAreRefused(t *testing.T) {
 		if err := s.setup(); err == nil {
 			t.Errorf("a state directory named %q was accepted", bad)
 		}
+	}
+}
+
+// The header the Control Plane signs (control-plane/ssh_relay_support_test.go writes the file)
+// verifies here, with every claim in the place this side reads it from. A claim renamed on one
+// side only fails this test or the Control Plane's, not a connection at some customer's.
+func TestTheControlPlanesFixtureHeaderVerifies(t *testing.T) {
+	raw, err := os.ReadFile("../../../../scripts/fixtures/ssh-stream-header.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Keys               string       `json:"keys"`
+		Header             string       `json:"header"`
+		Claims             streamClaims `json:"claims"`
+		TTLSeconds         int          `json:"ttlSeconds"`
+		WrongPurposeHeader string       `json:"wrongPurposeHeader"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]ed25519.PublicKey{}
+	for _, item := range strings.Split(fx.Keys, ",") {
+		kid, enc, ok := strings.Cut(item, ":")
+		pub, err := base64.RawURLEncoding.DecodeString(enc)
+		if !ok || err != nil || len(pub) != ed25519.PublicKeySize {
+			t.Fatalf("key %q: %v", item, err)
+		}
+		keys[kid] = ed25519.PublicKey(pub)
+	}
+	got, err := verifyStreamSignature(fx.Header, keys)
+	if err != nil {
+		t.Fatalf("the Control Plane's header does not verify: %v", err)
+	}
+	if got != fx.Claims {
+		t.Errorf("claims read as %+v, signed as %+v", got, fx.Claims)
+	}
+	// Every field is set in the fixture, so a claim the Agent does not read at all shows here.
+	if got.Method == "" || got.Path == "" || got.Key == "" || got.Workspace == "" || got.Membership == "" || got.Device == "" ||
+		got.Incarnation == "" || got.BootID == "" || got.Stream == "" || got.Expires == 0 || got.Nonce == "" {
+		t.Errorf("the fixture leaves a claim empty: %+v", got)
+	}
+	// The same claims signed with the same key under another purpose's prefix do not verify.
+	if fx.WrongPurposeHeader == "" {
+		t.Fatal("the fixture has no header signed for another purpose")
+	}
+	if _, err := verifyStreamSignature(fx.WrongPurposeHeader, keys); err == nil {
+		t.Error("a header signed under the member-origin prefix verified as a stream signature")
+	}
+	// How long the Control Plane signs for is no longer than the Agent accepts.
+	if ttl := time.Duration(fx.TTLSeconds) * time.Second; ttl <= 0 || ttl > maxStreamLifetime {
+		t.Errorf("the Control Plane signs for %s, the Agent accepts up to %s", ttl, maxStreamLifetime)
+	}
+}
+
+// When the Agent is told to stop, admission closes by its own hand: the open streams end, a new
+// one and the identity both answer 503, whichever way the Control Plane stops the Workspace.
+func TestDrainClosesAdmissionAndOpenStreams(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	conn, _, err := dial(t, ts, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the stream to open", func() bool { return s.Active() == 1 })
+	s.Drain()
+	eventually(t, "the open stream to end", func() bool { return s.Active() == 0 })
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Error("a drained stream still delivers data")
+	}
+	refused(t, ts, cp.header(), http.StatusServiceUnavailable)
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("identity while draining: %d, want 503", w.Code)
+	}
+}
+
+func TestIdentityReportsTheStartsIncarnation(t *testing.T) {
+	t.Setenv(EnvIncarnation, "inc-7")
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	var got identity
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Incarnation != "inc-7" {
+		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
+	}
+}
+
+// Drain between a stream's signature check and its registration: the stream finds it set, and is
+// refused, instead of registering after the list of streams to close was taken.
+func TestDrainBetweenAdmissionAndRegistrationRefusesTheStream(t *testing.T) {
+	s, ts, cp := newServer(t, Config{Enabled: true, SSHD: fakeSSHD(t, "exec cat")})
+	reached := false
+	s.testAfterAdmit = func() { reached = true; s.Drain() }
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), cp.header())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("the stream was admitted after a drain")
+	}
+	body := ""
+	if resp != nil {
+		b, _ := io.ReadAll(resp.Body)
+		body = string(b)
+	}
+	if !reached || resp == nil || resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, "ssh_draining") {
+		t.Fatalf("hook reached=%v, answer %v %q: want the drain's own 503", reached, resp, body)
+	}
+	if s.Active() != 0 {
+		t.Errorf("%d streams are registered after the drain", s.Active())
+	}
+}
+
+// The identity request that was in the middle of reading the key when the Agent was told to stop
+// does not answer as if it were the current Agent.
+func TestDrainDuringTheIdentityRequestRefusesIt(t *testing.T) {
+	s := New(Config{Enabled: true, SSHKeygen: keygenPath(t), StateDir: filepath.Join(t.TempDir(), "ssh")})
+	reached := false
+	s.testAfterKey = func() { reached = true; s.Drain() }
+	w := httptest.NewRecorder()
+	s.HandleIdentity(w, httptest.NewRequest(http.MethodGet, "/ssh/identity", nil))
+	if !reached || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "ssh_draining") {
+		t.Errorf("hook reached=%v, identity answered %d after a drain in the middle of it, want the drain's 503: %s", reached, w.Code, w.Body)
 	}
 }

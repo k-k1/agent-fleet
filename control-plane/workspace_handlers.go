@@ -706,6 +706,18 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		launchID = newLaunchID()
 		extraEnv = append(append([]string(nil), extraEnv...), usagehistory.LaunchEnv+"="+launchID)
 	}
+	// Workspace SSH: this start's incarnation, recorded before the container is built with it.
+	// Not when the runtime is up or coming up already: Start is then a no-op and the container
+	// keeps the incarnation it was started with, which a new record would stop matching.
+	var incarnation string
+	if !a.mgr.sshRelayServed() {
+		// nothing is asked of the runtime for SSH where SSH is not served
+	} else if st := rt.State(ctx); st != "running" && st != "starting" {
+		var env string
+		if env, incarnation = a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
+			extraEnv = append(append([]string(nil), extraEnv...), env)
+		}
+	}
 	if armed := a.mgr.armPreviewForStart(ctx, &startRes, keys, extraEnv); armed != nil {
 		rt = armed
 	} else if fresh := a.mgr.refreshGitTokenForStart(ctx, &startRes, keys, extraEnv); fresh != nil {
@@ -725,6 +737,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
 	}
 	if err := rt.Start(ctx); err != nil {
+		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
 			return &apiError{http.StatusConflict, errCodeHomeOperationInProgress, err.Error()}
@@ -732,6 +745,9 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 		return internalErr(err)
 	}
 	if err := lease.checkpoint(ctx); err != nil {
+		// Before the start is aborted: the context here may be cancelled already, which the close
+		// does not depend on.
+		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation)
 		if f, ok := rt.(runtime.StartFencer); ok {
 			abortCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = f.AbortUncommittedStart(abortCtx)

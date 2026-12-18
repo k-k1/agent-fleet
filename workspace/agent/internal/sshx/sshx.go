@@ -95,8 +95,15 @@ type Server struct {
 	streams map[uint64]*stream
 	nextID  atomic.Uint64
 	nonces  nonceCache
+	// draining is set when the Agent is told to stop: nothing new is admitted from then on.
+	draining atomic.Bool
 
 	pingEvery, pongWait time.Duration
+
+	// testAfterAdmit runs between a stream's admission and its registration. Tests only.
+	testAfterAdmit func()
+	// testAfterKey runs in the identity answer after the host key is read. Tests only.
+	testAfterKey func()
 }
 
 // New returns a Server for cfg.
@@ -133,6 +140,22 @@ func fromEnv() *Server {
 	return defaultServer
 }
 
+// Drain stops admitting streams and ends the open ones. The Agent calls it when it is told to
+// stop (SIGTERM, which every way of stopping a Workspace sends first), so admission closes by
+// the Agent's own hand whichever path the Control Plane's stop took.
+func Drain() { fromEnv().Drain() }
+
+// Drain: see the package function.
+//
+// The flag is set under the lock a stream registers under, so a stream either registered before
+// and is in the list that is closed here, or finds the flag set when it tries to register.
+func (s *Server) Drain() {
+	s.mu.Lock()
+	s.draining.Store(true)
+	s.mu.Unlock()
+	s.CloseAll()
+}
+
 // Handle serves GET /ws/ssh with the environment's configuration.
 func Handle(w http.ResponseWriter, r *http.Request) { fromEnv().Handle(w, r) }
 
@@ -157,18 +180,35 @@ func (s *Server) HandleIdentity(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "ssh_disabled", "Workspace SSH is not enabled on this Workspace")
 		return
 	}
+	if s.draining.Load() {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
+		return
+	}
 	pub, err := s.hostPublicKey()
 	if err != nil {
 		log.Printf("sshx: identity: %v", err)
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_unavailable", "the SSH server could not be prepared")
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, identity{BootID: bootID, HostKey: pub})
+	if s.testAfterKey != nil {
+		s.testAfterKey()
+	}
+	// Preparing may have taken a while: an answer that says "this is the current Agent" must not
+	// go out after the Agent was told to stop.
+	if s.draining.Load() {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, identity{BootID: bootID, HostKey: pub, Incarnation: os.Getenv(EnvIncarnation)})
 }
 
+// identity is what the Control Plane learns about this Agent process before it signs a stream.
+// Incarnation is the one the Workspace was started with: the Control Plane compares it with
+// the one it issued and refuses when they differ.
 type identity struct {
-	BootID  string `json:"bootId"`
-	HostKey string `json:"hostKey"`
+	BootID      string `json:"bootId"`
+	HostKey     string `json:"hostKey"`
+	Incarnation string `json:"incarnation"`
 }
 
 type stream struct {
@@ -290,6 +330,10 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "ssh_disabled", "Workspace SSH is not enabled on this Workspace")
 		return
 	}
+	if s.draining.Load() {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
+		return
+	}
 	claims, status, err := s.admit(r, time.Now())
 	if err != nil {
 		log.Printf("sshx: refused a stream: %v", err)
@@ -305,7 +349,15 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Counted before anything is allocated, so a refusal costs nothing and is a plain HTTP status.
+	if s.testAfterAdmit != nil {
+		s.testAfterAdmit()
+	}
 	s.mu.Lock()
+	if s.draining.Load() {
+		s.mu.Unlock()
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_draining", "this Workspace is stopping")
+		return
+	}
 	if len(s.streams) >= s.cfg.MaxStreams {
 		s.mu.Unlock()
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "ssh_busy", "too many SSH connections to this Workspace")
