@@ -53,6 +53,11 @@ func runInstallSh(t *testing.T, f *fixture, channel string, extraEnv ...string) 
 	}
 	home := t.TempDir()
 	c := exec.Command("sh")
+	for _, e := range extraEnv {
+		if e == "TEST_SH_TRACE=1" {
+			c = exec.Command("sh", "-x") // the race test wants a trace if it fails
+		}
+	}
 	c.Stdin = strings.NewReader(script)
 	c.Env = append([]string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home, "CURL_CA_BUNDLE=" + f.caFile}, extraEnv...)
 	var out bytes.Buffer
@@ -421,8 +426,8 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 	for round := 0; round < 25; round++ {
 		dir := filepath.Join(t.TempDir(), "bin")
 		done := make(chan shRun, 2)
-		go func() { done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir) }()
-		go func() { done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir) }()
+		go func() { done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1") }()
+		go func() { done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir, "TEST_SH_TRACE=1") }()
 		a, b := <-done, <-done
 		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
 		if !bytes.Equal(got, newer.files["/ch/"+newer.platformName()]) {
