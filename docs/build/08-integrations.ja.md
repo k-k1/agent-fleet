@@ -439,7 +439,7 @@ Jira は git でなく作業項目インボックス
   5xx を返したときは、エラーの後に `status` ウォッチを案内する 1 行を足す（ADR 0133）。jira-cli では
   読み取り専用のコマンド（`readonly_cmd`）は、標準出力と標準エラーが端末でないときに、ラッパーが
   再実行のために捕まえる stderr（最後の試行）を見る。端末の無いほかの jira-cli の実行（書き込みと、
-  `readonly_cmd` が知らないコマンド）は、時間の上限の有無にかかわらず stderr を FIFO でシェルの組み込み
+  `readonly_cmd` が知らないコマンド）は、時間の上限の有無にかかわらず stderr をパイプでシェルの組み込み
   コマンドだけの中継（`relay_5xx`）に通し、中継は行が終わるごとに渡す。説明文の経路の create は、もともと
   溜めている stderr を読む。端末ありの実行には付けない。数えるのは jira-cli 1.7.0 の `ExitIfError` の形（空行の後に Jira の
   エラー本文か、本文が無ければステータス行が来て、「Received unexpected response '<status>'」とその定型の 1 行で終わる）だけで、Jira の

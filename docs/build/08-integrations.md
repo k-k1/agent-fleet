@@ -486,7 +486,7 @@ those variables in for one `exec`:
   For jira-cli's read-only commands (`readonly_cmd`) it reads the stderr the wrapper captures for
   their re-runs (the last attempt), when stdout and stderr are not a terminal. Every other jira-cli
   run with no terminal (the writes, and commands `readonly_cmd` does not know) passes its stderr
-  through a FIFO to a relay of shell builtins (`relay_5xx`), which hands each line on as it ends,
+  through a pipe to a relay of shell builtins (`relay_5xx`), which hands each line on as it ends,
   bounded or not; a create on the description path reads the stderr it already holds. A run with a
   terminal gets none. Only jira-cli
   1.7.0's `ExitIfError` form counts (an empty line, then Jira's error body or, without one, the

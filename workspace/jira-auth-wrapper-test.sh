@@ -76,6 +76,8 @@ tr '\0' ' ' <"/proc/$PPID/cmdline" >"$STUB_DIR/jira.parent.cmd" 2>/dev/null
 [ ! -f "$STUB_DIR/plan.$n.hang" ] && [ ! -f "$STUB_DIR/plan.$n.deaf" ] || exec sleep "$(cat "$STUB_DIR"/plan.$n.hang "$STUB_DIR"/plan.$n.deaf 2>/dev/null | head -n1)"
 [ ! -f "$STUB_DIR/plan.$n.out" ] || cat "$STUB_DIR/plan.$n.out"
 [ ! -f "$STUB_DIR/plan.$n.err" ] || cat "$STUB_DIR/plan.$n.err" >&2
+# plan.N.bg: leave a child behind that holds stderr for N seconds (its PID in bg.pid).
+[ ! -f "$STUB_DIR/plan.$n.bg" ] || { sleep "$(cat "$STUB_DIR/plan.$n.bg")" & echo $! >"$STUB_DIR/bg.pid"; }
 # plan.N.linger: stay a while after the output (N seconds), as a slow request would.
 [ ! -f "$STUB_DIR/plan.$n.linger" ] || sleep "$(cat "$STUB_DIR/plan.$n.linger")"
 [ ! -f "$STUB_DIR/plan.$n.rc" ] || exit "$(cat "$STUB_DIR/plan.$n.rc")"
@@ -2026,6 +2028,63 @@ for n in 1 6; do
   wait "$wpid"; rc=$?
   [ "$rc" = 1 ] || fail "closed stderr reader after $n lines: rc=$rc, want jira's 1"
 done
+# Every byte reaches the caller, NUL included, and such output gives no hint.
+reset; oauth
+printf 'first\0part' >"$T/plan.1.err"; echo 1 >"$T/plan.1.rc"
+run -- issue move AB-1 Done
+cmp -s "$T/err" "$T/plan.1.err" || fail "relay NUL: '$(od -c "$T/err")'"
+# The rule matches bytes: a reason phrase that is not valid UTF-8 counts in a UTF-8 locale too.
+EFF="$(cli_err "503 Service$(printf '\377')Unavailable" x)"
+hint_case "read, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue view AB-1
+hint_case "write, byte 0xff" 503 "$SITE" 1 "$EFF" LC_ALL=C.utf8 -- issue move AB-1 Done
+# No helper the wrapper starts besides jira gets the token (mktemp, rm, sleep, timeout and the
+# printf it runs), unbounded so that timeout only writes the line.
+mkdir -p "$T/spybin"
+for b in mktemp mkfifo rm sleep timeout printf; do
+  printf '#!/bin/sh\n[ -z "${JIRA_API_TOKEN-}" ] || echo %s >>"$STUB_DIR/helper.leak"\nexec /usr/bin/%s "$@"\n' "$b" "$b" >"$T/spybin/$b"
+  chmod +x "$T/spybin/$b"
+done
+reset; oauth; rm -f "$T/helper.leak"
+plan 1 1 "" "$E503"
+run PATH="$T/spybin:$T/bin:/usr/bin:/bin" AF_JIRA_TIMEOUT=0 -- issue move AB-1 Done
+[ "$(hints)" = 1 ] && [ ! -f "$T/helper.leak" ] || fail "helpers got the token: $(cat "$T/helper.leak" 2>/dev/null) hints=$(hints)"
+# A umask that leaves a file unreadable changes nothing: there is no file.
+reset; oauth; rm -f "$T/jira.count"
+plan 1 1 "" "$E503"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" \
+  timeout 10 bash -c 'umask 0444; exec bash "$0" "$@"' "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null
+rc=$?
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] || fail "umask 0444: rc=$rc stderr '$(cat "$T/err")'"
+chmod -R u+rwx "$T/home" "$T/tmp"
+# A child jira left behind holding stderr delays the end by a second at most; its output still
+# reaches the caller, jira's status is kept, and there is no hint (the relay did not end).
+# Also under an inherited errexit, where a kill of a process already gone must not end the wrapper.
+for v in 0 1 0:errexit; do
+  st="${v%%:*}"
+  reset; oauth; rm -f "$T/bg.pid"
+  if [ "$st" = 0 ]; then plan 1 0 OUT "warn"; else plan 1 1 OUT "$E503"; fi
+  echo 8 >"$T/plan.1.bg"
+  t0=$SECONDS
+  if [ "$v" = 0:errexit ]; then run SHELLOPTS=errexit:nounset -- issue move AB-1 Done; else run -- issue move AB-1 Done; fi
+  [ "$rc" = "$st" ] && [ "$((SECONDS - t0))" -le 4 ] && [ "$(hints)" = 0 ] ||
+    fail "child holding stderr [$v]: rc=$rc after $((SECONDS - t0)) s, hints=$(hints)"
+  grep -q "$([ "$st" = 0 ] && echo warn || echo '^Please check')" "$T/err" || fail "child holding stderr [$v]: stderr lost: '$(cat "$T/err")'"
+  kill "$(cat "$T/bg.pid")" 2>/dev/null
+done
+rm -f "$T/plan.1.bg"
+# The description path's held create follows the relay's rule: no hint with a terminal on stdin,
+# and a 5xx whose body lists a description error is still a 5xx.
+reset; desc_reset; oauth
+plan 1 1 "" "$(cli_err '503 Service Unavailable' 'description: x')"
+run -- issue create -p AB -t Task -s sum -b body --no-input
+[ "$rc" = 1 ] && [ "$(hints)" = 1 ] && ! grep -q 'refused the description-less create' "$T/err" ||
+  fail "hint create, 5xx listing a description: rc=$rc stderr '$(cat "$T/err")'"
+if command -v script >/dev/null 2>&1; then
+  reset; desc_reset; oauth; rm -f "$T/jira.count"
+  plan 1 1 "" "$E503"
+  script -qec "env -i PATH='$T/bin:/usr/bin:/bin' HOME='$T/home' STUB_DIR='$T' AF_JIRA_REAL='$T/bin/jira-real' TMPDIR='$T/tmp' bash '$WRAPPER' issue create -p AB -t Task -s sum -b body --no-input >'$T/out' 2>'$T/err'" /dev/null >/dev/null 2>&1 </dev/null
+  grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "hint create, terminal stdin: '$(cat "$T/err")'"
+fi
 # A terminal keeps jira's own stderr: no relay, no hint.
 if command -v script >/dev/null 2>&1; then
   reset; oauth; rm -f "$T/jira.count"
