@@ -626,6 +626,10 @@ func (s *SQL) PruneSSH(ctx context.Context, now, devicesBefore int64) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM ssh_approval WHERE used_at=0 AND expires_at<=?`, now); err != nil {
 		return err
 	}
+	// A nonce is useless once the request that carried it has expired, with a margin for clocks.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM ssh_nonce WHERE expires_at<?`, now-300); err != nil {
+		return err
+	}
 	// A spent code is how a replay finds the device made from it, so it stays as long as that
 	// device row does. It was spent, with its device registered, in one transaction: a snapshot
 	// that sees one sees the other.

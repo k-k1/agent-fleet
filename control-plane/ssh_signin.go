@@ -151,6 +151,8 @@ func newSSHSigninAPIWith(cfg config, sw sshSigninSwitches) *sshSigninAPI {
 func registerSSHSigninRoutes(mux *http.ServeMux, cfg config) *sshSigninAPI {
 	a := newSSHSigninAPI(cfg)
 	a.mount(mux)
+	// The relay shares the switch and the origin, and answers 404 on the same terms.
+	newSSHRelayAPI(a.mgr, a.origin, a.served, a.now).mount(mux)
 	return a
 }
 

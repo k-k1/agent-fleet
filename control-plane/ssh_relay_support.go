@@ -139,6 +139,8 @@ const (
 // new streams and ends the open ones (sshx.Drain). A stream admitted between the request to stop
 // and that signal ends with it. A stop that sends no signal takes the Agent with it.
 func (m *manager) closeSSHAdmission(ctx context.Context, ws store.Workspace) {
+	// This replica's streams to the Workspace end now; other replicas' end at their next re-check.
+	m.sshStreams.closeWorkspace(ws.ID)
 	m.retrySSH(ctx, ws.ID, "", func(c context.Context) error { return m.store.CloseSSHIncarnation(c, ws.ID) })
 }
 

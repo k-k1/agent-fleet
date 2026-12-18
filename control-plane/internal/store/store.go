@@ -30,6 +30,7 @@ type Store interface {
 	MCPOAuthStore
 	SSHDeviceStore
 	SSHWorkspaceStore
+	SSHRelayStore
 	MCPClientOAuthStore
 	GitRepoStore
 	LFSObjectStore
