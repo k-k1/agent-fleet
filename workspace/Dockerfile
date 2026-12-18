@@ -822,9 +822,9 @@ RUN mkdir -p /scratch && chown 1000:1000 /scratch
 # the current release, so a bump downloads both archives
 # (dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-<ver>-linux-{x86_64,arm}.tar.gz)
 # and records `sha256sum` of each here.
-ARG GCLOUD_VERSION=596.0.0
-ARG GCLOUD_SHA256_X64=766c7843bb19bbdad8699531532af6a7d30b7b39709a245529f92b3410fc4ea8
-ARG GCLOUD_SHA256_ARM64=63ab26852e061b17ec864021e38ef86afc4ef0fe242fb98c786cee409851e353
+ARG GCLOUD_VERSION=596.0.1
+ARG GCLOUD_SHA256_X64=75a98e5fd27078170a9ad33ff87a630d1248595cacf91b464a9c341b2213de61
+ARG GCLOUD_SHA256_ARM64=e0fff126166fb79a68c069db7603c8614a934160ca2077330f822359b8323b00
 RUN set -eux; mkdir -p /usr/local/share/agent-fleet; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
