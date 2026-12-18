@@ -422,11 +422,10 @@ func TestInstallShNewestWinsWhenInstallsRace(t *testing.T) {
 		done := make(chan shRun, 2)
 		go func() { done <- runInstallSh(t, older, older.Channel, "AF_SSH_HELPER_DIR="+dir) }()
 		go func() { done <- runInstallSh(t, newer, newer.Channel, "AF_SSH_HELPER_DIR="+dir) }()
-		<-done
-		<-done
+		a, b := <-done, <-done
 		got, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper"))
 		if !bytes.Equal(got, newer.files["/ch/"+newer.platformName()]) {
-			t.Fatalf("round %d: the older helper won", round)
+			t.Fatalf("round %d: the newer helper is not installed (%d bytes there)\nfirst: %v\n%s\nsecond: %v\n%s", round, len(got), a.err, a.out, b.err, b.out)
 		}
 	}
 }
