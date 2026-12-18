@@ -2147,6 +2147,25 @@ if command -v script >/dev/null 2>&1; then
     grep -q '^Please check' "$T/err" && [ "$(hints)" = 0 ] || fail "hint create, terminal stdin, body $b: '$(cat "$T/err")'"
   done
 fi
+# QUIT stops an unbounded relayed run as it stopped the exec'd jira: jira ends, nothing is left.
+# env gives the wrapper QUIT's default disposition; a background job of this shell would ignore it.
+reset; oauth; rm -f "$T/jira.count" "$T/jira.pid"
+plan 1 1 "" "$E503"; echo 30 >"$T/plan.1.linger"
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" STUB_DIR="$T" AF_JIRA_REAL="$T/bin/jira-real" TMPDIR="$T/tmp" AF_JIRA_TIMEOUT=0 \
+  env --default-signal=QUIT bash "$WRAPPER" issue move AB-1 Done >"$T/out" 2>"$T/err" </dev/null &
+wpid=$!
+for _ in $(seq 50); do [ -f "$T/jira.pid" ] && break; sleep 0.1; done
+sleep 0.3
+kill -QUIT "$wpid"
+for _ in $(seq 40); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$wpid" 2>/dev/null; then
+  fail "QUIT: the wrapper still runs"; kill "$wpid" "$(cat "$T/jira.pid")" 2>/dev/null
+else
+  wait "$wpid"; rc=$?
+  [ "$rc" != 0 ] && [ "$(hints)" = 0 ] || fail "QUIT: rc=$rc hints=$(hints)"
+  kill -0 "$(cat "$T/jira.pid")" 2>/dev/null && { fail "QUIT: jira left running"; kill "$(cat "$T/jira.pid")"; }
+fi
+rm -f "$T/plan.1.linger"
 # A cancelled run takes the relay with it, also when the caller's stderr is full and not read: no
 # process is left holding that stderr once the wrapper and jira have gone.
 holders() { # holders <path>: other processes than this test with a descriptor open on it

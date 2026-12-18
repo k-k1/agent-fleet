@@ -341,12 +341,14 @@ run_write() {
   if [ -n "${bin:-}" ]; then exec 3<"$bin"; else exec 3<&0; fi
   if [ -n "${bout:-}" ]; then exec 4>"$bout"; else exec 4>&1; fi
   if [ -n "${berr:-}" ]; then exec 5>"$berr"; else exec 5>&2; fi
-  trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP
+  # QUIT too: bash ignores it, so without the trap it would reach neither jira, started in the
+  # background, nor this shell, where an exec'd jira would have ended on it.
+  trap 'sig=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :' INT TERM HUP QUIT
   if relay_ok "$1"; then relay_start || rfd="" sfd="" rpid=""; fi
   # jira's time starts here: setting the relay up is not jira's.
   start=$SECONDS
   if [ -z "$lim" ] && [ -z "$rfd" ]; then
-    trap - INT TERM HUP
+    trap - INT TERM HUP QUIT
     [ -z "$sig" ] || exit 130
     if [ -n "${bexec:-}" ]; then exec "$@" <&3 >&4 2>&5 3<&- 4>&- 5>&-; fi
     brc=0
@@ -382,7 +384,7 @@ run_write() {
     [ -z "$sig" ] || kill -TERM "$rpid" 2>/dev/null || :
   fi
   pid=""
-  trap - INT TERM HUP
+  trap - INT TERM HUP QUIT
   [ -z "${bout:-}" ] || cat "$bout"
   [ -z "${berr:-}" ] || cat "$berr" >&2
   [ -z "$sig" ] || exit "$rc"
