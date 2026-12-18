@@ -7,7 +7,7 @@ SSH.
 
 ```
 af-ssh-helper login <origin>               sign in through the browser, register this device
-af-ssh-helper trust [origin] [--replace]   pin the Workspace's host key
+af-ssh-helper trust [origin] [--replace <fingerprint>]   pin the Workspace's host key
 af-ssh-helper config [origin] [--write]    print or install the ~/.ssh/config block
 af-ssh-helper connect <origin>             the ProxyCommand (OpenSSH runs it, you do not)
 af-ssh-helper logout [origin] [--local]    revoke this device and delete its key
@@ -41,9 +41,9 @@ Everything is under `os.UserConfigDir()/af-ssh-helper/`:
 | `origins/<host>-<hash>/key` | the device's ed25519 private key, readable by the user only (an access list on Windows); the helper refuses a key that is wider |
 | `origins/<host>-<hash>/device.json` | device id, name, fingerprint, `HostKeyAlias` |
 
-`connect` never writes any of this, and refuses when nothing is pinned. Only `trust --replace`,
-which prints both fingerprints, changes an existing pin. `config --write` is the one command
-that writes outside the directory, and only between its marker comments in `~/.ssh/config`.
+`connect` never writes any of this, and refuses when nothing is pinned. Only `trust --replace <fingerprint>`,
+which needs the fingerprint the command printed and applies only while the pin is still the one shown, changes an existing pin. `config --write` is the one command
+that writes outside the directory, and only between its marker comments at the top of `~/.ssh/config` (ssh uses the first value it finds, so the block has to come first to win over an earlier `Host *`). The block names the registered key with `IdentitiesOnly yes`, and the helper's `known_hosts` as both the user and the global list.
 
 `logout` deletes the key only after the server confirmed the revocation. When it cannot (offline),
 it says the device stays valid until it is revoked in the Console and offers `logout --local`.

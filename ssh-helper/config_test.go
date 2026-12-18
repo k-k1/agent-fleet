@@ -19,7 +19,10 @@ func TestConfigPrintsTheHostBlock(t *testing.T) {
 	for _, want := range []string{
 		"Host af-workspace\n",
 		"  User dev\n",
-		"  ProxyCommand '" + a.exe + "' connect " + f.origin + "\n",
+		"  ProxyCommand '" + a.exe + "' connect '" + f.origin + "'\n",
+		`  IdentityFile "` + filepath.Join(a.store.originDir(f.origin), "key") + `"` + "\n",
+		"  IdentitiesOnly yes\n",
+		`  GlobalKnownHostsFile "` + a.store.knownHostsPath() + `"` + "\n",
 		"  HostKeyAlias " + d.Alias + "\n",
 		`  UserKnownHostsFile "` + a.store.knownHostsPath() + `"` + "\n",
 		"  StrictHostKeyChecking yes\n",
@@ -54,8 +57,9 @@ func TestConfigWriteIsIdempotentAndKeepsOtherLines(t *testing.T) {
 		t.Fatalf("rc=%d stderr=%s", rc, a.stderr)
 	}
 	first := readFile(t, cfg)
-	if !strings.HasPrefix(first, before+"\n") {
-		t.Fatalf("the existing lines were changed:\n%s", first)
+	// The block goes first, so it wins over a later "Host *"; the user's lines follow untouched.
+	if !strings.HasPrefix(first, "# >>> af-ssh-helper af-workspace >>>") || !strings.HasSuffix(first, "\n\n"+before+"\n") {
+		t.Fatalf("the existing lines were changed or the block is not first:\n%s", first)
 	}
 	if strings.Count(first, "# >>> af-ssh-helper af-workspace >>>") != 1 {
 		t.Fatalf("block count:\n%s", first)
@@ -78,7 +82,7 @@ func TestConfigWriteIsIdempotentAndKeepsOtherLines(t *testing.T) {
 		t.Fatal(rc)
 	}
 	second := readFile(t, cfg)
-	if !strings.Contains(second, "moved") || strings.Count(second, "ProxyCommand") != 1 || !strings.HasPrefix(second, before+"\n") {
+	if !strings.Contains(second, "moved") || strings.Count(second, "ProxyCommand") != 1 || !strings.HasSuffix(second, "\n\n"+before+"\n") {
 		t.Fatalf("block was not replaced in place:\n%s", second)
 	}
 }
@@ -93,7 +97,7 @@ func TestConfigWriteShowsWhatItWillDoAndAsks(t *testing.T) {
 	if rc := a.runArgs("config", "--write"); rc != exitUsage || fileExists(cfg) {
 		t.Fatalf("rc=%d exists=%v", rc, fileExists(cfg))
 	}
-	if !strings.Contains(a.out().String(), "Will append this block to "+cfg) {
+	if !strings.Contains(a.out().String(), "Will add this block at the top of "+cfg) {
 		t.Errorf("the plan is not shown:\n%s", a.out())
 	}
 	// A terminal that answers no.
@@ -175,12 +179,13 @@ func TestConfigQuoting(t *testing.T) {
 	if _, err := quoteProxyCommand(`C:\a"b\x.exe`, "windows"); err == nil {
 		t.Error("a quote in a Windows path was accepted")
 	}
-	b, err := sshBlock("af-workspace", "https://af.example.com", `C:\Program Files\af\af-ssh-helper.exe`, `C:\Users\me\AppData\Roaming\af-ssh-helper\known_hosts`, "af-ssh-af.example.com", "windows")
+	b, err := sshBlock("af-workspace", "https://af.example.com", `C:\Program Files\af\af-ssh-helper.exe`, `C:\Users\me\AppData\Roaming\af-ssh-helper\known_hosts`, `C:\Users\me\AppData\Roaming\af-ssh-helper\origins\x\key`, "af-ssh-af.example.com", "windows")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(b, `ProxyCommand "C:\Program Files\af\af-ssh-helper.exe" connect https://af.example.com`) ||
-		!strings.Contains(b, `UserKnownHostsFile "C:/Users/me/AppData/Roaming/af-ssh-helper/known_hosts"`) {
+	if !strings.Contains(b, `ProxyCommand "C:\Program Files\af\af-ssh-helper.exe" connect "https://af.example.com"`) ||
+		!strings.Contains(b, `UserKnownHostsFile "C:/Users/me/AppData/Roaming/af-ssh-helper/known_hosts"`) ||
+		!strings.Contains(b, `IdentityFile "C:/Users/me/AppData/Roaming/af-ssh-helper/origins/x/key"`) {
 		t.Fatalf("windows block:\n%s", b)
 	}
 }

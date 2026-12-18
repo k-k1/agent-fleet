@@ -55,13 +55,24 @@ func blockMarkers(name string) (begin, end string) {
 	return "# >>> af-ssh-helper " + name + " >>>", "# <<< af-ssh-helper " + name + " <<<"
 }
 
-// sshBlock renders the managed Host block.
-func sshBlock(name, origin, exe, knownHosts, alias, goos string) (string, error) {
+// sshBlock renders the managed Host block. Every value that ends up in a shell or in ssh's own
+// argument splitting is quoted for it, the origin included. The block pins the trust decision to
+// the helper's file: one known_hosts for both the user and the global list, the registered key
+// only, and no other source of host keys (DNS, updates from the server).
+func sshBlock(name, origin, exe, knownHosts, keyFile, alias, goos string) (string, error) {
 	proxy, err := quoteProxyCommand(exe, goos)
 	if err != nil {
 		return "", err
 	}
+	arg, err := quoteProxyCommand(origin, goos)
+	if err != nil {
+		return "", err
+	}
 	kh, err := quoteConfigPath(knownHosts, goos)
+	if err != nil {
+		return "", err
+	}
+	id, err := quoteConfigPath(keyFile, goos)
 	if err != nil {
 		return "", err
 	}
@@ -73,54 +84,120 @@ func sshBlock(name, origin, exe, knownHosts, alias, goos string) (string, error)
 		begin,
 		"Host " + name,
 		"  User dev",
-		"  ProxyCommand " + proxy + " connect " + origin,
+		"  ProxyCommand " + proxy + " connect " + arg,
+		"  IdentityFile " + id,
+		"  IdentitiesOnly yes",
 		"  HostKeyAlias " + alias,
 		"  UserKnownHostsFile " + kh,
+		"  GlobalKnownHostsFile " + kh,
 		"  StrictHostKeyChecking yes",
+		"  UpdateHostKeys no",
+		"  VerifyHostKeyDNS no",
+		"  CheckHostIP no",
 		end,
 	}, "\n") + "\n", nil
 }
 
-// applySSHBlock puts the block into an ssh config: it replaces the block of the same name in
-// place, or appends one. Every other line is returned untouched.
+// blockSpan is one managed block in an ssh config: line indexes of its markers.
+type blockSpan struct {
+	name       string
+	begin, end int
+}
+
+// findBlocks locates the managed blocks. Markers must pair exactly (same name, no nesting); any
+// other arrangement is an error, so a damaged file is never edited around its damage.
+func findBlocks(lines []string) ([]blockSpan, error) {
+	var out []blockSpan
+	open := -1
+	openName := ""
+	for i, l := range lines {
+		t := strings.TrimRight(l, "\r\n")
+		if n, ok := cutMarker(t, "# >>> af-ssh-helper ", " >>>"); ok {
+			if open >= 0 {
+				return nil, fmt.Errorf("the marker of block %q at line %d is not closed before the next begins; fix the file by hand", openName, open+1)
+			}
+			open, openName = i, n
+		} else if n, ok := cutMarker(t, "# <<< af-ssh-helper ", " <<<"); ok {
+			if open < 0 || n != openName {
+				return nil, fmt.Errorf("the end marker at line %d does not match an open block; fix the file by hand", i+1)
+			}
+			out = append(out, blockSpan{name: n, begin: open, end: i})
+			open = -1
+		}
+	}
+	if open >= 0 {
+		return nil, fmt.Errorf("the block %q at line %d has no end marker; fix the file by hand", openName, open+1)
+	}
+	return out, nil
+}
+
+func cutMarker(t, prefix, suffix string) (string, bool) {
+	if !strings.HasPrefix(t, prefix) || !strings.HasSuffix(t, suffix) || len(t) <= len(prefix)+len(suffix) {
+		return "", false
+	}
+	return t[len(prefix) : len(t)-len(suffix)], true
+}
+
+// withoutSpans drops the given blocks, and the one blank line that separated each from what
+// follows.
+func withoutSpans(lines []string, spans []blockSpan) []string {
+	drop := map[int]bool{}
+	for _, sp := range spans {
+		for i := sp.begin; i <= sp.end; i++ {
+			drop[i] = true
+		}
+		if sp.end+1 < len(lines) && strings.TrimRight(lines[sp.end+1], "\r\n") == "" {
+			drop[sp.end+1] = true
+		}
+	}
+	var out []string
+	for i, l := range lines {
+		if !drop[i] {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// applySSHBlock puts the block at the very top of an ssh config, replacing a block of the same
+// name wherever it was. ssh takes the first value it finds for an option, so a block placed last
+// would lose to an earlier "Host *" (StrictHostKeyChecking no, say); at the top it wins. Every
+// other line is returned untouched, in order.
 func applySSHBlock(existing, name, block string) (out string, replaced bool, err error) {
 	eol := "\n"
 	if strings.Contains(existing, "\r\n") {
 		eol = "\r\n"
 		block = strings.ReplaceAll(block, "\n", eol)
 	}
-	begin, end := blockMarkers(name)
 	lines := strings.SplitAfter(existing, "\n")
-	b, e := -1, -1
-	for i, l := range lines {
-		switch strings.TrimRight(l, "\r\n") {
-		case begin:
-			if b >= 0 {
-				return "", false, fmt.Errorf("the marker %q appears twice; fix the file by hand", begin)
-			}
-			b = i
-		case end:
-			if b >= 0 && e < 0 {
-				e = i
-			}
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	spans, err := findBlocks(lines)
+	if err != nil {
+		return "", false, err
+	}
+	var mine []blockSpan
+	for _, sp := range spans {
+		if sp.name == name {
+			mine = append(mine, sp)
 		}
 	}
-	if b >= 0 {
-		if e < 0 {
-			return "", false, fmt.Errorf("the marker %q has no matching end; fix the file by hand", begin)
-		}
-		return strings.Join(lines[:b], "") + block + strings.Join(lines[e+1:], ""), true, nil
+	if len(mine) > 1 {
+		return "", false, fmt.Errorf("the block %q appears twice; fix the file by hand", name)
 	}
-	if existing != "" && !strings.HasSuffix(existing, "\n") {
-		existing += eol
+	rest := strings.Join(withoutSpans(lines, mine), "")
+	if rest != "" && !strings.HasSuffix(rest, "\n") {
+		rest += eol
 	}
-	if existing != "" {
-		existing += eol
+	if rest != "" {
+		return block + eol + rest, len(mine) == 1, nil
 	}
-	return existing + block, false, nil
+	return block, len(mine) == 1, nil
 }
 
 // removeSSHBlocks deletes every block this helper manages in an ssh config, and returns how many.
+// A file whose markers do not pair is left alone.
 func removeSSHBlocks(path string) (int, error) {
 	real, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -133,27 +210,28 @@ func removeSSHBlocks(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var kept []string
-	removed, inBlock := 0, false
-	for _, l := range strings.SplitAfter(string(data), "\n") {
-		t := strings.TrimRight(l, "\r\n")
-		switch {
-		case !inBlock && strings.HasPrefix(t, "# >>> af-ssh-helper ") && strings.HasSuffix(t, " >>>"):
-			inBlock = true
-		case inBlock && strings.HasPrefix(t, "# <<< af-ssh-helper ") && strings.HasSuffix(t, " <<<"):
-			inBlock = false
-			removed++
-		case !inBlock:
-			kept = append(kept, l)
-		}
+	lines := strings.SplitAfter(string(data), "\n")
+	spans, err := findBlocks(lines)
+	if err != nil {
+		return 0, err
 	}
-	if inBlock {
-		return 0, errors.New("an af-ssh-helper block has no end marker; fix the file by hand")
-	}
-	if removed == 0 {
+	if len(spans) == 0 {
 		return 0, nil
 	}
-	return removed, writeConfigFile(real, strings.TrimRight(strings.Join(kept, ""), "\r\n")+"\n")
+	return len(spans), writeIfUnchanged(real, string(data), strings.Join(withoutSpans(lines, spans), ""))
+}
+
+// writeIfUnchanged writes content only if the file still holds what the decision was made from:
+// an edit made in between (an editor, another tool) is not overwritten.
+func writeIfUnchanged(path, expected, content string) error {
+	cur, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if string(cur) != expected {
+		return errors.New("the file changed while this command was working; nothing was written, run it again")
+	}
+	return writeConfigFile(path, content)
 }
 
 // writeConfigFile replaces a file atomically, keeping its mode (0600 for a new one).
@@ -223,7 +301,7 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 	if d, err := a.store.loadDevice(origin); err == nil {
 		alias = d.Alias
 	}
-	block, err := sshBlock(name, origin, a.exe, a.store.knownHostsPath(), alias, a.goos)
+	block, err := sshBlock(name, origin, a.exe, a.store.knownHostsPath(), filepath.Join(a.store.originDir(origin), "key"), alias, a.goos)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
 	}
@@ -247,9 +325,9 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "%s already has this block; nothing to do.\n", path)
 		return nil
 	}
-	verb := "append this block to"
+	verb := "add this block at the top of"
 	if replaced {
-		verb = "replace the block of the same name in"
+		verb = "replace the block of the same name, moving it to the top of"
 	}
 	fmt.Fprintf(a.stdout, "Will %s %s (other lines are not touched):\n\n%s\n", verb, path, block)
 	if !yes {
@@ -262,8 +340,8 @@ func (a *app) cmdConfig(ctx context.Context, args []string) error {
 			return failf(exitFailed, "not written")
 		}
 	}
-	if err := writeConfigFile(path, out); err != nil {
-		return err
+	if err := writeIfUnchanged(path, string(existing), out); err != nil {
+		return failf(exitFailed, "%v", err)
 	}
 	fmt.Fprintf(a.stdout, "Wrote %s. Try: ssh %s\n", path, name)
 	if d, err := a.store.loadDevice(origin); err == nil {

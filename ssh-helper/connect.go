@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -51,7 +52,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	if err := relay(conn, a.stdin, a.stdout); err != nil {
+	if err := relay(ctx, conn, a.stdin, a.stdout); err != nil {
 		return failf(exitFailed, "%v", err)
 	}
 	return nil
@@ -107,8 +108,47 @@ func (a *app) dialStream(ctx context.Context, d device, key ed25519.PrivateKey) 
 	}
 }
 
-// relay carries binary frames both ways between the WebSocket and stdin/stdout until either ends.
-func relay(conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
+// idleTimeout is how long the relay waits for any frame, a ping or pong included, before it calls
+// the path dead. The Control Plane pings every 20 s, and so does the relay.
+var (
+	idleTimeout = 90 * time.Second
+	pingEvery   = 20 * time.Second
+)
+
+// relay carries binary frames both ways between the WebSocket and stdin/stdout until either ends,
+// the context is cancelled (Ctrl-C, SIGTERM) or the path goes silent. It returns as soon as the
+// socket side ends; a goroutine still blocked reading stdin is left behind, and goes with the
+// process, since stdin cannot be interrupted portably.
+func relay(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
+	var closing atomic.Bool // set once stdin ended: the read deadline is then the close grace
+	refresh := func() {
+		if !closing.Load() {
+			_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		}
+	}
+	refresh()
+	ping := conn.PingHandler()
+	conn.SetPingHandler(func(m string) error { refresh(); return ping(m) })
+	conn.SetPongHandler(func(string) error { refresh(); return nil })
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		t := time.NewTicker(pingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				_ = conn.Close() // wakes the reader
+				return
+			case <-t.C:
+				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
+			}
+		}
+	}()
+
 	// The only writer of data frames; control frames (pongs, close) are safe beside it.
 	sendErr := make(chan error, 1)
 	go func() {
@@ -128,6 +168,7 @@ func relay(conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
 			}
 			if err != nil {
 				deadline := time.Now().Add(closeGrace)
+				closing.Store(true)
 				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
 				_ = conn.NetConn().SetReadDeadline(deadline)
 				return
@@ -137,6 +178,9 @@ func relay(conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
 	for {
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
+			if ctx.Err() != nil {
+				return errors.New("interrupted")
+			}
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return nil
 			}
@@ -147,10 +191,14 @@ func relay(conn *websocket.Conn, stdin io.Reader, stdout io.Writer) error {
 			}
 			var timeout net.Error
 			if errors.As(err, &timeout) && timeout.Timeout() {
-				return nil
+				if closing.Load() {
+					return nil // stdin ended and the server did not answer the close in time
+				}
+				return errors.New("connection lost: nothing received from the server for too long")
 			}
 			return fmt.Errorf("connection lost: %w", err)
 		}
+		refresh()
 		if mt != websocket.BinaryMessage {
 			continue // only binary frames are the SSH stream
 		}

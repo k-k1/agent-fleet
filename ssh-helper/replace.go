@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"runtime"
 )
@@ -14,12 +17,16 @@ func replaceBinary(goos, exe, newPath string) error {
 		return os.Rename(newPath, exe)
 	}
 	old := exe + ".old"
-	_ = os.Remove(old)
+	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("a previous update's %s cannot be removed: %w", old, err)
+	}
 	if err := os.Rename(exe, old); err != nil {
 		return err
 	}
 	if err := os.Rename(newPath, exe); err != nil {
-		_ = os.Rename(old, exe)
+		if rerr := os.Rename(old, exe); rerr != nil {
+			return fmt.Errorf("%w; and the old program could not be put back (it is at %s): %v", err, old, rerr)
+		}
 		return err
 	}
 	return nil

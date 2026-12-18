@@ -12,7 +12,10 @@ type aclEntry struct {
 	mask  uint32
 }
 
-const sidLocalSystem = "S-1-5-18"
+const (
+	sidLocalSystem    = "S-1-5-18"
+	sidAdministrators = "S-1-5-32-544"
+)
 
 // aclTooWide returns an error when the access list lets anyone but the owning user (and the
 // local system account, which no list can exclude) read or change the file. A missing list means
@@ -26,7 +29,7 @@ func aclTooWide(entries []aclEntry, hasDACL bool, userSID string) error {
 		if !e.allow || e.mask == 0 {
 			continue
 		}
-		if e.sid != userSID && e.sid != sidLocalSystem {
+		if e.sid != userSID && e.sid != sidLocalSystem && e.sid != sidAdministrators {
 			return fmt.Errorf("the access list also grants access to %s", e.sid)
 		}
 	}

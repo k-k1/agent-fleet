@@ -10,39 +10,44 @@ import (
 	"strings"
 )
 
-// revokeOutcome says what the server told us about revoking this device.
-type revokeOutcome int
-
-const (
-	revokeConfirmed   revokeOutcome = iota // 200 {"revoked":true}
-	revokeUnconfirmed                      // no answer, or an answer that does not say revoked
-)
-
-// revoke asks the server to revoke this device. It returns the reason when it could not confirm,
-// and never claims a revocation the server did not state.
-func (a *app) revoke(ctx context.Context, d device) (revokeOutcome, string) {
+// revoke asks the server to revoke this device. It returns nil only when the server said
+// {"revoked":true}; every other result is an *exitError whose code says why, so a failure is never
+// reported as a revocation.
+func (a *app) revoke(ctx context.Context, d device) error {
 	key, err := a.store.loadKey(d)
 	if err != nil {
-		return revokeUnconfirmed, "the device key cannot be used: " + err.Error()
+		return failf(exitNotReady, "the device key cannot be used: %v", err)
 	}
 	res, err := a.signedCall(ctx, d, key, purposeLogout, http.MethodPost, "/ssh/logout")
 	if err != nil {
 		var old *tooOldError
-		if errors.As(err, &old) {
-			return revokeUnconfirmed, err.Error()
+		var ne *netError
+		switch {
+		case errors.As(err, &old):
+			return failf(exitTooOld, "%v", err)
+		case errors.As(err, &ne):
+			return failf(exitNetwork, "cannot reach %s: %v", d.Origin, err)
 		}
-		return revokeUnconfirmed, "cannot reach " + d.Origin + ": " + err.Error()
+		return failf(exitFailed, "%v", err)
 	}
 	if res.status == http.StatusOK {
 		var w struct {
 			Revoked bool `json:"revoked"`
 		}
 		if json.Unmarshal(res.body, &w) == nil && w.Revoked {
-			return revokeConfirmed, ""
+			return nil
 		}
-		return revokeUnconfirmed, "the server's answer did not confirm the revocation"
+		return failf(exitRefused, "the server's answer did not confirm the revocation")
 	}
-	return revokeUnconfirmed, explainRefusal("logout", res).Error()
+	return explainRefusal("logout", res)
+}
+
+func exitCodeOf(err error) int {
+	var ee *exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	return exitFailed
 }
 
 const unconfirmedHint = "The device was NOT confirmed revoked. It stays valid until it is revoked in the Console (Devices)."
@@ -80,10 +85,9 @@ func (a *app) cmdLogout(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "Deleted the device key for %s from this machine. The server was not asked: the device stays valid until it is revoked in the Console.\n", origin)
 		return nil
 	}
-	out, why := a.revoke(ctx, d)
-	if out != revokeConfirmed {
-		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", why, unconfirmedHint, origin)
-		return failf(exitNetwork, "logout not confirmed")
+	if err := a.revoke(ctx, d); err != nil {
+		fmt.Fprintf(a.stdout, "Could not confirm the revocation: %s\n%s\nThe key is still on this machine. To delete it anyway: af-ssh-helper logout %s --local\n", err, unconfirmedHint, origin)
+		return failf(exitCodeOf(err), "logout not confirmed")
 	}
 	if err := a.store.removeDevice(origin); err != nil {
 		return err
@@ -114,21 +118,33 @@ func (a *app) cmdUninstall(ctx context.Context, args []string) error {
 			unconfirmed = append(unconfirmed, origin)
 			continue
 		}
-		if out, why := a.revoke(ctx, d); out == revokeConfirmed {
+		if err := a.revoke(ctx, d); err == nil {
 			fmt.Fprintf(a.stdout, "Revoked the device for %s.\n", origin)
 		} else {
 			unconfirmed = append(unconfirmed, origin)
-			fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", origin, why)
+			fmt.Fprintf(a.stdout, "Could not confirm the revocation for %s: %s\n", origin, err)
 		}
 	}
 	if len(unconfirmed) > 0 {
 		fmt.Fprintf(a.stdout, "%s Revoke it in the Console: %s\n", unconfirmedHint, strings.Join(unconfirmed, ", "))
 	}
-	if err := os.RemoveAll(dirJoin(a.store.root, "origins")); err != nil {
+	// Only the files the helper made are removed, never a folder's whole content.
+	dirs, err := a.store.originDirs()
+	if err != nil {
 		return err
 	}
+	for _, d := range dirs {
+		if err := removeOwned(d); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(dirJoin(a.store.root, "origins"))
+	owned := []string{"known_hosts.lock", "update.lock"}
 	if !keepKnown {
-		if err := os.Remove(a.store.knownHostsPath()); err != nil && !os.IsNotExist(err) {
+		owned = append(owned, "known_hosts")
+	}
+	for _, n := range owned {
+		if err := os.Remove(dirJoin(a.store.root, n)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

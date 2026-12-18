@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func relayTo(t *testing.T, url string, stdin io.Reader, stdout io.Writer) error 
 	}
 	defer conn.Close()
 	conn.SetReadLimit(1 << 20)
-	return relay(conn, stdin, stdout)
+	return relay(context.Background(), conn, stdin, stdout)
 }
 
 func closeWith(c *websocket.Conn, code int) {

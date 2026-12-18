@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,6 +39,19 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	if err := checkOrigin(origin); err != nil {
 		return failf(exitUsage, "%v", err)
 	}
+	// One login per origin at a time: two would register two devices and could leave a key from
+	// one with the record of the other.
+	if err := a.store.ensureDirs(origin); err != nil {
+		return failf(exitNotReady, "%v", err)
+	}
+	release, err := a.store.lock(a.store.originDir(origin), "login.lock", 0)
+	if errors.Is(err, errLocked) {
+		return failf(exitFailed, "another login to %s is in progress", origin)
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := a.store.loadDevice(origin); err == nil {
 		return failf(exitFailed, "already signed in to %s; run: af-ssh-helper logout %s (or logout --local) first", origin, origin)
 	} else if !errors.Is(err, errNotSignedIn) {
@@ -87,7 +101,10 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	case <-ctx.Done():
 		return failf(exitFailed, "timed out waiting for the approval; run login again")
 	}
-	_ = srv.Close()
+	// Let the browser's answer finish before the listener goes away.
+	shut, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = srv.Shutdown(shut)
+	stop()
 
 	d, err := a.exchange(ctx, origin, code, pub, priv)
 	if err != nil {
@@ -106,7 +123,7 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 func (a *app) afterLogin(ctx context.Context, d device, priv ed25519.PrivateKey) {
 	pinned := false
 	if ans, err := a.fetchHostKey(ctx, d, priv); err == nil && ans.state == "trusted" {
-		if err := a.store.pin(d.Alias, ans.key, false); err == nil {
+		if err := a.store.pin(d.Alias, ans.key, nil); err == nil {
 			fmt.Fprintf(a.stdout, "Pinned the Workspace's host key %s.\n", ans.fingerprint)
 			pinned = true
 		} else if errors.Is(err, errAlreadyPinned) {
@@ -196,6 +213,8 @@ func randomURLString(n int) (string, error) {
 // Anything else is refused and the wait goes on, so a stray request cannot cancel the sign-in.
 func callbackHandler(state string, port int, out chan<- string) http.Handler {
 	wantHost := "127.0.0.1:" + strconv.Itoa(port)
+	var mu sync.Mutex
+	received := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -209,12 +228,18 @@ func callbackHandler(state string, port int, out chan<- string) http.Handler {
 			http.Error(w, "not a sign-in for this helper", http.StatusBadRequest)
 			return
 		}
-		select {
-		case out <- q.Get("code"):
-			fmt.Fprintln(w, "Signed in. You can close this tab and go back to the terminal.")
-		default:
+		// The first valid callback moves the state once; every later one is refused, whatever
+		// the channel is doing.
+		mu.Lock()
+		first := !received
+		received = true
+		mu.Unlock()
+		if !first {
 			http.Error(w, "already received", http.StatusConflict)
+			return
 		}
+		fmt.Fprintln(w, "Signed in. You can close this tab and go back to the terminal.")
+		out <- q.Get("code")
 	})
 }
 

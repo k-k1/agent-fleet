@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -69,7 +70,7 @@ func TestTrustNeverChangesAPinWithoutReplace(t *testing.T) {
 	}
 
 	a.out().Reset()
-	if rc := a.runArgs("trust", f.origin, "--replace"); rc != 0 {
+	if rc := a.runArgs("trust", f.origin, "--replace", fingerprintOfLine(f.hostKey)); rc != 0 {
 		t.Fatalf("--replace rc=%d stderr=%s", rc, a.stderr)
 	}
 	if got, _, _ := a.store.pinned(d.Alias); got != f.hostKey {
@@ -88,7 +89,7 @@ func TestTrustHeldRefusesAndSaysWhoApproves(t *testing.T) {
 	f.mu.Lock()
 	f.hostSt = "held"
 	f.mu.Unlock()
-	if rc := a.runArgs("trust", f.origin, "--replace"); rc != exitRefused {
+	if rc := a.runArgs("trust", f.origin, "--replace", "SHA256:x"); rc != exitRefused {
 		t.Fatalf("rc=%d", rc)
 	}
 	if !strings.Contains(a.errText(), "approved in the Console") {
@@ -145,21 +146,26 @@ func TestTrustRefusesAnUnknownOrRevokedDevice(t *testing.T) {
 
 func TestPinStoreOnlyAddsWhenEmpty(t *testing.T) {
 	s := &store{root: t.TempDir()}
+	os.Chmod(s.root, 0o700)
 	k1, k2 := testHostKey(t), testHostKey(t)
-	if err := s.pin("alias", k1, false); err != nil {
+	if err := s.pin("alias", k1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pin("alias", k2, false); err != errAlreadyPinned {
+	if err := s.pin("alias", k2, nil); err != errAlreadyPinned {
 		t.Fatalf("a second pin without replace: %v", err)
 	}
 	if got, _, _ := s.pinned("alias"); got != k1 {
 		t.Fatalf("pin changed to %q", got)
 	}
 	// Another alias in the same file is untouched by a replace.
-	if err := s.pin("other", k1, false); err != nil {
+	if err := s.pin("other", k1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pin("alias", k2, true); err != nil {
+	// A replace is bound to the key the member was shown.
+	if err := s.pin("alias", k2, &k2); err != errPinChanged {
+		t.Fatalf("replace of a key that is not the pinned one: %v", err)
+	}
+	if err := s.pin("alias", k2, &k1); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ := s.pinned("other"); got != k1 {

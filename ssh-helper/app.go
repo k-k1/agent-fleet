@@ -145,15 +145,6 @@ func (r *apiResult) code() string {
 	return ""
 }
 
-// text is the server's text made safe for a terminal and bounded.
-func (r *apiResult) text() string {
-	b := r.body
-	if len(b) > 200 {
-		b = b[:200]
-	}
-	return strings.TrimSpace(printable(b))
-}
-
 // netError marks a failure to get any answer, which is not the same as a refusal.
 type netError struct{ err error }
 
@@ -344,7 +335,17 @@ func (a *app) signedIn(origin string) (device, ed25519.PrivateKey, error) {
 	return d, key, nil
 }
 
-// explainRefusal turns a non-success answer into the message a member can act on.
+// knownCodes are the wire codes of ADR 0152 that are safe to show. Anything else the server (or a
+// proxy that reflects the request) sends is dropped: only the status is shown.
+var knownCodes = map[string]bool{
+	"invalid_request": true, "forbidden": true, "rate_limited": true, "unavailable": true,
+	"too_many_streams": true, "workspace_not_running": true, "workspace_unavailable": true,
+	"workspace_never_started": true, "host_key_changed": true, "helper_too_old": true,
+	"invalid_code": true,
+}
+
+// explainRefusal turns a non-success answer into the message a member can act on. It prints the
+// HTTP status and a known wire code, never the body.
 func explainRefusal(what string, r *apiResult) error {
 	switch r.status {
 	case http.StatusUnauthorized:
@@ -356,8 +357,8 @@ func explainRefusal(what string, r *apiResult) error {
 	case http.StatusTooManyRequests:
 		return failf(exitRefused, "%s: too many requests; wait a moment and try again", what)
 	}
-	if c := r.code(); c != "" {
-		return failf(exitRefused, "%s: the server answered %d %s", what, r.status, safeVersion(c))
+	if c := r.code(); knownCodes[c] {
+		return failf(exitRefused, "%s: the server answered %d %s", what, r.status, c)
 	}
-	return failf(exitRefused, "%s: the server answered %d %s", what, r.status, r.text())
+	return failf(exitRefused, "%s: the server answered %d", what, r.status)
 }

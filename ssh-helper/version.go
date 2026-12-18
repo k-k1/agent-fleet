@@ -21,7 +21,16 @@ type semver struct {
 
 // parseSemver accepts MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD], no leading "v" and no leading zeros.
 func parseSemver(s string) (semver, bool) {
-	s, _, _ = strings.Cut(s, "+")
+	s, build, hasBuild := strings.Cut(s, "+")
+	if hasBuild {
+		// Build metadata takes no part in precedence but ends up in a file name: each
+		// dot-separated identifier must be non-empty and made of letters, digits and hyphens.
+		for _, id := range strings.Split(build, ".") {
+			if id == "" || strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") != "" {
+				return semver{}, false
+			}
+		}
+	}
 	core, pre, hasPre := strings.Cut(s, "-")
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 // normalizeOrigin turns what the member typed into the one origin string the Control Plane signs
@@ -46,12 +50,15 @@ func normalizeOrigin(raw string) (string, error) {
 			host = "[" + host + "]"
 		}
 	} else {
-		host = strings.ToLower(host)
-		for _, r := range host {
-			if r > 0x7e || r <= 0x20 {
-				return "", errors.New("use the ASCII (punycode) form of the host name")
-			}
+		// The Control Plane normalises its public address the same way (IDNA Lookup), so a host
+		// typed as Unicode signs the same origin string. Only letters, digits and hyphens
+		// survive: net/url also accepts shell metacharacters in a host, and the origin ends up
+		// in an ssh config.
+		ascii, err := idna.Lookup.ToASCII(strings.ToLower(host))
+		if err != nil || !validHostname(ascii) {
+			return "", fmt.Errorf("%q is not a valid host name", host)
 		}
+		host = ascii
 	}
 	defPort := "443"
 	if u.Scheme == "http" {
@@ -67,6 +74,24 @@ func normalizeOrigin(raw string) (string, error) {
 		}
 	}
 	return u.Scheme + "://" + host, nil
+}
+
+// validHostname accepts dot-separated labels of ASCII letters, digits and inner hyphens.
+func validHostname(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // isLoopbackHost is true for localhost and loopback literals, never for a name that merely
@@ -102,9 +127,15 @@ func streamURL(origin string) string {
 }
 
 // hostAlias is the HostKeyAlias for an origin: it names one pinned key in the helper's own
-// known_hosts, whatever host name the OpenSSH alias happens to use.
+// known_hosts. The origin's hash keeps two origins that differ only in scheme or port apart.
 func hostAlias(origin string) string {
+	sum := sha256.Sum256([]byte(origin))
 	h := origin[strings.Index(origin, "://")+3:]
-	h = strings.NewReplacer(":", "-", "[", "", "]", "").Replace(h)
-	return "af-ssh-" + h
+	h = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, h)
+	return "af-ssh-" + truncate(h, 40) + "-" + hex.EncodeToString(sum[:4])
 }

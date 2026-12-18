@@ -81,10 +81,12 @@ func decidePin(existing string, has bool, offered string, replace bool) pinActio
 	return pinConflict
 }
 
-// cmdTrust pins the Workspace's host key in the helper's own known_hosts.
+// cmdTrust pins the Workspace's host key in the helper's own known_hosts. An existing pin is
+// replaced only by `--replace <fingerprint>` naming the fingerprint the member read from this
+// command's own output, and only while the pin and the server's key are still the ones shown.
 func (a *app) cmdTrust(ctx context.Context, args []string) error {
-	var replace bool
-	pos, err := parseFlags(args, map[string]*bool{"replace": &replace}, nil)
+	var replaceFP string
+	pos, err := parseFlags(args, nil, map[string]*string{"replace": &replaceFP})
 	if err != nil {
 		return err
 	}
@@ -112,25 +114,36 @@ func (a *app) cmdTrust(ctx context.Context, args []string) error {
 	}
 	existing, has, err := a.store.pinned(d.Alias)
 	if err != nil {
-		return err
+		return failf(exitNotReady, "%v", err)
 	}
-	switch decidePin(existing, has, ans.key, replace) {
+	switch decidePin(existing, has, ans.key, replaceFP != "") {
 	case pinSame:
 		fmt.Fprintf(a.stdout, "Already pinned: %s. Nothing to do.\n", ans.fingerprint)
 	case pinNew:
-		if err := a.store.pin(d.Alias, ans.key, false); err != nil {
-			return err
+		if err := a.store.pin(d.Alias, ans.key, nil); err != nil {
+			return pinFailure(err)
 		}
 		fmt.Fprintf(a.stdout, "Pinned the Workspace's host key: %s\n", ans.fingerprint)
 	case pinConflict:
 		fmt.Fprintf(a.stdout, "A different host key is already pinned.\n  pinned:  %s\n  offered: %s\n", fingerprintOfLine(existing), ans.fingerprint)
-		return failf(exitRefused, "not changed. If you know the Workspace's key was rotated, check the fingerprint above and run: af-ssh-helper trust %s --replace", origin)
+		return failf(exitRefused, "not changed. If you know the Workspace's key was rotated, check the fingerprints above and run: af-ssh-helper trust %s --replace %s", origin, ans.fingerprint)
 	case pinReplace:
-		fmt.Fprintf(a.stdout, "Replacing the pinned host key.\n  was: %s\n  now: %s\n", fingerprintOfLine(existing), ans.fingerprint)
-		if err := a.store.pin(d.Alias, ans.key, true); err != nil {
-			return err
+		fmt.Fprintf(a.stdout, "  pinned:  %s\n  offered: %s\n", fingerprintOfLine(existing), ans.fingerprint)
+		if replaceFP != ans.fingerprint {
+			return failf(exitRefused, "not changed: --replace must name the offered fingerprint %s, the one shown above; you gave %s", ans.fingerprint, safeVersion(replaceFP))
 		}
-		fmt.Fprintln(a.stdout, "Done.")
+		if err := a.store.pin(d.Alias, ans.key, &existing); err != nil {
+			return pinFailure(err)
+		}
+		fmt.Fprintln(a.stdout, "Replaced the pinned host key.")
 	}
 	return nil
+}
+
+func pinFailure(err error) error {
+	switch {
+	case errors.Is(err, errAlreadyPinned), errors.Is(err, errPinChanged):
+		return failf(exitRefused, "%v; nothing was changed. Run trust again to see the current state", err)
+	}
+	return err
 }

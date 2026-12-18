@@ -196,9 +196,29 @@ func (a *app) cmdUpdate(ctx context.Context, args []string) error {
 	if a.exe == "" {
 		return failf(exitFailed, "cannot tell where this program is installed")
 	}
+	before, err := os.Stat(a.exe)
+	if err != nil {
+		return failf(exitFailed, "cannot read %s: %v", a.exe, err)
+	}
 	tmp, err := a.download(ctx, f, filepath.Dir(a.exe), a.exe)
 	if err != nil {
 		return failf(exitFailed, "%v", err)
+	}
+	// Two updates may run at once, from different channels. Whoever installs second must find the
+	// program as it was when it started, or an older release could overwrite a newer one.
+	if err := a.store.ensureDirs(""); err != nil {
+		_ = os.Remove(tmp)
+		return failf(exitFailed, "%v", err)
+	}
+	release, err := a.store.lock(a.store.root, "update.lock", time.Minute)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return failf(exitFailed, "another update is running: %v", err)
+	}
+	defer release()
+	if now, err := os.Stat(a.exe); err != nil || !os.SameFile(before, now) || !before.ModTime().Equal(now.ModTime()) || before.Size() != now.Size() {
+		_ = os.Remove(tmp)
+		return failf(exitFailed, "%s changed while the update was downloading (another update?); run update again", a.exe)
 	}
 	if err := replaceBinary(a.goos, a.exe, tmp); err != nil {
 		_ = os.Remove(tmp)

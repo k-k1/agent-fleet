@@ -16,6 +16,17 @@ import (
 	"testing"
 )
 
+// The fixture's wire format is written out here and shares nothing with the helper's constants.
+const fixturePrefix = "af-ssh-helper-release/v1\n"
+
+func fixtureName(version, goos, goarch string) string {
+	n := "af-ssh-helper_" + version + "_" + goos + "_" + goarch
+	if goos == "windows" {
+		n += ".exe"
+	}
+	return n
+}
+
 // releaseServer serves a signed manifest and one binary the way the release pipeline will.
 type releaseServer struct {
 	srv      *httptest.Server
@@ -44,7 +55,7 @@ func newReleaseServer(t *testing.T, version string, binary []byte) *releaseServe
 	mux.HandleFunc("/manifest.json.sig", func(w http.ResponseWriter, req *http.Request) {
 		sig := r.sigOverride
 		if sig == "" {
-			sig = base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(releaseSignPrefix), r.manifestBytes()...)))
+			sig = base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(fixturePrefix), r.manifestBytes()...)))
 		}
 		_, _ = w.Write([]byte(sig + "\n"))
 	})
@@ -64,8 +75,8 @@ func newReleaseServer(t *testing.T, version string, binary []byte) *releaseServe
 func (r *releaseServer) manifestBytes() []byte {
 	sum := sha256.Sum256(r.binary)
 	m := releaseManifest{Version: r.version, Released: "2026-12-18T00:00:00Z", Files: []releaseFile{
-		{OS: "linux", Arch: "amd64", Name: expectedName(r.version, "linux", "amd64"), URL: r.srv.URL + "/bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(r.binary))},
-		{OS: "windows", Arch: "amd64", Name: expectedName(r.version, "windows", "amd64"), URL: r.srv.URL + "/bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(r.binary))},
+		{OS: "linux", Arch: "amd64", Name: fixtureName(r.version, "linux", "amd64"), URL: r.srv.URL + "/bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(r.binary))},
+		{OS: "windows", Arch: "amd64", Name: fixtureName(r.version, "windows", "amd64"), URL: r.srv.URL + "/bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(r.binary))},
 	}}
 	if r.mutateManifest != nil {
 		r.mutateManifest(&m)
@@ -131,7 +142,7 @@ func TestUpdateRefusesABadSignature(t *testing.T) {
 	// A signature by another key, the right key over another purpose, and garbage.
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	for name, sig := range map[string]string{
-		"other key":     base64.StdEncoding.EncodeToString(ed25519.Sign(other, append([]byte(releaseSignPrefix), r.manifestBytes()...))),
+		"other key":     base64.StdEncoding.EncodeToString(ed25519.Sign(other, append([]byte(fixturePrefix), r.manifestBytes()...))),
 		"wrong purpose": base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte("af-ssh-connect/v1\n"), r.manifestBytes()...))),
 		"no prefix":     base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, r.manifestBytes())),
 		"garbage":       "!!!",
@@ -151,7 +162,7 @@ func TestUpdateRefusesABadSignature(t *testing.T) {
 func TestUpdateRefusesATamperedManifest(t *testing.T) {
 	r := newReleaseServer(t, "1.2.0", []byte("new binary"))
 	a, exe := updateApp(t, r)
-	good := base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(releaseSignPrefix), r.manifestBytes()...)))
+	good := base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(fixturePrefix), r.manifestBytes()...)))
 	r.sigOverride = good
 	r.mutateManifest = func(m *releaseManifest) { m.Files[0].URL = "https://evil.example/bin" }
 	if rc := a.runArgs("update"); rc == 0 || readFile(t, exe) != "old binary" {
@@ -299,7 +310,7 @@ func TestUpdateDownloadIsBoundedByTheSignedSize(t *testing.T) {
 		case "/manifest.json":
 			_, _ = w.Write(r.manifestBytes())
 		case "/manifest.json.sig":
-			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(releaseSignPrefix), r.manifestBytes()...)))))
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(r.priv, append([]byte(fixturePrefix), r.manifestBytes()...)))))
 		default:
 			chunk := make([]byte, 64<<10)
 			for i := 0; i < 512; i++ { // up to 32 MiB
