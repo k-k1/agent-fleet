@@ -8,8 +8,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -59,7 +57,7 @@ var sshNonceRE = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 // sshConnectMessage is what the device signs: this purpose, this deployment, the route, the
 // device, the nonce and the expiry.
 func sshConnectMessage(origin, device, nonce string, expires int64) []byte {
-	return []byte(sshConnectPrefix + origin + "\nGET " + sshStreamPath + "\n" + device + "\n" + nonce + "\n" + strconv.FormatInt(expires, 10))
+	return sshSignedMessage(sshConnectPrefix, origin, "GET "+sshStreamPath, device, nonce, expires)
 }
 
 // sshStreamRegistry is this replica's open streams, so a revocation it handles itself ends them
@@ -152,6 +150,11 @@ type sshRelayAPI struct {
 	leaseTTL time.Duration
 	sources  *rateLimiter
 	devices  *rateLimiter
+	// helperSources and helperDevices are the budgets of the helper's logout and host-key routes,
+	// apart from the stream's.
+	helperSources, helperDevices *rateLimiter
+	// helper is the deployment's version policy for the helper; the zero value is none.
+	helper   sshHelperPolicy
 	upgrader websocket.Upgrader
 	dialer   websocket.Dialer
 	// reauthEvery and deadline are the re-check's schedule; tests shorten them.
@@ -161,8 +164,10 @@ type sshRelayAPI struct {
 func newSSHRelayAPI(m *manager, origin string, served bool, now func() time.Time) *sshRelayAPI {
 	return &sshRelayAPI{
 		mgr: m, now: now, origin: origin, served: served, leaseTTL: sshLeaseDefault,
-		sources: newRateLimiter(sshExchangesPerHour, time.Hour, 10000),
-		devices: newRateLimiter(600, time.Hour, 10000),
+		sources:       newRateLimiter(sshExchangesPerHour, time.Hour, 10000),
+		devices:       newRateLimiter(600, time.Hour, 10000),
+		helperSources: newRateLimiter(sshHelperPerSourceHour, time.Hour, 10000),
+		helperDevices: newRateLimiter(sshHelperPerDeviceHour, time.Hour, 10000),
 		// The bytes are SSH's own, already encrypted: compressing them is only cost. The origin is
 		// not checked because nothing here rides on a cookie: a browser cannot set the signed
 		// headers on a WebSocket, so a page that opens this URL is refused for want of a signature.
@@ -173,20 +178,30 @@ func newSSHRelayAPI(m *manager, origin string, served bool, now func() time.Time
 }
 
 func (a *sshRelayAPI) mount(mux *http.ServeMux) {
-	// The stream carries no session: the device's signature is its authentication.
-	exemptExact(sshStreamPath)
-	mux.HandleFunc(sshStreamPath, func(w http.ResponseWriter, r *http.Request) {
-		if !a.served {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		a.stream(w, r)
-	})
+	// None of these carries a session: the device's signature is its authentication.
+	exemptExact(sshStreamPath, sshLogoutPath, sshHostKeyPath)
+	for path, route := range map[string]struct {
+		method string
+		h      http.HandlerFunc
+	}{
+		sshStreamPath:  {http.MethodGet, a.stream},
+		sshLogoutPath:  {http.MethodPost, a.logout},
+		sshHostKeyPath: {http.MethodGet, a.hostKey},
+	} {
+		route := route
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if !a.served {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method != route.method {
+				w.Header().Set("Allow", route.method)
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			route.h(w, r)
+		})
+	}
 }
 
 func (a *sshRelayAPI) refuse(w http.ResponseWriter, status int, code string) {
@@ -216,43 +231,14 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// Every answer below, the Agent's refusal and the upgrader's included, carries the time the
 	// helper corrects its clock by.
 	seen, begun := a.now(), time.Now() // one reading of both clocks: the signature's deadline is measured from here
-	w.Header().Set("X-AF-Server-Time", strconv.FormatInt(seen.Unix(), 10))
-	if !a.sources.allow(registerSource(r), a.now()) {
-		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
+	// Version policy, budgets, headers, window, device and signature: nothing is spent or written
+	// until these hold, and an unknown device and a wrong signature answer alike.
+	dev, req, ok := a.signed(w, r, sshSignedSpec{sshConnectPrefix, "GET " + sshStreamPath, a.sources, a.devices}, seen)
+	if !ok {
 		return
 	}
-	deviceID, nonce := r.Header.Get("X-AF-SSH-Device"), r.Header.Get("X-AF-SSH-Nonce")
-	expires, expErr := strconv.ParseInt(r.Header.Get("X-AF-SSH-Expires"), 10, 64)
-	sig, sigErr := base64.StdEncoding.DecodeString(r.Header.Get("X-AF-SSH-Signature"))
-	if deviceID == "" || len(deviceID) > 64 || !sshNonceRE.MatchString(nonce) || expErr != nil || sigErr != nil || len(sig) != ed25519.SignatureSize {
-		a.refuse(w, http.StatusUnauthorized, "invalid_request")
-		return
-	}
+	nonce, expires := req.nonce, req.expires
 	now := seen
-	if expires <= now.Unix() || expires > now.Add(sshRequestTTL+sshRequestSkew).Unix() {
-		a.refuse(w, http.StatusUnauthorized, "invalid_request") // the server's time rides in X-AF-Server-Time
-		return
-	}
-	// The device, its key and the signature: nothing is spent or written until these hold, and an
-	// unknown device and a wrong signature answer alike.
-	dev, found, err := m.store.GetSSHDevice(ctx, deviceID)
-	if err != nil {
-		log.Printf("ssh relay: read device: %v", err)
-		a.refuse(w, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	var pub ed25519.PublicKey
-	if found {
-		pub, _, _, found = parseSSHEd25519(dev.PublicKey)
-	}
-	if !found || !ed25519.Verify(pub, sshConnectMessage(a.origin, deviceID, nonce, expires), sig) {
-		a.refuse(w, http.StatusUnauthorized, "invalid_request")
-		return
-	}
-	if !a.devices.allow(deviceID, now) {
-		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
-		return
-	}
 
 	// The Workspace is looked up, never created or started, before admission, so the stream can be
 	// filed under it first: a stop or revocation that commits after admission finds this stream and

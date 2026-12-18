@@ -31,6 +31,7 @@ type Store interface {
 	SSHDeviceStore
 	SSHWorkspaceStore
 	SSHRelayStore
+	SSHHelperStore
 	MCPClientOAuthStore
 	GitRepoStore
 	LFSObjectStore
