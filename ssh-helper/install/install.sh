@@ -109,10 +109,13 @@ say "  channel: $CHANNEL"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/af-ssh-helper.XXXXXX")
 new=
 lock=
+held=
 cleanup() {
   rm -rf "$tmp"
   if [ -n "$new" ]; then rm -f "$new"; fi
-  if [ -n "$lock" ]; then rm -f "$lock"; fi
+  # Only the run that created the lock removes it: a waiter that is interrupted must not
+  # delete the lock of the install it was waiting for.
+  if [ -n "$held" ]; then rm -f "$lock"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -168,9 +171,10 @@ mkdir -p "$DIR"
 # slower older install that compared first would overwrite a newer one that finished meanwhile.
 # The lock is a file created with noclobber (O_EXCL), holding the owner's pid. It is not
 # mkdir: measured on a CI runner whose coreutils is a different implementation, two concurrent
-# mkdir of the same directory both succeeded in 174 of 200 rounds. Waiting is the normal case;
-# only after AF_SSH_HELPER_LOCK_WAIT seconds (60) is a lock whose owner is gone removed, so a
-# live install is never mistaken for a dead one while it works.
+# mkdir of the same directory both succeeded in 174 of 200 rounds. A lock is never taken over
+# automatically: two waiters that both found the owner dead could each remove the lock the
+# other had just recreated, and a third install would then interrupt the check and the
+# replacement. After AF_SSH_HELPER_LOCK_WAIT seconds (60) the run stops and says what to remove.
 lock="$DIR/.af-ssh-helper.lock"
 limit=${AF_SSH_HELPER_LOCK_WAIT:-60}
 is_number "$limit" || limit=60
@@ -178,18 +182,21 @@ waited=0
 until (set -C; echo $$ >"$lock") 2>/dev/null; do
   if [ "$waited" -ge "$limit" ]; then
     owner=$(cat "$lock" 2>/dev/null) || owner=
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -f "$lock"; waited=0; continue; fi
-    lock=
-    die "another install into $DIR has held its lock for $limit seconds; if none is running, remove $DIR/.af-ssh-helper.lock"
+    die "another install into $DIR has held its lock for $limit seconds (process ${owner:-unknown}); if it is not running, remove $lock and run this again"
   fi
   waited=$((waited + 1))
   sleep 1
 done
+held=1
 
 # An install must not go backwards, and an unknown installed version is not assumed to be old:
 # both are signed-manifest facts the signature cannot judge (a replayed old manifest verifies).
 if [ -e "$DIR/af-ssh-helper" ] && [ "${AF_SSH_HELPER_ALLOW_DOWNGRADE:-}" != 1 ]; then
-  have=$("$DIR/af-ssh-helper" version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sed -n 1p) || have=
+  # The call must succeed and its first line must be "af-ssh-helper <semver>"; a helper that
+  # fails but prints a stray version number is an unknown version, not a known one.
+  out=$("$DIR/af-ssh-helper" version 2>/dev/null) || out=
+  have=$(printf '%s\n' "$out" | sed -n '1s/^af-ssh-helper \([^ ]*\)\( .*\)\{0,1\}$/\1/p')
+  is_semver "$have" || have=
   if [ -z "$have" ]; then
     die "cannot tell which version $DIR/af-ssh-helper is; set AF_SSH_HELPER_ALLOW_DOWNGRADE=1 to replace it anyway"
   fi

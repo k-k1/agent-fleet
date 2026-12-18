@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // needTool skips locally and fails in CI (which sets AF_REQUIRE_INSTALLER_TESTS), so a
@@ -467,23 +469,99 @@ func TestInstallShOneLinerStopsOnAFailedDownload(t *testing.T) {
 	}
 }
 
-// A lock left by a dead install is taken over after the wait; a live one is waited for and
-// then reported, never removed.
-func TestInstallShLockHandling(t *testing.T) {
+// A lock is never taken over automatically, even from a dead owner: two waiters could each
+// remove the lock the other had just recreated. The run stops and names the file to remove.
+func TestInstallShNeverTakesOverALock(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "bin")
-	lock := filepath.Join(dir, ".af-ssh-helper.lock")
 	os.MkdirAll(dir, 0o755)
+	lock := filepath.Join(dir, ".af-ssh-helper.lock")
 	os.WriteFile(lock, []byte("999999\n"), 0o644) // no such process
-	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1"); r.err != nil {
-		t.Fatalf("a dead owner's lock was not taken over: %v\n%s", r.err, r.out)
+	results := make(chan shRun, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			results <- runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1")
+		}()
 	}
-	os.WriteFile(lock, []byte(fmt.Sprint(os.Getpid())+"\n"), 0o644) // this test: alive
-	r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir, "AF_SSH_HELPER_LOCK_WAIT=1")
-	if r.err == nil || !strings.Contains(r.out, "held its lock") {
-		t.Fatalf("a live owner's lock was not respected:\n%s", r.out)
+	for i := 0; i < 2; i++ {
+		if r := <-results; r.err == nil || !strings.Contains(r.out, "held its lock") {
+			t.Fatalf("a run went ahead of a lock it did not take:\n%s", r.out)
+		}
 	}
-	if _, err := os.Stat(lock); err != nil {
-		t.Error("the live install's lock was removed")
+	if b, _ := os.ReadFile(lock); string(b) != "999999\n" {
+		t.Errorf("the lock was changed or removed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "af-ssh-helper")); err == nil {
+		t.Error("something was installed")
+	}
+	os.Remove(lock) // what the message tells the user to do
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir); r.err != nil {
+		t.Fatalf("install after removing the lock failed: %v\n%s", r.err, r.out)
+	}
+	if _, err := os.Stat(lock); err == nil {
+		t.Error("the finished install left its lock")
+	}
+}
+
+// An install that is interrupted while it waits must leave the other install's lock alone.
+func TestInstallShInterruptedWaiterKeepsTheLock(t *testing.T) {
+	needTool(t, "sh", "curl", "ssh-keygen")
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(dir, 0o755)
+	lock := filepath.Join(dir, ".af-ssh-helper.lock")
+	owner := fmt.Sprint(os.Getpid()) + "\n"
+	os.WriteFile(lock, []byte(owner), 0o644)
+	src, _ := os.ReadFile(filepath.Join("..", "install", "install.sh"))
+	script, err := Stamp(string(src), f.pub, f.Channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("sh")
+	c.Stdin = strings.NewReader(script)
+	c.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir(), "CURL_CA_BUNDLE=" + f.caFile,
+		"AF_SSH_HELPER_DIR=" + dir, "AF_SSH_HELPER_LOCK_WAIT=60"}
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Give it time to reach the wait (it downloads and verifies first).
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(out.String(), "installed") && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		if strings.Contains(out.String(), "downloading af-ssh-helper_") {
+			time.Sleep(1500 * time.Millisecond)
+			break
+		}
+	}
+	c.Process.Signal(syscall.SIGTERM)
+	c.Wait()
+	if b, _ := os.ReadFile(lock); string(b) != owner {
+		t.Fatalf("the interrupted waiter removed the lock it never held (%q)\n%s", b, out.String())
+	}
+}
+
+// A helper that fails, or prints something else, is not a helper of a known version, even when
+// a version-looking string is in its output.
+func TestInstallShRequiresAStrictVersionAnswer(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "bin")
+	os.MkdirAll(dir, 0o755)
+	installed := filepath.Join(dir, "af-ssh-helper")
+	for _, body := range []string{
+		"#!/bin/sh\necho 'af-ssh-helper 9.9.9'\nexit 1\n",
+		"#!/bin/sh\necho 'other-tool 9.9.9'\n",
+		"#!/bin/sh\necho 'error: plugin 9.9.9 failed'\nexit 2\n",
+	} {
+		os.WriteFile(installed, []byte(body), 0o755)
+		r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err == nil || !strings.Contains(r.out, "cannot tell which version") {
+			t.Errorf("helper %q counted as a known version:\n%s", body, r.out)
+		}
+	}
+	os.WriteFile(installed, []byte("#!/bin/sh\necho 'af-ssh-helper 0.1.0 (linux/amd64)'\n"), 0o755)
+	if r := runInstallSh(t, f, f.Channel, "AF_SSH_HELPER_DIR="+dir); r.err != nil {
+		t.Fatalf("the documented output form was refused: %v\n%s", r.err, r.out)
 	}
 }

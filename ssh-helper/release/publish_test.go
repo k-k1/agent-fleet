@@ -22,17 +22,19 @@ cmd="$1 $2"; shift 2
 case "$cmd" in
   "release view")
     tag=$1
+    case "$*" in *assets*) ls "$S/$tag" | grep -v '^\.'; exit 0 ;; esac
     if [ -n "${GH_FAIL_VIEW:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
     [ -d "$S/$tag" ] || { echo "release not found" >&2; exit 1; }
     if [ -f "$S/$tag/.draft" ]; then echo true; else echo false; fi ;;
   "release download")
-    tag=$1; shift; dir=
-    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2; shift ;; esac; shift; done
-    cp "$S/$tag"/* "$dir"/ ;;
+    tag=$1; shift; dir=; pat=
+    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2; shift ;; --pattern) pat=$2; shift ;; esac; shift; done
+    if [ -n "$pat" ]; then cp "$S/$tag/$pat" "$dir"/; else cp "$S/$tag"/* "$dir"/; fi ;;
   "release create")
     tag=$1; shift; mkdir -p "$S/$tag"
     for a in "$@"; do if [ -f "$a" ]; then cp "$a" "$S/$tag/"; fi; done ;;
   "release list")
+    if [ -n "${GH_LIST_PAD:-}" ]; then i=0; while [ $i -lt "$GH_LIST_PAD" ]; do echo "other-$i"; i=$((i+1)); done; fi
     for d in "$S"/*/; do t=$(basename "$d"); if [ ! -f "$d/.draft" ]; then echo "$t"; fi; done ;;
   "release upload")
     tag=$1; shift
@@ -236,5 +238,33 @@ func TestPublishRefusesADraft(t *testing.T) {
 	os.WriteFile(filepath.Join(e.state, "ssh-helper-v1.0.0", ".draft"), nil, 0o644)
 	if out, err := e.publish("1.0.0", e.dist("1.0.0")); err == nil || !strings.Contains(out, "draft") {
 		t.Fatalf("a draft was reused:\n%s", out)
+	}
+}
+
+// A per-version release that was recalled after publishing is gone from the list, but the
+// channel still serves its manifest: an older tag run later must not replace it.
+func TestPublishChannelVersionIsAFloor(t *testing.T) {
+	e := newPublishEnv(t)
+	e.publish("1.1.0", e.dist("1.1.0"))
+	os.RemoveAll(filepath.Join(e.state, "ssh-helper-v1.1.0"))
+	out, err := e.publish("1.0.0", e.dist("1.0.0"))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !bytes.Contains(e.channelFile("manifest.json"), []byte(`"version":"1.1.0"`)) {
+		t.Fatalf("a recalled release let an older tag roll the channel back:\n%s", out)
+	}
+}
+
+func TestPublishStopsWhenTheListIsCutOff(t *testing.T) {
+	e := newPublishEnv(t)
+	e.publish("1.0.0", e.dist("1.0.0"))
+	before := e.channelFile("manifest.json")
+	out, err := e.publish("1.1.0", e.dist("1.1.0"), "GH_LIST_PAD=1000")
+	if err == nil || !strings.Contains(out, "limit") {
+		t.Fatalf("a full list was trusted:\n%s", out)
+	}
+	if !bytes.Equal(before, e.channelFile("manifest.json")) {
+		t.Error("the channel changed")
 	}
 }

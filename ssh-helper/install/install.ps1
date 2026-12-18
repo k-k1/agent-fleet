@@ -83,11 +83,13 @@ function Test-FileMatch([string]$Path, [int64]$Size, [string]$Sha256) {
     catch { return $false }
 }
 
-# The version the installed helper reports, or $null when it cannot be told.
+# The version the installed helper reports, or $null when it cannot be told: the call has to
+# succeed and its first line has to be "af-ssh-helper <semver>".
 function Get-InstalledVersion([string]$Exe) {
     try {
-        $text = (& $Exe version 2>$null) -join ' '
-        if ($text -match '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?') { return $Matches[0] }
+        $lines = @(& $Exe version 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return $null }
+        if ("$($lines[0])" -match '^af-ssh-helper ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)( .*)?$') { return $Matches[1] }
     }
     catch { return $null }
     return $null
@@ -126,7 +128,8 @@ function Test-Older([string]$A, [string]$B) {
 # newer one that finished meanwhile. Returns the path of the installed file.
 function Install-Build([string]$Bin, [string]$Dir, [string]$Version) {
     $sha = [Security.Cryptography.SHA256]::Create()
-    $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Dir.ToLowerInvariant()))) -replace '-', ''
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/')
+    $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($full.ToLowerInvariant()))) -replace '-', ''
     $sha.Dispose()
     $mutex = New-Object System.Threading.Mutex($false, "af-ssh-helper-install-$key")
     $held = $false
@@ -137,6 +140,9 @@ function Install-Build([string]$Bin, [string]$Dir, [string]$Version) {
 
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         $target = Join-Path $Dir 'af-ssh-helper.exe'
+        # A run that stopped between moving the current file aside and moving the new one in
+        # leaves only the .old file: put it back first, so the version check below sees it.
+        if (-not (Test-Path $target) -and (Test-Path "$target.old")) { Move-Item "$target.old" $target -Force }
         # An install must not go backwards, and an unknown installed version is not assumed to
         # be old: a replayed old manifest still verifies, so this is the only check against it.
         if ((Test-Path $target) -and $env:AF_SSH_HELPER_ALLOW_DOWNGRADE -ne '1') {

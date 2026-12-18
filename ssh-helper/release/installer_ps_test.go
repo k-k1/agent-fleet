@@ -338,3 +338,45 @@ func TestInstallPSVersionRules(t *testing.T) {
 		}
 	})
 }
+
+// A run that stopped between moving the helper aside and moving the new one in leaves only the
+// .old file; the next run must put it back and judge the version from it.
+func TestInstallPSRecoversAnInterruptedSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in helper is a shell script")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		os.MkdirAll(dir, 0o755)
+		newer := "#!/bin/sh\necho 'af-ssh-helper 9.0.0'\n"
+		os.WriteFile(filepath.Join(dir, "af-ssh-helper.exe.old"), []byte(newer), 0o755)
+		r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+		if r.err == nil || !strings.Contains(r.out, "newer than") {
+			t.Fatalf("an older version replaced the one left in .old:\n%s", r.out)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, "af-ssh-helper.exe")); string(b) != newer {
+			t.Errorf("the .old helper was not put back: %q", b)
+		}
+	})
+}
+
+// A failing helper that prints a version is not a known version.
+func TestInstallPSRequiresAStrictVersionAnswer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in helper is a shell script")
+	}
+	eachPS(t, func(t *testing.T, shell string, f *fixture) {
+		dir := filepath.Join(t.TempDir(), "bin")
+		os.MkdirAll(dir, 0o755)
+		for _, body := range []string{
+			"#!/bin/sh\necho 'af-ssh-helper 9.9.9'\nexit 1\n",
+			"#!/bin/sh\necho 'other-tool 9.9.9'\n",
+		} {
+			os.WriteFile(filepath.Join(dir, "af-ssh-helper.exe"), []byte(body), 0o755)
+			r := runInstallPS(t, shell, f, "file", f.Channel, "AF_SSH_HELPER_DIR="+dir)
+			if r.err == nil || !strings.Contains(r.out, "cannot tell") {
+				t.Errorf("helper %q counted as a known version:\n%s", body, r.out)
+			}
+		}
+	})
+}

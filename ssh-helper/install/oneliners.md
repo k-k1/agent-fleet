@@ -22,12 +22,11 @@ slash. For this project's own releases the release workflow prints it (it is the
 ( t=$(mktemp) && trap 'rm -f "$t"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$t" <CHANNEL_URL>/install.sh && [ -s "$t" ] && sh "$t" )
 ```
 
-Download, read, run:
+Download, read, then run after confirming (one command: a failed or empty download stops it
+before anything is shown or run, and the temporary directory is removed either way):
 
 ```sh
-curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.sh <CHANNEL_URL>/install.sh
-less install.sh
-sh install.sh
+( d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$d/install.sh" <CHANNEL_URL>/install.sh && [ -s "$d/install.sh" ] && ${PAGER:-less} "$d/install.sh" && printf 'Run it? [y/N] ' && read -r a && [ "$a" = y ] && sh "$d/install.sh" )
 ```
 
 ## Windows (Windows PowerShell 5.1 and PowerShell 7)
@@ -42,15 +41,14 @@ To also put the install directory on your user `PATH`, add `-AddToPath`:
 & { param([switch]$AddToPath) $s = (curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL <CHANNEL_URL>/install.ps1 | Out-String); if ($LASTEXITCODE -ne 0 -or -not $s.Trim()) { throw 'could not download the installer' }; & ([scriptblock]::Create($s)) -AddToPath:$AddToPath } -AddToPath
 ```
 
-Download, read, run:
+Download, read, then run after confirming (a failed or empty download stops it before
+anything is shown or run, and the temporary file is removed either way):
 
 ```powershell
-curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.ps1 <CHANNEL_URL>/install.ps1
-Get-Content install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+& { $f = Join-Path ([IO.Path]::GetTempPath()) ('install-' + [guid]::NewGuid() + '.ps1'); try { curl.exe -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o $f <CHANNEL_URL>/install.ps1; if ($LASTEXITCODE -ne 0 -or -not (Test-Path $f) -or (Get-Item $f).Length -eq 0) { throw 'could not download the installer' }; Get-Content $f; if ((Read-Host 'Run it? [y/N]') -eq 'y') { & ([scriptblock]::Create((Get-Content $f -Raw))) } } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue } }
 ```
 
-Each command downloads the whole installer first and runs it only when `curl` succeeded and
+Each of the first commands downloads the whole installer first and runs it only when `curl` succeeded and
 returned something: a 404, a refused redirect or a dropped connection stops it (piping `curl`
 into `sh` would run what had arrived, and report the success of `sh`).
 

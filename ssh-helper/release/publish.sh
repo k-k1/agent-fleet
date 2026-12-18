@@ -5,8 +5,9 @@
 # reuses its manifest and signatures. The installers are always this run's own stamped copies
 # in $DIST, never files taken from a release, since nothing signs them. Whether the channel
 # may move is decided from the list of published releases alone (this version must be newer
-# than every other stable one), so a half-replaced channel can neither block a re-run nor be
-# used to roll back. Recovery from a stop between two channel uploads is to run this again.
+# than every other stable one and not older than the version the channel already serves), so a
+# half-replaced channel cannot block a re-run, and a recalled per-version release or a listing
+# that is cut off cannot roll the channel back. Recovery from a stop between two channel uploads is to run this again.
 # Needs: RELEASE, DIST, VERSION, PUBKEY, TAG, RELEASES_URL, GH_TOKEN, GITHUB_SHA, WORK.
 set -eu
 : "${RELEASE:?}" "${DIST:?}" "${VERSION:?}" "${PUBKEY:?}" "${TAG:?}" "${RELEASES_URL:?}" "${GITHUB_SHA:?}" "${WORK:?}"
@@ -50,9 +51,34 @@ esac
 # A release candidate never moves the channel members install and update from.
 if [ -n "$pre" ]; then echo "pre-release: the channel is left alone"; exit 0; fi
 
-# The other published (not draft) releases, from the full list; a failed listing stops here.
+# The other published (not draft) releases, from the full list. A list that reached its limit
+# may be cut off, and then the newest release could be missing from it: stop instead.
 listing=$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')
+if [ "$(printf '%s\n' "$listing" | grep -c .)" -ge 1000 ]; then
+  echo "::error::the release list reached its 1000-entry limit; cannot tell which version is newest"
+  exit 1
+fi
 others=$(printf '%s\n' "$listing" | sed -n 's/^ssh-helper-v//p' | grep -vxF "${TAG#ssh-helper-v}" || true)
+
+# The version the channel serves now is a floor too: a per-version release that was recalled
+# after publishing no longer shows up in the list, but its manifest may still be on the channel.
+# Only the version is read (unverified: it can only make this run more cautious, and whoever
+# can edit the channel's files can do far worse). A channel that exists but whose manifest
+# cannot be read is an error; one without a manifest yet (an interrupted first release) is not.
+state=$(release_state "$CHANNEL")
+if [ "$state" != missing ]; then
+  assets=$(gh release view "$CHANNEL" --json assets --jq '.assets[].name')
+  if printf '%s\n' "$assets" | grep -qxF manifest.json; then
+    cur=$WORK/channel-current
+    rm -rf "$cur"; mkdir -p "$cur"
+    gh release download "$CHANNEL" --pattern manifest.json --dir "$cur"
+    floor=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$cur/manifest.json" | sed -n 1p)
+    case $floor in
+      [0-9]*.[0-9]*.[0-9]*) others=$(printf '%s\n%s\n' "$others" "$floor") ;;
+      *) echo "::error::the channel's manifest names no usable version"; exit 1 ;;
+    esac
+  fi
+fi
 rc=0
 printf '%s\n' "$others" | "$RELEASE" channel-newest -version "$VERSION" || rc=$?
 case $rc in
@@ -61,7 +87,6 @@ case $rc in
   *) exit 1 ;;
 esac
 
-state=$(release_state "$CHANNEL")
 if [ "$state" = missing ]; then
   gh release create "$CHANNEL" --prerelease --latest=false --target "$GITHUB_SHA" \
     --title "af-ssh-helper channel" \
